@@ -4,7 +4,7 @@ Homebrew tap for the Mycelium personal-productivity tools. The canonical
 contents live in this directory; the actual tap repository at
 `github.com/angleto/homebrew-mycelium` is a public mirror, refreshed by the
 [`mirror-homebrew-mycelium`](../../.github/workflows/mirror-homebrew-mycelium.yml)
-GitHub Actions workflow on every `v*` tag of the monorepo.
+GitHub Actions workflow on every release tag of the monorepo (`2.5.1`).
 
 ## Usage
 
@@ -24,37 +24,33 @@ brew install angleto/mycelium/mycelium-cli
 | Formula | Source | Notes |
 | --- | --- | --- |
 | `Formula/mycelium-cli.rb` | `cli/` (monorepo) | **Template**. Installs the `mycelium` binary in an isolated Python venv under `libexec`. Requires `rust` as a build-only dep (for `pydantic-core`). |
-| `bin/render-formula` | — | Resolves the template against a concrete `v*` tag (downloads the tarball, fills in `__TAG__` + `__SHA256__`). |
+| `bin/render-formula` | — | Resolves the template against a concrete release tag (downloads the tarball, fills in `__TAG__` + `__SHA256__`). |
 
 ## Versioning
 
-`mycelium-cli` shares the monorepo's release tag: when you cut Mycelium `v2.0.6`,
-the CLI is also `2.0.6`. Single source of truth:
+`mycelium-cli` is versioned by the monorepo's release tag: the CLI built from
+tag `2.5.1` reports `mycelium-cli 2.5.1`. Nothing keeps the number by hand.
 
-- `cli/pyproject.toml` → `version = "2.0.6"`
-- `cli/src/mycelium_cli/__init__.py` → reads the same string via
-  `importlib.metadata.version("mycelium-cli")` at runtime.
-
-No per-tool version files. Bump only `pyproject.toml`.
+- `cli/pyproject.toml` declares the version dynamic; hatch-vcs reads it from
+  `git describe` in a clone, or from `.git_archival.txt` in a release tarball
+  (git fills it in when it writes the archive: `.gitattributes`, export-subst).
+- `cli/src/mycelium_cli/__init__.py` reads it at runtime with
+  `importlib.metadata.version("mycelium-cli")`.
 
 ## Cutting a release
 
-The monorepo workflow is:
-
-1. Bump `version` in `cli/pyproject.toml` (e.g. `2.0.5` → `2.0.6`).
-2. Commit on the default branch.
-3. Tag the release: `git tag v2.0.6 && git push --follow-tags`.
+Tag the release commit (`git tag -a 2.5.1`) and push the branch and the tag.
 
 That tag push triggers, in parallel:
 
 - `ci.yml` (ruff + mypy + tests),
 - `build-images.yml` (Docker images → GHCR),
 - [`mirror-homebrew-mycelium`](../../.github/workflows/mirror-homebrew-mycelium.yml)
-  (renders the formula for `v2.0.6` and pushes it into
+  (renders the formula for the tag and pushes it into
   `angleto/homebrew-mycelium`),
 - [`mirror-mycelium-nvim`](../../.github/workflows/mirror-mycelium-nvim.yml)
   (mirrors `nvim/mycelium-nvim/` into `angleto/mycelium-nvim` and tags it
-  `v2.0.6` too).
+  with the same tag).
 
 Users `brew install angleto/mycelium/mycelium-cli` and get the new version.
 No manual mirror step.
@@ -64,8 +60,8 @@ No manual mirror step.
 ```sh
 cd packaging/homebrew-mycelium
 
-# Resolve the template against an existing tag (any v* works).
-bin/render-formula v2.0.5 > /tmp/mycelium-cli.rb
+# Resolve the template against an existing tag (any release tag works).
+bin/render-formula 2.5.1 > /tmp/mycelium-cli.rb
 
 # brew now requires a tap to be a git repo; ad-hoc init is fine.
 mkdir /tmp/smoke-tap && cd /tmp/smoke-tap

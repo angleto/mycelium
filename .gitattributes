@@ -8,3 +8,6 @@
 # back, which ``-text`` would otherwise turn off (a reviewer would see
 # "Binary files differ" instead of the fixture).
 web/test/markdown-corpus/** -text diff
+
+# A release tarball carries its tag in this file (cli/pyproject.toml reads it).
+.git_archival.txt export-subst

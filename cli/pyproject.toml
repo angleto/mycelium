@@ -1,6 +1,8 @@
 [project]
 name = "mycelium-cli"
-version = "2.0.12"
+# The release tag is the version (2.5.1): read from git by hatch-vcs, so no
+# number is kept by hand. A hand-kept one stayed at 2.0.12 from 2.1 to 2.5.1.
+dynamic = ["version"]
 description = "Mycelium CLI: a keyboard-first terminal client for Mycelium (tasks, notes, time, calendar)."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -41,8 +43,20 @@ Homepage = "https://github.com/angleto/mycelium"
 Issues = "https://github.com/angleto/mycelium/issues"
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling", "hatch-vcs"]
 build-backend = "hatchling.build"
+
+[tool.hatch.version]
+source = "vcs"
+# The repository root is one level up. Outside a clone (a release tarball,
+# `git archive`) the tag comes from ../.git_archival.txt, which git fills in
+# when it writes the archive.
+raw-options = { root = "..", git_describe_command = "git describe --tags --long --match '[0-9]*.[0-9]*.[0-9]*'" }
+
+[tool.uv]
+# The version is read from git: a new commit or tag must rebuild the
+# workspace's editable install, or it would keep reporting the old one.
+cache-keys = [{ file = "pyproject.toml" }, { git = { commit = true, tags = true } }]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/mycelium_cli"]

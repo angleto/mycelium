@@ -7,13 +7,15 @@ class MyceliumCli < Formula
   # and digest placeholders, resolved at release time by either:
   #   - ``bin/render-formula <version>`` (local smoke test), or
   #   - the ``mirror-homebrew-mycelium`` GitHub Actions workflow on every
-  #     ``v*`` tag push (canonical publication path).
+  #     release tag push (canonical publication path).
   # Do not commit a real url/sha256 here; the workflow rewrites them
   # against the tag being released.
   url "https://github.com/angleto/mycelium/archive/refs/tags/__TAG__.tar.gz"
   sha256 "__SHA256__"
   license "AGPL-3.0-or-later"
-  head "https://github.com/angleto/mycelium.git", branch: "v2.0"
+  # No branch: --HEAD builds the repository's default branch, so this line
+  # does not go stale when a new release line is cut. It named v2.0 until 2.5.
+  head "https://github.com/angleto/mycelium.git"
 
   depends_on "python@3.12"
   # ``pydantic-core`` is a Rust extension; brew installs python resources
