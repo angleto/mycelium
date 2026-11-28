@@ -8,15 +8,15 @@ call, with the two ways out.
 
 from __future__ import annotations
 
-import uuid
-
 import pytest
 
 from mycelium_cli.cmds import timer
 from mycelium_cli.cmds import worker as worker_cmd
 from mycelium_cli.http import CLIError
 
-W = str(uuid.uuid4())
+# A literal, not uuid4(): the value names the parametrized cases, and every
+# xdist worker must collect the same names or the run stops at collection.
+W = "0b3f6c2e-9a41-4d7e-8c55-2f1e7a9d4b60"
 
 
 @pytest.mark.parametrize(
