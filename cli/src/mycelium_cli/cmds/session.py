@@ -693,8 +693,12 @@ def shadow_summary() -> None:
     ended.
 
     A session's last prompt has no "done" yet and is counted as waiting, not
-    as continued. Below the table, the quality bounds the rule used per model:
-    a cost recommendation is not a quality one. With --json, the same as an
+    as continued. A prompt before the session's first model call, the first
+    of every session and the first after a /clear, has nothing to keep or
+    compact and is counted apart, as before any model call.
+
+    Below the table, the quality bounds the rule used per model: a cost
+    recommendation is not a quality one. With --json, the same as an
     object."""
     from mycelium_cli import reset_shadow
 
@@ -704,7 +708,8 @@ def shadow_summary() -> None:
         return
     out().print(
         f"{s['prompts']} prompts in {s['sessions']} sessions, "
-        f"{s['pending']} still waiting for what the session does next."
+        f"{s['pending']} still waiting for what the session does next, "
+        f"{s['unobserved']} before any model call."
     )
     table = Table("basis", "recommended", "done", "count")
     for p in s["pairs"]:

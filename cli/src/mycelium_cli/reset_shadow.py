@@ -354,7 +354,10 @@ def observe(event: str, payload: dict[str, Any]) -> None:
     elif event == "SessionStart":
         _append({**base, "event": "session_start", "source": str(payload.get("source") or "")})
     elif event == "SessionEnd":
-        _append({**base, "event": "session_end"})
+        # The reason is the only place a /clear is seen from the session it
+        # ends: Claude Code gives the cleared session a new id, so its
+        # SessionStart (source "clear") lands on the next session, not this one.
+        _append({**base, "event": "session_end", "reason": str(payload.get("reason") or "")})
         _session_path(ref).unlink(missing_ok=True)
 
 
@@ -368,7 +371,9 @@ def _done_after(events: list[dict[str, Any]]) -> str:
 
     A compaction or a clear ends what the history was. Of several things
     done in one interval, those win over a delegation, which leaves the
-    session's own history in place."""
+    session's own history in place. A clear is read from the ending
+    session's reason; a SessionStart with source "clear" under the same id
+    is kept for a Claude Code that reuses it."""
     done = "continue"
     for e in events:
         kind = e.get("event")
@@ -377,7 +382,7 @@ def _done_after(events: list[dict[str, Any]]) -> str:
         if kind == "session_start" and e.get("source") == "clear":
             return "restart_clean"
         if kind == "session_end":
-            return "ended"
+            return "restart_clean" if e.get("reason") == "clear" else "ended"
         if kind == "delegated":
             done = "delegate"
     return done
@@ -387,7 +392,10 @@ def summary(lines: list[str]) -> dict[str, Any]:
     """Recommended against done, per basis, over the prompts of the log.
 
     The last prompt of a session still open has no "done" yet, and is
-    counted as pending rather than as continued."""
+    counted as pending rather than as continued. A prompt with no model is
+    one before the session's first model call: there is no history to keep
+    or compact and nothing was recommended, so it is counted as unobserved
+    and paired with nothing."""
     by_session: dict[str, list[dict[str, Any]]] = {}
     for line in lines:
         try:
@@ -399,11 +407,15 @@ def summary(lines: list[str]) -> dict[str, Any]:
     pairs: Counter[tuple[str, str, str]] = Counter()
     pending = 0
     prompts = 0
+    unobserved = 0
     for records in by_session.values():
         idx = [i for i, r in enumerate(records) if r.get("event") == "prompt"]
         for n, i in enumerate(idx):
             prompts += 1
             rec = records[i]
+            if rec.get("model") is None:
+                unobserved += 1
+                continue
             nxt = idx[n + 1] if n + 1 < len(idx) else None
             tail = records[i + 1 : nxt] if nxt is not None else records[i + 1 :]
             if nxt is None and not any(e.get("event") == "session_end" for e in tail):
@@ -413,6 +425,7 @@ def summary(lines: list[str]) -> dict[str, Any]:
     return {
         "prompts": prompts,
         "pending": pending,
+        "unobserved": unobserved,
         "sessions": len(by_session),
         "pairs": [
             {"basis": b, "recommended": r, "done": d, "count": c}

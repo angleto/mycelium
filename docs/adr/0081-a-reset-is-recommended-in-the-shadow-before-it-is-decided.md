@@ -101,7 +101,13 @@ before the attention report, in its own `try`. What it records per event:
 - `PostToolUse`: an `Agent` or `Task` call, recorded as a delegation.
 - `PostToolUseFailure` and `StopFailure`: mark the next prompt as after a
   failure.
-- `SessionEnd`: ends the session.
+- `SessionEnd`: ends the session, with its reason. A `/clear` is read from
+  the reason `clear`: Claude Code gives the cleared session a new id, so the
+  `SessionStart` with source `clear` lands on the next session and cannot
+  tell the summary what the previous one did.
+
+A prompt before the session's first model call has no model and nothing to
+keep or compact; the summary counts it apart and pairs it with nothing.
 
 `install-hooks` now also adds `PreCompact`, async, because only its payload
 tells a manual compaction from an automatic one, and `PostToolUseFailure`,

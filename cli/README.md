@@ -191,7 +191,9 @@ side is unknown). `recommended` is `continue` or `compact`, or `None` for a
 model the rule has no price for. `done` is what the session did before its
 next prompt: `continue`, `compact_manual`, `compact_auto`, `restart_clean`
 (a `/clear`), `delegate` (an Agent or Task call), `ended`. A session's last
-prompt is counted as waiting, not as continued. The quality bounds the rule
+prompt is counted as waiting, not as continued, and a prompt before the
+session's first model call (the first of each session, and the first after a
+`/clear`) is counted apart: there was nothing to keep or compact. The quality bounds the rule
 used are printed under the table: a cost recommendation is not a quality one.
 
 Run `install-hooks --apply` again after upgrading: a release can read a new

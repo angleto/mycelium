@@ -307,6 +307,27 @@ def test_a_failure_marks_the_next_prompt_only(
     assert [r["after_failure"] for r in _records()] == [True, False]
 
 
+def test_a_clear_through_the_hook_is_paired_as_a_clean_restart(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _turn_on(project)
+    monkeypatch.setattr(sync, "logged_in", lambda: False)
+    transcript = tmp_path / "t.jsonl"
+    transcript.write_text(_assistant("m1", 60_000) + "\n")
+    _prompt(project, transcript, monkeypatch)
+    _hook(
+        {
+            "hook_event_name": "SessionEnd",
+            "session_id": "s-1",
+            "cwd": str(project),
+            "reason": "clear",
+        },
+        monkeypatch,
+    )
+    s = reset_shadow.summary(reset_shadow.read_log())
+    assert [p["done"] for p in s["pairs"]] == ["restart_clean"]
+
+
 def test_a_fault_in_the_shadow_does_not_stop_the_attention_report(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -442,13 +463,13 @@ def _line(**kw: Any) -> str:
 
 def test_the_summary_pairs_each_prompt_with_what_followed() -> None:
     lines = [
-        _line(event="prompt", basis="cost_quality_null", recommended="compact"),
+        _line(event="prompt", model="m", basis="cost_quality_null", recommended="compact"),
         _line(event="delegated"),
         _line(event="compact", trigger="manual"),
-        _line(event="prompt", basis="cost_quality_null", recommended="compact"),
+        _line(event="prompt", model="m", basis="cost_quality_null", recommended="compact"),
         _line(event="delegated"),
-        _line(event="prompt", basis="cost_quality_null", recommended="continue"),
-        _line(event="prompt", basis="cost_quality_null", recommended="continue"),
+        _line(event="prompt", model="m", basis="cost_quality_null", recommended="continue"),
+        _line(event="prompt", model="m", basis="cost_quality_null", recommended="continue"),
     ]
     s = reset_shadow.summary(lines)
     pairs = {(p["recommended"], p["done"]): p["count"] for p in s["pairs"]}
@@ -461,9 +482,37 @@ def test_the_summary_pairs_each_prompt_with_what_followed() -> None:
 
 
 def test_the_last_prompt_of_an_ended_session_is_not_pending() -> None:
-    lines = [_line(event="prompt", basis="b", recommended="continue"), _line(event="session_end")]
+    lines = [
+        _line(event="prompt", model="m", basis="b", recommended="continue"),
+        _line(event="session_end"),
+    ]
     s = reset_shadow.summary(lines)
     assert s["pending"] == 0
+    assert s["pairs"] == [{"basis": "b", "recommended": "continue", "done": "ended", "count": 1}]
+
+
+def test_a_clear_is_a_clean_restart_of_the_session_it_ends() -> None:
+    # Claude Code 2.1.332, observed: /clear ends the session with reason
+    # "clear" and starts the next under a new id with source "clear".
+    lines = [
+        _line(event="prompt", model="m", basis="b", recommended="continue"),
+        _line(event="session_end", reason="clear"),
+        json.dumps({"session": "t", "event": "session_start", "source": "clear"}),
+    ]
+    s = reset_shadow.summary(lines)
+    assert s["pairs"] == [
+        {"basis": "b", "recommended": "continue", "done": "restart_clean", "count": 1}
+    ]
+
+
+def test_a_prompt_before_any_model_call_is_unobserved_not_paired() -> None:
+    lines = [
+        _line(event="prompt", model=None, basis=None, recommended=None),
+        _line(event="prompt", model="m", basis="b", recommended="continue"),
+        _line(event="session_end", reason="prompt_input_exit"),
+    ]
+    s = reset_shadow.summary(lines)
+    assert s["unobserved"] == 1 and s["prompts"] == 2 and s["pending"] == 0
     assert s["pairs"] == [{"basis": "b", "recommended": "continue", "done": "ended", "count": 1}]
 
 
