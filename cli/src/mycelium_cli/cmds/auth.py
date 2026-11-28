@@ -1,4 +1,4 @@
-"""``mycelium auth`` — login (mint PAT), logout, whoami, status."""
+"""``mycelium auth`` — login (mint PAT), logout, unlock, lock, whoami, status."""
 
 from __future__ import annotations
 
@@ -8,7 +8,8 @@ from typing import Any
 
 import typer
 
-from mycelium_cli.cmds._common import login_jwt
+from mycelium_cli import terminal
+from mycelium_cli.cmds._common import login_jwt, login_session
 from mycelium_cli.cmds.mfa import app as mfa_app
 from mycelium_cli.config import Profile, load_config, save_config
 from mycelium_cli.credentials import (
@@ -156,6 +157,63 @@ def logout(
 
 
 @app.command()
+def unlock(profile: str = typer.Option("default", "--profile")) -> None:
+    """Act as yourself in this shell, not with the agent token.
+
+    Asks for your password (and TOTP). The commands you type in this shell
+    then act as you until the server ends the session, 12 hours from now, or
+    until ``mycelium auth lock``. A program started from this shell, an
+    agent, a hook, another pane, keeps acting with the agent token."""
+    if terminal.shell() is None:
+        fail(
+            "unlock needs a terminal: there is none here.",
+            hint="Type it in the shell you will work in.",
+        )
+        raise typer.Exit(1)
+    cfg = load_config()
+    prof = cfg.profiles.get(profile, Profile())
+    cred = load_credential(profile)
+    if cred is None:
+        fail(f"profile '{profile}' is not logged in.", hint="Run: mycelium auth login")
+        raise typer.Exit(1)
+    email = cred.email or typer.prompt("Email", err=True)
+    password = typer.prompt(f"Password for {email}", hide_input=True, err=True)
+    body = login_session(prof.base_url, email=email, password=password, terminal=True)
+    ends_at = _parse_dt(body.get("ends_at"))
+    if ends_at is None:
+        raise CLIError("The server did not bound the session; refusing to keep it.")
+    terminal.save(
+        profile,
+        terminal.Unlocked(
+            token=str(body["token"]),
+            refresh_token=str(body["refresh_token"]),
+            deadline=ends_at.isoformat(),
+            base_url=prof.base_url,
+            workspace_id=cred.workspace_id,
+            email=email,
+        ),
+    )
+    success(f"This shell acts as {email} until {ends_at.astimezone():%H:%M}.")
+
+
+@app.command()
+def lock(profile: str = typer.Option("default", "--profile")) -> None:
+    """End this shell's session: its commands act with the agent token again."""
+    found = terminal.current(profile)
+    if found is None:
+        info("This shell is not unlocked.")
+        return
+    path, u = found
+    try:
+        with jwt_client(u.base_url, u.token) as c:
+            raise_for_response(c.post("/auth/logout", json={"refresh_token": u.refresh_token}))
+    except CLIError as exc:
+        warn(f"The server did not confirm the end ({exc}); forgetting the session anyway.")
+    terminal.remove(path)
+    success("This shell acts with the agent token again.")
+
+
+@app.command()
 def whoami(
     profile: str = typer.Option("default", "--profile"),
 ) -> None:
@@ -202,23 +260,33 @@ def status(profile: str = typer.Option("default", "--profile")) -> None:
     except CLIError as exc:
         ok = False
         buildinfo = {"error": str(exc)}
+    unlocked = terminal.current(profile)
+    ends_at = unlocked[1].ends_at if unlocked else None
     payload = {
         "profile": profile,
         "base_url": prof.base_url,
         "workspace_id": prof.workspace_id,
         "workspace_name": prof.workspace_name,
         "email": cred.email,
+        "acting_as": "person" if ends_at else "agent",
+        "person_until": ends_at,
         "reachable": ok,
         "server": buildinfo,
     }
     if json_mode():
         emit_json(payload)
         return
+    acting = (
+        f"you, in this shell, until {ends_at.astimezone():%H:%M}"
+        if ends_at
+        else "the agent token (mycelium auth unlock to act as you here)"
+    )
     info(
         f"profile: [bold]{profile}[/bold]\n"
         f"base_url: {prof.base_url}\n"
         f"workspace: {prof.workspace_name} ({prof.workspace_id})\n"
         f"email: {cred.email}\n"
+        f"acting as: {acting}\n"
         f"reachable: {'[green]yes[/green]' if ok else '[red]no[/red]'}"
     )
     if not ok:

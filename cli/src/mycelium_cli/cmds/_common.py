@@ -12,6 +12,7 @@ from typing import Any
 import httpx
 import typer
 
+from mycelium_cli import terminal
 from mycelium_cli.config import Profile, load_config
 from mycelium_cli.credentials import Credential, assert_secure, credentials_path, load_credential
 from mycelium_cli.http import (
@@ -44,30 +45,56 @@ def client(
 ) -> Iterator[httpx.Client]:
     """``timeout`` shortens the default for a caller that must not wait: an
     agent host's hook runs while the person works."""
-    _, prof, cred = active_profile()
-    with authed_client(prof.base_url, cred, role=role, admin_mode=admin_mode, timeout=timeout) as c:
+    name, prof, cred = active_profile()
+    person = _unlocked_credential(name)
+    if person is not None:
+        base_url, cred = person
+    else:
+        base_url = prof.base_url
+    with authed_client(base_url, cred, role=role, admin_mode=admin_mode, timeout=timeout) as c:
         yield c
 
 
-def login_jwt(base_url: str, *, email: str, password: str) -> str:
-    """Trade a person's password for a session JWT, asking for the TOTP code
-    only if the server demands it. Prompts go to stderr so ``--json`` output
-    stays parseable."""
+def _unlocked_credential(profile: str) -> tuple[str, Credential] | None:
+    """The person's session this shell was unlocked with (docs/adr/0084),
+    when the command was typed in that shell; None otherwise, and the
+    command acts with the agent token."""
+    found = terminal.current(profile)
+    if found is None:
+        return None
+    path, u = found
+    token = terminal.access(path, u)
+    if token is None:
+        return None
+    return u.base_url, Credential(token=token, email=u.email, workspace_id=u.workspace_id)
+
+
+def login_session(
+    base_url: str, *, email: str, password: str, terminal: bool = False
+) -> dict[str, Any]:
+    """Trade a person's password for a session (``token``, ``refresh_token``
+    and, for a terminal's, ``ends_at``), asking for the TOTP code only if the
+    server demands it. Prompts go to stderr so ``--json`` output stays
+    parseable."""
+    creds = {"email": email, "password": password, "terminal": terminal}
     with anon_client(base_url) as c:
         try:
-            resp = c.post("/auth/login", json={"email": email, "password": password})
+            resp = c.post("/auth/login", json=creds)
             raise_for_response(resp)
-            return str(resp.json()["token"])
+            return dict(resp.json())
         except MfaRequired:
             pass
         # MFA flow: combined endpoint, no separate "challenge".
         code = typer.prompt("TOTP code", hide_input=False, err=True).strip()
-        resp = c.post(
-            "/auth/login-mfa",
-            json={"email": email, "password": password, "totp_code": code},
-        )
+        resp = c.post("/auth/login-mfa", json={**creds, "totp_code": code})
         raise_for_response(resp)
-        return str(resp.json()["token"])
+        return dict(resp.json())
+
+
+def login_jwt(base_url: str, *, email: str, password: str) -> str:
+    """The access token of a person's session, for the commands that need
+    one only for the call they make."""
+    return str(login_session(base_url, email=email, password=password)["token"])
 
 
 @contextmanager
@@ -83,7 +110,14 @@ def person_client(*, role: str | None = None) -> Iterator[httpx.Client]:
     No flag or environment variable supplies the password, on purpose: a
     password that can be set once and read later is one every agent session
     can read too, which is the hole this closes."""
-    _, prof, cred = active_profile()
+    name, prof, cred = active_profile()
+    person = _unlocked_credential(name)
+    if person is not None:
+        # This shell is already the person's: no password to ask, and the
+        # session is not this command's to end.
+        with authed_client(person[0], person[1], role=role) as c:
+            yield c
+        return
     email = cred.email or typer.prompt("Email", err=True)
     password = typer.prompt(f"Password for {email}", hide_input=True, err=True)
     jwt = login_jwt(prof.base_url, email=email, password=password)
