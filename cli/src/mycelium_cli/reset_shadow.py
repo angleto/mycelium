@@ -39,7 +39,7 @@ import json
 import os
 import tempfile
 from collections import Counter
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -187,6 +187,14 @@ class Progress:
     prompts: int = 0
     head: str | None = None
     failed: bool = False
+    #: Prompt ids recorded whose origin the transcript has not shown yet. The
+    #: entry of a prompt is written after its UserPromptSubmit hook runs
+    #: (measured on Claude Code 2.1.332, 3 of 3), so it is read at the next
+    #: prompt or at the session's end.
+    awaiting: list[str] = field(default_factory=list)
+    #: Origins read and not yet written, by prompt id. Filled by
+    #: ``read_transcript``, emptied by ``_emit_origins``.
+    origins: dict[str, str] = field(default_factory=dict)
 
 
 def _load(host_ref: str) -> Progress:
@@ -215,6 +223,7 @@ def read_transcript(path: str, progress: Progress) -> None:
         return
     if size < progress.offset:
         progress.offset, progress.calls, progress.last_message = 0, 0, None
+        progress.origins = {}
     with open(path, "rb") as f:
         f.seek(progress.offset)
         chunk = f.read()
@@ -226,7 +235,18 @@ def read_transcript(path: str, progress: Progress) -> None:
             r = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(r, dict) or r.get("type") != "assistant" or r.get("isSidechain"):
+        if not isinstance(r, dict) or r.get("isSidechain"):
+            continue
+        if r.get("type") == "user":
+            # promptSource is "typed" for what the person wrote and "system"
+            # for what the harness injected (a subagent's hand-back, a task
+            # notification). It is not a documented field: if a release drops
+            # it, prompts stay of unknown origin instead of being misread.
+            pid, source = r.get("promptId"), r.get("promptSource")
+            if isinstance(pid, str) and isinstance(source, str):
+                progress.origins[pid] = source
+            continue
+        if r.get("type") != "assistant":
             continue
         msg = r.get("message")
         if not isinstance(msg, dict):
@@ -260,6 +280,20 @@ def _append(record: dict[str, Any]) -> None:
         os.replace(p, p.with_suffix(".jsonl.1"))
     with p.open("a", encoding="utf-8") as f:
         f.write(json.dumps(record, separators=(",", ":")) + "\n")
+
+
+def _emit_origins(base: dict[str, Any], progress: Progress) -> None:
+    """Write the origin of every awaited prompt the transcript has shown,
+    and forget the origins of prompts that were never recorded."""
+    still: list[str] = []
+    for pid in progress.awaiting:
+        source = progress.origins.get(pid)
+        if source is None:
+            still.append(pid)
+        else:
+            _append({**base, "event": "origin", "prompt_id": pid, "source": source})
+    progress.awaiting = still
+    progress.origins = {}
 
 
 def _now() -> str:
@@ -312,6 +346,7 @@ def observe(event: str, payload: dict[str, Any]) -> None:
         transcript = str(payload.get("transcript_path") or "")
         if transcript:
             read_transcript(transcript, progress)
+        _emit_origins(base, progress)
         head = agent_host._git(cwd, "rev-parse", "HEAD")
         head_moved = progress.head is not None and head is not None and head != progress.head
         progress.prompts += 1
@@ -330,6 +365,9 @@ def observe(event: str, payload: dict[str, Any]) -> None:
                 "context": progress.context,
                 "calls": progress.calls,
                 "prompts": progress.prompts,
+                # An opaque id, not text: it joins this record to the origin
+                # read from the transcript later.
+                "prompt_id": str(payload.get("prompt_id") or "") or None,
                 "head_moved": head_moved,
                 "after_failure": progress.failed,
                 "recommended": rec.action.value if rec else None,
@@ -340,6 +378,8 @@ def observe(event: str, payload: dict[str, Any]) -> None:
         )
         progress.head = head or progress.head
         progress.failed = False
+        if payload.get("prompt_id"):
+            progress.awaiting.append(str(payload["prompt_id"]))
         _save(ref, progress)
     elif event in ("PostToolUseFailure", "StopFailure"):
         progress = _load(ref)
@@ -357,6 +397,11 @@ def observe(event: str, payload: dict[str, Any]) -> None:
         # The reason is the only place a /clear is seen from the session it
         # ends: Claude Code gives the cleared session a new id, so its
         # SessionStart (source "clear") lands on the next session, not this one.
+        progress = _load(ref)
+        transcript = str(payload.get("transcript_path") or "")
+        if transcript and progress.awaiting:
+            read_transcript(transcript, progress)
+            _emit_origins(base, progress)
         _append({**base, "event": "session_end", "reason": str(payload.get("reason") or "")})
         _session_path(ref).unlink(missing_ok=True)
 
@@ -391,7 +436,14 @@ def _done_after(events: list[dict[str, Any]]) -> str:
 def summary(lines: list[str]) -> dict[str, Any]:
     """Recommended against done, per basis, over the prompts of the log.
 
-    The last prompt of a session still open has no "done" yet, and is
+    A decision point is a prompt the person wrote. A prompt the harness
+    injected (origin "system": a subagent's hand-back, a task notification)
+    is not one: what follows it belongs to the person's prompt before it.
+    A prompt whose origin was never read (recorded before origins were, or
+    in a session killed before its end) is kept as a decision point and
+    counted as of unknown origin.
+
+    The last decision of a session still open has no "done" yet, and is
     counted as pending rather than as continued. A prompt with no model is
     one before the session's first model call: there is no history to keep
     or compact and nothing was recommended, so it is counted as unobserved
@@ -408,17 +460,33 @@ def summary(lines: list[str]) -> dict[str, Any]:
     pending = 0
     prompts = 0
     unobserved = 0
+    injected = 0
+    origin_unknown = 0
     for records in by_session.values():
-        idx = [i for i, r in enumerate(records) if r.get("event") == "prompt"]
-        for n, i in enumerate(idx):
+        origin = {
+            str(r.get("prompt_id")): str(r.get("source"))
+            for r in records
+            if r.get("event") == "origin"
+        }
+        decisions: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
+        for r in records:
+            if r.get("event") == "prompt":
+                source = origin.get(str(r.get("prompt_id")))
+                if source is not None and source != "typed":
+                    injected += 1
+                    continue
+                if source is None:
+                    origin_unknown += 1
+                decisions.append((r, []))
+            elif r.get("event") != "origin" and decisions:
+                decisions[-1][1].append(r)
+        for n, (rec, tail) in enumerate(decisions):
             prompts += 1
-            rec = records[i]
             if rec.get("model") is None:
                 unobserved += 1
                 continue
-            nxt = idx[n + 1] if n + 1 < len(idx) else None
-            tail = records[i + 1 : nxt] if nxt is not None else records[i + 1 :]
-            if nxt is None and not any(e.get("event") == "session_end" for e in tail):
+            last = n + 1 == len(decisions)
+            if last and not any(e.get("event") == "session_end" for e in tail):
                 pending += 1
                 continue
             pairs[(str(rec.get("basis")), str(rec.get("recommended")), _done_after(tail))] += 1
@@ -426,6 +494,8 @@ def summary(lines: list[str]) -> dict[str, Any]:
         "prompts": prompts,
         "pending": pending,
         "unobserved": unobserved,
+        "injected": injected,
+        "origin_unknown": origin_unknown,
         "sessions": len(by_session),
         "pairs": [
             {"basis": b, "recommended": r, "done": d, "count": c}

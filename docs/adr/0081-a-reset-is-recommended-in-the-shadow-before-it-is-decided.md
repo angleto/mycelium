@@ -109,6 +109,17 @@ before the attention report, in its own `try`. What it records per event:
 A prompt before the session's first model call has no model and nothing to
 keep or compact; the summary counts it apart and pairs it with nothing.
 
+UserPromptSubmit also fires for turns the harness injects, a subagent's
+hand-back or a task notification, which are not decisions. Its payload does
+not say which a prompt is; the transcript does, in `promptSource` (`typed`
+or `system`) on the entry whose `promptId` is the payload's `prompt_id`. That
+entry is written after the hook runs (3 of 3 on Claude Code 2.1.332), so the
+recorder keeps the prompt id, an opaque UUID, and writes an `origin` record
+at the next prompt or at `SessionEnd`. The summary keeps only typed prompts
+as decisions. `promptSource` is not documented: if it disappears, prompts
+count as of unknown origin, never as misread. Reading the prompt's text was
+rejected: it is not a contract either, and the shadow reads no text.
+
 `install-hooks` now also adds `PreCompact`, async, because only its payload
 tells a manual compaction from an automatic one, and `PostToolUseFailure`,
 which Claude Code fires instead of `PostToolUse` when a tool call fails. The

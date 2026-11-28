@@ -681,7 +681,15 @@ def shadow_status() -> None:
 def shadow_summary() -> None:
     """What the rule recommended against what each session then did.
 
-    One row per combination, counting prompts. basis says how the
+    One row per combination, counting the prompts you wrote. A turn the
+    harness injects (a subagent's hand-back, a task notification) is not a
+    decision: it is left out and counted, and what follows it belongs to your
+    prompt before it. Its origin is read from the transcript at the next
+    prompt or at the session's end, so a prompt whose origin was never read
+    (an older record, a session killed before its end) is kept and counted
+    as of unknown origin.
+
+    basis says how the
     recommendation was reached: cost_quality_null (the model's quality terms
     were measured and are not distinguishable from zero, so cost decides),
     cost_quality_unmeasured (they were never measured for it, so cost decides
@@ -709,7 +717,9 @@ def shadow_summary() -> None:
     out().print(
         f"{s['prompts']} prompts in {s['sessions']} sessions, "
         f"{s['pending']} still waiting for what the session does next, "
-        f"{s['unobserved']} before any model call."
+        f"{s['unobserved']} before any model call, "
+        f"{s['origin_unknown']} of unknown origin; "
+        f"{s['injected']} turns injected by the harness left out."
     )
     table = Table("basis", "recommended", "done", "count")
     for p in s["pairs"]:

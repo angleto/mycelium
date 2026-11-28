@@ -536,3 +536,85 @@ def test_the_summary_help_names_every_basis() -> None:
     text = " ".join((session_cmd.shadow_summary.__doc__ or "").split())
     missing = [b.value for b in Basis if b.value not in text]
     assert not missing, missing
+
+
+def _user(prompt_id: str, source: str) -> str:
+    # The transcript shape of Claude Code 2.1.332: a prompt's entry carries
+    # promptId (the hook payload's prompt_id) and promptSource.
+    return json.dumps(
+        {"type": "user", "isSidechain": False, "promptId": prompt_id, "promptSource": source}
+    )
+
+
+def test_a_prompt_s_origin_is_read_at_the_next_prompt_and_at_the_end(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _turn_on(project)
+    monkeypatch.setattr(sync, "logged_in", lambda: False)
+    transcript = tmp_path / "t.jsonl"
+    transcript.write_text("")
+
+    def prompt(pid: str) -> None:
+        payload = {
+            "hook_event_name": "UserPromptSubmit",
+            "session_id": "s-1",
+            "cwd": str(project),
+            "transcript_path": str(transcript),
+            "prompt_id": pid,
+        }
+        assert _hook(payload, monkeypatch) == 0
+
+    prompt("p1")  # its entry is not in the transcript yet, as measured
+    with transcript.open("a") as f:
+        f.write(_user("p1", "typed") + "\n" + _assistant("m1", 60_000) + "\n")
+    prompt("p2")
+    with transcript.open("a") as f:
+        f.write(_user("p2", "system") + "\n" + _assistant("m2", 61_000) + "\n")
+    _hook(
+        {
+            "hook_event_name": "SessionEnd",
+            "session_id": "s-1",
+            "cwd": str(project),
+            "transcript_path": str(transcript),
+            "reason": "other",
+        },
+        monkeypatch,
+    )
+    origins = [(r["prompt_id"], r["source"]) for r in _records() if r["event"] == "origin"]
+    assert origins == [("p1", "typed"), ("p2", "system")]
+    assert [r["prompt_id"] for r in _records() if r["event"] == "prompt"] == ["p1", "p2"]
+
+
+def test_what_follows_an_injected_turn_belongs_to_the_person_s_prompt() -> None:
+    lines = [
+        _line(event="prompt", model="m", basis="b", recommended="compact", prompt_id="a"),
+        _line(event="origin", prompt_id="a", source="typed"),
+        _line(event="prompt", model="m", basis="b", recommended="continue", prompt_id="h"),
+        _line(event="origin", prompt_id="h", source="system"),
+        _line(event="compact", trigger="manual"),
+        _line(event="prompt", model="m", basis="b", recommended="continue", prompt_id="c"),
+        _line(event="session_end", reason="other"),
+    ]
+    s = reset_shadow.summary(lines)
+    assert s["injected"] == 1 and s["origin_unknown"] == 1 and s["prompts"] == 2
+    pairs = {(p["recommended"], p["done"]): p["count"] for p in s["pairs"]}
+    assert pairs == {("compact", "compact_manual"): 1, ("continue", "ended"): 1}
+
+
+def test_an_origin_not_yet_written_is_still_awaited_at_the_next_read(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _turn_on(project)
+    monkeypatch.setattr(sync, "logged_in", lambda: False)
+    transcript = tmp_path / "t.jsonl"
+    transcript.write_text("")
+    base = {"session_id": "s-1", "cwd": str(project), "transcript_path": str(transcript)}
+    for pid in ("p1", "p2"):
+        assert (
+            _hook({**base, "hook_event_name": "UserPromptSubmit", "prompt_id": pid}, monkeypatch)
+            == 0
+        )
+    transcript.write_text(_user("p1", "typed") + "\n" + _user("p2", "typed") + "\n")
+    _hook({**base, "hook_event_name": "SessionEnd", "reason": "other"}, monkeypatch)
+    origins = [r["prompt_id"] for r in _records() if r["event"] == "origin"]
+    assert origins == ["p1", "p2"]

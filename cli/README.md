@@ -183,7 +183,12 @@ with its cost margin, and the project's name. To erase what was recorded,
 delete `log.jsonl` and `log.jsonl.1` in that directory; `status` prints the
 exact path.
 
-`summary` counts prompts by three columns. `basis` is how the
+`summary` counts the prompts you wrote by three columns. A turn the harness
+injects (a subagent's hand-back, a task notification) is not a decision: it
+is left out and counted, and what follows it belongs to your prompt before
+it. Its origin is read from the transcript at the next prompt or at the
+session's end; a prompt whose origin was never read is kept and counted as
+of unknown origin. `basis` is how the
 recommendation was reached: `cost_quality_null` (the model's quality terms
 were measured and are not distinguishable from zero, so cost decides) or
 `cost_quality_unmeasured` (never measured, so cost decides and the quality
