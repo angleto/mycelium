@@ -146,6 +146,12 @@ const CORPUS: Record<string, string> = {
   'lazy for the inner blockquote only': '> > a $x\n> y$ b',
   'lazy for the inner blockquote, in a list item': '- > a $x +\n  y$ b',
   'lazy for the inner list item, in a blockquote': '> - a $x +\n> y$ b',
+  // The indentation a lazy line has before the missing `>` is content.
+  'lazy line with indent where a > is missing': '> a $x +\n  y$ b',
+  'lazy line with a tab where a > is missing': '> a $x +\n\ty$ b',
+  'tab after spaces as list continuation': '- a $x +\n \ty$ b',
+  'tab in a nested list item': '- - a $x +\n\t\ty$ b',
+  'tab short of a list item indent': '1.  a $x +\n\ty$ b',
   'tab after the quote marker': '>\ta $x +\n>\ty$ b',
   'tab as list continuation indent': '- a $x +\n\ty$ b',
   'tabs in nested blockquotes': '>\t> a $x +\n>\t> y$ b',
