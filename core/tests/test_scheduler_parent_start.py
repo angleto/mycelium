@@ -368,3 +368,33 @@ async def test_a_parent_that_misses_its_due_date_is_counted() -> None:
     assert r.due_margin_minutes == slack_minutes(due, r.scheduled_end)
     assert r.due_margin_minutes is not None and r.due_margin_minutes < 0
     assert summary.due_missed_count == 1
+
+
+async def test_a_parent_reads_its_lower_bound_and_slack_on_its_finish() -> None:
+    """U has no estimate and is finish-to-finish into Epic, whose only
+    subtask C (2 h) is estimated; Y (person 2, 8 h) is finish-to-finish into
+    Epic too. Epic's end is a lower bound because of U, which bounds only its
+    finish, and its slack is its span's (0, it ends the plan with Y), not
+    its subtask's (C could slip to 18:00).
+
+    Seen passing two mutations in the fifth verification of 27dc7e68: the
+    lower-bound flag read from the parent's first node only, and the slack
+    taken as the least of its subtasks'.
+    """
+    org, p1, p2 = await _two_people("PS-LBS")
+    async with tenant_session(str(org), str(p1)) as s:
+        u = await _task(s, org, p1, "U", None, p1)
+        y = await _task(s, org, p1, "Y", 8, p2)
+        epic = await _task(s, org, p1, "Epic", None, p1)
+        c = await _task(s, org, p1, "C", 2, p1, parent_task_id=epic)
+        await _dep(s, org, p1, u, epic, DependencyType.FF)
+        await _dep(s, org, p1, y, epic, DependencyType.FF)
+        await sch.recompute(s, org_id=org, actor_id=p1, as_of=_AS_OF)
+        rows = {r.task_id: r for r in await sch.list_schedule(s, org_id=org)}
+
+    r = rows[epic]
+    assert rows[u].estimate_missing
+    assert not rows[c].dates_lower_bound
+    assert r.dates_lower_bound
+    assert r.slack_minutes == slack_minutes(r.lf, r.ef) == 0
+    assert rows[c].slack_minutes is not None and rows[c].slack_minutes > 0
