@@ -4,6 +4,7 @@ import { defaultKeymap, history, historyKeymap } from '@codemirror/commands'
 import { commonmarkLanguage, markdown } from '@codemirror/lang-markdown'
 import { GFM } from '@lezer/markdown'
 import { lineSepFor } from './lineSep'
+import { inlineMath } from './inlineMath'
 import { attachmentRetain } from './attachmentRetain'
 import { tableKeymap } from './tableCommands'
 import { markdownCompletion } from './completion'
@@ -60,7 +61,15 @@ export function markdownSourceExtensions(opts: SourceOptions): Extension[] {
     // ``completeHTMLTags: false`` for the same reason: only ``<sub>`` and
     // ``<sup>`` are interpreted anywhere in Mycelium, so completing arbitrary
     // HTML tags would be an invitation to write text that stays literal.
-    markdown({ base: commonmarkLanguage, extensions: [GFM], completeHTMLTags: false }),
+    //
+    // ``inlineMath`` is the one addition, and for the opposite reason: the
+    // reader DOES typeset ``$x$`` (remark-math), so an editor that did not
+    // parse it would show raw TeX where the reader shows a formula.
+    markdown({
+      base: commonmarkLanguage,
+      extensions: [GFM, inlineMath],
+      completeHTMLTags: false,
+    }),
     // The presentation: which preview layers exist, and which typography.
     // Purely decorative in both configurations -- neither dispatches a
     // document change, so the bytes are the same in either, which is what

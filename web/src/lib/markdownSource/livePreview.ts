@@ -170,6 +170,11 @@ function buildDecorations(
       from,
       to,
       enter: (node) => {
+        // Maths is drawn by its own layers (inlineMathPreview.ts for `$x$`,
+        // blockPreview.ts for `$$` blocks). Never descend: what is inside is
+        // TeX, and an emphasis or link this layer found in it would be
+        // styling the formula's source.
+        if (node.name === 'InlineMath' || node.name === 'MathBlock') return false
         const cls = HEADING_LINE[node.name]
         if (cls) {
           // A setext heading's underline is FOLDED AWAY by the block layer

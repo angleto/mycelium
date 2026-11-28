@@ -25,6 +25,11 @@ LaTeX via KaTeX is the only syntax that produces real formulae. `<sub>` and
 `<sup>` are the cheap option for light notation inside prose, and they
 round-trip through the visual editor.
 
+A single `$` delimits maths exactly as a backtick delimits code: an opening run
+of dollars closes at the next run of the same length, whatever is between, so
+`costs $5 and $6` is a formula `5 and ` in both views. Write `\$` for a literal
+dollar. Both views apply this one rule, and a test holds them to it.
+
 Not supported, by decision: Pandoc's `^superscript^` and `~subscript~`. A
 single `~` collides with GFM strikethrough, and the notation is niche.
 
@@ -162,6 +167,14 @@ Honest limits, so you do not have to find them by trial:
   Enter in a text editor. Type the next `- ` yourself.
 - **You cannot type inside a rendered table, diagram or formula.** Click it,
   edit the markdown that appears, click away.
+- **An inline formula `$ … $` is typeset in place**, also when it wraps across
+  a line break, and shows its TeX while the caret is in it.
+- **A `$$` block inside a blockquote or a list item is not previewed** as a
+  display formula in the editor (the read view typesets it); its TeX stays
+  visible. That is the block layer's scanner, task de75defd.
+- **A line holding only `$$ … $$` is a display formula in the editor and an
+  inline one in the read view.** Put `$$` on lines of their own for a display
+  formula that both views agree on. Which of the two is right is task de75defd.
 - **There is no HTML-to-markdown paste, and there will not be one.** The
   clipboard is read as plain text in both views, so a table copied from a
   browser arrives as tab-separated text. A converter is a serializer, and this

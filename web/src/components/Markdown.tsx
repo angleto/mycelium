@@ -1,8 +1,5 @@
 import Markdown from 'react-markdown'
 import type { Components } from 'react-markdown'
-import remarkGfm from 'remark-gfm'
-import remarkMath from 'remark-math'
-import rehypeKatex from 'rehype-katex'
 import { Link } from 'react-router-dom'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -18,7 +15,7 @@ import {
   type TaskMentionInfo,
 } from '../lib/taskMentionCache'
 import { isPrefixCandidate } from '../lib/prefixLookup'
-import { remarkSubSup } from '../lib/remarkSubSup'
+import { readViewRehypePlugins, readViewRemarkPlugins } from '../lib/readViewPlugins'
 import { PrefixMentionChip } from './PrefixMentionChip'
 import { Mermaid } from './Mermaid'
 
@@ -480,8 +477,8 @@ export function MarkdownView({
     <div className="md">
       <Markdown
         components={components}
-        remarkPlugins={[remarkGfm, remarkMath, remarkSubSup]}
-        rehypePlugins={[rehypeKatex]}
+        remarkPlugins={readViewRemarkPlugins}
+        rehypePlugins={readViewRehypePlugins}
       >
         {text}
       </Markdown>

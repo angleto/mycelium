@@ -392,3 +392,65 @@ describe('a task marker is drawn as the checkbox it is', () => {
     expect(rendered(view)).toBe(src)
   })
 })
+
+describe('inline maths (task 698a3cf9)', () => {
+  // Before this layer typeset `$...$`, the rendered view showed it as raw TeX
+  // while the read view showed a formula. The spans themselves are held to
+  // the read view by inlineMath.test.ts; these tests are about drawing them.
+
+  const inlineFormulas = (view: EditorView) =>
+    view.contentDOM.querySelectorAll('.cm-md-math-inline .katex').length
+
+  it('typesets an inline formula and leaves the document as written', () => {
+    const src = 'la soglia $c \\le f_1/f_2$ e poi $k^\\ast$ qui\n'
+    const view = open(src)
+    expect(view.state.doc.toString()).toBe(src)
+    expect(inlineFormulas(view)).toBe(2)
+    expect(rendered(view)).not.toContain('$')
+  })
+
+  it('shows the source of the formula the caret is in, and only that one', () => {
+    const src = 'a $x^2$ b $y$ c\n'
+    const view = open(src)
+    putCaret(view, src.indexOf('x'))
+    expect(view.state.doc.toString()).toBe(src)
+    expect(rendered(view)).toContain('$x^2$')
+    expect(inlineFormulas(view)).toBe(1)
+  })
+
+  it('typesets a formula that wraps a line break, as one inline formula', () => {
+    const src = 'a $x +\ny$ b\n'
+    const view = open(src)
+    expect(view.state.doc.toString()).toBe(src)
+    expect(inlineFormulas(view)).toBe(1)
+    expect(rendered(view)).not.toContain('$')
+  })
+
+  it('draws an inline formula as a span, so it flows with the text', () => {
+    const view = open('a $x$ b\n')
+    const widget = view.contentDOM.querySelector('.cm-md-math-inline')
+    expect(widget?.tagName).toBe('SPAN')
+    expect(widget?.querySelector('.katex-display')).toBeNull()
+  })
+
+  it('does not typeset the alt text of an image', () => {
+    const src = '![a $x$ b](https://example.org/i.png)\n'
+    const view = open(src)
+    expect(inlineFormulas(view)).toBe(0)
+  })
+
+  it('does not draw a $$ block a second time as inline maths', () => {
+    const src = 'prima\n\n$$\nA(k) = F(k)\\,s(k)\n$$\n\ndopo $y$\n'
+    const view = open(src)
+    expect(view.state.doc.toString()).toBe(src)
+    expect(view.contentDOM.querySelectorAll('.cm-md-math .katex').length).toBe(1)
+    expect(inlineFormulas(view)).toBe(1)
+  })
+
+  it('is not installed in source mode', () => {
+    const src = 'a $x$ b\n'
+    const view = open(src, 'source')
+    expect(inlineFormulas(view)).toBe(0)
+    expect(rendered(view)).toContain('a $x$ b')
+  })
+})
