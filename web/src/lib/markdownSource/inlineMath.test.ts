@@ -24,6 +24,16 @@ import { readViewRemarkPlugins } from '../readViewPlugins'
 // after the opening `$`), "space padding stripped once" and "only spaces"
 // fail. The corpus therefore separates the two rules, not just maths from no
 // maths.
+//
+// Second round (2026-11-28, after the independent pre-merge review of 19301918
+// found an image alt, a quoted $$ block and two surviving mutants), each
+// guard seen failing on its own mutant: padding stripped by trim() fails "two
+// spaces of padding"; no Image exclusion fails the alt case; no MathBlock
+// construct fails the two quoted-block cases; container depth ignored fails
+// "a lazy line ends..." and "an unclosed $$ block..."; no prefix stripping
+// fails 7 "wrapped" cases; no endLeaf fails "a $$ block interrupts a paragraph
+// in a blockquote" (the top-level twin is masked by the blockScan exclusion);
+// an inline widget built as a div fails the span test in livePreview.test.ts.
 
 type Span = { from: number; to: number; tex: string }
 
@@ -99,6 +109,31 @@ const CORPUS: Record<string, string> = {
   heading: '## Title with $x$\n\ntext',
   'display block is not inline': 'before\n\n$$\nA(k) = F(k)\\,s(k)\n$$\n\nafter $y$',
   'two formulas adjacent': '$a$$b$',
+  // trim() would strip both spaces on each side; micromark strips one.
+  'two spaces of padding': 'a $  x  $ b',
+  // An image's alt is plain text in the read view.
+  'maths in an image alt is not maths': '![a $x$ b](https://example.org/i.png) and $y$',
+  // Inside a blockquote: a $$ block is display maths, not an inline span.
+  'a $$ block in a blockquote': '> $$\n> x\n> $$\n\nafter $y$',
+  'a lazy line ends a $$ block in a blockquote': '> $$\n> x\nlazy $y$ here',
+  'an unclosed $$ block runs to the end of its blockquote': '> $$\n> a $x$ b\n\nout $y$',
+  'a $$ block in a list item': '- item\n\n  $$\n  x\n  $$\n\n- next $y$',
+  'a $$ block interrupts a paragraph': 'para $a$\n$$\nx $b$\n$$\nafter $c$',
+  // In a blockquote, where the block layer's scanner does not look, so only the
+  // MathBlock construct can end the paragraph.
+  'a $$ block interrupts a paragraph in a blockquote': '> para $a$\n> $$\n> x $b$ y\n> $$\n> after $c$',
+  'a $$ fence with meta': '$$ meta\nx\n$$\n\n$y$',
+  'a fence whose meta holds a $ is not a fence': 'a\n$$ b $c$\nd',
+  // Inline maths that wraps a line break, and the prefixes micromark drops.
+  'wrapped, plain paragraph': 'a $x +\n   y$ b',
+  'wrapped, in a blockquote': '> a $x +\n> y$ b',
+  'wrapped, in a nested blockquote': '> > a $x +\n> > y$ b',
+  'wrapped, in a list item': '- a $x +\n  y$ b',
+  'wrapped, padding is a line break': 'a $\nx\n$ b',
+  'wrapped, list item in a blockquote': '> - a $x +\n>   y$ b',
+  'wrapped, blockquote in a list item': '- > a $x +\n  > y$ b',
+  'wrapped, extra indent kept in a list item': '- a $x +\n      y$ b',
+  'wrapped, ordered list with a wide marker': '10. a $x +\n    y$ b',
 }
 
 // Known disagreements, each with the task that resolves it. The assertion is

@@ -418,10 +418,24 @@ describe('inline maths (task 698a3cf9)', () => {
     expect(inlineFormulas(view)).toBe(1)
   })
 
-  it('leaves a formula that wraps a line break as source', () => {
-    const src = 'a $x\ny$ b\n'
+  it('typesets a formula that wraps a line break, as one inline formula', () => {
+    const src = 'a $x +\ny$ b\n'
     const view = open(src)
     expect(view.state.doc.toString()).toBe(src)
+    expect(inlineFormulas(view)).toBe(1)
+    expect(rendered(view)).not.toContain('$')
+  })
+
+  it('draws an inline formula as a span, so it flows with the text', () => {
+    const view = open('a $x$ b\n')
+    const widget = view.contentDOM.querySelector('.cm-md-math-inline')
+    expect(widget?.tagName).toBe('SPAN')
+    expect(widget?.querySelector('.katex-display')).toBeNull()
+  })
+
+  it('does not typeset the alt text of an image', () => {
+    const src = '![a $x$ b](https://example.org/i.png)\n'
+    const view = open(src)
     expect(inlineFormulas(view)).toBe(0)
   })
 

@@ -1,6 +1,7 @@
 import { Compartment, type Extension } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
 import { blockPreview } from './blockPreview'
+import { inlineMathPreview } from './inlineMathPreview'
 import { livePreview } from './livePreview'
 import { sourceTheme, visualTheme } from './theme'
 import type { ImageUploadParent } from '../imageUpload'
@@ -44,7 +45,12 @@ export type PresentationOptions = {
 /** The layers and the theme one mode installs. */
 export function presentationFor(mode: MarkdownMode, opts: PresentationOptions = {}): Extension {
   if (mode === 'source') return [sourceTheme]
-  return [livePreview({ getParent: opts.getParent }), blockPreview(), visualTheme]
+  return [
+    livePreview({ getParent: opts.getParent }),
+    blockPreview(),
+    inlineMathPreview(),
+    visualTheme,
+  ]
 }
 
 /**

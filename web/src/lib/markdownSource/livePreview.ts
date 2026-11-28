@@ -10,8 +10,7 @@ import {
 import type { SyntaxNodeRef } from '@lezer/common'
 import { overlaps, revealedRanges } from './reveal'
 import { isInlineLink } from './commands'
-import { ImageWidget, MathWidget, parseImageEmbed, TaskBoxWidget } from './widgets'
-import { inlineMathSpans } from './inlineMath'
+import { ImageWidget, parseImageEmbed, TaskBoxWidget } from './widgets'
 import type { ImageUploadParent } from '../imageUpload'
 
 // Live preview: markdown that LOOKS rendered while the document stays the
@@ -167,36 +166,15 @@ function buildDecorations(
   // guaranteed to exist there, so asking outside would silently produce a
   // half-decorated document that changes as parsing catches up.
   for (const { from, to } of view.visibleRanges) {
-    // The inline formulas of this range, as decided in ONE place
-    // (inlineMath.ts): the read view and this layer must typeset the same
-    // spans, and the agreement test checks exactly this function.
-    const formulas = new Map(inlineMathSpans(state, from, to).map((f) => [f.from, f]))
     syntaxTree(state).iterate({
       from,
       to,
       enter: (node) => {
-        if (node.name === 'InlineMath') {
-          // Never descend: a decoration inside a replaced range makes
-          // CodeMirror refuse the whole set.
-          const formula = formulas.get(node.from)
-          // Not in the map: part of a `$$` block, which the block layer draws.
-          if (!formula || formula.to !== node.to) return false
-          // The caret is in it: the source, so the TeX is what you edit.
-          if (overlaps(revealed, node.from, node.to)) return false
-          // A formula that spans a line break stays source here. A plugin may
-          // not replace a line break (CodeMirror refuses it, see the block
-          // layer), and moving inline maths into the block StateField would
-          // rebuild the block layer for every formula to serve the rare one
-          // that wraps. The read view does typeset it.
-          if (state.doc.lineAt(node.from).number !== state.doc.lineAt(node.to).number) return false
-          out.push(
-            Decoration.replace({ widget: new MathWidget(formula.tex, true, false) }).range(
-              node.from,
-              node.to,
-            ),
-          )
-          return false
-        }
+        // Maths is drawn by its own layers (inlineMathPreview.ts for `$x$`,
+        // blockPreview.ts for `$$` blocks). Never descend: what is inside is
+        // TeX, and an emphasis or link this layer found in it would be
+        // styling the formula's source.
+        if (node.name === 'InlineMath' || node.name === 'MathBlock') return false
         const cls = HEADING_LINE[node.name]
         if (cls) {
           // A setext heading's underline is FOLDED AWAY by the block layer

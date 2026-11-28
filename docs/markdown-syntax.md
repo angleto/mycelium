@@ -167,10 +167,11 @@ Honest limits, so you do not have to find them by trial:
   Enter in a text editor. Type the next `- ` yourself.
 - **You cannot type inside a rendered table, diagram or formula.** Click it,
   edit the markdown that appears, click away.
-- **An inline formula `$ … $` is typeset in place**, and shows its TeX while the
-  caret is in it. One that wraps across a line break stays TeX in the editor
-  (the read view typesets it): the editor cannot replace a line break with a
-  formula without rebuilding its block layer at every keystroke.
+- **An inline formula `$ … $` is typeset in place**, also when it wraps across
+  a line break, and shows its TeX while the caret is in it.
+- **A `$$` block inside a blockquote or a list item is not previewed** as a
+  display formula in the editor (the read view typesets it); its TeX stays
+  visible. That is the block layer's scanner, task de75defd.
 - **A line holding only `$$ … $$` is a display formula in the editor and an
   inline one in the read view.** Put `$$` on lines of their own for a display
   formula that both views agree on. Which of the two is right is task de75defd.
