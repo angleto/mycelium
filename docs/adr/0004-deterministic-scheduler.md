@@ -79,9 +79,13 @@ mean what a reader takes them to mean:
   into it hold its start, FF and SF into it hold its finish, FS and FF out
   of it read its finish, SS and SF out of it read its start. On a parent,
   SNET and MSO hold the start of the span; MFO and a manual pin are not
-  applied, since its dates are its subtasks'. Its leveled window is the
-  span of its subtasks' placements and its projected cost is 0 (the cost
-  is its subtasks').
+  applied, since its dates are its subtasks'. Its leveled window starts
+  where its first subtask is placed and ends where its finish node is:
+  after its last subtask, and no earlier than an FF or SF into it allows.
+  Its due margin is measured on that end. Until 2026-11-28 the window
+  ended with the last subtask, so an FF or SF into the parent left its
+  row ending before its own CPM finish, with a met date beside a negative
+  slack. Its projected cost is 0 (the cost is its subtasks').
 - **A dependency that contradicts the structure is left out and counted.**
   One between a task and its own ancestor, or a chain that leaves a span
   and comes back into it, is not a cycle in the dependency graph, so the

@@ -1501,7 +1501,12 @@ class Scheduler:
                 ls = min(first_cal.snap_forward(span_first.ls), *(x.ls for x in leaves))
                 ef, lf = span_finish.ef, span_finish.lf
                 ss = min(sched[x.task.id][0] for x in leaves)
-                se = max(sched[x.task.id][1] for x in leaves)
+                # The span ends where its finish node was placed: after
+                # every subtask (FF 0 from each), and no earlier than an FF
+                # or SF into the parent allows. The latest subtask alone
+                # ended it before its own CPM finish and measured the due
+                # margin there.
+                se = span_finish.se
                 terminal = t.state_id in terminal_state_ids
                 margin = _due_margin(t, se, terminal)
                 row = Schedule(

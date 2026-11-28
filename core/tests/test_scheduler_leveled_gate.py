@@ -287,3 +287,48 @@ async def test_waiting_work_leaves_the_free_morning_to_other_work() -> None:
     assert _loc(rows[b.id].scheduled_start) == (1, 13, 11, 0)
     assert _loc(rows[c.id].scheduled_start) == (1, 12, 9, 0)
     assert _loc(rows[c.id].scheduled_end) == (1, 12, 11, 0)
+
+
+async def test_a_persons_finish_to_finish_holds_the_finish_not_the_start() -> None:
+    """A (person 1, 2 h) waits behind 8 h of more important work and ends on
+    Tuesday at 11:00; B (person 2, 4 h) is finish-to-finish after A. B ends
+    no earlier than A, and may start before A ends.
+
+    Seen passing a mutation that read a person's FF bound as a start bound
+    (B starting at Tuesday 11:00), in the fourth verification of 27dc7e68.
+    """
+    org, p1, p2 = await _two_people("FF-P")
+    async with tenant_session(str(org), str(p1)) as s:
+        await tasks.create_task(
+            s,
+            org_id=org,
+            actor_id=p1,
+            title="Person 1 first",
+            importance=1,
+            urgency=1,
+            estimate_effort_h=Decimal(8),
+            assignee_ids=[p1],
+        )
+        a = await tasks.create_task(
+            s, org_id=org, actor_id=p1, title="A", estimate_effort_h=Decimal(2), assignee_ids=[p1]
+        )
+        b = await tasks.create_task(
+            s, org_id=org, actor_id=p1, title="B", estimate_effort_h=Decimal(4), assignee_ids=[p2]
+        )
+        await deps.add_dependency(
+            s,
+            org_id=org,
+            actor_id=p1,
+            predecessor_id=a.id,
+            successor_id=b.id,
+            type=DependencyType.FF,
+        )
+        await sch.recompute(s, org_id=org, actor_id=p1, as_of=_AS_OF)
+        rows = {r.task_id: r for r in await sch.list_schedule(s, org_id=org)}
+
+    r_a, r_b = rows[a.id], rows[b.id]
+    assert _loc(r_a.scheduled_end) == (1, 13, 11, 0)
+    assert r_a.scheduled_end is not None and r_b.scheduled_end is not None
+    assert r_b.scheduled_start is not None
+    assert r_b.scheduled_end >= r_a.scheduled_end
+    assert r_b.scheduled_start < r_a.scheduled_end

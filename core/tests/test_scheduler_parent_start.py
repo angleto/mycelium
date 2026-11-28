@@ -295,3 +295,76 @@ async def test_the_due_margin_is_measured_on_the_leveled_finish() -> None:
     assert r.scheduled_end is not None
     assert r.due_margin_minutes == slack_minutes(due, r.scheduled_end)
     assert r.due_margin_minutes is not None and r.due_margin_minutes < 0
+
+
+async def test_finish_to_finish_into_a_parent_holds_its_leveled_finish_and_due() -> None:
+    """Y (person 2, 8 h) is finish-to-finish into Epic, due Monday 13:00,
+    whose only subtask C (person 1, 2 h) ends at 11:00: Epic ends with Y at
+    18:00 in the leveled plan too, misses its date by 5 h, and is counted.
+
+    Seen failing on 59bf24ed (task 27dc7e68, fourth verification): the
+    parent's row took its end from its latest subtask, so it ended at 11:00,
+    before its own CPM finish, with a margin of +120 beside a slack of -300
+    and no date counted as missed.
+    """
+    org, p1, p2 = await _two_people("PS-FFL")
+    due = dt.datetime(2026, 1, 12, 12, 0, tzinfo=dt.UTC)
+    async with tenant_session(str(org), str(p1)) as s:
+        y = await _task(s, org, p1, "Y", 8, p2)
+        epic = await _task(s, org, p1, "Epic", None, p1, due_date=due)
+        c = await _task(s, org, p1, "C", 2, p1, parent_task_id=epic)
+        await _dep(s, org, p1, y, epic, DependencyType.FF)
+        summary = await sch.recompute(s, org_id=org, actor_id=p1, as_of=_AS_OF)
+        rows = {r.task_id: r for r in await sch.list_schedule(s, org_id=org)}
+
+    r = rows[epic]
+    assert _loc(rows[c].scheduled_end) == (1, 12, 11, 0)
+    assert r.scheduled_end == rows[y].scheduled_end
+    assert _loc(r.scheduled_end) == (1, 12, 18, 0)
+    assert r.due_margin_minutes == slack_minutes(due, r.scheduled_end) == -300
+    assert summary.due_missed_count == 1
+
+
+async def test_start_to_finish_into_a_parent_holds_its_leveled_finish() -> None:
+    """Y (person 2, 2 h) waits behind 8 h of person 2's work and starts on
+    Tuesday at 09:00; it is start-to-finish into Epic, whose only subtask C
+    ends on Monday at 11:00. Epic cannot end before Y starts.
+
+    Seen failing on 59bf24ed: Epic's row ended at Monday 11:00 with C.
+    """
+    org, p1, p2 = await _two_people("PS-SFL")
+    async with tenant_session(str(org), str(p1)) as s:
+        await _task(s, org, p1, "Before Y", 8, p2, importance=1, urgency=1)
+        y = await _task(s, org, p1, "Y", 2, p2)
+        epic = await _task(s, org, p1, "Epic", None, p1)
+        await _task(s, org, p1, "C", 2, p1, parent_task_id=epic)
+        await _dep(s, org, p1, y, epic, DependencyType.SF)
+        await sch.recompute(s, org_id=org, actor_id=p1, as_of=_AS_OF)
+        rows = {r.task_id: r for r in await sch.list_schedule(s, org_id=org)}
+
+    assert _loc(rows[y].scheduled_start) == (1, 13, 9, 0)
+    assert rows[epic].scheduled_end == rows[y].scheduled_start
+
+
+async def test_a_parent_that_misses_its_due_date_is_counted() -> None:
+    """Epic is due Monday 17:00 and its only subtask C (2 h) waits behind 8 h
+    of more important work, so it ends on Tuesday at 11:00: Epic's margin is
+    negative and the summary counts it.
+
+    Seen passing a mutation that left parents out of due_missed_count, in
+    the fourth verification of 27dc7e68.
+    """
+    org, p1, _ = await _two_people("PS-PDUE")
+    due = dt.datetime(2026, 1, 12, 16, 0, tzinfo=dt.UTC)
+    async with tenant_session(str(org), str(p1)) as s:
+        await _task(s, org, p1, "First", 8, p1, importance=1, urgency=1)
+        epic = await _task(s, org, p1, "Epic", None, p1, due_date=due)
+        await _task(s, org, p1, "C", 2, p1, parent_task_id=epic)
+        summary = await sch.recompute(s, org_id=org, actor_id=p1, as_of=_AS_OF)
+        rows = {r.task_id: r for r in await sch.list_schedule(s, org_id=org)}
+
+    r = rows[epic]
+    assert _loc(r.scheduled_end) == (1, 13, 11, 0)
+    assert r.due_margin_minutes == slack_minutes(due, r.scheduled_end)
+    assert r.due_margin_minutes is not None and r.due_margin_minutes < 0
+    assert summary.due_missed_count == 1
