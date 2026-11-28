@@ -1651,15 +1651,20 @@ class TimeStartIn(BaseModel):
     # Note entity; use ``note_id`` for the work-note link).
     memo: str | None = None
     note_id: uuid.UUID | None = None
-    # Double-play: run alongside other timers instead of replacing the
-    # serial one (e.g. parallel LLM tasks).
+    # A person's choice: run alongside their serial timer instead of
+    # replacing it. An agent's timer is parallel whatever this says.
     parallel: bool = False
+    # The worker an agent times as, required of every caller but a person
+    # and refused from a person (docs/adr/0083).
+    worker_id: uuid.UUID | None = None
 
 
 class TimeStopIn(BaseModel):
     # Stop a specific task's running timer; omit to stop the serial one.
     task_id: uuid.UUID | None = None
     memo: str | None = None
+    # An agent stops its worker's timer, and only that one.
+    worker_id: uuid.UUID | None = None
 
 
 class TimePauseIn(BaseModel):
@@ -1703,6 +1708,8 @@ class TimeEntryOut(BaseModel):
     id: uuid.UUID
     task_id: uuid.UUID
     user_id: uuid.UUID
+    # The worker an agent ran the timer as; null for the person's own time.
+    worker_id: uuid.UUID | None = None
     started_at: datetime.datetime
     ended_at: datetime.datetime | None
     duration_seconds: int | None

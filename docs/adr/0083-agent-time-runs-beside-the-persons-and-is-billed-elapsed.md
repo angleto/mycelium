@@ -41,12 +41,19 @@ Measured on 2.4 at f30f20f4:
 ### 1. The server decides who runs serial, from the caller class
 
 `start_timer` reads `caller.current`. A person, the only serial caller,
-keeps today's behaviour. Every other caller (agent, mediated, system) starts
-a parallel timer whatever `parallel` says. Such a caller cannot stop, pause,
-resume or edit an entry it did not start, and cannot add a manual entry: a
-model writing past intervals into a person's billable time is the one kind
-of entry nobody can check afterwards. The flag stays for a person who wants
-a parallel timer of their own.
+keeps today's behaviour, and the `parallel` flag stays for a person who
+wants a parallel timer of their own. Every other caller (agent, mediated,
+system) starts a parallel timer whatever `parallel` says, and only as a
+worker (section 2): mediated and system callers have none, so they start no
+timer. Such a caller stops only its own worker's timer. Pausing, resuming,
+manual entries, corrections and deletions are the person's, an agent's own
+entries included: a model writing past intervals into a person's billable
+time is the one kind of entry nobody can check afterwards.
+
+The person's own controls see only the person's own timers. `stop_timer`
+with a task, the serial timer, `GET /time/running` and
+`list_running_timers` ignore every entry with a worker, so an agent timing
+the task the person is timing is the ordinary case, not a conflict.
 
 ### 2. An agent's timer belongs to its worker
 
@@ -56,7 +63,13 @@ an agent entry nobody can end is the stale timer this record exists to
 prevent. `time_entries` gains `worker_id` (nullable, null for a person's
 entries). `user_id` stays the person: they are who the work is billed for,
 and RLS and every report already key on it. "Agent time" means an entry with
-a worker. `executor_kind` is no longer read to answer that question.
+a worker. `executor_kind` is no longer read to answer that question. A person's call
+that names a worker is refused: their timer belongs to no worker.
+
+A worker is one agent session and is serial within itself, as a person is:
+starting a timer stops the worker's running one, and a partial unique index
+keeps one running entry per worker. Agents run in parallel with each other
+and with the person through their own workers.
 
 Agents do not pause. A paused entry stores only its active total, not its
 segments, so its interval cannot enter a union. An agent stops and starts
@@ -72,7 +85,10 @@ session `gone` or idle) ends it at the agent's last sign of life: the later
 of the worker's and the session's `last_seen_at`. The session's is
 refreshed when a turn starts, ends or blocks, and by the reconcile, so an
 agent that dies mid-turn stops counting at the start of that turn: what is
-lost is at most the turn it died in, never billed as work nobody saw.
+lost is at most the turn it died in, never billed as work nobody saw. The
+end is never before the entry's start: an agent with no sign of life after
+starting its timer ends it where it started, a zero-length entry that says
+it ran and counted nothing, and `ck_time_entries_interval` admits it.
 
 ### 4. Billing: elapsed by default, sum on request
 
@@ -103,7 +119,11 @@ figures on its lines (ADR-0009).
   Tests against Postgres: an agent's start leaves the person's timer
   running (recorded failing on 2.4 first); an agent cannot stop, pause or
   edit the person's entry; a dead session's timer ends at its last tool
-  call, not at the sweep.
+  call, not at the sweep. Until B the reports still sum an agent's entries
+  into the person's time, as on 2.4. Rolling A back ends the agents' running
+  timers at that moment, since without `worker_id` they would be the
+  person's, and keeps their zero-length entries under the older check,
+  restored `NOT VALID`.
 - **B.** `agent_hourly_rate`, the union and `agent_mode` in the reports,
   the CLI and the web report. Tests: one hour with two agents gives one
   hour elapsed and two summed; a person's hour plus an agents' hour gives

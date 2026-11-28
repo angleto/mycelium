@@ -146,7 +146,7 @@ async def test_day_bucket_follows_the_requested_timezone() -> None:
     async with admin_session() as s:
         a = await signup(s, email=_email(), password="pw-strong-123", org_name="TZ")
     org, user = a.org_id, a.user_id
-    async with tenant_session(str(org), str(user)) as s:
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
         t = await tasks.create_task(s, org_id=org, actor_id=user, title="Late night")
         # 23:30 UTC on D1 is 00:30 on D2 in Rome (UTC+1 in early March).
         await tt.add_manual_entry(
@@ -178,7 +178,7 @@ async def test_entry_is_not_split_across_midnight() -> None:
     async with admin_session() as s:
         a = await signup(s, email=_email(), password="pw-strong-123", org_name="SPAN")
     org, user = a.org_id, a.user_id
-    async with tenant_session(str(org), str(user)) as s:
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
         t = await tasks.create_task(s, org_id=org, actor_id=user, title="Overnight")
         await tt.add_manual_entry(
             s,
@@ -201,7 +201,7 @@ async def test_unknown_timezone_is_rejected_not_silently_utc() -> None:
     async with admin_session() as s:
         a = await signup(s, email=_email(), password="pw-strong-123", org_name="BADTZ")
     org, user = a.org_id, a.user_id
-    async with tenant_session(str(org), str(user)) as s:
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
         with pytest.raises(DomainError):
             await tt.daily_report(
                 s,
@@ -220,7 +220,7 @@ async def test_daily_rows_sum_to_the_report_totals() -> None:
     async with admin_session() as s:
         a = await signup(s, email=_email(), password="pw-strong-123", org_name="SUM")
     org, user = a.org_id, a.user_id
-    async with tenant_session(str(org), str(user)) as s:
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
         seed = await _seed(s, org, user)
         for group in (
             tt.ReportGroup.project,
@@ -281,7 +281,7 @@ async def test_client_and_project_are_booked_once_per_entry() -> None:
     async with admin_session() as s:
         a = await signup(s, email=_email(), password="pw-strong-123", org_name="ONCE")
     org, user = a.org_id, a.user_id
-    async with tenant_session(str(org), str(user)) as s:
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
         await _seed(s, org, user)
         for group in (tt.ReportGroup.client, tt.ReportGroup.project):
             daily = await tt.daily_report(s, org_id=org, actor_id=user, group_by=group)
@@ -298,7 +298,7 @@ async def test_filters_narrow_daily_and_task_report() -> None:
     async with admin_session() as s:
         a = await signup(s, email=_email(), password="pw-strong-123", org_name="FILT")
     org, user = a.org_id, a.user_id
-    async with tenant_session(str(org), str(user)) as s:
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
         seed = await _seed(s, org, user)
 
         async def daily_secs(**kw: object) -> int:
@@ -373,7 +373,7 @@ async def test_running_entries_are_excluded() -> None:
     async with admin_session() as s:
         a = await signup(s, email=_email(), password="pw-strong-123", org_name="RUN")
     org, user = a.org_id, a.user_id
-    async with tenant_session(str(org), str(user)) as s:
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
         seed = await _seed(s, org, user)
         before = await tt.daily_report(
             s, org_id=org, actor_id=user, group_by=tt.ReportGroup.project
@@ -402,7 +402,7 @@ async def test_task_report_is_org_wide_unless_scoped_to_a_user() -> None:
         mate_email = _email()
         mate = await signup(s, email=mate_email, password="pw-strong-123", org_name="MATE-OWN")
     org, user = owner.org_id, owner.user_id
-    async with tenant_session(str(org), str(user)) as s:
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
         await memberships.add_member(s, org_id=org, actor_id=user, email=mate_email, role="member")
         t_own = await tasks.create_task(s, org_id=org, actor_id=user, title="Mine")
         t_mate = await tasks.create_task(s, org_id=org, actor_id=user, title="Theirs")
@@ -414,7 +414,7 @@ async def test_task_report_is_org_wide_unless_scoped_to_a_user() -> None:
             started_at=_at(_D1, 9),
             duration_seconds=3600,
         )
-    async with tenant_session(str(org), str(mate.user_id)) as s:
+    async with tenant_session(str(org), str(mate.user_id), actor_kind="human_api") as s:
         await tt.add_manual_entry(
             s,
             org_id=org,
@@ -423,7 +423,7 @@ async def test_task_report_is_org_wide_unless_scoped_to_a_user() -> None:
             started_at=_at(_D1, 10),
             duration_seconds=1800,
         )
-    async with tenant_session(str(org), str(user)) as s:
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
         org_wide = {
             r.task_id: r.total_seconds for r in await tt.task_report(s, org_id=org, actor_id=user)
         }

@@ -49,6 +49,7 @@ def _out(
         id=e.id,
         task_id=e.task_id,
         user_id=e.user_id,
+        worker_id=e.worker_id,
         started_at=e.started_at,
         ended_at=e.ended_at,
         duration_seconds=e.duration_seconds,
@@ -106,6 +107,7 @@ async def start_timer(
         memo=body.memo,
         note_id=body.note_id,
         parallel=body.parallel,
+        worker_id=body.worker_id,
     )
     return await _out_one(ctx, e)
 
@@ -121,6 +123,7 @@ async def stop_timer(
         actor_id=ctx.user_id,
         task_id=body.task_id,
         memo=body.memo,
+        worker_id=body.worker_id,
     )
     return await _out_one(ctx, e)
 

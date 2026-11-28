@@ -9,6 +9,14 @@ rewrite history. The first activity on a task sets ``task.actual_start``
 (FR-4): it is system-derived, written outside optimistic concurrency
 like the derived schedule, so it never raises spurious 409s on user
 edits.
+
+Who a timer belongs to is the server's decision (docs/adr/0083). A person,
+the one serial caller, keeps one running serial timer, and starting another
+stops it. Every other caller is a model or the server, never serial with
+the person: it times as the worker it works as, one running timer per
+worker, beside the person's and beside other agents'. It cannot touch an
+entry of the person's, does not pause, and writes no interval of its own:
+pausing, manual entries and corrections are the person's.
 """
 
 from __future__ import annotations
@@ -21,13 +29,15 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import Select, select, update
+from sqlalchemy import Integer, Select, cast, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.concurrency import optimistic_update
-from mycelium_core.errors import DomainError, NotFoundError
+from mycelium_core.errors import DomainError, ForbiddenError, NotFoundError, UnprocessableError
 from mycelium_core.i18n import MessageCode
+from mycelium_core.models.agent_session import AgentSession
+from mycelium_core.models.agent_worker import AgentWorker
 from mycelium_core.models.client_profile import ClientProfile
 from mycelium_core.models.membership import Role
 from mycelium_core.models.note import Note
@@ -38,6 +48,7 @@ from mycelium_core.models.task_tag import TaskTag
 from mycelium_core.models.time_entry import TimeEntry, TimeSource
 from mycelium_core.models.user import User
 from mycelium_core.services import audit
+from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import note_links as note_links_svc
 from mycelium_core.services.rbac import require_role
 from mycelium_core.services.tasks import get_task
@@ -175,12 +186,18 @@ async def get_entry(session: AsyncSession, *, org_id: uuid.UUID, entry_id: uuid.
 async def running_entries(
     session: AsyncSession, *, org_id: uuid.UUID, user_id: uuid.UUID
 ) -> list[TimeEntry]:
-    """All live timers for the user (serial + any parallel ones)."""
+    """The user's own live timers (serial + any parallel ones). An agent's
+    are its worker's, not the person's to pause or stop by task, and are
+    left out: every surface that reads this offers those controls."""
     return list(
         (
             await session.execute(
                 select(TimeEntry)
-                .where(TimeEntry.user_id == user_id, TimeEntry.ended_at.is_(None))
+                .where(
+                    TimeEntry.user_id == user_id,
+                    TimeEntry.worker_id.is_(None),
+                    TimeEntry.ended_at.is_(None),
+                )
                 .order_by(TimeEntry.started_at)
             )
         )
@@ -216,10 +233,57 @@ async def running_for_task(
             select(TimeEntry).where(
                 TimeEntry.user_id == user_id,
                 TimeEntry.task_id == task_id,
+                TimeEntry.worker_id.is_(None),
                 TimeEntry.ended_at.is_(None),
             )
         )
     ).scalar_one_or_none()
+
+
+async def _running_for_worker(
+    session: AsyncSession, *, worker_id: uuid.UUID, task_id: uuid.UUID | None = None
+) -> TimeEntry | None:
+    """The worker's running timer, at most one (migration 0043)."""
+    stmt = select(TimeEntry).where(TimeEntry.worker_id == worker_id, TimeEntry.ended_at.is_(None))
+    if task_id is not None:
+        stmt = stmt.where(TimeEntry.task_id == task_id)
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def _timer_worker(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    worker_id: uuid.UUID | None,
+) -> uuid.UUID | None:
+    """The worker a timer call acts as: None for a person, whose timer is
+    their own; for any other caller the worker it names, which must be its
+    own and open. An agent's timer without one would be a timer nothing
+    ends."""
+    caller = await caller_svc.current(session)
+    if caller.is_person:
+        if worker_id is not None:
+            raise UnprocessableError(MessageCode.TIMER_WORKER_NOT_A_PERSONS)
+        return None
+    if worker_id is None:
+        raise UnprocessableError(MessageCode.TIMER_WORKER_REQUIRED)
+    # Imported here: task_leases imports the worker service, which ends a
+    # closing worker's timers through this module.
+    from mycelium_core.services.task_leases import resolve_holder
+
+    holder = await resolve_holder(session, org_id=org_id, actor_id=actor_id, worker_id=worker_id)
+    return holder.worker_id
+
+
+async def _person_only(session: AsyncSession) -> None:
+    """Pausing, manual entries, corrections and deletions are a person's.
+    An agent does not pause: a paused entry keeps only its active total, so
+    its interval could not be told apart from a gap. And a model writing an
+    interval into a person's billable time is the one kind of entry nobody
+    can check afterwards, whether it writes a new one or moves an old one."""
+    if not (await caller_svc.current(session)).is_person:
+        raise ForbiddenError(MessageCode.AGENT_PERSON_ONLY)
 
 
 async def _stop_entry(
@@ -275,11 +339,15 @@ async def start_timer(
     memo: str | None = None,
     note_id: uuid.UUID | None = None,
     parallel: bool = False,
+    worker_id: uuid.UUID | None = None,
 ) -> TimeEntry:
-    """Serial (default): one running timer at a time; starting it stops
-    the previous serial one. Parallel: runs alongside others (e.g. LLM
-    tasks), stops nothing. The same task is never double-tracked (DB
-    partial unique index -> TIMER_ALREADY_RUNNING).
+    """A person's timer is serial by default: one running at a time, and
+    starting it stops the previous serial one. ``parallel`` runs one of
+    theirs alongside, stopping nothing. A person never times the same task
+    twice at once (DB partial unique index -> TIMER_ALREADY_RUNNING).
+
+    Any other caller times as ``worker_id``, whatever ``parallel`` says: it
+    stops that worker's running timer, if any, and nothing of the person's.
 
     Proposal A: ``note_id`` (optional) records *in which work note* the
     time was logged. The note must be linked to a task; the billing
@@ -287,12 +355,17 @@ async def start_timer(
     if both are given). The entry stores both ``task_id`` (billing
     rollup, NOT NULL) and ``note_id`` (provenance)."""
     await require_role(session, org_id, actor_id, Role.member)
+    worker = await _timer_worker(session, org_id=org_id, actor_id=actor_id, worker_id=worker_id)
     task_id = await _resolve_billing_task(session, org_id=org_id, task_id=task_id, note_id=note_id)
     task = await get_task(session, org_id=org_id, task_id=task_id)
-    if not parallel:
+    if worker is not None:
+        current = await _running_for_worker(session, worker_id=worker)
+    elif not parallel:
         current = await running_serial(session, org_id=org_id, user_id=actor_id)
-        if current is not None:
-            await _stop_entry(session, org_id=org_id, actor_id=actor_id, entry=current)
+    else:
+        current = None
+    if current is not None:
+        await _stop_entry(session, org_id=org_id, actor_id=actor_id, entry=current)
     rate, currency, client_billable = await _rate(session, task_id)
     eff_billable = _effective_billable(billable, task, client_billable)
     started = _now()
@@ -313,7 +386,8 @@ async def start_timer(
         currency=currency,
         memo=memo,
         note_id=note_id,
-        parallel=parallel,
+        parallel=parallel or worker is not None,
+        worker_id=worker,
     )
     try:
         async with session.begin_nested():
@@ -340,17 +414,90 @@ async def stop_timer(
     actor_id: uuid.UUID,
     task_id: uuid.UUID | None = None,
     memo: str | None = None,
+    worker_id: uuid.UUID | None = None,
 ) -> TimeEntry:
-    """Stop the running timer for ``task_id`` (a specific row), or the
-    serial timer when ``task_id`` is omitted."""
+    """Stop the person's running timer for ``task_id`` (a specific row), or
+    their serial timer when ``task_id`` is omitted. Any other caller stops
+    the running timer of ``worker_id``, and only that one."""
     await require_role(session, org_id, actor_id, Role.member)
-    if task_id is not None:
+    worker = await _timer_worker(session, org_id=org_id, actor_id=actor_id, worker_id=worker_id)
+    if worker is not None:
+        entry = await _running_for_worker(session, worker_id=worker, task_id=task_id)
+    elif task_id is not None:
         entry = await running_for_task(session, org_id=org_id, user_id=actor_id, task_id=task_id)
     else:
         entry = await running_serial(session, org_id=org_id, user_id=actor_id)
     if entry is None:
         raise DomainError(MessageCode.NO_RUNNING_TIMER)
     return await _stop_entry(session, org_id=org_id, actor_id=actor_id, entry=entry, memo=memo)
+
+
+async def end_for_workers(
+    session: AsyncSession,
+    *,
+    worker_ids: Sequence[uuid.UUID],
+    actor_id: uuid.UUID | None,
+    at: dt.datetime | None,
+) -> list[uuid.UUID]:
+    """End the running timers of ``worker_ids``, whose worker or session has
+    closed (docs/adr/0083). Returns the entries ended.
+
+    ``at`` is when a close somebody asked for happened (``worker_close``, a
+    session its host ended). None is a sweep's close, of an agent nobody
+    heard from: the timer ends at its last sign of life, the later of its
+    worker's and its session's ``last_seen_at``. A session's is refreshed
+    when a turn starts, ends or blocks, so an agent that died mid-turn stops
+    counting where that turn began. Never before the entry's own start: one
+    with no sign of life after it counted nothing.
+
+    One UPDATE that bumps the version, so a stop racing it either ends the
+    entry first and leaves nothing here to match, or is refused by its own
+    version check."""
+    if not worker_ids:
+        return []
+    if at is None:
+        session_seen = (
+            select(AgentSession.last_seen_at)
+            .where(AgentSession.id == AgentWorker.session_id)
+            .scalar_subquery()
+        )
+        end = func.greatest(TimeEntry.started_at, AgentWorker.last_seen_at, session_seen)
+    else:
+        end = func.greatest(TimeEntry.started_at, at)
+    # An agent's entry never pauses, so ``resumed_at`` is its start; the
+    # general form still banks a segment the way ``_stop_entry`` does.
+    seconds = TimeEntry.accumulated_seconds + func.coalesce(
+        cast(func.floor(func.extract("epoch", end - TimeEntry.resumed_at)), Integer), 0
+    )
+    ended = (
+        await session.execute(
+            update(TimeEntry)
+            .where(
+                TimeEntry.worker_id == AgentWorker.id,
+                AgentWorker.id.in_(worker_ids),
+                TimeEntry.ended_at.is_(None),
+            )
+            .values(
+                ended_at=end,
+                resumed_at=None,
+                accumulated_seconds=seconds,
+                duration_seconds=seconds,
+                version=TimeEntry.version + 1,
+            )
+            .returning(TimeEntry.id, TimeEntry.org_id)
+            .execution_options(synchronize_session=False)
+        )
+    ).all()
+    for row in ended:
+        await audit.log(
+            session,
+            org_id=row.org_id,
+            actor_id=actor_id,
+            entity="time_entry",
+            entity_id=row.id,
+            action="stop",
+        )
+    return [row.id for row in ended]
 
 
 async def pause_timer(
@@ -368,6 +515,7 @@ async def pause_timer(
     already-paused timer is a no-op; NO_RUNNING_TIMER if nothing is
     open."""
     await require_role(session, org_id, actor_id, Role.member)
+    await _person_only(session)
     if task_id is not None:
         entry = await running_for_task(session, org_id=org_id, user_id=actor_id, task_id=task_id)
     else:
@@ -409,6 +557,7 @@ async def resume_timer(
     serial one when omitted. Resuming an already-running timer is a
     no-op; NO_RUNNING_TIMER if there is no open (paused) entry."""
     await require_role(session, org_id, actor_id, Role.member)
+    await _person_only(session)
     if task_id is not None:
         entry = await running_for_task(session, org_id=org_id, user_id=actor_id, task_id=task_id)
     else:
@@ -449,6 +598,7 @@ async def add_manual_entry(
     note_id: uuid.UUID | None = None,
 ) -> TimeEntry:
     await require_role(session, org_id, actor_id, Role.member)
+    await _person_only(session)
     task_id = await _resolve_billing_task(session, org_id=org_id, task_id=task_id, note_id=note_id)
     task = await get_task(session, org_id=org_id, task_id=task_id)
     if ended_at is not None:
@@ -575,6 +725,7 @@ async def update_entry(
     if not values or set(values) - _UPDATABLE:
         raise DomainError(MessageCode.DOMAIN_ERROR)
     await require_role(session, org_id, actor_id, Role.member)
+    await _person_only(session)
     entry = await get_entry(session, org_id=org_id, entry_id=entry_id)
 
     patch = dict(values)
@@ -665,6 +816,7 @@ async def delete_entry(
     entry_id: uuid.UUID,
 ) -> None:
     await require_role(session, org_id, actor_id, Role.member)
+    await _person_only(session)
     e = await get_entry(session, org_id=org_id, entry_id=entry_id)
     await session.delete(e)
     await session.flush()

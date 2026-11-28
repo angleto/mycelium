@@ -18255,6 +18255,8 @@ export interface components {
              * Format: uuid
              */
             user_id: string;
+            /** Worker Id */
+            worker_id?: string | null;
             /**
              * Started At
              * Format: date-time
@@ -18366,6 +18368,8 @@ export interface components {
              * @default false
              */
             parallel?: boolean;
+            /** Worker Id */
+            worker_id?: string | null;
         };
         /** TimeStopIn */
         TimeStopIn: {
@@ -18373,6 +18377,8 @@ export interface components {
             task_id?: string | null;
             /** Memo */
             memo?: string | null;
+            /** Worker Id */
+            worker_id?: string | null;
         };
         /**
          * TokenOut

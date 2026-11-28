@@ -1,8 +1,9 @@
 """Time tracking (docs/adr/0002, FR-5). A live timer is a row with
 ``ended_at IS NULL``; stopping it sets ``ended_at`` and
-``duration_seconds``. At most one running timer per (org, user) is
-guaranteed by a partial unique index (migration 0006). Billing rate is
-snapshotted at creation so later rate edits do not rewrite history."""
+``duration_seconds``. Partial unique indexes keep one running serial timer
+per person, one per person and task, and one per worker (migration 0043).
+Billing rate is snapshotted at creation so later rate edits do not rewrite
+history."""
 
 from __future__ import annotations
 
@@ -43,7 +44,7 @@ class TimeEntry(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base)
     __tablename__ = "time_entries"
     __table_args__ = (
         CheckConstraint(
-            "ended_at IS NULL OR ended_at > started_at",
+            "ended_at IS NULL OR ended_at >= started_at",
             name="ck_time_entries_interval",
         ),
         CheckConstraint(
@@ -74,6 +75,12 @@ class TimeEntry(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base)
         ForeignKey("users.id", ondelete="CASCADE"),
         nullable=False,
         index=True,
+    )
+    # The worker an agent ran this timer as (docs/adr/0083); NULL for a
+    # person's own time. ``user_id`` stays the person either way: they are
+    # who the work is billed for. "Agent time" is an entry with a worker.
+    worker_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("agent_workers.id"), nullable=True
     )
     started_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     ended_at: Mapped[datetime.datetime | None] = mapped_column(
