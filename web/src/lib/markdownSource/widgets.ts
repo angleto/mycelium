@@ -129,29 +129,39 @@ export class MermaidWidget extends ReactWidget {
   }
 }
 
-/** A `$$ … $$` block, typeset. No React: KaTeX renders straight into a
- *  node, so a root would be pure overhead. */
+/** A formula, typeset: a `$$ … $$` block, or an inline `$ … $` when
+ *  `display` is false. No React: KaTeX renders straight into a node, so a
+ *  root would be pure overhead. */
 export class MathWidget extends WidgetType {
   readonly tex: string
   readonly replaces: boolean
+  readonly display: boolean
 
-  constructor(tex: string, replaces = true) {
+  constructor(tex: string, replaces = true, display = true) {
     super()
     this.tex = tex
     this.replaces = replaces
+    this.display = display
   }
 
   eq(other: WidgetType): boolean {
-    return other instanceof MathWidget && other.tex === this.tex && other.replaces === this.replaces
+    return (
+      other instanceof MathWidget &&
+      other.tex === this.tex &&
+      other.replaces === this.replaces &&
+      other.display === this.display
+    )
   }
 
   toDOM(view: EditorView): HTMLElement {
-    const dom = document.createElement('div')
-    dom.className = 'cm-md-widget cm-md-math'
+    // A block formula is a div on its own line; an inline one is a span that
+    // flows with the text around it, or it would break the line it sits in.
+    const dom = document.createElement(this.display ? 'div' : 'span')
+    dom.className = this.display ? 'cm-md-widget cm-md-math' : 'cm-md-widget cm-md-math-inline'
     dom.contentEditable = 'false'
     try {
       katex.render(this.tex, dom, {
-        displayMode: true,
+        displayMode: this.display,
         throwOnError: false,
         output: 'htmlAndMathml',
         strict: 'ignore',
@@ -159,7 +169,7 @@ export class MathWidget extends WidgetType {
     } catch {
       // A half-typed formula is the normal case while writing, not an error
       // worth a red box: fall back to the source the author is editing.
-      dom.textContent = `$$${this.tex}$$`
+      dom.textContent = this.display ? `$$${this.tex}$$` : `$${this.tex}$`
       dom.classList.add('cm-md-math--error')
     }
     if (this.replaces) revealOnClick(dom, view)
