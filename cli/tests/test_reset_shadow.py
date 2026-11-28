@@ -618,3 +618,173 @@ def test_an_origin_not_yet_written_is_still_awaited_at_the_next_read(
     _hook({**base, "hook_event_name": "SessionEnd", "reason": "other"}, monkeypatch)
     origins = [r["prompt_id"] for r in _records() if r["event"] == "origin"]
     assert origins == ["p1", "p2"]
+
+
+# ---------------------------------------------------------------------------
+# Guards found missing by the verification of 2.5.1 (task 329f54cb): each one
+# below was observed failing against the mutation named in its comment.
+# ---------------------------------------------------------------------------
+
+SECRET = "SECRET-TEXT-that-must-never-reach-the-log"
+
+
+def _claude_transcript(home: Path, project: Path) -> Path:
+    # Where Claude Code keeps it: a directory named after the project's
+    # absolute path. A transcript_path in the log is a project path in the log.
+    d = home / ".claude" / "projects" / ("-" + str(project).strip("/").replace("/", "-"))
+    d.mkdir(parents=True)
+    return d / "0000aaaa-1111-2222-3333-444455556666.jsonl"
+
+
+def test_no_text_and_no_path_reach_the_log_from_any_event(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Mutations: the payload's `prompt` written to the record, and
+    # `transcript_path` written to the record. Every field of a real payload
+    # that carries text holds the secret here, the transcript too.
+    _turn_on(project)
+    transcript = _claude_transcript(tmp_path / "home", project)
+    transcript.write_text(
+        json.dumps(
+            {
+                "type": "user",
+                "promptId": "p1",
+                "promptSource": "typed",
+                "message": {"content": SECRET},
+                "cwd": str(project),
+            }
+        )
+        + "\n"
+        + _assistant("m1", 120_000)
+        + "\n"
+    )
+    base = {"session_id": "s-1", "cwd": str(project), "transcript_path": str(transcript)}
+    for payload in (
+        {"hook_event_name": "SessionStart", "source": "startup"},
+        {"hook_event_name": "UserPromptSubmit", "prompt_id": "p1", "prompt": SECRET},
+        {
+            "hook_event_name": "PostToolUse",
+            "tool_name": "Agent",
+            "tool_input": {"prompt": SECRET, "file_path": str(project / "f")},
+            "tool_response": SECRET,
+        },
+        {"hook_event_name": "PostToolUseFailure", "tool_name": "Bash", "error": SECRET},
+        {"hook_event_name": "PreCompact", "trigger": "manual", "custom_instructions": SECRET},
+        {"hook_event_name": "UserPromptSubmit", "prompt_id": "p2", "prompt": SECRET},
+        {"hook_event_name": "SessionEnd", "reason": "clear"},
+    ):
+        assert _hook({**base, **payload}, monkeypatch) == 0
+    records = _records()
+    assert {r["event"] for r in records} >= {"prompt", "delegated", "compact", "session_end"}
+    raw = reset_shadow.log_path().read_text()
+    assert SECRET not in raw
+    with_a_slash = [(k, v) for r in records for k, v in r.items() if "/" in str(v)]
+    assert not with_a_slash, with_a_slash
+
+
+def test_a_sibling_whose_name_starts_with_an_allowed_root_is_not_allowed(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Mutation: the allowlist matched by string prefix. A client's repository
+    # beside one with a longer name is the case that matters.
+    _turn_on(project)
+    sibling = tmp_path / (project.name + "2")
+    sibling.mkdir()
+    _git(sibling, "init", "-q")
+    transcript = tmp_path / "t.jsonl"
+    transcript.write_text(_assistant("m1", 60_000) + "\n")
+    _prompt(sibling, transcript, monkeypatch)
+    assert not reset_shadow.log_path().exists()
+    assert not reset_shadow.is_allowed(str(sibling), [str(project.resolve())])
+
+
+def test_a_settings_file_without_the_enabled_key_records_nothing(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Mutation: `enabled` defaulting to on. A file holding only roots (written
+    # by hand, or by a version before the switch) must not start recording.
+    path = reset_shadow.allow_path()
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"roots": [str(project.resolve())]}))
+    assert reset_shadow.settings().enabled is False
+    assert _one_prompt(project, tmp_path, monkeypatch) == 0
+
+
+def test_a_call_whose_line_is_half_written_is_counted_once_it_is_complete(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Mutation: the half-written last line consumed instead of left for the
+    # next read. Here the half line is a call with usage, so losing it shows.
+    _turn_on(project)
+    transcript = tmp_path / "t.jsonl"
+    call = _assistant("m2", 300_000)
+    transcript.write_text(_assistant("m1", 60_000) + "\n" + call[:50])
+    _prompt(project, transcript, monkeypatch)
+    with transcript.open("a") as f:
+        f.write(call[50:] + "\n")
+    _prompt(project, transcript, monkeypatch)
+    first, second = _records()
+    assert (first["calls"], first["context"]) == (1, 60_000)
+    assert (second["calls"], second["context"]) == (2, 300_000)
+
+
+def test_each_event_reaches_the_log_through_the_hook_as_what_it_means(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Mutations: delegation, compaction, its trigger and SessionStart not
+    # recorded. The summary tests feed it synthetic lines; this goes through
+    # mycelium-hook.
+    _turn_on(project)
+    base = {"session_id": "s-1", "cwd": str(project)}
+    for payload in (
+        {"hook_event_name": "SessionStart", "source": "startup"},
+        {"hook_event_name": "PostToolUse", "tool_name": "Read"},
+        {"hook_event_name": "PostToolUse", "tool_name": "Agent"},
+        {"hook_event_name": "PostToolUse", "tool_name": "Task"},
+        {"hook_event_name": "PreCompact", "trigger": "manual"},
+        {"hook_event_name": "PreCompact", "trigger": "auto"},
+    ):
+        assert _hook({**base, **payload}, monkeypatch) == 0
+    seen = [(r["event"], r.get("source") or r.get("trigger")) for r in _records()]
+    assert seen == [
+        ("session_start", "startup"),
+        ("delegated", None),
+        ("delegated", None),
+        ("compact", "manual"),
+        ("compact", "auto"),
+    ]
+
+
+def test_the_end_of_a_session_forgets_its_progress(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Mutation: the session's progress file kept after SessionEnd.
+    _turn_on(project)
+    transcript = tmp_path / "t.jsonl"
+    transcript.write_text(_assistant("m1", 60_000) + "\n")
+    _prompt(project, transcript, monkeypatch)
+    progress = reset_shadow._session_path("s-1")
+    assert progress.exists()
+    _hook(
+        {"hook_event_name": "SessionEnd", "session_id": "s-1", "cwd": str(project)},
+        monkeypatch,
+    )
+    assert not progress.exists()
+
+
+def test_the_log_rotates_past_its_limit_and_is_read_back_whole(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Mutations: the log never rotated, and the rotated file not read back.
+    _turn_on(project)
+    monkeypatch.setattr(reset_shadow, "LOG_LIMIT_BYTES", 200)  # a prompt record is ~400
+    transcript = tmp_path / "t.jsonl"
+    transcript.write_text(_assistant("m1", 60_000) + "\n")
+    _prompt(project, transcript, monkeypatch)
+    _prompt(project, transcript, monkeypatch)
+    previous = reset_shadow.log_path().with_suffix(".jsonl.1")
+    assert previous.exists()
+    assert len(reset_shadow.log_path().read_text().splitlines()) == 1
+    assert [r["prompts"] for r in _records()] == [1, 2]
+    _prompt(project, transcript, monkeypatch)  # one previous file is kept, not more
+    assert [r["prompts"] for r in _records()] == [2, 3]
