@@ -170,17 +170,27 @@ function containersOf(state: EditorState, node: SyntaxNode): Container[] {
   for (let n = node.parent; n; n = n.parent) {
     if (n.name === 'Blockquote') out.unshift({ kind: 'quote' })
     if (n.name === 'ListItem') {
-      // The item's content starts after its marker and the spaces that
-      // follow it, 1 to 4 of them (5 or more, or none before the line end,
-      // count as 1: the rest is indented content), as CommonMark has it.
+      // The item's content starts after its marker and the whitespace that
+      // follows it, 1 to 4 columns of it (5 or more, or none before the line
+      // end, count as 1: the rest is indented content), as CommonMark has it.
+      // Columns, with a tab advancing to the next multiple of four: counting
+      // characters made `-\ta` an item whose content sat at column 2 instead
+      // of 4 (the verifier's tab cases in inlineMath.test.ts).
       const mark = n.getChild('ListMark')
       if (!mark) continue
       const line = state.doc.lineAt(n.from)
-      let i = mark.to
-      while (i < line.to && state.sliceDoc(i, i + 1) === ' ') i++
-      const spaces = i - mark.to
-      const after = spaces >= 5 || i === line.to ? 1 : spaces
-      out.unshift({ kind: 'item', contentColumn: mark.to - line.from + after })
+      const text = line.text
+      const columnOf = (end: number) => {
+        let col = 0
+        for (let k = 0; k < end; k++) col = text[k] === '\t' ? col + 4 - (col % 4) : col + 1
+        return col
+      }
+      const markEnd = mark.to - line.from
+      let k = markEnd
+      while (k < text.length && (text[k] === ' ' || text[k] === '\t')) k++
+      const width = columnOf(k) - columnOf(markEnd)
+      const after = width >= 5 || k === text.length ? 1 : width
+      out.unshift({ kind: 'item', contentColumn: columnOf(markEnd) + after })
     }
   }
   return out

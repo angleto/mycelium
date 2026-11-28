@@ -152,6 +152,13 @@ const CORPUS: Record<string, string> = {
   'tab after spaces as list continuation': '- a $x +\n \ty$ b',
   'tab in a nested list item': '- - a $x +\n\t\ty$ b',
   'tab short of a list item indent': '1.  a $x +\n\ty$ b',
+  // A tab right after the marker (the verifier's cases, 2026-11-28).
+  'tab after the list marker, tab continuation': '-\ta $x +\n\ty$ b',
+  'tab after the list marker, space continuation': '-\ta $x +\n  y$ b',
+  'tab after the list marker, tab and space continuation': '-\ta $x +\n\t y$ b',
+  'tab after quote and marker': '>\t- a $x +\n>\t  y$ b',
+  'tab after the marker, blockquote inside': '-\t> a $x +\n\ty$ b',
+  'tab after the marker, nested item': '-\ta\n\t-\tb $x\n\t\ty$ c',
   'tab after the quote marker': '>\ta $x +\n>\ty$ b',
   'tab as list continuation indent': '- a $x +\n\ty$ b',
   'tabs in nested blockquotes': '>\t> a $x +\n>\t> y$ b',
