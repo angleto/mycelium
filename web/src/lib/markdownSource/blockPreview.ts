@@ -1,6 +1,6 @@
 import { StateField, type EditorState, type Extension, type Range } from '@codemirror/state'
 import { Decoration, type DecorationSet, EditorView } from '@codemirror/view'
-import { scanBlocks } from './blockScan'
+import { blocksOf, scannedBlocks } from './blockScan'
 import { overlaps, revealedRanges } from './reveal'
 import { MathWidget, MermaidWidget, TableWidget } from './widgets'
 
@@ -36,7 +36,7 @@ function build(state: EditorState): DecorationSet {
   const revealed = revealedRanges(state)
   const out: Range<Decoration>[] = []
 
-  for (const b of scanBlocks(state.doc)) {
+  for (const b of blocksOf(state)) {
     const shown = overlaps(revealed, b.from, b.to)
 
     if (b.kind === 'fence') {
@@ -122,5 +122,5 @@ const blockField = StateField.define<DecorationSet>({
  * never rebuilds the DOM the input method is composing into.
  */
 export function blockPreview(): Extension {
-  return [blockField]
+  return [scannedBlocks, blockField]
 }

@@ -1,4 +1,4 @@
-import type { Text } from '@codemirror/state'
+import { StateField, type EditorState, type Text } from '@codemirror/state'
 
 // Where the block-level constructs are, found by scanning LINES rather than
 // by walking the syntax tree.
@@ -178,4 +178,22 @@ export function scanBlocks(doc: Text): ScannedBlock[] {
     n += 1
   }
   return out
+}
+
+/**
+ * The scan of the current document, done once per document change.
+ *
+ * The block preview and the inline-maths layer both need it on every update,
+ * and each used to scan the whole document itself (the block layer on every
+ * selection change as well). On a 2 MB note one scan is about 30 ms, so the
+ * duplicate scan was most of the inline layer's cost per keystroke.
+ */
+export const scannedBlocks = StateField.define<ScannedBlock[]>({
+  create: (state) => scanBlocks(state.doc),
+  update: (blocks, tr) => (tr.docChanged ? scanBlocks(tr.state.doc) : blocks),
+})
+
+/** The scan of `state`'s document: the shared field when it is installed. */
+export function blocksOf(state: EditorState): ScannedBlock[] {
+  return state.field(scannedBlocks, false) ?? scanBlocks(state.doc)
 }

@@ -2,7 +2,7 @@ import { syntaxTree } from '@codemirror/language'
 import type { EditorState } from '@codemirror/state'
 import type { SyntaxNode } from '@lezer/common'
 import type { BlockContext, InlineContext, Line, MarkdownConfig } from '@lezer/markdown'
-import { scanBlocks } from './blockScan'
+import { scanBlocks, type ScannedBlock } from './blockScan'
 
 // Inline maths, `$x$`, for the editor's parser.
 //
@@ -63,9 +63,19 @@ function runLength(cx: InlineContext, from: number): number {
 // - a lazy line (one that does not continue the enclosing blockquote or list)
 //   ends it.
 
-/** Where the opening run of a `$$` fence ends on `line`, or -1. */
+/**
+ * Where the opening run of a `$$` fence ends on `line`, or -1.
+ *
+ * The "at most three spaces of indent" part of the rule is not checked here
+ * because it cannot be reached: Lezer's IndentedCode parser takes a line
+ * indented four columns before any extension parser sees it, and a
+ * paragraph does not consult `endLeaf` for such a line (it is a
+ * continuation). A check here was measured to be dead code: removing it
+ * changed no test, while the case "an indented $$ is not a fence" in
+ * inlineMath.test.ts holds the behaviour.
+ */
 function mathFenceEnd(line: Line): number {
-  if (line.next !== DOLLAR || line.indent - line.baseIndent >= 4) return -1
+  if (line.next !== DOLLAR) return -1
   let i = line.pos
   while (i < line.text.length && line.text.charCodeAt(i) === DOLLAR) i++
   if (i - line.pos < 2) return -1
@@ -176,21 +186,58 @@ function containersOf(state: EditorState, node: SyntaxNode): Container[] {
   return out
 }
 
-/** How many characters of `text`, a continuation line, are container prefix. */
-function prefixLength(text: string, containers: Container[]): number {
+/**
+ * Where the content of `text`, a continuation line, starts once the container
+ * prefix is removed: the character index, and how many columns of a tab the
+ * prefix consumed only in part (they come back as spaces, as in micromark).
+ *
+ * Columns, not characters: a tab advances to the next multiple of four. A
+ * line that does not continue every container (a lazy continuation: no `>`
+ * where a blockquote expects one, less indentation than a list item's
+ * content) has nothing stripped at all. Both rules were measured against the
+ * read view (inlineMath.test.ts, "lazy" and "tab" cases).
+ */
+function contentStart(text: string, containers: Container[]): { index: number; pad: number } {
   let i = 0
+  let col = 0
+  // Columns still unconsumed of the tab at `i`, once a prefix has taken part
+  // of it; 0 when `i` is not inside a tab.
+  let rem = 0
+  const columnsHere = () => (rem ? rem : text[i] === '\t' ? 4 - (col % 4) : text[i] === ' ' ? 1 : 0)
+  // Consume up to `n` columns of whitespace; returns how many it took.
+  const take = (n: number): number => {
+    let taken = 0
+    while (taken < n) {
+      const w = columnsHere()
+      if (w === 0) break
+      if (w <= n - taken) {
+        taken += w
+        col += w
+        i++
+        rem = 0
+      } else {
+        rem = w - (n - taken)
+        col += n - taken
+        taken = n
+      }
+    }
+    return taken
+  }
   for (const c of containers) {
     if (c.kind === 'quote') {
-      let j = i
-      while (j < i + 3 && text[j] === ' ') j++
-      if (text[j] !== '>') return i // a lazy line: no more prefix
-      i = j + 1
-      if (text[i] === ' ') i++
+      // Up to three columns of indent (a partly used tab counts), then `>`.
+      let indent = 0
+      while (columnsHere() > 0 && indent + columnsHere() <= 3) indent += take(columnsHere())
+      if (rem || text[i] !== '>') return { index: 0, pad: 0 } // a lazy line
+      i++
+      col++
+      take(1) // one optional column after the marker, from a tab if need be
     } else {
-      while (i < c.contentColumn && text[i] === ' ') i++
+      const need = c.contentColumn - col
+      if (take(need) < need) return { index: 0, pad: 0 } // a lazy line: no prefix at all
     }
   }
-  return i
+  return { index: i, pad: rem }
 }
 
 /**
@@ -213,7 +260,12 @@ function inlineMathTex(state: EditorState, node: SyntaxNode): string {
   let tex = ''
   for (let pos = from; pos < to; ) {
     const line = state.doc.lineAt(pos)
-    const start = pos === from ? pos : line.from + prefixLength(line.text, containers)
+    let start = pos
+    if (pos !== from) {
+      const c = contentStart(line.text, containers)
+      start = line.from + c.index + (c.pad ? 1 : 0)
+      tex += ' '.repeat(c.pad)
+    }
     const end = Math.min(line.to, to)
     tex += state.sliceDoc(start, end)
     if (end < to) tex += '\n'
@@ -241,15 +293,29 @@ export type InlineMathSpan = { from: number; to: number; tex: string }
  *   maths; drawing it twice would be worse than either. Task de75defd
  *   decides which is right and removes this case.
  */
-export function inlineMathSpans(state: EditorState): InlineMathSpan[] {
-  const blocks = scanBlocks(state.doc).filter((b) => b.kind === 'math')
-  const inBlock = (a: number, b: number) => blocks.some((m) => a < m.to && b > m.from)
+export function inlineMathSpans(
+  state: EditorState,
+  range: { from: number; to: number } = { from: 0, to: state.doc.length },
+  scanned: ScannedBlock[] = scanBlocks(state.doc),
+): InlineMathSpan[] {
+  // Blocks and spans both come in document order, so one pointer walks the
+  // blocks alongside the spans. Testing every span against every block was
+  // measured at 2 MB (23 569 formulas): 152 ms for this function, against
+  // 36 ms for the tree walk alone.
+  const blocks = scanned.filter((b) => b.kind === 'math')
+  let k = 0
+  const inBlock = (a: number, b: number) => {
+    while (k < blocks.length && blocks[k].to <= a) k++
+    return k < blocks.length && a < blocks[k].to && b > blocks[k].from
+  }
   const out: InlineMathSpan[] = []
   syntaxTree(state).iterate({
+    from: range.from,
+    to: range.to,
     enter(node) {
       if (node.name === 'Image' || node.name === 'MathBlock') return false
       if (node.name !== 'InlineMath') return
-      if (!inBlock(node.from, node.to)) {
+      if (node.from >= range.from && node.to <= range.to && !inBlock(node.from, node.to)) {
         out.push({ from: node.from, to: node.to, tex: inlineMathTex(state, node.node) })
       }
       return false

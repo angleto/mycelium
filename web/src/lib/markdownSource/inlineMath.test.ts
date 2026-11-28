@@ -34,6 +34,13 @@ import { readViewRemarkPlugins } from '../readViewPlugins'
 // fails 7 "wrapped" cases; no endLeaf fails "a $$ block interrupts a paragraph
 // in a blockquote" (the top-level twin is masked by the blockScan exclusion);
 // an inline widget built as a div fails the span test in livePreview.test.ts.
+//
+// Third round (after the second pre-merge review, comment 9a6368e5): the
+// verifier's mutants P5 (close by exact length), P6 (text after the close),
+// P7 (close indented 4+), C2 (quote marker indented 1-3) and C7 (lazy line
+// stripped) each fail a case here, as does a tab counted as one column (three
+// "tab" cases). The opening fence's 4-column check is gone: it was dead code
+// (see mathFenceEnd), so its mutant could not fail anything.
 
 type Span = { from: number; to: number; tex: string }
 
@@ -123,6 +130,21 @@ const CORPUS: Record<string, string> = {
   // MathBlock construct can end the paragraph.
   'a $$ block interrupts a paragraph in a blockquote': '> para $a$\n> $$\n> x $b$ y\n> $$\n> after $c$',
   'a $$ fence with meta': '$$ meta\nx\n$$\n\n$y$',
+  // Four columns of indent: not a fence, so it cannot interrupt the paragraph.
+  'an indented $$ is not a fence': '> p $a$\n>     $$\n> $x$\n>     $$',
+  // The closing run may be longer than the opening one, never shorter.
+  'a longer run closes a $$ block': '> $$\n> x\n> $$$\n> after $b$',
+  'an indented run does not close a $$ block': '> $$\n> x\n>     $$\n> still $b$',
+  'text after the closing run: not a close': '> $$\n> x\n> $$ y\n> still $b$',
+  'quote marker indented 1-3 columns': '  > a $x +\n   > y$ b',
+  'wrapped across a lazy line': '> a $x +\ny$ b',
+  'wrapped across a lazy line with partial indent': '- a $x +\n y$ b',
+  'tab after the quote marker': '>\ta $x +\n>\ty$ b',
+  'tab as list continuation indent': '- a $x +\n\ty$ b',
+  'tabs in nested blockquotes': '>\t> a $x +\n>\t> y$ b',
+  'tab inside the content is kept': '> a $x +\n> \ty$ b',
+  'list in a blockquote, tab indent': '> - a $x +\n>\t y$ b',
+  'a shorter run does not close a $$$ block': '> $$$\n> x\n> $$\n> still $b$\n> $$$\n> after $c$',
   'a fence whose meta holds a $ is not a fence': 'a\n$$ b $c$\nd',
   // Inline maths that wraps a line break, and the prefixes micromark drops.
   'wrapped, plain paragraph': 'a $x +\n   y$ b',
