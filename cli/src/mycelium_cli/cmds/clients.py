@@ -86,6 +86,7 @@ def show(name_or_id: str = typer.Argument(...)) -> None:
         "pec",
         "sdi_code",
         "hourly_rate",
+        "agent_hourly_rate",
         "currency",
         "default_billable",
         "default_payment_terms_days",

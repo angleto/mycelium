@@ -321,6 +321,11 @@ class _ReportGroup(enum.StrEnum):
     task = "task"
 
 
+class _AgentMode(enum.StrEnum):
+    elapsed = "elapsed"
+    sum = "sum"
+
+
 @app.command()
 def report(
     group_by: _ReportGroup = typer.Option(
@@ -339,6 +344,11 @@ def report(
     project: str | None = typer.Option(
         None, "--project", help="Restrict to a project (UUID or short prefix)."
     ),
+    agent_mode: _AgentMode = typer.Option(
+        _AgentMode.elapsed,
+        "--agent-mode",
+        help="Agents' time: elapsed (an hour two agents share counts once) or sum.",
+    ),
 ) -> None:
     """Aggregate time entries by project / client / user / task / day.
 
@@ -346,7 +356,7 @@ def report(
     --json for raw numbers; otherwise the table converts seconds to
     hours with two decimal places.
     """
-    params: dict[str, str] = {"group_by": group_by.value}
+    params: dict[str, str] = {"group_by": group_by.value, "agent_mode": agent_mode.value}
     if since:
         params["start_from"] = _parse_iso(since).isoformat()
     else:
