@@ -13916,6 +13916,11 @@ export interface components {
             email: string;
             /** Password */
             password: string;
+            /**
+             * Terminal
+             * @default false
+             */
+            terminal?: boolean;
         };
         /** LoginMfaIn */
         LoginMfaIn: {
@@ -13925,6 +13930,11 @@ export interface components {
             password: string;
             /** Totp Code */
             totp_code: string;
+            /**
+             * Terminal
+             * @default false
+             */
+            terminal?: boolean;
         };
         /**
          * LogoutIn
@@ -18376,6 +18386,8 @@ export interface components {
             token: string;
             /** Refresh Token */
             refresh_token: string;
+            /** Ends At */
+            ends_at?: string | null;
         };
         /** TransitionIn */
         TransitionIn: {

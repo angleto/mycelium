@@ -115,6 +115,11 @@ class Settings(BaseSettings):
     # so a session that's actively used renews indefinitely; only an
     # idle gap beyond this kicks the user back to /login.
     refresh_token_ttl_seconds: int = 90 * 24 * 3600
+    # A session unlocked from a terminal (docs/adr/0084) ends this long
+    # after the unlock, however it is used: a copy of the CLI's file is worth
+    # no more than what is left of it. Neither its refresh rows nor its
+    # access tokens outlive it.
+    terminal_session_max_seconds: int = 12 * 3600
 
     # App-level envelope for opaque secrets (OAuth tokens, IMAP
     # passwords; ADR-0006). Fernet key = urlsafe-b64 of 32 bytes (44

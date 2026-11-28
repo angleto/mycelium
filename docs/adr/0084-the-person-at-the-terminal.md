@@ -23,7 +23,7 @@ Measured on 2.4 at e141e5ef:
 
 | what | measured |
 |---|---|
-| the CLI's credential | one agent token, scope `cli`, 365 days, minted by `mycelium auth login` from password and TOTP, in `~/.config/flow/credentials.toml` |
+| the CLI's credential | one agent token, scope `cli`, 365 days, minted by `mycelium auth login` from password and TOTP, in `~/.config/mycelium/credentials.toml` |
 | who else calls with it | the session hooks and the relay (ADR-0078, ADR-0079), and any agent that runs `mycelium` |
 | what reads the caller class | 25 checks in 10 services: protected notes, task leases, the owner's exemptions, messages to a session, the work digest; and ADR-0083's timers |
 | a Claude Code agent's shell | stdin and stdout are not TTYs; `/dev/tty` fails with ENXIO; `ps -o tty` prints `?` |
@@ -78,7 +78,7 @@ parent and its session id. A command uses it only when all three hold:
 
 Everything else uses the agent token: a process with no terminal, a child
 of anything but that shell (a harness, `sh -c`, a hook), another pane.
-Expired files are removed by the next command that looks.
+A file past its deadline is removed by the next command in its shell, and by the next unlock in any.
 
 So each shell is unlocked on its own: one unlock per pane, where the person
 times or acts. One unlock for the whole machine would also cover a

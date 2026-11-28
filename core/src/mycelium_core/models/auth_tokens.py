@@ -84,6 +84,12 @@ class RefreshToken(UUIDPKMixin, TimestampMixin, Base):
     revoked_at: Mapped[datetime.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # The family's deadline, copied to every row it rotates into: a session
+    # unlocked from a terminal ends there however it is refreshed
+    # (docs/adr/0084). NULL for the web's sessions, which slide.
+    family_expires_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
 
 class RevokedToken(TimestampMixin, Base):

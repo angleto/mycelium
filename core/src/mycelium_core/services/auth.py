@@ -60,6 +60,9 @@ class TokenPair:
 
     access_token: str
     refresh_token: str
+    # When the session ends whatever is refreshed: a terminal's deadline
+    # (docs/adr/0084). None for the web's sessions, which slide.
+    ends_at: dt.datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,13 +89,14 @@ def _hash_token(raw: str) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def _token_for(user: User) -> str:
+def _token_for(user: User, *, not_after: dt.datetime | None = None) -> str:
     """Access token carrying identity claims (email, is_admin) so the
     SPA can render the admin affordances without an extra round-trip;
     /auth/me remains the canonical, server-checked source."""
     return create_access_token(
         user_id=str(user.id),
         extra={"email": user.email, "is_admin": user.is_admin},
+        not_after=not_after,
     )
 
 
@@ -101,33 +105,51 @@ async def _mint_refresh_token(
     *,
     user_id: uuid.UUID,
     family_id: uuid.UUID,
+    family_expires_at: dt.datetime | None = None,
 ) -> str:
     """Persist a fresh refresh row in ``family_id`` and return the
-    plaintext (only the SHA-256 hash hits the DB)."""
+    plaintext (only the SHA-256 hash hits the DB). A family with a deadline
+    hands it to every row, and no row lives past it."""
     raw = _REFRESH_PREFIX + secrets.token_urlsafe(32)
     expires = dt.datetime.now(dt.UTC) + dt.timedelta(
         seconds=get_settings().refresh_token_ttl_seconds
     )
+    if family_expires_at is not None:
+        expires = min(expires, family_expires_at)
     session.add(
         RefreshToken(
             family_id=family_id,
             user_id=user_id,
             token_hash=_hash_token(raw),
             expires_at=expires,
+            family_expires_at=family_expires_at,
         )
     )
     await session.flush()
     return raw
 
 
-async def _issue_login_pair(session: AsyncSession, *, user: User) -> TokenPair:
+async def _issue_login_pair(
+    session: AsyncSession, *, user: User, terminal: bool = False
+) -> TokenPair:
     """Mint a fresh access JWT plus a brand-new refresh family. Used
     by login / login_mfa / verify_email — anywhere a brand-new session
     begins (NOT by /auth/refresh, which rotates inside an existing
-    family)."""
-    access = _token_for(user)
-    refresh = await _mint_refresh_token(session, user_id=user.id, family_id=uuid.uuid4())
-    return TokenPair(access_token=access, refresh_token=refresh)
+    family).
+
+    ``terminal``: the session a person unlocks a terminal with
+    (docs/adr/0084). It ends ``terminal_session_max_seconds`` after now,
+    however it is refreshed, instead of sliding like the web's."""
+    deadline = (
+        dt.datetime.now(dt.UTC) + dt.timedelta(seconds=get_settings().terminal_session_max_seconds)
+        if terminal
+        else None
+    )
+    access = _token_for(user, not_after=deadline)
+    refresh = await _mint_refresh_token(
+        session, user_id=user.id, family_id=uuid.uuid4(), family_expires_at=deadline
+    )
+    return TokenPair(access_token=access, refresh_token=refresh, ends_at=deadline)
 
 
 async def _provision_org(session: AsyncSession, *, name: str, user_id: uuid.UUID) -> uuid.UUID:
@@ -358,16 +380,23 @@ async def _authenticate(session: AsyncSession, *, email: str, password: str) -> 
     return user
 
 
-async def login(session: AsyncSession, *, email: str, password: str) -> TokenPair:
+async def login(
+    session: AsyncSession, *, email: str, password: str, terminal: bool = False
+) -> TokenPair:
     user = await _authenticate(session, email=email, password=password)
     if user.mfa_enabled_at is not None:
         # 401 mfa_required: the SPA pivots to /auth/login-mfa.
         raise AuthError(MessageCode.AUTH_MFA_REQUIRED)
-    return await _issue_login_pair(session, user=user)
+    return await _issue_login_pair(session, user=user, terminal=terminal)
 
 
 async def login_mfa(
-    session: AsyncSession, *, email: str, password: str, totp_code: str
+    session: AsyncSession,
+    *,
+    email: str,
+    password: str,
+    totp_code: str,
+    terminal: bool = False,
 ) -> TokenPair:
     """Combined password + TOTP/backup-code login (used once MFA is
     active). Consuming a backup code is persisted."""
@@ -379,7 +408,7 @@ async def login_mfa(
     if not verify_mfa_code(user, totp_code):
         raise AuthError(MessageCode.AUTH_INVALID_TOTP)
     await session.flush()  # persist backup-code consumption, if any
-    return await _issue_login_pair(session, user=user)
+    return await _issue_login_pair(session, user=user, terminal=terminal)
 
 
 # ---- email verification -------------------------------------------------
@@ -598,7 +627,12 @@ async def refresh_session(session: AsyncSession, *, raw_refresh: str) -> TokenPa
         raise LockedError(MessageCode.AUTH_ACCOUNT_LOCKED)
 
     row.used_at = now
-    new_raw = await _mint_refresh_token(session, user_id=user.id, family_id=row.family_id)
+    new_raw = await _mint_refresh_token(
+        session,
+        user_id=user.id,
+        family_id=row.family_id,
+        family_expires_at=row.family_expires_at,
+    )
     successor = (
         await session.execute(
             select(RefreshToken).where(RefreshToken.token_hash == _hash_token(new_raw))
@@ -606,7 +640,11 @@ async def refresh_session(session: AsyncSession, *, raw_refresh: str) -> TokenPa
     ).scalar_one()
     row.replaced_by_id = successor.id
     await session.flush()
-    return TokenPair(access_token=_token_for(user), refresh_token=new_raw)
+    return TokenPair(
+        access_token=_token_for(user, not_after=row.family_expires_at),
+        refresh_token=new_raw,
+        ends_at=row.family_expires_at,
+    )
 
 
 async def revoke_refresh_family(session: AsyncSession, *, raw_refresh: str) -> None:

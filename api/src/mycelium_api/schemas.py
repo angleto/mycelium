@@ -83,6 +83,9 @@ class SignupOut(BaseModel):
 class LoginIn(BaseModel):
     email: str = Field(min_length=3, max_length=320)
     password: str = Field(min_length=1, max_length=200)
+    # A terminal's session (docs/adr/0084): it ends
+    # ``terminal_session_max_seconds`` after the login instead of sliding.
+    terminal: bool = False
 
 
 class TokenOut(BaseModel):
@@ -93,6 +96,9 @@ class TokenOut(BaseModel):
 
     token: str
     refresh_token: str
+    # Set for a terminal's session (docs/adr/0084): it ends then, however it
+    # is refreshed. Absent for the web's, which slide.
+    ends_at: datetime.datetime | None = None
 
 
 class RefreshIn(BaseModel):
@@ -222,6 +228,7 @@ class LoginMfaIn(BaseModel):
     email: str = Field(min_length=3, max_length=320)
     password: str = Field(min_length=1, max_length=200)
     totp_code: str = Field(min_length=6, max_length=12)
+    terminal: bool = False
 
 
 class MfaSetupOut(BaseModel):
