@@ -106,4 +106,31 @@ describe('inline maths layer: the incremental cache equals a full recomputation'
     expect(early).toBeLessThan(want.spans.length)
     expect(actual(view).spans).toEqual(want.spans)
   })
+
+  // Found by random session 13, kept as a fixed case so it never depends on a
+  // seed: one backtick re-pairs the block scanner's $$ lines, and the display
+  // block that used to exclude part of the last paragraph now covers only
+  // half of it. Recomputing just that half would lose the paragraph's
+  // formula; the dirty range must widen to the whole paragraph.
+  it('a moved scanner block that covers half a paragraph', () => {
+    const view = open("i`$a$ an\nd b +$$\n$\n$  \n\n\n\n\\$\the\n\n \n$$\n \\$uo$$\nt $q$\n> $$it  em$i$\n- \n$$\nD\n$nd $\\$$a $b$ c $$\nf$$ \n")
+    view.dispatch({ changes: { from: 45, insert: '`' } })
+    forceParsing(view, view.state.doc.length, 5_000)
+    expect(actual(view).spans).toEqual(expected(view).spans)
+  })
+
+  // Scrolling moves the visible ranges without touching the document or the
+  // selection; the formulas that come into view must be drawn.
+  it('formulas scrolled into view are drawn, with no selection change', () => {
+    const src = Array.from({ length: 400 }, (_, i) => `line ${i} with $x_{${i}}$ in it\n`).join('\n')
+    const view = open(src)
+    const far = src.indexOf('line 300 ')
+    const head = view.state.selection.main.head
+    view.dispatch({ effects: EditorView.scrollIntoView(far, { y: 'start' }) })
+    expect(view.state.selection.main.head).toBe(head)
+    expect(view.visibleRanges.some((r) => r.from <= far && far <= r.to)).toBe(true)
+    const got = actual(view)
+    expect(got.drawn).toEqual(expected(view).drawn)
+    expect(got.drawn.some(([from]) => from > far)).toBe(true)
+  })
 })

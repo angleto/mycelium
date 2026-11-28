@@ -192,10 +192,11 @@ function containersOf(state: EditorState, node: SyntaxNode): Container[] {
  * prefix consumed only in part (they come back as spaces, as in micromark).
  *
  * Columns, not characters: a tab advances to the next multiple of four. A
- * line that does not continue every container (a lazy continuation: no `>`
- * where a blockquote expects one, less indentation than a list item's
- * content) has nothing stripped at all. Both rules were measured against the
- * read view (inlineMath.test.ts, "lazy" and "tab" cases).
+ * lazy continuation line (no `>` where a blockquote expects one, less
+ * indentation than a list item's content) is stripped of the prefixes of the
+ * containers it does continue, outermost first, and of nothing from the first
+ * one it fails. Both rules were measured against the read view
+ * (inlineMath.test.ts, "lazy" and "tab" cases).
  */
 function contentStart(text: string, containers: Container[]): { index: number; pad: number } {
   let i = 0
@@ -224,17 +225,22 @@ function contentStart(text: string, containers: Container[]): { index: number; p
     return taken
   }
   for (const c of containers) {
+    // Where the prefix of the containers this line does continue ends. A
+    // line that stops continuing them part way (lazy for an inner container
+    // only: `> > a $x` then `> y$`) keeps exactly that much stripped, and
+    // nothing of the container it fails, partial indentation included.
+    const continued = { index: i, pad: rem }
     if (c.kind === 'quote') {
       // Up to three columns of indent (a partly used tab counts), then `>`.
       let indent = 0
       while (columnsHere() > 0 && indent + columnsHere() <= 3) indent += take(columnsHere())
-      if (rem || text[i] !== '>') return { index: 0, pad: 0 } // a lazy line
+      if (rem || text[i] !== '>') return continued
       i++
       col++
       take(1) // one optional column after the marker, from a tab if need be
     } else {
       const need = c.contentColumn - col
-      if (take(need) < need) return { index: 0, pad: 0 } // a lazy line: no prefix at all
+      if (take(need) < need) return continued
     }
   }
   return { index: i, pad: rem }

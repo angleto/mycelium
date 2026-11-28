@@ -132,6 +132,10 @@ const CORPUS: Record<string, string> = {
   'a $$ fence with meta': '$$ meta\nx\n$$\n\n$y$',
   // Four columns of indent: not a fence, so it cannot interrupt the paragraph.
   'an indented $$ is not a fence': '> p $a$\n>     $$\n> $x$\n>     $$',
+  // At the start of a block, four columns make indented code, not a fence. If
+  // the $$ construct ran before IndentedCode, this would open an unclosed
+  // block (the indented close is no close) and swallow the last paragraph.
+  'an indented $$ at block start is code, not a fence': 'p\n\n    $$\n    $x$\n    $$\n\nafter $y$',
   // The closing run may be longer than the opening one, never shorter.
   'a longer run closes a $$ block': '> $$\n> x\n> $$$\n> after $b$',
   'an indented run does not close a $$ block': '> $$\n> x\n>     $$\n> still $b$',
@@ -139,6 +143,9 @@ const CORPUS: Record<string, string> = {
   'quote marker indented 1-3 columns': '  > a $x +\n   > y$ b',
   'wrapped across a lazy line': '> a $x +\ny$ b',
   'wrapped across a lazy line with partial indent': '- a $x +\n y$ b',
+  'lazy for the inner blockquote only': '> > a $x\n> y$ b',
+  'lazy for the inner blockquote, in a list item': '- > a $x +\n  y$ b',
+  'lazy for the inner list item, in a blockquote': '> - a $x +\n> y$ b',
   'tab after the quote marker': '>\ta $x +\n>\ty$ b',
   'tab as list continuation indent': '- a $x +\n\ty$ b',
   'tabs in nested blockquotes': '>\t> a $x +\n>\t> y$ b',
