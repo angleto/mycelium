@@ -133,4 +133,14 @@ describe('inline maths layer: the incremental cache equals a full recomputation'
     expect(got.drawn).toEqual(expected(view).drawn)
     expect(got.drawn.some(([from]) => from > far)).toBe(true)
   })
+
+  // Found by random session 1155: an edit shrinks a blockquote and opens a
+  // $$ block that starts before the edit point. The walk over changed blocks
+  // must start at the shrunk blockquote, whose formula comes back into view.
+  it('a block that shrinks while a new one starts before the edit', () => {
+    const view = open("  int\t\\$r a$ +\nce> $\n\n>$b$  c quo``ted $$\n$q\\$\nx$\n$$$$> $$\nz\n>x $\n\n- \n\n\n\n$\n$$\n \n$$Dx\n  $$\n$$\n\n$`\n\n$\n\n$$\n\nena $$\n\\$\n$$- \n$\\$$\n$b$ ca$$\n $    $`$f$$\n")
+    view.dispatch({ changes: { from: 54, insert: '$\n$' } })
+    forceParsing(view, view.state.doc.length, 5_000)
+    expect(actual(view).spans).toEqual(expected(view).spans)
+  })
 })
