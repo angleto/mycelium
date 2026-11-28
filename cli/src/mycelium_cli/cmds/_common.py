@@ -55,6 +55,13 @@ def client(
         yield c
 
 
+def acts_as_person() -> bool:
+    """Whether a command in this shell acts as the person (docs/adr/0084).
+    Asked after :func:`client` has opened, which forgets a session the
+    server ended, so the two never disagree."""
+    return terminal.current(active_profile()[0]) is not None
+
+
 def _unlocked_credential(profile: str) -> tuple[str, Credential] | None:
     """The person's session this shell was unlocked with (docs/adr/0084),
     when the command was typed in that shell; None otherwise, and the
