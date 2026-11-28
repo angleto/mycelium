@@ -166,4 +166,23 @@ describe('inline maths layer: the incremental cache equals a full recomputation'
     expect(actual(view).spans).toEqual(want.spans)
     expect(actual(view).drawn).toEqual(want.drawn)
   })
+
+  // Widening a dirty range to whole top-level blocks is needed at both ends.
+  // Each case below was found by applying one narrowing to the widening loop
+  // in inlineMathPreview.ts and searching random sessions for a stale cache:
+  // starting one block late loses a formula of the block the range begins in,
+  // stopping one block early loses one of the block it ends in.
+  it('widening must include the block the dirty range begins in', () => {
+    const view = open("  $\n$$ $\n$$$\n$s\n$ d$ u\n$\ne$$a $b$ c\n$f$ w\n\n$g$\nab$ c")
+    view.dispatch({ changes: { from: 12, insert: 'x' } })
+    forceParsing(view, view.state.doc.length, 5_000)
+    expect(actual(view).spans).toEqual(expected(view).spans)
+  })
+
+  it('widening must include the block the dirty range ends in', () => {
+    const view = open("  $a$\n$$\n\nx$$\n$$\n q\n$$\nb\n$$\n\n$x\n\n\n\n\n\nr$$\nc$$$x$$\n t> u$\n\n$$\nv$\nend \n$$\n\n\n$\n")
+    view.dispatch({ changes: { from: 22, insert: 'x' } })
+    forceParsing(view, view.state.doc.length, 5_000)
+    expect(actual(view).spans).toEqual(expected(view).spans)
+  })
 })
