@@ -92,25 +92,52 @@ it ran and counted nothing, and `ck_time_entries_interval` admits it.
 
 ### 4. Billing: elapsed by default, sum on request
 
-A report bills, per client and over its window (entries counted by their
-start, as ADR-0070 says):
+A report bills, over its window (entries counted by their start, as
+ADR-0070 says):
 
 - the person's own entries, summed, as today;
-- plus the agents' entries, by default as the **union** of their intervals:
-  an hour in which at least one agent worked for that client counts once.
-  With `agent_mode=sum` they are summed instead.
+- plus the agents' entries, by default as the **union** of their intervals
+  per person and client: an hour in which at least one of a person's agents
+  worked for that client counts once. With `agent_mode=sum` they are summed
+  instead. Two people's agents never share a union: billing is each
+  person's, and a union across them would bill one of them nothing.
+
+Every report is grouped on some axis (client, project, task, user, a day),
+and most axes cut a client in parts. A union taken inside each bucket would
+make the totals depend on the axis: two agents on two projects of one
+client in the same hour would be one hour by client and two by project. So
+the union is computed per person and client, and each agent entry carries
+its **share** of it: at each instant covered by k of those entries, each
+gets 1/k of it. An entry's share is its duration scaled by that fraction of
+its interval, so a lone entry's share is its duration and the shares of a
+person and client add up to their union. Every axis and every day is then a
+sum of per-entry shares, and the reports keep agreeing with each other. In
+sum mode the share is the duration.
+
+Shares are computed among the entries of the report being read, those that
+started in its window, and separately for billable and non-billable
+entries, so a non-billable entry never shrinks a billable one's share. The
+same entry can show a different share under a window that cuts its
+neighbours differently; that follows from counting entries by their start.
 
 `ClientProfile` gains `agent_hourly_rate`, nullable. An agent entry
 snapshots it at its start, or the client's `hourly_rate` when it is null
-(Angelo, 2026-11-27). Where overlapping agent intervals carry different
-snapshots (the rate changed while both ran), the union is split at the
-boundaries and each piece takes the rate of the entries covering it.
-Money is rounded once per client and rate, not per entry: per-entry
-rounding has no meaning for a union.
+(Angelo, 2026-11-27); the live backfill of a missing snapshot follows the
+same rule. Each share is billed at its own entry's snapshot, so where
+overlapping entries carry different rates (the rate changed while both
+ran) each piece of the union is billed at the mean of the rates covering
+it. A share is a whole number of seconds: the exact fractions of a person
+and client are apportioned by largest remainder, so their shares add up to
+the rounded union, and each share is then billed like any entry. Rounding
+fractions per bucket instead would break what the daily report promises,
+that its days add up exactly to the report beside it.
 
 The figure is computed when the report is read, never stored. No invoice
 reads time today. The invoice that first does will freeze the mode and the
-figures on its lines (ADR-0009).
+figures on its lines (ADR-0009). `agent_mode` reaches every time report,
+its CSVs, the MCP report tools, `mycelium timer report` and the web Time
+page; the per-task table follows it too, so it never contradicts the charts
+above it.
 
 ## Phases
 
@@ -124,10 +151,13 @@ figures on its lines (ADR-0009).
   timers at that moment, since without `worker_id` they would be the
   person's, and keeps their zero-length entries under the older check,
   restored `NOT VALID`.
-- **B.** `agent_hourly_rate`, the union and `agent_mode` in the reports,
-  the CLI and the web report. Tests: one hour with two agents gives one
-  hour elapsed and two summed; a person's hour plus an agents' hour gives
-  two; a rate change mid-overlap splits.
+- **B.** `agent_hourly_rate`, the shares of the union and `agent_mode` in
+  the reports, the CLI and the web report. Tests: one hour with two agents
+  gives one hour elapsed and two summed; a person's hour plus an agents'
+  hour gives two; a rate change mid-overlap splits; two projects of one
+  client give the same total by client and by project; two people's agents
+  do not share a union. The analysis behind section 4 is note c4b4f4c5,
+  project mycelium.
 
 ## Alternatives rejected
 

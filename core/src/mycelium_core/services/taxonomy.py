@@ -87,6 +87,7 @@ class ClientInput:
     description: str | None = None
     default_billable: bool = True
     hourly_rate: Decimal | None = None
+    agent_hourly_rate: Decimal | None = None
     currency: str = "EUR"
     timezone: str | None = None
     default_payment_conditions_code: str | None = None
@@ -203,6 +204,7 @@ def _new_client_profile(
         description=profile.description,
         default_billable=profile.default_billable,
         hourly_rate=profile.hourly_rate,
+        agent_hourly_rate=profile.agent_hourly_rate,
         currency=profile.currency,
         timezone=profile.timezone,
         default_payment_conditions_code=profile.default_payment_conditions_code,

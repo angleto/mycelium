@@ -164,6 +164,7 @@ async def create_client(
         description=body.description,
         default_billable=body.default_billable,
         hourly_rate=body.hourly_rate,
+        agent_hourly_rate=body.agent_hourly_rate,
         currency=body.currency,
         timezone=body.timezone,
         default_payment_conditions_code=body.default_payment_conditions_code,
@@ -225,6 +226,7 @@ def _client_out(t: Tag, p: object) -> ClientOut:
         description=p.description,  # type: ignore[attr-defined]
         default_billable=p.default_billable,  # type: ignore[attr-defined]
         hourly_rate=p.hourly_rate,  # type: ignore[attr-defined]
+        agent_hourly_rate=p.agent_hourly_rate,  # type: ignore[attr-defined]
         currency=p.currency,  # type: ignore[attr-defined]
         timezone=p.timezone,  # type: ignore[attr-defined]
         default_payment_conditions_code=p.default_payment_conditions_code,  # type: ignore[attr-defined]

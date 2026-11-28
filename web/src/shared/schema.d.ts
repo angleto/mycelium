@@ -9299,6 +9299,13 @@ export interface components {
             /** Is Active */
             is_active?: boolean | null;
         };
+        /**
+         * AgentMode
+         * @description How a report counts agents' time (docs/adr/0083): ``elapsed``, the
+         *     union of a person's agents' intervals per client, or their ``sum``.
+         * @enum {string}
+         */
+        AgentMode: "elapsed" | "sum";
         /** AgentRunOut */
         AgentRunOut: {
             /**
@@ -10191,6 +10198,8 @@ export interface components {
             default_billable?: boolean;
             /** Hourly Rate */
             hourly_rate?: number | string | null;
+            /** Agent Hourly Rate */
+            agent_hourly_rate?: number | string | null;
             /**
              * Currency
              * @default EUR
@@ -10260,6 +10269,8 @@ export interface components {
             default_billable: boolean;
             /** Hourly Rate */
             hourly_rate: string | null;
+            /** Agent Hourly Rate */
+            agent_hourly_rate: string | null;
             /** Currency */
             currency: string;
             /** Timezone */
@@ -10317,6 +10328,8 @@ export interface components {
             default_billable?: boolean | null;
             /** Hourly Rate */
             hourly_rate?: number | string | null;
+            /** Agent Hourly Rate */
+            agent_hourly_rate?: number | string | null;
             /** Currency */
             currency?: string | null;
             /** Timezone */
@@ -26974,6 +26987,7 @@ export interface operations {
                 executor_kind?: components["schemas"]["ExecKind"] | null;
                 client_tag_id?: string | null;
                 project_tag_id?: string | null;
+                agent_mode?: components["schemas"]["AgentMode"];
             };
             header: {
                 "x-workspace-id": string;
@@ -27017,6 +27031,7 @@ export interface operations {
                 client_tag_id?: string | null;
                 project_tag_id?: string | null;
                 tz?: string | null;
+                agent_mode?: components["schemas"]["AgentMode"];
             };
             header: {
                 "x-workspace-id": string;
@@ -27060,6 +27075,7 @@ export interface operations {
                 client_tag_id?: string | null;
                 project_tag_id?: string | null;
                 tz?: string | null;
+                agent_mode?: components["schemas"]["AgentMode"];
             };
             header: {
                 "x-workspace-id": string;
@@ -27102,6 +27118,7 @@ export interface operations {
                 client_tag_id?: string | null;
                 project_tag_id?: string | null;
                 user_id?: string | null;
+                agent_mode?: components["schemas"]["AgentMode"];
             };
             header: {
                 "x-workspace-id": string;
@@ -27144,6 +27161,7 @@ export interface operations {
                 executor_kind?: components["schemas"]["ExecKind"] | null;
                 client_tag_id?: string | null;
                 project_tag_id?: string | null;
+                agent_mode?: components["schemas"]["AgentMode"];
             };
             header: {
                 "x-workspace-id": string;

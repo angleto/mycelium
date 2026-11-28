@@ -23,10 +23,12 @@ from __future__ import annotations
 
 import datetime as dt
 import enum
+import itertools
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
+from fractions import Fraction
 from typing import Any
 
 from sqlalchemy import Integer, Select, cast, func, select, update
@@ -128,10 +130,14 @@ def _now() -> dt.datetime:
     return dt.datetime.now(tz=dt.UTC)
 
 
-async def _rate(session: AsyncSession, task_id: uuid.UUID) -> tuple[Decimal | None, str, bool]:
+async def _rate(
+    session: AsyncSession, task_id: uuid.UUID, *, agent: bool = False
+) -> tuple[Decimal | None, str, bool]:
     """Rate + currency (from the task's project) + the billable default
     (from that project's CLIENT — billing is a client relationship).
-    Defaults (no project / no client): no rate, EUR, billable."""
+    Defaults (no project / no client): no rate, EUR, billable. An agent's
+    entry takes the client's agent rate, or its hourly rate when there is
+    none (docs/adr/0083)."""
     project = (await _structural_keys(session, [task_id], TagKind.project)).get(task_id)
     if project is None:
         return (None, "EUR", True)
@@ -149,7 +155,8 @@ async def _rate(session: AsyncSession, task_id: uuid.UUID) -> tuple[Decimal | No
     ).scalar_one_or_none()
     if cp is None:
         return (None, "EUR", True)
-    return (cp.hourly_rate, cp.currency, cp.default_billable)
+    rate = cp.agent_hourly_rate if agent and cp.agent_hourly_rate is not None else cp.hourly_rate
+    return (rate, cp.currency, cp.default_billable)
 
 
 def _effective_billable(explicit: bool | None, task: Task, client_default: bool) -> bool:
@@ -366,7 +373,7 @@ async def start_timer(
         current = None
     if current is not None:
         await _stop_entry(session, org_id=org_id, actor_id=actor_id, entry=current)
-    rate, currency, client_billable = await _rate(session, task_id)
+    rate, currency, client_billable = await _rate(session, task_id, agent=worker is not None)
     eff_billable = _effective_billable(billable, task, client_billable)
     started = _now()
     entry = TimeEntry(
@@ -778,7 +785,9 @@ async def update_entry(
     # snapshot is overwritten — this is a correction, not history.
     if new_task is not None or "billable" in patch:
         snapshot_task = new_task or await get_task(session, org_id=org_id, task_id=entry.task_id)
-        rate, currency, client_billable = await _rate(session, snapshot_task.id)
+        rate, currency, client_billable = await _rate(
+            session, snapshot_task.id, agent=entry.worker_id is not None
+        )
         # When the user explicitly toggles billable in this patch, that
         # value is the override; otherwise let _effective_billable walk
         # the chain (task.billable -> client.default_billable). Passing
@@ -834,6 +843,86 @@ def _amount(seconds: int, rate: Decimal | None) -> Decimal:
     if rate is None:
         return Decimal(0)
     return (Decimal(seconds) / Decimal(3600) * rate).quantize(Decimal("0.01"))
+
+
+class AgentMode(enum.StrEnum):
+    """How a report counts agents' time (docs/adr/0083): ``elapsed``, the
+    union of a person's agents' intervals per client, or their ``sum``."""
+
+    elapsed = "elapsed"
+    sum = "sum"
+
+
+_US = dt.timedelta(microseconds=1)
+_EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
+
+
+def _union_shares(entries: Sequence[TimeEntry]) -> dict[uuid.UUID, int]:
+    """Each entry's whole-second share of the union of ``entries``.
+
+    At each instant covered by k entries each gets 1/k of it, and an
+    entry's share is its duration scaled by the fraction of its interval
+    so earned: a lone entry keeps its duration. The fractions are then
+    apportioned to whole seconds by largest remainder, ties by id, so the
+    shares add up to the rounded union exactly and every report stays a
+    sum of integers whatever axis or day it cuts the entries by."""
+    # A report reads completed entries only, so every one has an end.
+    spans = [
+        (e, (e.started_at - _EPOCH) // _US, ((e.ended_at or e.started_at) - _EPOCH) // _US)
+        for e in entries
+    ]
+    starts: dict[int, list[uuid.UUID]] = {}
+    ends: dict[int, list[uuid.UUID]] = {}
+    for e, a, b in spans:
+        if b > a:  # an entry that ended where it started covers nothing
+            starts.setdefault(a, []).append(e.id)
+            ends.setdefault(b, []).append(e.id)
+    points = sorted(starts.keys() | ends.keys())
+    covered: dict[uuid.UUID, Fraction] = {e.id: Fraction(0) for e, _, _ in spans}
+    active: set[uuid.UUID] = set()
+    # The last point ends every entry still open, so no piece follows it.
+    for here, after in itertools.pairwise(points):
+        active.difference_update(ends.get(here, ()))
+        active.update(starts.get(here, ()))
+        if active:
+            piece = Fraction(after - here, len(active))
+            for eid in active:
+                covered[eid] += piece
+    exact = {
+        e.id: Fraction(e.duration_seconds or 0) * covered[e.id] / (b - a) if b > a else Fraction(0)
+        for e, a, b in spans
+    }
+    shares = {eid: int(x) for eid, x in exact.items()}
+    left = int(sum(exact.values()) + Fraction(1, 2)) - sum(shares.values())
+    by_remainder = sorted(exact, key=lambda eid: (shares[eid] - exact[eid], str(eid)))
+    for eid in by_remainder[:left]:
+        shares[eid] += 1
+    return shares
+
+
+async def _seconds_resolver(
+    session: AsyncSession, entries: Sequence[TimeEntry], agent_mode: AgentMode
+) -> Callable[[TimeEntry], int]:
+    """``seconds_for``: the seconds an entry counts for in a report. The
+    person's entries count their duration. In ``elapsed`` mode an agent's
+    entry counts its share of the union of its person's agents' entries
+    for the same client, billable apart from non-billable, among the
+    entries of the report (docs/adr/0083); in ``sum`` mode its duration."""
+    shares: dict[uuid.UUID, int] = {}
+    if agent_mode is AgentMode.elapsed:
+        agents = [e for e in entries if e.worker_id is not None]
+        client = await _structural_keys(session, list({e.task_id for e in agents}), TagKind.client)
+        groups: dict[tuple[uuid.UUID, uuid.UUID | None, bool], list[TimeEntry]] = {}
+        for e in agents:
+            tag = client.get(e.task_id)
+            groups.setdefault((e.user_id, tag[0] if tag else None, e.billable), []).append(e)
+        for group in groups.values():
+            shares.update(_union_shares(group))
+
+    def seconds_for(e: TimeEntry) -> int:
+        return shares.get(e.id, e.duration_seconds or 0)
+
+    return seconds_for
 
 
 async def _generic_keys(
@@ -957,25 +1046,25 @@ async def _rate_resolvers(
     case is rare and indistinguishable from "didn't know yet"; the
     live rate is the most accurate available value either way).
     """
-    live_rates: dict[uuid.UUID, tuple[Decimal | None, str]] = {}
+    live_rates: dict[tuple[uuid.UUID, bool], tuple[Decimal | None, str]] = {}
     needing_live = {
-        e.task_id
+        (e.task_id, e.worker_id is not None)
         for e in entries
         if e.billable and (e.rate_snapshot is None or e.rate_snapshot <= 0)
     }
-    for tid in needing_live:
-        r, cur, _ = await _rate(session, tid)
-        live_rates[tid] = (r, cur)
+    for tid, agent in needing_live:
+        r, cur, _ = await _rate(session, tid, agent=agent)
+        live_rates[(tid, agent)] = (r, cur)
 
     def rate_for(e: TimeEntry) -> Decimal | None:
         if e.rate_snapshot is not None and e.rate_snapshot > 0:
             return e.rate_snapshot
-        return live_rates.get(e.task_id, (None, "EUR"))[0]
+        return live_rates.get((e.task_id, e.worker_id is not None), (None, "EUR"))[0]
 
     def currency_for(e: TimeEntry) -> str:
         if e.rate_snapshot is not None and e.rate_snapshot > 0:
             return e.currency
-        live = live_rates.get(e.task_id)
+        live = live_rates.get((e.task_id, e.worker_id is not None))
         return live[1] if live else e.currency
 
     return rate_for, currency_for
@@ -1107,6 +1196,7 @@ async def report(
     executor_kind: ExecKind | None = None,
     client_tag_id: uuid.UUID | None = None,
     project_tag_id: uuid.UUID | None = None,
+    agent_mode: AgentMode = AgentMode.elapsed,
 ) -> list[ReportRow]:
     """Aggregate completed entries (running timers excluded). Amount
     sums only billable entries that carry a rate snapshot. ``client_tag_id``
@@ -1124,12 +1214,13 @@ async def report(
         project_tag_id=project_tag_id,
     )
     rate_for, currency_for = await _rate_resolvers(session, entries)
+    seconds_for = await _seconds_resolver(session, entries, agent_mode)
     bucket = await _bucketer(session, entries, group_by)
 
     # acc key -> [label, seconds, billable_seconds, amount, currency]
     acc: dict[str | None, list[Any]] = {}
     for e in entries:
-        seconds = e.duration_seconds or 0
+        seconds = seconds_for(e)
         rate = rate_for(e)
         currency = currency_for(e)
         for key, label in bucket(e):
@@ -1178,6 +1269,7 @@ async def daily_report(
     client_tag_id: uuid.UUID | None = None,
     project_tag_id: uuid.UUID | None = None,
     tz: str | None = None,
+    agent_mode: AgentMode = AgentMode.elapsed,
 ) -> list[DailyReportRow]:
     """``report()`` split by calendar day: same population, same filters,
     same bucket keys, aggregated over (day, bucket) instead of bucket.
@@ -1215,6 +1307,7 @@ async def daily_report(
         project_tag_id=project_tag_id,
     )
     rate_for, currency_for = await _rate_resolvers(session, entries)
+    seconds_for = await _seconds_resolver(session, entries, agent_mode)
     bucket = await _bucketer(session, entries, group_by)
 
     # (day, key) -> [label, seconds, billable_seconds, amount, currency]
@@ -1227,7 +1320,7 @@ async def daily_report(
             # here keeps ``astimezone`` from re-reading them as local.
             started = started.replace(tzinfo=dt.UTC)
         day = started.astimezone(zone).date()
-        seconds = e.duration_seconds or 0
+        seconds = seconds_for(e)
         rate = rate_for(e)
         currency = currency_for(e)
         for key, label in bucket(e):
@@ -1391,6 +1484,7 @@ async def task_report(
     client_tag_id: uuid.UUID | None = None,
     project_tag_id: uuid.UUID | None = None,
     user_id: uuid.UUID | None = None,
+    agent_mode: AgentMode = AgentMode.elapsed,
 ) -> list[TaskTimeReportRow]:
     """Per-task aggregate over completed entries (running timers
     excluded, no duration yet). Honours the same filter knobs as
@@ -1419,11 +1513,12 @@ async def task_report(
         user_id=user_id,
     )
     ctxs = await resolve_task_contexts(session, [e.task_id for e in entries])
+    seconds_for = await _seconds_resolver(session, entries, agent_mode)
     # task_id -> [total, billable, count]
     acc: dict[uuid.UUID, list[int]] = {}
     for e in entries:
         slot = acc.setdefault(e.task_id, [0, 0, 0])
-        secs = e.duration_seconds or 0
+        secs = seconds_for(e)
         slot[0] += secs
         if e.billable:
             slot[1] += secs

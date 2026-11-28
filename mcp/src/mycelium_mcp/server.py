@@ -103,7 +103,7 @@ from mycelium_core.services import time_tracking as time_svc
 from mycelium_core.services import workflow as workflow_svc
 from mycelium_core.services.rbac import get_role
 from mycelium_core.services.taxonomy import ClientInput
-from mycelium_core.services.time_tracking import ReportGroup
+from mycelium_core.services.time_tracking import AgentMode, ReportGroup
 from mycelium_core.services.workflow import StateEdit, StateSpec
 from mycelium_core.timewindow import resolve_tz, split_due
 from mycelium_mcp import read_budget
@@ -1069,6 +1069,9 @@ def _client(t: Tag, p: ClientProfile) -> dict[str, Any]:
             "description": p.description,
             "default_billable": p.default_billable,
             "hourly_rate": str(p.hourly_rate) if p.hourly_rate is not None else None,
+            "agent_hourly_rate": (
+                str(p.agent_hourly_rate) if p.agent_hourly_rate is not None else None
+            ),
             "currency": p.currency,
         }
     )
@@ -4520,11 +4523,14 @@ async def time_report(
     executor_kind: str | None = None,
     client_tag_id: str | None = None,
     project_tag_id: str | None = None,
+    agent_mode: str = "elapsed",
 ) -> list[dict[str, Any]]:
     """Aggregated time report grouped by project|client|generic|user|task.
     Same filters as ``GET /time/report``: entries STARTED in the ISO-8601
     window ``start_from`` (inclusive) / ``start_to`` (exclusive), billable,
-    ``executor_kind`` (human|llm_agent), and the client or project tag."""
+    ``executor_kind`` (human|llm_agent), and the client or project tag.
+    ``agent_mode``: agents' time counted as ``elapsed`` (the union of a
+    person's agents per client, the default) or as their ``sum``."""
     async with _tenant(token, org_id) as (s, org, user):
         rows = await time_svc.report(
             s,
@@ -4537,6 +4543,7 @@ async def time_report(
             executor_kind=ExecKind(executor_kind) if executor_kind else None,
             client_tag_id=uuid.UUID(client_tag_id) if client_tag_id else None,
             project_tag_id=uuid.UUID(project_tag_id) if project_tag_id else None,
+            agent_mode=AgentMode(agent_mode),
         )
         return [
             {
@@ -4557,11 +4564,13 @@ async def time_report_by_task(
     org_id: str,
     start_from: str | None = None,
     start_to: str | None = None,
+    agent_mode: str = "elapsed",
 ) -> list[dict[str, Any]]:
     """Per-task time aggregate for the caller: total/billable seconds
     and entry count per task, each row carrying the resolved
     project/client and the client's IANA timezone. Ordered by total
-    time desc. Optional ISO-8601 ``start_from``/``start_to`` window."""
+    time desc. Optional ISO-8601 ``start_from``/``start_to`` window.
+    ``agent_mode`` as in ``time_report``."""
     async with _tenant(token, org_id) as (s, org, user):
         rows = await time_svc.task_report(
             s,
@@ -4574,6 +4583,7 @@ async def time_report_by_task(
             # is documented as "for the caller", so it pins the scope
             # instead of silently widening to the whole org.
             user_id=user,
+            agent_mode=AgentMode(agent_mode),
         )
         return [
             {

@@ -548,6 +548,8 @@ class ClientCreateIn(BaseModel):
     description: str | None = None
     default_billable: bool = True
     hourly_rate: Decimal | None = None
+    # An hour of an agent's work (docs/adr/0083); None bills it at hourly_rate.
+    agent_hourly_rate: Decimal | None = None
     currency: str = Field(default="EUR", max_length=3)
     # IANA timezone name (e.g. "Europe/Rome"); optional.
     timezone: str | None = Field(default=None, max_length=64)
@@ -596,6 +598,7 @@ class ClientPatchIn(BaseModel):
     description: str | None = None
     default_billable: bool | None = None
     hourly_rate: Decimal | None = None
+    agent_hourly_rate: Decimal | None = None
     currency: str | None = Field(default=None, max_length=3)
     timezone: str | None = Field(default=None, max_length=64)
     default_payment_conditions_code: str | None = Field(default=None, max_length=4)
@@ -629,6 +632,7 @@ class ClientOut(BaseModel):
     description: str | None
     default_billable: bool
     hourly_rate: Decimal | None
+    agent_hourly_rate: Decimal | None
     currency: str
     timezone: str | None
     default_payment_conditions_code: str | None

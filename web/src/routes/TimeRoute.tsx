@@ -40,6 +40,7 @@ type Tag = components['schemas']['TagOut']
 type Project = components['schemas']['ProjectOut']
 type Scope = 'all' | 'mine' | 'ai'
 type BillableF = 'all' | 'yes' | 'no'
+type AgentMode = 'elapsed' | 'sum'
 
 const GROUPS: Group[] = ['project', 'client', 'generic', 'user', 'task', 'task_memo']
 const ENT_PAGE = 50
@@ -159,6 +160,7 @@ export function TimeRoute() {
   }, [period, periodAnchor])
 
   const [billableF, setBillableF] = useState<BillableF>('all')
+  const [agentMode, setAgentMode] = useState<AgentMode>('elapsed')
   const [clients, setClients] = useState<Tag[]>([])
   const [projects, setProjects] = useState<Tag[]>([])
   const [allTags, setAllTags] = useState<Tag[]>([])
@@ -193,7 +195,7 @@ export function TimeRoute() {
   const titleOf = (id: string) => tasks.find((x) => x.id === id)?.title ?? id.slice(0, 8)
 
   const reportQuery = useCallback((): ReportQuery => {
-    const q: ReportQuery = { group_by: group }
+    const q: ReportQuery = { group_by: group, agent_mode: agentMode }
     if (scope === 'mine') q.executor_kind = 'human'
     if (scope === 'ai') q.executor_kind = 'llm_agent'
     if (from) q.start_from = `${from}T00:00:00`
@@ -202,7 +204,7 @@ export function TimeRoute() {
     if (clientId) q.client_tag_id = clientId
     if (projectId) q.project_tag_id = projectId
     return q
-  }, [group, scope, from, to, billableF, clientId, projectId])
+  }, [group, scope, from, to, billableF, agentMode, clientId, projectId])
 
   // /time/report/by-task takes the same filter knobs as /time/report, it
   // just has no group_by (the grouping IS the task). Previously this call
@@ -1509,6 +1511,16 @@ export function TimeRoute() {
             <option value="all">{t('graph.scopeAll')}</option>
             <option value="yes">{t('time.billableOnly')}</option>
             <option value="no">{t('time.nonBillable')}</option>
+          </select>
+        </label>
+        <label>
+          {t('time.agentMode')}
+          <select
+            value={agentMode}
+            onChange={(e) => setAgentMode(e.target.value as AgentMode)}
+          >
+            <option value="elapsed">{t('time.agentElapsed')}</option>
+            <option value="sum">{t('time.agentSum')}</option>
           </select>
         </label>
       </div>
