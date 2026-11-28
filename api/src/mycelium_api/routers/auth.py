@@ -80,8 +80,10 @@ async def signup_endpoint(body: SignupIn) -> SignupOut:
 @router.post("/login", response_model=TokenOut)
 async def login_endpoint(body: LoginIn) -> TokenOut:
     async with admin_session() as session:
-        pair = await login(session, email=body.email, password=body.password)
-    return TokenOut(token=pair.access_token, refresh_token=pair.refresh_token)
+        pair = await login(
+            session, email=body.email, password=body.password, terminal=body.terminal
+        )
+    return TokenOut(token=pair.access_token, refresh_token=pair.refresh_token, ends_at=pair.ends_at)
 
 
 @router.post("/login-mfa", response_model=TokenOut)
@@ -94,8 +96,9 @@ async def login_mfa_endpoint(body: LoginMfaIn) -> TokenOut:
             email=body.email,
             password=body.password,
             totp_code=body.totp_code,
+            terminal=body.terminal,
         )
-    return TokenOut(token=pair.access_token, refresh_token=pair.refresh_token)
+    return TokenOut(token=pair.access_token, refresh_token=pair.refresh_token, ends_at=pair.ends_at)
 
 
 @router.post("/refresh", response_model=TokenOut)
@@ -105,7 +108,7 @@ async def refresh_endpoint(body: RefreshIn) -> TokenOut:
     signal). All failure modes collapse to 401 invalid-token."""
     async with admin_session() as session:
         pair = await refresh_session(session, raw_refresh=body.refresh_token)
-    return TokenOut(token=pair.access_token, refresh_token=pair.refresh_token)
+    return TokenOut(token=pair.access_token, refresh_token=pair.refresh_token, ends_at=pair.ends_at)
 
 
 @router.get("/me", response_model=MeOut)
@@ -220,7 +223,7 @@ async def get_avatar_endpoint(
 async def verify_email_endpoint(body: VerifyEmailIn) -> TokenOut:
     async with admin_session() as session:
         pair = await verify_email(session, raw_token=body.token)
-    return TokenOut(token=pair.access_token, refresh_token=pair.refresh_token)
+    return TokenOut(token=pair.access_token, refresh_token=pair.refresh_token, ends_at=pair.ends_at)
 
 
 @router.post("/resend-verification", status_code=status.HTTP_202_ACCEPTED)

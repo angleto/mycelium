@@ -33,7 +33,7 @@ from mycelium_api.schemas import (
 from mycelium_core.models.task import ExecKind
 from mycelium_core.models.time_entry import TimeEntry
 from mycelium_core.services import time_tracking as svc
-from mycelium_core.services.time_tracking import ReportGroup, TaskContext
+from mycelium_core.services.time_tracking import AgentMode, ReportGroup, TaskContext
 
 router = APIRouter(tags=["time"])
 
@@ -49,6 +49,7 @@ def _out(
         id=e.id,
         task_id=e.task_id,
         user_id=e.user_id,
+        worker_id=e.worker_id,
         started_at=e.started_at,
         ended_at=e.ended_at,
         duration_seconds=e.duration_seconds,
@@ -106,6 +107,7 @@ async def start_timer(
         memo=body.memo,
         note_id=body.note_id,
         parallel=body.parallel,
+        worker_id=body.worker_id,
     )
     return await _out_one(ctx, e)
 
@@ -121,6 +123,7 @@ async def stop_timer(
         actor_id=ctx.user_id,
         task_id=body.task_id,
         memo=body.memo,
+        worker_id=body.worker_id,
     )
     return await _out_one(ctx, e)
 
@@ -263,6 +266,7 @@ async def _report(
     executor_kind: ExecKind | None,
     client_tag_id: uuid.UUID | None,
     project_tag_id: uuid.UUID | None,
+    agent_mode: AgentMode,
 ) -> list[svc.ReportRow]:
     return await svc.report(
         ctx.session,
@@ -275,6 +279,7 @@ async def _report(
         executor_kind=executor_kind,
         client_tag_id=client_tag_id,
         project_tag_id=project_tag_id,
+        agent_mode=agent_mode,
     )
 
 
@@ -288,6 +293,7 @@ async def report(
     executor_kind: ExecKind | None = None,
     client_tag_id: uuid.UUID | None = None,
     project_tag_id: uuid.UUID | None = None,
+    agent_mode: AgentMode = AgentMode.elapsed,
 ) -> list[ReportRowOut]:
     rows = await _report(
         ctx,
@@ -298,6 +304,7 @@ async def report(
         executor_kind,
         client_tag_id,
         project_tag_id,
+        agent_mode,
     )
     return [
         ReportRowOut(
@@ -323,6 +330,7 @@ async def report_daily(
     client_tag_id: uuid.UUID | None = None,
     project_tag_id: uuid.UUID | None = None,
     tz: str | None = None,
+    agent_mode: AgentMode = AgentMode.elapsed,
 ) -> list[DailyReportRowOut]:
     """``GET /time/report`` split by calendar day: identical buckets and
     identical filter knobs, so the histogram and the donut drawn from
@@ -342,6 +350,7 @@ async def report_daily(
         client_tag_id=client_tag_id,
         project_tag_id=project_tag_id,
         tz=tz,
+        agent_mode=agent_mode,
     )
     return [
         DailyReportRowOut(
@@ -368,6 +377,7 @@ async def report_daily_csv(
     client_tag_id: uuid.UUID | None = None,
     project_tag_id: uuid.UUID | None = None,
     tz: str | None = None,
+    agent_mode: AgentMode = AgentMode.elapsed,
 ) -> Response:
     """The per-day report as CSV, one row per (day, bucket). This is the
     billing artifact: ``/time/report.csv`` collapses a period into one row
@@ -387,6 +397,7 @@ async def report_daily_csv(
         client_tag_id=client_tag_id,
         project_tag_id=project_tag_id,
         tz=tz,
+        agent_mode=agent_mode,
     )
     buf = io.StringIO()
     w = csv.writer(buf)
@@ -425,6 +436,7 @@ async def report_by_task(
     client_tag_id: uuid.UUID | None = None,
     project_tag_id: uuid.UUID | None = None,
     user_id: uuid.UUID | None = None,
+    agent_mode: AgentMode = AgentMode.elapsed,
 ) -> list[TaskTimeReportOut]:
     """Per-task aggregate (total/billable/count), each row carrying
     resolved project/client/timezone so the SPA's drill-down (entries of
@@ -448,6 +460,7 @@ async def report_by_task(
         client_tag_id=client_tag_id,
         project_tag_id=project_tag_id,
         user_id=user_id,
+        agent_mode=agent_mode,
     )
     return [
         TaskTimeReportOut(
@@ -476,6 +489,7 @@ async def report_csv(
     executor_kind: ExecKind | None = None,
     client_tag_id: uuid.UUID | None = None,
     project_tag_id: uuid.UUID | None = None,
+    agent_mode: AgentMode = AgentMode.elapsed,
 ) -> Response:
     rows = await _report(
         ctx,
@@ -486,6 +500,7 @@ async def report_csv(
         executor_kind,
         client_tag_id,
         project_tag_id,
+        agent_mode,
     )
     buf = io.StringIO()
     w = csv.writer(buf)

@@ -82,6 +82,9 @@ class ClientProfile(OrgScopedMixin, TimestampMixin, VersionMixin, Base):
     # Hourly rate is also a client relationship (billed amount =
     # duration_seconds / 3600 * hourly_rate; see time_tracking._rate).
     hourly_rate: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    # An hour of an agent's work (docs/adr/0083); NULL bills it at
+    # ``hourly_rate``.
+    agent_hourly_rate: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
     currency: Mapped[str] = mapped_column(String(3), nullable=False, server_default="EUR")
     # Preferred IANA timezone name (e.g. "Europe/Rome"); lets the SPA
     # render this client's time entries / report in its local time.

@@ -41,12 +41,19 @@ Measured on 2.4 at f30f20f4:
 ### 1. The server decides who runs serial, from the caller class
 
 `start_timer` reads `caller.current`. A person, the only serial caller,
-keeps today's behaviour. Every other caller (agent, mediated, system) starts
-a parallel timer whatever `parallel` says. Such a caller cannot stop, pause,
-resume or edit an entry it did not start, and cannot add a manual entry: a
-model writing past intervals into a person's billable time is the one kind
-of entry nobody can check afterwards. The flag stays for a person who wants
-a parallel timer of their own.
+keeps today's behaviour, and the `parallel` flag stays for a person who
+wants a parallel timer of their own. Every other caller (agent, mediated,
+system) starts a parallel timer whatever `parallel` says, and only as a
+worker (section 2): mediated and system callers have none, so they start no
+timer. Such a caller stops only its own worker's timer. Pausing, resuming,
+manual entries, corrections and deletions are the person's, an agent's own
+entries included: a model writing past intervals into a person's billable
+time is the one kind of entry nobody can check afterwards.
+
+The person's own controls see only the person's own timers. `stop_timer`
+with a task, the serial timer, `GET /time/running` and
+`list_running_timers` ignore every entry with a worker, so an agent timing
+the task the person is timing is the ordinary case, not a conflict.
 
 ### 2. An agent's timer belongs to its worker
 
@@ -56,7 +63,13 @@ an agent entry nobody can end is the stale timer this record exists to
 prevent. `time_entries` gains `worker_id` (nullable, null for a person's
 entries). `user_id` stays the person: they are who the work is billed for,
 and RLS and every report already key on it. "Agent time" means an entry with
-a worker. `executor_kind` is no longer read to answer that question.
+a worker. `executor_kind` is no longer read to answer that question. A person's call
+that names a worker is refused: their timer belongs to no worker.
+
+A worker is one agent session and is serial within itself, as a person is:
+starting a timer stops the worker's running one, and a partial unique index
+keeps one running entry per worker. Agents run in parallel with each other
+and with the person through their own workers.
 
 Agents do not pause. A paused entry stores only its active total, not its
 segments, so its interval cannot enter a union. An agent stops and starts
@@ -72,29 +85,59 @@ session `gone` or idle) ends it at the agent's last sign of life: the later
 of the worker's and the session's `last_seen_at`. The session's is
 refreshed when a turn starts, ends or blocks, and by the reconcile, so an
 agent that dies mid-turn stops counting at the start of that turn: what is
-lost is at most the turn it died in, never billed as work nobody saw.
+lost is at most the turn it died in, never billed as work nobody saw. The
+end is never before the entry's start: an agent with no sign of life after
+starting its timer ends it where it started, a zero-length entry that says
+it ran and counted nothing, and `ck_time_entries_interval` admits it.
 
 ### 4. Billing: elapsed by default, sum on request
 
-A report bills, per client and over its window (entries counted by their
-start, as ADR-0070 says):
+A report bills, over its window (entries counted by their start, as
+ADR-0070 says):
 
 - the person's own entries, summed, as today;
-- plus the agents' entries, by default as the **union** of their intervals:
-  an hour in which at least one agent worked for that client counts once.
-  With `agent_mode=sum` they are summed instead.
+- plus the agents' entries, by default as the **union** of their intervals
+  per person and client: an hour in which at least one of a person's agents
+  worked for that client counts once. With `agent_mode=sum` they are summed
+  instead. Two people's agents never share a union: billing is each
+  person's, and a union across them would bill one of them nothing.
+
+Every report is grouped on some axis (client, project, task, user, a day),
+and most axes cut a client in parts. A union taken inside each bucket would
+make the totals depend on the axis: two agents on two projects of one
+client in the same hour would be one hour by client and two by project. So
+the union is computed per person and client, and each agent entry carries
+its **share** of it: at each instant covered by k of those entries, each
+gets 1/k of it. An entry's share is its duration scaled by that fraction of
+its interval, so a lone entry's share is its duration and the shares of a
+person and client add up to their union. Every axis and every day is then a
+sum of per-entry shares, and the reports keep agreeing with each other. In
+sum mode the share is the duration.
+
+Shares are computed among the entries of the report being read, those that
+started in its window, and separately for billable and non-billable
+entries, so a non-billable entry never shrinks a billable one's share. The
+same entry can show a different share under a window that cuts its
+neighbours differently; that follows from counting entries by their start.
 
 `ClientProfile` gains `agent_hourly_rate`, nullable. An agent entry
 snapshots it at its start, or the client's `hourly_rate` when it is null
-(Angelo, 2026-11-27). Where overlapping agent intervals carry different
-snapshots (the rate changed while both ran), the union is split at the
-boundaries and each piece takes the rate of the entries covering it.
-Money is rounded once per client and rate, not per entry: per-entry
-rounding has no meaning for a union.
+(Angelo, 2026-11-27); the live backfill of a missing snapshot follows the
+same rule. Each share is billed at its own entry's snapshot, so where
+overlapping entries carry different rates (the rate changed while both
+ran) each piece of the union is billed at the mean of the rates covering
+it. A share is a whole number of seconds: the exact fractions of a person
+and client are apportioned by largest remainder, so their shares add up to
+the rounded union, and each share is then billed like any entry. Rounding
+fractions per bucket instead would break what the daily report promises,
+that its days add up exactly to the report beside it.
 
 The figure is computed when the report is read, never stored. No invoice
 reads time today. The invoice that first does will freeze the mode and the
-figures on its lines (ADR-0009).
+figures on its lines (ADR-0009). `agent_mode` reaches every time report,
+its CSVs, the MCP report tools, `mycelium timer report` and the web Time
+page; the per-task table follows it too, so it never contradicts the charts
+above it.
 
 ## Phases
 
@@ -103,11 +146,18 @@ figures on its lines (ADR-0009).
   Tests against Postgres: an agent's start leaves the person's timer
   running (recorded failing on 2.4 first); an agent cannot stop, pause or
   edit the person's entry; a dead session's timer ends at its last tool
-  call, not at the sweep.
-- **B.** `agent_hourly_rate`, the union and `agent_mode` in the reports,
-  the CLI and the web report. Tests: one hour with two agents gives one
-  hour elapsed and two summed; a person's hour plus an agents' hour gives
-  two; a rate change mid-overlap splits.
+  call, not at the sweep. Until B the reports still sum an agent's entries
+  into the person's time, as on 2.4. Rolling A back ends the agents' running
+  timers at that moment, since without `worker_id` they would be the
+  person's, and keeps their zero-length entries under the older check,
+  restored `NOT VALID`.
+- **B.** `agent_hourly_rate`, the shares of the union and `agent_mode` in
+  the reports, the CLI and the web report. Tests: one hour with two agents
+  gives one hour elapsed and two summed; a person's hour plus an agents'
+  hour gives two; a rate change mid-overlap splits; two projects of one
+  client give the same total by client and by project; two people's agents
+  do not share a union. The analysis behind section 4 is note c4b4f4c5,
+  project mycelium.
 
 ## Alternatives rejected
 

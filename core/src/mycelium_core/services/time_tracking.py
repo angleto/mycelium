@@ -9,25 +9,37 @@ rewrite history. The first activity on a task sets ``task.actual_start``
 (FR-4): it is system-derived, written outside optimistic concurrency
 like the derived schedule, so it never raises spurious 409s on user
 edits.
+
+Who a timer belongs to is the server's decision (docs/adr/0083). A person,
+the one serial caller, keeps one running serial timer, and starting another
+stops it. Every other caller is a model or the server, never serial with
+the person: it times as the worker it works as, one running timer per
+worker, beside the person's and beside other agents'. It cannot touch an
+entry of the person's, does not pause, and writes no interval of its own:
+pausing, manual entries and corrections are the person's.
 """
 
 from __future__ import annotations
 
 import datetime as dt
 import enum
+import itertools
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
+from fractions import Fraction
 from typing import Any
 
-from sqlalchemy import Select, select, update
+from sqlalchemy import Integer, Select, cast, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.concurrency import optimistic_update
-from mycelium_core.errors import DomainError, NotFoundError
+from mycelium_core.errors import DomainError, ForbiddenError, NotFoundError, UnprocessableError
 from mycelium_core.i18n import MessageCode
+from mycelium_core.models.agent_session import AgentSession
+from mycelium_core.models.agent_worker import AgentWorker
 from mycelium_core.models.client_profile import ClientProfile
 from mycelium_core.models.membership import Role
 from mycelium_core.models.note import Note
@@ -38,6 +50,7 @@ from mycelium_core.models.task_tag import TaskTag
 from mycelium_core.models.time_entry import TimeEntry, TimeSource
 from mycelium_core.models.user import User
 from mycelium_core.services import audit
+from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import note_links as note_links_svc
 from mycelium_core.services.rbac import require_role
 from mycelium_core.services.tasks import get_task
@@ -117,10 +130,14 @@ def _now() -> dt.datetime:
     return dt.datetime.now(tz=dt.UTC)
 
 
-async def _rate(session: AsyncSession, task_id: uuid.UUID) -> tuple[Decimal | None, str, bool]:
+async def _rate(
+    session: AsyncSession, task_id: uuid.UUID, *, agent: bool = False
+) -> tuple[Decimal | None, str, bool]:
     """Rate + currency (from the task's project) + the billable default
     (from that project's CLIENT — billing is a client relationship).
-    Defaults (no project / no client): no rate, EUR, billable."""
+    Defaults (no project / no client): no rate, EUR, billable. An agent's
+    entry takes the client's agent rate, or its hourly rate when there is
+    none (docs/adr/0083)."""
     project = (await _structural_keys(session, [task_id], TagKind.project)).get(task_id)
     if project is None:
         return (None, "EUR", True)
@@ -138,7 +155,8 @@ async def _rate(session: AsyncSession, task_id: uuid.UUID) -> tuple[Decimal | No
     ).scalar_one_or_none()
     if cp is None:
         return (None, "EUR", True)
-    return (cp.hourly_rate, cp.currency, cp.default_billable)
+    rate = cp.agent_hourly_rate if agent and cp.agent_hourly_rate is not None else cp.hourly_rate
+    return (rate, cp.currency, cp.default_billable)
 
 
 def _effective_billable(explicit: bool | None, task: Task, client_default: bool) -> bool:
@@ -175,12 +193,18 @@ async def get_entry(session: AsyncSession, *, org_id: uuid.UUID, entry_id: uuid.
 async def running_entries(
     session: AsyncSession, *, org_id: uuid.UUID, user_id: uuid.UUID
 ) -> list[TimeEntry]:
-    """All live timers for the user (serial + any parallel ones)."""
+    """The user's own live timers (serial + any parallel ones). An agent's
+    are its worker's, not the person's to pause or stop by task, and are
+    left out: every surface that reads this offers those controls."""
     return list(
         (
             await session.execute(
                 select(TimeEntry)
-                .where(TimeEntry.user_id == user_id, TimeEntry.ended_at.is_(None))
+                .where(
+                    TimeEntry.user_id == user_id,
+                    TimeEntry.worker_id.is_(None),
+                    TimeEntry.ended_at.is_(None),
+                )
                 .order_by(TimeEntry.started_at)
             )
         )
@@ -216,10 +240,57 @@ async def running_for_task(
             select(TimeEntry).where(
                 TimeEntry.user_id == user_id,
                 TimeEntry.task_id == task_id,
+                TimeEntry.worker_id.is_(None),
                 TimeEntry.ended_at.is_(None),
             )
         )
     ).scalar_one_or_none()
+
+
+async def _running_for_worker(
+    session: AsyncSession, *, worker_id: uuid.UUID, task_id: uuid.UUID | None = None
+) -> TimeEntry | None:
+    """The worker's running timer, at most one (migration 0043)."""
+    stmt = select(TimeEntry).where(TimeEntry.worker_id == worker_id, TimeEntry.ended_at.is_(None))
+    if task_id is not None:
+        stmt = stmt.where(TimeEntry.task_id == task_id)
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def _timer_worker(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    worker_id: uuid.UUID | None,
+) -> uuid.UUID | None:
+    """The worker a timer call acts as: None for a person, whose timer is
+    their own; for any other caller the worker it names, which must be its
+    own and open. An agent's timer without one would be a timer nothing
+    ends."""
+    caller = await caller_svc.current(session)
+    if caller.is_person:
+        if worker_id is not None:
+            raise UnprocessableError(MessageCode.TIMER_WORKER_NOT_A_PERSONS)
+        return None
+    if worker_id is None:
+        raise UnprocessableError(MessageCode.TIMER_WORKER_REQUIRED)
+    # Imported here: task_leases imports the worker service, which ends a
+    # closing worker's timers through this module.
+    from mycelium_core.services.task_leases import resolve_holder
+
+    holder = await resolve_holder(session, org_id=org_id, actor_id=actor_id, worker_id=worker_id)
+    return holder.worker_id
+
+
+async def _person_only(session: AsyncSession) -> None:
+    """Pausing, manual entries, corrections and deletions are a person's.
+    An agent does not pause: a paused entry keeps only its active total, so
+    its interval could not be told apart from a gap. And a model writing an
+    interval into a person's billable time is the one kind of entry nobody
+    can check afterwards, whether it writes a new one or moves an old one."""
+    if not (await caller_svc.current(session)).is_person:
+        raise ForbiddenError(MessageCode.AGENT_PERSON_ONLY)
 
 
 async def _stop_entry(
@@ -275,11 +346,15 @@ async def start_timer(
     memo: str | None = None,
     note_id: uuid.UUID | None = None,
     parallel: bool = False,
+    worker_id: uuid.UUID | None = None,
 ) -> TimeEntry:
-    """Serial (default): one running timer at a time; starting it stops
-    the previous serial one. Parallel: runs alongside others (e.g. LLM
-    tasks), stops nothing. The same task is never double-tracked (DB
-    partial unique index -> TIMER_ALREADY_RUNNING).
+    """A person's timer is serial by default: one running at a time, and
+    starting it stops the previous serial one. ``parallel`` runs one of
+    theirs alongside, stopping nothing. A person never times the same task
+    twice at once (DB partial unique index -> TIMER_ALREADY_RUNNING).
+
+    Any other caller times as ``worker_id``, whatever ``parallel`` says: it
+    stops that worker's running timer, if any, and nothing of the person's.
 
     Proposal A: ``note_id`` (optional) records *in which work note* the
     time was logged. The note must be linked to a task; the billing
@@ -287,13 +362,18 @@ async def start_timer(
     if both are given). The entry stores both ``task_id`` (billing
     rollup, NOT NULL) and ``note_id`` (provenance)."""
     await require_role(session, org_id, actor_id, Role.member)
+    worker = await _timer_worker(session, org_id=org_id, actor_id=actor_id, worker_id=worker_id)
     task_id = await _resolve_billing_task(session, org_id=org_id, task_id=task_id, note_id=note_id)
     task = await get_task(session, org_id=org_id, task_id=task_id)
-    if not parallel:
+    if worker is not None:
+        current = await _running_for_worker(session, worker_id=worker)
+    elif not parallel:
         current = await running_serial(session, org_id=org_id, user_id=actor_id)
-        if current is not None:
-            await _stop_entry(session, org_id=org_id, actor_id=actor_id, entry=current)
-    rate, currency, client_billable = await _rate(session, task_id)
+    else:
+        current = None
+    if current is not None:
+        await _stop_entry(session, org_id=org_id, actor_id=actor_id, entry=current)
+    rate, currency, client_billable = await _rate(session, task_id, agent=worker is not None)
     eff_billable = _effective_billable(billable, task, client_billable)
     started = _now()
     entry = TimeEntry(
@@ -313,7 +393,8 @@ async def start_timer(
         currency=currency,
         memo=memo,
         note_id=note_id,
-        parallel=parallel,
+        parallel=parallel or worker is not None,
+        worker_id=worker,
     )
     try:
         async with session.begin_nested():
@@ -340,17 +421,90 @@ async def stop_timer(
     actor_id: uuid.UUID,
     task_id: uuid.UUID | None = None,
     memo: str | None = None,
+    worker_id: uuid.UUID | None = None,
 ) -> TimeEntry:
-    """Stop the running timer for ``task_id`` (a specific row), or the
-    serial timer when ``task_id`` is omitted."""
+    """Stop the person's running timer for ``task_id`` (a specific row), or
+    their serial timer when ``task_id`` is omitted. Any other caller stops
+    the running timer of ``worker_id``, and only that one."""
     await require_role(session, org_id, actor_id, Role.member)
-    if task_id is not None:
+    worker = await _timer_worker(session, org_id=org_id, actor_id=actor_id, worker_id=worker_id)
+    if worker is not None:
+        entry = await _running_for_worker(session, worker_id=worker, task_id=task_id)
+    elif task_id is not None:
         entry = await running_for_task(session, org_id=org_id, user_id=actor_id, task_id=task_id)
     else:
         entry = await running_serial(session, org_id=org_id, user_id=actor_id)
     if entry is None:
         raise DomainError(MessageCode.NO_RUNNING_TIMER)
     return await _stop_entry(session, org_id=org_id, actor_id=actor_id, entry=entry, memo=memo)
+
+
+async def end_for_workers(
+    session: AsyncSession,
+    *,
+    worker_ids: Sequence[uuid.UUID],
+    actor_id: uuid.UUID | None,
+    at: dt.datetime | None,
+) -> list[uuid.UUID]:
+    """End the running timers of ``worker_ids``, whose worker or session has
+    closed (docs/adr/0083). Returns the entries ended.
+
+    ``at`` is when a close somebody asked for happened (``worker_close``, a
+    session its host ended). None is a sweep's close, of an agent nobody
+    heard from: the timer ends at its last sign of life, the later of its
+    worker's and its session's ``last_seen_at``. A session's is refreshed
+    when a turn starts, ends or blocks, so an agent that died mid-turn stops
+    counting where that turn began. Never before the entry's own start: one
+    with no sign of life after it counted nothing.
+
+    One UPDATE that bumps the version, so a stop racing it either ends the
+    entry first and leaves nothing here to match, or is refused by its own
+    version check."""
+    if not worker_ids:
+        return []
+    if at is None:
+        session_seen = (
+            select(AgentSession.last_seen_at)
+            .where(AgentSession.id == AgentWorker.session_id)
+            .scalar_subquery()
+        )
+        end = func.greatest(TimeEntry.started_at, AgentWorker.last_seen_at, session_seen)
+    else:
+        end = func.greatest(TimeEntry.started_at, at)
+    # An agent's entry never pauses, so ``resumed_at`` is its start; the
+    # general form still banks a segment the way ``_stop_entry`` does.
+    seconds = TimeEntry.accumulated_seconds + func.coalesce(
+        cast(func.floor(func.extract("epoch", end - TimeEntry.resumed_at)), Integer), 0
+    )
+    ended = (
+        await session.execute(
+            update(TimeEntry)
+            .where(
+                TimeEntry.worker_id == AgentWorker.id,
+                AgentWorker.id.in_(worker_ids),
+                TimeEntry.ended_at.is_(None),
+            )
+            .values(
+                ended_at=end,
+                resumed_at=None,
+                accumulated_seconds=seconds,
+                duration_seconds=seconds,
+                version=TimeEntry.version + 1,
+            )
+            .returning(TimeEntry.id, TimeEntry.org_id)
+            .execution_options(synchronize_session=False)
+        )
+    ).all()
+    for row in ended:
+        await audit.log(
+            session,
+            org_id=row.org_id,
+            actor_id=actor_id,
+            entity="time_entry",
+            entity_id=row.id,
+            action="stop",
+        )
+    return [row.id for row in ended]
 
 
 async def pause_timer(
@@ -368,6 +522,7 @@ async def pause_timer(
     already-paused timer is a no-op; NO_RUNNING_TIMER if nothing is
     open."""
     await require_role(session, org_id, actor_id, Role.member)
+    await _person_only(session)
     if task_id is not None:
         entry = await running_for_task(session, org_id=org_id, user_id=actor_id, task_id=task_id)
     else:
@@ -409,6 +564,7 @@ async def resume_timer(
     serial one when omitted. Resuming an already-running timer is a
     no-op; NO_RUNNING_TIMER if there is no open (paused) entry."""
     await require_role(session, org_id, actor_id, Role.member)
+    await _person_only(session)
     if task_id is not None:
         entry = await running_for_task(session, org_id=org_id, user_id=actor_id, task_id=task_id)
     else:
@@ -449,6 +605,7 @@ async def add_manual_entry(
     note_id: uuid.UUID | None = None,
 ) -> TimeEntry:
     await require_role(session, org_id, actor_id, Role.member)
+    await _person_only(session)
     task_id = await _resolve_billing_task(session, org_id=org_id, task_id=task_id, note_id=note_id)
     task = await get_task(session, org_id=org_id, task_id=task_id)
     if ended_at is not None:
@@ -575,6 +732,7 @@ async def update_entry(
     if not values or set(values) - _UPDATABLE:
         raise DomainError(MessageCode.DOMAIN_ERROR)
     await require_role(session, org_id, actor_id, Role.member)
+    await _person_only(session)
     entry = await get_entry(session, org_id=org_id, entry_id=entry_id)
 
     patch = dict(values)
@@ -627,7 +785,9 @@ async def update_entry(
     # snapshot is overwritten — this is a correction, not history.
     if new_task is not None or "billable" in patch:
         snapshot_task = new_task or await get_task(session, org_id=org_id, task_id=entry.task_id)
-        rate, currency, client_billable = await _rate(session, snapshot_task.id)
+        rate, currency, client_billable = await _rate(
+            session, snapshot_task.id, agent=entry.worker_id is not None
+        )
         # When the user explicitly toggles billable in this patch, that
         # value is the override; otherwise let _effective_billable walk
         # the chain (task.billable -> client.default_billable). Passing
@@ -665,6 +825,7 @@ async def delete_entry(
     entry_id: uuid.UUID,
 ) -> None:
     await require_role(session, org_id, actor_id, Role.member)
+    await _person_only(session)
     e = await get_entry(session, org_id=org_id, entry_id=entry_id)
     await session.delete(e)
     await session.flush()
@@ -682,6 +843,86 @@ def _amount(seconds: int, rate: Decimal | None) -> Decimal:
     if rate is None:
         return Decimal(0)
     return (Decimal(seconds) / Decimal(3600) * rate).quantize(Decimal("0.01"))
+
+
+class AgentMode(enum.StrEnum):
+    """How a report counts agents' time (docs/adr/0083): ``elapsed``, the
+    union of a person's agents' intervals per client, or their ``sum``."""
+
+    elapsed = "elapsed"
+    sum = "sum"
+
+
+_US = dt.timedelta(microseconds=1)
+_EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
+
+
+def _union_shares(entries: Sequence[TimeEntry]) -> dict[uuid.UUID, int]:
+    """Each entry's whole-second share of the union of ``entries``.
+
+    At each instant covered by k entries each gets 1/k of it, and an
+    entry's share is its duration scaled by the fraction of its interval
+    so earned: a lone entry keeps its duration. The fractions are then
+    apportioned to whole seconds by largest remainder, ties by id, so the
+    shares add up to the rounded union exactly and every report stays a
+    sum of integers whatever axis or day it cuts the entries by."""
+    # A report reads completed entries only, so every one has an end.
+    spans = [
+        (e, (e.started_at - _EPOCH) // _US, ((e.ended_at or e.started_at) - _EPOCH) // _US)
+        for e in entries
+    ]
+    starts: dict[int, list[uuid.UUID]] = {}
+    ends: dict[int, list[uuid.UUID]] = {}
+    for e, a, b in spans:
+        if b > a:  # an entry that ended where it started covers nothing
+            starts.setdefault(a, []).append(e.id)
+            ends.setdefault(b, []).append(e.id)
+    points = sorted(starts.keys() | ends.keys())
+    covered: dict[uuid.UUID, Fraction] = {e.id: Fraction(0) for e, _, _ in spans}
+    active: set[uuid.UUID] = set()
+    # The last point ends every entry still open, so no piece follows it.
+    for here, after in itertools.pairwise(points):
+        active.difference_update(ends.get(here, ()))
+        active.update(starts.get(here, ()))
+        if active:
+            piece = Fraction(after - here, len(active))
+            for eid in active:
+                covered[eid] += piece
+    exact = {
+        e.id: Fraction(e.duration_seconds or 0) * covered[e.id] / (b - a) if b > a else Fraction(0)
+        for e, a, b in spans
+    }
+    shares = {eid: int(x) for eid, x in exact.items()}
+    left = int(sum(exact.values()) + Fraction(1, 2)) - sum(shares.values())
+    by_remainder = sorted(exact, key=lambda eid: (shares[eid] - exact[eid], str(eid)))
+    for eid in by_remainder[:left]:
+        shares[eid] += 1
+    return shares
+
+
+async def _seconds_resolver(
+    session: AsyncSession, entries: Sequence[TimeEntry], agent_mode: AgentMode
+) -> Callable[[TimeEntry], int]:
+    """``seconds_for``: the seconds an entry counts for in a report. The
+    person's entries count their duration. In ``elapsed`` mode an agent's
+    entry counts its share of the union of its person's agents' entries
+    for the same client, billable apart from non-billable, among the
+    entries of the report (docs/adr/0083); in ``sum`` mode its duration."""
+    shares: dict[uuid.UUID, int] = {}
+    if agent_mode is AgentMode.elapsed:
+        agents = [e for e in entries if e.worker_id is not None]
+        client = await _structural_keys(session, list({e.task_id for e in agents}), TagKind.client)
+        groups: dict[tuple[uuid.UUID, uuid.UUID | None, bool], list[TimeEntry]] = {}
+        for e in agents:
+            tag = client.get(e.task_id)
+            groups.setdefault((e.user_id, tag[0] if tag else None, e.billable), []).append(e)
+        for group in groups.values():
+            shares.update(_union_shares(group))
+
+    def seconds_for(e: TimeEntry) -> int:
+        return shares.get(e.id, e.duration_seconds or 0)
+
+    return seconds_for
 
 
 async def _generic_keys(
@@ -805,25 +1046,25 @@ async def _rate_resolvers(
     case is rare and indistinguishable from "didn't know yet"; the
     live rate is the most accurate available value either way).
     """
-    live_rates: dict[uuid.UUID, tuple[Decimal | None, str]] = {}
+    live_rates: dict[tuple[uuid.UUID, bool], tuple[Decimal | None, str]] = {}
     needing_live = {
-        e.task_id
+        (e.task_id, e.worker_id is not None)
         for e in entries
         if e.billable and (e.rate_snapshot is None or e.rate_snapshot <= 0)
     }
-    for tid in needing_live:
-        r, cur, _ = await _rate(session, tid)
-        live_rates[tid] = (r, cur)
+    for tid, agent in needing_live:
+        r, cur, _ = await _rate(session, tid, agent=agent)
+        live_rates[(tid, agent)] = (r, cur)
 
     def rate_for(e: TimeEntry) -> Decimal | None:
         if e.rate_snapshot is not None and e.rate_snapshot > 0:
             return e.rate_snapshot
-        return live_rates.get(e.task_id, (None, "EUR"))[0]
+        return live_rates.get((e.task_id, e.worker_id is not None), (None, "EUR"))[0]
 
     def currency_for(e: TimeEntry) -> str:
         if e.rate_snapshot is not None and e.rate_snapshot > 0:
             return e.currency
-        live = live_rates.get(e.task_id)
+        live = live_rates.get((e.task_id, e.worker_id is not None))
         return live[1] if live else e.currency
 
     return rate_for, currency_for
@@ -955,6 +1196,7 @@ async def report(
     executor_kind: ExecKind | None = None,
     client_tag_id: uuid.UUID | None = None,
     project_tag_id: uuid.UUID | None = None,
+    agent_mode: AgentMode = AgentMode.elapsed,
 ) -> list[ReportRow]:
     """Aggregate completed entries (running timers excluded). Amount
     sums only billable entries that carry a rate snapshot. ``client_tag_id``
@@ -972,12 +1214,13 @@ async def report(
         project_tag_id=project_tag_id,
     )
     rate_for, currency_for = await _rate_resolvers(session, entries)
+    seconds_for = await _seconds_resolver(session, entries, agent_mode)
     bucket = await _bucketer(session, entries, group_by)
 
     # acc key -> [label, seconds, billable_seconds, amount, currency]
     acc: dict[str | None, list[Any]] = {}
     for e in entries:
-        seconds = e.duration_seconds or 0
+        seconds = seconds_for(e)
         rate = rate_for(e)
         currency = currency_for(e)
         for key, label in bucket(e):
@@ -1026,6 +1269,7 @@ async def daily_report(
     client_tag_id: uuid.UUID | None = None,
     project_tag_id: uuid.UUID | None = None,
     tz: str | None = None,
+    agent_mode: AgentMode = AgentMode.elapsed,
 ) -> list[DailyReportRow]:
     """``report()`` split by calendar day: same population, same filters,
     same bucket keys, aggregated over (day, bucket) instead of bucket.
@@ -1063,6 +1307,7 @@ async def daily_report(
         project_tag_id=project_tag_id,
     )
     rate_for, currency_for = await _rate_resolvers(session, entries)
+    seconds_for = await _seconds_resolver(session, entries, agent_mode)
     bucket = await _bucketer(session, entries, group_by)
 
     # (day, key) -> [label, seconds, billable_seconds, amount, currency]
@@ -1075,7 +1320,7 @@ async def daily_report(
             # here keeps ``astimezone`` from re-reading them as local.
             started = started.replace(tzinfo=dt.UTC)
         day = started.astimezone(zone).date()
-        seconds = e.duration_seconds or 0
+        seconds = seconds_for(e)
         rate = rate_for(e)
         currency = currency_for(e)
         for key, label in bucket(e):
@@ -1239,6 +1484,7 @@ async def task_report(
     client_tag_id: uuid.UUID | None = None,
     project_tag_id: uuid.UUID | None = None,
     user_id: uuid.UUID | None = None,
+    agent_mode: AgentMode = AgentMode.elapsed,
 ) -> list[TaskTimeReportRow]:
     """Per-task aggregate over completed entries (running timers
     excluded, no duration yet). Honours the same filter knobs as
@@ -1267,11 +1513,12 @@ async def task_report(
         user_id=user_id,
     )
     ctxs = await resolve_task_contexts(session, [e.task_id for e in entries])
+    seconds_for = await _seconds_resolver(session, entries, agent_mode)
     # task_id -> [total, billable, count]
     acc: dict[uuid.UUID, list[int]] = {}
     for e in entries:
         slot = acc.setdefault(e.task_id, [0, 0, 0])
-        secs = e.duration_seconds or 0
+        secs = seconds_for(e)
         slot[0] += secs
         if e.billable:
             slot[1] += secs

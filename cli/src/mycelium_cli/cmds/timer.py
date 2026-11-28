@@ -1,4 +1,8 @@
-"""``mycelium timer`` — start, stop, status, report, entry add/edit/rm."""
+"""``mycelium timer`` — start, stop, status, report, entry add/edit/rm.
+
+A shell unlocked by the person (``mycelium auth unlock``) times as the
+person. Anywhere else the CLI is an agent, and an agent times as its worker,
+beside the person's timer and never over it (docs/adr/0083)."""
 
 from __future__ import annotations
 
@@ -8,7 +12,8 @@ from typing import Any
 
 import typer
 
-from mycelium_cli.cmds._common import client, get_json, resolve_id, short_id
+from mycelium_cli.cmds import worker as worker_cmd
+from mycelium_cli.cmds._common import acts_as_person, client, get_json, resolve_id, short_id
 from mycelium_cli.completion import complete_task_id
 from mycelium_cli.http import CLIError
 from mycelium_cli.ui import emit_json, emit_table, info, json_mode, out, success
@@ -18,6 +23,30 @@ app = typer.Typer(no_args_is_help=True, help="Time tracking: start/stop/status +
 
 def _resolve_task(c: Any, partial: str) -> str:
     return resolve_id(c, partial, endpoint="/tasks", kind="task")
+
+
+_WORKER_OPTION = typer.Option(
+    None,
+    "--worker",
+    "-w",
+    help=f"The worker an agent times as. Default: ${worker_cmd.ENV_VAR} (mycelium worker open).",
+)
+
+
+def _as_worker(explicit: str | None) -> str | None:
+    """The worker this command times as: none in the person's shell, whose
+    timer is their own; this shell's worker anywhere else, where the CLI is
+    an agent and the server refuses an agent's timer without one."""
+    if acts_as_person():
+        return None
+    raw = worker_cmd.current_worker(explicit)
+    if raw is None:
+        raise CLIError(
+            "this shell acts as an agent, and an agent times as a worker; it has none.",
+            hint='To time as yourself: mycelium auth unlock. As an agent: eval "$(mycelium '
+            'worker open)" (or pass --worker)',
+        )
+    return worker_cmd.parse_worker(raw)
 
 
 @app.command()
@@ -30,6 +59,7 @@ def start(
     memo: str | None = typer.Option(None, "--memo", "-m"),
     parallel: bool = typer.Option(False, "--parallel", help="Run alongside other timers."),
     billable: bool | None = typer.Option(None, "--billable/--unbillable"),
+    worker: str | None = _WORKER_OPTION,
 ) -> None:
     """Start a timer on a task."""
     payload: dict[str, Any] = {"parallel": parallel}
@@ -38,6 +68,7 @@ def start(
     if billable is not None:
         payload["billable"] = billable
     with client() as c:
+        payload["worker_id"] = _as_worker(worker)
         payload["task_id"] = _resolve_task(c, task_id)
         entry = get_json(c.post("/time/start", json=payload))
     if json_mode():
@@ -54,12 +85,14 @@ def stop(
         help="Task to stop (omit for the serial timer).",
     ),
     memo: str | None = typer.Option(None, "--memo", "-m"),
+    worker: str | None = _WORKER_OPTION,
 ) -> None:
     """Stop a running timer."""
     payload: dict[str, Any] = {}
     if memo:
         payload["memo"] = memo
     with client() as c:
+        payload["worker_id"] = _as_worker(worker)
         if task_id is not None:
             payload["task_id"] = _resolve_task(c, task_id)
         stopped = get_json(c.post("/time/stop", json=payload))
@@ -288,6 +321,11 @@ class _ReportGroup(enum.StrEnum):
     task = "task"
 
 
+class _AgentMode(enum.StrEnum):
+    elapsed = "elapsed"
+    sum = "sum"
+
+
 @app.command()
 def report(
     group_by: _ReportGroup = typer.Option(
@@ -306,6 +344,11 @@ def report(
     project: str | None = typer.Option(
         None, "--project", help="Restrict to a project (UUID or short prefix)."
     ),
+    agent_mode: _AgentMode = typer.Option(
+        _AgentMode.elapsed,
+        "--agent-mode",
+        help="Agents' time: elapsed (an hour two agents share counts once) or sum.",
+    ),
 ) -> None:
     """Aggregate time entries by project / client / user / task / day.
 
@@ -313,7 +356,7 @@ def report(
     --json for raw numbers; otherwise the table converts seconds to
     hours with two decimal places.
     """
-    params: dict[str, str] = {"group_by": group_by.value}
+    params: dict[str, str] = {"group_by": group_by.value, "agent_mode": agent_mode.value}
     if since:
         params["start_from"] = _parse_iso(since).isoformat()
     else:

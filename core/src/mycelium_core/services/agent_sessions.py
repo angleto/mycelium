@@ -59,6 +59,7 @@ from mycelium_core.models.task_lease import TaskLease
 from mycelium_core.services import agent_workers as workers_svc
 from mycelium_core.services import audit
 from mycelium_core.services import caller as caller_svc
+from mycelium_core.services import time_tracking as time_svc
 from mycelium_core.services.rbac import require_role
 
 #: A session that says it is working and has not been heard from for this
@@ -289,6 +290,20 @@ async def _abandon_queued(
     )
 
 
+async def _workers_of(session: AsyncSession, session_ids: Sequence[uuid.UUID]) -> list[uuid.UUID]:
+    if not session_ids:
+        return []
+    return list(
+        (
+            await session.execute(
+                select(AgentWorker.id).where(AgentWorker.session_id.in_(session_ids))
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+
 async def close_session(
     session: AsyncSession,
     *,
@@ -298,9 +313,13 @@ async def close_session(
 ) -> AgentSession:
     """The host says the session ended. Its workers are left alone: they are
     bound to the agent's credential, not to this one, and what they hold is
-    freed by their own close or by their deadlines, never by a session row."""
+    freed by their own close or by their deadlines, never by a session row.
+    Their timers end now: an agent's time is its session's (docs/adr/0083)."""
     row = await own_open(session, org_id=org_id, actor_id=actor_id, session_id=session_id)
     at = _now()
+    await time_svc.end_for_workers(
+        session, worker_ids=await _workers_of(session, [row.id]), actor_id=actor_id, at=at
+    )
     row.closed_at = at
     row.closed_reason = SessionCloseReason.ENDED.value
     row.last_seen_at = at
@@ -395,6 +414,11 @@ async def reconcile(
         .all()
     )
     await _abandon_queued(session, gone, at)
+    # Gone without saying so: its agents' timers end at their last sign of
+    # life, not at this reconcile (docs/adr/0083).
+    await time_svc.end_for_workers(
+        session, worker_ids=await _workers_of(session, gone), actor_id=actor_id, at=None
+    )
     for sid in gone:
         await audit.log(
             session,

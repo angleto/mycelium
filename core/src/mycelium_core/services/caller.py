@@ -16,9 +16,11 @@ logged row alike.
 
 - **person**: ``human_api`` with no subject: a person's own session, from the
   web app or stdio. What the person typed or clicked is what reaches the
-  service. The CLI is not one: ``mycelium auth login`` stores an agent token
-  in a file every process of that user can read, so a call made with it may
-  come from any agent on the machine.
+  service. The CLI's token is not one: ``mycelium auth login`` stores an
+  agent token in a file every process of that user can read, so a call made
+  with it may come from any agent on the machine. A terminal the person
+  unlocks (``mycelium auth unlock``, docs/adr/0084) calls with a person's
+  session of its own, and is one.
 - **agent**: everything with a credential that is not a person's: an agent
   token (over MCP or REST), a capability, a dispatched run, an issuer key, a
   payment connector. A kind this module does not know is an agent too: the

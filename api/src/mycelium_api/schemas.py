@@ -83,6 +83,9 @@ class SignupOut(BaseModel):
 class LoginIn(BaseModel):
     email: str = Field(min_length=3, max_length=320)
     password: str = Field(min_length=1, max_length=200)
+    # A terminal's session (docs/adr/0084): it ends
+    # ``terminal_session_max_seconds`` after the login instead of sliding.
+    terminal: bool = False
 
 
 class TokenOut(BaseModel):
@@ -93,6 +96,9 @@ class TokenOut(BaseModel):
 
     token: str
     refresh_token: str
+    # Set for a terminal's session (docs/adr/0084): it ends then, however it
+    # is refreshed. Absent for the web's, which slide.
+    ends_at: datetime.datetime | None = None
 
 
 class RefreshIn(BaseModel):
@@ -222,6 +228,7 @@ class LoginMfaIn(BaseModel):
     email: str = Field(min_length=3, max_length=320)
     password: str = Field(min_length=1, max_length=200)
     totp_code: str = Field(min_length=6, max_length=12)
+    terminal: bool = False
 
 
 class MfaSetupOut(BaseModel):
@@ -541,6 +548,8 @@ class ClientCreateIn(BaseModel):
     description: str | None = None
     default_billable: bool = True
     hourly_rate: Decimal | None = None
+    # An hour of an agent's work (docs/adr/0083); None bills it at hourly_rate.
+    agent_hourly_rate: Decimal | None = None
     currency: str = Field(default="EUR", max_length=3)
     # IANA timezone name (e.g. "Europe/Rome"); optional.
     timezone: str | None = Field(default=None, max_length=64)
@@ -589,6 +598,7 @@ class ClientPatchIn(BaseModel):
     description: str | None = None
     default_billable: bool | None = None
     hourly_rate: Decimal | None = None
+    agent_hourly_rate: Decimal | None = None
     currency: str | None = Field(default=None, max_length=3)
     timezone: str | None = Field(default=None, max_length=64)
     default_payment_conditions_code: str | None = Field(default=None, max_length=4)
@@ -622,6 +632,7 @@ class ClientOut(BaseModel):
     description: str | None
     default_billable: bool
     hourly_rate: Decimal | None
+    agent_hourly_rate: Decimal | None
     currency: str
     timezone: str | None
     default_payment_conditions_code: str | None
@@ -1644,15 +1655,20 @@ class TimeStartIn(BaseModel):
     # Note entity; use ``note_id`` for the work-note link).
     memo: str | None = None
     note_id: uuid.UUID | None = None
-    # Double-play: run alongside other timers instead of replacing the
-    # serial one (e.g. parallel LLM tasks).
+    # A person's choice: run alongside their serial timer instead of
+    # replacing it. An agent's timer is parallel whatever this says.
     parallel: bool = False
+    # The worker an agent times as, required of every caller but a person
+    # and refused from a person (docs/adr/0083).
+    worker_id: uuid.UUID | None = None
 
 
 class TimeStopIn(BaseModel):
     # Stop a specific task's running timer; omit to stop the serial one.
     task_id: uuid.UUID | None = None
     memo: str | None = None
+    # An agent stops its worker's timer, and only that one.
+    worker_id: uuid.UUID | None = None
 
 
 class TimePauseIn(BaseModel):
@@ -1696,6 +1712,8 @@ class TimeEntryOut(BaseModel):
     id: uuid.UUID
     task_id: uuid.UUID
     user_id: uuid.UUID
+    # The worker an agent ran the timer as; null for the person's own time.
+    worker_id: uuid.UUID | None = None
     started_at: datetime.datetime
     ended_at: datetime.datetime | None
     duration_seconds: int | None

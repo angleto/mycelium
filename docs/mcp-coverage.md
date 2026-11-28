@@ -168,16 +168,16 @@ over-fetch the org table and filter in its head.
 | Tool | Summary |
 |---|---|
 | `add_time_entry` | Add a manual time entry (provide ended_at or duration_seconds). |
-| `delete_time_entry` | Delete a time entry. |
+| `delete_time_entry` | Delete a time entry (reserved to a person). |
 | `get_time_entry` | Read one time entry. |
-| `list_running_timers` | Live timers (the serial one plus any parallel). Defaults to the |
-| `pause_timer` | Pause a running timer without finalizing it: the one for |
-| `resume_timer` | Resume a paused timer: the one for ``task_id`` if given, else the |
-| `start_timer` | Start the live timer. Serial (default) replaces the running |
-| `stop_timer` | Stop a running timer: the one for ``task_id`` if given, else the |
+| `list_running_timers` | A person's own live timers (the serial one plus any parallel), not |
+| `pause_timer` | Pause a person's running timer without finalizing it: the one for |
+| `resume_timer` | Resume a person's paused timer: the one for ``task_id`` if given, |
+| `start_timer` | Start a live timer. |
+| `stop_timer` | Stop a running timer and compute its duration. An agent passes its |
 | `time_report` | Aggregated time report grouped by project\|client\|generic\|user\|task. |
 | `time_report_by_task` | Per-task time aggregate for the caller: total/billable seconds |
-| `update_time_entry` | Correct a time entry. Reassign with ``task_id`` (transitively |
+| `update_time_entry` | Correct a time entry (reserved to a person). Reassign with ``task_id`` (transitively |
 
 ### calendar (10)
 

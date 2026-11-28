@@ -233,10 +233,19 @@ def test_client_drops_unset_card_fields_keeps_falsy() -> None:
         description=None,
         default_billable=False,  # a real value, must survive
         hourly_rate=None,
+        agent_hourly_rate=None,
         currency="EUR",
     )
     out = _client(tag, prof)
-    for k in ("tax_code", "address", "pec", "description", "hourly_rate", "country"):
+    for k in (
+        "tax_code",
+        "address",
+        "pec",
+        "description",
+        "hourly_rate",
+        "agent_hourly_rate",
+        "country",
+    ):
         assert k not in out, f"{k} should be dropped when None"
     assert out["legal_name"] == "ACME S.p.A."
     assert out["currency"] == "EUR"

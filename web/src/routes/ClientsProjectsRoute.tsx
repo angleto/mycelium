@@ -196,6 +196,7 @@ export function ClientsProjectsRoute() {
         name,
         legal_name: rag,
         hourly_rate: (fd.get('hourly_rate') as string) || null,
+        agent_hourly_rate: (fd.get('agent_hourly_rate') as string) || null,
         currency: (fd.get('currency') as string) || 'EUR',
         default_billable: fd.get('default_billable') === 'on',
       },
@@ -461,6 +462,10 @@ export function ClientsProjectsRoute() {
             <input name="hourly_rate" type="number" step="0.01" />
           </label>
           <label>
+            {t('cp.agentRate')}
+            <input name="agent_hourly_rate" type="number" step="0.01" />
+          </label>
+          <label>
             {t('cp.currency')}
             <input name="currency" defaultValue="EUR" />
           </label>
@@ -599,6 +604,8 @@ export function ClientsProjectsRoute() {
                           default_billable:
                             fd.get('default_billable') === 'on',
                           hourly_rate: (fd.get('hourly_rate') as string) || null,
+                          agent_hourly_rate:
+                            (fd.get('agent_hourly_rate') as string) || null,
                           currency: (fd.get('currency') as string) || 'EUR',
                         }
                         for (const f of CLIENT_FIELDS) {
@@ -625,6 +632,15 @@ export function ClientsProjectsRoute() {
                           type="number"
                           step="0.01"
                           defaultValue={c.hourly_rate ?? ''}
+                        />
+                      </label>
+                      <label>
+                        {t('cp.agentRate')}
+                        <input
+                          name="agent_hourly_rate"
+                          type="number"
+                          step="0.01"
+                          defaultValue={c.agent_hourly_rate ?? ''}
                         />
                       </label>
                       <label>

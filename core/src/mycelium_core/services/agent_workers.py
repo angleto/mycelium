@@ -387,12 +387,14 @@ async def close_worker(
     # Imported here rather than at module scope: task_leases imports this
     # module for holder resolution, and the cycle is real.
     from mycelium_core.services import task_leases as _leases
+    from mycelium_core.services import time_tracking as _time
 
+    at = _now()
     closed_now = (
         await session.execute(
             update(AgentWorker)
             .where(AgentWorker.id == worker_id, AgentWorker.closed_at.is_(None))
-            .values(closed_at=_now(), version=AgentWorker.version + 1)
+            .values(closed_at=at, version=AgentWorker.version + 1)
             .returning(AgentWorker.id)
             .execution_options(synchronize_session=False)
         )
@@ -402,6 +404,8 @@ async def close_worker(
     freed = await _leases.release_all_for_worker(
         session, org_id=org_id, actor_id=actor_id, worker_id=worker_id
     )
+    # Its timer ends now: the close was asked for (docs/adr/0083).
+    await _time.end_for_workers(session, worker_ids=[worker_id], actor_id=actor_id, at=at)
     await session.refresh(worker)
     if closed_now is not None:
         await audit.log(
@@ -496,4 +500,11 @@ async def close_idle(
                 "freed": "0",
             },
         )
+    from mycelium_core.services import time_tracking as _time
+
+    # Nobody asked for this close: the timers end at the agent's last sign
+    # of life, not now (docs/adr/0083).
+    await _time.end_for_workers(
+        session, worker_ids=[row.id for row in closed], actor_id=None, at=None
+    )
     return [row.id for row in closed]

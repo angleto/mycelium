@@ -49,14 +49,24 @@ def verify_password(password: str, password_hash: str) -> bool:
     return True
 
 
-def create_access_token(*, user_id: str, extra: dict[str, Any] | None = None) -> str:
+def create_access_token(
+    *,
+    user_id: str,
+    extra: dict[str, Any] | None = None,
+    not_after: dt.datetime | None = None,
+) -> str:
+    """``not_after`` caps the expiry: the deadline of the session the token
+    belongs to, when it has one (docs/adr/0084)."""
     s = get_settings()
     now = dt.datetime.now(tz=dt.UTC)
+    exp = now + dt.timedelta(seconds=s.jwt_ttl_seconds)
+    if not_after is not None:
+        exp = min(exp, not_after)
     payload: dict[str, Any] = {
         "sub": user_id,
         "jti": str(uuid.uuid4()),
         "iat": int(now.timestamp()),
-        "exp": int((now + dt.timedelta(seconds=s.jwt_ttl_seconds)).timestamp()),
+        "exp": int(exp.timestamp()),
     }
     if extra:
         payload.update(extra)

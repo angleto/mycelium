@@ -51,7 +51,7 @@ async def test_pause_banks_and_freezes_then_resume_sums(monkeypatch) -> None:
     clock = _Clock(dt.datetime(2026, 1, 12, 9, 0, tzinfo=dt.UTC))
     monkeypatch.setattr(tt, "_now", clock)
     org, user = await _signup_org()
-    async with tenant_session(str(org), str(user)) as s:
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
         t = await tasks.create_task(s, org_id=org, actor_id=user, title="T")
 
         e = await tt.start_timer(s, org_id=org, actor_id=user, task_id=t.id)
@@ -84,7 +84,7 @@ async def test_pause_and_resume_are_idempotent(monkeypatch) -> None:
     clock = _Clock(dt.datetime(2026, 1, 12, 9, 0, tzinfo=dt.UTC))
     monkeypatch.setattr(tt, "_now", clock)
     org, user = await _signup_org()
-    async with tenant_session(str(org), str(user)) as s:
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
         t = await tasks.create_task(s, org_id=org, actor_id=user, title="T")
         await tt.start_timer(s, org_id=org, actor_id=user, task_id=t.id)
 
@@ -108,7 +108,7 @@ async def test_multiple_pause_resume_cycles_sum(monkeypatch) -> None:
     clock = _Clock(dt.datetime(2026, 1, 12, 9, 0, tzinfo=dt.UTC))
     monkeypatch.setattr(tt, "_now", clock)
     org, user = await _signup_org()
-    async with tenant_session(str(org), str(user)) as s:
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
         t = await tasks.create_task(s, org_id=org, actor_id=user, title="T")
         await tt.start_timer(s, org_id=org, actor_id=user, task_id=t.id)
 
@@ -129,7 +129,7 @@ async def test_start_serial_finalizes_paused_with_banked_duration(monkeypatch) -
     clock = _Clock(dt.datetime(2026, 1, 12, 9, 0, tzinfo=dt.UTC))
     monkeypatch.setattr(tt, "_now", clock)
     org, user = await _signup_org()
-    async with tenant_session(str(org), str(user)) as s:
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
         t1 = await tasks.create_task(s, org_id=org, actor_id=user, title="T1")
         t2 = await tasks.create_task(s, org_id=org, actor_id=user, title="T2")
         e1 = await tt.start_timer(s, org_id=org, actor_id=user, task_id=t1.id)
@@ -152,7 +152,7 @@ async def test_pause_resume_parallel_timer_targets_task(monkeypatch) -> None:
     clock = _Clock(dt.datetime(2026, 1, 12, 9, 0, tzinfo=dt.UTC))
     monkeypatch.setattr(tt, "_now", clock)
     org, user = await _signup_org()
-    async with tenant_session(str(org), str(user)) as s:
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
         t1 = await tasks.create_task(s, org_id=org, actor_id=user, title="serial")
         t2 = await tasks.create_task(s, org_id=org, actor_id=user, title="parallel")
         await tt.start_timer(s, org_id=org, actor_id=user, task_id=t1.id)
@@ -181,7 +181,7 @@ async def test_update_interval_collapses_pause_structure(monkeypatch) -> None:
     clock = _Clock(dt.datetime(2026, 1, 12, 9, 0, tzinfo=dt.UTC))
     monkeypatch.setattr(tt, "_now", clock)
     org, user = await _signup_org()
-    async with tenant_session(str(org), str(user)) as s:
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
         t = await tasks.create_task(s, org_id=org, actor_id=user, title="T")
         e = await tt.start_timer(s, org_id=org, actor_id=user, task_id=t.id)
         clock.advance(100)
@@ -209,7 +209,7 @@ async def test_pause_resume_require_an_open_timer(monkeypatch) -> None:
     clock = _Clock(dt.datetime(2026, 1, 12, 9, 0, tzinfo=dt.UTC))
     monkeypatch.setattr(tt, "_now", clock)
     org, user = await _signup_org()
-    async with tenant_session(str(org), str(user)) as s:
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
         with pytest.raises(DomainError):
             await tt.pause_timer(s, org_id=org, actor_id=user)
         with pytest.raises(DomainError):

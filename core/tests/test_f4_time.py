@@ -35,7 +35,7 @@ async def test_single_running_timer_and_stop() -> None:
     async with admin_session() as s:
         a = await signup(s, email=_email(), password="pw-strong-123", org_name="TT")
     org, user = a.org_id, a.user_id
-    async with tenant_session(str(org), str(user)) as s:
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
         t1 = await tasks.create_task(s, org_id=org, actor_id=user, title="T1")
         t2 = await tasks.create_task(s, org_id=org, actor_id=user, title="T2")
         t3 = await tasks.create_task(s, org_id=org, actor_id=user, title="T3")
@@ -76,7 +76,7 @@ async def test_report_aggregation_billable_and_rate_snapshot() -> None:
     async with admin_session() as s:
         a = await signup(s, email=_email(), password="pw-strong-123", org_name="RPT")
     org, user = a.org_id, a.user_id
-    async with tenant_session(str(org), str(user)) as s:
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
         # Rate is client-level: a client carries the hourly_rate, the
         # project just links to it.
         cli = await taxonomy.create_client(
@@ -131,7 +131,7 @@ async def test_report_group_by_task_memo() -> None:
     async with admin_session() as s:
         a = await signup(s, email=_email(), password="pw-strong-123", org_name="MEMO")
     org, user = a.org_id, a.user_id
-    async with tenant_session(str(org), str(user)) as s:
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
         t = await tasks.create_task(s, org_id=org, actor_id=user, title="Build")
         base = dt.datetime(2026, 2, 2, 9, 0, tzinfo=dt.UTC)
 
@@ -173,7 +173,7 @@ async def test_first_entry_feeds_scheduler_actual_start() -> None:
     org, user = a.org_id, a.user_id
     as_of = dt.datetime(2026, 1, 12, 8, 0, tzinfo=dt.UTC)  # Mon 09:00 RM
     actual = dt.datetime(2026, 1, 13, 8, 0, tzinfo=dt.UTC)  # Tue 09:00 RM
-    async with tenant_session(str(org), str(user)) as s:
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
         t = await tasks.create_task(
             s,
             org_id=org,
@@ -208,7 +208,7 @@ async def test_update_entry_resnapshots_billing_on_task_move() -> None:
     async with admin_session() as s:
         a = await signup(s, email=_email(), password="pw-strong-123", org_name="MOVE")
     org, user = a.org_id, a.user_id
-    async with tenant_session(str(org), str(user)) as s:
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
         wrong = await taxonomy.create_client(
             s,
             org_id=org,
@@ -268,7 +268,7 @@ async def test_time_entries_are_org_isolated() -> None:
     async with admin_session() as s:
         a = await signup(s, email=_email(), password="pw-strong-123", org_name="ISO-A")
         b = await signup(s, email=_email(), password="pw-strong-123", org_name="ISO-B")
-    async with tenant_session(str(a.org_id), str(a.user_id)) as s:
+    async with tenant_session(str(a.org_id), str(a.user_id), actor_kind="human_api") as s:
         ta = await tasks.create_task(s, org_id=a.org_id, actor_id=a.user_id, title="A")
         await tt.add_manual_entry(
             s,
@@ -279,5 +279,5 @@ async def test_time_entries_are_org_isolated() -> None:
             duration_seconds=600,
         )
         assert len(await tt.list_entries(s, org_id=a.org_id)) == 1
-    async with tenant_session(str(b.org_id), str(b.user_id)) as s:
+    async with tenant_session(str(b.org_id), str(b.user_id), actor_kind="human_api") as s:
         assert await tt.list_entries(s, org_id=b.org_id) == []

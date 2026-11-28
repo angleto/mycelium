@@ -103,7 +103,7 @@ from mycelium_core.services import time_tracking as time_svc
 from mycelium_core.services import workflow as workflow_svc
 from mycelium_core.services.rbac import get_role
 from mycelium_core.services.taxonomy import ClientInput
-from mycelium_core.services.time_tracking import ReportGroup
+from mycelium_core.services.time_tracking import AgentMode, ReportGroup
 from mycelium_core.services.workflow import StateEdit, StateSpec
 from mycelium_core.timewindow import resolve_tz, split_due
 from mycelium_mcp import read_budget
@@ -1069,6 +1069,9 @@ def _client(t: Tag, p: ClientProfile) -> dict[str, Any]:
             "description": p.description,
             "default_billable": p.default_billable,
             "hourly_rate": str(p.hourly_rate) if p.hourly_rate is not None else None,
+            "agent_hourly_rate": (
+                str(p.agent_hourly_rate) if p.agent_hourly_rate is not None else None
+            ),
             "currency": p.currency,
         }
     )
@@ -4194,6 +4197,7 @@ def _time_entry(
         "id": str(e.id),
         "task_id": str(e.task_id),
         "user_id": str(e.user_id),
+        "worker_id": str(e.worker_id) if e.worker_id else None,
         "started_at": e.started_at.isoformat(),
         "ended_at": e.ended_at.isoformat() if e.ended_at else None,
         "duration_seconds": e.duration_seconds,
@@ -4246,13 +4250,20 @@ async def start_timer(
     memo: str | None = None,
     note_id: str | None = None,
     parallel: bool = False,
+    worker_id: str | None = None,
 ) -> dict[str, Any]:
-    """Start the live timer. Serial (default) replaces the running
-    serial timer; ``parallel=True`` runs alongside (e.g. concurrent
-    LLM tasks). Same task never double-tracked. Proposal A: ``note_id``
-    logs time in a work-note (must be linked to a task); billing task
-    is derived (``task_id`` optional or must agree). ``memo`` =
-    free-text on the entry (not the Note entity)."""
+    """Start a live timer.
+
+    An agent passes the ``worker_id`` it works as, and is refused without
+    one. Its timer runs beside the person's and never stops it: it stops
+    only this worker's previous timer, and it ends when the worker or its
+    session closes. ``parallel`` is the person's choice, and an agent's
+    timer is parallel whatever it says. A person passes no worker: their
+    serial timer (the default) replaces the running serial one.
+
+    ``note_id`` logs the time in a work note (linked to a task); the
+    billing task is derived from it (``task_id`` optional or must agree).
+    ``memo`` is free text on the entry (not the Note entity)."""
     async with _tenant(token, org_id) as (s, org, user):
         e = await time_svc.start_timer(
             s,
@@ -4263,6 +4274,7 @@ async def start_timer(
             memo=memo,
             note_id=uuid.UUID(note_id) if note_id else None,
             parallel=parallel,
+            worker_id=uuid.UUID(worker_id) if worker_id else None,
         )
         return await _time_entry_one(s, e)
 
@@ -4273,10 +4285,12 @@ async def stop_timer(
     org_id: str,
     task_id: str | None = None,
     memo: str | None = None,
+    worker_id: str | None = None,
 ) -> dict[str, Any]:
-    """Stop a running timer: the one for ``task_id`` if given, else the
-    serial timer. Computes the duration. ``memo`` overwrites the
-    entry's free-text note when given."""
+    """Stop a running timer and compute its duration. An agent passes its
+    ``worker_id`` and stops that worker's timer, never the person's. A
+    person stops the one for ``task_id`` if given, else their serial timer.
+    ``memo`` overwrites the entry's free-text note when given."""
     async with _tenant(token, org_id) as (s, org, user):
         e = await time_svc.stop_timer(
             s,
@@ -4284,6 +4298,7 @@ async def stop_timer(
             actor_id=user,
             task_id=uuid.UUID(task_id) if task_id else None,
             memo=memo,
+            worker_id=uuid.UUID(worker_id) if worker_id else None,
         )
         return await _time_entry_one(s, e)
 
@@ -4294,10 +4309,11 @@ async def pause_timer(
     org_id: str,
     task_id: str | None = None,
 ) -> dict[str, Any]:
-    """Pause a running timer without finalizing it: the one for
+    """Pause a person's running timer without finalizing it: the one for
     ``task_id`` if given, else the serial timer. Banks the elapsed so
     far and freezes it; the entry stays open and can be resumed. No-op
-    if already paused; NO_RUNNING_TIMER if nothing is open."""
+    if already paused; NO_RUNNING_TIMER if nothing is open. Reserved to a
+    person: an agent stops its timer and starts it again."""
     async with _tenant(token, org_id) as (s, org, user):
         e = await time_svc.pause_timer(
             s,
@@ -4314,10 +4330,10 @@ async def resume_timer(
     org_id: str,
     task_id: str | None = None,
 ) -> dict[str, Any]:
-    """Resume a paused timer: the one for ``task_id`` if given, else the
-    serial timer. The elapsed ticks again from the banked total. No-op
-    if already running; NO_RUNNING_TIMER if there is no open (paused)
-    entry."""
+    """Resume a person's paused timer: the one for ``task_id`` if given,
+    else the serial timer. The elapsed ticks again from the banked total.
+    No-op if already running; NO_RUNNING_TIMER if there is no open
+    (paused) entry. Reserved to a person."""
     async with _tenant(token, org_id) as (s, org, user):
         e = await time_svc.resume_timer(
             s,
@@ -4343,7 +4359,8 @@ async def add_time_entry(
     """Add a manual time entry (provide ended_at or duration_seconds).
     Proposal A: a ``note_id`` derives the billing task (the note must
     be linked to a task; ``task_id`` may be omitted or must agree).
-    ``memo`` is the entry's free-text note (not the Note entity)."""
+    ``memo`` is the entry's free-text note (not the Note entity).
+    Reserved to a person: an agent's time is what its timer measured."""
     async with _tenant(token, org_id) as (s, org, user):
         e = await time_svc.add_manual_entry(
             s,
@@ -4412,8 +4429,8 @@ async def get_time_entry(token: str, org_id: str, entry_id: str) -> dict[str, An
 async def list_running_timers(
     token: str, org_id: str, user_id: str | None = None, handle: str | None = None
 ) -> list[dict[str, Any]]:
-    """Live timers (the serial one plus any parallel). Defaults to the
-    CALLER's timers; pass ``user_id`` (uuid) or ``handle`` (a workspace
+    """A person's own live timers (the serial one plus any parallel), not
+    their agents'. Defaults to the CALLER's; pass ``user_id`` (uuid) or ``handle`` (a workspace
     user handle / ``@handle`` / login email) to read someone else's. An
     unknown ``handle`` or a non-user identity yields an empty list."""
     from mycelium_core.services import identities as identities_svc
@@ -4449,7 +4466,7 @@ async def update_time_entry(
     started_at: str | None = None,
     ended_at: str | None = None,
 ) -> dict[str, Any]:
-    """Correct a time entry. Reassign with ``task_id`` (transitively
+    """Correct a time entry (reserved to a person). Reassign with ``task_id`` (transitively
     changes project/client). Fix interval with ``started_at``/
     ``ended_at`` (ISO-8601; duration recomputed). Omit ``ended_at`` to
     keep; pass to set/clear. Proposal-A work-note: ``note_id`` to set
@@ -4484,7 +4501,7 @@ async def update_time_entry(
 
 @mcp.tool()
 async def delete_time_entry(token: str, org_id: str, entry_id: str) -> dict[str, Any]:
-    """Delete a time entry."""
+    """Delete a time entry (reserved to a person)."""
     async with _tenant(token, org_id) as (s, org, user):
         await time_svc.delete_entry(
             s,
@@ -4506,11 +4523,14 @@ async def time_report(
     executor_kind: str | None = None,
     client_tag_id: str | None = None,
     project_tag_id: str | None = None,
+    agent_mode: str = "elapsed",
 ) -> list[dict[str, Any]]:
     """Aggregated time report grouped by project|client|generic|user|task.
     Same filters as ``GET /time/report``: entries STARTED in the ISO-8601
     window ``start_from`` (inclusive) / ``start_to`` (exclusive), billable,
-    ``executor_kind`` (human|llm_agent), and the client or project tag."""
+    ``executor_kind`` (human|llm_agent), and the client or project tag.
+    ``agent_mode``: agents' time counted as ``elapsed`` (the union of a
+    person's agents per client, the default) or as their ``sum``."""
     async with _tenant(token, org_id) as (s, org, user):
         rows = await time_svc.report(
             s,
@@ -4523,6 +4543,7 @@ async def time_report(
             executor_kind=ExecKind(executor_kind) if executor_kind else None,
             client_tag_id=uuid.UUID(client_tag_id) if client_tag_id else None,
             project_tag_id=uuid.UUID(project_tag_id) if project_tag_id else None,
+            agent_mode=AgentMode(agent_mode),
         )
         return [
             {
@@ -4543,11 +4564,13 @@ async def time_report_by_task(
     org_id: str,
     start_from: str | None = None,
     start_to: str | None = None,
+    agent_mode: str = "elapsed",
 ) -> list[dict[str, Any]]:
     """Per-task time aggregate for the caller: total/billable seconds
     and entry count per task, each row carrying the resolved
     project/client and the client's IANA timezone. Ordered by total
-    time desc. Optional ISO-8601 ``start_from``/``start_to`` window."""
+    time desc. Optional ISO-8601 ``start_from``/``start_to`` window.
+    ``agent_mode`` as in ``time_report``."""
     async with _tenant(token, org_id) as (s, org, user):
         rows = await time_svc.task_report(
             s,
@@ -4560,6 +4583,7 @@ async def time_report_by_task(
             # is documented as "for the caller", so it pins the scope
             # instead of silently widening to the whole org.
             user_id=user,
+            agent_mode=AgentMode(agent_mode),
         )
         return [
             {

@@ -123,6 +123,8 @@ class MessageCode(enum.StrEnum):
     EVENT_OVERLAP = "event.overlap"
     TIMER_ALREADY_RUNNING = "time.timer_already_running"
     NO_RUNNING_TIMER = "time.no_running_timer"
+    TIMER_WORKER_REQUIRED = "time.worker_required"
+    TIMER_WORKER_NOT_A_PERSONS = "time.worker_not_a_persons"
     TIME_ENTRY_NOT_FOUND = "time_entry.not_found"
     TIME_ENTRY_INVALID = "time_entry.invalid"
     BUDGET_NOT_FOUND = "budget.not_found"
@@ -533,6 +535,13 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.EVENT_OVERLAP: ("Overlapping appointment for a participant (no ubiquity)"),
         MessageCode.TIMER_ALREADY_RUNNING: ("A timer is already running for this user"),
         MessageCode.NO_RUNNING_TIMER: "No running timer for this user",
+        MessageCode.TIMER_WORKER_REQUIRED: (
+            "An agent's timer runs beside the person's and belongs to the worker it works "
+            "as: open one with worker_open and pass its worker_id"
+        ),
+        MessageCode.TIMER_WORKER_NOT_A_PERSONS: (
+            "A person's timer belongs to no worker: leave worker_id out"
+        ),
         MessageCode.TIME_ENTRY_NOT_FOUND: "Time entry not found",
         MessageCode.TIME_ENTRY_INVALID: ("Invalid time entry: provide a positive interval"),
         MessageCode.BUDGET_NOT_FOUND: "Budget not found",
@@ -718,7 +727,8 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         # not exist, and the CLI read it as a login problem.
         MessageCode.AGENT_PERSON_ONLY: (
             "This request is reserved to a person, and an agent's credential is not "
-            "one: neither is the CLI's token. Make it from the web app."
+            "one: neither is the CLI's token. Make it from the web app, or from a "
+            "terminal unlocked with: mycelium auth unlock"
         ),
         MessageCode.AGENT_WORKSPACE_MISMATCH: ("This credential belongs to another workspace"),
         MessageCode.MANDATE_REQUIRED: (
