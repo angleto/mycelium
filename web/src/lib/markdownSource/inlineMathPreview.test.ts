@@ -73,7 +73,14 @@ describe('inline maths layer: the incremental cache equals a full recomputation'
         const len = view.state.doc.length
         const at = Math.floor(r() * (len + 1))
         const kind = r()
-        if (kind < 0.55) {
+        if (kind < 0.12 && len > 0) {
+          // Several ranges in one transaction, as several cursors type: the
+          // walk over changed blocks must run to the LAST change.
+          const n = 2 + Math.floor(r() * 3)
+          const ats = [...new Set(Array.from({ length: n }, () => Math.floor(r() * (len + 1))))].sort((a, b) => a - b)
+          const piece = PIECES[Math.floor(r() * PIECES.length)]
+          view.dispatch({ changes: ats.map((from) => ({ from, insert: piece })) })
+        } else if (kind < 0.55) {
           view.dispatch({ changes: { from: at, insert: PIECES[Math.floor(r() * PIECES.length)] } })
         } else if (kind < 0.8 && len > 0) {
           const to = Math.min(len, at + 1 + Math.floor(r() * 6))
@@ -142,5 +149,21 @@ describe('inline maths layer: the incremental cache equals a full recomputation'
     view.dispatch({ changes: { from: 54, insert: '$\n$' } })
     forceParsing(view, view.state.doc.length, 5_000)
     expect(actual(view).spans).toEqual(expected(view).spans)
+  })
+
+  // Three cursors type `$` in three distant paragraphs, in one transaction.
+  // Between the changes the trees realign on identical blocks, and the walk
+  // over changed blocks must not stop there: past the last change only.
+  it('a multi-range edit, as three cursors typing', () => {
+    const para = (i: number) => `para ${i} has a x$ and y here\n\n`
+    const src = Array.from({ length: 30 }, (_, i) => para(i)).join('')
+    const view = open(src)
+    const at = [3, 15, 27].map((i) => src.indexOf(`para ${i} `) + `para ${i} has a `.length)
+    view.dispatch({ changes: at.map((from) => ({ from, insert: '$' })) })
+    forceParsing(view, view.state.doc.length, 5_000)
+    const want = expected(view)
+    expect(want.spans.length).toBe(3)
+    expect(actual(view).spans).toEqual(want.spans)
+    expect(actual(view).drawn).toEqual(want.drawn)
   })
 })
