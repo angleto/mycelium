@@ -69,6 +69,10 @@ export async function renderMarkdownToHtml(
   try {
     root.render(createElement(MarkdownView, { text: markdown, parent }))
     await waitForQuiescence(host)
+    // The image viewer's corner buttons are controls of the screen, not
+    // content: on paper they would print as a stray glyph beside every
+    // diagram and image.
+    for (const b of host.querySelectorAll('[data-viewer-trigger]')) b.remove()
     return host.innerHTML
   } finally {
     // React refuses a synchronous unmount from inside a commit, and the

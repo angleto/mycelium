@@ -146,6 +146,21 @@ buttons, or an image's alt text. For a diagram and a formula the preview stays
 visible *underneath* the source while you edit it, because writing either of
 them blind is not writing them.
 
+A diagram or an image is often too dense to read at column width, so each one
+carries a corner button (⤢, shown on hover, always shown on a touch screen)
+that opens it full screen in the image viewer. There you zoom with the wheel,
+a pinch, the − / + buttons or the `+` `-` keys, pan by dragging or with the
+arrow keys, go back to the whole picture with Fit (`0`) or to natural size
+with 1:1 (`1`), and double-click to zoom in on a point or back out. A diagram
+downloads as SVG or as PNG (drawn at 2x, on the surface colour of the theme it
+was shown in), an image as its original file. Pressing the button does not
+reveal the source, so you can look at a diagram closely and still edit its
+markdown by clicking the diagram itself. In the read view (the garden reader)
+a click on the diagram or the image opens the viewer directly, since there is
+no source to reveal; an image that is also a link follows the link instead,
+and the corner button is still there. The Attachments panel opens images in
+the same viewer.
+
 The whole thing is decorations. It dispatches no document change, which is what
 the tests assert first.
 

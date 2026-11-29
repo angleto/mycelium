@@ -18,6 +18,7 @@ import { isPrefixCandidate } from '../lib/prefixLookup'
 import { readViewRehypePlugins, readViewRemarkPlugins } from '../lib/readViewPlugins'
 import { PrefixMentionChip } from './PrefixMentionChip'
 import { Mermaid } from './Mermaid'
+import { ViewableImage } from './ImageViewer'
 
 // A fenced ```mermaid block reaches react-markdown as <pre><code
 // class="language-mermaid">; detect it from the class list (string or
@@ -155,11 +156,11 @@ function AuthMedia({
   // image (and absolute-URL passthrough): bare <img>, or wrapped in a
   // <figure> when a caption was given.
   if (!caption) {
-    return <img src={url} alt={alt ?? ''} title={title} className="md-img" />
+    return <ViewableImage url={url} alt={alt ?? ''} title={title} name={name ?? undefined} openOnClick />
   }
   return (
     <figure className="md-figure">
-      <img src={url} alt={alt ?? ''} className="md-img" />
+      <ViewableImage url={url} alt={alt ?? ''} name={name ?? undefined} openOnClick />
       {caption}
     </figure>
   )
@@ -437,7 +438,7 @@ function makeComponents(parent?: ImageUploadParent, depth = 0): Components {
   // prefix hook only intercepts when there is no className.
   code({ className, children, ...rest }) {
     if (isMermaidClass(className)) {
-      return <Mermaid code={codeText(children).replace(/\n$/, '')} />
+      return <Mermaid code={codeText(children).replace(/\n$/, '')} openOnClick />
     }
     if (!className && typeof children === 'string' && isPrefixCandidate(children)) {
       return <PrefixMentionChip prefix={children} />

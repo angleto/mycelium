@@ -5,6 +5,8 @@ import { useMediaQuery, MOBILE_QUERY } from '../lib/useMediaQuery'
 import { attachmentKind } from '../lib/attachmentKind'
 import { attachmentMarkdownRef } from '../lib/attachmentRef'
 import { copyToClipboard } from '../lib/clipboard'
+import { downloadUrl } from '../lib/downloadFile'
+import { ImageViewer } from './ImageViewer'
 
 // Attachments on a note OR a task (exactly one parent). Binary
 // upload/download go through authFetch (raw, authenticated) since the
@@ -13,8 +15,8 @@ import { copyToClipboard } from '../lib/clipboard'
 // Preview affordances dispatch on attachmentKind() — the same classifier
 // the markdown `![]()` embed uses, so the panel and the body never
 // disagree on a file's kind:
-//   - Images: inline 44x44 thumbnail (fetched eagerly), click → lightbox
-//     with the full-size blob.
+//   - Images: inline 44x44 thumbnail (fetched eagerly), click → the shared
+//     image viewer (zoom, pan, download) over the full-size blob.
 //   - PDFs: clickable tile → iframe on desktop, "Open in new tab" CTA on
 //     mobile (Safari/Chrome on phones do not render PDFs in iframes).
 //   - Audio / Video: tile → an <audio>/<video> player in the lightbox.
@@ -410,16 +412,26 @@ export function Attachments({
           })}
         </ul>
       )}
-      {preview && (
+      {preview?.kind === 'image' && (
+        // Images get the shared viewer (zoom, pan, download), the same one
+        // a diagram or an image in the body opens in. The lightbox below
+        // stays for the kinds that are not looked at as a picture.
+        <ImageViewer
+          src={preview.url}
+          title={preview.name}
+          downloads={[
+            { label: t('attach.download'), run: () => downloadUrl(preview.url, preview.name) },
+          ]}
+          onClose={closePreview}
+        />
+      )}
+      {preview && preview.kind !== 'image' && (
         <div
           className="lightbox"
           role="dialog"
           aria-label={preview.name}
           onClick={closePreview}
         >
-          {preview.kind === 'image' && (
-            <img src={preview.url} alt={preview.name} />
-          )}
           {preview.kind === 'pdf' && !isMobile && (
             // Clicks INSIDE the iframe do not bubble (browser
             // isolates the document); clicks on the iframe element
