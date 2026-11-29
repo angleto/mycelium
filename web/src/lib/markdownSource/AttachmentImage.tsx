@@ -1,4 +1,5 @@
 import { useAttachmentImage } from '../useAuthBlobUrl'
+import { ViewableImage } from '../../components/ImageViewer'
 import type { ImageUploadParent } from '../imageUpload'
 
 // The inside of an image widget in the markdown source editor.
@@ -30,9 +31,7 @@ export function AttachmentImage({
   // Broken is a real state, not an eternal spinner: an unknown filename, a
   // deleted attachment, a fetch that gave up. Show what the author wrote.
   if (!url) return <span className="md-img md-img--broken">{alt || src || '?'}</span>
-  return (
-    <span className="md-img-wrap">
-      <img src={url} alt={alt} title={title} className="md-img" />
-    </span>
-  )
+  // Opens in the viewer from its corner button only: a click on the image
+  // itself reveals the markdown, which is the editor's rule for a widget.
+  return <ViewableImage url={url} alt={alt} title={title} openOnClick={false} />
 }

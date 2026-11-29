@@ -1,5 +1,9 @@
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { useEffectiveTheme } from '../lib/useIsDark'
+import { standaloneSvg, svgDataUrl, svgToPng } from '../lib/diagramExport'
+import { downloadBlob } from '../lib/downloadFile'
+import { ImageViewer, ViewerTrigger } from './ImageViewer'
 
 // Mermaid diagram rendering, shared by the read-side markdown renderer
 // (the ```mermaid fenced block in Markdown.tsx) and the write-side editor
@@ -29,8 +33,16 @@ function loadMermaid(): Promise<MermaidApi> {
 // we inject is sanitised. That matters because note bodies are authored
 // content shared across a workspace (comments / suggestions), so a
 // diagram must not become an XSS vector.
-export function Mermaid({ code }: { code: string }) {
+//
+// The diagram opens in the image viewer (zoom, pan, SVG / PNG download)
+// from the corner button, and also from a click on the diagram when
+// `openOnClick` is set. The editor leaves it unset: there a click on a
+// diagram reveals its source, and that has to stay what a click does.
+export function Mermaid({ code, openOnClick = false }: { code: string; openOnClick?: boolean }) {
+  const { t } = useTranslation()
   const theme = useEffectiveTheme()
+  const blockRef = useRef<HTMLDivElement | null>(null)
+  const [viewing, setViewing] = useState(false)
   const [svg, setSvg] = useState('')
   const [error, setError] = useState<string | null>(null)
   // A DOM-id-safe unique key for mermaid.render (React's useId carries
@@ -96,12 +108,64 @@ export function Mermaid({ code }: { code: string }) {
     )
   }
   return (
-    <div
-      className="mermaid-block"
-      role="img"
-      aria-label="diagram"
-      // Sanitised by mermaid's strict securityLevel (DOMPurify) above.
-      dangerouslySetInnerHTML={{ __html: svg }}
+    <div className="viewable viewable--block">
+      <div
+        ref={blockRef}
+        className={openOnClick ? 'mermaid-block mermaid-block--open' : 'mermaid-block'}
+        role="img"
+        aria-label={t('viewer.diagram')}
+        onClick={openOnClick && svg ? () => setViewing(true) : undefined}
+        // Sanitised by mermaid's strict securityLevel (DOMPurify) above.
+        dangerouslySetInnerHTML={{ __html: svg }}
+      />
+      {svg && <ViewerTrigger onOpen={() => setViewing(true)} />}
+      {viewing && svg && (
+        <DiagramViewer
+          svg={svg}
+          background={() =>
+            blockRef.current
+              ? getComputedStyle(blockRef.current).getPropertyValue('--surface').trim()
+              : ''
+          }
+          onClose={() => setViewing(false)}
+        />
+      )}
+    </div>
+  )
+}
+
+/** The viewer over one rendered diagram: the standalone SVG as the image,
+ *  and SVG / PNG as the downloads. */
+function DiagramViewer({
+  svg,
+  background,
+  onClose,
+}: {
+  svg: string
+  /** The surface colour of the page the diagram was shown on, which the
+   *  PNG is painted on (see svgToPng). Read when the PNG is made, so it is
+   *  the theme in force at that moment. */
+  background: () => string
+  onClose: () => void
+}) {
+  const { t } = useTranslation()
+  const file = useMemo(() => standaloneSvg(svg), [svg])
+  if (!file) return null
+  return (
+    <ImageViewer
+      src={svgDataUrl(file)}
+      title={t('viewer.diagram')}
+      downloads={[
+        {
+          label: 'SVG',
+          run: () => downloadBlob('diagram.svg', new Blob([file.markup], { type: 'image/svg+xml' })),
+        },
+        {
+          label: 'PNG',
+          run: async () => downloadBlob('diagram.png', await svgToPng(file, background())),
+        },
+      ]}
+      onClose={onClose}
     />
   )
 }

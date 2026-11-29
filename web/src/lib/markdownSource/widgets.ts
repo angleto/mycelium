@@ -54,6 +54,11 @@ function revealOnClick(dom: HTMLElement, view: EditorView): void {
     // suppresses the context menu, so right-clicking a diagram to copy it
     // would do nothing but move the caret.
     if (event.button !== 0) return
+    // The widget's own controls (the image viewer's corner button) keep
+    // their press: the button is what a person aims at to open the viewer
+    // without losing the rendered view, and revealing the source under it
+    // would unmount the button before its click arrives.
+    if (event.target instanceof Element && event.target.closest('[data-viewer-trigger]')) return
     event.preventDefault()
     view.dispatch({ selection: { anchor: view.posAtDOM(dom) } })
     view.focus()
