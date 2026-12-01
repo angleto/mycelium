@@ -27,6 +27,7 @@ from mycelium_api.schemas import (
     InvoiceLineAltriDatiOut,
     InvoiceLineIn,
     InvoiceLineOut,
+    InvoiceLineWriteOut,
     InvoiceNotificationError,
     InvoiceNotificationOut,
     InvoiceOut,
@@ -137,6 +138,20 @@ def _line_out(ln: InvoiceLine, altri_dati: Sequence[InvoiceLineAltriDati] = ()) 
         vat_rate=ln.vat_rate,
         vat_nature=ln.vat_nature,
         altri_dati=[_adg_out(r) for r in altri_dati],
+    )
+
+
+async def _line_write_out(
+    ctx: TenantCtx, invoice_id: uuid.UUID, ln: InvoiceLine
+) -> InvoiceLineWriteOut:
+    """The line a write left, with the invoice version it produced. The
+    invoice is already in the session from the write's lock, so the
+    re-read returns the bumped row."""
+    inv = await svc.get_invoice(ctx.session, org_id=ctx.org_id, invoice_id=invoice_id)
+    blocks = await svc.list_line_altri_dati(ctx.session, org_id=ctx.org_id, line_id=ln.id)
+    return InvoiceLineWriteOut(
+        **_line_out(ln, blocks).model_dump(),
+        invoice_version=inv.version,
     )
 
 
@@ -512,28 +527,30 @@ async def update_invoice(
     body: InvoicePatchIn,
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
 ) -> InvoiceOut:
-    values = body.model_dump(exclude_unset=True)
+    values = body.model_dump(exclude_unset=True, exclude={"expected_version"})
     inv = await svc.update_draft(
         ctx.session,
         org_id=ctx.org_id,
         actor_id=ctx.user_id,
         invoice_id=invoice_id,
+        expected_version=body.expected_version,
         values=values,
     )
     return _inv_out(inv)
 
 
-@router.post("/invoices/{invoice_id}/lines", response_model=InvoiceLineOut)
+@router.post("/invoices/{invoice_id}/lines", response_model=InvoiceLineWriteOut)
 async def add_line(
     invoice_id: uuid.UUID,
     body: InvoiceLineIn,
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
-) -> InvoiceLineOut:
+) -> InvoiceLineWriteOut:
     ln = await svc.add_line(
         ctx.session,
         org_id=ctx.org_id,
         actor_id=ctx.user_id,
         invoice_id=invoice_id,
+        expected_version=body.expected_version,
         description=body.description,
         unit_price=body.unit_price,
         quantity=body.quantity,
@@ -541,24 +558,23 @@ async def add_line(
         vat_nature=body.vat_nature,
         altri_dati=_adg_in(body.altri_dati),
     )
-    return _line_out(
-        ln, await svc.list_line_altri_dati(ctx.session, org_id=ctx.org_id, line_id=ln.id)
-    )
+    return await _line_write_out(ctx, invoice_id, ln)
 
 
-@router.put("/invoices/{invoice_id}/lines/{line_id}", response_model=InvoiceLineOut)
+@router.put("/invoices/{invoice_id}/lines/{line_id}", response_model=InvoiceLineWriteOut)
 async def update_line(
     invoice_id: uuid.UUID,
     line_id: uuid.UUID,
     body: InvoiceLineIn,
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
-) -> InvoiceLineOut:
+) -> InvoiceLineWriteOut:
     ln = await svc.update_line(
         ctx.session,
         org_id=ctx.org_id,
         actor_id=ctx.user_id,
         invoice_id=invoice_id,
         line_id=line_id,
+        expected_version=body.expected_version,
         description=body.description,
         unit_price=body.unit_price,
         quantity=body.quantity,
@@ -566,27 +582,28 @@ async def update_line(
         vat_nature=body.vat_nature,
         altri_dati=_adg_in(body.altri_dati),
     )
-    return _line_out(
-        ln, await svc.list_line_altri_dati(ctx.session, org_id=ctx.org_id, line_id=ln.id)
-    )
+    return await _line_write_out(ctx, invoice_id, ln)
 
 
-@router.delete(
-    "/invoices/{invoice_id}/lines/{line_id}",
-    status_code=status.HTTP_204_NO_CONTENT,
-)
+@router.delete("/invoices/{invoice_id}/lines/{line_id}", response_model=InvoiceOut)
 async def delete_line(
     invoice_id: uuid.UUID,
     line_id: uuid.UUID,
+    expected_version: Annotated[int, Query(ge=1)],
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
-) -> None:
-    await svc.delete_line(
+) -> InvoiceOut:
+    """Remove a draft line. ``expected_version`` is the invoice's; the
+    reply is the invoice after the removal (new totals, new version), not
+    an empty 204, so a caller removing several lines can chain them."""
+    inv = await svc.delete_line(
         ctx.session,
         org_id=ctx.org_id,
         actor_id=ctx.user_id,
         invoice_id=invoice_id,
         line_id=line_id,
+        expected_version=expected_version,
     )
+    return _inv_out(inv)
 
 
 @router.get("/invoices/{invoice_id}/lines", response_model=list[InvoiceLineOut])
@@ -620,27 +637,32 @@ async def list_line_altri_dati(
 
 @router.put(
     "/invoices/{invoice_id}/lines/{line_id}/altri-dati",
-    response_model=list[InvoiceLineAltriDatiOut],
+    response_model=InvoiceLineWriteOut,
 )
 async def replace_line_altri_dati(
     invoice_id: uuid.UUID,
     line_id: uuid.UUID,
     body: list[InvoiceLineAltriDatiIn],
+    expected_version: Annotated[int, Query(ge=1)],
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
-) -> list[InvoiceLineAltriDatiOut]:
+) -> InvoiceLineWriteOut:
     """Set the line's blocks to exactly this ordered list (``[]`` clears
     them). REPLACE rather than per-block CRUD: the blocks are ordered and
     small and the editor works on the whole set. Draft-only, like every
-    other line edit (ADR-0009)."""
-    rows = await svc.replace_line_altri_dati(
+    other line edit (ADR-0009). ``expected_version`` is the invoice's and
+    travels in the query because the body is the bare list; the reply is
+    the line with its new blocks and the invoice version the write made."""
+    await svc.replace_line_altri_dati(
         ctx.session,
         org_id=ctx.org_id,
         actor_id=ctx.user_id,
         invoice_id=invoice_id,
         line_id=line_id,
+        expected_version=expected_version,
         blocks=_adg_in(body) or [],
     )
-    return [_adg_out(r) for r in rows]
+    ln = await svc.get_line(ctx.session, org_id=ctx.org_id, invoice_id=invoice_id, line_id=line_id)
+    return await _line_write_out(ctx, invoice_id, ln)
 
 
 @router.get("/invoices/{invoice_id}", response_model=InvoiceOut)
@@ -1035,13 +1057,17 @@ async def unarchive_invoice(
 @router.delete("/invoices/{invoice_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_draft(
     invoice_id: uuid.UUID,
+    expected_version: Annotated[int, Query(ge=1)],
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
 ) -> None:
     """Permanent (hard) delete, draft-only — the "delete permanently"
-    action in the recycle bin. A transmitted invoice is never purged."""
+    action in the recycle bin. A transmitted invoice is never purged.
+    ``expected_version`` is the version the caller saw: deleting a draft
+    somebody edited since is a 409, not a silent loss."""
     await svc.delete_draft(
         ctx.session,
         org_id=ctx.org_id,
         actor_id=ctx.user_id,
         invoice_id=invoice_id,
+        expected_version=expected_version,
     )

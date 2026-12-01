@@ -31,6 +31,7 @@ from typing import Any
 import pytest
 import sqlalchemy as sa
 from sqlalchemy import select, text
+from sqlalchemy.exc import IntegrityError
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.errors import ConflictError, DomainError, UnprocessableError
@@ -1678,9 +1679,17 @@ async def test_a_shadow_run_can_actually_be_thrown_away() -> None:
     async with tenant_session(str(org_id), str(user_id)) as s:
         shadow = (await inv_svc.list_invoices(s, org_id=org_id, view="archived"))[0]
         # The direct route is genuinely blocked; that is WHY the operation exists.
-        with pytest.raises(Exception):  # noqa: B017 (a driver-level FK violation)
+        # IntegrityError, not a bare Exception: the bare form kept passing on
+        # a TypeError when delete_draft's signature changed (task 9ccc15e8).
+        with pytest.raises(IntegrityError):
             async with s.begin_nested():
-                await inv_svc.delete_draft(s, org_id=org_id, actor_id=user_id, invoice_id=shadow.id)
+                await inv_svc.delete_draft(
+                    s,
+                    org_id=org_id,
+                    actor_id=user_id,
+                    invoice_id=shadow.id,
+                    expected_version=shadow.version,
+                )
 
     async with tenant_session(str(org_id), str(user_id)) as s:
         discarded = await svc.discard_dry_run(

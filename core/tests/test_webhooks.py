@@ -103,6 +103,7 @@ async def _draft(org, user, client_id) -> uuid.UUID:
             org_id=org,
             actor_id=user,
             invoice_id=d.id,
+            expected_version=d.version,
             description="svc",
             unit_price=Decimal(100),
         )

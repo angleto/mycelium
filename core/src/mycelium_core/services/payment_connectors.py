@@ -1628,6 +1628,10 @@ async def _process_emission(
             org_id=connector.org_id,
             actor_id=connector.id,
             invoice_id=inv.id,
+            # Composed in this transaction and invisible to anyone else, so
+            # the version on the object is the one this code read; every
+            # write moves it on the same identity-mapped row.
+            expected_version=inv.version,
             values=draft_values,
             inherit_payment_defaults=False,
         )
@@ -1637,6 +1641,7 @@ async def _process_emission(
             org_id=connector.org_id,
             actor_id=connector.id,
             invoice_id=inv.id,
+            expected_version=inv.version,
             description=line.description,
             unit_price=net_unit_price(line, fallback_rate=connector.default_vat_rate),
             quantity=line.quantity,
@@ -1728,6 +1733,7 @@ async def _apply_partial(
                 actor_id=connector.id,
                 invoice_id=note.id,
                 line_id=existing.id,
+                expected_version=note.version,
             )
         for line in intent.lines:
             await invoice_svc.add_line(
@@ -1735,6 +1741,7 @@ async def _apply_partial(
                 org_id=connector.org_id,
                 actor_id=connector.id,
                 invoice_id=note.id,
+                expected_version=note.version,
                 description=line.description,
                 unit_price=net_unit_price(line, fallback_rate=connector.default_vat_rate),
                 quantity=line.quantity,
@@ -1760,6 +1767,7 @@ async def _apply_partial(
                 actor_id=connector.id,
                 invoice_id=note.id,
                 line_id=line_id,
+                expected_version=note.version,
             )
             continue
         await invoice_svc.update_line(
@@ -1768,6 +1776,7 @@ async def _apply_partial(
             actor_id=connector.id,
             invoice_id=note.id,
             line_id=line_id,
+            expected_version=note.version,
             description=copied.description,
             unit_price=amount,
             quantity=Decimal(1),
@@ -2191,8 +2200,19 @@ async def discard_dry_run(
         # into a non-deletable state must not abort the whole discard.
         try:
             async with session.begin_nested():
+                # A set operation: the operator discards the run, not one
+                # document at a version they read. The version is read here
+                # and re-checked under the lock, so a draft edited between
+                # the two is refused (and skipped below) instead of deleted.
+                current = await invoice_svc.get_invoice(
+                    session, org_id=org_id, invoice_id=invoice_id, include_deleted=True
+                )
                 await invoice_svc.delete_draft(
-                    session, org_id=org_id, actor_id=actor_id, invoice_id=invoice_id
+                    session,
+                    org_id=org_id,
+                    actor_id=actor_id,
+                    invoice_id=invoice_id,
+                    expected_version=current.version,
                 )
             discarded += 1
         except DomainError:
@@ -2587,7 +2607,15 @@ async def recompose_event(
     # ``delete_draft`` re-checks the state itself, which is the backstop that
     # makes this structurally unable to reach a filed document even if the
     # guards above were ever loosened.
-    await invoice_svc.delete_draft(session, org_id=org_id, actor_id=actor_id, invoice_id=inv.id)
+    # The version read above, re-checked under the draft lock: an edit
+    # landing between the read and the delete is a conflict, not a loss.
+    await invoice_svc.delete_draft(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        invoice_id=inv.id,
+        expected_version=inv.version,
+    )
 
     event.invoice_id = None
     event.dry_run_xml = None

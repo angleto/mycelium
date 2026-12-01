@@ -89,6 +89,7 @@ async def test_numbering_is_concurrency_safe_and_allocated_at_transmit() -> None
                 org_id=org,
                 actor_id=user,
                 invoice_id=d.id,
+                expected_version=d.version,
                 description="svc",
                 unit_price=Decimal(100),
             )
@@ -195,6 +196,7 @@ async def test_manual_export_filename_progressivo_is_max_5_alnum() -> None:
                 org_id=org,
                 actor_id=user,
                 invoice_id=d.id,
+                expected_version=d.version,
                 description="svc",
                 unit_price=Decimal(100),
             )
@@ -219,6 +221,7 @@ async def test_immutable_after_emission_and_xml_is_valid() -> None:
             org_id=org,
             actor_id=user,
             invoice_id=d.id,
+            expected_version=d.version,
             description="consulting",
             unit_price=Decimal("100.00"),
             quantity=Decimal(2),
@@ -229,6 +232,7 @@ async def test_immutable_after_emission_and_xml_is_valid() -> None:
             org_id=org,
             actor_id=user,
             invoice_id=d.id,
+            expected_version=d.version,
             description="setup",
             unit_price=Decimal("50.00"),
             quantity=Decimal(1),
@@ -249,11 +253,14 @@ async def test_immutable_after_emission_and_xml_is_valid() -> None:
                 org_id=org,
                 actor_id=user,
                 invoice_id=d.id,
+                expected_version=d.version,
                 description="late",
                 unit_price=Decimal(1),
             )
         with pytest.raises(ConflictError):
-            await inv.delete_draft(s, org_id=org, actor_id=user, invoice_id=d.id)
+            await inv.delete_draft(
+                s, org_id=org, actor_id=user, invoice_id=d.id, expected_version=d.version
+            )
         root = ET.fromstring(tx.xml or "")  # noqa: S314 (our own generated XML)
         assert root.tag.endswith("FatturaElettronica")
         assert root.attrib["versione"] == "FPR12"
@@ -274,6 +281,7 @@ async def test_td04_credit_note_links_parent() -> None:
             org_id=org,
             actor_id=user,
             invoice_id=d.id,
+            expected_version=d.version,
             description="svc",
             unit_price=Decimal(100),
         )
@@ -307,6 +315,7 @@ async def test_credit_note_refused_on_draft_or_scarto_parent(_sdicoop: None) -> 
             org_id=org,
             actor_id=user,
             invoice_id=d.id,
+            expected_version=d.version,
             description="svc",
             unit_price=Decimal(100),
         )
@@ -370,6 +379,7 @@ async def test_sdicoop_assigns_identificativo_and_receipt_correlation(
             org_id=org,
             actor_id=user,
             invoice_id=d.id,
+            expected_version=d.version,
             description="svc",
             unit_price=Decimal(100),
         )
@@ -411,6 +421,7 @@ async def test_scarto_reopen_resends_under_same_number_and_date(_sdicoop: None) 
             org_id=org,
             actor_id=user,
             invoice_id=d.id,
+            expected_version=d.version,
             description="svc",
             unit_price=Decimal(100),
         )
@@ -479,6 +490,7 @@ async def test_notification_signed_xml_is_retrievable(_sdicoop: None) -> None:
             org_id=org,
             actor_id=user,
             invoice_id=d.id,
+            expected_version=d.version,
             description="svc",
             unit_price=Decimal(100),
         )
@@ -530,6 +542,7 @@ async def test_sdicoop_preview_names_the_channel_as_trasmittente_only(
             org_id=org,
             actor_id=user,
             invoice_id=d.id,
+            expected_version=d.version,
             description="svc",
             unit_price=Decimal(100),
         )
@@ -587,6 +600,7 @@ async def test_self_transmission_uses_the_cedente_as_trasmittente(
             org_id=org,
             actor_id=user,
             invoice_id=d.id,
+            expected_version=d.version,
             description="svc",
             unit_price=Decimal(100),
         )
@@ -631,6 +645,7 @@ async def test_validation_and_isolation() -> None:
             org_id=org,
             actor_id=user,
             invoice_id=d.id,
+            expected_version=d.version,
             description="x",
             unit_price=Decimal(1),
         )
@@ -653,6 +668,7 @@ async def test_mark_paid_allowed_post_emission() -> None:
             org_id=org,
             actor_id=user,
             invoice_id=d.id,
+            expected_version=d.version,
             description="svc",
             unit_price=Decimal(100),
         )
@@ -770,6 +786,7 @@ async def test_the_xml_preview_refuses_a_document_transmit_would_refuse() -> Non
             org_id=org,
             actor_id=user,
             invoice_id=d.id,
+            expected_version=d.version,
             description="svc",
             unit_price=Decimal(100),
         )

@@ -3028,6 +3028,9 @@ class InvoiceCreateIn(BaseModel):
 
 
 class InvoicePatchIn(BaseModel):
+    # The invoice version the edit was composed against; a stale one is a
+    # 409 carrying the current version. Required on every draft write.
+    expected_version: int = Field(ge=1)
     client_tag_id: uuid.UUID | None = None
     issuer_profile_id: uuid.UUID | None = None
     series: str | None = Field(default=None, max_length=20)
@@ -3075,6 +3078,9 @@ class InvoiceLineAltriDatiOut(BaseModel):
 
 
 class InvoiceLineIn(BaseModel):
+    # The INVOICE's version, not the line's: the invoice is the aggregate
+    # and every line write moves its version.
+    expected_version: int = Field(ge=1)
     description: str = Field(min_length=1, max_length=1000)
     unit_price: Decimal
     quantity: Decimal = Decimal(1)
@@ -3101,6 +3107,14 @@ class InvoiceLineOut(BaseModel):
     # Emission order; empty for the overwhelmingly common line that
     # carries no AltriDatiGestionali.
     altri_dati: list[InvoiceLineAltriDatiOut] = Field(default_factory=list)
+
+
+class InvoiceLineWriteOut(InvoiceLineOut):
+    """A line as a write left it, with the invoice version that write
+    produced. A caller adding several lines in a row presents each reply's
+    ``invoice_version`` on the next write instead of re-reading."""
+
+    invoice_version: int
 
 
 class InvoiceOut(BaseModel):

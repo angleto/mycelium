@@ -298,11 +298,14 @@ async def _compose_draft(ctx: IssuerKeyCtx, body: PublicComposeIn) -> Invoice:
         document_type=DocumentType.TD01,
     )
     for ln in body.lines:
+        # Created in this request's transaction, so the version on the
+        # object is the one this code read; each append moves it.
         await invoice_svc.add_line(
             ctx.session,
             org_id=ctx.org_id,
             actor_id=ctx.key_id,
             invoice_id=inv.id,
+            expected_version=inv.version,
             description=ln.description,
             unit_price=ln.unit_price,
             quantity=ln.quantity,

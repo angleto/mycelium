@@ -78,6 +78,7 @@ async def _draft_line(s, org: uuid.UUID, user: uuid.UUID, **kw):
         org_id=org,
         actor_id=user,
         invoice_id=d.id,
+        expected_version=d.version,
         description="consulenza",
         unit_price=Decimal("100.00"),
         **kw,
@@ -174,6 +175,7 @@ async def test_replace_swaps_the_whole_set_and_resequences_ord() -> None:
             org_id=org,
             actor_id=user,
             invoice_id=d.id,
+            expected_version=d.version,
             line_id=line.id,
             blocks=[
                 inv.AltriDatiBlock(tipo_dato="B1", riferimento_numero=Decimal("2.00")),
@@ -185,7 +187,13 @@ async def test_replace_swaps_the_whole_set_and_resequences_ord() -> None:
         # And an empty list clears the set entirely.
         assert (
             await inv.replace_line_altri_dati(
-                s, org_id=org, actor_id=user, invoice_id=d.id, line_id=line.id, blocks=[]
+                s,
+                org_id=org,
+                actor_id=user,
+                invoice_id=d.id,
+                expected_version=d.version,
+                line_id=line.id,
+                blocks=[],
             )
             == []
         )
@@ -206,6 +214,7 @@ async def test_update_line_keeps_blocks_unless_told_otherwise() -> None:
             org_id=org,
             actor_id=user,
             invoice_id=d.id,
+            expected_version=d.version,
             line_id=line.id,
             description="consulenza (rev)",
             unit_price=Decimal("120.00"),
@@ -218,6 +227,7 @@ async def test_update_line_keeps_blocks_unless_told_otherwise() -> None:
             org_id=org,
             actor_id=user,
             invoice_id=d.id,
+            expected_version=d.version,
             line_id=line.id,
             description="consulenza (rev)",
             unit_price=Decimal("120.00"),
@@ -233,7 +243,14 @@ async def test_blocks_die_with_their_line() -> None:
     org, user = await _org()
     async with tenant_session(str(org), str(user)) as s:
         d, line = await _draft_line(s, org, user, altri_dati=[inv.AltriDatiBlock(tipo_dato="NB3")])
-        await inv.delete_line(s, org_id=org, actor_id=user, invoice_id=d.id, line_id=line.id)
+        await inv.delete_line(
+            s,
+            org_id=org,
+            actor_id=user,
+            invoice_id=d.id,
+            expected_version=d.version,
+            line_id=line.id,
+        )
         assert await inv.list_line_altri_dati(s, org_id=org, line_id=line.id) == []
         assert await inv.list_invoice_altri_dati(s, org_id=org, invoice_id=d.id) == {}
 
@@ -290,6 +307,7 @@ async def test_invalid_block_is_refused_with_a_coded_error(block: inv.AltriDatiB
                 org_id=org,
                 actor_id=user,
                 invoice_id=d.id,
+                expected_version=d.version,
                 line_id=line.id,
                 blocks=[block],
             )
@@ -309,6 +327,7 @@ async def test_too_many_blocks_on_one_line_is_refused() -> None:
                 org_id=org,
                 actor_id=user,
                 invoice_id=d.id,
+                expected_version=d.version,
                 line_id=line.id,
                 blocks=[inv.AltriDatiBlock(tipo_dato="X")] * (inv._ALTRI_DATI_MAX_BLOCKS + 1),
             )
@@ -328,6 +347,7 @@ async def test_invalid_block_does_not_leave_a_half_created_line() -> None:
                 org_id=org,
                 actor_id=user,
                 invoice_id=d.id,
+                expected_version=d.version,
                 description="consulenza",
                 unit_price=Decimal("100.00"),
                 altri_dati=[inv.AltriDatiBlock(tipo_dato="")],
@@ -441,6 +461,7 @@ async def test_transmitted_invoice_refuses_the_edit() -> None:
                 org_id=org,
                 actor_id=user,
                 invoice_id=d.id,
+                expected_version=d.version,
                 line_id=line.id,
                 blocks=[inv.AltriDatiBlock(tipo_dato="NB3")],
             )
@@ -490,7 +511,13 @@ async def test_blocks_reach_the_frozen_xml_the_preview_and_the_pdf() -> None:
         # explain (same document, same line, blocks cleared in between).
         _number, with_blocks = await inv.render_pdf(s, org_id=org, invoice_id=d.id)
         await inv.replace_line_altri_dati(
-            s, org_id=org, actor_id=user, invoice_id=d.id, line_id=line.id, blocks=[]
+            s,
+            org_id=org,
+            actor_id=user,
+            invoice_id=d.id,
+            expected_version=d.version,
+            line_id=line.id,
+            blocks=[],
         )
         _number, without = await inv.render_pdf(s, org_id=org, invoice_id=d.id)
         assert len(with_blocks) > len(without)
@@ -501,6 +528,7 @@ async def test_blocks_reach_the_frozen_xml_the_preview_and_the_pdf() -> None:
             org_id=org,
             actor_id=user,
             invoice_id=d.id,
+            expected_version=d.version,
             line_id=line.id,
             blocks=[inv.AltriDatiBlock(tipo_dato="INTENTO", riferimento_testo="12345/2026-1")],
         )
@@ -533,6 +561,7 @@ async def test_a_foreign_line_id_is_not_found() -> None:
                 org_id=org,
                 actor_id=user,
                 invoice_id=d.id,
+                expected_version=d.version,
                 line_id=uuid.uuid4(),
                 blocks=[inv.AltriDatiBlock(tipo_dato="X")],
             )

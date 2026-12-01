@@ -125,7 +125,9 @@ async def test_f7_api_flow() -> None:
         ).json()
         assert inv["number"] is None  # not allocated until transmit
         assert inv["issuer_profile_id"] == prof2["id"]
-        rm = await c.delete(f"/invoices/{inv['id']}", headers=h)
+        rm = await c.delete(
+            f"/invoices/{inv['id']}", headers=h, params={"expected_version": inv["version"]}
+        )
         assert rm.status_code == 204
 
         # Re-create pinned to prof1 from the start; fill the remaining
@@ -147,6 +149,7 @@ async def test_f7_api_flow() -> None:
             f"/invoices/{inv['id']}",
             headers=h,
             json={
+                "expected_version": inv["version"],
                 "notes": "Grazie per la collaborazione",
                 "payment_iban": "IT60X0542811101000000123456",
                 "payment_due_date": "2026-07-31",
@@ -154,6 +157,7 @@ async def test_f7_api_flow() -> None:
         )
         assert patched.status_code == 200
         pj = patched.json()
+        assert pj["version"] == inv["version"] + 1
         assert pj["issuer_profile_id"] == prof1["id"]
         assert pj["payment_iban"] == "IT60X0542811101000000123456"
 
@@ -161,25 +165,56 @@ async def test_f7_api_flow() -> None:
             await c.post(
                 f"/invoices/{inv['id']}/lines",
                 headers=h,
-                json={"description": "consulting", "unit_price": "100.00", "quantity": "2"},
+                json={
+                    "expected_version": pj["version"],
+                    "description": "consulting",
+                    "unit_price": "100.00",
+                    "quantity": "2",
+                },
             )
         ).json()
+        # Every line write moves the invoice's version and returns it.
+        assert ln["invoice_version"] == pj["version"] + 1
         # Editable while draft: fix the line, add then drop a throwaway.
         up = await c.put(
             f"/invoices/{inv['id']}/lines/{ln['id']}",
             headers=h,
-            json={"description": "consulting (rev)", "unit_price": "100.00", "quantity": "2"},
+            json={
+                "expected_version": ln["invoice_version"],
+                "description": "consulting (rev)",
+                "unit_price": "100.00",
+                "quantity": "2",
+            },
         )
         assert up.status_code == 200 and up.json()["description"] == "consulting (rev)"
         extra = (
             await c.post(
                 f"/invoices/{inv['id']}/lines",
                 headers=h,
-                json={"description": "drop me", "unit_price": "5"},
+                json={
+                    "expected_version": up.json()["invoice_version"],
+                    "description": "drop me",
+                    "unit_price": "5",
+                },
             )
         ).json()
-        rm = await c.delete(f"/invoices/{inv['id']}/lines/{extra['id']}", headers=h)
-        assert rm.status_code == 204
+        # A write composed against a version somebody else has since moved
+        # is refused, and says so.
+        stale = await c.delete(
+            f"/invoices/{inv['id']}/lines/{extra['id']}",
+            headers=h,
+            params={"expected_version": ln["invoice_version"]},
+        )
+        assert stale.status_code == 409 and "stale_version" in stale.text
+        rm = await c.delete(
+            f"/invoices/{inv['id']}/lines/{extra['id']}",
+            headers=h,
+            params={"expected_version": extra["invoice_version"]},
+        )
+        # The reply is the invoice after the removal, so the next write can chain.
+        assert rm.status_code == 200
+        assert rm.json()["version"] == extra["invoice_version"] + 1
+        assert rm.json()["total"] == "244.00"
         assert len((await c.get(f"/invoices/{inv['id']}/lines", headers=h)).json()) == 1
 
         tx = await c.post(f"/invoices/{inv['id']}/transmit", headers=h, json={})
@@ -208,11 +243,15 @@ async def test_f7_api_flow() -> None:
         late = await c.post(
             f"/invoices/{inv['id']}/lines",
             headers=h,
-            json={"description": "late", "unit_price": "1"},
+            json={"expected_version": body["version"], "description": "late", "unit_price": "1"},
         )
-        assert late.status_code == 409
-        late_patch = await c.patch(f"/invoices/{inv['id']}", headers=h, json={"notes": "too late"})
-        assert late_patch.status_code == 409
+        assert late.status_code == 409 and "invoice.not_draft" in late.text
+        late_patch = await c.patch(
+            f"/invoices/{inv['id']}",
+            headers=h,
+            json={"expected_version": body["version"], "notes": "too late"},
+        )
+        assert late_patch.status_code == 409 and "invoice.not_draft" in late_patch.text
 
         # A profile used by an invoice cannot be deleted.
         del_used = await c.delete(f"/issuer-profiles/{prof1['id']}", headers=h)
@@ -388,11 +427,16 @@ async def test_persona_fisica_issuer_optional_legal_name() -> None:
                 json={"client_tag_id": client["id"], "year": 2026, "issuer_profile_id": prof["id"]},
             )
         ).json()
-        await c.post(
+        added = await c.post(
             f"/invoices/{inv['id']}/lines",
             headers=h,
-            json={"description": "consulting", "unit_price": "100.00"},
+            json={
+                "expected_version": inv["version"],
+                "description": "consulting",
+                "unit_price": "100.00",
+            },
         )
+        assert added.status_code == 200, added.text
         # Preview display name resolves to "Nome Cognome" (legal_name is empty).
         pv = (await c.get(f"/invoices/{inv['id']}/preview", headers=h)).json()
         assert pv["issuer"]["legal_name"] == "Mario Rossi"

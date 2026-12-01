@@ -54,13 +54,16 @@ async def test_mcp_invoicing() -> None:
         city="Roma",
     )
     d = await create_invoice(token=token, org_id=org, client_tag_id=str(client_id))
-    await add_invoice_line(
+    added = await add_invoice_line(
         token=token,
         org_id=org,
         invoice_id=d["id"],
+        expected_version=d["version"],
         description="svc",
         unit_price=100.0,
     )
+    # The write returns the version it produced, for the agent's next write.
+    assert added["invoice_version"] == d["version"] + 1
     tx = await transmit_invoice(token=token, org_id=org, invoice_id=d["id"])
     assert tx["number"] == 1 and tx["state"] == "transmitted"
 

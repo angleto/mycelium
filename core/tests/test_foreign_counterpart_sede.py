@@ -55,6 +55,7 @@ async def _xml_for(profile: ClientInput) -> str:
             org_id=r.org_id,
             actor_id=r.user_id,
             invoice_id=inv.id,
+            expected_version=inv.version,
             description="Servizio",
             unit_price=Decimal(100),
             quantity=Decimal(1),

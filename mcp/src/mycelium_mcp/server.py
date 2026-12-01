@@ -8669,6 +8669,7 @@ async def add_invoice_line(
     token: str,
     org_id: str,
     invoice_id: str,
+    expected_version: int,
     description: str,
     unit_price: float,
     quantity: float = 1.0,
@@ -8677,6 +8678,14 @@ async def add_invoice_line(
     altri_dati: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Add a line to a draft invoice.
+
+    ``expected_version`` is the INVOICE's ``version`` as you last read it
+    (``get_invoice``, ``create_invoice``, or the ``invoice_version`` a
+    previous line write returned). A stale one is refused with
+    ``concurrency.stale_version`` and the current version: re-read the
+    invoice and its lines before retrying, somebody else changed them.
+    Adding several lines: pass each result's ``invoice_version`` to the
+    next call.
 
     ``vat_rate``/``vat_nature`` left unset: the service resolves them from the
     issuer's regime -- forfettario (RF19) -> 0% + Natura N2.2, ordinary
@@ -8725,6 +8734,7 @@ async def add_invoice_line(
             org_id=org,
             actor_id=user,
             invoice_id=uuid.UUID(invoice_id),
+            expected_version=expected_version,
             description=description,
             unit_price=Decimal(str(unit_price)),
             quantity=Decimal(str(quantity)),
@@ -8738,10 +8748,12 @@ async def add_invoice_line(
         stored = (
             await invoice_svc.list_line_altri_dati(s, org_id=org, line_id=ln.id) if blocks else []
         )
+        inv = await invoice_svc.get_invoice(s, org_id=org, invoice_id=uuid.UUID(invoice_id))
         return {
             "id": str(ln.id),
             "line_no": ln.line_no,
             "altri_dati": [_adg_out(b) for b in stored],
+            "invoice_version": inv.version,
         }
 
 
@@ -8751,6 +8763,7 @@ async def set_invoice_line_altri_dati(
     org_id: str,
     invoice_id: str,
     line_id: str,
+    expected_version: int,
     altri_dati: list[dict[str, Any]],
 ) -> dict[str, Any]:
     """Set one draft line's AltriDatiGestionali (FatturaPA 2.2.1.16).
@@ -8783,7 +8796,11 @@ async def set_invoice_line_altri_dati(
     Draft-only (scope ``invoices:write``): a transmitted invoice is
     immutable and its XML frozen (ADR-0009, ADR-0046), so a later edit
     could not reach what was sent -- the call is refused, not ignored.
-    A line carries no block by default; that is the normal case."""
+    A line carries no block by default; that is the normal case.
+
+    ``expected_version`` is the INVOICE's version as you last read it; the
+    blocks are part of the emitted document, so this write moves it and
+    returns the new one as ``invoice_version``."""
     async with _tenant(token, org_id) as (s, org, user):
         await _require_scope(s, "invoices:write")
         rows = await invoice_svc.replace_line_altri_dati(
@@ -8792,12 +8809,15 @@ async def set_invoice_line_altri_dati(
             actor_id=user,
             invoice_id=uuid.UUID(invoice_id),
             line_id=uuid.UUID(line_id),
+            expected_version=expected_version,
             blocks=_adg_in(altri_dati),
         )
+        inv = await invoice_svc.get_invoice(s, org_id=org, invoice_id=uuid.UUID(invoice_id))
         return {
             "invoice_id": invoice_id,
             "line_id": line_id,
             "altri_dati": [_adg_out(b) for b in rows],
+            "invoice_version": inv.version,
         }
 
 

@@ -194,6 +194,7 @@ async def test_a_record_written_before_the_check_is_refused_at_transmit() -> Non
             org_id=org_id,
             actor_id=user_id,
             invoice_id=inv.id,
+            expected_version=inv.version,
             description="Servizio",
             unit_price=Decimal(100),
             quantity=Decimal(1),

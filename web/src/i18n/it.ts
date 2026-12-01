@@ -2689,6 +2689,8 @@ export const it: Catalog = {
       connectors: 'Incassi automatici',
     },
     dryRunBadge: 'non inviata: prova a vuoto',
+    conflict:
+      'Questa fattura è stata modificata altrove dopo che l\'hai aperta, quindi la tua modifica non è stata salvata. Ora vedi la versione attuale: controllala e ripeti la modifica.',
     nav: 'Fatture',
     title: 'Fatture che emetto (elettroniche, SDI)',
     intro:

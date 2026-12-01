@@ -112,6 +112,7 @@ async def test_forfettario_draft_lines_causale_bollo_and_xml_preview() -> None:
                 f"/invoices/{inv['id']}/lines",
                 headers=h,
                 json={
+                    "expected_version": inv["version"],
                     "description": "Attività di consulenza Tecnologica Aprile 2026",
                     "unit_price": "3731.00",
                     "quantity": "1",
@@ -221,7 +222,12 @@ async def test_forfettario_bollo_below_threshold_is_zero() -> None:
         await c.post(
             f"/invoices/{inv['id']}/lines",
             headers=h,
-            json={"description": "small", "unit_price": "50.00", "quantity": "1"},
+            json={
+                "expected_version": inv["version"],
+                "description": "small",
+                "unit_price": "50.00",
+                "quantity": "1",
+            },
         )
         got = (await c.get(f"/invoices/{inv['id']}", headers=h)).json()
         assert got["taxable"] == "50.00"
@@ -308,7 +314,10 @@ async def test_iban_precedence_invoice_over_client_over_issuer() -> None:
         patched = await c.patch(
             f"/invoices/{i2['id']}",
             headers=h,
-            json={"payment_iban": "IT22INVOICE00000000000000000000"},
+            json={
+                "expected_version": i2["version"],
+                "payment_iban": "IT22INVOICE00000000000000000000",
+            },
         )
         assert patched.status_code == 200
         assert patched.json()["payment_iban"] == "IT22INVOICE00000000000000000000"
@@ -363,7 +372,12 @@ async def test_ordinary_regime_rf01_is_untouched() -> None:
             await c.post(
                 f"/invoices/{inv['id']}/lines",
                 headers=h,
-                json={"description": "consulting", "unit_price": "100.00", "quantity": "2"},
+                json={
+                    "expected_version": inv["version"],
+                    "description": "consulting",
+                    "unit_price": "100.00",
+                    "quantity": "2",
+                },
             )
         ).json()
         assert ln["vat_rate"] == "22.00"

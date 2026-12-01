@@ -79,6 +79,7 @@ async def _draft(s, org: uuid.UUID, user: uuid.UUID, client_id: uuid.UUID) -> uu
         org_id=org,
         actor_id=user,
         invoice_id=d.id,
+        expected_version=d.version,
         description="svc",
         unit_price=Decimal(100),
     )
@@ -422,11 +423,19 @@ async def test_t17k_series_locked_once_number_allocated() -> None:
     with pytest.raises(httpx.ConnectError):
         async with tenant_session(str(org), str(user)) as s:
             await inv.transmit(s, org_id=org, actor_id=user, invoice_id=iid, channel=ch)
-    with pytest.raises(ConflictError):
+    reverted = await _fresh(org, user, iid)
+    with pytest.raises(ConflictError) as exc:
         async with tenant_session(str(org), str(user)) as s:
             await inv.update_draft(
-                s, org_id=org, actor_id=user, invoice_id=iid, values={"series": "ZZ"}
+                s,
+                org_id=org,
+                actor_id=user,
+                invoice_id=iid,
+                expected_version=reverted.version,
+                values={"series": "ZZ"},
             )
+    # The series lock, not a stale version: the write presents the current one.
+    assert exc.value.code is MessageCode.INVOICE_INVALID
 
 
 async def test_t17e2_reconcile_clears_the_dispatch_lease() -> None:

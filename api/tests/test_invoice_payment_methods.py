@@ -105,6 +105,7 @@ async def test_payment_method_precedence_invoice_over_client_over_issuer() -> No
             f"/invoices/{inv['id']}",
             headers=h,
             json={
+                "expected_version": inv["version"],
                 "payment_conditions_code": "TP02",
                 "payment_method_code": "MP05",
                 "payment_terms_days": 7,
@@ -112,11 +113,17 @@ async def test_payment_method_precedence_invoice_over_client_over_issuer() -> No
             },
         )
         assert patched.status_code == 200
-        await c.post(
+        line = await c.post(
             f"/invoices/{inv['id']}/lines",
             headers=h,
-            json={"description": "x", "unit_price": "100.00", "quantity": "1"},
+            json={
+                "expected_version": patched.json()["version"],
+                "description": "x",
+                "unit_price": "100.00",
+                "quantity": "1",
+            },
         )
+        assert line.status_code == 200, line.text
         xml = (await c.get(f"/invoices/{inv['id']}/xml", headers=h)).json()["xml"]
         assert "<CondizioniPagamento>TP02</CondizioniPagamento>" in xml
         assert "<ModalitaPagamento>MP05</ModalitaPagamento>" in xml
@@ -130,16 +137,26 @@ async def test_payment_method_precedence_invoice_over_client_over_issuer() -> No
             )
         ).json()
         # Add an IBAN so DatiPagamento is emitted at all.
-        await c.patch(
+        patched2 = await c.patch(
             f"/invoices/{inv2['id']}",
             headers=h,
-            json={"payment_iban": "IT60X0542811101000000123456"},
+            json={
+                "expected_version": inv2["version"],
+                "payment_iban": "IT60X0542811101000000123456",
+            },
         )
-        await c.post(
+        assert patched2.status_code == 200, patched2.text
+        line2 = await c.post(
             f"/invoices/{inv2['id']}/lines",
             headers=h,
-            json={"description": "y", "unit_price": "10.00", "quantity": "1"},
+            json={
+                "expected_version": patched2.json()["version"],
+                "description": "y",
+                "unit_price": "10.00",
+                "quantity": "1",
+            },
         )
+        assert line2.status_code == 200, line2.text
         xml2 = (await c.get(f"/invoices/{inv2['id']}/xml", headers=h)).json()["xml"]
         assert "<CondizioniPagamento>TP03</CondizioniPagamento>" in xml2
         assert "<ModalitaPagamento>MP19</ModalitaPagamento>" in xml2
@@ -166,7 +183,7 @@ async def test_terms_days_auto_fills_payment_due_date() -> None:
             await c.patch(
                 f"/invoices/{inv['id']}",
                 headers=h,
-                json={"payment_terms_days": 7},
+                json={"expected_version": inv["version"], "payment_terms_days": 7},
             )
         ).json()
         after = dt.datetime.now(dt.UTC).date()
@@ -202,7 +219,12 @@ async def test_counter_override_rejects_value_below_max_emitted() -> None:
         await c.post(
             f"/invoices/{inv['id']}/lines",
             headers=h,
-            json={"description": "x", "unit_price": "100.00", "quantity": "1"},
+            json={
+                "expected_version": inv["version"],
+                "description": "x",
+                "unit_price": "100.00",
+                "quantity": "1",
+            },
         )
         tx = await c.post(f"/invoices/{inv['id']}/transmit", headers=h, json={})
         assert tx.status_code == 200
@@ -294,7 +316,12 @@ async def test_pdf_locale_en_xml_stays_italian() -> None:
         await c.post(
             f"/invoices/{inv['id']}/lines",
             headers=h,
-            json={"description": "Consulting", "unit_price": "100.00", "quantity": "1"},
+            json={
+                "expected_version": inv["version"],
+                "description": "Consulting",
+                "unit_price": "100.00",
+                "quantity": "1",
+            },
         )
         pdf = await c.get(f"/invoices/{inv['id']}/pdf", headers=h)
         assert pdf.status_code == 200

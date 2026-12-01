@@ -7781,6 +7781,8 @@ export interface paths {
          * Delete Draft
          * @description Permanent (hard) delete, draft-only — the "delete permanently"
          *     action in the recycle bin. A transmitted invoice is never purged.
+         *     ``expected_version`` is the version the caller saw: deleting a draft
+         *     somebody edited since is a 409, not a silent loss.
          */
         delete: operations["delete_draft_invoices__invoice_id__delete"];
         options?: never;
@@ -7818,7 +7820,12 @@ export interface paths {
         /** Update Line */
         put: operations["update_line_invoices__invoice_id__lines__line_id__put"];
         post?: never;
-        /** Delete Line */
+        /**
+         * Delete Line
+         * @description Remove a draft line. ``expected_version`` is the invoice's; the
+         *     reply is the invoice after the removal (new totals, new version), not
+         *     an empty 204, so a caller removing several lines can chain them.
+         */
         delete: operations["delete_line_invoices__invoice_id__lines__line_id__delete"];
         options?: never;
         head?: never;
@@ -7843,7 +7850,9 @@ export interface paths {
          * @description Set the line's blocks to exactly this ordered list (``[]`` clears
          *     them). REPLACE rather than per-block CRUD: the blocks are ordered and
          *     small and the editor works on the whole set. Draft-only, like every
-         *     other line edit (ADR-0009).
+         *     other line edit (ADR-0009). ``expected_version`` is the invoice's and
+         *     travels in the query because the body is the bare list; the reply is
+         *     the line with its new blocks and the invoice version the write made.
          */
         put: operations["replace_line_altri_dati_invoices__invoice_id__lines__line_id__altri_dati_put"];
         post?: never;
@@ -13007,6 +13016,8 @@ export interface components {
         };
         /** InvoiceLineIn */
         InvoiceLineIn: {
+            /** Expected Version */
+            expected_version: number;
             /** Description */
             description: string;
             /** Unit Price */
@@ -13044,6 +13055,35 @@ export interface components {
             vat_nature: string | null;
             /** Altri Dati */
             altri_dati?: components["schemas"]["InvoiceLineAltriDatiOut"][];
+        };
+        /**
+         * InvoiceLineWriteOut
+         * @description A line as a write left it, with the invoice version that write
+         *     produced. A caller adding several lines in a row presents each reply's
+         *     ``invoice_version`` on the next write instead of re-reading.
+         */
+        InvoiceLineWriteOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Line No */
+            line_no: number;
+            /** Description */
+            description: string;
+            /** Quantity */
+            quantity: string;
+            /** Unit Price */
+            unit_price: string;
+            /** Vat Rate */
+            vat_rate: string;
+            /** Vat Nature */
+            vat_nature: string | null;
+            /** Altri Dati */
+            altri_dati?: components["schemas"]["InvoiceLineAltriDatiOut"][];
+            /** Invoice Version */
+            invoice_version: number;
         };
         /**
          * InvoiceNotificationError
@@ -13154,6 +13194,8 @@ export interface components {
         };
         /** InvoicePatchIn */
         InvoicePatchIn: {
+            /** Expected Version */
+            expected_version: number;
             /** Client Tag Id */
             client_tag_id?: string | null;
             /** Issuer Profile Id */
@@ -35408,7 +35450,9 @@ export interface operations {
     };
     delete_draft_invoices__invoice_id__delete: {
         parameters: {
-            query?: never;
+            query: {
+                expected_version: number;
+            };
             header: {
                 "x-workspace-id": string;
                 "x-project-id"?: string | null;
@@ -35542,7 +35586,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["InvoiceLineOut"];
+                    "application/json": components["schemas"]["InvoiceLineWriteOut"];
                 };
             };
             /** @description Validation Error */
@@ -35583,7 +35627,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["InvoiceLineOut"];
+                    "application/json": components["schemas"]["InvoiceLineWriteOut"];
                 };
             };
             /** @description Validation Error */
@@ -35599,7 +35643,9 @@ export interface operations {
     };
     delete_line_invoices__invoice_id__lines__line_id__delete: {
         parameters: {
-            query?: never;
+            query: {
+                expected_version: number;
+            };
             header: {
                 "x-workspace-id": string;
                 "x-project-id"?: string | null;
@@ -35615,11 +35661,13 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description Successful Response */
-            204: {
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["InvoiceOut"];
+                };
             };
             /** @description Validation Error */
             422: {
@@ -35671,7 +35719,9 @@ export interface operations {
     };
     replace_line_altri_dati_invoices__invoice_id__lines__line_id__altri_dati_put: {
         parameters: {
-            query?: never;
+            query: {
+                expected_version: number;
+            };
             header: {
                 "x-workspace-id": string;
                 "x-project-id"?: string | null;
@@ -35696,7 +35746,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["InvoiceLineAltriDatiOut"][];
+                    "application/json": components["schemas"]["InvoiceLineWriteOut"];
                 };
             };
             /** @description Validation Error */

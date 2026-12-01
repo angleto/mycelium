@@ -120,6 +120,7 @@ async def test_transmit_via_intermediary_requires_mandate(_intermediary_channel:
             org_id=org,
             actor_id=user,
             invoice_id=d.id,
+            expected_version=d.version,
             description="svc",
             unit_price=Decimal(100),
         )

@@ -22,6 +22,14 @@ async def _ids(c: AsyncClient, h: dict[str, str], view: str | None = None) -> li
     return [x["id"] for x in rows]
 
 
+async def _version(c: AsyncClient, h: dict[str, str], iid: str, view: str | None = None) -> int:
+    """The invoice's current version as the list shows it. A trashed draft is
+    a 404 to GET /invoices/{id}, so the bin is read through the list."""
+    params = {} if view is None else {"view": view}
+    rows = (await c.get("/invoices", headers=h, params=params)).json()
+    return next(int(x["version"]) for x in rows if x["id"] == iid)
+
+
 async def test_invoice_trash_restore_archive_flow() -> None:
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
@@ -98,7 +106,12 @@ async def test_invoice_trash_restore_archive_flow() -> None:
 
         # Trash, then permanently delete the draft -> gone from every band.
         await c.post(f"/invoices/{iid}/trash", headers=h)
-        assert (await c.delete(f"/invoices/{iid}", headers=h)).status_code == 204
+        purge = await c.delete(
+            f"/invoices/{iid}",
+            headers=h,
+            params={"expected_version": await _version(c, h, iid, "trashed")},
+        )
+        assert purge.status_code == 204
         assert iid not in await _ids(c, h, "trashed")
         assert iid not in await _ids(c, h)
 
@@ -148,11 +161,17 @@ async def test_transmitted_invoice_can_be_trashed_but_not_purged() -> None:
         iid = (await c.post("/invoices", headers=h, json={"client_tag_id": client["id"]})).json()[
             "id"
         ]
-        await c.post(
+        added = await c.post(
             f"/invoices/{iid}/lines",
             headers=h,
-            json={"description": "Consulenza", "unit_price": "100.00", "quantity": "1"},
+            json={
+                "expected_version": await _version(c, h, iid),
+                "description": "Consulenza",
+                "unit_price": "100.00",
+                "quantity": "1",
+            },
         )
+        assert added.status_code == 200, added.text
         tx = await c.post(f"/invoices/{iid}/transmit", headers=h, json={})
         assert tx.status_code == 200 and tx.json()["state"] == "transmitted"
 
@@ -160,7 +179,12 @@ async def test_transmitted_invoice_can_be_trashed_but_not_purged() -> None:
         assert (await c.post(f"/invoices/{iid}/trash", headers=h)).status_code == 200
         assert iid in await _ids(c, h, "trashed")
         # ...but never hard-deleted (fiscal record): the draft-only guard 409s.
-        assert (await c.delete(f"/invoices/{iid}", headers=h)).status_code == 409
+        refused = await c.delete(
+            f"/invoices/{iid}",
+            headers=h,
+            params={"expected_version": await _version(c, h, iid, "trashed")},
+        )
+        assert refused.status_code == 409 and "invoice.not_draft" in refused.text
         # It survives in the bin and restores fine.
         assert (await c.post(f"/invoices/{iid}/restore", headers=h)).status_code == 200
         assert iid in await _ids(c, h)
