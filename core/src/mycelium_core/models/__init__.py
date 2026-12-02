@@ -87,6 +87,12 @@ from mycelium_core.models.google_calendar import (
     GoogleCalendarStatus,
 )
 from mycelium_core.models.index_scope import IndexScope
+from mycelium_core.models.ingest_connector import (
+    IngestConnector,
+    IngestItem,
+    IngestKind,
+    IngestOutcome,
+)
 from mycelium_core.models.invoice import (
     BuyerVerdict,
     ConservationAdhesion,
@@ -268,6 +274,10 @@ __all__ = [
     "Identity",
     "IdentityKind",
     "IndexScope",
+    "IngestConnector",
+    "IngestItem",
+    "IngestKind",
+    "IngestOutcome",
     "Invoice",
     "InvoiceCounter",
     "InvoiceKind",

@@ -43,6 +43,7 @@ from mycelium_api.routers import (
     executors,
     export,
     garden,
+    ingest,
     invoices,
     issuer_api_keys,
     kg,
@@ -477,6 +478,7 @@ def create_app() -> FastAPI:
     app.include_router(attachments.router)
     app.include_router(capabilities.router)
     app.include_router(invoices.router)
+    app.include_router(ingest.router)
     app.include_router(issuer_api_keys.router)
     app.include_router(webhook_endpoints.router)
     app.include_router(payment_connectors.router)

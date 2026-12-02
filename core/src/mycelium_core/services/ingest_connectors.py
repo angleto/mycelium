@@ -1,0 +1,769 @@
+"""Inbound connectors: configuration, key lifecycle, and delivery (docs/adr/0086).
+
+A connector is how an external system (a Zapier zap, a script) pushes notes and
+tasks into a workspace with a bearer key of its own, ``mycelium_ck_``. The key
+authenticates the connector, never a person: the connector writes AS its
+``acting_user_id``, whose workspace role every write re-checks through the
+ordinary note and task services, so it can do nothing that person could not do
+and stops the day they leave.
+
+Delivery is an upsert by ``(connector, external_ref)``. The external system
+names the thing it is sending (a recording, a ticket); delivering the same
+reference again:
+
+- with the same payload replays the first answer (a retry after a lost reply);
+- with a changed payload updates the note or task, but only if nobody edited it
+  in Mycelium since the connector's last write. If somebody did, their edit is
+  kept: a note gets the new content as an additional part, a task is left
+  alone. Overwriting a person's edit because a source re-sent its copy would be
+  a blind write;
+- after the target was deleted in Mycelium, does nothing: a source re-sending
+  its copy does not resurrect what a person removed.
+
+The claim on the reference is the unique index of ``ingest_items``, taken in the
+transaction of the write, so two concurrent deliveries of one reference produce
+one note: the second waits on the index and then sees the first one's row.
+
+What this does not do (each is a decision, recorded in docs/adr/0086):
+choosing the project by content (phase 2), OAuth (phase 3), a per-connector
+rate limit, and an IP allowlist.
+"""
+
+from __future__ import annotations
+
+import datetime
+import hashlib
+import json
+import secrets
+import uuid
+from collections.abc import Sequence
+from dataclasses import dataclass, field, replace
+from typing import Any
+
+from sqlalchemy import select, text
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from mycelium_core import keyed_secret, security_events
+from mycelium_core.config import get_settings
+from mycelium_core.db import admin_session, deadline
+from mycelium_core.errors import ConflictError, NotFoundError, UnprocessableError
+from mycelium_core.i18n import MessageCode
+from mycelium_core.models.ingest_connector import (
+    IngestConnector,
+    IngestItem,
+    IngestKind,
+    IngestOutcome,
+)
+from mycelium_core.models.membership import Role
+from mycelium_core.models.note import Note, NoteKind
+from mycelium_core.models.task import Task
+from mycelium_core.services import audit, note_parts, notes, tag_assignment, tasks
+from mycelium_core.services.rbac import require_role
+
+RAW_PREFIX = "mycelium_ck_"
+_RAW_ENTROPY_BYTES = 32
+_PUBLIC_ID_BYTES = 8
+#: Domain separator under the shared pepper (see ``keyed_secret``).
+_KEY_DOMAIN = b"ingest_connector.api_key.v1:"
+
+
+def _generate_raw() -> str:
+    return f"{RAW_PREFIX}{secrets.token_urlsafe(_RAW_ENTROPY_BYTES)}"
+
+
+def is_ingest_key(raw: str) -> bool:
+    return raw.startswith(RAW_PREFIX)
+
+
+def _now() -> datetime.datetime:
+    return datetime.datetime.now(tz=datetime.UTC)
+
+
+# --- configuration -----------------------------------------------------------
+
+
+def _normalize_kinds(kinds: Sequence[str]) -> list[str]:
+    out: list[str] = []
+    for k in kinds:
+        try:
+            kind = IngestKind(k)
+        except ValueError:
+            raise UnprocessableError(
+                MessageCode.INGEST_KIND_NOT_ACCEPTED,
+                kind=k,
+                accepted=", ".join(sorted(m.value for m in IngestKind)),
+            ) from None
+        if kind.value not in out:
+            out.append(kind.value)
+    if not out:
+        raise UnprocessableError(
+            MessageCode.INGEST_KIND_NOT_ACCEPTED,
+            kind="",
+            accepted=", ".join(sorted(m.value for m in IngestKind)),
+        )
+    return sorted(out)
+
+
+async def _resolve_expiry(session: AsyncSession, ttl_days: int | None) -> datetime.datetime:
+    """Mandatory expiry, capped at the configured maximum, on the database's
+    clock because ``authenticate_ingest_connector_key`` compares it there."""
+    max_days = max(1, get_settings().ingest_key_max_lifetime_seconds // 86400)
+    requested = ttl_days if (ttl_days is not None and ttl_days > 0) else max_days
+    return await deadline(session, datetime.timedelta(days=min(requested, max_days)))
+
+
+async def _validate_project(
+    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, project_tag_id: uuid.UUID
+) -> None:
+    # Delegated to the one place that knows what a project is: a tag of the
+    # wrong kind is refused there with the field named.
+    await tag_assignment.resolve_structural(
+        session, org_id=org_id, actor_id=actor_id, entity="note", project_tag_id=project_tag_id
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class MintResult:
+    connector: IngestConnector
+    #: The raw key. Returned exactly once, at create and at rotate.
+    raw: str
+
+
+async def create(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    name: str,
+    source: str,
+    accepted_kinds: Sequence[str] = (IngestKind.note.value,),
+    default_project_tag_id: uuid.UUID | None = None,
+    ttl_days: int | None = None,
+) -> MintResult:
+    """A member creates a connector that writes as themselves. Owner is not
+    required: the connector can do nothing its creator cannot already do."""
+    await require_role(session, org_id, actor_id, Role.member)
+    kinds = _normalize_kinds(accepted_kinds)
+    if default_project_tag_id is not None:
+        await _validate_project(
+            session, org_id=org_id, actor_id=actor_id, project_tag_id=default_project_tag_id
+        )
+    raw = _generate_raw()
+    row = IngestConnector(
+        org_id=org_id,
+        created_by=actor_id,
+        acting_user_id=actor_id,
+        name=name,
+        source=source,
+        accepted_kinds=kinds,
+        default_project_tag_id=default_project_tag_id,
+        key_public_id=secrets.token_hex(_PUBLIC_ID_BYTES),
+        key_hash=keyed_secret.digest(raw, domain=_KEY_DOMAIN),
+        expires_at=await _resolve_expiry(session, ttl_days),
+    )
+    session.add(row)
+    await session.flush()
+    await audit.log(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        entity="ingest_connector",
+        entity_id=row.id,
+        action="create",
+        diff={
+            "name": name,
+            "source": source,
+            "accepted_kinds": kinds,
+            "default_project_tag_id": str(default_project_tag_id)
+            if default_project_tag_id
+            else None,
+        },
+    )
+    return MintResult(connector=row, raw=raw)
+
+
+async def list_connectors(session: AsyncSession, *, org_id: uuid.UUID) -> list[IngestConnector]:
+    stmt = (
+        select(IngestConnector)
+        .where(IngestConnector.org_id == org_id)
+        .order_by(IngestConnector.created_at.desc())
+    )
+    return list((await session.execute(stmt)).scalars().all())
+
+
+async def _get_manageable(
+    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, connector_id: uuid.UUID
+) -> IngestConnector:
+    """The connector, if ``actor_id`` may manage it: the person it writes as,
+    or a workspace owner. Anyone else is told it does not exist."""
+    role = await require_role(session, org_id, actor_id, Role.member)
+    row = (
+        await session.execute(
+            select(IngestConnector).where(
+                IngestConnector.id == connector_id, IngestConnector.org_id == org_id
+            )
+        )
+    ).scalar_one_or_none()
+    if row is None or (row.acting_user_id != actor_id and role is not Role.owner):
+        raise NotFoundError(MessageCode.INGEST_CONNECTOR_NOT_FOUND)
+    return row
+
+
+#: ``update``'s marker for "leave the default project as it is", distinct
+#: from ``None``, which clears it.
+UNCHANGED: Any = object()
+
+
+async def update(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    connector_id: uuid.UUID,
+    expected_version: int,
+    name: str | None = None,
+    source: str | None = None,
+    accepted_kinds: Sequence[str] | None = None,
+    default_project_tag_id: uuid.UUID | None = UNCHANGED,
+) -> IngestConnector:
+    """Edit the configuration. ``default_project_tag_id=None`` clears it;
+    omitting it leaves it. A stale ``expected_version`` is refused with the
+    current one, so the caller re-reads instead of overwriting."""
+    row = await _get_manageable(
+        session, org_id=org_id, actor_id=actor_id, connector_id=connector_id
+    )
+    if row.version != expected_version:
+        raise ConflictError(MessageCode.CONFLICT_STALE_VERSION, current_version=int(row.version))
+    diff: dict[str, Any] = {}
+    if name is not None:
+        row.name = name
+        diff["name"] = name
+    if source is not None:
+        row.source = source
+        diff["source"] = source
+    if accepted_kinds is not None:
+        row.accepted_kinds = _normalize_kinds(accepted_kinds)
+        diff["accepted_kinds"] = row.accepted_kinds
+    if default_project_tag_id is not UNCHANGED:
+        if default_project_tag_id is not None:
+            await _validate_project(
+                session, org_id=org_id, actor_id=actor_id, project_tag_id=default_project_tag_id
+            )
+        row.default_project_tag_id = default_project_tag_id
+        diff["default_project_tag_id"] = (
+            str(default_project_tag_id) if default_project_tag_id else None
+        )
+    row.version += 1
+    await session.flush()
+    await audit.log(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        entity="ingest_connector",
+        entity_id=row.id,
+        action="update",
+        diff=diff,
+    )
+    return row
+
+
+async def rotate(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    connector_id: uuid.UUID,
+    grace_seconds: int | None = None,
+) -> MintResult:
+    """A new key; the old one keeps working for ``grace_seconds`` (clamped to
+    the configured ceiling, 0 = it dies now) so the sender can be updated."""
+    row = await _get_manageable(
+        session, org_id=org_id, actor_id=actor_id, connector_id=connector_id
+    )
+    if row.revoked_at is not None:
+        raise ConflictError(MessageCode.INGEST_CONNECTOR_REVOKED)
+    settings = get_settings()
+    requested = (
+        grace_seconds if grace_seconds is not None else settings.ingest_key_rotation_grace_seconds
+    )
+    grace = max(0, min(requested, settings.ingest_key_rotation_grace_max_seconds))
+    if grace > 0:
+        row.previous_key_hash = row.key_hash
+        row.previous_key_expires_at = await deadline(session, datetime.timedelta(seconds=grace))
+    else:
+        row.previous_key_hash = None
+        row.previous_key_expires_at = None
+    row.previous_key_last_used_at = None
+    raw = _generate_raw()
+    row.key_hash = keyed_secret.digest(raw, domain=_KEY_DOMAIN)
+    row.rotated_at = _now()
+    row.version += 1
+    await session.flush()
+    await audit.log(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        entity="ingest_connector",
+        entity_id=row.id,
+        action="rotate",
+        diff={"grace_seconds": grace},
+    )
+    return MintResult(connector=row, raw=raw)
+
+
+async def revoke(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    connector_id: uuid.UUID,
+) -> IngestConnector:
+    """Both keys stop at once. The notes and tasks it delivered stay."""
+    row = await _get_manageable(
+        session, org_id=org_id, actor_id=actor_id, connector_id=connector_id
+    )
+    if row.revoked_at is None:
+        row.revoked_at = _now()
+        row.version += 1
+        await session.flush()
+        await audit.log(
+            session,
+            org_id=org_id,
+            actor_id=actor_id,
+            entity="ingest_connector",
+            entity_id=row.id,
+            action="revoke",
+        )
+    return row
+
+
+# --- authentication ------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class AuthenticatedConnector:
+    connector_id: uuid.UUID
+    org_id: uuid.UUID
+    acting_user_id: uuid.UUID
+    matched_previous: bool = False
+    matched_previous_pepper: bool = False
+
+
+async def authenticate(raw: str, *, client_ip: str | None = None) -> AuthenticatedConnector | None:
+    """Resolve a raw key to its connector, or ``None`` when it is unknown,
+    revoked, expired or outside its grace window. The verifier runs as a
+    SECURITY DEFINER function because the tenant is not known until the key
+    is found. Every refusal is one security event and one shape, so the
+    endpoint is not an oracle for which of the reasons applied."""
+    if not is_ingest_key(raw):
+        return None
+    async with admin_session() as session:
+        for candidate, under_previous_pepper in keyed_secret.candidate_digests(
+            raw, domain=_KEY_DOMAIN
+        ):
+            row = (
+                await session.execute(
+                    text(
+                        "SELECT out_connector_id, out_org_id, out_acting_user_id, "
+                        "out_matched_previous FROM authenticate_ingest_connector_key(:h)"
+                    ),
+                    {"h": candidate},
+                )
+            ).first()
+            if row is not None and row[0] is not None:
+                principal = AuthenticatedConnector(
+                    connector_id=row[0],
+                    org_id=row[1],
+                    acting_user_id=row[2],
+                    matched_previous=bool(row[3]),
+                    matched_previous_pepper=under_previous_pepper,
+                )
+                if principal.matched_previous:
+                    security_events.emit(
+                        "ingest_key.grace_secret_used",
+                        connector_id=str(principal.connector_id),
+                        org_id=str(principal.org_id),
+                        ip=client_ip,
+                    )
+                return principal
+    security_events.emit("ingest_key.auth_failed", ip=client_ip)
+    return None
+
+
+# --- delivery ------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class TaskFields:
+    due_date: datetime.date | datetime.datetime | None = None
+    importance: int | None = None
+    urgency: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Delivery:
+    kind: IngestKind
+    external_ref: str
+    title: str | None
+    #: The note body, or the task description.
+    text: str | None
+    #: A project tag id; None means the connector's default.
+    project_tag_id: uuid.UUID | None = None
+    task: TaskFields = field(default_factory=TaskFields)
+
+    def digest(self) -> bytes:
+        """Stable over semantically equal payloads: key order and the
+        representation of dates do not change it."""
+        payload = {
+            "kind": self.kind.value,
+            "title": self.title,
+            "text": self.text,
+            "project_tag_id": str(self.project_tag_id) if self.project_tag_id else None,
+            "due_date": self.task.due_date.isoformat() if self.task.due_date else None,
+            "importance": self.task.importance,
+            "urgency": self.task.urgency,
+        }
+        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(canonical.encode("utf-8")).digest()
+
+
+@dataclass(frozen=True, slots=True)
+class DeliveryResult:
+    item_id: uuid.UUID
+    kind: IngestKind
+    external_ref: str
+    target_id: uuid.UUID | None
+    outcome: IngestOutcome
+    project_tag_id: uuid.UUID | None
+
+    def snapshot(self) -> dict[str, Any]:
+        return {
+            "item_id": str(self.item_id),
+            "kind": self.kind.value,
+            "external_ref": self.external_ref,
+            "target_id": str(self.target_id) if self.target_id else None,
+            "outcome": self.outcome.value,
+            "project_tag_id": str(self.project_tag_id) if self.project_tag_id else None,
+        }
+
+    @classmethod
+    def from_snapshot(cls, snap: dict[str, Any]) -> DeliveryResult:
+        return cls(
+            item_id=uuid.UUID(snap["item_id"]),
+            kind=IngestKind(snap["kind"]),
+            external_ref=snap["external_ref"],
+            target_id=uuid.UUID(snap["target_id"]) if snap.get("target_id") else None,
+            outcome=IngestOutcome(snap["outcome"]),
+            project_tag_id=uuid.UUID(snap["project_tag_id"])
+            if snap.get("project_tag_id")
+            else None,
+        )
+
+
+async def load_connector(
+    session: AsyncSession, *, principal: AuthenticatedConnector
+) -> IngestConnector:
+    row = (
+        await session.execute(
+            select(IngestConnector).where(
+                IngestConnector.id == principal.connector_id,
+                IngestConnector.org_id == principal.org_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        # Revoked or deleted between the verifier and this read.
+        raise NotFoundError(MessageCode.INGEST_CONNECTOR_NOT_FOUND)
+    return row
+
+
+async def deliver(
+    session: AsyncSession, *, connector: IngestConnector, delivery: Delivery
+) -> DeliveryResult:
+    """Apply one delivery. Runs in a tenant session whose actor is the
+    connector's ``acting_user_id`` and whose actor kind is ``ingest_connector``.
+    Revisions are written on the ``api`` channel: the actor kind, not the
+    channel, is what says a connector wrote them."""
+    if delivery.kind.value not in connector.accepted_kinds:
+        raise UnprocessableError(
+            MessageCode.INGEST_KIND_NOT_ACCEPTED,
+            kind=delivery.kind.value,
+            accepted=", ".join(connector.accepted_kinds),
+        )
+    org_id = connector.org_id
+    actor_id = connector.acting_user_id
+    digest = delivery.digest()
+
+    # The claim. ON CONFLICT DO NOTHING on the unique index: a concurrent
+    # delivery of the same reference blocks here until the first commits,
+    # then finds its row below instead of creating a second target.
+    claimed_id = (
+        await session.execute(
+            pg_insert(IngestItem)
+            .values(
+                id=uuid.uuid4(),
+                org_id=org_id,
+                connector_id=connector.id,
+                external_ref=delivery.external_ref,
+                kind=delivery.kind.value,
+                payload_sha256=digest,
+                last_outcome=IngestOutcome.created.value,
+                response_snapshot={},
+            )
+            .on_conflict_do_nothing(index_elements=["connector_id", "external_ref"])
+            .returning(IngestItem.id)
+        )
+    ).scalar_one_or_none()
+    item = (
+        await session.execute(
+            select(IngestItem)
+            .where(IngestItem.connector_id == connector.id)
+            .where(IngestItem.external_ref == delivery.external_ref)
+            .with_for_update()
+        )
+    ).scalar_one()
+
+    if claimed_id is not None:
+        return await _create_target(
+            session, connector=connector, item=item, delivery=delivery, actor_id=actor_id
+        )
+
+    if item.kind != delivery.kind.value:
+        raise UnprocessableError(
+            MessageCode.INGEST_REF_KIND_MISMATCH,
+            external_ref=delivery.external_ref,
+            existing=item.kind,
+            kind=delivery.kind.value,
+        )
+    if item.payload_sha256 == digest and item.response_snapshot:
+        replayed = DeliveryResult.from_snapshot(item.response_snapshot)
+        return replace(replayed, outcome=IngestOutcome.unchanged)
+    return await _apply_changed(
+        session, connector=connector, item=item, delivery=delivery, actor_id=actor_id
+    )
+
+
+def _project_for(connector: IngestConnector, delivery: Delivery) -> uuid.UUID | None:
+    return delivery.project_tag_id or connector.default_project_tag_id
+
+
+async def _record(
+    session: AsyncSession,
+    *,
+    item: IngestItem,
+    delivery: Delivery,
+    target_id: uuid.UUID | None,
+    target_version: int | None,
+    outcome: IngestOutcome,
+    project_tag_id: uuid.UUID | None,
+) -> DeliveryResult:
+    result = DeliveryResult(
+        item_id=item.id,
+        kind=delivery.kind,
+        external_ref=delivery.external_ref,
+        target_id=target_id,
+        outcome=outcome,
+        project_tag_id=project_tag_id,
+    )
+    item.payload_sha256 = delivery.digest()
+    item.target_version = target_version
+    item.last_outcome = outcome.value
+    item.response_snapshot = result.snapshot()
+    item.version += 1
+    await session.flush()
+    return result
+
+
+async def _create_target(
+    session: AsyncSession,
+    *,
+    connector: IngestConnector,
+    item: IngestItem,
+    delivery: Delivery,
+    actor_id: uuid.UUID,
+) -> DeliveryResult:
+    project = _project_for(connector, delivery)
+    if delivery.kind is IngestKind.note:
+        note = await notes.create_note(
+            session,
+            org_id=connector.org_id,
+            actor_id=actor_id,
+            kind=NoteKind.text,
+            title=delivery.title,
+            text=delivery.text,
+            project_id=project,
+            channel="api",
+        )
+        item.note_id = note.id
+        target_id, version = note.id, int(note.version)
+    else:
+        task = await tasks.create_task(
+            session,
+            org_id=connector.org_id,
+            actor_id=actor_id,
+            title=delivery.title or delivery.external_ref,
+            description=delivery.text,
+            importance=delivery.task.importance or 4,
+            urgency=delivery.task.urgency or 4,
+            due_date=delivery.task.due_date,
+            tag_ids=(project,) if project else (),
+        )
+        item.task_id = task.id
+        target_id, version = task.id, int(task.version)
+    return await _record(
+        session,
+        item=item,
+        delivery=delivery,
+        target_id=target_id,
+        target_version=version,
+        outcome=IngestOutcome.created,
+        project_tag_id=project,
+    )
+
+
+async def _apply_changed(
+    session: AsyncSession,
+    *,
+    connector: IngestConnector,
+    item: IngestItem,
+    delivery: Delivery,
+    actor_id: uuid.UUID,
+) -> DeliveryResult:
+    previous = (
+        DeliveryResult.from_snapshot(item.response_snapshot) if item.response_snapshot else None
+    )
+    project = previous.project_tag_id if previous else None
+    org_id = connector.org_id
+
+    if delivery.kind is IngestKind.note:
+        note = (
+            (
+                await session.execute(select(Note).where(Note.id == item.note_id))
+            ).scalar_one_or_none()
+            if item.note_id
+            else None
+        )
+        if note is None or note.deleted_at is not None:
+            return await _record(
+                session,
+                item=item,
+                delivery=delivery,
+                target_id=None,
+                target_version=item.target_version,
+                outcome=IngestOutcome.target_deleted,
+                project_tag_id=project,
+            )
+        if item.target_version is not None and int(note.version) == item.target_version:
+            new_version = await notes.update_note(
+                session,
+                org_id=org_id,
+                actor_id=actor_id,
+                note_id=note.id,
+                expected_version=int(note.version),
+                title=delivery.title,
+                text=delivery.text,
+                channel="api",
+            )
+            return await _record(
+                session,
+                item=item,
+                delivery=delivery,
+                target_id=note.id,
+                target_version=int(new_version),
+                outcome=IngestOutcome.updated,
+                project_tag_id=project,
+            )
+        if delivery.text:
+            await note_parts.create_part(
+                session,
+                org_id=org_id,
+                actor_id=actor_id,
+                note_id=note.id,
+                body=delivery.text,
+                title=delivery.title,
+            )
+        # target_version stays where the connector last wrote it: the note
+        # is still somebody else's since then, so the next change appends too.
+        return await _record(
+            session,
+            item=item,
+            delivery=delivery,
+            target_id=note.id,
+            target_version=item.target_version,
+            outcome=IngestOutcome.kept_local_edits,
+            project_tag_id=project,
+        )
+
+    task = (
+        (await session.execute(select(Task).where(Task.id == item.task_id))).scalar_one_or_none()
+        if item.task_id
+        else None
+    )
+    if task is None or task.deleted_at is not None:
+        return await _record(
+            session,
+            item=item,
+            delivery=delivery,
+            target_id=None,
+            target_version=item.target_version,
+            outcome=IngestOutcome.target_deleted,
+            project_tag_id=project,
+        )
+    if item.target_version is not None and int(task.version) == item.target_version:
+        values: dict[str, Any] = {"description": delivery.text}
+        if delivery.title:
+            values["title"] = delivery.title
+        if delivery.task.due_date is not None:
+            values["due_date"] = delivery.task.due_date
+        if delivery.task.importance is not None:
+            values["importance"] = delivery.task.importance
+        if delivery.task.urgency is not None:
+            values["urgency"] = delivery.task.urgency
+        new_version = await tasks.update_task(
+            session,
+            org_id=org_id,
+            actor_id=actor_id,
+            task_id=task.id,
+            expected_version=int(task.version),
+            values=values,
+            channel="api",
+        )
+        return await _record(
+            session,
+            item=item,
+            delivery=delivery,
+            target_id=task.id,
+            target_version=int(new_version),
+            outcome=IngestOutcome.updated,
+            project_tag_id=project,
+        )
+    return await _record(
+        session,
+        item=item,
+        delivery=delivery,
+        target_id=task.id,
+        target_version=item.target_version,
+        outcome=IngestOutcome.kept_local_edits,
+        project_tag_id=project,
+    )
+
+
+__all__ = [
+    "RAW_PREFIX",
+    "UNCHANGED",
+    "AuthenticatedConnector",
+    "Delivery",
+    "DeliveryResult",
+    "MintResult",
+    "TaskFields",
+    "authenticate",
+    "create",
+    "deliver",
+    "is_ingest_key",
+    "list_connectors",
+    "load_connector",
+    "revoke",
+    "rotate",
+    "update",
+]

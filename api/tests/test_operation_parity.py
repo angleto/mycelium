@@ -379,6 +379,9 @@ UNBOUND_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("PUT", "/annotations/{annotation_id}/ui-state"),
         ("POST", "/api/v1/connectors/{provider}/{connector_id}"),
         ("GET", "/api/v1/events"),
+        # Inbound connector delivery (docs/adr/0086): a transport for an
+        # external system with its own key, not an operation an agent calls.
+        ("POST", "/api/v1/ingest"),
         ("GET", "/api/v1/invoices"),
         ("POST", "/api/v1/invoices"),
         ("POST", "/api/v1/invoices/batch"),
@@ -502,6 +505,13 @@ UNBOUND_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/invoices/{invoice_id}/trash"),
         ("POST", "/invoices/{invoice_id}/unarchive"),
         ("GET", "/invoices/{invoice_id}/xml"),
+        # Managing an inbound connector mints a credential: the same carve-out
+        # as issuer keys and agent tokens, a person in the app only.
+        ("GET", "/ingest-connectors"),
+        ("POST", "/ingest-connectors"),
+        ("PATCH", "/ingest-connectors/{connector_id}"),
+        ("POST", "/ingest-connectors/{connector_id}/revoke"),
+        ("POST", "/ingest-connectors/{connector_id}/rotate"),
         ("GET", "/issuer-profiles"),
         ("POST", "/issuer-profiles"),
         ("GET", "/issuer-profiles/{issuer_profile_id}/api-keys"),

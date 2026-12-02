@@ -26,11 +26,12 @@ from mycelium_core.errors import AuthError, ForbiddenError, NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.agent_token import WorkspaceBinding
 from mycelium_core.models.attachment import Attachment
+from mycelium_core.models.ingest_connector import IngestConnector
 from mycelium_core.models.membership import Role
 from mycelium_core.models.user import User
 from mycelium_core.security import decode_token_async
 from mycelium_core.services import agent_tokens as agent_tokens_svc
-from mycelium_core.services import capability_tokens, issuer_api_keys
+from mycelium_core.services import capability_tokens, ingest_connectors, issuer_api_keys
 from mycelium_core.services.auth import assert_token_not_revoked
 from mycelium_core.services.rbac import _RANK, get_role
 
@@ -661,6 +662,41 @@ async def issuer_key_ctx(
             permissions=frozenset(princ.permissions),
             key_id=princ.key_id,
         )
+
+
+@dataclass(frozen=True, slots=True)
+class IngestKeyCtx:
+    """Request context for an inbound connector delivery (docs/adr/0086). The
+    principal is the connector; the session acts as its ``acting_user_id``
+    with that person's real role, so the connector can do nothing they cannot."""
+
+    session: AsyncSession
+    connector: IngestConnector
+
+
+async def ingest_key_ctx(
+    request: Request,
+    authorization: Annotated[str | None, Header()] = None,
+) -> AsyncIterator[IngestKeyCtx]:
+    """Resolve ``Authorization: Bearer mycelium_ck_...`` to its connector and
+    open a tenant session as an ``ingest_connector`` actor. A missing header is
+    its own 401; an unknown, revoked or expired key is one collapsed 401, so the
+    route does not say which. The key is read from the header only, never from
+    the URL."""
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise AuthError(MessageCode.AUTH_MISSING_BEARER)
+    raw = authorization[7:].strip()
+    princ = await ingest_connectors.authenticate(raw, client_ip=_resolve_issuer_client_ip(request))
+    if princ is None:
+        raise AuthError(MessageCode.AUTH_TOKEN_INVALID)
+    async with tenant_session(
+        str(princ.org_id),
+        str(princ.acting_user_id),
+        actor_kind="ingest_connector",
+        actor_subject_id=str(princ.connector_id),
+    ) as session:
+        connector = await ingest_connectors.load_connector(session, principal=princ)
+        yield IngestKeyCtx(session=session, connector=connector)
 
 
 def require_perm(ctx: IssuerKeyCtx, permission: str) -> None:

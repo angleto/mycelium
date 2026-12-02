@@ -171,6 +171,12 @@ class Settings(BaseSettings):
     issuer_key_rotation_grace_max_seconds: int = 3600
     # Max (and default) issuer-key lifetime. No never-expiring key.
     issuer_key_max_lifetime_seconds: int = 365 * 24 * 3600
+    # Inbound connector keys (docs/adr/0086): same lifetime and rotation
+    # shape as issuer keys, set separately because the two are rotated by
+    # different people for different reasons.
+    ingest_key_max_lifetime_seconds: int = 365 * 24 * 3600
+    ingest_key_rotation_grace_seconds: int = 0
+    ingest_key_rotation_grace_max_seconds: int = 7 * 24 * 3600
     # Per-key rate limiter (shared Postgres fixed-window counter): the window and
     # the per-window budget per endpoint class. Irreversible/expensive verbs
     # (transmit, credit-note) get a strict budget; reads a looser one.

@@ -414,6 +414,16 @@ ROUTE_SCOPES: dict[tuple[str, str], object] = {
     ("DELETE", "/issuer-profiles/{issuer_profile_id}/api-keys/{key_id}"): HUMAN_ONLY,
     ("PUT", "/issuer-profiles/{issuer_profile_id}/api-keys/{key_id}/allowlist"): HUMAN_ONLY,
     ("POST", "/issuer-profiles/{issuer_profile_id}/api-keys/{key_id}/rotate"): HUMAN_ONLY,
+    # --- ingest (docs/adr/0086) ---
+    # The delivery carries no workspace bearer: its authority is the connector
+    # key, verified by deps.ingest_key_ctx, which refuses every other credential.
+    ("POST", "/api/v1/ingest"): PUBLIC,
+    # Managing a connector mints a credential: a person, in the app.
+    ("GET", "/ingest-connectors"): HUMAN_ONLY,
+    ("POST", "/ingest-connectors"): HUMAN_ONLY,
+    ("PATCH", "/ingest-connectors/{connector_id}"): HUMAN_ONLY,
+    ("POST", "/ingest-connectors/{connector_id}/rotate"): HUMAN_ONLY,
+    ("POST", "/ingest-connectors/{connector_id}/revoke"): HUMAN_ONLY,
     # --- llm_provider ---
     ("GET", "/llm-provider"): HUMAN_ONLY,
     ("PUT", "/llm-provider"): HUMAN_ONLY,

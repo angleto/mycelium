@@ -1,0 +1,176 @@
+"""Inbound connectors: the delivery endpoint and the management routes (docs/adr/0086).
+
+``POST /api/v1/ingest`` is what an external system calls, with its connector key
+(``Authorization: Bearer mycelium_ck_...``). One endpoint for notes and tasks;
+the body says which. A thin adapter over ``services/ingest_connectors``.
+
+The management routes are for a person in the app, never for an agent token:
+creating or rotating a connector mints a credential, the same carve-out as
+issuer keys and agent tokens.
+
+- ``GET    /ingest-connectors``                 -> [IngestConnectorOut] (no key)
+- ``POST   /ingest-connectors``                 -> IngestConnectorCreateOut (key once)
+- ``PATCH  /ingest-connectors/{id}``            -> IngestConnectorOut
+- ``POST   /ingest-connectors/{id}/rotate``     -> IngestConnectorCreateOut (new key once)
+- ``POST   /ingest-connectors/{id}/revoke``     -> IngestConnectorOut
+"""
+
+from __future__ import annotations
+
+import uuid
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Query
+
+from mycelium_api.deps import IngestKeyCtx, TenantCtx, ingest_key_ctx, tenant_ctx
+from mycelium_api.schemas import (
+    IngestConnectorCreateIn,
+    IngestConnectorCreateOut,
+    IngestConnectorOut,
+    IngestConnectorUpdateIn,
+    IngestDeliveryIn,
+    IngestDeliveryOut,
+)
+from mycelium_core.models.ingest_connector import IngestConnector, IngestKind
+from mycelium_core.services import ingest_connectors as svc
+
+router = APIRouter(tags=["ingest"])
+
+
+def _out(c: IngestConnector) -> IngestConnectorOut:
+    return IngestConnectorOut(
+        id=c.id,
+        name=c.name,
+        source=c.source,
+        accepted_kinds=[IngestKind(k) for k in c.accepted_kinds],
+        default_project_tag_id=c.default_project_tag_id,
+        acting_user_id=c.acting_user_id,
+        prefix=f"{svc.RAW_PREFIX}{c.key_public_id}",
+        created_at=c.created_at,
+        expires_at=c.expires_at,
+        last_used_at=c.last_used_at,
+        previous_key_expires_at=c.previous_key_expires_at,
+        rotated_at=c.rotated_at,
+        revoked_at=c.revoked_at,
+        version=int(c.version),
+    )
+
+
+def _create_out(c: IngestConnector, raw: str) -> IngestConnectorCreateOut:
+    return IngestConnectorCreateOut(**_out(c).model_dump(), raw=raw)
+
+
+@router.post("/api/v1/ingest", response_model=IngestDeliveryOut)
+async def deliver(
+    body: IngestDeliveryIn,
+    ctx: Annotated[IngestKeyCtx, Depends(ingest_key_ctx, scope="function")],
+) -> IngestDeliveryOut:
+    """Create, or update, the note or task this ``external_ref`` stands for.
+    ``outcome`` says which happened: ``created``, ``updated``, ``unchanged``
+    (the same payload again: the first answer is replayed), ``kept_local_edits``
+    (someone edited it in Mycelium since: their edit stays) or
+    ``target_deleted`` (it was deleted in Mycelium and is not brought back)."""
+    result = await svc.deliver(
+        ctx.session,
+        connector=ctx.connector,
+        delivery=svc.Delivery(
+            kind=body.kind,
+            external_ref=body.external_ref,
+            title=body.title,
+            text=body.text,
+            project_tag_id=body.project_tag_id,
+            task=svc.TaskFields(
+                due_date=body.due_date, importance=body.importance, urgency=body.urgency
+            ),
+        ),
+    )
+    return IngestDeliveryOut(
+        item_id=result.item_id,
+        kind=result.kind,
+        external_ref=result.external_ref,
+        target_id=result.target_id,
+        outcome=result.outcome,
+        project_tag_id=result.project_tag_id,
+    )
+
+
+@router.get("/ingest-connectors", response_model=list[IngestConnectorOut])
+async def list_connectors(
+    ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
+) -> list[IngestConnectorOut]:
+    rows = await svc.list_connectors(ctx.session, org_id=ctx.org_id)
+    return [_out(c) for c in rows]
+
+
+@router.post("/ingest-connectors", response_model=IngestConnectorCreateOut)
+async def create_connector(
+    body: IngestConnectorCreateIn,
+    ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
+) -> IngestConnectorCreateOut:
+    """``raw`` is the only time the key is sent: copy it now."""
+    res = await svc.create(
+        ctx.session,
+        org_id=ctx.org_id,
+        actor_id=ctx.user_id,
+        name=body.name,
+        source=body.source,
+        accepted_kinds=[k.value for k in body.accepted_kinds],
+        default_project_tag_id=body.default_project_tag_id,
+        ttl_days=body.ttl_days,
+    )
+    return _create_out(res.connector, res.raw)
+
+
+@router.patch("/ingest-connectors/{connector_id}", response_model=IngestConnectorOut)
+async def update_connector(
+    connector_id: uuid.UUID,
+    body: IngestConnectorUpdateIn,
+    ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
+) -> IngestConnectorOut:
+    row = await svc.update(
+        ctx.session,
+        org_id=ctx.org_id,
+        actor_id=ctx.user_id,
+        connector_id=connector_id,
+        expected_version=body.expected_version,
+        name=body.name,
+        source=body.source,
+        accepted_kinds=[k.value for k in body.accepted_kinds]
+        if body.accepted_kinds is not None
+        else None,
+        # A stated null clears the default project; an absent key leaves it.
+        default_project_tag_id=body.default_project_tag_id
+        if "default_project_tag_id" in body.model_fields_set
+        else svc.UNCHANGED,
+    )
+    return _out(row)
+
+
+@router.post("/ingest-connectors/{connector_id}/rotate", response_model=IngestConnectorCreateOut)
+async def rotate_connector_key(
+    connector_id: uuid.UUID,
+    ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
+    grace_seconds: Annotated[int | None, Query(ge=0)] = None,
+) -> IngestConnectorCreateOut:
+    """A new key, sent once. The old one keeps working for ``grace_seconds``
+    (default from settings, 0 = it stops now) so the sender can be updated."""
+    res = await svc.rotate(
+        ctx.session,
+        org_id=ctx.org_id,
+        actor_id=ctx.user_id,
+        connector_id=connector_id,
+        grace_seconds=grace_seconds,
+    )
+    return _create_out(res.connector, res.raw)
+
+
+@router.post("/ingest-connectors/{connector_id}/revoke", response_model=IngestConnectorOut)
+async def revoke_connector(
+    connector_id: uuid.UUID,
+    ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
+) -> IngestConnectorOut:
+    """Both keys stop at once; what the connector delivered stays. Idempotent."""
+    row = await svc.revoke(
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, connector_id=connector_id
+    )
+    return _out(row)

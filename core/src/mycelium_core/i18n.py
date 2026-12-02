@@ -174,6 +174,11 @@ class MessageCode(enum.StrEnum):
     ISSUER_API_KEY_PERMISSION_INVALID = "issuer_api_key.permission_invalid"
     ISSUER_API_KEY_IP_ALLOWLIST_INVALID = "issuer_api_key.ip_allowlist_invalid"
     ISSUER_API_KEY_PERMISSION_DENIED = "issuer_api_key.permission_denied"
+    # Inbound connectors (migration 0045, docs/adr/0086).
+    INGEST_CONNECTOR_NOT_FOUND = "ingest_connector.not_found"
+    INGEST_CONNECTOR_REVOKED = "ingest_connector.revoked"
+    INGEST_KIND_NOT_ACCEPTED = "ingest.kind_not_accepted"
+    INGEST_REF_KIND_MISMATCH = "ingest.ref_kind_mismatch"
     INVOICE_BATCH_TOO_LARGE = "invoice.batch_too_large"
     WEBHOOK_ENDPOINT_NOT_FOUND = "webhook_endpoint.not_found"
     WEBHOOK_ENDPOINT_NOT_REVOKED = "webhook_endpoint.not_revoked"
@@ -638,6 +643,14 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "The API key does not carry the permission required for this operation"
         ),
         MessageCode.ISSUER_API_KEY_IP_ALLOWLIST_INVALID: ("Invalid IP allowlist entry: {detail}"),
+        MessageCode.INGEST_CONNECTOR_NOT_FOUND: "Inbound connector not found",
+        MessageCode.INGEST_CONNECTOR_REVOKED: "This inbound connector is revoked",
+        MessageCode.INGEST_KIND_NOT_ACCEPTED: (
+            "This connector does not accept '{kind}' items (it accepts: {accepted})"
+        ),
+        MessageCode.INGEST_REF_KIND_MISMATCH: (
+            "Reference '{external_ref}' was delivered as a {existing} and cannot become a {kind}"
+        ),
         MessageCode.INVOICE_BATCH_TOO_LARGE: "Too many items in the batch: {detail}",
         MessageCode.WEBHOOK_ENDPOINT_NOT_FOUND: "Webhook endpoint not found",
         MessageCode.WEBHOOK_ENDPOINT_NOT_REVOKED: (
