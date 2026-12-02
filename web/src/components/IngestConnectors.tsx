@@ -18,6 +18,10 @@ type Tag = components['schemas']['TagOut']
 
 const KINDS: Kind[] = ['note', 'task']
 
+function thrownMessage(e: unknown): string {
+  return e instanceof Error ? e.message : String(e)
+}
+
 export function IngestConnectors() {
   const { t } = useTranslation()
   const [rows, setRows] = useState<Connector[]>([])
@@ -41,18 +45,25 @@ export function IngestConnectors() {
     let active = true
     void (async () => {
       const h = workspaceHeader()
-      const [list, tags] = await Promise.all([
-        api.GET('/ingest-connectors', { params: { header: h } }),
-        api.GET('/tags', { params: { header: h, query: { kind: 'project' } } }),
-      ])
-      if (!active) return
-      if (list.error) {
-        setErr(errMessage(list.error))
-      } else {
-        setRows(list.data ?? [])
+      try {
+        const [list, tags] = await Promise.all([
+          api.GET('/ingest-connectors', { params: { header: h } }),
+          api.GET('/tags', { params: { header: h, query: { kind: 'project' } } }),
+        ])
+        if (!active) return
+        if (list.error) {
+          setErr(errMessage(list.error))
+        } else {
+          setRows(list.data ?? [])
+        }
+        if (!tags.error) setProjects(tags.data ?? [])
+      } catch (e) {
+        // A request that never got an answer (network down, server gone)
+        // rejects instead of returning an error body: say so, do not spin.
+        if (active) setErr(thrownMessage(e))
+      } finally {
+        if (active) setLoading(false)
       }
-      if (!tags.error) setProjects(tags.data ?? [])
-      setLoading(false)
     })()
     return () => {
       active = false
@@ -82,10 +93,11 @@ export function IngestConnectors() {
       accepted_kinds: kinds,
       default_project_tag_id: project || null,
     }
-    const { data, error } = await api.POST('/ingest-connectors', {
-      params: { header: workspaceHeader() },
-      body,
-    })
+    const res = await settle(
+      api.POST('/ingest-connectors', { params: { header: workspaceHeader() }, body }),
+    )
+    if (!res) return
+    const { data, error } = res
     if (error) {
       setErr(errMessage(error))
       return
@@ -101,9 +113,13 @@ export function IngestConnectors() {
   async function onRotate(id: string) {
     if (!window.confirm(t('ingestConnectors.rotateConfirm'))) return
     setErr(null)
-    const { data, error } = await api.POST('/ingest-connectors/{connector_id}/rotate', {
-      params: { header: workspaceHeader(), path: { connector_id: id } },
-    })
+    const res = await settle(
+      api.POST('/ingest-connectors/{connector_id}/rotate', {
+        params: { header: workspaceHeader(), path: { connector_id: id } },
+      }),
+    )
+    if (!res) return
+    const { data, error } = res
     if (error) {
       setErr(errMessage(error))
       return
@@ -115,14 +131,28 @@ export function IngestConnectors() {
   async function onRevoke(id: string) {
     if (!window.confirm(t('ingestConnectors.revokeConfirm'))) return
     setErr(null)
-    const { error } = await api.POST('/ingest-connectors/{connector_id}/revoke', {
-      params: { header: workspaceHeader(), path: { connector_id: id } },
-    })
+    const res = await settle(
+      api.POST('/ingest-connectors/{connector_id}/revoke', {
+        params: { header: workspaceHeader(), path: { connector_id: id } },
+      }),
+    )
+    if (!res) return
+    const { error } = res
     if (error) {
       setErr(errMessage(error))
       return
     }
     reload()
+  }
+
+  /** Awaits a request; one that never got an answer is shown, not thrown. */
+  async function settle<T>(p: Promise<T>): Promise<T | null> {
+    try {
+      return await p
+    } catch (e) {
+      setErr(thrownMessage(e))
+      return null
+    }
   }
 
   async function copy(label: string, text: string) {
