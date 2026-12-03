@@ -1,7 +1,7 @@
 # ADR-0085: A draft invoice is one versioned document
 
-Status: Proposed (2026-12-01; implemented for task 9ccc15e8 on branch
-invoice-draft-occ-2.5, awaiting Angelo's review)
+Status: Accepted (2026-12-03; Angelo accepted it after it shipped in 2.5.6,
+implemented for task 9ccc15e8)
 Relates to: ADR-0002 (optimistic concurrency, no silent lost update),
 ADR-0009 (an emitted invoice is immutable), ADR-0046 (two-phase transmit and
 its pre-dispatch commit).
