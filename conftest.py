@@ -155,6 +155,60 @@ def pytest_unconfigure(config: pytest.Config) -> None:
 _OWN_DB = pytest.StashKey[tuple[str, str]]()
 
 
+@pytest.fixture
+def own_migrated_database() -> Iterator[str]:
+    """A database of the test's own, migrated from nothing to head, for the
+    tests that step the schema down and back up through env.py.
+
+    A downgrade may refuse on data by design: 0045 does not delete audit rows
+    an inbound connector wrote, so narrowing the actor kinds fails once one
+    has. On the shared database what is in it depends on which tests ran
+    before, so the migration tests passed alone and failed after the ingest
+    tests (2026-12-03, serial run, 3 failed). Stepping down a database whose
+    contents the test decides makes the outcome a property of the migrations,
+    not of the run order. Costs one migration from nothing (about 4 s).
+
+    Yields the sync URL. MYCELIUM_DATABASE_URL_SYNC points at it for the
+    test, which is what env.py and the tests' own connections read; it is
+    dropped afterwards. The redirect has a MonkeyPatch of its own: a test that
+    calls ``monkeypatch.undo()`` on its own patches must not send its later
+    connections back to the shared database."""
+    import uuid
+
+    import sqlalchemy as sa
+    from alembic import command
+    from alembic.config import Config
+
+    from mycelium_core.config import get_settings
+
+    shared = os.environ.get("MYCELIUM_DATABASE_URL_SYNC")
+    if not shared:
+        pytest.skip("MYCELIUM_DATABASE_URL_SYNC not set")
+    from _test_db_guard import assert_test_database
+
+    # Never create databases next to one nobody declared disposable.
+    assert_test_database(sync_url=shared, async_url=os.environ.get("MYCELIUM_DATABASE_URL", shared))
+    url = _sibling_url(shared, f"mig_{uuid.uuid4().hex[:8]}")
+    name = _db_name(url)
+    _on_server(shared, f'CREATE DATABASE "{name}"')
+    redirect = pytest.MonkeyPatch()
+    try:
+        redirect.setenv("MYCELIUM_DATABASE_URL_SYNC", url)
+        get_settings.cache_clear()
+        command.upgrade(Config(str(pathlib.Path(__file__).parent / "core" / "alembic.ini")), "head")
+        engine = sa.create_engine(url)
+        try:
+            with engine.begin() as conn:
+                conn.exec_driver_sql(_MARK_TEST_DB_SQL.read_text())
+        finally:
+            engine.dispose()
+        yield url
+    finally:
+        redirect.undo()
+        get_settings.cache_clear()
+        _on_server(shared, f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _refuse_a_database_that_is_not_for_tests() -> None:
     """Stop before the first write if the target has not been declared

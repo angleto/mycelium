@@ -525,6 +525,10 @@ def test_a_migration_outside_the_bracket_is_refused(monkeypatch: pytest.MonkeyPa
             bracket.on_version_apply(ctx=None, step="0099_something", heads=set(), run_args={})
 
 
+# Both step the schema down through env.py, so each runs on a database of its
+# own: a downgrade may refuse on data by design (0045 keeps what an inbound
+# connector wrote), and what the shared database holds depends on run order.
+@pytest.mark.usefixtures("own_migrated_database")
 def test_the_guard_is_wired_into_env_py(monkeypatch: pytest.MonkeyPatch) -> None:
     """The guard is only worth what its wiring is worth.
 
@@ -567,6 +571,7 @@ def test_the_guard_is_wired_into_env_py(monkeypatch: pytest.MonkeyPatch) -> None
             command.upgrade(cfg, "head")
 
 
+@pytest.mark.usefixtures("own_migrated_database")
 def test_the_release_that_ships_0022_through_the_real_env_py(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

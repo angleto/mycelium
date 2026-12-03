@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import sys
+import uuid
 from pathlib import Path
 
 import pytest
@@ -27,24 +28,14 @@ def _alembic_cfg() -> Config:
     return Config(str(ROOT / "core" / "alembic.ini"))
 
 
-def test_head_migration_downgrade_upgrade_roundtrip() -> None:
+def test_head_migration_downgrade_upgrade_roundtrip(own_migrated_database: str) -> None:
     """``alembic downgrade -1`` then ``upgrade head`` must both succeed and land
     back at head. Runs on the sync (owner) engine, exactly like CI/operator
-    rollbacks."""
-    sync_url = os.environ.get("MYCELIUM_DATABASE_URL_SYNC")
-    if not sync_url:
-        pytest.skip("MYCELIUM_DATABASE_URL_SYNC not set")
-    engine = sa.create_engine(sync_url, future=True)
+    rollbacks, on a database of the test's own: a downgrade may refuse on data
+    by design (see the next test), and what the shared database holds depends
+    on which tests ran before."""
+    engine = sa.create_engine(own_migrated_database, future=True)
     try:
-        # Defensive: a downgrade that crosses the 0068 boundary recreates 0067's
-        # looser unique index (WHERE invalidated_at IS NULL), which legitimate-
-        # under-0068 history (a closed + a re-asserted open fact for one triple)
-        # would trip. The current head's -1 (0070 civic_number) does not cross
-        # it, but clear the KG tables first so this test stays robust if a future
-        # head pushes the -1 boundary back across 0068. TRUNCATE bypasses the
-        # per-row delete guard; no test relies on another's KG rows persisting.
-        with engine.begin() as conn:
-            conn.execute(sa.text("TRUNCATE kg_edge, kg_entity CASCADE"))
         cfg = _alembic_cfg()
         # The head revision, read from the migration scripts -- NOT hard-coded,
         # so this guard follows every new migration instead of failing CI on the
@@ -67,6 +58,49 @@ def test_head_migration_downgrade_upgrade_roundtrip() -> None:
             ).scalar_one()
         assert "valid_to IS NULL" in idx  # the rescoped open-fact predicate
         assert trg == 1  # the delete guard trigger
+    finally:
+        engine.dispose()
+
+
+def test_the_downgrade_of_0045_refuses_once_a_connector_has_written(
+    own_migrated_database: str,
+) -> None:
+    """0045 keeps the audit history an inbound connector wrote: stepping below
+    it narrows the actor kinds, and a row with the connector's kind makes that
+    fail instead of being deleted or relabelled to fit. The refusal is the
+    decision (docs/adr/0086), so it is pinned here, and the schema must stay
+    where it was."""
+    from psycopg.errors import CheckViolation
+
+    engine = sa.create_engine(own_migrated_database, future=True)
+    org = uuid.uuid4()
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                sa.text("SELECT set_config('app.current_org', :org, true)"), {"org": str(org)}
+            )
+            conn.execute(
+                sa.text("INSERT INTO organizations (id, name) VALUES (:org, 'audit')"),
+                {"org": org},
+            )
+            conn.execute(
+                sa.text(
+                    "INSERT INTO activity_log (org_id, entity, action, actor_kind) "
+                    "VALUES (:org, 'note', 'create', 'ingest_connector')"
+                ),
+                {"org": org},
+            )
+        with pytest.raises(sa.exc.IntegrityError) as refused:
+            command.downgrade(_alembic_cfg(), "0044")
+        assert isinstance(refused.value.orig, CheckViolation)
+        assert "ck_activity_log_actor_kind" in str(refused.value.orig)
+        with engine.connect() as conn:
+            rev = conn.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one()
+            kept = conn.execute(
+                sa.text("SELECT to_regclass('ingest_connectors') IS NOT NULL")
+            ).scalar_one()
+        assert rev == ScriptDirectory.from_config(_alembic_cfg()).get_current_head()
+        assert kept
     finally:
         engine.dispose()
 
