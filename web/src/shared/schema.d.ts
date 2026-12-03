@@ -7406,15 +7406,19 @@ export interface paths {
         put?: never;
         /**
          * Stream Attachment
-         * @description Token-free large-file upload. The raw request body is streamed
-         *     straight through the backend gateway to the object store, chunk by
-         *     chunk: the whole file is never buffered in memory, never written to
-         *     local disk, and S3 is never exposed to the client (medical data, the
-         *     gateway model). The bytes ride the HTTP body, not an MCP tool
-         *     argument, so the upload costs zero tokens. Requires the s3 attachment
-         *     backend (``ATTACHMENT_STREAM_UNSUPPORTED`` otherwise). Exactly one
-         *     parent (``note_id`` xor ``task_id``) must be given; the file name is
-         *     a query param and the mime type the request ``Content-Type``.
+         * @description Large-file upload. The raw request body is streamed straight
+         *     through the backend gateway to the object store, chunk by chunk: the
+         *     whole file is never buffered in memory, never written to local disk,
+         *     and S3 is never exposed to the client (medical data, the gateway
+         *     model). The bytes ride the HTTP body, not an MCP tool argument, so the
+         *     upload costs zero tokens. Requires the s3 attachment backend
+         *     (``ATTACHMENT_STREAM_UNSUPPORTED`` otherwise). Exactly one parent
+         *     (``note_id`` xor ``task_id``) must be given; the file name is a query
+         *     param and the mime type the request ``Content-Type``.
+         *
+         *     Auth is a normal bearer or a single-use ``attachment:write`` capability
+         *     scoped to that parent (minted by the MCP ``upload_attachment_capability``
+         *     tool), so an agent streams without holding a personal access token.
          */
         post: operations["stream_attachment_attachments_stream_post"];
         delete?: never;
@@ -34762,8 +34766,8 @@ export interface operations {
                 note_id?: string | null;
                 task_id?: string | null;
             };
-            header: {
-                "x-workspace-id": string;
+            header?: {
+                "x-workspace-id"?: string | null;
                 "x-project-id"?: string | null;
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
