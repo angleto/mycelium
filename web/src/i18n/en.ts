@@ -2206,6 +2206,8 @@ export const en = {
     entries: 'Entries',
     duration: 'Duration',
     billable: 'billable',
+    // Who wrote a manual entry that is not the person's own (an assistant).
+    enteredBy: 'written by',
     report: 'Report',
     exportCsvAggregated: 'Export CSV (aggregated)',
     exportCsvAggregatedTip: 'Group totals (project / client / task / day) per the current grouping + filters.',

@@ -1,4 +1,4 @@
-# ADR-0089: Workspace events leave through the signed webhooks, at workspace scope
+# ADR-0090: Workspace events leave through the signed webhooks, at workspace scope
 
 Status: Accepted (2026-12-03; Angelo asked for notifications to Zapier, n8n
 and IFTTT when a task changes state or closes, and for a daily plan and a
@@ -33,7 +33,7 @@ Measured on 2.5 at 02dfd94c (2.5.6 and one ADR):
 1. **One webhook mechanism with a scope.** An endpoint is `invoices` (bound to
    an issuer profile, as before) or `workspace` (no issuer profile). A CHECK
    ties the scope to the column. A workspace delivery names its subject in
-   `entity` / `entity_id`. Migration 0046.
+   `entity` / `entity_id`. Migration 0047.
 2. **A closed, versioned vocabulary:** `task.created`, `task.state_changed`,
    `task.closed` (beside `task.state_changed` when the target state is
    terminal), `task.assigned` (the assignee set to someone; clearing it is not
@@ -56,7 +56,7 @@ Measured on 2.5 at 02dfd94c (2.5.6 and one ADR):
 7. **The destination is sealed:** stored as a Fernet envelope like the signing
    secret, with a SHA-256 for the no-duplicate index and a hint (scheme and
    host) for the screen, the API and the audit log. A migration cannot encrypt
-   (the key belongs to the application), so 0046 fills digest and hint and
+   (the key belongs to the application), so 0047 fills digest and hint and
    the worker seals existing URLs at start, whether or not deliveries are on.
 
 ## Consequences

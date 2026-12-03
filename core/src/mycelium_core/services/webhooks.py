@@ -1,5 +1,5 @@
 """Signed outbound webhooks: invoice state changes (task 2c23e955, ADR-0047)
-and workspace events on tasks and notes (task 5cb2e9bd, ADR-0089).
+and workspace events on tasks and notes (task 5cb2e9bd, ADR-0090).
 
 An endpoint has a scope. ``invoices`` binds it to an issuer profile and it
 receives the invoice vocabulary; ``workspace`` binds it to the workspace and it
@@ -78,7 +78,7 @@ VALID_EVENT_TYPES: frozenset[str] = frozenset(
     }
 )
 
-# Workspace events (ADR-0089). The names are a public contract, deliberately
+# Workspace events (ADR-0090). The names are a public contract, deliberately
 # not the audit log's action names: renaming an audit action must never change
 # what a receiver sees. ``task.closed`` fires beside ``task.state_changed``
 # when the state moved into is terminal, so a receiver that only cares about
@@ -146,7 +146,7 @@ def _seal_url(row: WebhookEndpoint, url: str) -> None:
 
 def endpoint_url(row: WebhookEndpoint) -> str:
     """The destination in clear, for the sender only. A row written before
-    migration 0046 still has it in ``url`` until :func:`seal_legacy_urls`."""
+    migration 0047 still has it in ``url`` until :func:`seal_legacy_urls`."""
     if row.url_ciphertext is not None:
         return decrypt_secret(row.url_ciphertext)
     if row.url is None:  # the CHECK ck_webhook_endpoints_url_stored forbids it

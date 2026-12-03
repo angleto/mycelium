@@ -18731,6 +18731,10 @@ export interface components {
             note_id?: string | null;
             /** Note Title */
             note_title?: string | null;
+            /** Entered By Kind */
+            entered_by_kind?: string | null;
+            /** Entered By Handle */
+            entered_by_handle?: string | null;
             /** Version */
             version: number;
             /** Task Title */
@@ -19504,7 +19508,7 @@ export interface components {
         };
         /**
          * WorkspaceWebhookIn
-         * @description Create a workspace webhook (ADR-0089): task and note events, optionally
+         * @description Create a workspace webhook (ADR-0090): task and note events, optionally
          *     only for some projects (empty = all).
          */
         WorkspaceWebhookIn: {

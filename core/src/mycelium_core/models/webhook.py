@@ -5,7 +5,7 @@ Two tables, both org-scoped with FORCE row-level security:
 - :class:`WebhookEndpoint` -- a subscription. ``scope='invoices'`` binds it
   to an issuer profile (invoice events); ``scope='workspace'`` has none and
   receives task and note events, optionally for some projects only
-  (ADR-0089, migration 0046). The destination URL is a Fernet envelope too,
+  (ADR-0090, migration 0047). The destination URL is a Fernet envelope too,
   because it can carry a key (an IFTTT Maker URL does). Holds the
   signing secret as a REVERSIBLE Fernet envelope (the server recomputes the
   HMAC on every delivery, so it must recover the plaintext; unlike an inbound
@@ -96,7 +96,7 @@ class WebhookEndpoint(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin,
         nullable=True,
     )
     name: Mapped[str] = mapped_column(String(120), nullable=False)
-    # Cleartext only on rows written before 0046, until the worker seals them
+    # Cleartext only on rows written before 0047, until the worker seals them
     # into ``url_ciphertext``. Read through ``services.webhooks.endpoint_url``.
     url: Mapped[str | None] = mapped_column(Text, nullable=True)
     url_ciphertext: Mapped[str | None] = mapped_column(Text, nullable=True)

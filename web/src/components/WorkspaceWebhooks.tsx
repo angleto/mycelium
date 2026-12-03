@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { api, errMessage, workspaceHeader } from '../api/client'
 import type { components } from '../shared'
 
-// Settings -> Connections -> Workspace webhooks (docs/adr/0089).
+// Settings -> Connections -> Workspace webhooks (docs/adr/0090).
 //
 // An owner points an automation tool (Zapier, n8n, IFTTT) or any HTTPS
 // receiver at the task and note events of the workspace, optionally of some

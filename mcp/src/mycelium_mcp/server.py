@@ -4192,6 +4192,7 @@ def _time_entry(
     e: TimeEntry,
     ctx: time_svc.TaskContext = _EMPTY_TASK_CTX,
     note_title: str | None = None,
+    writer_handle: str | None = None,
 ) -> dict[str, Any]:
     return {
         "id": str(e.id),
@@ -4212,6 +4213,8 @@ def _time_entry(
         "memo": e.memo,
         "note_id": str(e.note_id) if e.note_id else None,
         "note_title": note_title,
+        "entered_by_kind": e.entered_by_kind,
+        "entered_by_handle": writer_handle,
         "version": e.version,
         "task_title": ctx.task_title,
         "client_tag_id": (str(ctx.client_tag_id) if ctx.client_tag_id else None),
@@ -4225,17 +4228,25 @@ def _time_entry(
 async def _time_entry_one(s: Any, e: TimeEntry) -> dict[str, Any]:
     titles = await time_svc.resolve_note_titles(s, [e.note_id])
     note_title = titles.get(e.note_id) if e.note_id is not None else None
-    return _time_entry(e, await time_svc.context_for_entry(s, e), note_title)
+    writers = await time_svc.resolve_writer_handles(s, [e.entered_by])
+    return _time_entry(
+        e,
+        await time_svc.context_for_entry(s, e),
+        note_title,
+        writers.get(e.entered_by) if e.entered_by is not None else None,
+    )
 
 
 async def _time_entries_many(s: Any, rows: list[TimeEntry]) -> list[dict[str, Any]]:
     ctxs = await time_svc.resolve_task_contexts(s, [e.task_id for e in rows])
     titles = await time_svc.resolve_note_titles(s, [e.note_id for e in rows])
+    writers = await time_svc.resolve_writer_handles(s, [e.entered_by for e in rows])
     return [
         _time_entry(
             e,
             ctxs.get(e.task_id, _EMPTY_TASK_CTX),
             titles.get(e.note_id) if e.note_id is not None else None,
+            writers.get(e.entered_by) if e.entered_by is not None else None,
         )
         for e in rows
     ]
@@ -4360,7 +4371,10 @@ async def add_time_entry(
     Proposal A: a ``note_id`` derives the billing task (the note must
     be linked to a task; ``task_id`` may be omitted or must agree).
     ``memo`` is the entry's free-text note (not the Note entity).
-    Reserved to a person: an agent's time is what its timer measured."""
+    An agent reaches this only with the ``time:log`` grant: the entry is the
+    person's time (a call or meeting it measured, e.g. from a recording),
+    billed as theirs and marked with who wrote it (``entered_by_handle``).
+    Correcting or deleting an entry stays the person's."""
     async with _tenant(token, org_id) as (s, org, user):
         e = await time_svc.add_manual_entry(
             s,

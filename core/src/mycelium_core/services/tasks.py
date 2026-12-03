@@ -465,7 +465,7 @@ async def create_task(
     _cfg = get_settings()
     if _cfg.garden_autoclassify_on_creation_enabled and _cfg.garden_unified_task_graph_enabled:
         session.add(ClassificationJob(org_id=org_id, node_kind="task", node_id=task.id))
-    # Workspace webhooks (ADR-0089): after the tags, so the event names the
+    # Workspace webhooks (ADR-0090): after the tags, so the event names the
     # project. Never fails the write.
     await outbound_events.task_created(session, org_id=org_id, task_id=task.id)
     return task
@@ -1485,7 +1485,7 @@ async def set_state(
         edit_session_id=None,
     )
     if old_state_id != state_id:
-        # Workspace webhooks (ADR-0089): task.state_changed, plus task.closed
+        # Workspace webhooks (ADR-0090): task.state_changed, plus task.closed
         # into a terminal state. A no-op move (same state) is not an event.
         await outbound_events.task_state_changed(
             session,

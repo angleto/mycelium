@@ -199,7 +199,7 @@ async def test_create_lists_and_secret_roundtrips() -> None:
         assert decrypt_secret(res.endpoint.secret_ciphertext) == res.secret
     async with tenant_session(str(org), str(user)) as s:
         rows = await svc.list_endpoints(s, org_id=org, issuer_profile_id=issuer)
-        # The destination is sealed (ADR-0089): nothing in clear, the sender
+        # The destination is sealed (ADR-0090): nothing in clear, the sender
         # reads it back, and the app sees scheme and host only.
         assert len(rows) == 1 and rows[0].url is None
         assert rows[0].url_ciphertext and "1.1.1.1" not in rows[0].url_ciphertext

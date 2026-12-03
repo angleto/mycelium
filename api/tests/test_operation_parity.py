@@ -581,7 +581,7 @@ UNBOUND_ROUTES: frozenset[tuple[str, str]] = frozenset(
             "POST",
             "/issuer-profiles/{issuer_profile_id}/webhook-endpoints/{endpoint_id}/rotate-secret",
         ),
-        # Workspace webhooks (ADR-0089): configuring where workspace data goes is
+        # Workspace webhooks (ADR-0090): configuring where workspace data goes is
         # for a person in the app, like the invoice endpoints above.
         ("GET", "/webhook-endpoints"),
         ("POST", "/webhook-endpoints"),

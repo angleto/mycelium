@@ -1,4 +1,4 @@
-"""Workspace webhooks: task and note events to an automation tool (ADR-0089).
+"""Workspace webhooks: task and note events to an automation tool (ADR-0090).
 
 The sender is a recording fake, as in ``test_webhooks.py``; what is under test
 is what the domain writes into the outbox, when, for whom, and that nothing in
@@ -415,12 +415,12 @@ async def test_a_workspace_event_is_delivered_signed_to_the_sealed_url() -> None
     assert rows[0].status == "delivered"
 
 
-async def test_an_endpoint_written_before_0046_is_sealed_by_the_worker_step() -> None:
+async def test_an_endpoint_written_before_0047_is_sealed_by_the_worker_step() -> None:
     org, owner = await _workspace()
     eid = uuid.uuid4()
     legacy = "https://1.1.1.1/legacy/with/key/OLDKEY"
     async with tenant_session(str(org), str(owner)) as s:
-        # The shape 0046 leaves an existing row in: the URL in clear, digest
+        # The shape 0047 leaves an existing row in: the URL in clear, digest
         # and hint filled by the migration, no ciphertext yet.
         await s.execute(
             text(

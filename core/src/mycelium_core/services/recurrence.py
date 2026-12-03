@@ -359,7 +359,7 @@ async def maybe_spawn_next(
     # No audit row for the spawn itself: the source ``set_state`` audit
     # captures the intent, and the tag writes above are already
     # attributed to ``actor_id`` by the choke-point.
-    # Workspace webhooks (ADR-0089): the next occurrence is a new task in the
+    # Workspace webhooks (ADR-0090): the next occurrence is a new task in the
     # list, announced like any other, after its tags. Never fails the spawn.
     await outbound_events.task_created(session, org_id=org_id, task_id=new_task.id)
     return new_task

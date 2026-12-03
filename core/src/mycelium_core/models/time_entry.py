@@ -82,6 +82,14 @@ class TimeEntry(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base)
     worker_id: Mapped[uuid.UUID | None] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("agent_workers.id"), nullable=True
     )
+    # Who wrote a manual entry when it was not the person (docs/adr/0089):
+    # the credential kind of the model, and the assistant's identity when
+    # the credential is bound to one. Both NULL for the person's own entry.
+    # ``user_id`` stays the person: it is their time, billed as theirs.
+    entered_by_kind: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    entered_by: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("identities.id", ondelete="SET NULL"), nullable=True
+    )
     started_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     ended_at: Mapped[datetime.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True

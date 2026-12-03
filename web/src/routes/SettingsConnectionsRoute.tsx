@@ -9,7 +9,7 @@ import { mcpServerUrl } from '../lib/aiAssistants'
 
 // Settings -> Connections: everything about letting an agent or an MCP host
 // in (ADR-0069), and an external system send notes and tasks (ADR-0086) or receive
-// the workspace's events (ADR-0089).
+// the workspace's events (ADR-0090).
 //
 // Its own tab rather than a card on Workspace, because connecting a host is
 // a task people come to do, not a property they browse past: the page leads

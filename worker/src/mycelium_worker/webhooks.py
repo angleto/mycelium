@@ -98,8 +98,8 @@ async def run_forever() -> None:
 
 
 async def seal_legacy_urls() -> None:
-    """Encrypt the destinations stored in clear before migration 0046
-    (ADR-0089). A migration cannot, the key belongs to the application. Runs
+    """Encrypt the destinations stored in clear before migration 0047
+    (ADR-0090). A migration cannot, the key belongs to the application. Runs
     once at start whether or not deliveries are enabled: a disabled deploy
     still keeps the URLs at rest. One workspace at a time under its own tenant
     session (an admin session sees no endpoint rows under row level security);

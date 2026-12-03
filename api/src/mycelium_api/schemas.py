@@ -1737,6 +1737,11 @@ class TimeEntryOut(BaseModel):
     # logged. Both null when the entry has no linked note.
     note_id: uuid.UUID | None = None
     note_title: str | None = None
+    # Who wrote the entry when it was not the person (docs/adr/0089): the
+    # model's credential kind, and the handle of its assistant when the
+    # credential is bound to one. Both null for the person's own entry.
+    entered_by_kind: str | None = None
+    entered_by_handle: str | None = None
     version: int
     # Resolved context (task -> project tag -> client tag -> client
     # profile) so the list / report need no N+1 round-trips.
@@ -3539,7 +3544,7 @@ class WebhookEndpointIn(BaseModel):
 
 
 class WorkspaceWebhookIn(BaseModel):
-    """Create a workspace webhook (ADR-0089): task and note events, optionally
+    """Create a workspace webhook (ADR-0090): task and note events, optionally
     only for some projects (empty = all)."""
 
     name: str = Field(min_length=1, max_length=120)

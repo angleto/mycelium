@@ -906,6 +906,11 @@ export function TimeRoute() {
                     ? hhmmss(en.duration_seconds)
                     : '...'}
                   {en.billable ? ` · ${t('time.billable')}` : ''}
+                  {en.entered_by_handle
+                    ? ` · ${t('time.enteredBy')} @${en.entered_by_handle}`
+                    : en.entered_by_kind
+                      ? ` · ${t('time.enteredBy')} ${t('tasks.aiBadge')}`
+                      : ''}
                 </span>
                 <span className="muted timewhen">
                   {(en.client_name ?? '—') + ' / ' + (en.project_name ?? '—')}
@@ -1340,6 +1345,11 @@ export function TimeRoute() {
                                 {e.billable
                                   ? ` · ${t('time.billable')}`
                                   : ''}
+                                {e.entered_by_handle
+                                  ? ` · ${t('time.enteredBy')} @${e.entered_by_handle}`
+                                  : e.entered_by_kind
+                                    ? ` · ${t('time.enteredBy')} ${t('tasks.aiBadge')}`
+                                    : ''}
                               </span>
                             </li>
                           ))}

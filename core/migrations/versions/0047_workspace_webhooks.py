@@ -20,8 +20,8 @@ workspace event is about; ``issuer_profile_id`` becomes nullable, with a
 CHECK that only an invoice delivery may lack an entity and only a workspace
 one may lack an issuer.
 
-Revision ID: 0046
-Revises: 0045
+Revision ID: 0047
+Revises: 0046
 Create Date: 2026-12-03
 """
 
@@ -36,8 +36,8 @@ from alembic import op
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 
-revision: str = "0046"
-down_revision: str | None = "0045"
+revision: str = "0047"
+down_revision: str | None = "0046"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

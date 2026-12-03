@@ -2201,6 +2201,8 @@ export const it: Catalog = {
     entries: 'Voci',
     duration: 'Durata',
     billable: 'fatturabile',
+    // Who wrote a manual entry that is not the person's own (an assistant).
+    enteredBy: 'registrato da',
     report: 'Report',
     exportCsvAggregated: 'Esporta CSV (aggregato)',
     exportCsvAggregatedTip: 'Totali per gruppo (progetto / cliente / task / giorno) secondo i filtri correnti.',

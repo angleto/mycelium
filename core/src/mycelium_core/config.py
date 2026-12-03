@@ -245,7 +245,7 @@ class Settings(BaseSettings):
     sdi_dispatch_lease_seconds: int = 300
 
     # Signed outbound webhooks: invoice state changes (task 2c23e955,
-    # ADR-0047) and workspace task and note events (ADR-0089). One switch for
+    # ADR-0047) and workspace task and note events (ADR-0090). One switch for
     # both, because they share the outbox and the drain. Fail-closed: OFF by
     # default, so an unconfigured deploy never emits or delivers. Enabling
     # requires a worker restart (the delivery loop is registered at startup);

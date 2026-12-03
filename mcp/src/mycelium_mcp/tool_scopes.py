@@ -361,7 +361,7 @@ TOOL_SCOPES: dict[str, str | frozenset[str] | SurfaceGate | None] = {
     "list_time_entries": "time:read",
     "time_report": "time:read",
     "time_report_by_task": "time:read",
-    "add_time_entry": "time:write",
+    "add_time_entry": "time:log",
     "delete_time_entry": "time:write",
     "pause_timer": "time:write",
     "resume_timer": "time:write",

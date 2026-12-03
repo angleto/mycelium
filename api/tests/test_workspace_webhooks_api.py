@@ -1,4 +1,4 @@
-"""Workspace webhooks over HTTP (ADR-0089).
+"""Workspace webhooks over HTTP (ADR-0090).
 
 ``/webhook-endpoints``: the lifecycle, that a URL is never sent back beyond
 scheme and host, that an invoice endpoint is not reachable here, and that only

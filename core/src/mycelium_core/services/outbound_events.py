@@ -1,4 +1,4 @@
-"""Workspace events for signed webhooks (docs/adr/0089).
+"""Workspace events for signed webhooks (docs/adr/0090).
 
 The domain funnels call these after their write, in the same transaction:
 ``tasks.create_task``, ``tasks.set_state``, ``tasks.update_task`` when the
