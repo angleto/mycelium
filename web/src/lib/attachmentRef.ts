@@ -1,4 +1,5 @@
 import { authFetch } from '../api/client'
+import { attachmentBlob, servedInline } from './attachmentBlob'
 import type { ImageUploadParent } from './imageUpload'
 import { attachmentKind } from './attachmentKind'
 import {
@@ -127,11 +128,11 @@ export function attachmentMarkdownRef(att: {
 }
 
 // Extensions a browser can SAFELY render when an attachment link is opened
-// in a new tab. The tab navigates to a blob: object URL, which inherits the
-// app's origin — so an executable type (html, svg, xhtml) is deliberately
-// EXCLUDED to avoid stored-XSS, and downloaded instead. The backend's
-// inline-safe Content-Disposition allowlist mirrors this set. We key on the
-// filename extension because the markdown link only carries the name.
+// in a new tab. The markdown link only carries the name, so this set only
+// decides whether to open the tab up front (before the fetch, while the
+// click is still a user gesture). Whether the bytes render in it is the
+// server's call, read off the response by attachmentBlob: a name is not
+// evidence of what the bytes are.
 const PREVIEWABLE_EXT =
   /\.(pdf|png|jpe?g|jfif|gif|webp|bmp|ico|tiff?|avif|heic|heif|apng|mp3|wav|ogg|oga|opus|m4a|aac|flac|weba|mp4|m4v|webm|mov|ogv|txt|text|log|md|markdown|csv|tsv|json|yaml|yml|toml|ini)$/i
 
@@ -207,14 +208,21 @@ export async function openAttachment(
   href: string,
   filename?: string,
 ): Promise<void> {
-  const preview = isPreviewable(filename)
-  const tab = preview ? window.open('', '_blank') : null
+  // The tab is opened before the fetch, while the click still counts as a
+  // user gesture (a popup opened after an await is blocked). The name only
+  // guesses whether a preview is coming; the server decides it.
+  let tab = isPreviewable(filename) ? window.open('', '_blank') : null
   try {
     const res = await authFetch(href)
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    // blob() carries the response Content-Type, so the browser renders a
-    // PDF/image inline and falls back to a download for opaque types.
-    const url = URL.createObjectURL(await res.blob())
+    // A blob: URL runs in the app's origin, so it is rendered only when the
+    // server served the bytes inline, whatever the link's name says;
+    // anything else is retyped opaque and downloaded (see attachmentBlob).
+    if (tab && !servedInline(res)) {
+      tab.close()
+      tab = null
+    }
+    const url = URL.createObjectURL(await attachmentBlob(res))
     if (tab) {
       tab.location.href = url
     } else {

@@ -6,6 +6,7 @@ they sit here on ``/attachments/{id}``. Member-level, org-scoped via
 
 from __future__ import annotations
 
+import re
 import uuid
 from typing import Annotated
 from urllib.parse import quote
@@ -66,27 +67,47 @@ upload_file_field = Annotated[UploadFile, File()]
 
 
 # MIME types served ``inline`` (rendered in the browser) for preview;
-# everything else is offered as a download (``attachment``). Executable-in-
-# browser types are DELIBERATELY excluded: the download route is
-# same-origin, so an inline ``text/html`` / ``image/svg+xml`` would be a
-# stored-XSS vector (an uploaded .svg/.html opened directly could run script
-# in the app origin). Raster images, pdf, audio, video and non-html text are
-# safe to render inline. Paired with ``X-Content-Type-Options: nosniff`` on
-# the response so a text/plain body cannot be sniffed back into html.
-_INLINE_UNSAFE_MIME = frozenset({"image/svg+xml", "text/html", "application/xhtml+xml", "text/xml"})
+# everything else is offered as a download (``attachment``). An ALLOWLIST,
+# because the download route is same-origin and the SPA keeps a blob's type
+# only when this says ``inline`` (``web/src/lib/attachmentBlob.ts``): a type
+# rendered as a document in the app origin is a stored-XSS vector. The
+# previous denylist (html, xhtml, svg, text/xml) let ``text/xsl`` and any
+# ``*/*+xml`` through, and browsers render every XML type as a document,
+# where an XHTML ``<script>`` runs (found by review, 2026-12-02). Paired with
+# ``X-Content-Type-Options: nosniff`` on the response so a text/plain body
+# cannot be sniffed back into html. SVG stays a download: it is a document
+# when navigated to, even though an ``<img>`` would disarm it.
+_INLINE_SAFE_MIME = frozenset(
+    {
+        "application/pdf",
+        "image/png",
+        "image/jpeg",
+        "image/gif",
+        "image/webp",
+        "image/avif",
+        "image/bmp",
+        "image/apng",
+        "image/tiff",
+        "image/heic",
+        "image/heif",
+        "image/x-icon",
+        "image/vnd.microsoft.icon",
+        "text/plain",
+        "text/markdown",
+        "text/csv",
+        "text/tab-separated-values",
+    }
+)
+# Any audio or video subtype is played, never parsed as a document, unless
+# it carries a structured-syntax suffix: ``audio/x+xml`` is XML to a browser.
+_INLINE_SAFE_MEDIA = re.compile(r"(?:audio|video)/[a-z0-9][a-z0-9.-]*")
 
 
 def _is_inline_safe(mime_type: str) -> bool:
     m = mime_type.split(";", 1)[0].strip().lower()
-    if m in _INLINE_UNSAFE_MIME:
-        return False
-    if m.startswith(("image/", "audio/", "video/")):
-        return True
-    if m == "application/pdf":
-        return True
-    if m.startswith("text/"):
-        return True
-    return False
+    return m in _INLINE_SAFE_MIME or (
+        _INLINE_SAFE_MEDIA.fullmatch(m) is not None and "xml" not in m
+    )
 
 
 def _content_disposition(filename: str, mime_type: str) -> str:

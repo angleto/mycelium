@@ -7,6 +7,7 @@ import { attachmentMarkdownRef } from '../lib/attachmentRef'
 import { copyToClipboard } from '../lib/clipboard'
 import { downloadUrl } from '../lib/downloadFile'
 import { ImageViewer } from './ImageViewer'
+import { attachmentBlob } from '../lib/attachmentBlob'
 
 // Attachments on a note OR a task (exactly one parent). Binary
 // upload/download go through authFetch (raw, authenticated) since the
@@ -132,7 +133,7 @@ export function Attachments({
         const b = await authFetch(`/attachments/${r.id}/download`)
         if (!active) break
         if (b.ok) {
-          const u = URL.createObjectURL(await b.blob())
+          const u = URL.createObjectURL(await attachmentBlob(b))
           made.push(u)
           next[r.id] = u
         }
@@ -201,7 +202,7 @@ export function Attachments({
       })
       return
     }
-    const url = URL.createObjectURL(await res.blob())
+    const url = URL.createObjectURL(await attachmentBlob(res))
     setPreview({ kind, url, name: it.filename, owned: true })
   }
 
@@ -272,7 +273,7 @@ export function Attachments({
   async function onDownload(it: AttachmentMeta) {
     const res = await authFetch(`/attachments/${it.id}/download`)
     if (!res.ok) return
-    const u = URL.createObjectURL(await res.blob())
+    const u = URL.createObjectURL(await attachmentBlob(res))
     const a = document.createElement('a')
     a.href = u
     a.download = it.filename

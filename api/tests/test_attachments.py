@@ -367,6 +367,19 @@ from mycelium_api.routers.attachments import (  # noqa: E402
         ("text/html", False),
         ("application/xhtml+xml", False),
         ("text/xml", False),
+        # Found 2026-12-02 by a security review: the old denylist served
+        # these inline, and a browser renders any XML type as a document
+        # (an XHTML <script> in it runs). Observed failing that day.
+        ("text/xsl", False),
+        ("image/x+xml", False),
+        ("audio/x+xml", False),
+        ("video/x+xml", False),
+        ("application/xml", False),
+        ("text/javascript", False),
+        ("image/x-unknown", False),
+        ("image/webp", True),
+        ("audio/ogg", True),
+        ("video/webm", True),
         # opaque / unknown: download.
         ("application/octet-stream", False),
         ("application/zip", False),
