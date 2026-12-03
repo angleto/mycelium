@@ -131,11 +131,24 @@ def line(
     vat_nature: str | None = typer.Option(
         None, "--vat_nature", help="FatturaPA Natura (e.g. N2.2)."
     ),
+    expected_version: int | None = typer.Option(
+        None,
+        "--expected-version",
+        help="The invoice version you reviewed; omit to read the current one first.",
+    ),
 ) -> None:
-    """Add a line to a draft invoice."""
+    """Add a line to a draft invoice. A stale --expected-version is a 409
+    (somebody changed the invoice: re-read it and retry)."""
     with client() as c:
         iid = resolve_id(c, invoice_id, endpoint="/invoices", kind="invoice")
-        body: dict[str, object] = {"description": description, "unit_price": price, "quantity": qty}
+        if expected_version is None:
+            expected_version = int(get_json(c.get(f"/invoices/{iid}"))["version"])
+        body: dict[str, object] = {
+            "expected_version": expected_version,
+            "description": description,
+            "unit_price": price,
+            "quantity": qty,
+        }
         if vat is not None:
             body["vat_rate"] = vat
         if vat_nature:

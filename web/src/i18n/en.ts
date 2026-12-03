@@ -2698,6 +2698,8 @@ export const en = {
       connectors: 'Automated collections',
     },
     dryRunBadge: 'not sent: dry run',
+    conflict:
+      'This invoice was changed elsewhere since you opened it, so your change was not saved. The current version is shown: check it and redo the change.',
     nav: 'Invoices',
     title: 'Invoices I issue (electronic, SDI)',
     intro:

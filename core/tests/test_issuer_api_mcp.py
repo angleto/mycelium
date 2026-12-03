@@ -69,7 +69,14 @@ async def test_mcp_invoice_read_tools() -> None:
         city="Roma",
     )
     inv = await create_invoice(token, org, client_id)
-    await add_invoice_line(token, org, inv["id"], "consulting", 100.0)
+    await add_invoice_line(
+        token,
+        org,
+        inv["id"],
+        expected_version=inv["version"],
+        description="consulting",
+        unit_price=100.0,
+    )
     tx = await transmit_invoice(token, org, inv["id"])
     assert tx["state"] == "transmitted"
     inv_id = inv["id"]

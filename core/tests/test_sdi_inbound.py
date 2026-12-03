@@ -258,6 +258,7 @@ async def test_inbound_ingest_correlates_cross_org_and_marks_delivered(_coop: No
             org_id=org,
             actor_id=user,
             invoice_id=d.id,
+            expected_version=d.version,
             description="svc",
             unit_price=Decimal(100),
         )
@@ -338,6 +339,7 @@ async def test_inbound_lost_ack_reconciles_by_nome_file(_coop: None) -> None:
             org_id=org,
             actor_id=user,
             invoice_id=d.id,
+            expected_version=d.version,
             description="svc",
             unit_price=Decimal(100),
         )
@@ -404,6 +406,7 @@ async def _setup_transmitted_invoice(coop: None) -> str:
             org_id=org,
             actor_id=user,
             invoice_id=d.id,
+            expected_version=d.version,
             description="svc",
             unit_price=Decimal(100),
         )

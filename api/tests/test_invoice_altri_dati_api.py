@@ -74,16 +74,25 @@ async def test_altri_dati_http_surface() -> None:
         plain = await c.post(
             f"/invoices/{inv['id']}/lines",
             headers=h,
-            json={"description": "consulenza", "unit_price": "100.00", "quantity": "1"},
+            json={
+                "expected_version": inv["version"],
+                "description": "consulenza",
+                "unit_price": "100.00",
+                "quantity": "1",
+            },
         )
         assert plain.status_code == 200
         assert plain.json()["altri_dati"] == []
+        # Each write returns the invoice version it produced; the next one
+        # presents it.
+        v = plain.json()["invoice_version"]
 
         # A full block (all four elements) on create.
         created = await c.post(
             f"/invoices/{inv['id']}/lines",
             headers=h,
             json={
+                "expected_version": v,
                 "description": "documento commerciale",
                 "unit_price": "50.00",
                 "quantity": "1",
@@ -99,6 +108,7 @@ async def test_altri_dati_http_surface() -> None:
         )
         assert created.status_code == 200
         ln = created.json()
+        v = ln["invoice_version"]
         (blk,) = ln["altri_dati"]
         assert blk["tipo_dato"] == "N.DOC.COMM"
         assert blk["riferimento_testo"] == "DC-2026-0001"
@@ -126,10 +136,16 @@ async def test_altri_dati_http_surface() -> None:
         kept = await c.put(
             f"/invoices/{inv['id']}/lines/{ln['id']}",
             headers=h,
-            json={"description": "documento commerciale", "unit_price": "60.00", "quantity": "1"},
+            json={
+                "expected_version": v,
+                "description": "documento commerciale",
+                "unit_price": "60.00",
+                "quantity": "1",
+            },
         )
         assert kept.status_code == 200
         assert len(kept.json()["altri_dati"]) == 1
+        v = kept.json()["invoice_version"]
 
         # PUT of the line WITH altri_dati: the path the SPA takes when a
         # user edits an existing line and adds blocks there. The other
@@ -139,6 +155,7 @@ async def test_altri_dati_http_surface() -> None:
             f"/invoices/{inv['id']}/lines/{plain.json()['id']}",
             headers=h,
             json={
+                "expected_version": v,
                 "description": "consulenza",
                 "unit_price": "10.00",
                 "quantity": "1",
@@ -147,6 +164,7 @@ async def test_altri_dati_http_surface() -> None:
         )
         assert added.status_code == 200, added.text
         assert [b["tipo_dato"] for b in added.json()["altri_dati"]] == ["INTENTO"]
+        v = added.json()["invoice_version"]
         # ...and it survives a re-read, which is what the user checks.
         again = await c.get(f"/invoices/{inv['id']}/lines", headers=h)
         fresh = {r["id"]: r for r in again.json()}[plain.json()["id"]]
@@ -157,14 +175,19 @@ async def test_altri_dati_http_surface() -> None:
         rep = await c.put(
             f"/invoices/{inv['id']}/lines/{ln['id']}/altri-dati",
             headers=h,
+            params={"expected_version": v},
             json=[
                 {"tipo_dato": "INTENTO", "riferimento_testo": "08060120341234567-000001"},
                 {"tipo_dato": "NB3"},
             ],
         )
         assert rep.status_code == 200
-        assert [b["tipo_dato"] for b in rep.json()] == ["INTENTO", "NB3"]
-        assert rep.json()[1]["riferimento_testo"] is None
+        # The reply is the line with its new blocks and the new invoice version.
+        assert rep.json()["id"] == ln["id"]
+        assert [b["tipo_dato"] for b in rep.json()["altri_dati"]] == ["INTENTO", "NB3"]
+        assert rep.json()["altri_dati"][1]["riferimento_testo"] is None
+        assert rep.json()["invoice_version"] == v + 1
+        v = rep.json()["invoice_version"]
         got = await c.get(f"/invoices/{inv['id']}/lines/{ln['id']}/altri-dati", headers=h)
         assert got.status_code == 200
         assert [b["tipo_dato"] for b in got.json()] == ["INTENTO", "NB3"]
@@ -173,6 +196,7 @@ async def test_altri_dati_http_surface() -> None:
         bad_tipo = await c.put(
             f"/invoices/{inv['id']}/lines/{ln['id']}/altri-dati",
             headers=h,
+            params={"expected_version": v},
             json=[{"tipo_dato": "INTENTÒ"}],  # not Basic-Latin
         )
         assert bad_tipo.status_code == 400
@@ -180,6 +204,7 @@ async def test_altri_dati_http_surface() -> None:
         bad_numero = await c.put(
             f"/invoices/{inv['id']}/lines/{ln['id']}/altri-dati",
             headers=h,
+            params={"expected_version": v},
             json=[{"tipo_dato": "X", "riferimento_numero": "1.123456789"}],
         )
         assert bad_numero.status_code == 400
@@ -187,6 +212,7 @@ async def test_altri_dati_http_surface() -> None:
         too_long = await c.put(
             f"/invoices/{inv['id']}/lines/{ln['id']}/altri-dati",
             headers=h,
+            params={"expected_version": v},
             json=[{"tipo_dato": "ABCDEFGHIJK"}],
         )
         assert too_long.status_code == 422
@@ -203,24 +229,33 @@ async def test_altri_dati_http_surface() -> None:
             await c.get(f"/invoices/{inv['id']}/lines/{uuid.uuid4()}/altri-dati", headers=h)
         ).status_code == 404
 
-        # [] clears the set.
-        assert (
-            await c.put(f"/invoices/{inv['id']}/lines/{ln['id']}/altri-dati", headers=h, json=[])
-        ).json() == []
+        # [] clears the set. The refused writes above did not move the version.
+        cleared = await c.put(
+            f"/invoices/{inv['id']}/lines/{ln['id']}/altri-dati",
+            headers=h,
+            params={"expected_version": v},
+            json=[],
+        )
+        assert cleared.status_code == 200, cleared.text
+        assert cleared.json()["altri_dati"] == []
+        v = cleared.json()["invoice_version"]
 
         # Immutable after emission (ADR-0009): the edit is refused, the
         # read still works.
         keep = await c.put(
             f"/invoices/{inv['id']}/lines/{ln['id']}/altri-dati",
             headers=h,
+            params={"expected_version": v},
             json=[{"tipo_dato": "NB3"}],
         )
         assert keep.status_code == 200
+        v = keep.json()["invoice_version"]
         tx = await c.post(f"/invoices/{inv['id']}/transmit", headers=h, json={})
         assert tx.status_code == 200 and tx.json()["state"] == "transmitted"
         late = await c.put(
             f"/invoices/{inv['id']}/lines/{ln['id']}/altri-dati",
             headers=h,
+            params={"expected_version": tx.json()["version"]},
             json=[{"tipo_dato": "INTENTO"}],
         )
         assert late.status_code == 409

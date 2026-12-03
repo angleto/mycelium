@@ -31,6 +31,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mycelium_core.concurrency import raise_stale_version
 from mycelium_core.config import get_settings
 from mycelium_core.db import tenant_checkpoint, tenant_rollback
 from mycelium_core.errors import ConflictError, DomainError, NotFoundError
@@ -767,6 +768,56 @@ def _require_draft(inv: Invoice) -> None:
         raise ConflictError(MessageCode.INVOICE_NOT_DRAFT)
 
 
+async def _lock_draft(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    invoice_id: uuid.UUID,
+    expected_version: int,
+    include_deleted: bool = False,
+) -> Invoice:
+    """The single entry of every write to a draft: its header, its lines,
+    their AltriDatiGestionali, and its deletion. The invoice is the
+    aggregate, so a line edit is a write to the invoice and moves its
+    version; the caller bumps ``inv.version`` once the write is done.
+
+    The row is taken FOR UPDATE and the draft check runs UNDER that lock.
+    Before this funnel the line writes read the invoice without a lock:
+    a write racing ``transmit`` passed the draft check on a stale read,
+    queued on the foreign-key lock and completed after transmit's
+    pre-dispatch commit. Measured on 7678ad7c with transmit held at its
+    checkpoint: the invoice ended transmitted with 2 lines in the
+    database, 1 in the frozen XML, and a total that disagreed with the
+    XML (task 9ccc15e8). Locking also serialises two writes to one draft,
+    which used to collide on ``uq_invoice_lines`` as an IntegrityError.
+
+    ``expected_version`` is mandatory: a write that does not say which
+    version it was composed against is a blind write, and on a fiscal
+    document the last writer silently winning is the failure. A stale
+    one is refused with the current version (``raise_stale_version``),
+    so the caller re-reads instead of guessing. The draft check comes
+    first because "this is no longer a draft" is the truer answer when
+    both hold.
+
+    What this does not cover: the state transitions (transmit, mark_paid,
+    trash, restore, archive). They lock the row too, but take no expected
+    version, so whoever transmits does not state which version they
+    reviewed."""
+    inv = await get_invoice(
+        session,
+        org_id=org_id,
+        invoice_id=invoice_id,
+        for_update=True,
+        include_deleted=include_deleted,
+    )
+    _require_draft(inv)
+    await require_role(session, org_id, actor_id, Role.member)
+    if inv.version != expected_version:
+        raise_stale_version(inv.version)
+    return inv
+
+
 _SERIES_BASE_MAX = 8
 
 
@@ -928,18 +979,24 @@ async def update_draft(
     org_id: uuid.UUID,
     actor_id: uuid.UUID,
     invoice_id: uuid.UUID,
+    expected_version: int,
     values: dict[str, object],
     inherit_payment_defaults: bool = True,
 ) -> Invoice:
     """Edit invoice-level fields while the document is still a draft.
 
     After transmission the document is append-only (ADR-0009): the only
-    correction is a TD04 credit note. Mirrors ``transmit``/``mark_paid``
-    (direct mutation + version bump) rather than optimistic_update,
-    keeping parity with this module's conventions."""
-    inv = await get_invoice(session, org_id=org_id, invoice_id=invoice_id)
-    _require_draft(inv)
-    await require_role(session, org_id, actor_id, Role.member)
+    correction is a TD04 credit note. Goes through ``_lock_draft`` like
+    every other draft write, not through ``optimistic_update``: the
+    write recomputes totals from the lines, so it needs the row locked
+    for the whole transaction, not one conditional UPDATE."""
+    inv = await _lock_draft(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        invoice_id=invoice_id,
+        expected_version=expected_version,
+    )
     unknown = set(values) - _DRAFT_UPDATABLE
     if unknown:
         raise DomainError(MessageCode.DOMAIN_ERROR, detail=", ".join(sorted(unknown)))
@@ -1014,6 +1071,7 @@ async def add_line(
     org_id: uuid.UUID,
     actor_id: uuid.UUID,
     invoice_id: uuid.UUID,
+    expected_version: int,
     description: str,
     unit_price: Decimal,
     quantity: Decimal = Decimal(1),
@@ -1021,16 +1079,24 @@ async def add_line(
     vat_nature: str | None = None,
     altri_dati: Sequence[AltriDatiBlock] | None = None,
 ) -> InvoiceLine:
-    inv = await get_invoice(session, org_id=org_id, invoice_id=invoice_id)
-    _require_draft(inv)
-    await require_role(session, org_id, actor_id, Role.member)
+    """Append a line. The invoice's new version is on the invoice row
+    (``get_invoice``), which the caller needs for its next write."""
+    inv = await _lock_draft(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        invoice_id=invoice_id,
+        expected_version=expected_version,
+    )
     # Validated before the line row exists: a malformed block must not
     # leave a half-created line behind (FatturaPA 2.2.1.16).
     validated = _validate_altri_dati(altri_dati or ())
     issuer = await _resolve_issuer(session, org_id=org_id, inv=inv)
     vat_rate, vat_nature = _resolve_line_tax(issuer, vat_rate, vat_nature)
     # max(line_no)+1, not count+1: deletions leave gaps and count+1
-    # would collide with the uq_invoice_lines (invoice_id, line_no).
+    # would collide with the uq_invoice_lines (invoice_id, line_no). Read
+    # under the invoice lock, so two concurrent appends cannot both see
+    # the same max.
     next_no = (
         await session.execute(
             select(func.coalesce(func.max(InvoiceLine.line_no), 0)).where(
@@ -1053,6 +1119,8 @@ async def add_line(
     if altri_dati is not None:
         await _write_altri_dati(session, org_id=org_id, line_id=line.id, blocks=validated)
     await _persist_totals(session, org_id=org_id, inv=inv)
+    inv.version += 1
+    await session.flush()
     return line
 
 
@@ -1063,6 +1131,7 @@ async def update_line(
     actor_id: uuid.UUID,
     invoice_id: uuid.UUID,
     line_id: uuid.UUID,
+    expected_version: int,
     description: str,
     unit_price: Decimal,
     quantity: Decimal,
@@ -1074,9 +1143,13 @@ async def update_line(
     leaves the line's AltriDatiGestionali untouched (so a caller that
     only fixes a price cannot silently drop them), while an explicit
     sequence REPLACES the set -- ``[]`` clears it."""
-    inv = await get_invoice(session, org_id=org_id, invoice_id=invoice_id)
-    _require_draft(inv)
-    await require_role(session, org_id, actor_id, Role.member)
+    inv = await _lock_draft(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        invoice_id=invoice_id,
+        expected_version=expected_version,
+    )
     validated = _validate_altri_dati(altri_dati or ())
     line = await get_line(session, org_id=org_id, invoice_id=invoice_id, line_id=line_id)
     issuer = await _resolve_issuer(session, org_id=org_id, inv=inv)
@@ -1090,6 +1163,8 @@ async def update_line(
     if altri_dati is not None:
         await _write_altri_dati(session, org_id=org_id, line_id=line.id, blocks=validated)
     await _persist_totals(session, org_id=org_id, inv=inv)
+    inv.version += 1
+    await session.flush()
     return line
 
 
@@ -1100,10 +1175,17 @@ async def delete_line(
     actor_id: uuid.UUID,
     invoice_id: uuid.UUID,
     line_id: uuid.UUID,
-) -> None:
-    inv = await get_invoice(session, org_id=org_id, invoice_id=invoice_id)
-    _require_draft(inv)
-    await require_role(session, org_id, actor_id, Role.member)
+    expected_version: int,
+) -> Invoice:
+    """Remove a line and renumber the rest. Returns the invoice, whose
+    totals and version the caller's next write depends on."""
+    inv = await _lock_draft(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        invoice_id=invoice_id,
+        expected_version=expected_version,
+    )
     # Presence check only: the line's AltriDatiGestionali rows go with it
     # (FK ON DELETE CASCADE, migration 0088).
     await get_line(session, org_id=org_id, invoice_id=invoice_id, line_id=line_id)
@@ -1128,6 +1210,9 @@ async def delete_line(
             ln.line_no = idx
     await session.flush()
     await _persist_totals(session, org_id=org_id, inv=inv)
+    inv.version += 1
+    await session.flush()
+    return inv
 
 
 async def list_lines(
@@ -1461,18 +1546,27 @@ async def replace_line_altri_dati(
     actor_id: uuid.UUID,
     invoice_id: uuid.UUID,
     line_id: uuid.UUID,
+    expected_version: int,
     blocks: Sequence[AltriDatiBlock],
 ) -> list[InvoiceLineAltriDati]:
     """Set a line's AltriDatiGestionali to exactly ``blocks`` (an empty
     sequence clears them). Draft-only, like every other line edit: after
     emission the document is append-only (ADR-0009) and its XML is frozen
-    (ADR-0046), so a later change here could not reach what was sent."""
-    inv = await get_invoice(session, org_id=org_id, invoice_id=invoice_id)
-    _require_draft(inv)
-    await require_role(session, org_id, actor_id, Role.member)
+    (ADR-0046), so a later change here could not reach what was sent.
+    The blocks are emitted in the XML, so this is a write to the invoice
+    and moves its version, though no total changes."""
+    inv = await _lock_draft(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        invoice_id=invoice_id,
+        expected_version=expected_version,
+    )
     validated = _validate_altri_dati(blocks)
     line = await get_line(session, org_id=org_id, invoice_id=invoice_id, line_id=line_id)
     await _write_altri_dati(session, org_id=org_id, line_id=line.id, blocks=validated)
+    inv.version += 1
+    await session.flush()
     return await list_line_altri_dati(session, org_id=org_id, line_id=line.id)
 
 
@@ -1482,13 +1576,21 @@ async def delete_draft(
     org_id: uuid.UUID,
     actor_id: uuid.UUID,
     invoice_id: uuid.UUID,
+    expected_version: int,
 ) -> None:
     # Permanent (hard) delete, only for drafts. Reachable on a trashed
     # draft too (the "delete permanently" action in the recycle bin), so
     # include_deleted is set; a transmitted invoice can never be purged.
-    inv = await get_invoice(session, org_id=org_id, invoice_id=invoice_id, include_deleted=True)
-    _require_draft(inv)
-    await require_role(session, org_id, actor_id, Role.member)
+    # Versioned like every draft write: deleting a draft somebody edited
+    # after you read it destroys work you never saw.
+    await _lock_draft(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        invoice_id=invoice_id,
+        expected_version=expected_version,
+        include_deleted=True,
+    )
     await session.execute(delete(Invoice).where(Invoice.id == invoice_id))
     await session.flush()
     await audit.log(
@@ -2327,11 +2429,15 @@ async def create_credit_note(
         parent_invoice_id=parent.id,
     )
     for ln in await list_lines(session, org_id=org_id, invoice_id=parent.id):
+        # The note was created in this transaction and nobody else can see
+        # it yet; its version is the one just read, and each append moves
+        # it on the same object.
         await add_line(
             session,
             org_id=org_id,
             actor_id=actor_id,
             invoice_id=note.id,
+            expected_version=note.version,
             description=ln.description,
             unit_price=ln.unit_price,
             quantity=ln.quantity,

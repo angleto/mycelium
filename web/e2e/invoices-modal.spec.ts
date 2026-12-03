@@ -77,7 +77,12 @@ async function seedInvoice(): Promise<void> {
   ).json()
   await ctx.post(`/invoices/${inv.id}/lines`, {
     headers,
-    data: { description: 'Consulenza E2E', unit_price: '1000.00', quantity: '1' },
+    data: {
+      expected_version: inv.version,
+      description: 'Consulenza E2E',
+      unit_price: '1000.00',
+      quantity: '1',
+    },
   })
   await ctx.dispose()
 }

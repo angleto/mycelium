@@ -9,7 +9,7 @@ import {
 } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { api, authFetch, errMessage, workspaceHeader } from '../api/client'
+import { api, authFetch, errCode, errMessage, workspaceHeader } from '../api/client'
 import { useSession } from '../auth/useSession'
 import { periodRange, type Period } from '../lib/period'
 import { PeriodPicker } from '../components/PeriodPicker'
@@ -766,6 +766,21 @@ export function InvoicesRoute() {
     await loadList()
   }
 
+  // A refused write to the open draft. A stale version means somebody
+  // else's write landed first: the fix is to show the current invoice, and
+  // the message says why the change is gone. Branch on the code, not on
+  // the 409: "no longer a draft" is a 409 too and reloading is not its
+  // answer. Reload BEFORE setting the message, because openInvoice clears
+  // the error line.
+  async function writeRefused(error: unknown) {
+    if (errCode(error) === 'concurrency.stale_version') {
+      await reloadSel()
+      setErr(t('invoices.conflict'))
+      return
+    }
+    setErr(errMessage(error))
+  }
+
   // Override the per-(issuer, series, year) counter so the next number
   // allocated for this client/year is N. Used when the user has
   // already emitted invoice #N elsewhere and wants Mycelium to continue
@@ -836,6 +851,9 @@ export function InvoicesRoute() {
     const { error } = await api.PATCH('/invoices/{invoice_id}', {
       params: { header: workspaceHeader(), path: { invoice_id: sel.id } },
       body: {
+        // The version this form was loaded from: an edit made elsewhere
+        // since is a 409 shown to the user, never silently overwritten.
+        expected_version: sel.version,
         series: dSeries,
         purpose: dCausale || null,
         notes: dNotes || null,
@@ -848,7 +866,7 @@ export function InvoicesRoute() {
       },
     })
     if (error) {
-      setErr(errMessage(error))
+      await writeRefused(error)
       return
     }
     setMsg(t('invoices.saved'))
@@ -863,6 +881,7 @@ export function InvoicesRoute() {
     const { error } = await api.POST('/invoices/{invoice_id}/lines', {
       params: { header: workspaceHeader(), path: { invoice_id: sel.id } },
       body: {
+        expected_version: sel.version,
         description: lAdd.description,
         unit_price: parseDec(lAdd.unit_price),
         quantity: parseDec(lAdd.quantity),
@@ -873,7 +892,7 @@ export function InvoicesRoute() {
       },
     })
     if (error) {
-      setErr(errMessage(error))
+      await writeRefused(error)
       return
     }
     setLAdd(blankLine(!!preview?.is_forfettario))
@@ -886,6 +905,7 @@ export function InvoicesRoute() {
     const { error } = await api.PUT('/invoices/{invoice_id}/lines/{line_id}', {
       params: { header: workspaceHeader(), path: { invoice_id: sel.id, line_id: id } },
       body: {
+        expected_version: sel.version,
         description: lEdit.description,
         unit_price: parseDec(lEdit.unit_price),
         quantity: parseDec(lEdit.quantity),
@@ -899,7 +919,7 @@ export function InvoicesRoute() {
       },
     })
     if (error) {
-      setErr(errMessage(error))
+      await writeRefused(error)
       return
     }
     setLEditId(null)
@@ -910,10 +930,14 @@ export function InvoicesRoute() {
     if (!sel) return
     setErr(null)
     const { error } = await api.DELETE('/invoices/{invoice_id}/lines/{line_id}', {
-      params: { header: workspaceHeader(), path: { invoice_id: sel.id, line_id: id } },
+      params: {
+        header: workspaceHeader(),
+        path: { invoice_id: sel.id, line_id: id },
+        query: { expected_version: sel.version },
+      },
     })
     if (error) {
-      setErr(errMessage(error))
+      await writeRefused(error)
       return
     }
     await reloadSel()
@@ -973,6 +997,10 @@ export function InvoicesRoute() {
     const clientRate =
       client?.hourly_rate != null ? Number(client.hourly_rate) : null
     const picked = triRows.filter((r) => r.key && triSel.has(r.key))
+    // Each append moves the invoice's version; the next one presents the
+    // version the previous reply carried, so a batch stays one chain and
+    // an edit landing elsewhere mid-batch stops it with a 409.
+    let version = sel.version
     for (const r of picked) {
       // Time is rounded to the nearest minute before billing: the timer
       // has second-level resolution, so a "1 hour" entry can come out
@@ -991,9 +1019,10 @@ export function InvoicesRoute() {
       // notices and sets it on the line manually — a derived rate from
       // a misconfigured client would silently invent a wrong value.
       const rate = clientRate ?? 0
-      const { error } = await api.POST('/invoices/{invoice_id}/lines', {
+      const { data, error } = await api.POST('/invoices/{invoice_id}/lines', {
         params: { header: workspaceHeader(), path: { invoice_id: sel.id } },
         body: {
+          expected_version: version,
           description: r.label ?? 'Time',
           quantity: hours,
           unit_price: rate,
@@ -1001,10 +1030,18 @@ export function InvoicesRoute() {
           ...(forfettario ? { vat_nature: 'N2.2' } : {}),
         },
       })
-      if (error) {
-        setErr(errMessage(error))
+      if (error || !data) {
+        // The lines already added are real, so the view reloads either way,
+        // and the message is set after the reload (which clears it).
+        if (errCode(error) === 'concurrency.stale_version') {
+          await writeRefused(error)
+        } else {
+          await reloadSel()
+          setErr(errMessage(error))
+        }
         return
       }
+      version = data.invoice_version
     }
     setTriRows([])
     setTriSel(new Set())
@@ -1018,6 +1055,13 @@ export function InvoicesRoute() {
     setMsg(null)
     const { error } = await p
     if (error) {
+      // The list row was stale: show the current list rather than leave
+      // the person retrying a version that no longer exists.
+      if (errCode(error) === 'concurrency.stale_version') {
+        await loadList()
+        setErr(t('invoices.conflict'))
+        return
+      }
       setErr(errMessage(error))
       return
     }
@@ -1039,10 +1083,14 @@ export function InvoicesRoute() {
     return act(call)
   }
 
-  function deletePermanent(id: string) {
+  function deletePermanent(id: string, version: number) {
     return act(
       api.DELETE('/invoices/{invoice_id}', {
-        params: { header: workspaceHeader(), path: { invoice_id: id } },
+        params: {
+          header: workspaceHeader(),
+          path: { invoice_id: id },
+          query: { expected_version: version },
+        },
       }),
       t('invoices.confirmDeletePermanent'),
     )
@@ -1372,7 +1420,7 @@ export function InvoicesRoute() {
                     <button
                       type="button"
                       className="btn--sm btn--danger"
-                      onClick={() => void deletePermanent(i.id)}
+                      onClick={() => void deletePermanent(i.id, i.version)}
                     >
                       {t('invoices.deletePermanent')}
                     </button>
@@ -1454,6 +1502,16 @@ export function InvoicesRoute() {
             </button>
           </div>
           <div className="modal__body">
+          {/* The page's own error line sits under this dialog, so a write
+              refused while the invoice is open (a stale version after
+              somebody else's edit, a validation error) would be invisible.
+              Seen in the e2e for task 9ccc15e8: the 409 arrived and the
+              dialog showed nothing. */}
+          {err && (
+            <p className="err" role="alert">
+              {err}
+            </p>
+          )}
           <p className="hint">
             {isDraft ? t('invoices.draftEditable') : t('invoices.emitted')}
           </p>
