@@ -50,6 +50,10 @@ manual entries, corrections and deletions are the person's, an agent's own
 entries included: a model writing past intervals into a person's billable
 time is the one kind of entry nobody can check afterwards.
 
+Amended by ADR-0089 (2026-12-03): manual entries are no longer the person's
+alone. An assistant granted `time:log` adds a finished entry to the person's
+time, and the entry records who wrote it.
+
 The person's own controls see only the person's own timers. `stop_timer`
 with a task, the serial timer, `GET /time/running` and
 `list_running_timers` ignore every entry with a worker, so an agent timing

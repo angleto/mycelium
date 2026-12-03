@@ -678,7 +678,7 @@ ROUTE_SCOPES: dict[tuple[str, str], object] = {
     ("POST", "/telegram/webhook/{secret}"): PUBLIC,
     # --- time_tracking ---
     ("GET", "/time/entries"): "time:read",
-    ("POST", "/time/entries"): "time:write",
+    ("POST", "/time/entries"): "time:log",
     ("GET", "/time/entries.csv"): "time:read",
     ("GET", "/time/entries/{entry_id}"): "time:read",
     ("PATCH", "/time/entries/{entry_id}"): "time:write",

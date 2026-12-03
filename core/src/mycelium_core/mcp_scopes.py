@@ -119,6 +119,16 @@ SCOPE_CATALOG: tuple[ScopeDef, ...] = (
         "Upload attachments",
         "Upload files to tasks or notes. The bytes leave the workspace boundary on read.",
     ),
+    ScopeDef(
+        "time:log",
+        "danger",
+        "Log the person's time",
+        "Add a finished time entry to the person's own time (a call or a "
+        "meeting the agent measured, for example from its recording). The "
+        "entry is billed as the person's and shows which assistant wrote it; "
+        "correcting or deleting it stays the person's. Danger because it "
+        "adds billable hours to a client.",
+    ),
     # ``workflows:write`` was retired (migration 0029): writing a workflow is
     # a person's act, because it decides where an agent's work needs another
     # worker's check, so no grant can reach it. Moving one task between

@@ -15,8 +15,10 @@ the one serial caller, keeps one running serial timer, and starting another
 stops it. Every other caller is a model or the server, never serial with
 the person: it times as the worker it works as, one running timer per
 worker, beside the person's and beside other agents'. It cannot touch an
-entry of the person's, does not pause, and writes no interval of its own:
-pausing, manual entries and corrections are the person's.
+entry of the person's and does not pause: pausing, corrections and deletions
+are the person's. A model may add a finished entry to the person's time
+(docs/adr/0089), which records who wrote it; the surfaces let only an
+assistant granted ``time:log`` reach that call.
 """
 
 from __future__ import annotations
@@ -41,6 +43,7 @@ from mycelium_core.i18n import MessageCode
 from mycelium_core.models.agent_session import AgentSession
 from mycelium_core.models.agent_worker import AgentWorker
 from mycelium_core.models.client_profile import ClientProfile
+from mycelium_core.models.identity import Identity
 from mycelium_core.models.membership import Role
 from mycelium_core.models.note import Note
 from mycelium_core.models.project_profile import ProjectProfile
@@ -49,6 +52,7 @@ from mycelium_core.models.task import ExecKind, Task
 from mycelium_core.models.task_tag import TaskTag
 from mycelium_core.models.time_entry import TimeEntry, TimeSource
 from mycelium_core.models.user import User
+from mycelium_core.services import agent_workers as workers_svc
 from mycelium_core.services import audit
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import note_links as note_links_svc
@@ -284,13 +288,36 @@ async def _timer_worker(
 
 
 async def _person_only(session: AsyncSession) -> None:
-    """Pausing, manual entries, corrections and deletions are a person's.
+    """Pausing, corrections and deletions are a person's.
     An agent does not pause: a paused entry keeps only its active total, so
-    its interval could not be told apart from a gap. And a model writing an
-    interval into a person's billable time is the one kind of entry nobody
-    can check afterwards, whether it writes a new one or moves an old one."""
+    its interval could not be told apart from a gap. And a model moving an
+    interval of the person's billable time leaves nothing to check it
+    against. A model adding a finished entry is the one exception, and it
+    is recorded as the writer (``_writer``, docs/adr/0089)."""
     if not (await caller_svc.current(session)).is_person:
         raise ForbiddenError(MessageCode.AGENT_PERSON_ONLY)
+
+
+async def _writer(
+    session: AsyncSession, *, org_id: uuid.UUID
+) -> tuple[str | None, uuid.UUID | None]:
+    """Who is writing a manual entry into the person's time (docs/adr/0089).
+
+    ``(None, None)`` for the person. A model (an agent, or a person's words
+    turned into calls) writes it as the person's time and is recorded: its
+    credential kind, and its assistant's identity when the credential is
+    bound to one. The server itself has no reason to write past time and is
+    refused. Which models may reach this call is the surface's decision (the
+    ``time:log`` grant); this is what the entry says about who wrote it."""
+    caller = await caller_svc.current(session)
+    if caller.is_person:
+        return None, None
+    if not caller.is_model:
+        raise ForbiddenError(MessageCode.AGENT_PERSON_ONLY)
+    identity = await workers_svc.assistant_identity(
+        session, org_id=org_id, token_id=caller.token_id
+    )
+    return caller.kind, identity
 
 
 async def _stop_entry(
@@ -605,7 +632,7 @@ async def add_manual_entry(
     note_id: uuid.UUID | None = None,
 ) -> TimeEntry:
     await require_role(session, org_id, actor_id, Role.member)
-    await _person_only(session)
+    entered_by_kind, entered_by = await _writer(session, org_id=org_id)
     task_id = await _resolve_billing_task(session, org_id=org_id, task_id=task_id, note_id=note_id)
     task = await get_task(session, org_id=org_id, task_id=task_id)
     if ended_at is not None:
@@ -637,6 +664,8 @@ async def add_manual_entry(
         currency=currency,
         memo=memo,
         note_id=note_id,
+        entered_by_kind=entered_by_kind,
+        entered_by=entered_by,
     )
     session.add(entry)
     await session.flush()
@@ -1454,6 +1483,22 @@ async def resolve_note_titles(
         nid: title
         for nid, title in (
             await session.execute(select(Note.id, Note.title).where(Note.id.in_(ids)))
+        ).all()
+    }
+
+
+async def resolve_writer_handles(
+    session: AsyncSession, identity_ids: Sequence[uuid.UUID | None]
+) -> dict[uuid.UUID, str]:
+    """Batched identity -> handle for the assistants that wrote entries
+    (docs/adr/0089), so a list shows who wrote each one without N+1."""
+    ids = list({i for i in identity_ids if i is not None})
+    if not ids:
+        return {}
+    return {
+        iid: handle
+        for iid, handle in (
+            await session.execute(select(Identity.id, Identity.handle).where(Identity.id.in_(ids)))
         ).all()
     }
 
