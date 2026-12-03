@@ -7483,12 +7483,12 @@ async def upload_attachment_instructions(
 ) -> dict[str, Any]:
     """Stream a huge file (GB, DICOM, MRI) as attachment; needs s3 and a personal access token.
 
-    Not the default path for an agent. ``upload_attachment_capability``
-    uploads any local file with a single-use token minted from the caller's
-    session (no personal access token of its own), up to the
-    workspace attachment cap; this recipe exists for files past that cap,
-    on a deployment with the s3 backend, run by a caller that already holds
-    a personal access token to put in ``$MYCELIUM_TOKEN``.
+    Not the path for an agent. ``upload_attachment_capability`` uploads any
+    local file with a single-use token minted from the caller's session (no
+    personal access token of its own), and on the s3 backend it streams to
+    this same route, so it already takes files past the buffered cap. This
+    recipe remains for a caller that already holds a personal access token
+    to put in ``$MYCELIUM_TOKEN`` and wants a curl that does not expire.
 
     ``upload_attachment`` carries the bytes as base64 inside the tool
     call, so a large file blows the context budget (a few MB of base64 is
@@ -7961,6 +7961,50 @@ def _curl_form_file(path: str | None) -> str:
     return shlex.quote(form)
 
 
+_COMPRESSION_MIME = {
+    "gzip": "application/gzip",
+    "bzip2": "application/x-bzip2",
+    "xz": "application/x-xz",
+    "br": "application/x-brotli",
+    "compress": "application/x-compress",
+}
+
+
+def _curl_stream_file(path: str | None) -> tuple[str, str, str]:
+    """``(filename query value, content type, upload argument)`` of a raw-body
+    streaming upload, each safe where it lands.
+
+    The file name is percent-encoded with nothing kept, so it cannot close the
+    single-quoted URL it sits in. The upload is ``--upload-file`` with
+    ``-X POST`` rather than ``--data-binary @``, because curl reads a
+    ``--data-binary`` file whole into memory before sending, and these are the
+    files too large for the buffered route. The path is user data reaching a
+    shell, so it goes through ``shlex.quote``; and then curl itself, which
+    expands ``[]`` and ``{}`` in an upload path (measured with curl 8.14:
+    ``a{b,c}.mp3`` uploaded ``ab.mp3`` and ``ac.mp3``), hence ``--globoff``. The server stores the
+    ``Content-Type`` it is given without sniffing (a stream has nothing to
+    sniff), so the type is guessed from the extension here, falling back to
+    ``application/octet-stream``."""
+    import mimetypes
+    import os
+    import shlex
+    from urllib.parse import quote
+
+    if path is None:
+        return "<file-name>", "application/octet-stream", "--globoff --upload-file '<path-to-file>'"
+    name = os.path.basename(path) or "file"
+    mime, enc = mimetypes.guess_type(path)
+    if enc is not None:
+        # ``rec.mp3.gz`` guesses as audio/mpeg with encoding gzip: the bytes
+        # sent are the compressed ones, so they are labelled as such.
+        mime = _COMPRESSION_MIME.get(enc, "application/octet-stream")
+    return (
+        quote(name, safe=""),
+        mime or "application/octet-stream",
+        f"--globoff --upload-file {shlex.quote(path)}",
+    )
+
+
 @mcp.tool()
 async def upload_attachment_capability(
     token: str,
@@ -7973,26 +8017,32 @@ async def upload_attachment_capability(
     """Upload a file (PDF, image, any type) from disk to a note or task: the default way to attach.
 
     Mints one single-use capability token per file, from the caller's own
-    authenticated session, and returns for each a ready multipart ``curl``
-    that carries it. The upload is authenticated like every other call; what
-    the caller does not need is a personal access token of its own, nor an
+    authenticated session, and returns for each a ready ``curl`` that
+    carries it. The upload is authenticated like every other call; what the
+    caller does not need is a personal access token of its own, nor an
     ``X-Workspace-Id`` (the org is baked into the token). The bytes never
     pass through the conversation, so they cost no model tokens. The
     symmetric counterpart of ``download_attachment_capability``.
 
     ``parent_kind`` is ``"task"`` or ``"note"``; ``parent_id`` its id.
     ``files`` lists the local paths to upload, up to twenty per call, and
-    each ``curl`` comes back with its path and content type filled in; omit
-    it for a single upload with a ``<path-to-file>`` placeholder. Each token
-    is scoped to ``attachment:write`` on that parent, consumed on its first
-    successful upload, and expires in ``ttl_seconds`` (default 300, at most
-    3600). The upload answers with the attachment JSON, including
-    ``markdown_ref`` to paste into a description or a note body.
-    Backend-agnostic: it lands on the default ``pg`` store, no S3 needed. If
-    the Mycelium CLI is installed, ``mycelium task attach add <id> FILE...``
-    (or ``mycelium note attach add``) does the whole round without minting
-    anything, and prints the ``markdown_ref`` of each file."""
+    each ``curl`` comes back with its path, name and content type filled in;
+    omit it for a single upload with placeholders. Each token is scoped to
+    ``attachment:write`` on that parent, spent by its first successful
+    upload, and expires in ``ttl_seconds`` (default 300, at most 3600). The
+    upload answers with the attachment JSON, including ``markdown_ref`` to
+    paste into a description or a note body.
+
+    The route follows the deployment, and ``max_bytes`` says what it takes:
+    on a store that streams (s3) the curl streams the raw file to
+    ``/attachments/stream`` and the limit is the streaming one (hundreds of
+    MB: long recordings, scans); on the default ``pg`` store it is a
+    multipart POST to the parent's attachments route, limited by the
+    workspace's buffered cap. If the Mycelium CLI is installed,
+    ``mycelium task attach add <id> FILE...`` (or ``mycelium note attach
+    add``) uploads without minting anything, multipart only."""
     from mycelium_core.config import get_settings
+    from mycelium_core.services import attachments as att_svc
     from mycelium_core.services import capability_tokens as cap_svc
 
     kind = parent_kind.strip().lower()
@@ -8009,10 +8059,15 @@ async def upload_attachment_capability(
     targets: list[str | None] = list(files) if files is not None else [None]
     settings = get_settings()
     base = settings.frontend_base_url.rstrip("/")
+    streams = att_svc.streaming_store() is not None
     collection = "notes" if kind == "note" else "tasks"
-    url = f"{base}/api/{collection}/{pid}/attachments"
+    multipart_url = f"{base}/api/{collection}/{pid}/attachments"
     uploads: list[dict[str, Any]] = []
     async with _tenant(token, org_id) as (session, org, user):
+        if streams:
+            max_bytes = settings.attachment_stream_max_bytes
+        else:
+            max_bytes = await att_svc.effective_max_bytes(session, org)
         for path in targets:
             grant = await cap_svc.mint(
                 session,
@@ -8024,30 +8079,51 @@ async def upload_attachment_capability(
                 ttl_seconds=ttl_seconds,
             )
             auth = f"Bearer {grant.raw}"
+            if streams:
+                name, mime, upload_arg = _curl_stream_file(path)
+                url = f"{base}/api/attachments/stream?filename={name}&{kind}_id={pid}"
+                headers = {"Authorization": auth, "Content-Type": mime}
+                curl = (
+                    f"curl -fsS -X POST '{url}' \\\n"
+                    f"  -H 'Authorization: {auth}' \\\n"
+                    f"  -H 'Content-Type: {mime}' \\\n"
+                    f"  {upload_arg}"
+                )
+            else:
+                url = multipart_url
+                headers = {"Authorization": auth}
+                curl = (
+                    f"curl -fsS -X POST '{url}' \\\n"
+                    f"  -H 'Authorization: {auth}' \\\n"
+                    f"  -F {_curl_form_file(path)}"
+                )
             uploads.append(
                 {
                     "file": path,
                     "endpoint": url,
                     "method": "POST",
-                    "curl": (
-                        f"curl -fsS -X POST '{url}' \\\n"
-                        f"  -H 'Authorization: {auth}' \\\n"
-                        f"  -F {_curl_form_file(path)}"
-                    ),
-                    "headers": {"Authorization": auth},
+                    "curl": curl,
+                    "headers": headers,
                     "expires_at": grant.expires_at.isoformat(),
                 }
             )
+    if streams:
+        how = (
+            "Run each curl once: it streams the raw file (not multipart) to the "
+            "attachments stream route, which never buffers it. "
+        )
+    else:
+        how = "Run each curl once: multipart/form-data upload (field 'file'). "
     return {
         "uploads": uploads,
-        "max_bytes": settings.attachment_max_bytes,
+        "max_bytes": max_bytes,
         "notes": (
-            "Run each curl once: multipart/form-data upload (field 'file'), the "
-            "Authorization header carries a single-use attachment:write "
-            "capability scoped to this " + kind + ", consumed on first success. "
-            "No PAT and no X-Workspace-Id. The response is the attachment JSON; "
-            "its markdown_ref is ready to paste. Works on the default pg store; "
-            "no S3 needed. The bytes never pass through the conversation."
+            how + "The Authorization header carries a single-use attachment:write "
+            "capability scoped to this " + kind + ", spent by the first successful "
+            "upload; a failed upload leaves it usable until it expires. No PAT and "
+            "no X-Workspace-Id. The response is the attachment JSON; its "
+            "markdown_ref is ready to paste. The bytes never pass through the "
+            "conversation."
         ),
     }
 

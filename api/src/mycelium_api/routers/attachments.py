@@ -12,9 +12,14 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile, status
 
-from mycelium_api.deps import TenantCtx, attachment_read_ctx, tenant_ctx
+from mycelium_api.deps import (
+    TenantCtx,
+    attachment_read_ctx,
+    attachment_stream_write_ctx,
+    tenant_ctx,
+)
 from mycelium_api.schemas import AttachmentCapabilityIn, AttachmentCapabilityOut, AttachmentOut
-from mycelium_core.errors import DomainError
+from mycelium_core.errors import AuthError, DomainError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.attachment import Attachment
 from mycelium_core.services import attachments as svc
@@ -102,20 +107,36 @@ def _content_disposition(filename: str, mime_type: str) -> str:
 @router.post("/stream", status_code=status.HTTP_201_CREATED)
 async def stream_attachment(
     request: Request,
-    ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
+    ctx: Annotated[TenantCtx, Depends(attachment_stream_write_ctx, scope="function")],
     filename: Annotated[str, Query(min_length=1, max_length=255)],
     note_id: Annotated[uuid.UUID | None, Query()] = None,
     task_id: Annotated[uuid.UUID | None, Query()] = None,
 ) -> AttachmentOut:
-    """Token-free large-file upload. The raw request body is streamed
-    straight through the backend gateway to the object store, chunk by
-    chunk: the whole file is never buffered in memory, never written to
-    local disk, and S3 is never exposed to the client (medical data, the
-    gateway model). The bytes ride the HTTP body, not an MCP tool
-    argument, so the upload costs zero tokens. Requires the s3 attachment
-    backend (``ATTACHMENT_STREAM_UNSUPPORTED`` otherwise). Exactly one
-    parent (``note_id`` xor ``task_id``) must be given; the file name is
-    a query param and the mime type the request ``Content-Type``."""
+    """Large-file upload. The raw request body is streamed straight
+    through the backend gateway to the object store, chunk by chunk: the
+    whole file is never buffered in memory, never written to local disk,
+    and S3 is never exposed to the client (medical data, the gateway
+    model). The bytes ride the HTTP body, not an MCP tool argument, so the
+    upload costs zero tokens. Requires the s3 attachment backend
+    (``ATTACHMENT_STREAM_UNSUPPORTED`` otherwise). Exactly one parent
+    (``note_id`` xor ``task_id``) must be given; the file name is a query
+    param and the mime type the request ``Content-Type``.
+
+    Auth is a normal bearer or a single-use ``attachment:write`` capability
+    scoped to that parent (minted by the MCP ``upload_attachment_capability``
+    tool), so an agent streams without holding a personal access token."""
+    if ctx.capability_token_id is not None:
+        # Claimed BEFORE the body is read, unlike the buffered routes that
+        # consume after the write: an upload here can run for minutes, and a
+        # claim after it would leave that long a window for a second use of
+        # the same token to stream a duplicate. The claim never waits on a
+        # concurrent use (see ``claim_before_work``), and a failed upload
+        # rolls it back.
+        claimed = await capability_tokens.claim_before_work(
+            ctx.session, token_id=ctx.capability_token_id
+        )
+        if not claimed:
+            raise AuthError(MessageCode.CAPABILITY_TOKEN_INVALID)
     att = await svc.stream_attachment(
         ctx.session,
         org_id=ctx.org_id,

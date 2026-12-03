@@ -17,7 +17,9 @@ libmagic is unavailable). All mutations are audited.
 
 from __future__ import annotations
 
+import logging
 import os
+import re
 import uuid
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
@@ -50,6 +52,8 @@ from mycelium_core.services.rbac import require_role
 
 # Fallback when no content-type is supplied and the sniff is
 # unavailable: the generic binary type (RFC 2046).
+_log = logging.getLogger(__name__)
+
 _DEFAULT_MIME = "application/octet-stream"
 
 # Extension -> mime allowlist used ONLY as the fallback when
@@ -146,9 +150,14 @@ def markdown_ref(*, attachment_id: uuid.UUID, filename: str, mime_type: str) -> 
 
 def _sanitize_filename(name: str) -> str:
     """Strip any path (defensive: a multipart filename is attacker
-    controlled), keep the basename, cap at 255 (the column width).
+    controlled), keep the basename without control characters, cap at 255
+    (the column width).
     Falls back to a stable default if nothing usable remains."""
-    base = os.path.basename(name.replace("\\", "/")).strip()
+    base = os.path.basename(name.replace("\\", "/"))
+    # Control characters out: NUL is refused by PostgreSQL text (a 500 after
+    # the bytes of a streamed upload were already stored), and the rest have
+    # no business in a name that is shown and put in a header.
+    base = "".join(ch for ch in base if ch >= " " and ch != "\x7f").strip()
     base = base.lstrip(".") or "file"
     return base[:255]
 
@@ -169,6 +178,37 @@ def _sniff_mime(data: bytes) -> str | None:
     return sniffed or None  # pragma: no cover
 
 
+# RFC 6838 restricted-name, both halves.
+_MIME_RE = re.compile(r"[a-z0-9][a-z0-9!#$&^_.+-]{0,126}/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}")
+
+# How much of a streamed body is read ahead to sniff its type: libmagic
+# decides on the first few KB for the formats it knows.
+_SNIFF_BYTES = 8192
+
+
+async def _peek(chunks: AsyncIterator[bytes], n: int) -> tuple[bytes, AsyncIterator[bytes]]:
+    """Read at least ``n`` bytes of a stream (or all of it, if shorter) and
+    return them with a stream that yields everything from the start."""
+    it = chunks.__aiter__()
+    taken: list[bytes] = []
+    size = 0
+    while size < n:
+        try:
+            chunk = await it.__anext__()
+        except StopAsyncIteration:
+            break
+        taken.append(chunk)
+        size += len(chunk)
+
+    async def replay() -> AsyncIterator[bytes]:
+        for chunk in taken:
+            yield chunk
+        async for chunk in it:
+            yield chunk
+
+    return b"".join(taken), replay()
+
+
 def _resolve_mime(*, filename: str, client_mime: str | None, data: bytes) -> str:
     """Trust the client content-type but normalise it; refine with an
     optional sniff when available; otherwise fall back to the extension
@@ -178,8 +218,11 @@ def _resolve_mime(*, filename: str, client_mime: str | None, data: bytes) -> str
         return sniffed[:160]
     if client_mime:
         mt = client_mime.split(";")[0].strip().lower()
-        if mt and mt != _DEFAULT_MIME:
-            return mt[:160]
+        # A declared type that is not a well-formed ``type/subtype`` within
+        # the column width is no type at all: it falls through to the
+        # extension, never to a truncated string that names something else.
+        if mt and mt != _DEFAULT_MIME and len(mt) <= 160 and _MIME_RE.fullmatch(mt):
+            return mt
     # Reached only when the client mime is absent or the generic binary
     # type, so the ext allowlist (or the generic fallback) decides.
     _, ext = os.path.splitext(filename.lower())
@@ -394,6 +437,16 @@ async def add_attachment(
     return att
 
 
+def streaming_store() -> StreamingAttachmentStore | None:
+    """The active store if it takes an upload chunk by chunk, else None.
+    The one place this is decided: the streaming upload refuses without
+    it, and the agent upload capability reads it to choose between the
+    streaming route and the buffered multipart one, so the route an agent
+    is handed is always one the server will accept."""
+    store = get_attachment_store(get_settings())
+    return store if isinstance(store, StreamingAttachmentStore) else None
+
+
 async def stream_attachment(
     session: AsyncSession,
     *,
@@ -413,13 +466,15 @@ async def stream_attachment(
     incrementally (an oversize body is aborted mid-stream)."""
     await require_role(session, org_id, actor_id, Role.member)
     await _assert_parent(session, note_id=note_id, task_id=task_id)
-    store = get_attachment_store(get_settings())
-    if not isinstance(store, StreamingAttachmentStore):
+    store = streaming_store()
+    if store is None:
         raise DomainError(MessageCode.ATTACHMENT_STREAM_UNSUPPORTED)
     safe_name = _sanitize_filename(filename)
-    # The body is a stream, so there is nothing to sniff: trust the
-    # client content-type (normalised), falling back to the generic type.
-    resolved_mime = (mime_type or "").split(";")[0].strip().lower() or _DEFAULT_MIME
+    # The same type policy as the buffered path, sniffing the head of the
+    # stream: everything that can make the row unwritable is settled here,
+    # before a byte reaches the store.
+    head, chunks = await _peek(chunks, _SNIFF_BYTES)
+    resolved_mime = _resolve_mime(filename=safe_name, client_mime=mime_type, data=head)
     attachment_id = uuid.uuid4()
     client_tag_id = await _resolve_client_tag_id(session, task_id=task_id, note_id=note_id)
     parent_kind = "tasks" if task_id is not None else "notes"
@@ -453,16 +508,36 @@ async def stream_attachment(
         storage_key=key,
         uploaded_by=actor_id,
     )
-    session.add(att)
-    await session.flush()
-    await audit.log(
-        session,
-        org_id=org_id,
-        actor_id=actor_id,
-        entity="attachment",
-        entity_id=att.id,
-        action="create",
-    )
+    try:
+        session.add(att)
+        await session.flush()
+        await audit.log(
+            session,
+            org_id=org_id,
+            actor_id=actor_id,
+            entity="attachment",
+            entity_id=att.id,
+            action="create",
+        )
+    except BaseException:
+        # The row will not exist, so neither may the object: a rolled-back
+        # write leaves a single-use token unspent, and without this each
+        # retry would store another file nobody can reach or delete. What
+        # this does not cover is a failure of the COMMIT, which happens after
+        # this function returns; that leaves an object without a row.
+        try:
+            await store.delete(key)
+        except Exception:
+            # The key ends in the file name, which can be personal data, so the
+            # log names the ids it is built from instead.
+            _log.exception(
+                "orphan attachment object left after a failed write: org=%s %s=%s attachment=%s",
+                org_id,
+                parent_kind,
+                parent_id,
+                attachment_id,
+            )
+        raise
     return att
 
 
