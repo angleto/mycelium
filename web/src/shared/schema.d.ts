@@ -19504,7 +19504,7 @@ export interface components {
         };
         /**
          * WorkspaceWebhookIn
-         * @description Create a workspace webhook (ADR-0087): task and note events, optionally
+         * @description Create a workspace webhook (ADR-0089): task and note events, optionally
          *     only for some projects (empty = all).
          */
         WorkspaceWebhookIn: {
