@@ -54,6 +54,7 @@ from mycelium_core.services import (
     lifecycle,
     note_inert,
     note_touch,
+    outbound_events,
     tag_assignment,
     text_patch,
 )
@@ -1638,6 +1639,9 @@ async def create_note(
     # default — this does NOT gate the note, which is live now as always.
     if get_settings().garden_autoclassify_on_creation_enabled:
         session.add(ClassificationJob(org_id=org_id, node_kind="note", node_id=note.id))
+    # Workspace webhooks (ADR-0089): after the project tag is set. Never
+    # fails the write.
+    await outbound_events.note_created(session, org_id=org_id, note_id=note.id)
     return note
 
 

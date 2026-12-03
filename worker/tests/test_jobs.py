@@ -23,6 +23,7 @@ from mycelium_worker import (
     oauth_sweep,
     reminders,
     task_leases,
+    webhooks,
 )
 
 
@@ -68,6 +69,10 @@ def test_always_on_jobs_present_regardless_of_garden(monkeypatch: pytest.MonkeyP
         # the only thing that removes registrations nobody completed, and
         # authorization requests nobody answered, is this sweep.
         oauth_sweep.run_forever,
+        # ADR-0089: destinations stored in clear before migration 0046 are
+        # sealed at start even where deliveries are off, since the URL can
+        # carry a key whether or not anything is sent to it.
+        webhooks.seal_legacy_urls,
     )
     for enabled in (False, True):
         jobs = _jobs_with(garden_loop_enabled=enabled, monkeypatch=monkeypatch)

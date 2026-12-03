@@ -95,3 +95,29 @@ async def run_forever() -> None:
     while True:
         await run_once()
         await asyncio.sleep(interval)
+
+
+async def seal_legacy_urls() -> None:
+    """Encrypt the destinations stored in clear before migration 0046
+    (ADR-0089). A migration cannot, the key belongs to the application. Runs
+    once at start whether or not deliveries are enabled: a disabled deploy
+    still keeps the URLs at rest. One workspace at a time under its own tenant
+    session (an admin session sees no endpoint rows under row level security);
+    a failing workspace is logged and retried at the next start, and
+    ``endpoint_url`` reads both forms meanwhile."""
+    try:
+        org_ids = await _all_workspaces()
+    except Exception:
+        _log.exception("webhooks: listing workspaces to seal destination URLs failed")
+        return
+    for org_id in org_ids:
+        try:
+            owner = await _owner_of(org_id)
+            if owner is None:
+                continue
+            async with tenant_session(str(org_id), str(owner), actor_kind="system") as s:
+                sealed = await webhooks_svc.seal_legacy_urls(s)
+            if sealed:
+                _log.info("webhooks: org=%s sealed %d destination URL(s)", org_id, sealed)
+        except Exception:
+            _log.exception("webhooks: sealing destination URLs failed for org=%s", org_id)

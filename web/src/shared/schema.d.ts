@@ -8435,6 +8435,119 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/webhook-endpoints/event-types": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Event Types
+         * @description The workspace event vocabulary, so the screen does not copy it.
+         */
+        get: operations["list_event_types_webhook_endpoints_event_types_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/webhook-endpoints": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Endpoints
+         * @description The workspace endpoints, newest first, active and revoked. No secret and
+         *     no URL beyond its scheme and host.
+         */
+        get: operations["list_endpoints_webhook_endpoints_get"];
+        put?: never;
+        /**
+         * Create Endpoint
+         * @description Create a workspace endpoint (owner only). ``secret`` is the only time the
+         *     signing secret is sent: store it now.
+         */
+        post: operations["create_endpoint_webhook_endpoints_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/webhook-endpoints/{endpoint_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Endpoint
+         * @description Owner only. Default: revoke (stops deliveries, idempotent). ``hard=true``
+         *     purges an endpoint already revoked.
+         */
+        delete: operations["delete_endpoint_webhook_endpoints__endpoint_id__delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Update Endpoint
+         * @description Edit name, URL, events, projects or active (owner only). A changed URL is
+         *     validated again (https, public unicast) and sealed.
+         */
+        patch: operations["update_endpoint_webhook_endpoints__endpoint_id__patch"];
+        trace?: never;
+    };
+    "/webhook-endpoints/{endpoint_id}/rotate-secret": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rotate Secret
+         * @description A new signing secret (owner only); ``grace_seconds`` keeps the previous
+         *     one verifying while the receiver is updated.
+         */
+        post: operations["rotate_secret_webhook_endpoints__endpoint_id__rotate_secret_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/webhook-endpoints/{endpoint_id}/deliveries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Deliveries
+         * @description Recent deliveries, newest first: what the receiver was sent and answered.
+         */
+        get: operations["list_deliveries_webhook_endpoints__endpoint_id__deliveries_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/payment-connectors/vocabulary": {
         parameters: {
             query?: never;
@@ -18883,6 +18996,10 @@ export interface components {
             event_type: string;
             /** Invoice Id */
             invoice_id: string | null;
+            /** Entity */
+            entity: string | null;
+            /** Entity Id */
+            entity_id: string | null;
             /** Status */
             status: string;
             /** Attempt Count */
@@ -18919,17 +19036,18 @@ export interface components {
              * Format: uuid
              */
             id: string;
-            /**
-             * Issuer Profile Id
-             * Format: uuid
-             */
-            issuer_profile_id: string;
+            /** Scope */
+            scope: string;
+            /** Issuer Profile Id */
+            issuer_profile_id: string | null;
             /** Name */
             name: string;
-            /** Url */
-            url: string;
+            /** Url Hint */
+            url_hint: string;
             /** Event Types */
             event_types: string[];
+            /** Project Tag Ids */
+            project_tag_ids: string[];
             /** Active */
             active: boolean;
             /**
@@ -18965,17 +19083,18 @@ export interface components {
              * Format: uuid
              */
             id: string;
-            /**
-             * Issuer Profile Id
-             * Format: uuid
-             */
-            issuer_profile_id: string;
+            /** Scope */
+            scope: string;
+            /** Issuer Profile Id */
+            issuer_profile_id: string | null;
             /** Name */
             name: string;
-            /** Url */
-            url: string;
+            /** Url Hint */
+            url_hint: string;
             /** Event Types */
             event_types: string[];
+            /** Project Tag Ids */
+            project_tag_ids: string[];
             /** Active */
             active: boolean;
             /**
@@ -18996,6 +19115,8 @@ export interface components {
             event_types?: string[] | null;
             /** Active */
             active?: boolean | null;
+            /** Project Tag Ids */
+            project_tag_ids?: string[] | null;
         };
         /** WhatNowIn */
         WhatNowIn: {
@@ -19380,6 +19501,21 @@ export interface components {
             role: string;
             /** Status */
             status: string;
+        };
+        /**
+         * WorkspaceWebhookIn
+         * @description Create a workspace webhook (ADR-0087): task and note events, optionally
+         *     only for some projects (empty = all).
+         */
+        WorkspaceWebhookIn: {
+            /** Name */
+            name: string;
+            /** Url */
+            url: string;
+            /** Event Types */
+            event_types?: string[];
+            /** Project Tag Ids */
+            project_tag_ids?: string[];
         };
         /**
          * Verdict
@@ -37204,6 +37340,264 @@ export interface operations {
             };
             path: {
                 issuer_profile_id: string;
+                endpoint_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebhookDeliveryOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_event_types_webhook_endpoints_event_types_get: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": string[];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_endpoints_webhook_endpoints_get: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebhookEndpointOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_endpoint_webhook_endpoints_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkspaceWebhookIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebhookEndpointCreateOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_endpoint_webhook_endpoints__endpoint_id__delete: {
+        parameters: {
+            query?: {
+                hard?: boolean;
+            };
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path: {
+                endpoint_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_endpoint_webhook_endpoints__endpoint_id__patch: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path: {
+                endpoint_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebhookEndpointUpdateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebhookEndpointOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    rotate_secret_webhook_endpoints__endpoint_id__rotate_secret_post: {
+        parameters: {
+            query?: {
+                grace_seconds?: number;
+            };
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path: {
+                endpoint_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebhookEndpointCreateOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_deliveries_webhook_endpoints__endpoint_id__deliveries_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path: {
                 endpoint_id: string;
             };
             cookie?: never;

@@ -3052,6 +3052,17 @@ export const it: Catalog = {
     revokeConfirm: 'Revocare questo endpoint? Le consegne in sospeso vengono annullate.',
     purgeConfirm: 'Eliminare definitivamente questo endpoint revocato? Lo storico delle consegne viene rimosso.',
   },
+  workspaceWebhooks: {
+    title: 'Webhook del workspace',
+    intro:
+      'Invia gli eventi di task e note di questo workspace a uno strumento di automazione come Zapier, n8n o IFTTT, o a qualunque indirizzo HTTPS: un task creato, spostato in un altro stato, chiuso o assegnato, una nota creata. Solo un owner può configurarlo, perché gli eventi escono dal workspace.',
+    howTo:
+      'Ogni evento è un POST JSON firmato. Porta il titolo, lo stato, il progetto e un link, mai una descrizione, il corpo di una nota o un commento. Il campo "id" del corpo (anche nell\'header X-Webhook-Id) è lo stesso a ogni nuovo tentativo dello stesso evento. L\'indirizzo è salvato cifrato e qui si vede solo come schema e host, quindi un URL che contiene una chiave, come quello Maker di IFTTT, si può incollare senza rischi.',
+    secretLabel: 'Segreto di firma',
+    projects: 'Progetti',
+    projectsHint: 'Lascia tutto deselezionato per ricevere gli eventi di ogni progetto.',
+    allProjects: 'tutti i progetti',
+  },
   ingestConnectors: {
     title: 'Connettori in ingresso',
     intro:

@@ -2,12 +2,14 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AiAssistantsSettings } from '../components/AiAssistantsSettings'
 import { IngestConnectors } from '../components/IngestConnectors'
+import { WorkspaceWebhooks } from '../components/WorkspaceWebhooks'
 import { OAuthClientsSettings } from '../components/OAuthClientsSettings'
 import { useMyWorkspace } from '../auth/useMyWorkspace'
 import { mcpServerUrl } from '../lib/aiAssistants'
 
 // Settings -> Connections: everything about letting an agent or an MCP host
-// in (ADR-0069), and an external system send notes and tasks (ADR-0086).
+// in (ADR-0069), and an external system send notes and tasks (ADR-0086) or receive
+// the workspace's events (ADR-0089).
 //
 // Its own tab rather than a card on Workspace, because connecting a host is
 // a task people come to do, not a property they browse past: the page leads
@@ -74,6 +76,8 @@ export function SettingsConnectionsRoute() {
       </section>
 
       <IngestConnectors />
+
+      <WorkspaceWebhooks />
     </>
   )
 }

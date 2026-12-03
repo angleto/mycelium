@@ -192,7 +192,7 @@ export function WebhookEndpoints({ profileId }: { profileId: string }) {
         <ul className="list">
           {rows.map((e) => (
             <li key={e.id}>
-              <strong>{e.name}</strong> <code>{e.url}</code>{' '}
+              <strong>{e.name}</strong> <code>{e.url_hint}</code>{' '}
               <span className="muted">
                 {e.event_types.length > 0 ? e.event_types.join(', ') : t('webhooks.allEvents')}
               </span>{' '}

@@ -199,7 +199,12 @@ async def test_create_lists_and_secret_roundtrips() -> None:
         assert decrypt_secret(res.endpoint.secret_ciphertext) == res.secret
     async with tenant_session(str(org), str(user)) as s:
         rows = await svc.list_endpoints(s, org_id=org, issuer_profile_id=issuer)
-        assert len(rows) == 1 and rows[0].url == "https://1.1.1.1/h"
+        # The destination is sealed (ADR-0089): nothing in clear, the sender
+        # reads it back, and the app sees scheme and host only.
+        assert len(rows) == 1 and rows[0].url is None
+        assert rows[0].url_ciphertext and "1.1.1.1" not in rows[0].url_ciphertext
+        assert svc.endpoint_url(rows[0]) == "https://1.1.1.1/h"
+        assert rows[0].url_hint == "https://1.1.1.1/…"
 
 
 async def test_create_rejects_bad_url_and_event_type() -> None:

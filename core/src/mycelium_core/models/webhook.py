@@ -2,7 +2,11 @@
 
 Two tables, both org-scoped with FORCE row-level security:
 
-- :class:`WebhookEndpoint` -- a per-issuer-profile subscription. Holds the
+- :class:`WebhookEndpoint` -- a subscription. ``scope='invoices'`` binds it
+  to an issuer profile (invoice events); ``scope='workspace'`` has none and
+  receives task and note events, optionally for some projects only
+  (ADR-0089, migration 0046). The destination URL is a Fernet envelope too,
+  because it can carry a key (an IFTTT Maker URL does). Holds the
   signing secret as a REVERSIBLE Fernet envelope (the server recomputes the
   HMAC on every delivery, so it must recover the plaintext; unlike an inbound
   bearer credential this is NOT a one-way hash). Rotation keeps a previous
@@ -51,21 +55,40 @@ class WebhookEndpoint(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin,
             "length(name) >= 1 AND length(name) <= 120", name="ck_webhook_endpoints_name_len"
         ),
         Index("ix_webhook_endpoints_issuer_profile_id", "issuer_profile_id"),
-        # One active endpoint per (issuer, url): a duplicate would fan out two
-        # deliveries with different X-Webhook-Ids the receiver can't collapse.
+        CheckConstraint(
+            "(scope = 'invoices' AND issuer_profile_id IS NOT NULL) "
+            "OR (scope = 'workspace' AND issuer_profile_id IS NULL)",
+            name="ck_webhook_endpoints_scope",
+        ),
+        CheckConstraint(
+            "url IS NOT NULL OR url_ciphertext IS NOT NULL",
+            name="ck_webhook_endpoints_url_stored",
+        ),
+        # One active endpoint per (scope, issuer, url): a duplicate would fan
+        # out two deliveries with different X-Webhook-Ids the receiver can't
+        # collapse. On the URL's digest, since the URL itself is encrypted.
         Index(
             "uq_webhook_endpoints_active_url",
-            "issuer_profile_id",
-            "url",
+            "org_id",
+            "scope",
+            text("COALESCE(issuer_profile_id, '00000000-0000-0000-0000-000000000000'::uuid)"),
+            "url_sha256",
             unique=True,
             postgresql_where=text("revoked_at IS NULL"),
         ),
     )
 
-    issuer_profile_id: Mapped[uuid.UUID] = mapped_column(
+    scope: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default=text("'invoices'")
+    )
+    issuer_profile_id: Mapped[uuid.UUID | None] = mapped_column(
         PG_UUID(as_uuid=True),
         ForeignKey("issuer_profiles.id", ondelete="CASCADE"),
-        nullable=False,
+        nullable=True,
+    )
+    # Workspace scope only: the projects whose events it receives; empty = all.
+    project_tag_ids: Mapped[list[uuid.UUID]] = mapped_column(
+        ARRAY(PG_UUID(as_uuid=True)), nullable=False, server_default=text("'{}'::uuid[]")
     )
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         PG_UUID(as_uuid=True),
@@ -73,7 +96,13 @@ class WebhookEndpoint(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin,
         nullable=True,
     )
     name: Mapped[str] = mapped_column(String(120), nullable=False)
-    url: Mapped[str] = mapped_column(Text, nullable=False)
+    # Cleartext only on rows written before 0046, until the worker seals them
+    # into ``url_ciphertext``. Read through ``services.webhooks.endpoint_url``.
+    url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    url_ciphertext: Mapped[str | None] = mapped_column(Text, nullable=True)
+    url_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    # Scheme and host only: what the app shows, never the path or query.
+    url_hint: Mapped[str] = mapped_column(String(300), nullable=False)
     # Fernet ciphertext of the HMAC signing secret (reversible; keyed by
     # MYCELIUM_SECRET_KEY). Shown to the owner exactly once at create / rotate.
     secret_ciphertext: Mapped[str] = mapped_column(Text, nullable=False)
@@ -114,6 +143,16 @@ class WebhookDelivery(UUIDPKMixin, OrgScopedMixin, TimestampMixin, Base):
             postgresql_where=text("status = 'delivering'"),
         ),
         Index("ix_webhook_deliveries_invoice", "invoice_id"),
+        CheckConstraint(
+            "issuer_profile_id IS NOT NULL OR (entity IS NOT NULL AND entity_id IS NOT NULL)",
+            name="ck_webhook_deliveries_subject",
+        ),
+        Index(
+            "ix_webhook_deliveries_entity",
+            "entity",
+            "entity_id",
+            postgresql_where=text("entity IS NOT NULL"),
+        ),
         Index("ix_webhook_deliveries_created_at", "created_at"),
     )
 
@@ -122,12 +161,17 @@ class WebhookDelivery(UUIDPKMixin, OrgScopedMixin, TimestampMixin, Base):
         ForeignKey("webhook_endpoints.id", ondelete="CASCADE"),
         nullable=False,
     )
-    issuer_profile_id: Mapped[uuid.UUID] = mapped_column(
+    # NULL for a workspace event, which names its subject in entity/entity_id.
+    issuer_profile_id: Mapped[uuid.UUID | None] = mapped_column(
         PG_UUID(as_uuid=True),
         ForeignKey("issuer_profiles.id", ondelete="CASCADE"),
-        nullable=False,
+        nullable=True,
     )
     event_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    # The task or note a workspace event is about. No FK: the delivery outlives
+    # a purged object, and its snapshot is all the receiver gets anyway.
+    entity: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    entity_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
     # SET NULL, not CASCADE: an invoice is a fiscal record and is not
     # hard-deleted (taxonomy.purge_client refuses a client with invoices), so
     # this is only a theoretical safety net; the snapshot stays erasable.
