@@ -22,8 +22,6 @@ SECURITY DEFINER ``authenticate_issuer_api_key`` function.
 from __future__ import annotations
 
 import datetime
-import hashlib
-import hmac
 import ipaddress
 import secrets
 import uuid
@@ -33,7 +31,7 @@ from dataclasses import dataclass, replace
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mycelium_core import security_events
+from mycelium_core import keyed_secret, security_events
 from mycelium_core.config import get_settings
 from mycelium_core.db import admin_session, deadline
 from mycelium_core.errors import ConflictError, NotFoundError, UnprocessableError
@@ -70,22 +68,16 @@ VALID_PERMISSIONS: frozenset[str] = frozenset(
 _DEFAULT_PERMISSIONS: tuple[str, ...] = (PERM_READ,)
 
 
-def _pepper() -> bytes:
-    return get_settings().issuer_key_pepper.encode("utf-8")
-
-
-def _previous_pepper() -> bytes | None:
-    """The rotation-window pepper (task d3dd69c3), or None outside a window.
-    New material (mint/rotate) ALWAYS hashes under the current pepper; the
-    previous one is verify-only."""
-    prev = get_settings().issuer_key_pepper_previous
-    return prev.encode("utf-8") if prev else None
+#: The issuer-key family predates domain separation (``keyed_secret``): its
+#: domain is empty, and changing it would invalidate every issued key.
+_KEY_DOMAIN = b""
 
 
 def _hash(raw: str, pepper: bytes | None = None) -> bytes:
-    """Keyed hash. Deterministic (indexed equality lookup), pepper-bound so a
-    stolen DB alone cannot verify a candidate secret."""
-    return hmac.new(pepper or _pepper(), raw.encode("utf-8"), hashlib.sha256).digest()
+    """Keyed hash (``keyed_secret.digest``). Deterministic for an indexed
+    equality lookup, pepper-bound so a stolen DB alone cannot verify a
+    candidate secret."""
+    return keyed_secret.digest(raw, domain=_KEY_DOMAIN, pepper=pepper)
 
 
 # Defence-in-depth cap: an allowlist is a handful of egress blocks, not a
@@ -469,13 +461,13 @@ async def authenticate(
     secret never appears in any of them."""
     if not is_issuer_api_key(raw):
         return None
-    principal = await _probe(_hash(raw), session)
+    principal = None
     matched_previous_pepper = False
-    if principal is None:
-        prev_pepper = _previous_pepper()
-        if prev_pepper is not None:
-            principal = await _probe(_hash(raw, prev_pepper), session)
-            matched_previous_pepper = principal is not None
+    for candidate, under_previous in keyed_secret.candidate_digests(raw, domain=_KEY_DOMAIN):
+        principal = await _probe(candidate, session)
+        if principal is not None:
+            matched_previous_pepper = under_previous
+            break
     if principal is None:
         security_events.emit("issuer_key.auth_failed", ip=client_ip)
         return None

@@ -19,6 +19,7 @@ from mycelium_core.models.dispatch_request import AutonomousDispatch, DispatchSt
 from mycelium_core.models.email import EmailAccountStatus, EmailProvider
 from mycelium_core.models.executor import ExecutorKind
 from mycelium_core.models.index_scope import IndexScope
+from mycelium_core.models.ingest_connector import IngestKind, IngestOutcome
 from mycelium_core.models.invoice import (
     ConservationStatus,
     DocumentType,
@@ -3898,3 +3899,92 @@ class OAuthClientOut(BaseModel):
     redirect_uris: list[str]
     created_at: datetime.datetime
     created_by_id: uuid.UUID | None
+
+
+# --- inbound connectors (migration 0045, docs/adr/0086) -----------------------
+
+
+class IngestConnectorCreateIn(BaseModel):
+    """Create an inbound connector. It writes as the person creating it."""
+
+    name: str = Field(min_length=1, max_length=120)
+    #: A label for the sending system ("zapier", "plaud"); shown, never matched.
+    source: str = Field(min_length=1, max_length=64)
+    accepted_kinds: list[IngestKind] = Field(
+        default_factory=lambda: [IngestKind.note], min_length=1
+    )
+    default_project_tag_id: uuid.UUID | None = None
+    #: None means the maximum lifetime (365 days); there is no key without expiry.
+    ttl_days: int | None = Field(default=None, ge=1, le=365)
+
+
+class IngestConnectorUpdateIn(BaseModel):
+    """Edit a connector. Fields left out are unchanged; an explicit null for
+    ``default_project_tag_id`` clears it."""
+
+    expected_version: int
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    source: str | None = Field(default=None, min_length=1, max_length=64)
+    accepted_kinds: list[IngestKind] | None = Field(default=None, min_length=1)
+    default_project_tag_id: uuid.UUID | None = None
+
+
+class IngestConnectorOut(BaseModel):
+    id: uuid.UUID
+    name: str
+    source: str
+    accepted_kinds: list[IngestKind]
+    default_project_tag_id: uuid.UUID | None
+    acting_user_id: uuid.UUID
+    #: The non-secret start of the key, to recognise it: never the key.
+    prefix: str
+    created_at: datetime.datetime
+    expires_at: datetime.datetime
+    last_used_at: datetime.datetime | None
+    previous_key_expires_at: datetime.datetime | None
+    rotated_at: datetime.datetime | None
+    revoked_at: datetime.datetime | None
+    version: int
+
+
+class IngestConnectorCreateOut(IngestConnectorOut):
+    #: The key. Sent once, at create and at rotate: copy it now.
+    raw: str
+
+
+class IngestDeliveryIn(BaseModel):
+    """One item an external system sends. Sending the same ``external_ref``
+    again updates what it became instead of creating a second one."""
+
+    kind: IngestKind
+    external_ref: str = Field(min_length=1, max_length=255)
+    title: str | None = Field(default=None, max_length=300)
+    #: The note body, or the task description. The byte cap is the note body
+    #: cap, enforced by the service; this bound only stops an absurd request early.
+    text: str | None = Field(default=None, max_length=2_000_000)
+    #: A project tag id. Omitted: the connector's default project.
+    project_tag_id: uuid.UUID | None = None
+    #: Task only.
+    due_date: datetime.date | datetime.datetime | None = None
+    importance: int | None = Field(default=None, ge=1, le=5)
+    urgency: int | None = Field(default=None, ge=1, le=5)
+
+    @model_validator(mode="after")
+    def _task_fields_only_on_tasks(self) -> IngestDeliveryIn:
+        # Refused rather than ignored: a sender that maps a due date onto a
+        # note would otherwise lose it without ever being told.
+        if self.kind is IngestKind.note and (
+            self.due_date is not None or self.importance is not None or self.urgency is not None
+        ):
+            raise ValueError("due_date, importance and urgency apply to kind 'task' only")
+        return self
+
+
+class IngestDeliveryOut(BaseModel):
+    item_id: uuid.UUID
+    kind: IngestKind
+    external_ref: str
+    #: The note or task id; null when the target was deleted in Mycelium.
+    target_id: uuid.UUID | None
+    outcome: IngestOutcome
+    project_tag_id: uuid.UUID | None

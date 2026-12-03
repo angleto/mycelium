@@ -8131,6 +8131,109 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/ingest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Deliver
+         * @description Create, or update, the note or task this ``external_ref`` stands for.
+         *     ``outcome`` says which happened: ``created``, ``updated``, ``unchanged``
+         *     (the same payload again: the first answer is replayed), ``kept_local_edits``
+         *     (someone edited it in Mycelium since: their edit stays) or
+         *     ``target_deleted`` (it was deleted in Mycelium and is not brought back).
+         */
+        post: operations["deliver_api_v1_ingest_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ingest-connectors": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Connectors */
+        get: operations["list_connectors_ingest_connectors_get"];
+        put?: never;
+        /**
+         * Create Connector
+         * @description ``raw`` is the only time the key is sent: copy it now.
+         */
+        post: operations["create_connector_ingest_connectors_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ingest-connectors/{connector_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update Connector */
+        patch: operations["update_connector_ingest_connectors__connector_id__patch"];
+        trace?: never;
+    };
+    "/ingest-connectors/{connector_id}/rotate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rotate Connector Key
+         * @description A new key, sent once. The old one keeps working for ``grace_seconds``
+         *     (default from settings, 0 = it stops now) so the sender can be updated.
+         */
+        post: operations["rotate_connector_key_ingest_connectors__connector_id__rotate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ingest-connectors/{connector_id}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Revoke Connector
+         * @description Both keys stop at once; what the connector delivered stays. Idempotent.
+         */
+        post: operations["revoke_connector_ingest_connectors__connector_id__revoke_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/issuer-profiles/{issuer_profile_id}/api-keys": {
         parameters: {
             query?: never;
@@ -12914,6 +13017,176 @@ export interface components {
          * @enum {string}
          */
         IndexScope: "org" | "none";
+        /**
+         * IngestConnectorCreateIn
+         * @description Create an inbound connector. It writes as the person creating it.
+         */
+        IngestConnectorCreateIn: {
+            /** Name */
+            name: string;
+            /** Source */
+            source: string;
+            /** Accepted Kinds */
+            accepted_kinds?: components["schemas"]["IngestKind"][];
+            /** Default Project Tag Id */
+            default_project_tag_id?: string | null;
+            /** Ttl Days */
+            ttl_days?: number | null;
+        };
+        /** IngestConnectorCreateOut */
+        IngestConnectorCreateOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /** Source */
+            source: string;
+            /** Accepted Kinds */
+            accepted_kinds: components["schemas"]["IngestKind"][];
+            /** Default Project Tag Id */
+            default_project_tag_id: string | null;
+            /**
+             * Acting User Id
+             * Format: uuid
+             */
+            acting_user_id: string;
+            /** Prefix */
+            prefix: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /** Last Used At */
+            last_used_at: string | null;
+            /** Previous Key Expires At */
+            previous_key_expires_at: string | null;
+            /** Rotated At */
+            rotated_at: string | null;
+            /** Revoked At */
+            revoked_at: string | null;
+            /** Version */
+            version: number;
+            /** Raw */
+            raw: string;
+        };
+        /** IngestConnectorOut */
+        IngestConnectorOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /** Source */
+            source: string;
+            /** Accepted Kinds */
+            accepted_kinds: components["schemas"]["IngestKind"][];
+            /** Default Project Tag Id */
+            default_project_tag_id: string | null;
+            /**
+             * Acting User Id
+             * Format: uuid
+             */
+            acting_user_id: string;
+            /** Prefix */
+            prefix: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /** Last Used At */
+            last_used_at: string | null;
+            /** Previous Key Expires At */
+            previous_key_expires_at: string | null;
+            /** Rotated At */
+            rotated_at: string | null;
+            /** Revoked At */
+            revoked_at: string | null;
+            /** Version */
+            version: number;
+        };
+        /**
+         * IngestConnectorUpdateIn
+         * @description Edit a connector. Fields left out are unchanged; an explicit null for
+         *     ``default_project_tag_id`` clears it.
+         */
+        IngestConnectorUpdateIn: {
+            /** Expected Version */
+            expected_version: number;
+            /** Name */
+            name?: string | null;
+            /** Source */
+            source?: string | null;
+            /** Accepted Kinds */
+            accepted_kinds?: components["schemas"]["IngestKind"][] | null;
+            /** Default Project Tag Id */
+            default_project_tag_id?: string | null;
+        };
+        /**
+         * IngestDeliveryIn
+         * @description One item an external system sends. Sending the same ``external_ref``
+         *     again updates what it became instead of creating a second one.
+         */
+        IngestDeliveryIn: {
+            kind: components["schemas"]["IngestKind"];
+            /** External Ref */
+            external_ref: string;
+            /** Title */
+            title?: string | null;
+            /** Text */
+            text?: string | null;
+            /** Project Tag Id */
+            project_tag_id?: string | null;
+            /** Due Date */
+            due_date?: string | null;
+            /** Importance */
+            importance?: number | null;
+            /** Urgency */
+            urgency?: number | null;
+        };
+        /** IngestDeliveryOut */
+        IngestDeliveryOut: {
+            /**
+             * Item Id
+             * Format: uuid
+             */
+            item_id: string;
+            kind: components["schemas"]["IngestKind"];
+            /** External Ref */
+            external_ref: string;
+            /** Target Id */
+            target_id: string | null;
+            outcome: components["schemas"]["IngestOutcome"];
+            /** Project Tag Id */
+            project_tag_id: string | null;
+        };
+        /**
+         * IngestKind
+         * @enum {string}
+         */
+        IngestKind: "note" | "task";
+        /**
+         * IngestOutcome
+         * @description What the last delivery of a reference did.
+         * @enum {string}
+         */
+        IngestOutcome: "created" | "updated" | "unchanged" | "kept_local_edits" | "target_deleted";
         /**
          * InvoiceCounterOut
          * @description A counter row for the admin override UI. ``max_emitted`` is the
@@ -36244,6 +36517,227 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["InvoiceOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    deliver_api_v1_ingest_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IngestDeliveryIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngestDeliveryOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_connectors_ingest_connectors_get: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngestConnectorOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_connector_ingest_connectors_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IngestConnectorCreateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngestConnectorCreateOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_connector_ingest_connectors__connector_id__patch: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path: {
+                connector_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IngestConnectorUpdateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngestConnectorOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    rotate_connector_key_ingest_connectors__connector_id__rotate_post: {
+        parameters: {
+            query?: {
+                grace_seconds?: number | null;
+            };
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path: {
+                connector_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngestConnectorCreateOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    revoke_connector_ingest_connectors__connector_id__revoke_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path: {
+                connector_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngestConnectorOut"];
                 };
             };
             /** @description Validation Error */

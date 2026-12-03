@@ -38,7 +38,6 @@ from __future__ import annotations
 
 import datetime
 import hashlib
-import hmac
 import secrets
 import uuid
 from collections.abc import Mapping, Sequence
@@ -50,6 +49,7 @@ from sqlalchemy import Select, delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mycelium_core import keyed_secret
 from mycelium_core.config import get_settings
 from mycelium_core.crypto import decrypt_secret, encrypt_secret
 from mycelium_core.db import deadline, tenant_checkpoint
@@ -125,17 +125,9 @@ _KEY_DOMAIN = b"payment_connector.api_key.v1:"
 
 
 def _hash_key(raw: str) -> bytes:
-    """Keyed hash of an ingress API key.
-
-    Same construction as ``issuer_api_keys._hash`` -- HMAC under a dedicated
-    pepper, so a database leak alone does not yield usable credentials -- with a
-    domain prefix so the two credential families cannot collide.
-    """
-    return hmac.new(
-        get_settings().issuer_key_pepper.encode(),
-        _KEY_DOMAIN + raw.encode(),
-        hashlib.sha256,
-    ).digest()
+    """Keyed hash of an ingress API key (``keyed_secret.digest``), with a
+    domain prefix so it cannot collide with another credential family."""
+    return keyed_secret.digest(raw, domain=_KEY_DOMAIN)
 
 
 def generate_api_key() -> str:
@@ -241,14 +233,12 @@ class ResolvedConnector:
         """
         if self.api_key_hash is None and self.previous_api_key_hash is None:
             return True
-        if not presented:
-            return False
-        digest = _hash_key(presented)
-        ok = False
-        for candidate in (self.api_key_hash, self.previous_api_key_hash):
-            if candidate is not None and hmac.compare_digest(digest, candidate):
-                ok = True
-        return ok
+        # keyed_secret also probes the previous pepper during a pepper
+        # rotation, which the hand-written comparison here did not: rotating
+        # the pepper used to lock every connector out.
+        return keyed_secret.matches(
+            presented, (self.api_key_hash, self.previous_api_key_hash), domain=_KEY_DOMAIN
+        )
 
 
 def subscription_for(connector: PaymentConnector) -> tuple[ProviderEvent, ...]:

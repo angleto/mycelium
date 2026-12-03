@@ -1630,6 +1630,12 @@ button.btn--danger:hover {
   font-size: 0.85rem;
   word-break: break-all;
 }
+
+/* Inbound connector key, shown once after create or rotate (IngestConnectors). */
+.ingest__key {
+  width: 100%;
+  font-family: var(--mono);
+}
 .airreveal {
   border: 1px solid var(--accent);
   background: var(--surface-2);
