@@ -45,9 +45,11 @@ class AttachmentStore(Protocol):
 
 
 @runtime_checkable
-class StreamingAttachmentStore(Protocol):
+class StreamingAttachmentStore(AttachmentStore, Protocol):
     """Capability marker: a store that can ingest an upload chunk by
-    chunk (multipart) without ever holding the whole file in memory. The
+    chunk (multipart) without ever holding the whole file in memory. It is
+    a full store as well, because the service must be able to delete what
+    it streamed when the row that would point at it is not written. The
     streaming endpoint requires this; the ``pg`` marker store does NOT
     implement it (its bytes live in the row, no chunked path), so the
     service rejects streaming with ATTACHMENT_STREAM_UNSUPPORTED on pg.

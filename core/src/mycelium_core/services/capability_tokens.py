@@ -328,6 +328,41 @@ async def consume(session: AsyncSession, *, token_id: uuid.UUID) -> bool:
     return int(getattr(result, "rowcount", 0) or 0) == 1
 
 
+async def claim_before_work(session: AsyncSession, *, token_id: uuid.UUID) -> bool:
+    """Spend a single-use token BEFORE long work, without ever waiting.
+
+    For a write that takes minutes (a streamed upload), consuming after the
+    write leaves a window as long as the upload in which a second use of the
+    same token streams a duplicate. Claiming first closes it: the UPDATE holds
+    the token's row until the caller's transaction ends, and a rollback (the
+    work failed) leaves the token usable again.
+
+    What :func:`consume` would do with a concurrent second use is wait on that
+    row lock for the whole upload, holding a database connection, and only then
+    find the token spent. Here a row another transaction holds is SKIPPED, so
+    the second use gets False at once: a stolen token replayed in parallel
+    cannot park connections for the length of a slow upload. The price is that
+    a second use arriving while the first is still running is refused even if
+    the first later fails; the caller retries, and the token is still valid.
+
+    Revocation and expiry are checked again here, not only in
+    ``authenticate``, because a revoke can land between the two. A revoke
+    that arrives after the claim finds the token spent and reports so: from
+    then on the upload belongs to the claim.
+
+    Returns True iff this call claimed it."""
+    result = await session.execute(
+        text(
+            "UPDATE capability_tokens SET consumed_at = now(), updated_at = now() "
+            "WHERE id = (SELECT id FROM capability_tokens "
+            "WHERE id = :id AND consumed_at IS NULL AND revoked_at IS NULL "
+            "AND expires_at > now() FOR UPDATE SKIP LOCKED)"
+        ),
+        {"id": token_id},
+    )
+    return int(getattr(result, "rowcount", 0) or 0) == 1
+
+
 async def revoke(
     session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, token_id: uuid.UUID
 ) -> bool:

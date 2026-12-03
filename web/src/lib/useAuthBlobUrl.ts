@@ -9,6 +9,7 @@ import {
   isAttachmentManifestLoaded,
   resolveAttachmentName,
 } from './attachmentManifest'
+import { attachmentBlob } from './attachmentBlob'
 
 // Process-wide refcounted cache of auth-fetched blob object URLs.
 //
@@ -140,7 +141,9 @@ async function runAttempt(entry: Entry): Promise<Attempt> {
     // ATTEMPT_TIMEOUT_MS), and an armed signal would abort it too.
     clearTimeout(timer)
     if (res.ok) {
-      const blob = await res.blob()
+      // Typed for rendering only when the server served it inline: these
+      // URLs feed <img>, <audio>, <iframe> and links in the app's origin.
+      const blob = await attachmentBlob(res)
       // Publish onto the entry BEFORE the chain resolves so a consumer
       // woken by it reads a fully populated entry, mime included.
       entry.mime = blob.type || null

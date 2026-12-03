@@ -6,15 +6,21 @@ they sit here on ``/attachments/{id}``. Member-level, org-scoped via
 
 from __future__ import annotations
 
+import re
 import uuid
 from typing import Annotated
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile, status
 
-from mycelium_api.deps import TenantCtx, attachment_read_ctx, tenant_ctx
+from mycelium_api.deps import (
+    TenantCtx,
+    attachment_read_ctx,
+    attachment_stream_write_ctx,
+    tenant_ctx,
+)
 from mycelium_api.schemas import AttachmentCapabilityIn, AttachmentCapabilityOut, AttachmentOut
-from mycelium_core.errors import DomainError
+from mycelium_core.errors import AuthError, DomainError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.attachment import Attachment
 from mycelium_core.services import attachments as svc
@@ -61,27 +67,47 @@ upload_file_field = Annotated[UploadFile, File()]
 
 
 # MIME types served ``inline`` (rendered in the browser) for preview;
-# everything else is offered as a download (``attachment``). Executable-in-
-# browser types are DELIBERATELY excluded: the download route is
-# same-origin, so an inline ``text/html`` / ``image/svg+xml`` would be a
-# stored-XSS vector (an uploaded .svg/.html opened directly could run script
-# in the app origin). Raster images, pdf, audio, video and non-html text are
-# safe to render inline. Paired with ``X-Content-Type-Options: nosniff`` on
-# the response so a text/plain body cannot be sniffed back into html.
-_INLINE_UNSAFE_MIME = frozenset({"image/svg+xml", "text/html", "application/xhtml+xml", "text/xml"})
+# everything else is offered as a download (``attachment``). An ALLOWLIST,
+# because the download route is same-origin and the SPA keeps a blob's type
+# only when this says ``inline`` (``web/src/lib/attachmentBlob.ts``): a type
+# rendered as a document in the app origin is a stored-XSS vector. The
+# previous denylist (html, xhtml, svg, text/xml) let ``text/xsl`` and any
+# ``*/*+xml`` through, and browsers render every XML type as a document,
+# where an XHTML ``<script>`` runs (found by review, 2026-12-02). Paired with
+# ``X-Content-Type-Options: nosniff`` on the response so a text/plain body
+# cannot be sniffed back into html. SVG stays a download: it is a document
+# when navigated to, even though an ``<img>`` would disarm it.
+_INLINE_SAFE_MIME = frozenset(
+    {
+        "application/pdf",
+        "image/png",
+        "image/jpeg",
+        "image/gif",
+        "image/webp",
+        "image/avif",
+        "image/bmp",
+        "image/apng",
+        "image/tiff",
+        "image/heic",
+        "image/heif",
+        "image/x-icon",
+        "image/vnd.microsoft.icon",
+        "text/plain",
+        "text/markdown",
+        "text/csv",
+        "text/tab-separated-values",
+    }
+)
+# Any audio or video subtype is played, never parsed as a document, unless
+# it carries a structured-syntax suffix: ``audio/x+xml`` is XML to a browser.
+_INLINE_SAFE_MEDIA = re.compile(r"(?:audio|video)/[a-z0-9][a-z0-9.-]*")
 
 
 def _is_inline_safe(mime_type: str) -> bool:
     m = mime_type.split(";", 1)[0].strip().lower()
-    if m in _INLINE_UNSAFE_MIME:
-        return False
-    if m.startswith(("image/", "audio/", "video/")):
-        return True
-    if m == "application/pdf":
-        return True
-    if m.startswith("text/"):
-        return True
-    return False
+    return m in _INLINE_SAFE_MIME or (
+        _INLINE_SAFE_MEDIA.fullmatch(m) is not None and "xml" not in m
+    )
 
 
 def _content_disposition(filename: str, mime_type: str) -> str:
@@ -102,20 +128,36 @@ def _content_disposition(filename: str, mime_type: str) -> str:
 @router.post("/stream", status_code=status.HTTP_201_CREATED)
 async def stream_attachment(
     request: Request,
-    ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
+    ctx: Annotated[TenantCtx, Depends(attachment_stream_write_ctx, scope="function")],
     filename: Annotated[str, Query(min_length=1, max_length=255)],
     note_id: Annotated[uuid.UUID | None, Query()] = None,
     task_id: Annotated[uuid.UUID | None, Query()] = None,
 ) -> AttachmentOut:
-    """Token-free large-file upload. The raw request body is streamed
-    straight through the backend gateway to the object store, chunk by
-    chunk: the whole file is never buffered in memory, never written to
-    local disk, and S3 is never exposed to the client (medical data, the
-    gateway model). The bytes ride the HTTP body, not an MCP tool
-    argument, so the upload costs zero tokens. Requires the s3 attachment
-    backend (``ATTACHMENT_STREAM_UNSUPPORTED`` otherwise). Exactly one
-    parent (``note_id`` xor ``task_id``) must be given; the file name is
-    a query param and the mime type the request ``Content-Type``."""
+    """Large-file upload. The raw request body is streamed straight
+    through the backend gateway to the object store, chunk by chunk: the
+    whole file is never buffered in memory, never written to local disk,
+    and S3 is never exposed to the client (medical data, the gateway
+    model). The bytes ride the HTTP body, not an MCP tool argument, so the
+    upload costs zero tokens. Requires the s3 attachment backend
+    (``ATTACHMENT_STREAM_UNSUPPORTED`` otherwise). Exactly one parent
+    (``note_id`` xor ``task_id``) must be given; the file name is a query
+    param and the mime type the request ``Content-Type``.
+
+    Auth is a normal bearer or a single-use ``attachment:write`` capability
+    scoped to that parent (minted by the MCP ``upload_attachment_capability``
+    tool), so an agent streams without holding a personal access token."""
+    if ctx.capability_token_id is not None:
+        # Claimed BEFORE the body is read, unlike the buffered routes that
+        # consume after the write: an upload here can run for minutes, and a
+        # claim after it would leave that long a window for a second use of
+        # the same token to stream a duplicate. The claim never waits on a
+        # concurrent use (see ``claim_before_work``), and a failed upload
+        # rolls it back.
+        claimed = await capability_tokens.claim_before_work(
+            ctx.session, token_id=ctx.capability_token_id
+        )
+        if not claimed:
+            raise AuthError(MessageCode.CAPABILITY_TOKEN_INVALID)
     att = await svc.stream_attachment(
         ctx.session,
         org_id=ctx.org_id,

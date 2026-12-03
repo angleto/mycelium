@@ -14,7 +14,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Annotated, Any
 
-from fastapi import Depends, Header, Request
+from fastapi import Depends, Header, Query, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -920,6 +920,44 @@ async def task_attachment_write_ctx(
         expected_actions=(capability_tokens.ACTION_ATTACHMENT_WRITE,),
         expected_resource_kinds=(capability_tokens.RESOURCE_TASK,),
         resource_id=task_id,
+        single_use=True,
+        x_workspace_id=x_workspace_id,
+        x_project_id=x_project_id,
+        x_workspace_role=x_workspace_role,
+        x_admin_mode=x_admin_mode,
+    ) as (ctx, _princ):
+        yield ctx
+
+
+async def attachment_stream_write_ctx(
+    token: Annotated[str, Depends(_bearer_token)],
+    note_id: Annotated[uuid.UUID | None, Query()] = None,
+    task_id: Annotated[uuid.UUID | None, Query()] = None,
+    x_workspace_id: Annotated[str | None, Header()] = None,
+    x_project_id: Annotated[str | None, Header()] = None,
+    x_workspace_role: Annotated[str | None, Header()] = None,
+    x_admin_mode: Annotated[str | None, Header()] = None,
+) -> AsyncIterator[TenantCtx]:
+    """Streaming attachment upload: bearer OR a single-use ``attachment:write``
+    capability scoped to the parent the query names.
+
+    The parent is in the query, not the path, so the resource the
+    capability must match is read from there. A capability names exactly
+    one parent: a query naming neither or both matches no capability
+    (empty expected kinds), and a bearer goes on to the service, which
+    refuses that query for every caller alike."""
+    kinds: tuple[str, ...]
+    if note_id is not None and task_id is None:
+        kinds, resource_id = (capability_tokens.RESOURCE_NOTE,), note_id
+    elif task_id is not None and note_id is None:
+        kinds, resource_id = (capability_tokens.RESOURCE_TASK,), task_id
+    else:
+        kinds, resource_id = (), None
+    async with _capability_or_bearer(
+        token,
+        expected_actions=(capability_tokens.ACTION_ATTACHMENT_WRITE,),
+        expected_resource_kinds=kinds,
+        resource_id=resource_id,
         single_use=True,
         x_workspace_id=x_workspace_id,
         x_project_id=x_project_id,
