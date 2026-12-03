@@ -44,6 +44,7 @@ def _out(
     e: TimeEntry,
     ctx: TaskContext = _EMPTY_CTX,
     note_title: str | None = None,
+    writer_handle: str | None = None,
 ) -> TimeEntryOut:
     return TimeEntryOut(
         id=e.id,
@@ -64,6 +65,8 @@ def _out(
         memo=e.memo,
         note_id=e.note_id,
         note_title=note_title,
+        entered_by_kind=e.entered_by_kind,
+        entered_by_handle=writer_handle,
         version=e.version,
         task_title=ctx.task_title,
         client_tag_id=ctx.client_tag_id,
@@ -77,17 +80,25 @@ def _out(
 async def _out_one(ctx: TenantCtx, e: TimeEntry) -> TimeEntryOut:
     titles = await svc.resolve_note_titles(ctx.session, [e.note_id])
     note_title = titles.get(e.note_id) if e.note_id is not None else None
-    return _out(e, await svc.context_for_entry(ctx.session, e), note_title)
+    writers = await svc.resolve_writer_handles(ctx.session, [e.entered_by])
+    return _out(
+        e,
+        await svc.context_for_entry(ctx.session, e),
+        note_title,
+        writers.get(e.entered_by) if e.entered_by is not None else None,
+    )
 
 
 async def _out_many(ctx: TenantCtx, rows: list[TimeEntry]) -> list[TimeEntryOut]:
     ctxs = await svc.resolve_task_contexts(ctx.session, [e.task_id for e in rows])
     titles = await svc.resolve_note_titles(ctx.session, [e.note_id for e in rows])
+    writers = await svc.resolve_writer_handles(ctx.session, [e.entered_by for e in rows])
     return [
         _out(
             e,
             ctxs.get(e.task_id, _EMPTY_CTX),
             titles.get(e.note_id) if e.note_id is not None else None,
+            writers.get(e.entered_by) if e.entered_by is not None else None,
         )
         for e in rows
     ]

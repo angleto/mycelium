@@ -153,7 +153,7 @@ async def test_an_agent_cannot_stop_the_persons_timer() -> None:
     assert (await w.entry(mine.id)).ended_at is None
 
 
-async def test_pausing_writing_and_correcting_time_are_the_persons() -> None:
+async def test_pausing_and_correcting_time_are_the_persons() -> None:
     w = await _world()
     task = await w.task("t")
     token = str(uuid.uuid4())
@@ -165,14 +165,6 @@ async def test_pausing_writing_and_correcting_time_are_the_persons() -> None:
             calls = [
                 tt.pause_timer(s, org_id=w.org, actor_id=w.user, task_id=task),
                 tt.resume_timer(s, org_id=w.org, actor_id=w.user, task_id=task),
-                tt.add_manual_entry(
-                    s,
-                    org_id=w.org,
-                    actor_id=w.user,
-                    task_id=task,
-                    started_at=_ago(hours=3),
-                    duration_seconds=3600,
-                ),
                 tt.update_entry(
                     s,
                     org_id=w.org,
@@ -188,6 +180,56 @@ async def test_pausing_writing_and_correcting_time_are_the_persons() -> None:
                     await call
                 assert refused.value.code is MessageCode.AGENT_PERSON_ONLY
     assert (await w.entry(mine.id)).resumed_at is not None  # never paused
+
+
+async def test_an_agent_adds_the_persons_time_and_is_recorded_as_its_writer() -> None:
+    """docs/adr/0089: a model may add a finished entry to the person's time
+    (the surfaces gate it behind ``time:log``). It is the person's entry, no
+    worker, and it carries who wrote it. A bare token is bound to no
+    assistant, so the kind is recorded and the identity is not."""
+    w = await _world()
+    task = await w.task("t")
+    token = str(uuid.uuid4())
+    async with w.agent(token) as s:
+        entry = await tt.add_manual_entry(
+            s,
+            org_id=w.org,
+            actor_id=w.user,
+            task_id=task,
+            started_at=_ago(hours=3),
+            duration_seconds=979,
+        )
+    stored = await w.entry(entry.id)
+    assert stored.user_id == w.user and stored.worker_id is None
+    assert stored.duration_seconds == 979
+    assert stored.entered_by_kind == "mcp_token"
+    assert stored.entered_by is None
+    async with w.person() as s:
+        own = await tt.add_manual_entry(
+            s,
+            org_id=w.org,
+            actor_id=w.user,
+            task_id=task,
+            started_at=_ago(hours=6),
+            duration_seconds=60,
+        )
+    assert own.entered_by_kind is None and own.entered_by is None
+
+
+async def test_the_server_writes_no_past_time() -> None:
+    w = await _world()
+    task = await w.task("t")
+    async with tenant_session(str(w.org), str(w.user), actor_kind="system") as s:
+        with pytest.raises(ForbiddenError) as refused:
+            await tt.add_manual_entry(
+                s,
+                org_id=w.org,
+                actor_id=w.user,
+                task_id=task,
+                started_at=_ago(hours=3),
+                duration_seconds=60,
+            )
+    assert refused.value.code is MessageCode.AGENT_PERSON_ONLY
 
 
 async def test_a_worker_is_serial_and_agents_run_beside_each_other() -> None:
