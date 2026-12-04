@@ -126,14 +126,30 @@ async def test_transmit_via_intermediary_requires_mandate(_intermediary_channel:
         )
         # No mandate yet: the intermediary path is blocked (no number burned).
         with pytest.raises(ConflictError):
-            await inv.transmit(s, org_id=org, actor_id=user, invoice_id=d.id)
+            await inv.transmit(
+                s,
+                org_id=org,
+                actor_id=user,
+                invoice_id=d.id,
+                expected_version=(
+                    await inv.get_invoice(s, org_id=org, invoice_id=d.id, include_deleted=True)
+                ).version,
+            )
         assert d.number is None
         # After granting, transmit succeeds. The mandate authorises TRANSMISSION,
         # so Mycelium appears as the trasmittente and NOWHERE in the document
         # body: 1.5/1.6 declare an emitter, a role no mandate here confers
         # (ADR-0053). This is the regression guard for that.
         await mandate.grant_mandate(s, org_id=org, actor_id=user, issuer_profile_id=issuer_id)
-        tx = await inv.transmit(s, org_id=org, actor_id=user, invoice_id=d.id)
+        tx = await inv.transmit(
+            s,
+            org_id=org,
+            actor_id=user,
+            invoice_id=d.id,
+            expected_version=(
+                await inv.get_invoice(s, org_id=org, invoice_id=d.id, include_deleted=True)
+            ).version,
+        )
         assert tx.identificativo_sdi == "SDIFAKE000001"
         assert "<TerzoIntermediarioOSoggettoEmittente>" not in (tx.xml or "")
         assert "<SoggettoEmittente>" not in (tx.xml or "")

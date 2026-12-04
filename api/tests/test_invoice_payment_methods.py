@@ -226,7 +226,15 @@ async def test_counter_override_rejects_value_below_max_emitted() -> None:
                 "quantity": "1",
             },
         )
-        tx = await c.post(f"/invoices/{inv['id']}/transmit", headers=h, json={})
+        tx = await c.post(
+            f"/invoices/{inv['id']}/transmit",
+            headers=h,
+            json={
+                "expected_version": (await c.get(f"/invoices/{inv['id']}", headers=h)).json()[
+                    "version"
+                ]
+            },
+        )
         assert tx.status_code == 200
         # Listing exposes the counter + max_emitted floor.
         rows = (await c.get(f"/issuer-profiles/{issuer['id']}/counters", headers=h)).json()

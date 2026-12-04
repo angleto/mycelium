@@ -453,7 +453,15 @@ async def test_transmitted_invoice_refuses_the_edit() -> None:
         d, line = await _draft_line(
             s, org, user, altri_dati=[inv.AltriDatiBlock(tipo_dato="INTENTO")]
         )
-        tx = await inv.transmit(s, org_id=org, actor_id=user, invoice_id=d.id)
+        tx = await inv.transmit(
+            s,
+            org_id=org,
+            actor_id=user,
+            invoice_id=d.id,
+            expected_version=(
+                await inv.get_invoice(s, org_id=org, invoice_id=d.id, include_deleted=True)
+            ).version,
+        )
         assert tx.number is not None
         with pytest.raises(ConflictError) as e:
             await inv.replace_line_altri_dati(
@@ -532,7 +540,15 @@ async def test_blocks_reach_the_frozen_xml_the_preview_and_the_pdf() -> None:
             line_id=line.id,
             blocks=[inv.AltriDatiBlock(tipo_dato="INTENTO", riferimento_testo="12345/2026-1")],
         )
-        tx = await inv.transmit(s, org_id=org, actor_id=user, invoice_id=d.id)
+        tx = await inv.transmit(
+            s,
+            org_id=org,
+            actor_id=user,
+            invoice_id=d.id,
+            expected_version=(
+                await inv.get_invoice(s, org_id=org, invoice_id=d.id, include_deleted=True)
+            ).version,
+        )
         assert tx.xml is not None
         assert "<AltriDatiGestionali><TipoDato>INTENTO</TipoDato>" in tx.xml
         assert "<RiferimentoTesto>12345/2026-1</RiferimentoTesto>" in tx.xml
@@ -546,7 +562,15 @@ async def test_a_document_without_blocks_emits_no_element() -> None:
     org, user = await _org()
     async with tenant_session(str(org), str(user)) as s:
         d, _line = await _draft_line(s, org, user)
-        tx = await inv.transmit(s, org_id=org, actor_id=user, invoice_id=d.id)
+        tx = await inv.transmit(
+            s,
+            org_id=org,
+            actor_id=user,
+            invoice_id=d.id,
+            expected_version=(
+                await inv.get_invoice(s, org_id=org, invoice_id=d.id, include_deleted=True)
+            ).version,
+        )
         assert tx.xml is not None
         assert "AltriDatiGestionali" not in tx.xml
 

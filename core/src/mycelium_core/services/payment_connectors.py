@@ -1465,8 +1465,14 @@ async def _settle(
     if mode != "transmit":
         return inv
     if inv.state is InvoiceState.draft or _retryable_dispatch(inv):
+        # The connector's own document, transmitted at the version this
+        # read returned: a write landing in between is refused, not filed.
         return await invoice_svc.transmit(
-            session, org_id=connector.org_id, actor_id=connector.id, invoice_id=inv.id
+            session,
+            org_id=connector.org_id,
+            actor_id=connector.id,
+            invoice_id=inv.id,
+            expected_version=inv.version,
         )
     return inv
 
@@ -1489,9 +1495,25 @@ async def _mark_paid_if_needed(
         return
     if inv.payment_status is PaymentStatus.paid:
         return
+    edited = inv.composed_version != inv.version
     await invoice_svc.mark_paid(
-        session, org_id=connector.org_id, actor_id=connector.id, invoice_id=inv.id
+        session,
+        org_id=connector.org_id,
+        actor_id=connector.id,
+        invoice_id=inv.id,
+        expected_version=inv.version,
     )
+    if not edited:
+        # Still the connector's own document: its write does not make it
+        # "edited by somebody else" for a later discard.
+        inv.composed_version = inv.version
+
+
+def _stamp_composed(inv: Invoice) -> None:
+    """Record that the connector's own writes to ``inv`` end here. A later
+    discard deletes the document only while nobody has written after this
+    (``Invoice.composed_version``)."""
+    inv.composed_version = inv.version
 
 
 async def _validate_shadow(
@@ -1677,8 +1699,10 @@ async def _process_emission(
             org_id=connector.org_id,
             actor_id=connector.id,
             invoice_id=inv.id,
+            expected_version=inv.version,
             archived=True,
         )
+        _stamp_composed(inv)
         # Before validating: an invalid document is still a payment received,
         # and the parked event commits what was written before it parked.
         if intent.paid:
@@ -1686,11 +1710,16 @@ async def _process_emission(
         await _validate_shadow(session, connector=connector, event=event, invoice_id=inv.id)
         return "done"
 
+    _stamp_composed(inv)
     await tenant_checkpoint(session)
 
     if connector.invoice_mode == "transmit":
         inv = await invoice_svc.transmit(
-            session, org_id=connector.org_id, actor_id=connector.id, invoice_id=inv.id
+            session,
+            org_id=connector.org_id,
+            actor_id=connector.id,
+            invoice_id=inv.id,
+            expected_version=inv.version,
         )
     if intent.paid:
         await _mark_paid_if_needed(session, connector=connector, inv=inv)
@@ -1842,12 +1871,17 @@ async def _process_credit_note(
         invoice_id=note.id,
     )
     event.invoice_id = note.id
+    _stamp_composed(note)
     await session.flush()
     await tenant_checkpoint(session)
 
     if connector.credit_note_mode == "transmit":
         await invoice_svc.transmit(
-            session, org_id=connector.org_id, actor_id=connector.id, invoice_id=note.id
+            session,
+            org_id=connector.org_id,
+            actor_id=connector.id,
+            invoice_id=note.id,
+            expected_version=note.version,
         )
     return "done"
 
@@ -2139,14 +2173,24 @@ async def purge_expired(session: AsyncSession, *, org_id: uuid.UUID) -> tuple[in
     )
 
 
+@dataclass(frozen=True, slots=True)
+class DiscardOutcome:
+    """What a discard did: documents deleted, and documents kept because
+    somebody had changed them since the connector composed them."""
+
+    discarded: int
+    kept: int
+
+
 async def discard_dry_run(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
     actor_id: uuid.UUID,
     connector_id: uuid.UUID,
-) -> int:
-    """Throw away a shadow run: its claims and the documents it composed.
+) -> DiscardOutcome:
+    """Throw away a shadow run: its claims and the documents it composed,
+    except the ones a person has changed.
 
     Needed because the two kinds of claim have opposite lifetimes. A LIVE claim
     must outlive everything -- it is what stops an old redelivery from filing a
@@ -2154,14 +2198,17 @@ async def discard_dry_run(
     SHADOW claim exists only to dedup within the shadow period, and the operator
     who is done comparing wants the drafts out of the archive. That same
     RESTRICT then blocks deleting them, and surfaces as a raw
-    ForeignKeyViolationError rather than anything a caller can act on.
+    ForeignKeyViolationError rather than anything a caller can act on. So each
+    document's shadow claims go first, then the document, in one savepoint.
+    Live claims are never touched, and a document that was actually transmitted
+    is refused by ``delete_draft`` itself.
 
-    So the order matters and is the whole function: drop the shadow claims
-    first, then the drafts they were pinning. Live claims are never touched, and
-    a document that was actually transmitted is refused by ``delete_draft``
-    itself, so this cannot reach a real invoice even if one were somehow linked.
-
-    Returns the number of shadow documents discarded.
+    A document whose ``version`` is no longer the one the connector left it
+    at (``Invoice.composed_version``) was changed by somebody: a person who
+    corrected a shadow to promote it, an agent. Discarding the RUN is not a
+    decision about that work, so the document is kept with its claims, still
+    a shadow, still promotable (task 74427926). Before this the discard read
+    each document's current version and deleted it, edits and all.
     """
     await require_role(session, org_id, actor_id, Role.member)
     rows = (
@@ -2176,27 +2223,27 @@ async def discard_dry_run(
         .tuples()
         .all()
     )
-    if not rows:
-        return 0
-    invoice_ids = {invoice_id for _link_id, invoice_id in rows}
-    await session.execute(
-        delete(PaymentObjectLink).where(PaymentObjectLink.id.in_([link_id for link_id, _ in rows]))
-    )
-    await session.flush()
+    links_of: dict[uuid.UUID, list[uuid.UUID]] = {}
+    for link_id, invoice_id in rows:
+        links_of.setdefault(invoice_id, []).append(link_id)
 
-    discarded = 0
-    for invoice_id in invoice_ids:
-        # Per-document savepoint: one draft an operator has meanwhile edited
-        # into a non-deletable state must not abort the whole discard.
+    discarded = kept = 0
+    for invoice_id, link_ids in links_of.items():
+        # Per-document savepoint: one document that cannot go must not abort
+        # the whole discard, and its claims come back with the rollback.
         try:
             async with session.begin_nested():
-                # A set operation: the operator discards the run, not one
-                # document at a version they read. The version is read here
-                # and re-checked under the lock, so a draft edited between
-                # the two is refused (and skipped below) instead of deleted.
                 current = await invoice_svc.get_invoice(
                     session, org_id=org_id, invoice_id=invoice_id, include_deleted=True
                 )
+                if current.composed_version != current.version:
+                    raise ConflictError(MessageCode.PAYMENT_CONNECTOR_DRAFT_EDITED)
+                await session.execute(
+                    delete(PaymentObjectLink).where(PaymentObjectLink.id.in_(link_ids))
+                )
+                await session.flush()
+                # Re-checked under the lock: an edit landing after the read
+                # above is refused here, and the document kept.
                 await invoice_svc.delete_draft(
                     session,
                     org_id=org_id,
@@ -2206,7 +2253,7 @@ async def discard_dry_run(
                 )
             discarded += 1
         except DomainError:
-            continue
+            kept += 1
     await audit.log(
         session,
         org_id=org_id,
@@ -2214,9 +2261,9 @@ async def discard_dry_run(
         entity="payment_connector",
         entity_id=connector_id,
         action="discard_dry_run",
-        diff={"documents": discarded},
+        diff={"documents": discarded, "kept": kept},
     )
-    return discarded
+    return DiscardOutcome(discarded=discarded, kept=kept)
 
 
 async def promote_dry_run(
@@ -2295,7 +2342,12 @@ async def promote_dry_run(
     # Back into the active list: it is now a document waiting to be sent, and
     # the archive is where an operator does NOT look for those.
     await invoice_svc.archive_invoice(
-        session, org_id=org_id, actor_id=actor_id, invoice_id=invoice_id, archived=False
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        invoice_id=invoice_id,
+        expected_version=inv.version,
+        archived=False,
     )
     await session.flush()
     await audit.log(
@@ -2563,6 +2615,11 @@ async def recompose_event(
         or inv.xml is not None
     ):
         raise ConflictError(MessageCode.PAYMENT_CONNECTOR_EVENT_NOT_RECOMPOSABLE)
+    # A person's (or an agent's) edit since the connector composed the draft
+    # is work recomposing would destroy unseen: it is kept, and the operator
+    # transmits or deletes it from the invoices, where they see the edit.
+    if inv.composed_version != inv.version:
+        raise ConflictError(MessageCode.PAYMENT_CONNECTOR_DRAFT_EDITED)
 
     # A claim ties a connector to a provider OBJECT, not to an event, so "who
     # else depends on this document" is asked of the events. Two events legitimately

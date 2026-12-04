@@ -8850,7 +8850,9 @@ export interface paths {
          *
          *     Owner-only: it deletes a document and re-arms an emission, which is the
          *     same weight as promoting or discarding a shadow run, not the weight of
-         *     reading the ledger. Refuses anything but an untouched draft.
+         *     reading the ledger. Refuses anything but an untouched draft, and a draft
+         *     somebody changed after the connector composed it
+         *     (``payment_connector.draft_edited``).
          */
         post: operations["recompose_event_issuer_profiles__issuer_profile_id__payment_connectors__connector_id__events__event_id__recompose_post"];
         delete?: never;
@@ -9068,7 +9070,13 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Transmit */
+        /**
+         * Transmit
+         * @description File a draft with SdI. ``expected_version`` is the ``version`` of the
+         *     draft you read: if somebody changed it since (a person correcting it in
+         *     the web app), the answer is 409 ``concurrency.stale_version`` with the
+         *     current version, and nothing is sent.
+         */
         post: operations["transmit_api_v1_invoices__invoice_id__transmit_post"];
         delete?: never;
         options?: never;
@@ -11079,6 +11087,8 @@ export interface components {
         DiscardDryRunOut: {
             /** Discarded */
             discarded: number;
+            /** Kept */
+            kept: number;
         };
         /**
          * DisconnectIn
@@ -16772,6 +16782,8 @@ export interface components {
             sdi_dispatch_started_at: string | null;
             /** Purpose */
             purpose: string | null;
+            /** Version */
+            version: number;
         };
         /** PublicLineIn */
         PublicLineIn: {
@@ -19027,6 +19039,8 @@ export interface components {
         };
         /** TransmitIn */
         TransmitIn: {
+            /** Expected Version */
+            expected_version: number;
             /** Progressivo */
             progressivo?: string | null;
         };
@@ -36671,7 +36685,9 @@ export interface operations {
     };
     mark_paid_invoices__invoice_id__paid_post: {
         parameters: {
-            query?: never;
+            query: {
+                expected_version: number;
+            };
             header: {
                 "x-workspace-id": string;
                 "x-project-id"?: string | null;
@@ -36707,7 +36723,9 @@ export interface operations {
     };
     reopen_rejected_invoices__invoice_id__reopen_post: {
         parameters: {
-            query?: never;
+            query: {
+                expected_version: number;
+            };
             header: {
                 "x-workspace-id": string;
                 "x-project-id"?: string | null;
@@ -36781,7 +36799,9 @@ export interface operations {
     };
     trash_invoice_invoices__invoice_id__trash_post: {
         parameters: {
-            query?: never;
+            query: {
+                expected_version: number;
+            };
             header: {
                 "x-workspace-id": string;
                 "x-project-id"?: string | null;
@@ -36817,7 +36837,9 @@ export interface operations {
     };
     restore_invoice_invoices__invoice_id__restore_post: {
         parameters: {
-            query?: never;
+            query: {
+                expected_version: number;
+            };
             header: {
                 "x-workspace-id": string;
                 "x-project-id"?: string | null;
@@ -36853,7 +36875,9 @@ export interface operations {
     };
     archive_invoice_invoices__invoice_id__archive_post: {
         parameters: {
-            query?: never;
+            query: {
+                expected_version: number;
+            };
             header: {
                 "x-workspace-id": string;
                 "x-project-id"?: string | null;
@@ -36889,7 +36913,9 @@ export interface operations {
     };
     unarchive_invoice_invoices__invoice_id__unarchive_post: {
         parameters: {
-            query?: never;
+            query: {
+                expected_version: number;
+            };
             header: {
                 "x-workspace-id": string;
                 "x-project-id"?: string | null;
@@ -38732,7 +38758,9 @@ export interface operations {
     };
     transmit_api_v1_invoices__invoice_id__transmit_post: {
         parameters: {
-            query?: never;
+            query: {
+                expected_version: number;
+            };
             header?: {
                 "Idempotency-Key"?: string | null;
                 authorization?: string | null;

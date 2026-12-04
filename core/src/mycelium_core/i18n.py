@@ -217,6 +217,7 @@ class MessageCode(enum.StrEnum):
     PAYMENT_CONNECTOR_EVENT_NOT_FOUND = "payment_connector.event_not_found"
     PAYMENT_CONNECTOR_EVENT_NOT_RETRYABLE = "payment_connector.event_not_retryable"
     PAYMENT_CONNECTOR_EVENT_NOT_RECOMPOSABLE = "payment_connector.event_not_recomposable"
+    PAYMENT_CONNECTOR_DRAFT_EDITED = "payment_connector.draft_edited"
     INVOICE_NUMBER_LABEL_INVALID = "invoice.number_label_invalid"
     SDI_INTERMEDIARY_CODE_INVALID = "sdi.intermediary_code_invalid"
     SDI_INTERMEDIARY_CODE_MISSING = "sdi.intermediary_code_missing"
@@ -761,6 +762,10 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "This event cannot be recomposed: its document must still be an untouched "
             "draft (no number and no file name allocated), the event must not be in "
             "flight, and no other event may claim the same payment"
+        ),
+        MessageCode.PAYMENT_CONNECTOR_DRAFT_EDITED: (
+            "Somebody changed this draft after the connector composed it, so it is not "
+            "thrown away: transmit it, or delete it from the invoices"
         ),
         MessageCode.IDEMPOTENCY_KEY_REQUIRED: "The Idempotency-Key header is required",
         MessageCode.IDEMPOTENCY_BODY_MISMATCH: (

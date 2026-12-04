@@ -262,7 +262,15 @@ async def test_inbound_ingest_correlates_cross_org_and_marks_delivered(_coop: No
             description="svc",
             unit_price=Decimal(100),
         )
-        tx = await inv.transmit(s, org_id=org, actor_id=user, invoice_id=d.id)
+        tx = await inv.transmit(
+            s,
+            org_id=org,
+            actor_id=user,
+            invoice_id=d.id,
+            expected_version=(
+                await inv.get_invoice(s, org_id=org, invoice_id=d.id, include_deleted=True)
+            ).version,
+        )
         identificativo = tx.identificativo_sdi
     assert identificativo is not None
 
@@ -347,7 +355,16 @@ async def test_inbound_lost_ack_reconciles_by_nome_file(_coop: None) -> None:
     with pytest.raises(ConflictError):
         async with tenant_session(str(org), str(user)) as s:
             await inv.transmit(
-                s, org_id=org, actor_id=user, invoice_id=invoice_id, channel=LostAckCoop()
+                s,
+                org_id=org,
+                actor_id=user,
+                invoice_id=invoice_id,
+                channel=LostAckCoop(),
+                expected_version=(
+                    await inv.get_invoice(
+                        s, org_id=org, invoice_id=invoice_id, include_deleted=True
+                    )
+                ).version,
             )
     async with tenant_session(str(org), str(user)) as s:
         parked = await inv.get_invoice(s, org_id=org, invoice_id=invoice_id)
@@ -410,7 +427,15 @@ async def _setup_transmitted_invoice(coop: None) -> str:
             description="svc",
             unit_price=Decimal(100),
         )
-        tx = await inv.transmit(s, org_id=org, actor_id=user, invoice_id=d.id)
+        tx = await inv.transmit(
+            s,
+            org_id=org,
+            actor_id=user,
+            invoice_id=d.id,
+            expected_version=(
+                await inv.get_invoice(s, org_id=org, invoice_id=d.id, include_deleted=True)
+            ).version,
+        )
     assert tx.identificativo_sdi is not None
     return tx.identificativo_sdi
 

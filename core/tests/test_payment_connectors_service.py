@@ -346,7 +346,15 @@ async def test_charge_succeeded_marks_paid_without_emitting() -> None:
 
     async with tenant_session(str(org_id), str(user_id)) as s:
         inv = (await inv_svc.list_invoices(s, org_id=org_id))[0]
-        await inv_svc.transmit(s, org_id=org_id, actor_id=user_id, invoice_id=inv.id)
+        await inv_svc.transmit(
+            s,
+            org_id=org_id,
+            actor_id=user_id,
+            invoice_id=inv.id,
+            expected_version=(
+                await inv_svc.get_invoice(s, org_id=org_id, invoice_id=inv.id, include_deleted=True)
+            ).version,
+        )
 
     charge_event = {
         "id": "evt_charge",
@@ -1500,7 +1508,7 @@ async def test_discard_leaves_a_promoted_document_alone() -> None:
         discarded = await svc.discard_dry_run(
             s, org_id=org_id, actor_id=user_id, connector_id=connector_id
         )
-        assert discarded == 1, "only the document still marked as a shadow"
+        assert discarded.discarded == 1, "only the document still marked as a shadow"
 
     async with tenant_session(str(org_id), str(user_id)) as s:
         active = await inv_svc.list_invoices(s, org_id=org_id, view="active")
@@ -1695,7 +1703,7 @@ async def test_a_shadow_run_can_actually_be_thrown_away() -> None:
         discarded = await svc.discard_dry_run(
             s, org_id=org_id, actor_id=user_id, connector_id=connector_id
         )
-        assert discarded == 1
+        assert discarded.discarded == 1
 
     async with tenant_session(str(org_id), str(user_id)) as s:
         assert await inv_svc.list_invoices(s, org_id=org_id, view="archived") == []
@@ -1741,10 +1749,10 @@ async def test_discarding_a_shadow_run_never_touches_a_live_document() -> None:
     assert await _run(org_id, connector_id, live) == "done"
 
     async with tenant_session(str(org_id), str(user_id)) as s:
-        assert (
-            await svc.discard_dry_run(s, org_id=org_id, actor_id=user_id, connector_id=connector_id)
-            == 1
+        outcome = await svc.discard_dry_run(
+            s, org_id=org_id, actor_id=user_id, connector_id=connector_id
         )
+        assert outcome.discarded == 1
 
     async with tenant_session(str(org_id), str(user_id)) as s:
         active = await inv_svc.list_invoices(s, org_id=org_id, view="active")
@@ -2761,7 +2769,17 @@ async def test_a_promoted_shadow_is_filed_paid() -> None:
             s, org_id=org_id, actor_id=user_id, connector_id=connector_id, invoice_id=shadow_id
         )
     async with tenant_session(str(org_id), str(user_id)) as s:
-        filed = await inv_svc.transmit(s, org_id=org_id, actor_id=user_id, invoice_id=shadow_id)
+        filed = await inv_svc.transmit(
+            s,
+            org_id=org_id,
+            actor_id=user_id,
+            invoice_id=shadow_id,
+            expected_version=(
+                await inv_svc.get_invoice(
+                    s, org_id=org_id, invoice_id=shadow_id, include_deleted=True
+                )
+            ).version,
+        )
         assert filed.state is not InvoiceState.draft
         assert filed.payment_status is PaymentStatus.paid
 
@@ -2820,3 +2838,96 @@ async def test_0021_records_skipped_payments_and_nothing_else() -> None:
             for i in (skipped, not_synced, by_hand)
         }
     assert after == {skipped: "paid", not_synced: "unpaid", by_hand: "unpaid"}
+
+
+# --- a person's edit to a connector's draft survives the connector -----------
+# Task 74427926. Both operations below used to delete the draft with whatever
+# a person had written into it: the discard read the current version and
+# presented it, the recompose deleted whatever draft the event pointed at.
+
+
+async def _edit_as_a_person(org_id, user_id, invoice_id) -> None:
+    async with tenant_session(str(org_id), str(user_id)) as s:
+        doc = await inv_svc.get_invoice(s, org_id=org_id, invoice_id=invoice_id)
+        await inv_svc.update_draft(
+            s,
+            org_id=org_id,
+            actor_id=user_id,
+            invoice_id=invoice_id,
+            expected_version=doc.version,
+            values={"notes": "corrected by hand before promoting"},
+        )
+
+
+async def test_discarding_a_shadow_run_keeps_a_document_a_person_edited() -> None:
+    org_id, user_id, issuer_id = await _org_and_issuer()
+    connector_id = await _connector(org_id, user_id, issuer_id, invoice_mode="dry_run")
+    for n in ("keep", "drop"):
+        _c, event_id = await _ingest(
+            org_id,
+            connector_id,
+            _invoice_paid(
+                event_id=f"evt_{n}",
+                invoice_id=f"in_{n}",
+                charge_id=f"ch_{n}",
+                payment_intent_id=f"pi_{n}",
+            ),
+        )
+        assert event_id is not None
+        assert await _run(org_id, connector_id, event_id) == "done"
+    async with tenant_session(str(org_id), str(user_id)) as s:
+        shadows = await inv_svc.list_invoices(s, org_id=org_id, view="archived")
+        assert len(shadows) == 2
+        # Composed paid: the connector's own mark_paid did not count as an edit.
+        assert all(d.composed_version == d.version for d in shadows)
+    edited = shadows[0].id
+    await _edit_as_a_person(org_id, user_id, edited)
+
+    async with tenant_session(str(org_id), str(user_id)) as s:
+        outcome = await svc.discard_dry_run(
+            s, org_id=org_id, actor_id=user_id, connector_id=connector_id
+        )
+    assert (outcome.discarded, outcome.kept) == (1, 1)
+
+    async with tenant_session(str(org_id), str(user_id)) as s:
+        left = await inv_svc.list_invoices(s, org_id=org_id, view="archived")
+        assert [d.id for d in left] == [edited]
+        assert left[0].notes == "corrected by hand before promoting"
+        assert left[0].dry_run is True
+        # Its claim stays with it, so it can still be promoted as it is.
+        claims = (
+            (
+                await s.execute(
+                    select(PaymentObjectLink).where(PaymentObjectLink.invoice_id == edited)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert claims and all(c.dry_run for c in claims)
+        promoted = await svc.promote_dry_run(
+            s, org_id=org_id, actor_id=user_id, connector_id=connector_id, invoice_id=edited
+        )
+        assert promoted.dry_run is False
+
+
+async def test_recompose_refuses_a_draft_a_person_edited() -> None:
+    org_id, user_id, issuer_id = await _org_and_issuer()
+    connector_id = await _connector(org_id, user_id, issuer_id, invoice_mode="draft")
+    _c, event_id = await _ingest(org_id, connector_id, _invoice_paid(event_id="evt_edited"))
+    assert event_id is not None
+    assert await _run(org_id, connector_id, event_id) == "done"
+    async with tenant_session(str(org_id), str(user_id)) as s:
+        doc = (await inv_svc.list_invoices(s, org_id=org_id))[0]
+        assert doc.composed_version == doc.version
+    await _edit_as_a_person(org_id, user_id, doc.id)
+
+    async with tenant_session(str(org_id), str(user_id)) as s:
+        with pytest.raises(ConflictError) as e:
+            await svc.recompose_event(
+                s, org_id=org_id, actor_id=user_id, connector_id=connector_id, event_id=event_id
+            )
+        assert e.value.code is MessageCode.PAYMENT_CONNECTOR_DRAFT_EDITED
+    async with tenant_session(str(org_id), str(user_id)) as s:
+        kept = await inv_svc.get_invoice(s, org_id=org_id, invoice_id=doc.id)
+        assert kept.notes == "corrected by hand before promoting"

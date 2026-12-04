@@ -22,7 +22,7 @@ import datetime as dt
 import logging
 import re
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 
@@ -754,6 +754,14 @@ async def get_invoice(
         # FOR UPDATE would return the STALE cached object after waiting for
         # a concurrent transmit's pre-dispatch commit, and the lease gate
         # would never fire.
+        #
+        # The session does not autoflush, and populate_existing overwrites
+        # what it loads: a change made to this object and not yet flushed
+        # would be silently reverted by the lock. Measured: the payment
+        # connector set ``dry_run = True`` on a shadow, then archived it
+        # through this lock, and the shadow came out unflagged. Flushing
+        # first keeps both properties.
+        await session.flush()
         stmt = stmt.with_for_update().execution_options(populate_existing=True)
     inv = (await session.execute(stmt)).scalar_one_or_none()
     # A trashed invoice is a 404 to every normal operation (it must be
@@ -800,10 +808,46 @@ async def _lock_draft(
     first because "this is no longer a draft" is the truer answer when
     both hold.
 
-    What this does not cover: the state transitions (transmit, mark_paid,
-    trash, restore, archive). They lock the row too, but take no expected
-    version, so whoever transmits does not state which version they
-    reviewed."""
+    The state transitions (transmit, mark_paid, trash, restore, archive,
+    reopen) follow the same order through ``_lock_invoice``: lock, the
+    check of their own state, role, version (task 74427926)."""
+    return await _lock_invoice(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        invoice_id=invoice_id,
+        expected_version=expected_version,
+        state_check=_require_draft,
+        include_deleted=include_deleted,
+    )
+
+
+async def _lock_invoice(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    invoice_id: uuid.UUID,
+    expected_version: int,
+    state_check: Callable[[Invoice], object] | None = None,
+    include_deleted: bool = False,
+) -> Invoice:
+    """The entry of every write to an invoice, the content of a draft and
+    the transitions of any invoice alike: take the row FOR UPDATE, run the
+    caller's state check under that lock, require the member role, then
+    compare ``expected_version``.
+
+    A transition is a write like any other, and it was a blind one: a
+    person reviewed the draft at version N, somebody added a line (N+1),
+    and the first person's Transmit filed a document they had not seen.
+    mark_paid, trash, restore and archive did not even lock: they read the
+    row, then wrote ``version + 1`` computed from that read, so two of
+    them at once both wrote the same version and one change was lost
+    without a conflict.
+
+    The state check comes before the version because "this invoice can no
+    longer do that" is the truer answer when both hold, and reloading does
+    not fix it. The caller bumps ``inv.version`` once its write is done."""
     inv = await get_invoice(
         session,
         org_id=org_id,
@@ -811,7 +855,8 @@ async def _lock_draft(
         for_update=True,
         include_deleted=include_deleted,
     )
-    _require_draft(inv)
+    if state_check is not None:
+        state_check(inv)
     await require_role(session, org_id, actor_id, Role.member)
     if inv.version != expected_version:
         raise_stale_version(inv.version)
@@ -2080,10 +2125,14 @@ async def transmit(
     org_id: uuid.UUID,
     actor_id: uuid.UUID,
     invoice_id: uuid.UUID,
+    expected_version: int,
     progressivo: str | None = None,
     channel: SdiChannel | None = None,
 ) -> Invoice:
     """Two-phase durable transmit (ADR-0046).
+
+    ``expected_version`` is the version the caller reviewed: what is filed
+    is the document they saw, or nothing (``concurrency.stale_version``).
 
     Phase 1 (prepare) locks the row, validates, allocates the fiscal
     identifiers (numero, ProgressivoInvio, NomeFile), freezes the XML, stamps
@@ -2097,9 +2146,16 @@ async def transmit(
     """
     # PHASE 1 -- prepare. The row lock serialises concurrent transmits until
     # the pre-dispatch commit; from then on the dispatch lease arbitrates.
-    inv = await get_invoice(session, org_id=org_id, invoice_id=invoice_id, for_update=True)
+    inv = await _lock_invoice(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        invoice_id=invoice_id,
+        expected_version=expected_version,
+        state_check=_require_transmittable,
+    )
+    # Pure: the same answer the lock's check just gave, kept for its value.
     retrying = _require_transmittable(inv)
-    await require_role(session, org_id, actor_id, Role.member)
     # Pick the RiceviFile endpoint at runtime from the DB switch (test vs
     # production), so the environment flips from Settings without a redeploy.
     sdi_env = await get_sdi_environment(session)
@@ -2334,8 +2390,18 @@ async def transmit(
     return inv
 
 
+def _require_rejected(inv: Invoice) -> None:
+    if inv.state is not InvoiceState.rejected:
+        raise ConflictError(MessageCode.INVOICE_NOT_REJECTED)
+
+
 async def reopen_rejected(
-    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, invoice_id: uuid.UUID
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    invoice_id: uuid.UUID,
+    expected_version: int,
 ) -> Invoice:
     """Return a scartato (SdI NS / ``rejected``) invoice to ``draft`` so it can
     be corrected and re-transmitted. FatturaPA: a scartato document was never
@@ -2344,10 +2410,14 @@ async def reopen_rejected(
     correlation are cleared so the next transmit rebuilds and re-files. Only a
     ``rejected`` invoice may be reopened -- a delivered/accepted one is
     corrected with a TD04 credit note, never reopened."""
-    await require_role(session, org_id, actor_id, Role.member)
-    inv = await get_invoice(session, org_id=org_id, invoice_id=invoice_id, for_update=True)
-    if inv.state is not InvoiceState.rejected:
-        raise ConflictError(MessageCode.INVOICE_NOT_REJECTED)
+    inv = await _lock_invoice(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        invoice_id=invoice_id,
+        expected_version=expected_version,
+        state_check=_require_rejected,
+    )
     inv.state = InvoiceState.draft
     inv.xml = None
     inv.identificativo_sdi = None
@@ -2476,6 +2546,7 @@ async def mark_paid(
     org_id: uuid.UUID,
     actor_id: uuid.UUID,
     invoice_id: uuid.UUID,
+    expected_version: int,
 ) -> Invoice:
     """Payment is operational reconciliation, not document content, so
     it is allowed post-emission (does not break immutability).
@@ -2490,8 +2561,13 @@ async def mark_paid(
     never sends them a real-looking event, and a draft's payment is announced
     when ``transmit`` files it.
     """
-    inv = await get_invoice(session, org_id=org_id, invoice_id=invoice_id)
-    await require_role(session, org_id, actor_id, Role.member)
+    inv = await _lock_invoice(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        invoice_id=invoice_id,
+        expected_version=expected_version,
+    )
     inv.payment_status = PaymentStatus.paid
     inv.version += 1
     await session.flush()
@@ -2507,8 +2583,22 @@ async def mark_paid(
     return inv
 
 
+def _require_settled(inv: Invoice) -> None:
+    if (
+        inv.state is InvoiceState.transmitted
+        and inv.identificativo_sdi is None
+        and inv.sdi_dispatch_started_at is not None
+    ):
+        raise ConflictError(MessageCode.INVOICE_TRANSMIT_IN_PROGRESS)
+
+
 async def soft_delete_invoice(
-    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, invoice_id: uuid.UUID
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    invoice_id: uuid.UUID,
+    expected_version: int,
 ) -> Invoice:
     """Move an invoice to the recycle bin (reversible). Allowed in any
     SETTLED state: trashing only hides the row, it never deletes the
@@ -2517,14 +2607,14 @@ async def soft_delete_invoice(
     purged). An UNSETTLED dispatch (ADR-0046: transmitted, ident-less, lease
     set) is refused: its outcome still has to be recorded/reconciled, and
     hiding the row mid-flight would strand the retry/resume path."""
-    inv = await get_invoice(session, org_id=org_id, invoice_id=invoice_id)
-    await require_role(session, org_id, actor_id, Role.member)
-    if (
-        inv.state is InvoiceState.transmitted
-        and inv.identificativo_sdi is None
-        and inv.sdi_dispatch_started_at is not None
-    ):
-        raise ConflictError(MessageCode.INVOICE_TRANSMIT_IN_PROGRESS)
+    inv = await _lock_invoice(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        invoice_id=invoice_id,
+        expected_version=expected_version,
+        state_check=_require_settled,
+    )
     inv.deleted_at = dt.datetime.now(tz=dt.UTC)
     inv.version += 1
     await session.flush()
@@ -2540,11 +2630,22 @@ async def soft_delete_invoice(
 
 
 async def restore_invoice(
-    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, invoice_id: uuid.UUID
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    invoice_id: uuid.UUID,
+    expected_version: int,
 ) -> Invoice:
     """Restore a trashed invoice back to the active list."""
-    inv = await get_invoice(session, org_id=org_id, invoice_id=invoice_id, include_deleted=True)
-    await require_role(session, org_id, actor_id, Role.member)
+    inv = await _lock_invoice(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        invoice_id=invoice_id,
+        expected_version=expected_version,
+        include_deleted=True,
+    )
     inv.deleted_at = None
     inv.version += 1
     await session.flush()
@@ -2565,12 +2666,18 @@ async def archive_invoice(
     org_id: uuid.UUID,
     actor_id: uuid.UUID,
     invoice_id: uuid.UUID,
+    expected_version: int,
     archived: bool = True,
 ) -> Invoice:
     """Archive (year-end filing) or unarchive an invoice. Reversible and
     document-preserving: only the visibility changes, not the content."""
-    inv = await get_invoice(session, org_id=org_id, invoice_id=invoice_id)
-    await require_role(session, org_id, actor_id, Role.member)
+    inv = await _lock_invoice(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        invoice_id=invoice_id,
+        expected_version=expected_version,
+    )
     inv.is_archived = archived
     inv.version += 1
     await session.flush()

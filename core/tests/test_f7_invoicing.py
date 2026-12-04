@@ -98,7 +98,15 @@ async def test_numbering_is_concurrency_safe_and_allocated_at_transmit() -> None
 
     async def _tx(iid: uuid.UUID) -> int:
         async with tenant_session(str(org), str(user)) as s2:
-            inv2 = await inv.transmit(s2, org_id=org, actor_id=user, invoice_id=iid)
+            inv2 = await inv.transmit(
+                s2,
+                org_id=org,
+                actor_id=user,
+                invoice_id=iid,
+                expected_version=(
+                    await inv.get_invoice(s2, org_id=org, invoice_id=iid, include_deleted=True)
+                ).version,
+            )
             assert inv2.number is not None
             return inv2.number
 
@@ -200,7 +208,15 @@ async def test_manual_export_filename_progressivo_is_max_5_alnum() -> None:
                 description="svc",
                 unit_price=Decimal(100),
             )
-            await inv.transmit(s, org_id=org, actor_id=user, invoice_id=d.id)
+            await inv.transmit(
+                s,
+                org_id=org,
+                actor_id=user,
+                invoice_id=d.id,
+                expected_version=(
+                    await inv.get_invoice(s, org_id=org, invoice_id=d.id, include_deleted=True)
+                ).version,
+            )
     finally:
         set_channel_override(None)
 
@@ -238,7 +254,15 @@ async def test_immutable_after_emission_and_xml_is_valid() -> None:
             quantity=Decimal(1),
             vat_rate=Decimal(10),
         )
-        tx = await inv.transmit(s, org_id=org, actor_id=user, invoice_id=d.id)
+        tx = await inv.transmit(
+            s,
+            org_id=org,
+            actor_id=user,
+            invoice_id=d.id,
+            expected_version=(
+                await inv.get_invoice(s, org_id=org, invoice_id=d.id, include_deleted=True)
+            ).version,
+        )
         # Arithmetic: 200 @22 + 50 @10 -> taxable 250, vat 49, total 299.
         assert tx.taxable == Decimal("250.00")
         assert tx.vat == Decimal("49.00")
@@ -285,7 +309,15 @@ async def test_td04_credit_note_links_parent() -> None:
             description="svc",
             unit_price=Decimal(100),
         )
-        parent = await inv.transmit(s, org_id=org, actor_id=user, invoice_id=d.id)
+        parent = await inv.transmit(
+            s,
+            org_id=org,
+            actor_id=user,
+            invoice_id=d.id,
+            expected_version=(
+                await inv.get_invoice(s, org_id=org, invoice_id=d.id, include_deleted=True)
+            ).version,
+        )
         note = await inv.create_credit_note(
             s, org_id=org, actor_id=user, parent_invoice_id=parent.id
         )
@@ -293,7 +325,15 @@ async def test_td04_credit_note_links_parent() -> None:
         assert note.parent_invoice_id == parent.id
         lines = await inv.list_lines(s, org_id=org, invoice_id=note.id)
         assert len(lines) == 1
-        ntx = await inv.transmit(s, org_id=org, actor_id=user, invoice_id=note.id)
+        ntx = await inv.transmit(
+            s,
+            org_id=org,
+            actor_id=user,
+            invoice_id=note.id,
+            expected_version=(
+                await inv.get_invoice(s, org_id=org, invoice_id=note.id, include_deleted=True)
+            ).version,
+        )
         assert ntx.number == 2  # shares the parent's (issuer, series, year) sequence
         assert "TD04" in (ntx.xml or "")
         # DatiFattureCollegate links the parent by its FISCAL number + date,
@@ -331,7 +371,15 @@ async def test_credit_note_refused_on_draft_or_scarto_parent(_sdicoop: None) -> 
         issuer = await inv.get_default_issuer_profile(s, org_id=org)
         assert issuer is not None
         await sdi_mandate.grant_mandate(s, org_id=org, actor_id=user, issuer_profile_id=issuer.id)
-        tx = await inv.transmit(s, org_id=org, actor_id=user, invoice_id=d.id)
+        tx = await inv.transmit(
+            s,
+            org_id=org,
+            actor_id=user,
+            invoice_id=d.id,
+            expected_version=(
+                await inv.get_invoice(s, org_id=org, invoice_id=d.id, include_deleted=True)
+            ).version,
+        )
         await inv.ingest_receipt(
             s, org_id=org, actor_id=user, identificativo_sdi=tx.identificativo_sdi, outcome="NS"
         )
@@ -389,7 +437,15 @@ async def test_sdicoop_assigns_identificativo_and_receipt_correlation(
         issuer = await inv.get_default_issuer_profile(s, org_id=org)
         assert issuer is not None
         await sdi_mandate.grant_mandate(s, org_id=org, actor_id=user, issuer_profile_id=issuer.id)
-        tx = await inv.transmit(s, org_id=org, actor_id=user, invoice_id=d.id)
+        tx = await inv.transmit(
+            s,
+            org_id=org,
+            actor_id=user,
+            invoice_id=d.id,
+            expected_version=(
+                await inv.get_invoice(s, org_id=org, invoice_id=d.id, include_deleted=True)
+            ).version,
+        )
         assert tx.identificativo_sdi is not None
         assert tx.conservation_status is ConservationStatus.ade_pending
         # Mycelium transmitted it; it did not issue it, so the document body
@@ -430,7 +486,15 @@ async def test_scarto_reopen_resends_under_same_number_and_date(_sdicoop: None) 
         issuer = await inv.get_default_issuer_profile(s, org_id=org)
         assert issuer is not None
         await sdi_mandate.grant_mandate(s, org_id=org, actor_id=user, issuer_profile_id=issuer.id)
-        tx = await inv.transmit(s, org_id=org, actor_id=user, invoice_id=d.id)
+        tx = await inv.transmit(
+            s,
+            org_id=org,
+            actor_id=user,
+            invoice_id=d.id,
+            expected_version=(
+                await inv.get_invoice(s, org_id=org, invoice_id=d.id, include_deleted=True)
+            ).version,
+        )
         n1, data1 = tx.number, tx.issued_at
         assert n1 is not None
         # SdI scarto -> rejected, with a real NS notification on the timeline.
@@ -452,7 +516,15 @@ async def test_scarto_reopen_resends_under_same_number_and_date(_sdicoop: None) 
         assert rej.state is InvoiceState.rejected
         assert len(await inv.list_invoice_notifications(s, org_id=org, invoice_id=d.id)) == 1
         # Reopen -> draft, number + date kept, stale XML / SdI correlation cleared.
-        re = await inv.reopen_rejected(s, org_id=org, actor_id=user, invoice_id=d.id)
+        re = await inv.reopen_rejected(
+            s,
+            org_id=org,
+            actor_id=user,
+            invoice_id=d.id,
+            expected_version=(
+                await inv.get_invoice(s, org_id=org, invoice_id=d.id, include_deleted=True)
+            ).version,
+        )
         assert re.state is InvoiceState.draft
         assert re.number == n1
         assert re.xml is None and re.identificativo_sdi is None
@@ -461,14 +533,30 @@ async def test_scarto_reopen_resends_under_same_number_and_date(_sdicoop: None) 
         # the timeline of the reopened+resent invoice).
         assert await inv.list_invoice_notifications(s, org_id=org, invoice_id=d.id) == []
         # Re-transmit reuses the SAME numero + data.
-        tx2 = await inv.transmit(s, org_id=org, actor_id=user, invoice_id=d.id)
+        tx2 = await inv.transmit(
+            s,
+            org_id=org,
+            actor_id=user,
+            invoice_id=d.id,
+            expected_version=(
+                await inv.get_invoice(s, org_id=org, invoice_id=d.id, include_deleted=True)
+            ).version,
+        )
         assert tx2.state is InvoiceState.transmitted
         assert tx2.number == n1
         assert tx2.issued_at == data1
         # A transmitted (not rejected) invoice cannot be reopened.
         raised = False
         try:
-            await inv.reopen_rejected(s, org_id=org, actor_id=user, invoice_id=d.id)
+            await inv.reopen_rejected(
+                s,
+                org_id=org,
+                actor_id=user,
+                invoice_id=d.id,
+                expected_version=(
+                    await inv.get_invoice(s, org_id=org, invoice_id=d.id, include_deleted=True)
+                ).version,
+            )
         except ConflictError:
             raised = True
         assert raised
@@ -497,7 +585,15 @@ async def test_notification_signed_xml_is_retrievable(_sdicoop: None) -> None:
         issuer = await inv.get_default_issuer_profile(s, org_id=org)
         assert issuer is not None
         await sdi_mandate.grant_mandate(s, org_id=org, actor_id=user, issuer_profile_id=issuer.id)
-        tx = await inv.transmit(s, org_id=org, actor_id=user, invoice_id=d.id)
+        tx = await inv.transmit(
+            s,
+            org_id=org,
+            actor_id=user,
+            invoice_id=d.id,
+            expected_version=(
+                await inv.get_invoice(s, org_id=org, invoice_id=d.id, include_deleted=True)
+            ).version,
+        )
         assert tx.identificativo_sdi is not None
         signed = b"<ns3:RicevutaConsegna><ds:Signature/></ns3:RicevutaConsegna>"
         await inv.ingest_active_notification(
@@ -614,7 +710,15 @@ async def test_self_transmission_uses_the_cedente_as_trasmittente(
         issuer = await inv.get_default_issuer_profile(s, org_id=org)
         assert issuer is not None
         await sdi_mandate.grant_mandate(s, org_id=org, actor_id=user, issuer_profile_id=issuer.id)
-        tx = await inv.transmit(s, org_id=org, actor_id=user, invoice_id=d.id)
+        tx = await inv.transmit(
+            s,
+            org_id=org,
+            actor_id=user,
+            invoice_id=d.id,
+            expected_version=(
+                await inv.get_invoice(s, org_id=org, invoice_id=d.id, include_deleted=True)
+            ).version,
+        )
         # Emitted document agrees with the preview: no TZ block, cedente as
         # trasmittente (IdCodice 01234567890, not a separate channel identity).
         assert "<TerzoIntermediarioOSoggettoEmittente>" not in (tx.xml or "")
@@ -650,7 +754,15 @@ async def test_validation_and_isolation() -> None:
             unit_price=Decimal(1),
         )
         with pytest.raises(NotFoundError):  # fiscal profile required
-            await inv.transmit(s, org_id=org, actor_id=user, invoice_id=d.id)
+            await inv.transmit(
+                s,
+                org_id=org,
+                actor_id=user,
+                invoice_id=d.id,
+                expected_version=(
+                    await inv.get_invoice(s, org_id=org, invoice_id=d.id, include_deleted=True)
+                ).version,
+            )
 
     other_org, other_user = await _org()
     async with tenant_session(str(other_org), str(other_user)) as s:
@@ -672,8 +784,24 @@ async def test_mark_paid_allowed_post_emission() -> None:
             description="svc",
             unit_price=Decimal(100),
         )
-        await inv.transmit(s, org_id=org, actor_id=user, invoice_id=d.id)
-        paid = await inv.mark_paid(s, org_id=org, actor_id=user, invoice_id=d.id)
+        await inv.transmit(
+            s,
+            org_id=org,
+            actor_id=user,
+            invoice_id=d.id,
+            expected_version=(
+                await inv.get_invoice(s, org_id=org, invoice_id=d.id, include_deleted=True)
+            ).version,
+        )
+        paid = await inv.mark_paid(
+            s,
+            org_id=org,
+            actor_id=user,
+            invoice_id=d.id,
+            expected_version=(
+                await inv.get_invoice(s, org_id=org, invoice_id=d.id, include_deleted=True)
+            ).version,
+        )
     assert paid.payment_status.value == "paid"
     with pytest.raises(DomainError):
         async with tenant_session(str(org), str(user)) as s:

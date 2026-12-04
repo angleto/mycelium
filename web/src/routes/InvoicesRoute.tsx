@@ -1049,49 +1049,70 @@ export function InvoicesRoute() {
     await reloadSel()
   }
 
-  async function act(p: Promise<{ error?: unknown }>, confirmMsg?: string) {
-    if (confirmMsg && !window.confirm(confirmMsg)) return
+  // Run one invoice action. It takes a FUNCTION, not a request already in
+  // flight: the request must not leave before the person confirms. It used
+  // to take the promise, so "delete permanently" was sent while the confirm
+  // dialog was still asking, and Cancel stopped nothing. Resolves true when
+  // the action went through.
+  async function act(
+    run: () => Promise<{ error?: unknown }>,
+    confirmMsg?: string,
+  ): Promise<boolean> {
+    if (confirmMsg && !window.confirm(confirmMsg)) return false
     setErr(null)
     setMsg(null)
-    const { error } = await p
+    const { error } = await run()
     if (error) {
-      // The list row was stale: show the current list rather than leave
-      // the person retrying a version that no longer exists.
+      // A stale version: somebody changed the invoice since this view was
+      // loaded. Show the current one (the open invoice and the list), then
+      // say why nothing happened; reloading clears the error line.
       if (errCode(error) === 'concurrency.stale_version') {
-        await loadList()
+        await reloadSel()
         setErr(t('invoices.conflict'))
-        return
+        return false
       }
       setErr(errMessage(error))
-      return
+      return false
     }
     await loadList()
+    return true
   }
 
   // Recycle-bin / archive actions. openapi-fetch needs a literal path, so
   // each verb is dispatched explicitly rather than via a templated string.
-  function rowAction(id: string, kind: 'trash' | 'restore' | 'archive' | 'unarchive') {
-    const p = { params: { header: workspaceHeader(), path: { invoice_id: id } } }
-    const call =
+  // Every transition presents the version the row was loaded at, like a
+  // content write: two people acting on one invoice from stale views get a
+  // conflict, not a silent last-writer-wins.
+  function versioned(id: string, version: number) {
+    return {
+      params: {
+        header: workspaceHeader(),
+        path: { invoice_id: id },
+        query: { expected_version: version },
+      },
+    }
+  }
+
+  function rowAction(
+    id: string,
+    version: number,
+    kind: 'trash' | 'restore' | 'archive' | 'unarchive',
+  ) {
+    const p = versioned(id, version)
+    return act(() =>
       kind === 'trash'
         ? api.POST('/invoices/{invoice_id}/trash', p)
         : kind === 'restore'
           ? api.POST('/invoices/{invoice_id}/restore', p)
           : kind === 'archive'
             ? api.POST('/invoices/{invoice_id}/archive', p)
-            : api.POST('/invoices/{invoice_id}/unarchive', p)
-    return act(call)
+            : api.POST('/invoices/{invoice_id}/unarchive', p),
+    )
   }
 
   function deletePermanent(id: string, version: number) {
     return act(
-      api.DELETE('/invoices/{invoice_id}', {
-        params: {
-          header: workspaceHeader(),
-          path: { invoice_id: id },
-          query: { expected_version: version },
-        },
-      }),
+      () => api.DELETE('/invoices/{invoice_id}', versioned(id, version)),
       t('invoices.confirmDeletePermanent'),
     )
   }
@@ -1207,16 +1228,11 @@ export function InvoicesRoute() {
   }
 
   // Reopen a scartato (SdI NS / rejected) invoice back to draft so it can be
-  // corrected and re-sent under the same number + date. Untyped authFetch so
-  // this does not depend on a schema.d.ts regen.
-  async function reopen(id: string) {
-    setErr(null)
-    const res = await authFetch(`/invoices/${id}/reopen`, { method: 'POST' })
-    if (!res.ok) {
-      setErr(errMessage(await res.json().catch(() => null)))
-      return
+  // corrected and re-sent under the same number + date.
+  async function reopen(id: string, version: number) {
+    if (await act(() => api.POST('/invoices/{invoice_id}/reopen', versioned(id, version)))) {
+      await openInvoice(id)
     }
-    await openInvoice(id)
   }
 
   const tv = totals(lines)
@@ -1412,7 +1428,7 @@ export function InvoicesRoute() {
                   <button
                     type="button"
                     className="btn--sm btn--ghost"
-                    onClick={() => void rowAction(i.id, 'restore')}
+                    onClick={() => void rowAction(i.id, i.version, 'restore')}
                   >
                     {t('invoices.restore')}
                   </button>
@@ -1431,14 +1447,14 @@ export function InvoicesRoute() {
                   <button
                     type="button"
                     className="btn--sm btn--ghost"
-                    onClick={() => void rowAction(i.id, 'unarchive')}
+                    onClick={() => void rowAction(i.id, i.version, 'unarchive')}
                   >
                     {t('invoices.unarchive')}
                   </button>
                   <button
                     type="button"
                     className="btn--sm btn--ghost"
-                    onClick={() => void rowAction(i.id, 'trash')}
+                    onClick={() => void rowAction(i.id, i.version, 'trash')}
                   >
                     {t('invoices.trash')}
                   </button>
@@ -1448,14 +1464,14 @@ export function InvoicesRoute() {
                   <button
                     type="button"
                     className="btn--sm btn--ghost"
-                    onClick={() => void rowAction(i.id, 'archive')}
+                    onClick={() => void rowAction(i.id, i.version, 'archive')}
                   >
                     {t('invoices.archive')}
                   </button>
                   <button
                     type="button"
                     className="btn--sm btn--ghost"
-                    onClick={() => void rowAction(i.id, 'trash')}
+                    onClick={() => void rowAction(i.id, i.version, 'trash')}
                   >
                     {t('invoices.trash')}
                   </button>
@@ -2365,15 +2381,17 @@ export function InvoicesRoute() {
                 <button
                   type="button"
                   onClick={() =>
-                    void act(
+                    void act(() =>
                       api.POST('/invoices/{invoice_id}/transmit', {
                         params: {
                           header: workspaceHeader(),
                           path: { invoice_id: sel.id },
                         },
-                        body: {},
+                        // The version on screen: what is filed is what the
+                        // person reviewed, or nothing.
+                        body: { expected_version: sel.version },
                       }),
-                    ).then(() => void openInvoice(sel.id))
+                    ).then((ok) => ok && void openInvoice(sel.id))
                   }
                 >
                   {t('invoices.transmit')}
@@ -2382,14 +2400,9 @@ export function InvoicesRoute() {
                   type="button"
                   className="btn--ghost"
                   onClick={() =>
-                    void act(
-                      api.POST('/invoices/{invoice_id}/trash', {
-                        params: {
-                          header: workspaceHeader(),
-                          path: { invoice_id: sel.id },
-                        },
-                      }),
-                    ).then(() => closeInvoice())
+                    void act(() =>
+                      api.POST('/invoices/{invoice_id}/trash', versioned(sel.id, sel.version)),
+                    ).then((ok) => ok && closeInvoice())
                   }
                 >
                   {t('invoices.trash')}
@@ -2399,7 +2412,7 @@ export function InvoicesRoute() {
             {!isDraft && (
               <>
                 {sel.state === 'rejected' && (
-                  <button type="button" onClick={() => void reopen(sel.id)}>
+                  <button type="button" onClick={() => void reopen(sel.id, sel.version)}>
                     {t('invoices.reopen')}
                   </button>
                 )}
@@ -2410,15 +2423,15 @@ export function InvoicesRoute() {
                       type="button"
                       title={t('invoices.retransmitHint')}
                       onClick={() =>
-                        void act(
+                        void act(() =>
                           api.POST('/invoices/{invoice_id}/transmit', {
                             params: {
                               header: workspaceHeader(),
                               path: { invoice_id: sel.id },
                             },
-                            body: {},
+                            body: { expected_version: sel.version },
                           }),
-                        ).then(() => void openInvoice(sel.id))
+                        ).then((ok) => ok && void openInvoice(sel.id))
                       }
                     >
                       {t('invoices.retransmit')}
@@ -2430,14 +2443,9 @@ export function InvoicesRoute() {
                 <button
                   type="button"
                   onClick={() =>
-                    void act(
-                      api.POST('/invoices/{invoice_id}/paid', {
-                        params: {
-                          header: workspaceHeader(),
-                          path: { invoice_id: sel.id },
-                        },
-                      }),
-                    ).then(() => void openInvoice(sel.id))
+                    void act(() =>
+                      api.POST('/invoices/{invoice_id}/paid', versioned(sel.id, sel.version)),
+                    ).then((ok) => ok && void openInvoice(sel.id))
                   }
                 >
                   {t('invoices.paid')}
@@ -2445,7 +2453,7 @@ export function InvoicesRoute() {
                 <button
                   type="button"
                   onClick={() =>
-                    void act(
+                    void act(() =>
                       api.POST('/invoices/credit-note', {
                         params: { header: workspaceHeader() },
                         body: { parent_invoice_id: sel.id },

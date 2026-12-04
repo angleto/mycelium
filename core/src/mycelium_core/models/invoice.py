@@ -412,6 +412,12 @@ class Invoice(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base):
     #: become a real document; the claim rows move to the live universe in the
     #: same transaction, so the flag and the ledger cannot disagree.
     dry_run: Mapped[bool] = mapped_column(nullable=False, server_default="false")
+    #: The ``version`` a payment connector left this document at, after its own
+    #: last write; NULL for a document a connector never composed. Equal to
+    #: ``version`` means nobody else has written since, so the connector may
+    #: still throw the document away (discarding a shadow run). Different
+    #: means a person, or an agent, changed it: discarding the run keeps it.
+    composed_version: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
 
 class InvoiceLine(UUIDPKMixin, OrgScopedMixin, Base):

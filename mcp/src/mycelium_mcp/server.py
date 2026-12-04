@@ -9108,13 +9108,25 @@ async def delete_invoice_draft(
 
 
 @mcp.tool()
-async def transmit_invoice(token: str, org_id: str, invoice_id: str) -> dict[str, Any]:
+async def transmit_invoice(
+    token: str, org_id: str, invoice_id: str, expected_version: int
+) -> dict[str, Any]:
     """Validate, allocate the progressive number and transmit (channel
-    injected; manual export by default)."""
+    injected; manual export by default).
+
+    ``expected_version`` is the ``version`` of the draft you reviewed
+    (``get_invoice``, or the last write's ``invoice_version``). If somebody
+    changed the draft since, nothing is sent and the call is refused with
+    ``concurrency.stale_version`` and the current version: re-read it and
+    review what changed before transmitting."""
     async with _tenant(token, org_id) as (s, org, user):
         await _require_scope(s, "invoices:write")
         inv = await invoice_svc.transmit(
-            s, org_id=org, actor_id=user, invoice_id=uuid.UUID(invoice_id)
+            s,
+            org_id=org,
+            actor_id=user,
+            invoice_id=uuid.UUID(invoice_id),
+            expected_version=expected_version,
         )
         return _invoice(inv)
 

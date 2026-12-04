@@ -69,7 +69,7 @@ async def test_mcp_invoice_read_tools() -> None:
         city="Roma",
     )
     inv = await create_invoice(token, org, client_id)
-    await add_invoice_line(
+    added = await add_invoice_line(
         token,
         org,
         inv["id"],
@@ -77,7 +77,7 @@ async def test_mcp_invoice_read_tools() -> None:
         description="consulting",
         unit_price=100.0,
     )
-    tx = await transmit_invoice(token, org, inv["id"])
+    tx = await transmit_invoice(token, org, inv["id"], expected_version=added["invoice_version"])
     assert tx["state"] == "transmitted"
     inv_id = inv["id"]
 
@@ -126,7 +126,7 @@ async def test_t22_mcp_write_gated_by_scope() -> None:
     try:
         # A write tool is refused (the assistant lacks invoices:write)...
         with pytest.raises(ForbiddenError) as exc:
-            await transmit_invoice("", "", str(uuid.uuid4()))
+            await transmit_invoice("", "", str(uuid.uuid4()), expected_version=1)
         assert exc.value.code == MessageCode.MCP_SCOPE_DENIED
         # ...a read tool is allowed (it holds invoices:read).
         assert isinstance(await list_invoices("", ""), list)

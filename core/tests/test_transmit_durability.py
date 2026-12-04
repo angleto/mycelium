@@ -142,7 +142,16 @@ async def test_t17a_ambiguous_failure_parks_durable_identity_and_retry_resends_s
     # Attempt 1: the file leaves, the ACK is lost -> unconfirmed conflict.
     with pytest.raises(ConflictError) as exc:
         async with tenant_session(str(org), str(user)) as s:
-            await inv.transmit(s, org_id=org, actor_id=user, invoice_id=iid, channel=ch)
+            await inv.transmit(
+                s,
+                org_id=org,
+                actor_id=user,
+                invoice_id=iid,
+                channel=ch,
+                expected_version=(
+                    await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+                ).version,
+            )
     assert exc.value.code is MessageCode.INVOICE_TRANSMIT_UNCONFIRMED
 
     # The identity of the possibly-filed document is durable (fresh session).
@@ -158,7 +167,16 @@ async def test_t17a_ambiguous_failure_parks_durable_identity_and_retry_resends_s
     # Retry after lease expiry: SAME file name, byte-identical XML, success.
     await _expire_lease(org, user, iid)
     async with tenant_session(str(org), str(user)) as s:
-        done = await inv.transmit(s, org_id=org, actor_id=user, invoice_id=iid, channel=ch)
+        done = await inv.transmit(
+            s,
+            org_id=org,
+            actor_id=user,
+            invoice_id=iid,
+            channel=ch,
+            expected_version=(
+                await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+            ).version,
+        )
         assert done.identificativo_sdi is not None
         assert done.sdi_dispatch_started_at is None
     assert len(ch.sent) == 2
@@ -177,7 +195,16 @@ async def test_t17b_definite_failure_reverts_to_draft_keeping_identity_for_reuse
     # surfacing the transport error as-is.
     with pytest.raises(httpx.ConnectError):
         async with tenant_session(str(org), str(user)) as s:
-            await inv.transmit(s, org_id=org, actor_id=user, invoice_id=iid, channel=ch)
+            await inv.transmit(
+                s,
+                org_id=org,
+                actor_id=user,
+                invoice_id=iid,
+                channel=ch,
+                expected_version=(
+                    await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+                ).version,
+            )
 
     reverted = await _fresh(org, user, iid)
     assert reverted.state is InvoiceState.draft
@@ -189,7 +216,16 @@ async def test_t17b_definite_failure_reverts_to_draft_keeping_identity_for_reuse
 
     # The next transmit reuses the burned identity verbatim.
     async with tenant_session(str(org), str(user)) as s:
-        done = await inv.transmit(s, org_id=org, actor_id=user, invoice_id=iid, channel=ch)
+        done = await inv.transmit(
+            s,
+            org_id=org,
+            actor_id=user,
+            invoice_id=iid,
+            channel=ch,
+            expected_version=(
+                await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+            ).version,
+        )
         assert done.nome_file == kept_name
         assert done.number == kept_number
         assert done.identificativo_sdi is not None
@@ -208,11 +244,29 @@ async def test_t17b2_definite_failure_on_retry_leg_stays_parked() -> None:
         iid = await _draft(s, org, user, client_id)
     with pytest.raises(ConflictError):
         async with tenant_session(str(org), str(user)) as s:
-            await inv.transmit(s, org_id=org, actor_id=user, invoice_id=iid, channel=ch)
+            await inv.transmit(
+                s,
+                org_id=org,
+                actor_id=user,
+                invoice_id=iid,
+                channel=ch,
+                expected_version=(
+                    await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+                ).version,
+            )
     await _expire_lease(org, user, iid)
     with pytest.raises(ConflictError) as exc:
         async with tenant_session(str(org), str(user)) as s:
-            await inv.transmit(s, org_id=org, actor_id=user, invoice_id=iid, channel=ch)
+            await inv.transmit(
+                s,
+                org_id=org,
+                actor_id=user,
+                invoice_id=iid,
+                channel=ch,
+                expected_version=(
+                    await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+                ).version,
+            )
     assert exc.value.code is MessageCode.INVOICE_TRANSMIT_UNCONFIRMED
     parked = await _fresh(org, user, iid)
     assert parked.state is InvoiceState.transmitted
@@ -227,11 +281,29 @@ async def test_t17c_fresh_lease_blocks_concurrent_retry() -> None:
         iid = await _draft(s, org, user, client_id)
     with pytest.raises(ConflictError):
         async with tenant_session(str(org), str(user)) as s:
-            await inv.transmit(s, org_id=org, actor_id=user, invoice_id=iid, channel=ch)
+            await inv.transmit(
+                s,
+                org_id=org,
+                actor_id=user,
+                invoice_id=iid,
+                channel=ch,
+                expected_version=(
+                    await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+                ).version,
+            )
     # The lease is fresh: a second transmit is refused as in-progress.
     with pytest.raises(ConflictError) as exc:
         async with tenant_session(str(org), str(user)) as s:
-            await inv.transmit(s, org_id=org, actor_id=user, invoice_id=iid, channel=ch)
+            await inv.transmit(
+                s,
+                org_id=org,
+                actor_id=user,
+                invoice_id=iid,
+                channel=ch,
+                expected_version=(
+                    await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+                ).version,
+            )
     assert exc.value.code is MessageCode.INVOICE_TRANSMIT_IN_PROGRESS
     assert len(ch.sent) == 1  # nothing re-dispatched
 
@@ -247,12 +319,30 @@ async def test_t17c2_stale_identity_map_read_does_not_bypass_the_lease() -> None
         iid = await _draft(s, org, user, client_id)
     with pytest.raises(ConflictError):
         async with tenant_session(str(org), str(user)) as s:
-            await inv.transmit(s, org_id=org, actor_id=user, invoice_id=iid, channel=ch)
+            await inv.transmit(
+                s,
+                org_id=org,
+                actor_id=user,
+                invoice_id=iid,
+                channel=ch,
+                expected_version=(
+                    await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+                ).version,
+            )
     with pytest.raises(ConflictError) as exc:
         async with tenant_session(str(org), str(user)) as s:
             stale = await inv.get_invoice(s, org_id=org, invoice_id=iid)  # caches the row
             assert stale is not None
-            await inv.transmit(s, org_id=org, actor_id=user, invoice_id=iid, channel=ch)
+            await inv.transmit(
+                s,
+                org_id=org,
+                actor_id=user,
+                invoice_id=iid,
+                channel=ch,
+                expected_version=(
+                    await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+                ).version,
+            )
     assert exc.value.code is MessageCode.INVOICE_TRANSMIT_IN_PROGRESS
     assert len(ch.sent) == 1
 
@@ -268,9 +358,27 @@ async def test_t17d_counters_stay_durable_no_identity_collision() -> None:
         iid_b = await _draft(s, org, user, client_id)
     with pytest.raises(ConflictError):
         async with tenant_session(str(org), str(user)) as s:
-            await inv.transmit(s, org_id=org, actor_id=user, invoice_id=iid_a, channel=ch)
+            await inv.transmit(
+                s,
+                org_id=org,
+                actor_id=user,
+                invoice_id=iid_a,
+                channel=ch,
+                expected_version=(
+                    await inv.get_invoice(s, org_id=org, invoice_id=iid_a, include_deleted=True)
+                ).version,
+            )
     async with tenant_session(str(org), str(user)) as s:
-        b = await inv.transmit(s, org_id=org, actor_id=user, invoice_id=iid_b, channel=ch)
+        b = await inv.transmit(
+            s,
+            org_id=org,
+            actor_id=user,
+            invoice_id=iid_b,
+            channel=ch,
+            expected_version=(
+                await inv.get_invoice(s, org_id=org, invoice_id=iid_b, include_deleted=True)
+            ).version,
+        )
     a = await _fresh(org, user, iid_a)
     assert a.nome_file is not None and b.nome_file is not None
     assert a.nome_file != b.nome_file
@@ -285,7 +393,16 @@ async def test_t17e_lost_ack_reconciled_from_inbound_rc_by_filename() -> None:
         iid = await _draft(s, org, user, client_id)
     with pytest.raises(ConflictError):
         async with tenant_session(str(org), str(user)) as s:
-            await inv.transmit(s, org_id=org, actor_id=user, invoice_id=iid, channel=ch)
+            await inv.transmit(
+                s,
+                org_id=org,
+                actor_id=user,
+                invoice_id=iid,
+                channel=ch,
+                expected_version=(
+                    await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+                ).version,
+            )
     parked = await _fresh(org, user, iid)
     assert parked.identificativo_sdi is None and parked.nome_file is not None
 
@@ -312,7 +429,16 @@ async def test_t17f_duplicate_echo_ns_00002_does_not_reject_but_00404_does() -> 
     async with tenant_session(str(org), str(user)) as s:
         client_id = await _setup(s, org, user)
         iid = await _draft(s, org, user, client_id)
-        sent = await inv.transmit(s, org_id=org, actor_id=user, invoice_id=iid, channel=ch)
+        sent = await inv.transmit(
+            s,
+            org_id=org,
+            actor_id=user,
+            invoice_id=iid,
+            channel=ch,
+            expected_version=(
+                await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+            ).version,
+        )
         ident = sent.identificativo_sdi
         nome = sent.nome_file
     assert ident is not None and nome is not None
@@ -366,14 +492,32 @@ async def test_t17h_env_flip_between_attempts_refuses_the_retry() -> None:
         iid = await _draft(s, org, user, client_id)
     with pytest.raises(ConflictError):
         async with tenant_session(str(org), str(user)) as s:
-            await inv.transmit(s, org_id=org, actor_id=user, invoice_id=iid, channel=ch)
+            await inv.transmit(
+                s,
+                org_id=org,
+                actor_id=user,
+                invoice_id=iid,
+                channel=ch,
+                expected_version=(
+                    await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+                ).version,
+            )
     await _expire_lease(org, user, iid)
     async with admin_session() as s:
         await set_sdi_environment(s, "production")
     try:
         with pytest.raises(ConflictError) as exc:
             async with tenant_session(str(org), str(user)) as s:
-                await inv.transmit(s, org_id=org, actor_id=user, invoice_id=iid, channel=ch)
+                await inv.transmit(
+                    s,
+                    org_id=org,
+                    actor_id=user,
+                    invoice_id=iid,
+                    channel=ch,
+                    expected_version=(
+                        await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+                    ).version,
+                )
         assert exc.value.code is MessageCode.INVOICE_TRANSMIT_ENV_CHANGED
         assert len(ch.sent) == 1  # nothing re-dispatched into the new env
     finally:
@@ -388,12 +532,28 @@ async def test_t17i_manual_export_success_is_settled_not_retryable() -> None:
     async with tenant_session(str(org), str(user)) as s:
         client_id = await _setup(s, org, user)
         iid = await _draft(s, org, user, client_id)
-        sent = await inv.transmit(s, org_id=org, actor_id=user, invoice_id=iid)
+        sent = await inv.transmit(
+            s,
+            org_id=org,
+            actor_id=user,
+            invoice_id=iid,
+            expected_version=(
+                await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+            ).version,
+        )
         assert sent.identificativo_sdi is None  # manual export has no SdI id
         assert sent.sdi_dispatch_started_at is None
     with pytest.raises(ConflictError) as exc:
         async with tenant_session(str(org), str(user)) as s:
-            await inv.transmit(s, org_id=org, actor_id=user, invoice_id=iid)
+            await inv.transmit(
+                s,
+                org_id=org,
+                actor_id=user,
+                invoice_id=iid,
+                expected_version=(
+                    await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+                ).version,
+            )
     assert exc.value.code is MessageCode.INVOICE_NOT_DRAFT
 
 
@@ -405,7 +565,16 @@ async def test_t17j_credit_note_refused_while_parent_unsettled() -> None:
         iid = await _draft(s, org, user, client_id)
     with pytest.raises(ConflictError):
         async with tenant_session(str(org), str(user)) as s:
-            await inv.transmit(s, org_id=org, actor_id=user, invoice_id=iid, channel=ch)
+            await inv.transmit(
+                s,
+                org_id=org,
+                actor_id=user,
+                invoice_id=iid,
+                channel=ch,
+                expected_version=(
+                    await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+                ).version,
+            )
     with pytest.raises(ConflictError) as exc:
         async with tenant_session(str(org), str(user)) as s:
             await inv.create_credit_note(s, org_id=org, actor_id=user, parent_invoice_id=iid)
@@ -422,7 +591,16 @@ async def test_t17k_series_locked_once_number_allocated() -> None:
         iid = await _draft(s, org, user, client_id)
     with pytest.raises(httpx.ConnectError):
         async with tenant_session(str(org), str(user)) as s:
-            await inv.transmit(s, org_id=org, actor_id=user, invoice_id=iid, channel=ch)
+            await inv.transmit(
+                s,
+                org_id=org,
+                actor_id=user,
+                invoice_id=iid,
+                channel=ch,
+                expected_version=(
+                    await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+                ).version,
+            )
     reverted = await _fresh(org, user, iid)
     with pytest.raises(ConflictError) as exc:
         async with tenant_session(str(org), str(user)) as s:
@@ -448,7 +626,16 @@ async def test_t17e2_reconcile_clears_the_dispatch_lease() -> None:
         iid = await _draft(s, org, user, client_id)
     with pytest.raises(ConflictError):
         async with tenant_session(str(org), str(user)) as s:
-            await inv.transmit(s, org_id=org, actor_id=user, invoice_id=iid, channel=ch)
+            await inv.transmit(
+                s,
+                org_id=org,
+                actor_id=user,
+                invoice_id=iid,
+                channel=ch,
+                expected_version=(
+                    await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+                ).version,
+            )
     parked = await _fresh(org, user, iid)
     assert parked.sdi_dispatch_started_at is not None
     parsed = ParsedNotification(
@@ -475,7 +662,16 @@ async def test_t17f2_same_ident_00002_without_resend_is_a_genuine_scarto() -> No
     async with tenant_session(str(org), str(user)) as s:
         client_id = await _setup(s, org, user)
         iid = await _draft(s, org, user, client_id)
-        sent = await inv.transmit(s, org_id=org, actor_id=user, invoice_id=iid, channel=ch)
+        sent = await inv.transmit(
+            s,
+            org_id=org,
+            actor_id=user,
+            invoice_id=iid,
+            channel=ch,
+            expected_version=(
+                await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+            ).version,
+        )
         ident, nome = sent.identificativo_sdi, sent.nome_file
     assert ident is not None
     echo_xml = (
@@ -508,10 +704,28 @@ async def test_t17f3_same_ident_00002_after_a_real_resend_is_swallowed() -> None
         iid = await _draft(s, org, user, client_id)
     with pytest.raises(ConflictError):
         async with tenant_session(str(org), str(user)) as s:
-            await inv.transmit(s, org_id=org, actor_id=user, invoice_id=iid, channel=ch)
+            await inv.transmit(
+                s,
+                org_id=org,
+                actor_id=user,
+                invoice_id=iid,
+                channel=ch,
+                expected_version=(
+                    await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+                ).version,
+            )
     await _expire_lease(org, user, iid)
     async with tenant_session(str(org), str(user)) as s:
-        done = await inv.transmit(s, org_id=org, actor_id=user, invoice_id=iid, channel=ch)
+        done = await inv.transmit(
+            s,
+            org_id=org,
+            actor_id=user,
+            invoice_id=iid,
+            channel=ch,
+            expected_version=(
+                await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+            ).version,
+        )
         ident, nome = done.identificativo_sdi, done.nome_file
     resent = await _fresh(org, user, iid)
     assert resent.sdi_resent_at is not None
@@ -542,8 +756,25 @@ async def test_t17l_trash_refused_while_dispatch_unsettled() -> None:
         iid = await _draft(s, org, user, client_id)
     with pytest.raises(ConflictError):
         async with tenant_session(str(org), str(user)) as s:
-            await inv.transmit(s, org_id=org, actor_id=user, invoice_id=iid, channel=ch)
+            await inv.transmit(
+                s,
+                org_id=org,
+                actor_id=user,
+                invoice_id=iid,
+                channel=ch,
+                expected_version=(
+                    await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+                ).version,
+            )
     with pytest.raises(ConflictError) as exc:
         async with tenant_session(str(org), str(user)) as s:
-            await inv.soft_delete_invoice(s, org_id=org, actor_id=user, invoice_id=iid)
+            await inv.soft_delete_invoice(
+                s,
+                org_id=org,
+                actor_id=user,
+                invoice_id=iid,
+                expected_version=(
+                    await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+                ).version,
+            )
     assert exc.value.code is MessageCode.INVOICE_TRANSMIT_IN_PROGRESS

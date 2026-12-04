@@ -145,6 +145,9 @@ class PublicInvoiceOut(BaseModel):
     # unsettled dispatch from a settled ident-less manual export.
     sdi_dispatch_started_at: datetime.datetime | None
     purpose: str | None
+    # What ``POST /invoices/{id}/transmit`` takes as ``expected_version``:
+    # the document filed is the one this read described, or nothing.
+    version: int
 
 
 class PublicBatchItemOut(BaseModel):
@@ -239,8 +242,14 @@ async def _resume_transmit(ctx: IssuerKeyCtx, invoice_id: uuid.UUID) -> Invoice:
         and inv.sdi_dispatch_started_at is not None
     )
     if retryable:
+        # The same transmit, re-driven: the version was checked when the
+        # original request was claimed, and the prepare step moved it since.
         return await invoice_svc.transmit(
-            ctx.session, org_id=ctx.org_id, actor_id=ctx.key_id, invoice_id=invoice_id
+            ctx.session,
+            org_id=ctx.org_id,
+            actor_id=ctx.key_id,
+            invoice_id=invoice_id,
+            expected_version=inv.version,
         )
     return inv
 
@@ -354,8 +363,13 @@ async def compose(
             # Bind the claim to the draft BEFORE the dispatch so the
             # pre-dispatch commit persists the pair and a retry resumes.
             await idem.attach_invoice(ctx.session, row_id=claimed.row_id, invoice_id=inv.id)
+            # Composed in this same request: its own version, nobody else's.
             inv = await invoice_svc.transmit(
-                ctx.session, org_id=ctx.org_id, actor_id=ctx.key_id, invoice_id=inv.id
+                ctx.session,
+                org_id=ctx.org_id,
+                actor_id=ctx.key_id,
+                invoice_id=inv.id,
+                expected_version=inv.version,
             )
     out = _out(inv)
     await idem.store(
@@ -429,14 +443,21 @@ async def compose_batch(
 @router.post("/invoices/{invoice_id}/transmit", response_model=PublicInvoiceOut)
 async def transmit(
     invoice_id: uuid.UUID,
+    expected_version: Annotated[int, Query(ge=1)],
     ctx: Annotated[IssuerKeyCtx, Depends(issuer_key_ctx)],
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> PublicInvoiceOut:
+    """File a draft with SdI. ``expected_version`` is the ``version`` of the
+    draft you read: if somebody changed it since (a person correcting it in
+    the web app), the answer is 409 ``concurrency.stale_version`` with the
+    current version, and nothing is sent."""
     require_perm(ctx, PERM_SEND)
     await _rate(ctx, "transmit")
     key = _require_idem(idempotency_key)
     await _load_invoice_for_key(ctx, invoice_id)  # H2 scope check (404 on mismatch)
-    req_hash = idem.request_digest({"invoice_id": str(invoice_id)})
+    req_hash = idem.request_digest(
+        {"invoice_id": str(invoice_id), "expected_version": expected_version}
+    )
     claimed = await idem.claim(
         ctx.session,
         org_id=ctx.org_id,
@@ -454,7 +475,11 @@ async def transmit(
         # unsettled dispatch resumes instead of 409ing forever.
         await idem.attach_invoice(ctx.session, row_id=claimed.row_id, invoice_id=invoice_id)
         inv = await invoice_svc.transmit(
-            ctx.session, org_id=ctx.org_id, actor_id=ctx.key_id, invoice_id=invoice_id
+            ctx.session,
+            org_id=ctx.org_id,
+            actor_id=ctx.key_id,
+            invoice_id=invoice_id,
+            expected_version=expected_version,
         )
     else:
         # Resume leg: targets the same invoice by construction (the request
@@ -505,7 +530,11 @@ async def credit_note(
         # Bind the claim to the TD04 BEFORE the dispatch (retry -> resume).
         await idem.attach_invoice(ctx.session, row_id=claimed.row_id, invoice_id=note.id)
         note = await invoice_svc.transmit(
-            ctx.session, org_id=ctx.org_id, actor_id=ctx.key_id, invoice_id=note.id
+            ctx.session,
+            org_id=ctx.org_id,
+            actor_id=ctx.key_id,
+            invoice_id=note.id,
+            expected_version=note.version,
         )
     out = _out(note)
     await idem.store(

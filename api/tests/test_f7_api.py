@@ -217,7 +217,15 @@ async def test_f7_api_flow() -> None:
         assert rm.json()["total"] == "244.00"
         assert len((await c.get(f"/invoices/{inv['id']}/lines", headers=h)).json()) == 1
 
-        tx = await c.post(f"/invoices/{inv['id']}/transmit", headers=h, json={})
+        tx = await c.post(
+            f"/invoices/{inv['id']}/transmit",
+            headers=h,
+            json={
+                "expected_version": (await c.get(f"/invoices/{inv['id']}", headers=h)).json()[
+                    "version"
+                ]
+            },
+        )
         assert tx.status_code == 200
         body = tx.json()
         assert body["number"] == 1 and body["state"] == "transmitted"
@@ -264,7 +272,15 @@ async def test_f7_api_flow() -> None:
         )
         assert cn.status_code == 200 and cn.json()["document_type"] == "TD04"
 
-        paid = await c.post(f"/invoices/{inv['id']}/paid", headers=h)
+        paid = await c.post(
+            f"/invoices/{inv['id']}/paid",
+            headers=h,
+            params={
+                "expected_version": (await c.get(f"/invoices/{inv['id']}", headers=h)).json()[
+                    "version"
+                ]
+            },
+        )
         assert paid.status_code == 200 and paid.json()["payment_status"] == "paid"
 
         cross = await c.get(

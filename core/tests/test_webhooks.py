@@ -376,7 +376,15 @@ async def test_enqueue_fault_never_aborts_the_fiscal_tx(monkeypatch) -> None:
         )
         assert n == 0  # swallowed
         # The session is STILL usable and a fiscal write in the same tx commits.
-        await inv.mark_paid(s, org_id=org, actor_id=user, invoice_id=invoice_id)
+        await inv.mark_paid(
+            s,
+            org_id=org,
+            actor_id=user,
+            invoice_id=invoice_id,
+            expected_version=(
+                await inv.get_invoice(s, org_id=org, invoice_id=invoice_id, include_deleted=True)
+            ).version,
+        )
     async with tenant_session(str(org), str(user)) as s:
         again = await inv.get_invoice(s, org_id=org, invoice_id=invoice_id)
         assert again.payment_status.value == "paid"
@@ -517,7 +525,14 @@ async def test_real_transmit_enqueues_transmitted_event() -> None:
     # Transmit through a successful fake channel -> the fire site enqueues.
     async with tenant_session(str(org), str(user)) as s:
         done = await inv.transmit(
-            s, org_id=org, actor_id=user, invoice_id=invoice_id, channel=_SuccessCoop()
+            s,
+            org_id=org,
+            actor_id=user,
+            invoice_id=invoice_id,
+            channel=_SuccessCoop(),
+            expected_version=(
+                await inv.get_invoice(s, org_id=org, invoice_id=invoice_id, include_deleted=True)
+            ).version,
         )
         assert done.identificativo_sdi is not None
     async with tenant_session(str(org), str(user)) as s:
@@ -553,14 +568,29 @@ async def test_a_draft_payment_is_recorded_now_and_announced_when_filed() -> Non
         ).endpoint
 
     async with tenant_session(str(org), str(user)) as s:
-        paid = await inv.mark_paid(s, org_id=org, actor_id=user, invoice_id=invoice_id)
+        paid = await inv.mark_paid(
+            s,
+            org_id=org,
+            actor_id=user,
+            invoice_id=invoice_id,
+            expected_version=(
+                await inv.get_invoice(s, org_id=org, invoice_id=invoice_id, include_deleted=True)
+            ).version,
+        )
         assert paid.payment_status is PaymentStatus.paid
     async with tenant_session(str(org), str(user)) as s:
         assert await svc.list_deliveries(s, org_id=org, endpoint_id=ep.id) == []
 
     async with tenant_session(str(org), str(user)) as s:
         await inv.transmit(
-            s, org_id=org, actor_id=user, invoice_id=invoice_id, channel=_SuccessCoop()
+            s,
+            org_id=org,
+            actor_id=user,
+            invoice_id=invoice_id,
+            channel=_SuccessCoop(),
+            expected_version=(
+                await inv.get_invoice(s, org_id=org, invoice_id=invoice_id, include_deleted=True)
+            ).version,
         )
     async with tenant_session(str(org), str(user)) as s:
         events = sorted(
@@ -570,6 +600,14 @@ async def test_a_draft_payment_is_recorded_now_and_announced_when_filed() -> Non
 
     # Marking it paid again announces nothing new.
     async with tenant_session(str(org), str(user)) as s:
-        await inv.mark_paid(s, org_id=org, actor_id=user, invoice_id=invoice_id)
+        await inv.mark_paid(
+            s,
+            org_id=org,
+            actor_id=user,
+            invoice_id=invoice_id,
+            expected_version=(
+                await inv.get_invoice(s, org_id=org, invoice_id=invoice_id, include_deleted=True)
+            ).version,
+        )
     async with tenant_session(str(org), str(user)) as s:
         assert len(await svc.list_deliveries(s, org_id=org, endpoint_id=ep.id)) == 2
