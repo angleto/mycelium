@@ -43,7 +43,14 @@ test:
 #
 #  * `pg_isready` turns true DURING initdb, against the entrypoint's
 #    temporary server, so it is not a readiness signal here. The loop below
-#    waits for a real query instead.
+#    waits for a real query instead, over TCP: the temporary server listens
+#    only on the socket, so a TCP query answers only once the real one is up.
+#    The wait is bounded and, on timeout, says what the last attempt printed.
+#
+# psql runs INSIDE the container, which always has it, so the host needs
+# docker and nothing else. Run from the host, a machine without psql turned
+# the wait into an endless loop: every attempt failed with "command not
+# found", the loop discarded that, and nothing was ever printed.
 #  * the suite takes about 31 minutes on a VIRGIN database, and the rows
 #    accumulate: the same suite on the same container a second time took
 #    51 minutes, and on a development database after eight runs it had not
@@ -52,6 +59,9 @@ TEST_DB_CONTAINER ?= mycelium-test-fresh
 TEST_DB_PORT ?= 5439
 TEST_DB_SYNC := postgresql+psycopg://mycelium:mycelium@localhost:$(TEST_DB_PORT)/mycelium
 TEST_DB_ASYNC := postgresql+asyncpg://mycelium_app:mycelium_app@localhost:$(TEST_DB_PORT)/mycelium
+TEST_DB_WAIT_TRIES ?= 90
+TEST_DB_PSQL := docker exec -i -e PGPASSWORD=mycelium $(TEST_DB_CONTAINER) \
+  psql -h localhost -U mycelium -d mycelium
 
 test-db-up:
 	@docker rm -f $(TEST_DB_CONTAINER) >/dev/null 2>&1 || true
@@ -59,16 +69,20 @@ test-db-up:
 	  -e POSTGRES_USER=mycelium -e POSTGRES_PASSWORD=mycelium -e POSTGRES_DB=mycelium \
 	  -p $(TEST_DB_PORT):5432 pgvector/pgvector:pg16
 	@echo "waiting for a real query (pg_isready is true during initdb)..."
-	@until PGPASSWORD=mycelium psql -h localhost -p $(TEST_DB_PORT) -U mycelium \
-	  -d mycelium -tAc "SELECT 1" >/dev/null 2>&1; do sleep 2; done
-	PGPASSWORD=mycelium psql -h localhost -p $(TEST_DB_PORT) -U mycelium -d mycelium \
-	  -q -v ON_ERROR_STOP=1 -v app_pw=mycelium_app -f deploy/local/bootstrap_roles.sql
+	@n=0; until out=$$($(TEST_DB_PSQL) -tAc "SELECT 1" 2>&1); do \
+	  n=$$((n + 1)); \
+	  if [ $$n -ge $(TEST_DB_WAIT_TRIES) ]; then \
+	    echo "test-db-up: no answer from $(TEST_DB_CONTAINER) after $$n tries, 2 s apart." >&2; \
+	    echo "last attempt said: $$out" >&2; \
+	    exit 1; \
+	  fi; \
+	  sleep 2; \
+	done
+	$(TEST_DB_PSQL) -q -v ON_ERROR_STOP=1 -v app_pw=mycelium_app < deploy/local/bootstrap_roles.sql
 	MYCELIUM_DATABASE_URL_SYNC="$(TEST_DB_SYNC)" MYCELIUM_DATABASE_URL="$(TEST_DB_ASYNC)" \
 	  MYCELIUM_DB_APP_PASSWORD=mycelium_app uv run alembic -c core/alembic.ini upgrade head
-	PGPASSWORD=mycelium psql -h localhost -p $(TEST_DB_PORT) -U mycelium -d mycelium \
-	  -q -v ON_ERROR_STOP=1 -f deploy/local/harden_function_acls.sql
-	PGPASSWORD=mycelium psql -h localhost -p $(TEST_DB_PORT) -U mycelium -d mycelium \
-	  -q -v ON_ERROR_STOP=1 -f deploy/local/mark_test_database.sql
+	$(TEST_DB_PSQL) -q -v ON_ERROR_STOP=1 < deploy/local/harden_function_acls.sql
+	$(TEST_DB_PSQL) -q -v ON_ERROR_STOP=1 < deploy/local/mark_test_database.sql
 	@echo
 	@echo "Ready. Export these, then run the suite (about 31 minutes):"
 	@echo "    export MYCELIUM_DATABASE_URL='$(TEST_DB_ASYNC)'"
