@@ -398,6 +398,7 @@ def _alembic(step: str, revision: str) -> None:
     )
 
 
+@pytest.mark.usefixtures("own_migrated_database")
 async def test_the_rollback_keeps_what_the_agents_timed() -> None:
     """The schema before ADR-0083 holds neither an agent's timer running beside
     the person's on one task nor an entry that ended where it started, and

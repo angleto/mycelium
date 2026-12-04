@@ -3543,11 +3543,25 @@ class WebhookEndpointIn(BaseModel):
     event_types: list[str] = Field(default_factory=list)
 
 
+class WorkspaceWebhookIn(BaseModel):
+    """Create a workspace webhook (ADR-0090): task and note events, optionally
+    only for some projects (empty = all)."""
+
+    name: str = Field(min_length=1, max_length=120)
+    url: str = Field(min_length=1, max_length=2048)
+    # Empty = every workspace event; else a whitelist of
+    # ``webhooks.WORKSPACE_EVENT_TYPES``, validated by the service.
+    event_types: list[str] = Field(default_factory=list)
+    project_tag_ids: list[uuid.UUID] = Field(default_factory=list)
+
+
 class WebhookEndpointUpdateIn(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     url: str | None = Field(default=None, min_length=1, max_length=2048)
     event_types: list[str] | None = None
     active: bool | None = None
+    # Workspace endpoints only; an invoice endpoint refuses a non-empty list.
+    project_tag_ids: list[uuid.UUID] | None = None
 
 
 class WebhookEndpointOut(BaseModel):
@@ -3555,10 +3569,14 @@ class WebhookEndpointOut(BaseModel):
     :class:`WebhookEndpointCreateOut`)."""
 
     id: uuid.UUID
-    issuer_profile_id: uuid.UUID
+    scope: str
+    issuer_profile_id: uuid.UUID | None
     name: str
-    url: str
+    # Scheme and host only. The URL is stored encrypted because it can carry
+    # a key (an IFTTT Maker URL does) and is never sent back.
+    url_hint: str
     event_types: list[str]
+    project_tag_ids: list[uuid.UUID]
     active: bool
     created_at: datetime.datetime
     revoked_at: datetime.datetime | None
@@ -3577,6 +3595,9 @@ class WebhookDeliveryOut(BaseModel):
     id: uuid.UUID
     event_type: str
     invoice_id: uuid.UUID | None
+    # The task or note a workspace event is about.
+    entity: str | None
+    entity_id: uuid.UUID | None
     status: str
     attempt_count: int
     max_attempts: int

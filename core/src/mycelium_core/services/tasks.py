@@ -33,7 +33,7 @@ from mycelium_core.models.task_tag import TaskTag
 from mycelium_core.models.user import User
 from mycelium_core.models.workflow import WorkflowState
 from mycelium_core.services import annotations as _annotations
-from mycelium_core.services import audit, lifecycle, tag_assignment, text_patch
+from mycelium_core.services import audit, lifecycle, outbound_events, tag_assignment, text_patch
 from mycelium_core.services import entity_revisions as _revisions
 from mycelium_core.services import identities as identities_svc
 from mycelium_core.services import task_search as _task_search
@@ -465,6 +465,9 @@ async def create_task(
     _cfg = get_settings()
     if _cfg.garden_autoclassify_on_creation_enabled and _cfg.garden_unified_task_graph_enabled:
         session.add(ClassificationJob(org_id=org_id, node_kind="task", node_id=task.id))
+    # Workspace webhooks (ADR-0090): after the tags, so the event names the
+    # project. Never fails the write.
+    await outbound_events.task_created(session, org_id=org_id, task_id=task.id)
     return task
 
 
@@ -961,6 +964,7 @@ async def update_task(
         eff_start = values.get("start_at", current.start_at)
         eff_dur = values.get("duration_minutes", current.duration_minutes)
         _validate_event_pairing(eff_start, eff_dur)
+    previous_assignee_id = current.assignee_id
     try:
         async with session.begin_nested():
             new_version = await optimistic_update(
@@ -1001,6 +1005,15 @@ async def update_task(
         edit_session_id=edit_session_id,
         restored_from=restored_from,
     )
+    new_assignee_id = values.get("assignee_id", previous_assignee_id)
+    if new_assignee_id is not None and new_assignee_id != previous_assignee_id:
+        await outbound_events.task_assigned(
+            session,
+            org_id=org_id,
+            task_id=task_id,
+            previous_assignee_id=previous_assignee_id,
+            version=new_version,
+        )
     return new_version
 
 
@@ -1471,6 +1484,16 @@ async def set_state(
         channel="system",
         edit_session_id=None,
     )
+    if old_state_id != state_id:
+        # Workspace webhooks (ADR-0090): task.state_changed, plus task.closed
+        # into a terminal state. A no-op move (same state) is not an event.
+        await outbound_events.task_state_changed(
+            session,
+            org_id=org_id,
+            task_id=task_id,
+            from_state_id=old_state_id,
+            version=new_version,
+        )
     # Coordination handoff fan-out (docs/adr/0025, P4): fire ONLY when
     # the transition crosses INTO a terminal state from a non-terminal
     # one (re-entering the same terminal state is a no-op -- idempotent

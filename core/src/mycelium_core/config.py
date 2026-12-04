@@ -244,12 +244,14 @@ class Settings(BaseSettings):
     sdi_dispatch_timeout_seconds: int = 120
     sdi_dispatch_lease_seconds: int = 300
 
-    # Signed outbound webhooks on invoice state changes (task 2c23e955,
-    # ADR-0047). Fail-closed: OFF by default, so an unconfigured deploy never
-    # emits or delivers. Enabling requires a worker restart (the delivery loop
-    # is registered at startup); events during a disabled window are dropped,
-    # not back-filled. The signing secret is Fernet-enveloped by
-    # ``secret_key`` (no new secret). See docs/runbooks + ADR-0047.
+    # Signed outbound webhooks: invoice state changes (task 2c23e955,
+    # ADR-0047) and workspace task and note events (ADR-0090). One switch for
+    # both, because they share the outbox and the drain. Fail-closed: OFF by
+    # default, so an unconfigured deploy never emits or delivers. Enabling
+    # requires a worker restart (the delivery loop is registered at startup);
+    # events during a disabled window are dropped, not back-filled. The signing
+    # secret and the destination URL are Fernet-enveloped by ``secret_key``
+    # (no new secret). See docs/runbooks + ADR-0047.
     webhooks_enabled: bool = False
     # Per-POST httpx timeout (scalar, all phases); the delivery is also wrapped
     # in an outer asyncio.timeout so an unresponsive receiver cannot hold the

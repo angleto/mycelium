@@ -184,6 +184,9 @@ class MessageCode(enum.StrEnum):
     WEBHOOK_ENDPOINT_NOT_REVOKED = "webhook_endpoint.not_revoked"
     WEBHOOK_URL_INVALID = "webhook_endpoint.url_invalid"
     WEBHOOK_EVENT_TYPE_INVALID = "webhook_endpoint.event_type_invalid"
+    WEBHOOK_SCOPE_INVALID = "webhook_endpoint.scope_invalid"
+    WEBHOOK_PROJECT_INVALID = "webhook_endpoint.project_invalid"
+    WEBHOOK_ENDPOINT_DUPLICATE = "webhook_endpoint.duplicate"
     PAYMENT_CONNECTOR_NOT_FOUND = "payment_connector.not_found"
     PAYMENT_CONNECTOR_NOT_REVOKED = "payment_connector.not_revoked"
     PAYMENT_CONNECTOR_NOT_DRY_RUN = "payment_connector.not_dry_run"
@@ -658,6 +661,14 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         ),
         MessageCode.WEBHOOK_URL_INVALID: "Invalid webhook URL: {detail}",
         MessageCode.WEBHOOK_EVENT_TYPE_INVALID: "Unknown webhook event type: {detail}",
+        MessageCode.WEBHOOK_SCOPE_INVALID: (
+            "An invoice endpoint names an issuer profile and no projects; "
+            "a workspace endpoint names neither an issuer profile"
+        ),
+        MessageCode.WEBHOOK_PROJECT_INVALID: "Not a project of this workspace: {detail}",
+        MessageCode.WEBHOOK_ENDPOINT_DUPLICATE: (
+            "An active endpoint already sends these events to this URL"
+        ),
         MessageCode.PAYMENT_CONNECTOR_NOT_FOUND: "Payment connector not found",
         MessageCode.PAYMENT_CONNECTOR_KEY_UNSUPPORTED: (
             "Provider {detail} cannot send a custom header, so an ingress key would "

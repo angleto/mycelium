@@ -32,7 +32,7 @@ from mycelium_api.schemas import (
 )
 from mycelium_core.errors import NotFoundError
 from mycelium_core.i18n import MessageCode
-from mycelium_core.models.webhook import WebhookEndpoint
+from mycelium_core.models.webhook import WebhookDelivery, WebhookEndpoint
 from mycelium_core.services import webhooks as svc
 
 router = APIRouter(tags=["webhook-endpoints"])
@@ -41,13 +41,34 @@ router = APIRouter(tags=["webhook-endpoints"])
 def _out(e: WebhookEndpoint) -> WebhookEndpointOut:
     return WebhookEndpointOut(
         id=e.id,
+        scope=e.scope,
         issuer_profile_id=e.issuer_profile_id,
         name=e.name,
-        url=e.url,
+        url_hint=e.url_hint,
         event_types=list(e.event_types),
+        project_tag_ids=list(e.project_tag_ids),
         active=e.active,
         created_at=e.created_at,
         revoked_at=e.revoked_at,
+    )
+
+
+def _delivery_out(d: WebhookDelivery) -> WebhookDeliveryOut:
+    return WebhookDeliveryOut(
+        id=d.id,
+        event_type=d.event_type,
+        invoice_id=d.invoice_id,
+        entity=d.entity,
+        entity_id=d.entity_id,
+        status=d.status,
+        attempt_count=d.attempt_count,
+        max_attempts=d.max_attempts,
+        next_attempt_at=d.next_attempt_at,
+        last_attempt_at=d.last_attempt_at,
+        delivered_at=d.delivered_at,
+        response_code=d.response_code,
+        last_error=d.last_error,
+        created_at=d.created_at,
     )
 
 
@@ -64,6 +85,7 @@ async def _assert_in_issuer(
         await ctx.session.execute(
             select(WebhookEndpoint.id).where(
                 WebhookEndpoint.id == endpoint_id,
+                WebhookEndpoint.scope == svc.SCOPE_INVOICES,
                 WebhookEndpoint.issuer_profile_id == issuer_profile_id,
             )
         )
@@ -133,6 +155,7 @@ async def update_endpoint(
         url=body.url,
         event_types=body.event_types,
         active=body.active,
+        project_tag_ids=body.project_tag_ids,
     )
     return _out(row)
 
@@ -200,23 +223,7 @@ async def list_deliveries(
     rows = await svc.list_deliveries(
         ctx.session, org_id=ctx.org_id, endpoint_id=endpoint_id, limit=limit
     )
-    return [
-        WebhookDeliveryOut(
-            id=d.id,
-            event_type=d.event_type,
-            invoice_id=d.invoice_id,
-            status=d.status,
-            attempt_count=d.attempt_count,
-            max_attempts=d.max_attempts,
-            next_attempt_at=d.next_attempt_at,
-            last_attempt_at=d.last_attempt_at,
-            delivered_at=d.delivered_at,
-            response_code=d.response_code,
-            last_error=d.last_error,
-            created_at=d.created_at,
-        )
-        for d in rows
-    ]
+    return [_delivery_out(d) for d in rows]
 
 
 __all__ = ["router"]

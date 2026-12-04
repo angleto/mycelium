@@ -3066,6 +3066,17 @@ export const en = {
     revokeConfirm: 'Revoke this endpoint? Pending deliveries are cancelled.',
     purgeConfirm: 'Permanently delete this revoked endpoint? The delivery history is dropped.',
   },
+  workspaceWebhooks: {
+    title: 'Workspace webhooks',
+    intro:
+      'Send task and note events of this workspace to an automation tool such as Zapier, n8n or IFTTT, or to any HTTPS address: a task created, moved to another state, closed or assigned, a note created. Only an owner can set this up, because the events leave the workspace.',
+    howTo:
+      'Each event is a signed JSON POST. It carries the title, the state, the project and a link, never a description, a note body or a comment. The body field "id" (also the X-Webhook-Id header) is the same on every retry of one event. The address is stored encrypted and shown here only as its scheme and host, so a URL with a key in it, like an IFTTT Maker URL, is safe to paste.',
+    secretLabel: 'Signing secret',
+    projects: 'Projects',
+    projectsHint: 'Leave all unchecked to receive the events of every project.',
+    allProjects: 'all projects',
+  },
   ingestConnectors: {
     title: 'Inbound connectors',
     intro:

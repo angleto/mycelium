@@ -71,6 +71,7 @@ from mycelium_api.routers import (
     webhook_endpoints,
     workflows,
     workspace,
+    workspace_webhooks,
 )
 from mycelium_api.routers import (
     annotations as annotations_router,
@@ -481,6 +482,7 @@ def create_app() -> FastAPI:
     app.include_router(ingest.router)
     app.include_router(issuer_api_keys.router)
     app.include_router(webhook_endpoints.router)
+    app.include_router(workspace_webhooks.router)
     app.include_router(payment_connectors.router)
     app.include_router(connector_webhooks.router)
     app.include_router(public_invoices.router)

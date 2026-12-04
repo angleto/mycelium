@@ -95,6 +95,8 @@ def _enabled_jobs() -> list[Callable[[], Awaitable[None]]]:
         fuel_retention.run_forever,
         body_references.run_forever,
         embedding_migration.run_forever,
+        # One-shot, not gated on webhooks_enabled (ADR-0090).
+        webhooks.seal_legacy_urls,
     ]
     if get_settings().garden_loop_enabled:
         jobs.append(garden.run_forever)

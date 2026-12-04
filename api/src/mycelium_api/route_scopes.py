@@ -784,6 +784,15 @@ ROUTE_SCOPES: dict[tuple[str, str], object] = {
         "POST",
         "/issuer-profiles/{issuer_profile_id}/webhook-endpoints/{endpoint_id}/rotate-secret",
     ): HUMAN_ONLY,
+    # --- workspace webhooks (ADR-0090) ---
+    # Where workspace data is sent is a person's decision, never an agent's.
+    ("GET", "/webhook-endpoints"): HUMAN_ONLY,
+    ("POST", "/webhook-endpoints"): HUMAN_ONLY,
+    ("GET", "/webhook-endpoints/event-types"): HUMAN_ONLY,
+    ("PATCH", "/webhook-endpoints/{endpoint_id}"): HUMAN_ONLY,
+    ("DELETE", "/webhook-endpoints/{endpoint_id}"): HUMAN_ONLY,
+    ("GET", "/webhook-endpoints/{endpoint_id}/deliveries"): HUMAN_ONLY,
+    ("POST", "/webhook-endpoints/{endpoint_id}/rotate-secret"): HUMAN_ONLY,
     # --- workflows ---
     # Writing one is a person's act: it decides where an agent's work needs
     # another worker's check (``workflow._require_not_a_model``).

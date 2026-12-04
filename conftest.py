@@ -168,11 +168,16 @@ def own_migrated_database() -> Iterator[str]:
     contents the test decides makes the outcome a property of the migrations,
     not of the run order. Costs one migration from nothing (about 4 s).
 
-    Yields the sync URL. MYCELIUM_DATABASE_URL_SYNC points at it for the
-    test, which is what env.py and the tests' own connections read; it is
-    dropped afterwards. The redirect has a MonkeyPatch of its own: a test that
-    calls ``monkeypatch.undo()`` on its own patches must not send its later
-    connections back to the shared database."""
+    Yields the sync URL. MYCELIUM_DATABASE_URL_SYNC and MYCELIUM_DATABASE_URL
+    both point at it for the test: env.py and the tests' own connections read
+    the first, the application's engine the second, and a test that writes
+    rows through the services before stepping the schema down needs both on
+    the same database (the rollback test of the agent timers did, and failed
+    once a later migration refused to step down over rows other tests had
+    left on the shared database). It is dropped afterwards. The redirect has a
+    MonkeyPatch of its own: a test that calls ``monkeypatch.undo()`` on its
+    own patches must not send its later connections back to the shared
+    database."""
     import uuid
 
     import sqlalchemy as sa
@@ -191,9 +196,19 @@ def own_migrated_database() -> Iterator[str]:
     url = _sibling_url(shared, f"mig_{uuid.uuid4().hex[:8]}")
     name = _db_name(url)
     _on_server(shared, f'CREATE DATABASE "{name}"')
+    from sqlalchemy.engine import make_url
+
+    from mycelium_core import db as _app_db
+
+    if _app_db._engine is not None:
+        # An engine already bound would keep writing to the shared database.
+        raise pytest.UsageError("own_migrated_database needs no app engine open yet")
+    shared_async = os.environ.get("MYCELIUM_DATABASE_URL", shared)
+    async_url = make_url(shared_async).set(database=name).render_as_string(hide_password=False)
     redirect = pytest.MonkeyPatch()
     try:
         redirect.setenv("MYCELIUM_DATABASE_URL_SYNC", url)
+        redirect.setenv("MYCELIUM_DATABASE_URL", async_url)
         get_settings.cache_clear()
         command.upgrade(Config(str(pathlib.Path(__file__).parent / "core" / "alembic.ini")), "head")
         engine = sa.create_engine(url)
