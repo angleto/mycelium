@@ -93,6 +93,12 @@ from mycelium_core.models.ingest_connector import (
     IngestKind,
     IngestOutcome,
 )
+from mycelium_core.models.ingest_oauth import (
+    GrantRevokedReason,
+    IngestOAuthGrant,
+    IngestOAuthToken,
+    IngestTokenKind,
+)
 from mycelium_core.models.invoice import (
     BuyerVerdict,
     ConservationAdhesion,
@@ -270,6 +276,7 @@ __all__ = [
     "GardenGraphSnapshot",
     "GardenHealthDaily",
     "GoogleCalendarStatus",
+    "GrantRevokedReason",
     "HandoffStatus",
     "Identity",
     "IdentityKind",
@@ -277,7 +284,10 @@ __all__ = [
     "IngestConnector",
     "IngestItem",
     "IngestKind",
+    "IngestOAuthGrant",
+    "IngestOAuthToken",
     "IngestOutcome",
+    "IngestTokenKind",
     "Invoice",
     "InvoiceCounter",
     "InvoiceKind",

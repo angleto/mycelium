@@ -1,8 +1,10 @@
 """Inbound connectors: the delivery endpoint and the management routes (docs/adr/0086).
 
 ``POST /api/v1/ingest`` is what an external system calls, with its connector key
-(``Authorization: Bearer mycelium_ck_...``). One endpoint for notes and tasks;
-the body says which. A thin adapter over ``services/ingest_connectors``.
+(``Authorization: Bearer mycelium_ck_...``) or the access token of an OAuth
+grant on the connector (``mycelium_cat_...``, docs/adr/0091). One endpoint for
+notes and tasks; the body says which. A thin adapter over
+``services/ingest_connectors`` and ``services/ingest_oauth``.
 
 The management routes are for a person in the app, never for an agent token:
 creating or rotating a connector mints a credential, the same carve-out as
@@ -13,6 +15,8 @@ issuer keys and agent tokens.
 - ``PATCH  /ingest-connectors/{id}``            -> IngestConnectorOut
 - ``POST   /ingest-connectors/{id}/rotate``     -> IngestConnectorCreateOut (new key once)
 - ``POST   /ingest-connectors/{id}/revoke``     -> IngestConnectorOut
+- ``GET    /ingest-connectors/{id}/oauth-grants``             -> [IngestOAuthGrantOut]
+- ``POST   /ingest-connectors/{id}/oauth-grants/{gid}/revoke`` -> IngestOAuthGrantOut
 """
 
 from __future__ import annotations
@@ -30,9 +34,13 @@ from mycelium_api.schemas import (
     IngestConnectorUpdateIn,
     IngestDeliveryIn,
     IngestDeliveryOut,
+    IngestOAuthGrantOut,
 )
 from mycelium_core.models.ingest_connector import IngestConnector, IngestKind
+from mycelium_core.models.ingest_oauth import IngestOAuthGrant
+from mycelium_core.oauth.redirects import redirect_target
 from mycelium_core.services import ingest_connectors as svc
+from mycelium_core.services import ingest_oauth
 
 router = APIRouter(tags=["ingest"])
 
@@ -174,3 +182,53 @@ async def revoke_connector(
         ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, connector_id=connector_id
     )
     return _out(row)
+
+
+def _grant_out(g: IngestOAuthGrant) -> IngestOAuthGrantOut:
+    return IngestOAuthGrantOut(
+        id=g.id,
+        client_id=g.client_id,
+        client_name=g.client_name,
+        redirect_target=redirect_target(g.redirect_uri),
+        approved_by_id=g.approved_by_id,
+        approved_at=g.approved_at,
+        last_used_at=g.last_used_at,
+        revoked_at=g.revoked_at,
+        revoked_reason=g.revoked_reason,
+    )
+
+
+@router.get(
+    "/ingest-connectors/{connector_id}/oauth-grants", response_model=list[IngestOAuthGrantOut]
+)
+async def list_oauth_grants(
+    connector_id: uuid.UUID,
+    ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
+) -> list[IngestOAuthGrantOut]:
+    """The clients delivering through this connector over OAuth, revoked
+    ones included. Whoever may manage the connector."""
+    rows = await ingest_oauth.list_grants(
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, connector_id=connector_id
+    )
+    return [_grant_out(g) for g in rows]
+
+
+@router.post(
+    "/ingest-connectors/{connector_id}/oauth-grants/{grant_id}/revoke",
+    response_model=IngestOAuthGrantOut,
+)
+async def revoke_oauth_grant(
+    connector_id: uuid.UUID,
+    grant_id: uuid.UUID,
+    ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
+) -> IngestOAuthGrantOut:
+    """Stop one client: its tokens are deleted now, so its next delivery and
+    its next refresh are refused. Idempotent."""
+    row = await ingest_oauth.revoke_grant(
+        ctx.session,
+        org_id=ctx.org_id,
+        actor_id=ctx.user_id,
+        connector_id=connector_id,
+        grant_id=grant_id,
+    )
+    return _grant_out(row)

@@ -158,9 +158,21 @@ def test_the_built_in_strategies_follow_their_settings() -> None:
         is None
     )
 
+    # The secret methods stay while confidential clients (ADR-0091) are on:
+    # they authenticate with them too. Off with both secret strategies, gone.
     no_legacy = _settings(oauth_assistant_secret_clients_enabled=False)
-    assert _methods(registry.metadata(ISSUER, no_legacy)) == {"none"}
+    assert _methods(registry.metadata(ISSUER, no_legacy)) == {
+        "none",
+        "client_secret_post",
+        "client_secret_basic",
+    }
     assert registry.claimant("6f1e1d5a-4a51-4c35-9c4b-8f3fbbd0a3a2", no_legacy) is None
+    assert registry.claimant("mycelium_cc_abc", no_legacy) is not None
+    no_secrets = _settings(
+        oauth_assistant_secret_clients_enabled=False, oauth_registered_clients_enabled=False
+    )
+    assert _methods(registry.metadata(ISSUER, no_secrets)) == {"none"}
+    assert registry.claimant("mycelium_cc_abc", no_secrets) is None
 
     only_legacy = _settings(
         oauth_registered_clients_enabled=False, oauth_client_metadata_documents_enabled=False

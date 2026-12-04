@@ -292,6 +292,23 @@ org-scoped entity. Memory is partitioned by `org_id`.
 - Migration 0092 also widens the `activity_log` and `entity_revision`
   actor-kind CHECKs with `payment_connector`.
 
+## Inbound connectors over OAuth (ADR-0091, migration 0048)
+
+- `oauth_clients` gains `client_secret_hash` (keyed digest, only on hand-registered
+  `mycelium_cc_` rows; partial UNIQUE) and `client_secret_rotated_at`.
+- `oauth_authorization_requests` gains `purpose[assistant|ingest]` and
+  `ingest_connector_id` (no FK: the connector is re-read at the exchange).
+- `ingest_oauth_grants(id, org_id, connector_id FK cascade, client_id,
+  client_name, client_registration, redirect_uri, approved_by_id FK users
+  set-null, approved_at, last_used_at, revoked_at, revoked_reason[person|
+  refresh_reuse|client_removed])` -- `revoked_at` and `revoked_reason` are set
+  together.
+- `ingest_oauth_tokens(id, org_id, grant_id FK cascade, kind[access|refresh],
+  token_hash UNIQUE, expires_at, used_at)` -- `used_at` only on refresh tokens.
+- Both tables are org-scoped under RLS; the `SECURITY DEFINER` functions
+  `authenticate_ingest_oauth_access(bytea)` and `find_ingest_oauth_refresh(bytea)`
+  resolve a token before the tenant is known.
+
 ## Notifications, collaboration, audit
 
 - `notifications(id, org_id, user_id, channel, event_type, payload,

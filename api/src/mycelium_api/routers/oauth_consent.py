@@ -92,6 +92,7 @@ async def consent_describe(
             expires_at=row.expires_at,
             requested_scope=row.requested_scope,
             suggested_scope=pending.suggested_scope,
+            purpose=row.purpose,
         )
 
 
@@ -105,7 +106,15 @@ async def consent_approve(
     checked against the same role rule as creating an assistant by hand.
     Mints the authorization code, not the credential: the client collects
     that at ``/token``."""
-    label = " ".join(body.label.split())
+    label = " ".join(body.label.split()) if body.label is not None else None
+    new_connector = (
+        consent_svc.NewIngestConnector(
+            name=" ".join(body.new_ingest_connector.name.split()),
+            default_project_tag_id=body.new_ingest_connector.default_project_tag_id,
+        )
+        if body.new_ingest_connector is not None
+        else None
+    )
     url = await consent_svc.approve(
         ctx.session,
         request_id=body.request,
@@ -114,6 +123,8 @@ async def consent_approve(
         label=label,
         scope=body.scope,
         client_enabled=_client_enabled,
+        ingest_connector_id=body.ingest_connector_id,
+        new_ingest_connector=new_connector,
     )
     return OAuthConsentAnswerOut(redirect_url=url)
 
@@ -130,13 +141,16 @@ async def consent_deny(
     return OAuthConsentAnswerOut(redirect_url=url)
 
 
-def _client_out(row: OAuthClient) -> OAuthClientOut:
+def _client_out(row: OAuthClient, *, client_secret: str | None = None) -> OAuthClientOut:
     return OAuthClientOut(
         client_id=row.client_id,
         client_name=row.client_name,
         redirect_uris=list(row.redirect_uris),
         created_at=row.created_at,
         created_by_id=row.created_by_id,
+        confidential=row.client_secret_hash is not None,
+        client_secret=client_secret,
+        client_secret_rotated_at=row.client_secret_rotated_at,
     )
 
 
@@ -154,22 +168,39 @@ async def create_client(
     body: OAuthClientCreateIn,
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
 ) -> OAuthClientOut:
-    """Register a public client by hand. Same redirect-URI policy as Dynamic
-    Client Registration: one policy, whoever writes the row."""
+    """Register a client by hand. Same redirect-URI policy as Dynamic
+    Client Registration: one policy, whoever writes the row. A confidential
+    one answers with its secret, this once."""
     _require_registered_clients()
     try:
         uris = policy_from_settings(get_settings()).validate_list(body.redirect_uris)
     except RedirectUriError as exc:
         raise UnprocessableError(MessageCode.OAUTH_REDIRECT_URI_INVALID, uri=exc.uri) from None
     name = clients_svc.clean_client_name(body.client_name, fallback=body.client_name.strip())
-    row = await clients_svc.register_manual(
+    made = await clients_svc.register_manual(
         ctx.session,
         org_id=ctx.org_id,
         actor_id=ctx.user_id,
         client_name=name,
         redirect_uris=uris,
+        confidential=body.confidential,
     )
-    return _client_out(row)
+    return _client_out(made.client, client_secret=made.client_secret)
+
+
+@router.post("/clients/{client_id}/rotate-secret", response_model=OAuthClientOut)
+async def rotate_client_secret(
+    client_id: str,
+    ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
+) -> OAuthClientOut:
+    """A new secret for a confidential client, answered this once; the old
+    one stops now. Its author or the workspace owner. A public client has
+    no secret and reads as absent."""
+    _require_registered_clients()
+    made = await clients_svc.rotate_secret(
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, client_id=client_id
+    )
+    return _client_out(made.client, client_secret=made.client_secret)
 
 
 @router.delete("/clients/{client_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -178,8 +209,10 @@ async def delete_client(
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
 ) -> Response:
     """Remove a hand-registered client: its author or the workspace owner.
-    Credentials earlier consents created are NOT revoked by this; they are
-    assistants in their own right."""
+    Assistants earlier consents created are NOT revoked by this; they are
+    credentials in their own right. Grants on inbound connectors of this
+    workspace ARE revoked: they live on refreshes the client can no longer
+    authenticate."""
     _require_registered_clients()
     await clients_svc.delete_manual(
         ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, client_id=client_id

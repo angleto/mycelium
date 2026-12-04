@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { api, errMessage, workspaceHeader } from '../api/client'
 import type { components } from '../shared'
 import { ingestEndpointUrl } from '../lib/ingest'
+import { IngestOAuthGrants } from './IngestOAuthGrants'
 
 // Settings -> Connections -> Inbound connectors (docs/adr/0086).
 //
@@ -243,6 +244,7 @@ export function IngestConnectors() {
                   >
                     {t('ingestConnectors.revoke')}
                   </button>
+                  <IngestOAuthGrants connectorId={c.id} />
                 </>
               )}
             </li>

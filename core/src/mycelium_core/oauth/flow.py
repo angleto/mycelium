@@ -12,10 +12,21 @@ properties, never on which strategy produced it:
                       /authorize issues a code at once.
 ``token_auth``        how the client proves itself at /token: PKCE alone
                       (``none``), or PKCE plus a secret the descriptor's
-                      authenticator checks (``client_secret``).
+                      authenticator checks (``client_secret``). The two are
+                      independent: a consent client may hold a secret (a
+                      confidential client, ADR-0091), and then proves it
+                      BEFORE its code is looked at, so a wrong secret does not
+                      burn a code.
 
 Every success ends at the credential issuer (``oauth.issuance``), which
-builds the token response.
+builds the token response. ``grant_type=refresh_token`` authenticates the
+client the same way and hands the token to the issuer's ``refresh``.
+
+**Purpose.** A request whose scope is exactly ``ingest:deliver`` asks for a
+grant on an inbound connector rather than an AI assistant; ``ingest:deliver``
+mixed with anything else is refused, so one consent never produces two kinds
+of credential. The purpose is stored with the request, and the consent page
+and the issuer both read it from there.
 
 **Errors before and after the redirect URI is trusted.** Until the redirect
 URI has been matched against what the client is allowed to use, an error is
@@ -44,12 +55,21 @@ from mycelium_core import public_origin
 from mycelium_core.config import Settings
 from mycelium_core.db import admin_session
 from mycelium_core.errors import DomainError
-from mycelium_core.oauth.issuance import CredentialIssuer, TokenResponse
+from mycelium_core.oauth.grants import (
+    INGEST_RESOURCE_PATH,
+    INGEST_SCOPE,
+    ClientAuthenticated,
+    ConsentPurpose,
+    GrantRefusal,
+    TokenResponse,
+)
+from mycelium_core.oauth.issuance import CredentialIssuer
 from mycelium_core.oauth.redirects import policy_from_settings
 from mycelium_core.oauth.resolution import (
     AuthRefusal,
     ClientRegistry,
     ClientResolutionError,
+    ClientResolver,
     ResolveContext,
     TokenAuth,
 )
@@ -75,11 +95,30 @@ class OAuthFailure:
     description: str
 
 
-def accepted_resources(issuer: str) -> frozenset[str]:
+def accepted_resources(issuer: str, purpose: ConsentPurpose | None = None) -> frozenset[str]:
     """RFC 8707 resource indicators this server issues tokens for: the MCP
-    endpoint, with or without the trailing slash clients variously send."""
+    endpoint for an assistant, the delivery endpoint for an inbound
+    connector, each with or without the trailing slash clients variously
+    send. ``purpose=None`` is every one of them: the exchange, which binds the
+    token to the resource stored with the request rather than to a purpose."""
     mcp = public_origin.mcp_resource(issuer)
-    return frozenset({mcp, f"{mcp}/"})
+    ingest = f"{issuer}/{INGEST_RESOURCE_PATH}"
+    by_purpose = {
+        ConsentPurpose.assistant: frozenset({mcp, f"{mcp}/"}),
+        ConsentPurpose.ingest: frozenset({ingest, f"{ingest}/"}),
+    }
+    if purpose is None:
+        return frozenset().union(*by_purpose.values())
+    return by_purpose[purpose]
+
+
+def purpose_of(scope: str | None) -> ConsentPurpose | None:
+    """The purpose a requested scope asks for, or None when the scope mixes
+    ``ingest:deliver`` with anything else."""
+    keys = set((scope or "").split())
+    if INGEST_SCOPE not in keys:
+        return ConsentPurpose.assistant
+    return ConsentPurpose.ingest if keys == {INGEST_SCOPE} else None
 
 
 def _redirect_error(redirect_uri: str, error: str, state: str, description: str) -> Redirect:
@@ -154,14 +193,19 @@ async def authorize(
         return _redirect_error(
             redirect_uri, "invalid_request", state, "PKCE with an S256 code_challenge is required"
         )
-    resource = params.get("resource")
-    if resource is not None and resource not in accepted_resources(issuer):
-        return _redirect_error(
-            redirect_uri, "invalid_target", state, "resource is not this server's MCP endpoint"
-        )
     scope = params.get("scope")
     if scope is not None and len(scope) > consent_svc.MAX_SCOPE_PARAM_LENGTH:
         return _redirect_error(redirect_uri, "invalid_scope", state, "scope too long")
+    purpose = purpose_of(scope)
+    if purpose is None:
+        return _redirect_error(
+            redirect_uri, "invalid_scope", state, f"{INGEST_SCOPE} cannot be combined"
+        )
+    resource = params.get("resource")
+    if resource is not None and resource not in accepted_resources(issuer, purpose):
+        return _redirect_error(
+            redirect_uri, "invalid_target", state, "resource is not the endpoint this scope is for"
+        )
 
     async with admin_session() as session:
         await consent_svc.make_room(session)
@@ -176,6 +220,7 @@ async def authorize(
             resource=resource,
             requested_scope=scope,
             origin_ip=origin_ip,
+            purpose=purpose,
         )
     # The SPA lives on the issuer's host. The id is a handle on a pending
     # request, not a credential: the page it opens requires a login, and
@@ -227,34 +272,77 @@ async def exchange(
     code_verifier = str(form.get("code_verifier", "")).strip()
     resource = form.get("resource")
 
-    if grant_type != "authorization_code":
-        return OAuthFailure(400, "unsupported_grant_type", "only authorization_code is supported")
+    if grant_type not in ("authorization_code", "refresh_token"):
+        return OAuthFailure(
+            400, "unsupported_grant_type", "authorization_code and refresh_token are supported"
+        )
     owner = registry.claimant(client_id, settings)
     if owner is None:
         return OAuthFailure(401, "invalid_client", "unknown client_id")
 
-    if owner.token_auth is TokenAuth.none:
-        return await _exchange_consented(
+    if not owner.requires_consent:
+        if grant_type == "refresh_token":
+            return OAuthFailure(400, "invalid_grant", "this client is issued no refresh token")
+        return await _exchange_preauthorized(
             client_id=client_id,
+            client_secret=client_secret,
             code=code,
             redirect_uri=redirect_uri,
             code_verifier=code_verifier,
-            resource=resource,
-            issuer=issuer,
-            registry=registry,
             settings=settings,
+            registry=registry,
             credential_issuer=credential_issuer,
         )
-    return await _exchange_preauthorized(
+
+    if owner.token_auth is TokenAuth.client_secret:
+        refusal = await _authenticate_consent_client(
+            owner, client_id=client_id, client_secret=client_secret
+        )
+        if refusal is not None:
+            return refusal
+    if grant_type == "refresh_token":
+        refresh_token = str(form.get("refresh_token", "")).strip()
+        if not refresh_token:
+            return OAuthFailure(400, "invalid_request", "refresh_token is required")
+        refreshed = await credential_issuer.refresh(
+            client_id=client_id, refresh_token=refresh_token
+        )
+        if isinstance(refreshed, GrantRefusal):
+            return OAuthFailure(400, refreshed.error, refreshed.description)
+        return refreshed
+    return await _exchange_consented(
         client_id=client_id,
-        client_secret=client_secret,
         code=code,
         redirect_uri=redirect_uri,
         code_verifier=code_verifier,
-        settings=settings,
+        resource=resource,
+        issuer=issuer,
         registry=registry,
+        settings=settings,
         credential_issuer=credential_issuer,
     )
+
+
+async def _authenticate_consent_client(
+    owner: ClientResolver, *, client_id: str, client_secret: str
+) -> OAuthFailure | None:
+    """A consent client that holds a secret proves it, or nothing else is
+    looked at. The resolution is a database lookup, never a network fetch:
+    only the confidential strategy combines consent with a secret."""
+    if not client_secret:
+        return OAuthFailure(401, "invalid_client", "client authentication required")
+    client = await owner.resolve(client_id, ResolveContext())
+    if client is None or client.authenticator is None:
+        return OAuthFailure(401, "invalid_client", "client cannot authenticate")
+    proof = await client.authenticator.authenticate(client_secret)
+    if isinstance(proof, AuthRefusal):
+        return OAuthFailure(401, "invalid_client", proof.description)
+    if not isinstance(proof, ClientAuthenticated):
+        # A consent client whose authenticator yields a credential would skip
+        # the consent; that is a wiring defect, refused rather than honoured.
+        _log.error("oauth token: consent client %s authenticated into a credential", client_id)
+        return OAuthFailure(401, "invalid_client", "client cannot authenticate")
+    return None
 
 
 async def _exchange_consented(
@@ -295,7 +383,7 @@ async def _exchange_consented(
                 resource=resource,
                 accepted_resources=accepted_resources(issuer),
             )
-            if isinstance(outcome, consent_svc.GrantRefusal):
+            if isinstance(outcome, GrantRefusal):
                 return OAuthFailure(400, outcome.error, outcome.description)
             token = await credential_issuer.issue(session, outcome)
             if owner is not None:
@@ -351,8 +439,11 @@ async def _exchange_preauthorized(
     proof = await client.authenticator.authenticate(client_secret)
     if isinstance(proof, AuthRefusal):
         return OAuthFailure(401, "invalid_client", proof.description)
+    if isinstance(proof, ClientAuthenticated):
+        _log.error("oauth token: pre-authorized client %s holds no credential", client_id)
+        return OAuthFailure(401, "invalid_client", "client cannot authenticate")
     async with admin_session() as session:
         return await credential_issuer.issue(session, proof)
 
 
-__all__ = ["OAuthFailure", "Redirect", "accepted_resources", "authorize", "exchange"]
+__all__ = ["OAuthFailure", "Redirect", "accepted_resources", "authorize", "exchange", "purpose_of"]

@@ -31,7 +31,12 @@ from mycelium_core.models.membership import Role
 from mycelium_core.models.user import User
 from mycelium_core.security import decode_token_async
 from mycelium_core.services import agent_tokens as agent_tokens_svc
-from mycelium_core.services import capability_tokens, ingest_connectors, issuer_api_keys
+from mycelium_core.services import (
+    capability_tokens,
+    ingest_connectors,
+    ingest_oauth,
+    issuer_api_keys,
+)
 from mycelium_core.services.auth import assert_token_not_revoked
 from mycelium_core.services.rbac import _RANK, get_role
 
@@ -678,15 +683,22 @@ async def ingest_key_ctx(
     request: Request,
     authorization: Annotated[str | None, Header()] = None,
 ) -> AsyncIterator[IngestKeyCtx]:
-    """Resolve ``Authorization: Bearer mycelium_ck_...`` to its connector and
-    open a tenant session as an ``ingest_connector`` actor. A missing header is
-    its own 401; an unknown, revoked or expired key is one collapsed 401, so the
-    route does not say which. The key is read from the header only, never from
-    the URL."""
+    """Resolve ``Authorization: Bearer ...`` to its connector and open a
+    tenant session as an ``ingest_connector`` actor. Two credentials name a
+    connector: its own key, ``mycelium_ck_``, and an access token of an OAuth
+    grant on it, ``mycelium_cat_`` (docs/adr/0091); they resolve to the same
+    principal, so what a delivery may do does not depend on which was used. A
+    missing header is its own 401; an unknown, revoked or expired credential is
+    one collapsed 401, so the route does not say which. Read from the header
+    only, never from the URL."""
     if not authorization or not authorization.lower().startswith("bearer "):
         raise AuthError(MessageCode.AUTH_MISSING_BEARER)
     raw = authorization[7:].strip()
-    princ = await ingest_connectors.authenticate(raw, client_ip=_resolve_issuer_client_ip(request))
+    client_ip = _resolve_issuer_client_ip(request)
+    if ingest_oauth.is_access_token(raw):
+        princ = await ingest_oauth.authenticate_access(raw, client_ip=client_ip)
+    else:
+        princ = await ingest_connectors.authenticate(raw, client_ip=client_ip)
     if princ is None:
         raise AuthError(MessageCode.AUTH_TOKEN_INVALID)
     async with tenant_session(

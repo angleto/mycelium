@@ -43,10 +43,10 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.mcp_scopes import VALID_SCOPE_KEYS
+from mycelium_core.oauth.grants import ClientAuthenticated, PreauthorizedCredential
 
 if TYPE_CHECKING:
     from mycelium_core.config import Settings
-    from mycelium_core.oauth.issuance import PreauthorizedCredential
 
 
 class TokenAuth(StrEnum):
@@ -77,9 +77,17 @@ class AuthRefusal:
 
 
 class ClientAuthenticator(Protocol):
-    """How a secret-authenticated client proves itself at /token."""
+    """How a secret-authenticated client proves itself at /token.
 
-    async def authenticate(self, client_secret: str) -> PreauthorizedCredential | AuthRefusal: ...
+    A pre-authorized client's secret IS its credential, so proving it yields
+    the credential (``PreauthorizedCredential``). A consent client's secret
+    only identifies it, so proving it yields ``ClientAuthenticated`` and the
+    code or refresh token decides the rest. The flow refuses the wrong one
+    for the client's ``requires_consent``."""
+
+    async def authenticate(
+        self, client_secret: str
+    ) -> PreauthorizedCredential | ClientAuthenticated | AuthRefusal: ...
 
 
 @dataclass(frozen=True)
@@ -213,12 +221,20 @@ class ClientRegistry:
             "authorization_endpoint": f"{issuer}/api/oauth/authorize",
             "token_endpoint": f"{issuer}/api/oauth/token",
             "response_types_supported": ["code"],
-            "grant_types_supported": ["authorization_code"],
+            # ``refresh_token`` is honoured for the grants that issue one
+            # (an inbound connector's, ADR-0091); an assistant's bearer has none.
+            "grant_types_supported": ["authorization_code", "refresh_token"],
             "code_challenge_methods_supported": ["S256"],
             "token_endpoint_auth_methods_supported": methods,
             # The scope catalogue. A client may ask for any subset with the
             # ``scope`` parameter; the consent page preselects it and the
             # person decides.
+            # ``ingest:deliver`` is NOT listed here although the server takes
+            # it (ADR-0091): MCP clients, the official SDK among them, ask for
+            # every scope this list names, and ``ingest:deliver`` cannot be
+            # combined with any other, so listing it refuses every one of
+            # them. It is published by the delivery endpoint's own resource
+            # metadata (``/.well-known/oauth-protected-resource/api/v1/ingest``).
             "scopes_supported": sorted(VALID_SCOPE_KEYS),
             "service_documentation": issuer,
             "client_uri": issuer,

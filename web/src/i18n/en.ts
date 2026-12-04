@@ -1209,6 +1209,20 @@ export const en = {
     deny: 'Deny',
     noRequest:
       'There is no open request to answer here. Start the connection again from the application that sent you.',
+    ingestAsking: '“{{name}}” is asking to deliver notes and tasks into Mycelium through an inbound connector.',
+    ingestActsAsYou:
+      'The connector delivers as you: what it sends is written under your name, it can do only what you can, and it stops if you leave the workspace.',
+    ingestConnectorLegend: 'Inbound connector',
+    ingestNoConnectors: 'You have no inbound connector in this workspace yet: create one below.',
+    ingestNewConnector: 'New connector',
+    ingestNewName: 'Name of the new connector',
+    ingestNewProject: 'Project',
+    ingestNoProject: 'no project',
+    ingestNewProjectHint:
+      'Where an item lands when it names no project. Without one, a note stays personal and a task goes to General.',
+    ingestRevokeHint:
+      'The connection appears under the connector in Settings → Connections, where you can revoke it at any time.',
+    ingestPickConnector: 'Choose a connector, or name a new one.',
   },
   oauthClients: {
     title: 'OAuth clients registered by hand',
@@ -1228,6 +1242,16 @@ export const en = {
     removeConfirm: 'Remove the OAuth client “{{name}}”?',
     removeHint:
       'Removing a client stops new connections through it. Connections already approved stay under AI assistants until you revoke them there.',
+    confidentialLabel: 'Confidential (has a client secret, e.g. a Zapier app or n8n)',
+    confidential: 'confidential',
+    secretLabel: 'Client secret',
+    secretWarning:
+      'Copy the client secret now: it is shown only once and cannot be retrieved later.',
+    copySecret: 'Copy secret',
+    dismiss: 'Dismiss',
+    rotateSecret: 'New secret',
+    rotateSecretConfirm:
+      'Issue a new client secret for “{{name}}”? The current one stops working, so update the application right away.',
   },
   connections: {
     title: 'Connections',
@@ -3107,6 +3131,17 @@ export const en = {
     revoke: 'Revoke',
     revokeConfirm: 'Revoke this connector? Its key stops working at once. What it already delivered stays.',
     revoked: 'revoked',
+    grantsTitle: 'OAuth connections',
+    grantsEmpty: 'No application is connected to this connector through OAuth.',
+    grantLine:
+      'Connected through OAuth by {{client}} ({{target}}), approved {{approved}}',
+    grantLastUsed: 'last used {{when}}',
+    grantNeverUsed: 'never used',
+    grantRevoke: 'Revoke',
+    grantRevokeConfirm:
+      'Revoke the OAuth connection of “{{client}}”? Its tokens stop working at once; the application has to be connected again.',
+    grantRevoked: 'revoked {{when}}',
+    showRevokedGrants: 'Show revoked connections',
   },
   issuerApiKeys: {
     button: 'API keys',

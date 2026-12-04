@@ -28,8 +28,11 @@ Endpoints:
   offers registration (``ClientRegistry.registration``); 404 while none does.
 * ``GET /oauth/authorize`` and ``POST /oauth/token``.
 
-Not provided, deliberately: refresh grants, token introspection and
-revocation endpoints (revocation is per assistant, in the settings), client
+The token endpoint also takes ``grant_type=refresh_token``, issued only on
+an ingest grant (ADR-0091); an AI assistant's credential has no refresh.
+
+Not provided, deliberately: token introspection and revocation endpoints
+(revocation is per assistant or per connector grant, in the settings), client
 secrets for public clients, and CORS (hosts register and exchange from a
 server). The per-origin bounds on the open endpoints answer with the
 server's domain error, as the device grant does.
@@ -48,6 +51,7 @@ from mycelium_api.deps import _resolve_issuer_client_ip
 from mycelium_core import public_origin
 from mycelium_core.config import get_settings
 from mycelium_core.oauth import flow, issuance
+from mycelium_core.oauth.grants import INGEST_RESOURCE_PATH, INGEST_SCOPE
 from mycelium_core.oauth.origin import origin_bucket
 from mycelium_core.oauth.resolution import RegistrationError
 from mycelium_core.oauth.strategies import default_registry
@@ -123,15 +127,20 @@ async def protected_resource_metadata(request: Request, suffix: str = "") -> JSO
     iss = _issuer(request)
     suffix_clean = (suffix or "").strip("/")
     resource_url = f"{iss}/{suffix_clean}" if suffix_clean else public_origin.mcp_resource(iss)
-    return JSONResponse(
-        {
-            "resource": resource_url,
-            "authorization_servers": [iss],
-            "bearer_methods_supported": ["header"],
-            "resource_name": "Mycelium",
-            "resource_documentation": iss,
-        }
-    )
+    body: dict[str, Any] = {
+        "resource": resource_url,
+        "authorization_servers": [iss],
+        "bearer_methods_supported": ["header"],
+        "resource_name": "Mycelium",
+        "resource_documentation": iss,
+    }
+    if suffix_clean == INGEST_RESOURCE_PATH:
+        # The inbound connectors' delivery endpoint takes exactly one scope
+        # (ADR-0091). It is named here, on this resource, and not in the
+        # authorization server's catalogue, which MCP clients request whole.
+        body["resource_name"] = "Mycelium inbound connector"
+        body["scopes_supported"] = [INGEST_SCOPE]
+    return JSONResponse(body)
 
 
 # ----- registration -----------------------------------------------------------

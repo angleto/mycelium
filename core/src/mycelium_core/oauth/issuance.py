@@ -1,4 +1,4 @@
-"""Credential issuance: what a successful exchange produces (ADR-0069).
+"""Credential issuance: what a successful exchange produces (ADR-0069, ADR-0091).
 
 The authorization flow ends with a GRANT -- a person's approval of a consent
 request, or a pre-authorized client that proved its secret -- and hands it to
@@ -6,24 +6,27 @@ a ``CredentialIssuer``, which turns it into the token response. The flow does
 not know what a token is, and the issuer does not know how the grant was
 obtained or which client strategy produced it.
 
-Today's issuer, ``AssistantBearerIssuer``, returns an AI assistant's
-``mycelium_at_`` bearer: for an approval it creates the assistant and its
-first token as the approver, in the workspace they approved in; for a
-pre-authorized assistant it returns the secret the client already holds.
-Short-lived tokens with refresh would be another issuer installed with
-``set_credential_issuer``, and nothing upstream of it changes.
+The installed issuer is a ``PurposeIssuer``: it hands each approval to the
+issuer of its PURPOSE (``grants.ConsentPurpose``), decided at /authorize from
+the requested scope.
 
-What this does NOT cover: a refresh grant at /token. The flow accepts only
-``authorization_code``; an issuer that hands out refresh tokens will also
-need the flow to accept ``refresh_token``, which is a change to the flow,
-deliberately not anticipated here.
+``assistant``  ``AssistantBearerIssuer`` returns an AI assistant's
+               ``mycelium_at_`` bearer: for an approval it creates the
+               assistant and its first token as the approver, in the
+               workspace they approved in; for a pre-authorized assistant it
+               returns the secret the client already holds. No refresh: the
+               bearer lives as long as the assistant's token does.
+``ingest``     ``IngestGrantIssuer`` (``services/ingest_oauth.py``) creates a
+               grant on the connector the person chose and returns a one-hour
+               access token with a rotating refresh token.
+
+A refresh (``grant_type=refresh_token``) is routed by the token's own prefix
+to the issuer that recognises it; a token no issuer recognises is refused.
 """
 
 from __future__ import annotations
 
 import datetime
-import uuid
-from dataclasses import dataclass
 from typing import Protocol
 
 from sqlalchemy import update
@@ -32,7 +35,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mycelium_core.db import as_tenant
 from mycelium_core.models.ai_assistant_oauth_grant import AiAssistantOAuthGrant
 from mycelium_core.models.oauth_authorization_request import OAuthAuthorizationRequest
-from mycelium_core.services import ai_assistants
+from mycelium_core.oauth.grants import (
+    ApprovedConsent,
+    ConsentPurpose,
+    GrantRefusal,
+    PreauthorizedCredential,
+    TokenResponse,
+)
+from mycelium_core.services import ai_assistants, ingest_oauth
 
 # What an assistant created through OAuth carries in ``provider``: a machine
 # value for filtering, not prose. The person's label is the name.
@@ -44,61 +54,27 @@ OAUTH_PROVIDER = "oauth"
 _PREAUTHORIZED_NOMINAL_EXPIRES_IN = 31536000
 
 
-@dataclass(frozen=True)
-class TokenResponse:
-    """RFC 6749 §5.1. Built by the issuer, serialised by the endpoint."""
-
-    access_token: str
-    expires_in: int | None
-    scope: tuple[str, ...]
-    token_type: str = "Bearer"  # noqa: S105 (the token type's name)
-    refresh_token: str | None = None
-
-    def body(self) -> dict[str, object]:
-        out: dict[str, object] = {
-            "access_token": self.access_token,
-            "token_type": self.token_type,
-            "scope": " ".join(sorted(self.scope)),
-        }
-        if self.expires_in is not None:
-            out["expires_in"] = self.expires_in
-        if self.refresh_token is not None:
-            out["refresh_token"] = self.refresh_token
-        return out
-
-
-@dataclass(frozen=True)
-class ApprovedConsent:
-    """A person approved a consent request, and its code was redeemed."""
-
-    request_id: uuid.UUID
-    client_id: str
-    org_id: uuid.UUID
-    approver_id: uuid.UUID
-    label: str
-    scope: tuple[str, ...]
-    # Provenance, recorded with the credential (``AiAssistantOAuthGrant``).
-    client_name: str
-    client_registration: str
-    redirect_uri: str
-    approved_at: datetime.datetime
-
-
-@dataclass(frozen=True)
-class PreauthorizedCredential:
-    """A pre-authorized client proved its secret; the credential exists."""
-
-    raw_secret: str
-    scope: tuple[str, ...]
-
-
 class CredentialIssuer(Protocol):
     async def issue(
         self, session: AsyncSession, grant: ApprovedConsent | PreauthorizedCredential
     ) -> TokenResponse: ...
 
+    async def refresh(self, *, client_id: str, refresh_token: str) -> TokenResponse | GrantRefusal:
+        """``grant_type=refresh_token``, after the client authenticated. A
+        refusal is returned, never raised: it may carry a write that must
+        commit (revoking a grant whose refresh token was replayed)."""
+        ...
+
+
+_NO_REFRESH = GrantRefusal("invalid_grant", "refresh token unknown, expired or revoked")
+
 
 class AssistantBearerIssuer:
+    async def refresh(self, *, client_id: str, refresh_token: str) -> TokenResponse | GrantRefusal:
+        # An assistant's bearer has no refresh token; one presented here is
+        # not one this issuer gave out.
+        return _NO_REFRESH
+
     async def issue(
         self, session: AsyncSession, grant: ApprovedConsent | PreauthorizedCredential
     ) -> TokenResponse:
@@ -152,7 +128,33 @@ class AssistantBearerIssuer:
         )
 
 
-_issuer: CredentialIssuer = AssistantBearerIssuer()
+class PurposeIssuer:
+    """Dispatch by purpose. Not a strategy switch in the flow: the flow calls
+    one issuer, and which kind of credential an approval becomes is decided
+    here, from what the stored request says it was for."""
+
+    def __init__(
+        self, *, assistant: CredentialIssuer, ingest: ingest_oauth.IngestGrantIssuer
+    ) -> None:
+        self._assistant = assistant
+        self._ingest = ingest
+
+    async def issue(
+        self, session: AsyncSession, grant: ApprovedConsent | PreauthorizedCredential
+    ) -> TokenResponse:
+        if isinstance(grant, ApprovedConsent) and grant.purpose is ConsentPurpose.ingest:
+            return await self._ingest.issue(session, grant)
+        return await self._assistant.issue(session, grant)
+
+    async def refresh(self, *, client_id: str, refresh_token: str) -> TokenResponse | GrantRefusal:
+        if self._ingest.claims_refresh(refresh_token):
+            return await self._ingest.refresh(client_id=client_id, refresh_token=refresh_token)
+        return _NO_REFRESH
+
+
+_issuer: CredentialIssuer = PurposeIssuer(
+    assistant=AssistantBearerIssuer(), ingest=ingest_oauth.IngestGrantIssuer()
+)
 
 
 def credential_issuer() -> CredentialIssuer:
@@ -173,7 +175,9 @@ __all__ = [
     "ApprovedConsent",
     "AssistantBearerIssuer",
     "CredentialIssuer",
+    "GrantRefusal",
     "PreauthorizedCredential",
+    "PurposeIssuer",
     "TokenResponse",
     "credential_issuer",
     "set_credential_issuer",

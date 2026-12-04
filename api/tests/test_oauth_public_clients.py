@@ -727,7 +727,10 @@ async def test_a_person_registers_a_client_by_hand_and_it_works() -> None:
         assert created.status_code == 201, created.text
         client_id = created.json()["client_id"]
         assert client_id.startswith(clients_svc.PUBLIC_CLIENT_PREFIX)
-        assert "client_secret" not in created.json()
+        # A public client holds no secret: the field is there (confidential
+        # clients share the schema, ADR-0091) and empty.
+        assert created.json()["client_secret"] is None
+        assert created.json()["confidential"] is False
 
         listed = (await c.get("/oauth/clients", headers=person)).json()
         assert [x["client_id"] for x in listed] == [client_id]

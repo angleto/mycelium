@@ -3904,13 +3904,30 @@ class OAuthConsentOut(BaseModel):
     expires_at: datetime.datetime
     requested_scope: str | None
     suggested_scope: list[str]
+    #: What approving creates: an AI assistant (label and scope picker), or a
+    #: grant on an inbound connector the person chooses (docs/adr/0091).
+    purpose: Literal["assistant", "ingest"] = "assistant"
+
+
+class OAuthConsentNewIngestConnectorIn(BaseModel):
+    """A connector created on the consent page, writing as the approver."""
+
+    name: str = Field(min_length=1, max_length=120, pattern=r"\S")
+    default_project_tag_id: uuid.UUID | None = None
 
 
 class OAuthConsentApproveIn(BaseModel):
+    """For an ``assistant`` request: ``label`` and ``scope``. For an
+    ``ingest`` request: exactly one of ``ingest_connector_id`` (a connector
+    of the workspace that writes as the approver) and ``new_ingest_connector``.
+    The server checks the pairing against the stored request's purpose."""
+
     request: str = Field(min_length=16, max_length=128)
     # At least one non-blank character: the label is the assistant's name.
-    label: str = Field(min_length=1, max_length=255, pattern=r"\S")
-    scope: list[str] = Field(max_length=200)
+    label: str | None = Field(default=None, min_length=1, max_length=255, pattern=r"\S")
+    scope: list[str] | None = Field(default=None, max_length=200)
+    ingest_connector_id: uuid.UUID | None = None
+    new_ingest_connector: OAuthConsentNewIngestConnectorIn | None = None
 
 
 class OAuthConsentDenyIn(BaseModel):
@@ -3928,17 +3945,25 @@ class OAuthConsentAnswerOut(BaseModel):
 class OAuthClientCreateIn(BaseModel):
     client_name: str = Field(min_length=1, max_length=100, pattern=r"\S")
     redirect_uris: list[str] = Field(min_length=1, max_length=10)
+    #: A confidential client gets a secret it proves at the token endpoint:
+    #: for a server-side client (a Zapier app, n8n), never a desktop host.
+    confidential: bool = False
 
 
 class OAuthClientOut(BaseModel):
-    """A hand-registered public client. ``client_id`` is what a person
-    pastes into an MCP host as the OAuth client ID; there is no secret."""
+    """A hand-registered client. ``client_id`` is what a person pastes into
+    the host as the OAuth client ID. A confidential client also has a
+    secret, sent in ``client_secret`` exactly once, in the answer to its
+    creation or to a rotation, and null everywhere else."""
 
     client_id: str
     client_name: str
     redirect_uris: list[str]
     created_at: datetime.datetime
     created_by_id: uuid.UUID | None
+    confidential: bool = False
+    client_secret: str | None = None
+    client_secret_rotated_at: datetime.datetime | None = None
 
 
 # --- inbound connectors (migration 0045, docs/adr/0086) -----------------------
@@ -3990,6 +4015,23 @@ class IngestConnectorOut(BaseModel):
 class IngestConnectorCreateOut(IngestConnectorOut):
     #: The key. Sent once, at create and at rotate: copy it now.
     raw: str
+
+
+class IngestOAuthGrantOut(BaseModel):
+    """A client delivering through this connector with OAuth tokens
+    (docs/adr/0091): who holds it, where its codes went, who approved it.
+    ``revoked_reason``: ``person``, ``refresh_reuse`` (a refresh token was
+    replayed, which is how a stolen one shows) or ``client_removed``."""
+
+    id: uuid.UUID
+    client_id: str
+    client_name: str
+    redirect_target: str
+    approved_by_id: uuid.UUID | None
+    approved_at: datetime.datetime
+    last_used_at: datetime.datetime | None
+    revoked_at: datetime.datetime | None
+    revoked_reason: Literal["person", "refresh_reuse", "client_removed"] | None
 
 
 class IngestDeliveryIn(BaseModel):

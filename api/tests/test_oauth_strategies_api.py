@@ -221,11 +221,19 @@ async def test_switching_off_metadata_documents_removes_them_everywhere(
 async def test_switching_off_assistant_secrets_removes_them_everywhere() -> None:
     with _env(MYCELIUM_OAUTH_ASSISTANT_SECRET_CLIENTS_ENABLED="false"):
         async with _client() as c:
-            meta = (await c.get("/.well-known/oauth-authorization-server")).json()
-            assert "client_secret_post" not in meta["token_endpoint_auth_methods_supported"]
             _, challenge = _pkce()
             r = await _authorize(c, str(uuid.uuid4()), challenge, CALLBACK)
             assert r.status_code == 400, r.text
+    # The secret methods are also confidential clients' (ADR-0091): they leave
+    # the discovery document when no strategy that uses them is on.
+    with _env(
+        MYCELIUM_OAUTH_ASSISTANT_SECRET_CLIENTS_ENABLED="false",
+        MYCELIUM_OAUTH_REGISTERED_CLIENTS_ENABLED="false",
+    ):
+        async with _client() as c:
+            meta = (await c.get("/.well-known/oauth-authorization-server")).json()
+            assert "client_secret_post" not in meta["token_endpoint_auth_methods_supported"]
+            assert "client_secret_basic" not in meta["token_endpoint_auth_methods_supported"]
 
 
 # ----- CIMD --------------------------------------------------------------------

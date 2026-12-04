@@ -124,6 +124,13 @@ export const deviceApi = {
 export type OAuthConsent = components['schemas']['OAuthConsentOut']
 export type OAuthClient = components['schemas']['OAuthClientOut']
 type OAuthConsentAnswer = components['schemas']['OAuthConsentAnswerOut']
+export type IngestConnector = components['schemas']['IngestConnectorOut']
+export type ProjectTag = components['schemas']['TagOut']
+
+/** Which connector an approved ingest consent binds to. */
+export type IngestConsentTarget =
+  | { kind: 'existing'; connectorId: string }
+  | { kind: 'new'; name: string; defaultProjectTagId: string | null }
 
 export const oauthApi = {
   consent: (requestId: string) =>
@@ -135,16 +142,50 @@ export const oauthApi = {
       method: 'POST',
       body: JSON.stringify({ request: requestId, label, scope }),
     }),
+  /** Approve a request for an inbound connector (ADR-0091): the grant is
+   *  bound to exactly one connector, an existing one or one created now.
+   *  No label and no scope: what the client may do is fixed by the purpose. */
+  approveIngest: (requestId: string, target: IngestConsentTarget) =>
+    call<OAuthConsentAnswer>('/oauth/consent/approve', {
+      method: 'POST',
+      body: JSON.stringify(
+        target.kind === 'existing'
+          ? { request: requestId, ingest_connector_id: target.connectorId }
+          : {
+              request: requestId,
+              new_ingest_connector: {
+                name: target.name,
+                default_project_tag_id: target.defaultProjectTagId,
+              },
+            },
+      ),
+    }),
   deny: (requestId: string) =>
     call<OAuthConsentAnswer>('/oauth/consent/deny', {
       method: 'POST',
       body: JSON.stringify({ request: requestId }),
     }),
+  /** The active workspace's inbound connectors and projects, for the
+   *  connector picker of an ingest consent. Read through the same edge as
+   *  the consent itself; the server decides which connector the person may
+   *  bind (theirs, not revoked) and refuses any other at approve. */
+  ingestConnectors: () => call<IngestConnector[]>('/ingest-connectors'),
+  projects: () => call<ProjectTag[]>('/tags?kind=project'),
   listClients: () => call<OAuthClient[]>('/oauth/clients'),
-  createClient: (clientName: string, redirectUris: string[]) =>
+  createClient: (clientName: string, redirectUris: string[], confidential = false) =>
     call<OAuthClient>('/oauth/clients', {
       method: 'POST',
-      body: JSON.stringify({ client_name: clientName, redirect_uris: redirectUris }),
+      body: JSON.stringify({
+        client_name: clientName,
+        redirect_uris: redirectUris,
+        confidential,
+      }),
+    }),
+  /** A new secret for a confidential client, returned once; the old one
+   *  stops working. */
+  rotateClientSecret: (clientId: string) =>
+    call<OAuthClient>(`/oauth/clients/${encodeURIComponent(clientId)}/rotate-secret`, {
+      method: 'POST',
     }),
   removeClient: (clientId: string) =>
     call<void>(`/oauth/clients/${encodeURIComponent(clientId)}`, { method: 'DELETE' }),
