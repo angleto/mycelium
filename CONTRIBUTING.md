@@ -41,7 +41,8 @@ make test           # about 31 minutes on a clean database
 make test-db-down
 ```
 
-`test-db-up` prints the three variables to export. **Do not point the suite
+`test-db-up` needs only docker on the host: it runs `psql` inside the
+container. It prints the three variables to export. **Do not point the suite
 at the local stack below**: `make up` is a database whose contents you would
 miss, and the refusal exists because the natural way to recover from "nothing
 listening on 5432" is to look for the Postgres that is running and find that
