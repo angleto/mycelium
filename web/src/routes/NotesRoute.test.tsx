@@ -8,7 +8,8 @@ import { MemoryRouter } from 'react-router-dom'
 import '../i18n'
 import i18n from '../i18n'
 
-const notesPage = vi.fn(async (_query?: unknown) => ({
+type Page = { items: never[]; next_cursor: null; truncated: boolean }
+const notesPage = vi.fn<(query?: unknown) => Promise<Page>>(async () => ({
   items: [],
   next_cursor: null,
   truncated: false,
