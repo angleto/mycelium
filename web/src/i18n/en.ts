@@ -3134,6 +3134,8 @@ export const en = {
     noProject: 'no project',
     expiresAt: 'Expires',
     lastUsedAt: 'Last used',
+    editTags: 'Edit tags',
+    doneTags: 'Done',
     rotate: 'New key',
     rotateConfirm: 'Issue a new key? The current one stops working, so update the sending system right away.',
     revoke: 'Revoke',

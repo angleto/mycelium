@@ -3122,6 +3122,8 @@ export const it: Catalog = {
     noProject: 'nessun progetto',
     expiresAt: 'Scade',
     lastUsedAt: 'Ultimo uso',
+    editTags: 'Modifica tag',
+    doneTags: 'Fatto',
     rotate: 'Nuova chiave',
     rotateConfirm: 'Emettere una nuova chiave? Quella attuale smette di funzionare, quindi aggiorna subito il sistema mittente.',
     revoke: 'Revoca',

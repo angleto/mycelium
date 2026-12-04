@@ -81,14 +81,18 @@ export function IngestOAuthGrants({ connectorId }: { connectorId: string }) {
   const revoked = grants.filter((g) => g.revoked_at)
 
   return (
-    <div className="field">
-      <h4>{t('ingestConnectors.grantsTitle')}</h4>
+    <div className="ingest__grants">
+      {/* One line when there is nothing to list: the title and the empty
+          state read as a sentence, not as a heading over a blank block. */}
+      <p className="ingest__taglist">
+        <span className="muted">{t('ingestConnectors.grantsTitle')}:</span>
+        {active.length === 0 && <span className="hint">{t('ingestConnectors.grantsEmpty')}</span>}
+      </p>
       {err && (
         <p className="err" role="alert">
           {err}
         </p>
       )}
-      {active.length === 0 && <p className="hint">{t('ingestConnectors.grantsEmpty')}</p>}
       {active.length > 0 && (
         <ul className="list">
           {active.map((g) => (

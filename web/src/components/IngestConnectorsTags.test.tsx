@@ -87,6 +87,15 @@ describe('IngestConnectors tag lists', () => {
       root.render(<IngestConnectors />)
     })
     await settle()
+    // The lists are read-only until the person asks to edit them.
+    expect(host.querySelector('button.chip--rm')).toBeNull()
+    const edit = [...host.querySelectorAll<HTMLButtonElement>('button')].find(
+      (b) => b.textContent === i18n.t('ingestConnectors.editTags'),
+    )
+    expect(edit).toBeDefined()
+    await act(async () => {
+      edit!.click()
+    })
     const chip = [...host.querySelectorAll<HTMLButtonElement>('button.chip--rm')].find((b) =>
       b.textContent?.startsWith('voice'),
     )
