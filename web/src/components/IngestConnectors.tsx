@@ -40,6 +40,8 @@ export function IngestConnectors() {
   const [tick, setTick] = useState(0)
 
   const [showForm, setShowForm] = useState(false)
+  // The connector whose tag lists are open for editing; one at a time.
+  const [editing, setEditing] = useState<string | null>(null)
   const [name, setName] = useState('')
   const [source, setSource] = useState('zapier')
   const [kinds, setKinds] = useState<Kind[]>(['note'])
@@ -253,55 +255,94 @@ export function IngestConnectors() {
       )}
 
       {rows.length > 0 && (
-        <ul className="list">
+        // Its own list, not `.list`: a connector is a small panel with
+        // settings under its header, and `.list li` styles every nested
+        // <li> as a bordered row and pushes every nested button right, which
+        // turned each tag of the pickers below into a 47px box.
+        <ul className="ingest__list">
           {rows.map((c) => (
-            <li key={c.id}>
-              <strong>{c.name}</strong> <span className="muted">({c.source})</span>{' '}
-              <code>{c.prefix}</code>{' '}
-              <span className="muted">
+            <li key={c.id} className={c.revoked_at ? 'ingest__item ingest__item--revoked' : 'ingest__item'}>
+              <div className="ingest__head">
+                <strong>{c.name}</strong>
+                <span className="muted">{c.source}</span>
+                <code className="ingest__prefix">{c.prefix}</code>
+                {c.revoked_at ? (
+                  <em className="ingest__actions">{t('ingestConnectors.revoked')}</em>
+                ) : (
+                  <span className="ingest__actions">
+                    <button
+                      type="button"
+                      className="btn--sm btn--ghost"
+                      aria-expanded={editing === c.id}
+                      onClick={() => setEditing(editing === c.id ? null : c.id)}
+                    >
+                      {editing === c.id ? t('ingestConnectors.doneTags') : t('ingestConnectors.editTags')}
+                    </button>
+                    <button type="button" className="btn--sm" onClick={() => void onRotate(c.id)}>
+                      {t('ingestConnectors.rotate')}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn--sm btn--danger"
+                      onClick={() => void onRevoke(c.id)}
+                    >
+                      {t('ingestConnectors.revoke')}
+                    </button>
+                  </span>
+                )}
+              </div>
+              <p className="ingest__meta muted">
                 {c.accepted_kinds.map((k) => t(`ingestConnectors.kind.${k}`)).join(', ')} →{' '}
                 {projectName(c.default_project_tag_id)}
-              </span>{' '}
-              <span>
+                {' · '}
                 {t('ingestConnectors.expiresAt')}: {new Date(c.expires_at).toLocaleDateString()}
-              </span>{' '}
-              {c.last_used_at && (
-                <span className="muted">
-                  | {t('ingestConnectors.lastUsedAt')}: {new Date(c.last_used_at).toLocaleString()}
-                </span>
-              )}{' '}
-              {c.revoked_at ? (
-                <em>({t('ingestConnectors.revoked')})</em>
-              ) : (
+                {c.last_used_at && (
+                  <>
+                    {' · '}
+                    {t('ingestConnectors.lastUsedAt')}: {new Date(c.last_used_at).toLocaleString()}
+                  </>
+                )}
+              </p>
+              {!c.revoked_at && (
                 <>
-                  <button type="button" className="btn--sm" onClick={() => void onRotate(c.id)}>
-                    {t('ingestConnectors.rotate')}
-                  </button>{' '}
-                  <button
-                    type="button"
-                    className="btn--sm btn--danger"
-                    onClick={() => void onRevoke(c.id)}
-                  >
-                    {t('ingestConnectors.revoke')}
-                  </button>
-                  {TAG_LISTS.map((list) => (
-                    <div key={list} className="field">
-                      <span className="muted">{t(`ingestConnectors.tags.${list}`)}</span>
-                      <TagPicker
-                        selected={chips(c[list])}
-                        all={generic}
-                        disabled={pending === c.id}
-                        onAdd={(id) => void onSetTags(c, list, [...c[list], id])}
-                        onRemove={(id) =>
-                          void onSetTags(
-                            c,
-                            list,
-                            c[list].filter((x) => x !== id),
-                          )
-                        }
-                      />
-                    </div>
-                  ))}
+                  <div className="ingest__tags">
+                    {TAG_LISTS.map((list) =>
+                      editing === c.id ? (
+                        <div key={list} className="field">
+                          <span>{t(`ingestConnectors.tags.${list}`)}</span>
+                          <TagPicker
+                            selected={chips(c[list])}
+                            all={generic}
+                            disabled={pending === c.id}
+                            onAdd={(id) => void onSetTags(c, list, [...c[list], id])}
+                            onRemove={(id) =>
+                              void onSetTags(
+                                c,
+                                list,
+                                c[list].filter((x) => x !== id),
+                              )
+                            }
+                          />
+                        </div>
+                      ) : (
+                        // Read-only until "Edit tags": the pickers' browsable
+                        // list is what made every row tall, and the tags are
+                        // set once and read many times.
+                        <div key={list} className="ingest__taglist">
+                          <span className="muted">{t(`ingestConnectors.tags.${list}`)}:</span>
+                          {c[list].length === 0 ? (
+                            <span className="hint">{t('tagpicker.none')}</span>
+                          ) : (
+                            chips(c[list]).map((g) => (
+                              <span key={g.id} className="chip">
+                                {g.name}
+                              </span>
+                            ))
+                          )}
+                        </div>
+                      ),
+                    )}
+                  </div>
                   <IngestOAuthGrants connectorId={c.id} />
                 </>
               )}

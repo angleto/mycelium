@@ -5618,6 +5618,67 @@ button.btn--danger:hover {
   max-width: 22rem;
 }
 
+/* Settings -> Connections -> Inbound connectors. One connector is a small
+   panel: a header line (name, source, key prefix, actions on the right), one
+   line of facts, the two tag lists as read-only chips, its OAuth line. The
+   tag pickers open in place, side by side, only while editing. */
+.ingest__list {
+  list-style: none;
+  margin: var(--sp-8) 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-8);
+}
+.ingest__item {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-8);
+  padding: var(--sp-8) var(--sp-12);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-6);
+}
+.ingest__item--revoked {
+  opacity: 0.65;
+}
+.ingest__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-8);
+}
+.ingest__prefix {
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+}
+.ingest__actions {
+  margin-left: auto;
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--sp-6);
+}
+.ingest__meta,
+.ingest__taglist {
+  margin: 0;
+  font-size: 0.82rem;
+}
+.ingest__taglist {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-6);
+}
+.ingest__tags {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  gap: var(--sp-6) var(--sp-16);
+}
+.ingest__grants {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+}
+
 /* Reusable tag picker: assigned chips + searchable, scrollable list of
    addable tags (the catalogue can be large). */
 .tagpick {
