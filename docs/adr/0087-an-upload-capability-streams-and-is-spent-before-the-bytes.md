@@ -97,3 +97,17 @@ What this does not protect against, and where it stops holding:
   1.5 s, the whole length of the first upload in the test, holding a
   connection, before being refused. A replayed token could park connections
   for the length of slow uploads.
+
+**Amendment 2026-12-04 (task fb522a0b).** The context above says the
+streaming route "took up to 512 MiB without buffering". In production it
+took 12 MB: the edge nginx applied its server-wide `client_max_body_size 12m`
+to `/api/attachments/stream` as to every other route, and answered an HTML
+413 before the backend read a byte (measured with a 17 MB recording). It
+also spooled the body to a temporary file in the frontend pod before
+proxying it (observed on a 1 MB upload). The route now has its own exact location in
+`docker/nginx.conf`, with no body cap (the backend's streaming cap is the
+only one) and request buffering off. One edge remains outside this record:
+an upload declared over the streaming cap with `Content-Length` usually
+receives nginx's 502 instead of the backend's `ATTACHMENT_TOO_LARGE`,
+because the backend closes the connection while nginx is still sending
+(task e4b1371b).
