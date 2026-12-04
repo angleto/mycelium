@@ -336,6 +336,7 @@ async def list_(ctx: OpCtx, p: NotesListIn) -> NotesPage:
         work_closed=p.work_closed,
         note_ids=note_ids,
         maturities=maturities or None,
+        kinds=p.kinds or None,
         q=p.q,
         include_archived=include_archived,
         include_deleted=p.include_deleted,

@@ -13279,6 +13279,7 @@ export interface components {
             text?: string | null;
             /** Project Tag Id */
             project_tag_id?: string | null;
+            note_kind?: components["schemas"]["NoteKind"] | null;
             /** Due Date */
             due_date?: string | null;
             /** Importance */
@@ -30076,6 +30077,8 @@ export interface operations {
                 /** @description One lifecycle stage, e.g. dormant. */
                 maturity?: string | null;
                 maturities?: string[] | null;
+                /** @description Only the notes of these kinds: voice (a recording), text, conversation. What a note is, as opposed to a tag someone chose. */
+                kinds?: components["schemas"]["NoteKind"][] | null;
                 include_archived?: boolean;
                 include_deleted?: boolean;
                 /** @description Only the notes in the bin (deleted) or only the archived ones; overrides the two include flags. */

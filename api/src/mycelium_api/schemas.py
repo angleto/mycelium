@@ -4004,6 +4004,10 @@ class IngestDeliveryIn(BaseModel):
     text: str | None = Field(default=None, max_length=2_000_000)
     #: A project tag id. Omitted: the connector's default project.
     project_tag_id: uuid.UUID | None = None
+    #: Note only. What the note is: ``voice`` for a recording. Omitted:
+    #: ``text`` when the note is created, unchanged afterwards. A note's
+    #: kind is fixed once it exists, so naming another one later is refused.
+    note_kind: NoteKind | None = None
     #: Task only.
     due_date: datetime.date | datetime.datetime | None = None
     importance: int | None = Field(default=None, ge=1, le=5)
@@ -4017,6 +4021,8 @@ class IngestDeliveryIn(BaseModel):
             self.due_date is not None or self.importance is not None or self.urgency is not None
         ):
             raise ValueError("due_date, importance and urgency apply to kind 'task' only")
+        if self.kind is IngestKind.task and self.note_kind is not None:
+            raise ValueError("note_kind applies to kind 'note' only")
         return self
 
 

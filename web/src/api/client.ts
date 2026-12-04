@@ -245,6 +245,7 @@ export async function searchNotesByText(
   tagId?: string,
   signal?: AbortSignal,
   anyTagIds?: string[],
+  kinds?: components['schemas']['NoteKind'][],
 ): Promise<components['schemas']['NoteListOut'][]> {
   const { data } = await api.GET('/notes', {
     params: {
@@ -254,6 +255,7 @@ export async function searchNotesByText(
         limit: 200,
         ...(tagId ? { tag_id: tagId } : {}),
         ...(anyTagIds && anyTagIds.length ? { any_tag_ids: anyTagIds } : {}),
+        ...(kinds && kinds.length ? { kinds } : {}),
       },
     },
     signal,

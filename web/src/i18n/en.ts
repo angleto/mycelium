@@ -2669,6 +2669,9 @@ export const en = {
     close: 'Close',
     allProjects: 'All projects',
     allTags: 'All tags',
+    allKinds: 'All kinds',
+    // What a note is, as the list filter names it.
+    kindNames: { text: 'Text', voice: 'Recording', conversation: 'Conversation' },
     project: 'Project',
     noProject: 'No project',
     tags: 'Tags',

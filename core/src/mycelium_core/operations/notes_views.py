@@ -245,6 +245,13 @@ class NotesListIn(BaseModel):
     )
     maturity: str | None = Field(None, description="One lifecycle stage, e.g. dormant.")
     maturities: list[str] | None = None
+    kinds: list[NoteKind] | None = Field(
+        None,
+        description=(
+            "Only the notes of these kinds: voice (a recording), text, conversation. "
+            "What a note is, as opposed to a tag someone chose."
+        ),
+    )
     include_archived: bool = False
     include_deleted: bool = False
     only: Literal["deleted", "archived"] | None = Field(

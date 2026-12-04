@@ -79,6 +79,7 @@ async def deliver(
             title=body.title,
             text=body.text,
             project_tag_id=body.project_tag_id,
+            note_kind=body.note_kind,
             task=svc.TaskFields(
                 due_date=body.due_date, importance=body.importance, urgency=body.urgency
             ),

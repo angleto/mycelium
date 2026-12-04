@@ -2659,6 +2659,9 @@ export const it: Catalog = {
     close: 'Chiudi',
     allProjects: 'Tutti i progetti',
     allTags: 'Tutti i tag',
+    allKinds: 'Tutti i tipi',
+    // Cosa e' una nota, come la chiama il filtro della lista.
+    kindNames: { text: 'Testo', voice: 'Registrazione', conversation: 'Conversazione' },
     project: 'Progetto',
     noProject: 'Nessun progetto',
     tags: 'Tag',

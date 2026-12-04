@@ -54,6 +54,9 @@ export function NotesRoute() {
   const [loading, setLoading] = useState(true)
   const [tags, setTags] = useState<Tag[]>([])
   const [fTag, setFTag] = useState('')
+  // What the notes are (a recording, a text, a conversation): the field
+  // every capture path sets, filtered by the server before paging.
+  const [fKind, setFKind] = useState<Kind | ''>('')
   // The focus, as the tags a note must carry at least one of: the
   // project, or a client's projects plus the client itself. Sent to the
   // server so a focused page is a full page of focused notes.
@@ -69,8 +72,9 @@ export function NotesRoute() {
     () => ({
       ...(fTag ? { tag_id: fTag } : {}),
       ...(focusKey ? { any_tag_ids: focusKey.split(',') } : {}),
+      ...(fKind ? { kinds: [fKind] } : {}),
     }),
-    [fTag, focusKey],
+    [fTag, focusKey, fKind],
   )
   // Free-text search: an instant client-side filter over the loaded
   // notes plus a debounced server search (``searchHits``) covering the
@@ -108,7 +112,13 @@ export function NotesRoute() {
     setNextCursor(page.next_cursor ?? null)
     const query = q.trim()
     if (query) {
-      const hits = await searchNotesByText(query, fTag || undefined, undefined, listQuery.any_tag_ids)
+      const hits = await searchNotesByText(
+        query,
+        fTag || undefined,
+        undefined,
+        listQuery.any_tag_ids,
+        listQuery.kinds,
+      )
       setSearchHits(hits)
     }
   }, [fTag, q, listQuery])
@@ -172,6 +182,7 @@ export function NotesRoute() {
             fTag || undefined,
             ac.signal,
             listQuery.any_tag_ids,
+            listQuery.kinds,
           )
           if (ac.signal.aborted) return
           setSearchHits(hits)
@@ -449,6 +460,18 @@ export function NotesRoute() {
           onChange={(e) => setQ(e.target.value)}
           style={{ flex: 1, minWidth: '12rem' }}
         />
+        <select
+          value={fKind}
+          onChange={(e) => setFKind(e.target.value as Kind | '')}
+          aria-label={t('notes.kind')}
+        >
+          <option value="">{t('notes.allKinds')}</option>
+          {KINDS.map((k) => (
+            <option key={k} value={k}>
+              {t(`notes.kindNames.${k}`)}
+            </option>
+          ))}
+        </select>
         {searching && (
           <span className="hint" aria-live="polite">
             {t('notes.searching')}

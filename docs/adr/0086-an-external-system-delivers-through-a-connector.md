@@ -44,6 +44,14 @@ same recording. Measured on 2.5 at 7678ad7c:
    nothing its person cannot, and stops when they leave the workspace.
 3. **One endpoint, two kinds.** The body says `kind`; a kind the connector does
    not accept is a 422. Task fields on a note are refused, not dropped.
+
+   Amended 2026-12-04 (task 04b59727): a note delivery may say `note_kind`
+   (`voice` for a recording, `text`, `conversation`). Omitted, a new note is
+   `text` and an existing one keeps its kind. A note's kind is fixed once it
+   exists, so a later delivery naming another one is a 422
+   (`ingest.note_kind_mismatch`), and `note_kind` on a task is refused. The
+   digest includes it only when it is stated, so every item delivered before
+   the field existed still replays.
 4. **Upsert by reference** (`ingest_items`, unique on
    `(connector_id, external_ref)`, claimed in the transaction of the write).
    The same payload replays the first answer; a changed payload updates the
