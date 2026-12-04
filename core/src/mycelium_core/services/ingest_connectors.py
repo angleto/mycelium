@@ -192,7 +192,7 @@ async def list_connectors(session: AsyncSession, *, org_id: uuid.UUID) -> list[I
     return list((await session.execute(stmt)).scalars().all())
 
 
-async def _get_manageable(
+async def get_manageable(
     session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, connector_id: uuid.UUID
 ) -> IngestConnector:
     """The connector, if ``actor_id`` may manage it: the person it writes as,
@@ -230,9 +230,7 @@ async def update(
     """Edit the configuration. ``default_project_tag_id=None`` clears it;
     omitting it leaves it. A stale ``expected_version`` is refused with the
     current one, so the caller re-reads instead of overwriting."""
-    row = await _get_manageable(
-        session, org_id=org_id, actor_id=actor_id, connector_id=connector_id
-    )
+    row = await get_manageable(session, org_id=org_id, actor_id=actor_id, connector_id=connector_id)
     if row.version != expected_version:
         raise ConflictError(MessageCode.CONFLICT_STALE_VERSION, current_version=int(row.version))
     diff: dict[str, Any] = {}
@@ -278,9 +276,7 @@ async def rotate(
 ) -> MintResult:
     """A new key; the old one keeps working for ``grace_seconds`` (clamped to
     the configured ceiling, 0 = it dies now) so the sender can be updated."""
-    row = await _get_manageable(
-        session, org_id=org_id, actor_id=actor_id, connector_id=connector_id
-    )
+    row = await get_manageable(session, org_id=org_id, actor_id=actor_id, connector_id=connector_id)
     if row.revoked_at is not None:
         raise ConflictError(MessageCode.INGEST_CONNECTOR_REVOKED)
     settings = get_settings()
@@ -320,9 +316,7 @@ async def revoke(
     connector_id: uuid.UUID,
 ) -> IngestConnector:
     """Both keys stop at once. The notes and tasks it delivered stay."""
-    row = await _get_manageable(
-        session, org_id=org_id, actor_id=actor_id, connector_id=connector_id
-    )
+    row = await get_manageable(session, org_id=org_id, actor_id=actor_id, connector_id=connector_id)
     if row.revoked_at is None:
         row.revoked_at = _now()
         row.version += 1

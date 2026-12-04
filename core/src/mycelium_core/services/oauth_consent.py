@@ -61,12 +61,12 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core import security_events
-from mycelium_core.errors import NotFoundError, QuotaExceededError
+from mycelium_core.errors import NotFoundError, QuotaExceededError, UnprocessableError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.mcp_scopes import DEFAULT_SCOPES, SCOPE_CATALOG, VALID_SCOPE_KEYS
 from mycelium_core.models.oauth_authorization_request import OAuthAuthorizationRequest
-from mycelium_core.oauth.issuance import ApprovedConsent
-from mycelium_core.services import ai_assistants
+from mycelium_core.oauth.grants import INGEST_SCOPE, ApprovedConsent, ConsentPurpose, GrantRefusal
+from mycelium_core.services import ai_assistants, ingest_connectors, ingest_oauth
 
 # Long enough to log in, pass a second factor and read the page; short
 # enough that an abandoned request does not stay answerable all afternoon.
@@ -237,6 +237,7 @@ async def open_request(
     resource: str | None,
     requested_scope: str | None,
     origin_ip: str | None,
+    purpose: ConsentPurpose = ConsentPurpose.assistant,
 ) -> str:
     """Record the request and return the opaque id the consent page is
     opened with. The caller (``oauth.flow``) has resolved the client and
@@ -257,6 +258,7 @@ async def open_request(
             requested_scope=requested_scope,
             expires_at=_now() + datetime.timedelta(seconds=REQUEST_TTL_SECONDS),
             origin_ip=origin_ip,
+            purpose=purpose.value,
         )
     )
     await session.flush()
@@ -318,26 +320,72 @@ async def describe(
     return PendingConsent(request=row, suggested_scope=suggested_scope(row.requested_scope))
 
 
+@dataclass(frozen=True)
+class NewIngestConnector:
+    """A connector created on the consent page, in the same transaction as
+    the approval. Its own key is minted and never shown: the client will
+    deliver with the OAuth tokens, and the person can rotate a key into
+    existence from the settings if they ever want one."""
+
+    name: str
+    default_project_tag_id: uuid.UUID | None = None
+
+
 async def approve(
     session: AsyncSession,
     *,
     request_id: str,
     approver_id: uuid.UUID,
     org_id: uuid.UUID,
-    label: str,
-    scope: Sequence[str],
+    label: str | None,
+    scope: Sequence[str] | None,
     client_enabled: ClientEnabled,
+    ingest_connector_id: uuid.UUID | None = None,
+    new_ingest_connector: NewIngestConnector | None = None,
 ) -> str:
     """Answer yes, and return where the browser goes next:
     ``redirect_uri?code=…&state=…``.
 
     ``session`` is the person's tenant session, so the role check reads
     their membership in the workspace they are looking at. The claim is a
-    conditional UPDATE: one request, one answer, however many tabs."""
+    conditional UPDATE: one request, one answer, however many tabs.
+
+    What the answer must carry depends on the request's purpose: a label and
+    a scope for an assistant, a connector (chosen or created) for an ingest
+    grant. Anything else is refused before the request is claimed."""
     row = await _find_answerable_row(session, request_id=request_id, client_enabled=client_enabled)
-    granted = await ai_assistants.check_grantable(
-        session, org_id=org_id, actor_id=approver_id, scope=scope
-    )
+    purpose = ConsentPurpose(row.purpose)
+    connector_id: uuid.UUID | None = None
+    if purpose is ConsentPurpose.ingest:
+        if (ingest_connector_id is None) == (new_ingest_connector is None):
+            raise UnprocessableError(MessageCode.OAUTH_CONSENT_INGEST_CONNECTOR_REQUIRED)
+        if ingest_connector_id is not None:
+            connector = await ingest_oauth.connector_for_consent(
+                session, org_id=org_id, actor_id=approver_id, connector_id=ingest_connector_id
+            )
+        elif new_ingest_connector is not None:
+            created = await ingest_connectors.create(
+                session,
+                org_id=org_id,
+                actor_id=approver_id,
+                name=new_ingest_connector.name,
+                source=row.client_name[:64] or "oauth",
+                default_project_tag_id=new_ingest_connector.default_project_tag_id,
+            )
+            connector = created.connector
+        else:  # unreachable: the pairing was checked above
+            raise UnprocessableError(MessageCode.OAUTH_CONSENT_INGEST_CONNECTOR_REQUIRED)
+        connector_id = connector.id
+        # The label is what the provenance and the redeem check read; for a
+        # grant it is the connector's name, never one the page sent.
+        label = connector.name
+        granted: list[str] = [INGEST_SCOPE]
+    else:
+        if not label or scope is None:
+            raise UnprocessableError(MessageCode.OAUTH_CONSENT_LABEL_AND_SCOPE_REQUIRED)
+        granted = await ai_assistants.check_grantable(
+            session, org_id=org_id, actor_id=approver_id, scope=scope
+        )
     code = secrets.token_urlsafe(32)
     now = _now()
     claimed = (
@@ -354,6 +402,7 @@ async def approve(
                 approved_org_id=org_id,
                 label=label[:MAX_LABEL_LENGTH],
                 granted_scope=granted,
+                ingest_connector_id=connector_id,
                 code_hash=_hash(code),
                 code_expires_at=now + datetime.timedelta(seconds=CODE_TTL_SECONDS),
             )
@@ -375,6 +424,8 @@ async def approve(
         approver_id=str(approver_id),
         org_id=str(org_id),
         scope=granted,
+        purpose=purpose.value,
+        ingest_connector_id=str(connector_id) if connector_id else None,
     )
     params = {"code": code}
     if row.state:
@@ -414,16 +465,6 @@ async def deny(session: AsyncSession, *, request_id: str, actor_id: uuid.UUID) -
     return with_query(row.redirect_uri, params)
 
 
-@dataclass(frozen=True)
-class GrantRefusal:
-    """An exchange that produced nothing. ``error`` is the RFC 6749 §5.2
-    code the token endpoint answers with; ``description`` is for the
-    client's developer, never shown to a person."""
-
-    error: str
-    description: str
-
-
 async def redeem(
     session: AsyncSession,
     *,
@@ -443,7 +484,7 @@ async def redeem(
     (``oauth.issuance``), in the same transaction, so a failure there rolls
     the claim back and the client may retry within the code's lifetime."""
     if resource is not None and resource not in accepted_resources:
-        return GrantRefusal("invalid_target", "resource is not this server's MCP endpoint")
+        return GrantRefusal("invalid_target", "resource is not one this server issues tokens for")
     now = _now()
     row = (
         await session.execute(
@@ -495,6 +536,12 @@ async def redeem(
         # Approved with no approver is not a state ``approve`` produces.
         return GrantRefusal("invalid_grant", "code unknown, expired or already used")
 
+    purpose = ConsentPurpose(row.purpose)
+    if purpose is ConsentPurpose.ingest and row.ingest_connector_id is None:
+        # Approved for a connector with no connector is not a state
+        # ``approve`` produces either.
+        return GrantRefusal("invalid_grant", "code unknown, expired or already used")
+
     return ApprovedConsent(
         request_id=row.id,
         client_id=row.client_id,
@@ -506,6 +553,8 @@ async def redeem(
         client_registration=row.client_registration,
         redirect_uri=row.redirect_uri,
         approved_at=row.approved_at,
+        purpose=purpose,
+        ingest_connector_id=row.ingest_connector_id,
     )
 
 
@@ -543,7 +592,7 @@ __all__ = [
     "OPEN_LIMIT_PER_ORIGIN",
     "OPEN_WINDOW_SECONDS",
     "REQUEST_TTL_SECONDS",
-    "GrantRefusal",
+    "NewIngestConnector",
     "PendingConsent",
     "approve",
     "check_open_rate",

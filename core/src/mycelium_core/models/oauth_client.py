@@ -36,7 +36,7 @@ import datetime
 import enum
 import uuid
 
-from sqlalchemy import DateTime, ForeignKey, String
+from sqlalchemy import DateTime, ForeignKey, LargeBinary, String
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -90,6 +90,14 @@ class OAuthClient(UUIDPKMixin, TimestampMixin, Base):
     # deletes once it is old enough: an abandoned registration is noise, and
     # one that completed a consent is a client somebody relies on.
     first_grant_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # A CONFIDENTIAL client (``mycelium_cc_`` ids, migration 0048): the
+    # ``keyed_secret`` digest of the secret it proves itself with at /token.
+    # Only on ``manual`` rows (a CHECK constraint says so): a dynamic
+    # registration is unauthenticated input and never holds a secret.
+    client_secret_hash: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    client_secret_rotated_at: Mapped[datetime.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
 

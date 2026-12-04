@@ -78,7 +78,7 @@ async def test_sweep_removes_old_unused_dynamic_clients_and_nothing_else() -> No
         manual = await oauth_clients.register_manual(
             s, org_id=r.org_id, actor_id=r.user_id, client_name="mine", redirect_uris=_CB
         )
-        manual_id = manual.client_id
+        manual_id = manual.client.client_id
 
     for cid in (stale_id, used_id):
         await _age(cid, hours=oauth_clients.UNUSED_CLIENT_TTL_HOURS + 1)

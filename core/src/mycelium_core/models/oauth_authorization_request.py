@@ -47,7 +47,7 @@ from __future__ import annotations
 import datetime
 import uuid
 
-from sqlalchemy import DateTime, ForeignKey, String, Text
+from sqlalchemy import DateTime, ForeignKey, String, Text, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -130,6 +130,16 @@ class OAuthAuthorizationRequest(UUIDPKMixin, TimestampMixin, Base):
     )
 
     origin_ip: Mapped[str | None] = mapped_column(String(45), nullable=True)
+    # What the approval becomes (migration 0048): an AI assistant, or a grant
+    # on an inbound connector. Decided at /authorize from the requested scope.
+    purpose: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default=text("'assistant'")
+    )
+    # The connector the person chose on the consent page (purpose ``ingest``).
+    # No foreign key: this table is pre-tenant; the exchange re-reads it.
+    ingest_connector_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), nullable=True
+    )
 
 
 __all__ = ["OAuthAuthorizationRequest"]

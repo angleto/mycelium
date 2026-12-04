@@ -233,6 +233,29 @@ jobs:
       - name: Build
         run: pnpm build
 
+  # The private Zapier app (docs/adr/0091). Its own package and lockfile,
+  # npm because that is what the Zapier CLI builds with. Its tests pin the
+  # OAuth contract from the client's side (the token request, the rotated
+  # refresh token kept, a refused refresh read as a dead connection), so
+  # a server change that breaks the app is seen here and not at the next
+  # person's Zap run.
+  zapier:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: integrations/zapier
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: integrations/zapier/package-lock.json
+      - run: npm ci
+      - run: npm test
+
   # The browser extension. A separate package with its own lockfile: it
   # ships no runtime dependency at all, so React, CodeMirror and the rest
   # of the SPA's tree are not merely unused here, they are not

@@ -424,6 +424,8 @@ ROUTE_SCOPES: dict[tuple[str, str], object] = {
     ("PATCH", "/ingest-connectors/{connector_id}"): HUMAN_ONLY,
     ("POST", "/ingest-connectors/{connector_id}/rotate"): HUMAN_ONLY,
     ("POST", "/ingest-connectors/{connector_id}/revoke"): HUMAN_ONLY,
+    ("GET", "/ingest-connectors/{connector_id}/oauth-grants"): HUMAN_ONLY,
+    ("POST", "/ingest-connectors/{connector_id}/oauth-grants/{grant_id}/revoke"): HUMAN_ONLY,
     # --- llm_provider ---
     ("GET", "/llm-provider"): HUMAN_ONLY,
     ("PUT", "/llm-provider"): HUMAN_ONLY,
@@ -556,6 +558,7 @@ ROUTE_SCOPES: dict[tuple[str, str], object] = {
     ("GET", "/oauth/clients"): HUMAN_ONLY,
     ("POST", "/oauth/clients"): HUMAN_ONLY,
     ("DELETE", "/oauth/clients/{client_id}"): HUMAN_ONLY,
+    ("POST", "/oauth/clients/{client_id}/rotate-secret"): HUMAN_ONLY,
     # --- oauth_google ---
     ("GET", "/oauth/google/callback"): PUBLIC,
     ("GET", "/oauth/google/start"): HUMAN_ONLY,

@@ -1203,6 +1203,20 @@ export const it: Catalog = {
     deny: 'Rifiuta',
     noRequest:
       'Qui non c’è nessuna richiesta aperta. Riavvia il collegamento dall’applicazione che ti ha mandato qui.',
+    ingestAsking: '“{{name}}” chiede di consegnare note e task in Mycelium tramite un connettore in ingresso.',
+    ingestActsAsYou:
+      'Il connettore consegna come te: quello che invia viene scritto a tuo nome, può fare solo quello che puoi fare tu, e si ferma se lasci il workspace.',
+    ingestConnectorLegend: 'Connettore in ingresso',
+    ingestNoConnectors: 'Non hai ancora un connettore in ingresso in questo workspace: creane uno qui sotto.',
+    ingestNewConnector: 'Nuovo connettore',
+    ingestNewName: 'Nome del nuovo connettore',
+    ingestNewProject: 'Progetto',
+    ingestNoProject: 'nessun progetto',
+    ingestNewProjectHint:
+      'Dove finisce un elemento che non indica un progetto. Senza, una nota resta personale e un task va in General.',
+    ingestRevokeHint:
+      'Il collegamento compare sotto il connettore in Impostazioni → Connessioni, dove puoi revocarlo quando vuoi.',
+    ingestPickConnector: 'Scegli un connettore, oppure dai un nome a uno nuovo.',
   },
   oauthClients: {
     title: 'Client OAuth registrati a mano',
@@ -1222,6 +1236,16 @@ export const it: Catalog = {
     removeConfirm: 'Rimuovere il client OAuth “{{name}}”?',
     removeHint:
       'Rimuovere un client impedisce nuovi collegamenti tramite esso. I collegamenti già approvati restano tra gli assistenti AI finché non li revochi lì.',
+    confidentialLabel: 'Confidenziale (ha un client secret, per esempio un’app Zapier o n8n)',
+    confidential: 'confidenziale',
+    secretLabel: 'Client secret',
+    secretWarning:
+      'Copia il client secret adesso: viene mostrato una sola volta e non si può recuperare.',
+    copySecret: 'Copia secret',
+    dismiss: 'Chiudi',
+    rotateSecret: 'Nuovo secret',
+    rotateSecretConfirm:
+      'Emettere un nuovo client secret per “{{name}}”? Quello attuale smette di funzionare, quindi aggiorna subito l’applicazione.',
   },
   connections: {
     title: 'Connessioni',
@@ -3098,6 +3122,17 @@ export const it: Catalog = {
     revoke: 'Revoca',
     revokeConfirm: 'Revocare questo connettore? La sua chiave smette subito di funzionare. Quello che ha già consegnato resta.',
     revoked: 'revocato',
+    grantsTitle: 'Collegamenti OAuth',
+    grantsEmpty: 'Nessuna applicazione è collegata a questo connettore tramite OAuth.',
+    grantLine:
+      'Collegato tramite OAuth da {{client}} ({{target}}), approvato il {{approved}}',
+    grantLastUsed: 'ultimo uso {{when}}',
+    grantNeverUsed: 'mai usato',
+    grantRevoke: 'Revoca',
+    grantRevokeConfirm:
+      'Revocare il collegamento OAuth di “{{client}}”? I suoi token smettono subito di funzionare; l’applicazione va collegata di nuovo.',
+    grantRevoked: 'revocato il {{when}}',
+    showRevokedGrants: 'Mostra i collegamenti revocati',
   },
   issuerApiKeys: {
     button: 'Chiavi API',

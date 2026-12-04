@@ -1,0 +1,20 @@
+{
+  "name": "mycelium-zapier",
+  "version": "1.0.0",
+  "description": "Private Zapier integration: deliver notes and tasks to a Mycelium ingest connector over OAuth (ADR-0091).",
+  "main": "index.js",
+  "private": true,
+  "scripts": {
+    "test": "jest --testTimeout 10000"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "zapier-platform-core": "19.3.0"
+  },
+  "devDependencies": {
+    "jest": "30.5.2",
+    "nock": "14.0.17"
+  }
+}

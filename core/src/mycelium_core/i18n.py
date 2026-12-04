@@ -177,6 +177,9 @@ class MessageCode(enum.StrEnum):
     # Inbound connectors (migration 0045, docs/adr/0086).
     INGEST_CONNECTOR_NOT_FOUND = "ingest_connector.not_found"
     INGEST_CONNECTOR_REVOKED = "ingest_connector.revoked"
+    INGEST_OAUTH_GRANT_NOT_FOUND = "ingest_oauth.grant_not_found"
+    OAUTH_CONSENT_INGEST_CONNECTOR_REQUIRED = "oauth.consent.ingest_connector_required"
+    OAUTH_CONSENT_LABEL_AND_SCOPE_REQUIRED = "oauth.consent.label_and_scope_required"
     INGEST_KIND_NOT_ACCEPTED = "ingest.kind_not_accepted"
     INGEST_REF_KIND_MISMATCH = "ingest.ref_kind_mismatch"
     INGEST_NOTE_KIND_MISMATCH = "ingest.note_kind_mismatch"
@@ -649,6 +652,13 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.ISSUER_API_KEY_IP_ALLOWLIST_INVALID: ("Invalid IP allowlist entry: {detail}"),
         MessageCode.INGEST_CONNECTOR_NOT_FOUND: "Inbound connector not found",
         MessageCode.INGEST_CONNECTOR_REVOKED: "This inbound connector is revoked",
+        MessageCode.INGEST_OAUTH_GRANT_NOT_FOUND: "OAuth connection not found",
+        MessageCode.OAUTH_CONSENT_INGEST_CONNECTOR_REQUIRED: (
+            "Choose an existing inbound connector or name a new one, not both"
+        ),
+        MessageCode.OAUTH_CONSENT_LABEL_AND_SCOPE_REQUIRED: (
+            "An assistant needs a name and a scope"
+        ),
         MessageCode.INGEST_KIND_NOT_ACCEPTED: (
             "This connector does not accept '{kind}' items (it accepts: {accepted})"
         ),

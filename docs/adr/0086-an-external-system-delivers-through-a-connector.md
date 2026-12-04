@@ -71,6 +71,7 @@ same recording. Measured on 2.5 at 7678ad7c:
 3. OAuth on the connector, usable by any client that supports it (a Zapier
    app, an n8n OAuth2 credential), with the refresh grant ADR-0069 does not
    provide.
+   Decided in ADR-0091.
 
 The outbound direction (events from Mycelium, a read API for scheduled jobs,
 actions on existing items) is studied in note bf6cdc97 and is not decided here.

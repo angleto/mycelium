@@ -3414,10 +3414,33 @@ export interface paths {
         put?: never;
         /**
          * Create Client
-         * @description Register a public client by hand. Same redirect-URI policy as Dynamic
-         *     Client Registration: one policy, whoever writes the row.
+         * @description Register a client by hand. Same redirect-URI policy as Dynamic
+         *     Client Registration: one policy, whoever writes the row. A confidential
+         *     one answers with its secret, this once.
          */
         post: operations["create_client_oauth_clients_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/oauth/clients/{client_id}/rotate-secret": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rotate Client Secret
+         * @description A new secret for a confidential client, answered this once; the old
+         *     one stops now. Its author or the workspace owner. A public client has
+         *     no secret and reads as absent.
+         */
+        post: operations["rotate_client_secret_oauth_clients__client_id__rotate_secret_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3437,8 +3460,10 @@ export interface paths {
         /**
          * Delete Client
          * @description Remove a hand-registered client: its author or the workspace owner.
-         *     Credentials earlier consents created are NOT revoked by this; they are
-         *     assistants in their own right.
+         *     Assistants earlier consents created are NOT revoked by this; they are
+         *     credentials in their own right. Grants on inbound connectors of this
+         *     workspace ARE revoked: they live on refreshes the client can no longer
+         *     authenticate.
          */
         delete: operations["delete_client_oauth_clients__client_id__delete"];
         options?: never;
@@ -8241,6 +8266,48 @@ export interface paths {
          * @description Both keys stop at once; what the connector delivered stays. Idempotent.
          */
         post: operations["revoke_connector_ingest_connectors__connector_id__revoke_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ingest-connectors/{connector_id}/oauth-grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Oauth Grants
+         * @description The clients delivering through this connector over OAuth, revoked
+         *     ones included. Whoever may manage the connector.
+         */
+        get: operations["list_oauth_grants_ingest_connectors__connector_id__oauth_grants_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ingest-connectors/{connector_id}/oauth-grants/{grant_id}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Revoke Oauth Grant
+         * @description Stop one client: its tokens are deleted now, so its next delivery and
+         *     its next refresh are refused. Idempotent.
+         */
+        post: operations["revoke_oauth_grant_ingest_connectors__connector_id__oauth_grants__grant_id__revoke_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -13309,6 +13376,39 @@ export interface components {
          */
         IngestKind: "note" | "task";
         /**
+         * IngestOAuthGrantOut
+         * @description A client delivering through this connector with OAuth tokens
+         *     (docs/adr/0091): who holds it, where its codes went, who approved it.
+         *     ``revoked_reason``: ``person``, ``refresh_reuse`` (a refresh token was
+         *     replayed, which is how a stolen one shows) or ``client_removed``.
+         */
+        IngestOAuthGrantOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Client Id */
+            client_id: string;
+            /** Client Name */
+            client_name: string;
+            /** Redirect Target */
+            redirect_target: string;
+            /** Approved By Id */
+            approved_by_id: string | null;
+            /**
+             * Approved At
+             * Format: date-time
+             */
+            approved_at: string;
+            /** Last Used At */
+            last_used_at: string | null;
+            /** Revoked At */
+            revoked_at: string | null;
+            /** Revoked Reason */
+            revoked_reason: ("person" | "refresh_reuse" | "client_removed") | null;
+        };
+        /**
          * IngestOutcome
          * @description What the last delivery of a reference did.
          * @enum {string}
@@ -15664,11 +15764,18 @@ export interface components {
             client_name: string;
             /** Redirect Uris */
             redirect_uris: string[];
+            /**
+             * Confidential
+             * @default false
+             */
+            confidential?: boolean;
         };
         /**
          * OAuthClientOut
-         * @description A hand-registered public client. ``client_id`` is what a person
-         *     pastes into an MCP host as the OAuth client ID; there is no secret.
+         * @description A hand-registered client. ``client_id`` is what a person pastes into
+         *     the host as the OAuth client ID. A confidential client also has a
+         *     secret, sent in ``client_secret`` exactly once, in the answer to its
+         *     creation or to a rotation, and null everywhere else.
          */
         OAuthClientOut: {
             /** Client Id */
@@ -15684,6 +15791,15 @@ export interface components {
             created_at: string;
             /** Created By Id */
             created_by_id: string | null;
+            /**
+             * Confidential
+             * @default false
+             */
+            confidential?: boolean;
+            /** Client Secret */
+            client_secret?: string | null;
+            /** Client Secret Rotated At */
+            client_secret_rotated_at?: string | null;
         };
         /**
          * OAuthConsentAnswerOut
@@ -15695,19 +15811,38 @@ export interface components {
             /** Redirect Url */
             redirect_url: string;
         };
-        /** OAuthConsentApproveIn */
+        /**
+         * OAuthConsentApproveIn
+         * @description For an ``assistant`` request: ``label`` and ``scope``. For an
+         *     ``ingest`` request: exactly one of ``ingest_connector_id`` (a connector
+         *     of the workspace that writes as the approver) and ``new_ingest_connector``.
+         *     The server checks the pairing against the stored request's purpose.
+         */
         OAuthConsentApproveIn: {
             /** Request */
             request: string;
             /** Label */
-            label: string;
+            label?: string | null;
             /** Scope */
-            scope: string[];
+            scope?: string[] | null;
+            /** Ingest Connector Id */
+            ingest_connector_id?: string | null;
+            new_ingest_connector?: components["schemas"]["OAuthConsentNewIngestConnectorIn"] | null;
         };
         /** OAuthConsentDenyIn */
         OAuthConsentDenyIn: {
             /** Request */
             request: string;
+        };
+        /**
+         * OAuthConsentNewIngestConnectorIn
+         * @description A connector created on the consent page, writing as the approver.
+         */
+        OAuthConsentNewIngestConnectorIn: {
+            /** Name */
+            name: string;
+            /** Default Project Tag Id */
+            default_project_tag_id?: string | null;
         };
         /**
          * OAuthConsentOut
@@ -15745,6 +15880,12 @@ export interface components {
             requested_scope: string | null;
             /** Suggested Scope */
             suggested_scope: string[];
+            /**
+             * Purpose
+             * @default assistant
+             * @enum {string}
+             */
+            purpose?: "assistant" | "ingest";
         };
         /** OAuthStartOut */
         OAuthStartOut: {
@@ -26873,6 +27014,42 @@ export interface operations {
             };
         };
     };
+    rotate_client_secret_oauth_clients__client_id__rotate_secret_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthClientOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     delete_client_oauth_clients__client_id__delete: {
         parameters: {
             query?: never;
@@ -36935,6 +37112,79 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["IngestConnectorOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_oauth_grants_ingest_connectors__connector_id__oauth_grants_get: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path: {
+                connector_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngestOAuthGrantOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    revoke_oauth_grant_ingest_connectors__connector_id__oauth_grants__grant_id__revoke_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path: {
+                connector_id: string;
+                grant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngestOAuthGrantOut"];
                 };
             };
             /** @description Validation Error */

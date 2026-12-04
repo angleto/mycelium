@@ -7,6 +7,10 @@
 // navigates to exactly the URL the server returned; Deny does the same with
 // the deny route. ``fetch`` is the only thing replaced: the API module, the
 // scope picker and the page are the real ones.
+//
+// For an ``ingest`` request (ADR-0091): no label and no scope picker; the
+// picker offers only the person's own live connectors, and Approve sends
+// exactly one of ``ingest_connector_id`` or ``new_ingest_connector``.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act } from 'react'
@@ -32,6 +36,12 @@ type Call = { url: string; method: string; body: unknown; auth: string | null }
 let host: HTMLDivElement
 let root: Root
 let calls: Call[]
+let purpose: 'assistant' | 'ingest'
+
+// A JWT-shaped token whose ``sub`` is the person: the page reads it to keep
+// only the connectors that write as them.
+const ME = 'u-me'
+const JWT = `h.${btoa(JSON.stringify({ sub: ME })).replace(/=+$/, '')}.s`
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -58,9 +68,38 @@ function fakeServer() {
           redirect_uri: 'https://evil-looking.example/cb',
           redirect_target: 'https://evil-looking.example',
           expires_at: '2026-11-13T12:00:00Z',
-          requested_scope: null,
-          suggested_scope: ['tasks:read'],
+          requested_scope: purpose === 'ingest' ? 'ingest:deliver' : null,
+          suggested_scope: purpose === 'ingest' ? [] : ['tasks:read'],
+          purpose,
         })
+      }
+      if (url === '/api/ingest-connectors') {
+        const base = {
+          source: 'zapier',
+          accepted_kinds: ['note'],
+          default_project_tag_id: null,
+          prefix: 'mycelium_ck_ab',
+          created_at: '2026-12-01T00:00:00Z',
+          expires_at: '2027-12-01T00:00:00Z',
+          last_used_at: null,
+          previous_key_expires_at: null,
+          rotated_at: null,
+          version: 1,
+        }
+        return json([
+          { ...base, id: 'c-mine', name: 'Plaud', acting_user_id: ME, revoked_at: null },
+          { ...base, id: 'c-other', name: 'Someone else', acting_user_id: 'u-2', revoked_at: null },
+          {
+            ...base,
+            id: 'c-dead',
+            name: 'Revoked one',
+            acting_user_id: ME,
+            revoked_at: '2026-12-02T00:00:00Z',
+          },
+        ])
+      }
+      if (url === '/api/tags?kind=project') {
+        return json([{ id: 'p-1', name: 'Registrazioni', kind: 'project' }])
       }
       if (url === '/api/ai-assistants/scope-catalog') {
         return json([
@@ -105,6 +144,7 @@ function button(name: string): HTMLButtonElement {
 beforeEach(async () => {
   await i18n.changeLanguage('en')
   setSession({ token: 'person-jwt', workspaceId: 'ws-1' })
+  purpose = 'assistant'
   fakeServer()
   host = document.createElement('div')
   document.body.appendChild(host)
@@ -165,5 +205,70 @@ describe('OAuthConsentRoute', () => {
     expect(post?.body).toEqual({ request: REQUEST })
     expect(navigate).toHaveBeenCalledWith(DENY_URL)
     expect(calls.some((c) => c.url === '/api/oauth/consent/approve')).toBe(false)
+  })
+})
+
+describe('OAuthConsentRoute, ingest purpose', () => {
+  beforeEach(() => {
+    setSession({ token: JWT, workspaceId: 'ws-1' })
+    purpose = 'ingest'
+  })
+
+  function radios(): HTMLInputElement[] {
+    return [...host.querySelectorAll<HTMLInputElement>('input[type="radio"]')]
+  }
+
+  it('offers only the person’s own live connectors, plus a new one, and no scope picker', async () => {
+    await render(() => {})
+    const names = radios().map((r) => r.closest('label')?.textContent ?? '')
+    expect(names).toEqual(['Plaud (zapier)', 'New connector'])
+    // The only own connector is preselected.
+    expect(radios()[0].checked).toBe(true)
+    expect(host.querySelectorAll('input[type="checkbox"]')).toHaveLength(0)
+    expect(calls.some((c) => c.url === '/api/ai-assistants/scope-catalog')).toBe(false)
+    expect(host.textContent).toContain(i18n.t('oauthConsent.ingestActsAsYou'))
+    expect(host.textContent).toContain(i18n.t('oauthConsent.ingestRevokeHint'))
+    const shown = host.querySelector('[aria-label="Where the access is sent"]')
+    expect(shown?.textContent).toBe('https://evil-looking.example')
+  })
+
+  it('approve with an existing connector sends its id and nothing else', async () => {
+    const navigate = vi.fn()
+    await render(navigate)
+    await act(async () => {
+      button('Approve').click()
+    })
+    await settle()
+    const post = calls.find((c) => c.url === '/api/oauth/consent/approve')
+    expect(post?.auth).toBe(`Bearer ${JWT}`)
+    expect(post?.body).toEqual({ request: REQUEST, ingest_connector_id: 'c-mine' })
+    expect(navigate).toHaveBeenCalledWith(CODE_URL)
+  })
+
+  it('approve with a new connector sends its name and project, and no connector id', async () => {
+    const navigate = vi.fn()
+    await render(navigate)
+    await act(async () => {
+      radios()[1].click()
+    })
+    const name = host.querySelector<HTMLInputElement>('input:not([type])')
+    expect(name?.value).toBe('Claude')
+    const select = host.querySelector<HTMLSelectElement>('select')
+    expect(select).not.toBeNull()
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set
+      setter?.call(select, 'p-1')
+      select?.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await act(async () => {
+      button('Approve').click()
+    })
+    await settle()
+    const post = calls.find((c) => c.url === '/api/oauth/consent/approve')
+    expect(post?.body).toEqual({
+      request: REQUEST,
+      new_ingest_connector: { name: 'Claude', default_project_tag_id: 'p-1' },
+    })
+    expect(navigate).toHaveBeenCalledWith(CODE_URL)
   })
 })
