@@ -309,6 +309,14 @@ org-scoped entity. Memory is partitioned by `org_id`.
   `authenticate_ingest_oauth_access(bytea)` and `find_ingest_oauth_refresh(bytea)`
   resolve a token before the tenant is known.
 
+## Inbound connector tags (ADR-0092, migration 0049)
+
+- `ingest_connector_tags(org_id, connector_id FK cascade, role[default|unplaced],
+  tag_id FK tags cascade)` -- PK `(connector_id, role, tag_id)`, index on
+  `tag_id` for the cascade. Generic tags only, checked by the service. FORCE
+  RLS. Read once per delivery that creates an item; never consulted on an
+  update.
+
 ## Notifications, collaboration, audit
 
 - `notifications(id, org_id, user_id, channel, event_type, payload,

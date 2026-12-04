@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime
 import uuid
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -3981,17 +3981,24 @@ class IngestConnectorCreateIn(BaseModel):
     default_project_tag_id: uuid.UUID | None = None
     #: None means the maximum lifetime (365 days); there is no key without expiry.
     ttl_days: int | None = Field(default=None, ge=1, le=365)
+    #: Generic tags put on every item the connector creates (docs/adr/0092).
+    default_tag_ids: list[uuid.UUID] = Field(default_factory=list, max_length=20)
+    #: Generic tags added when the delivery names no project: the inbox.
+    unplaced_tag_ids: list[uuid.UUID] = Field(default_factory=list, max_length=20)
 
 
 class IngestConnectorUpdateIn(BaseModel):
     """Edit a connector. Fields left out are unchanged; an explicit null for
-    ``default_project_tag_id`` clears it."""
+    ``default_project_tag_id`` clears it. A tag list replaces the stored one
+    whole (``[]`` empties it); items already created keep their tags."""
 
     expected_version: int
     name: str | None = Field(default=None, min_length=1, max_length=120)
     source: str | None = Field(default=None, min_length=1, max_length=64)
     accepted_kinds: list[IngestKind] | None = Field(default=None, min_length=1)
     default_project_tag_id: uuid.UUID | None = None
+    default_tag_ids: list[uuid.UUID] | None = Field(default=None, max_length=20)
+    unplaced_tag_ids: list[uuid.UUID] | None = Field(default=None, max_length=20)
 
 
 class IngestConnectorOut(BaseModel):
@@ -4000,6 +4007,10 @@ class IngestConnectorOut(BaseModel):
     source: str
     accepted_kinds: list[IngestKind]
     default_project_tag_id: uuid.UUID | None
+    #: Generic tags on every item it creates, ordered by name.
+    default_tag_ids: list[uuid.UUID]
+    #: Generic tags added when a delivery names no project, ordered by name.
+    unplaced_tag_ids: list[uuid.UUID]
     acting_user_id: uuid.UUID
     #: The non-secret start of the key, to recognise it: never the key.
     prefix: str
@@ -4050,6 +4061,13 @@ class IngestDeliveryIn(BaseModel):
     #: ``text`` when the note is created, unchanged afterwards. A note's
     #: kind is fixed once it exists, so naming another one later is refused.
     note_kind: NoteKind | None = None
+    #: Names of generic tags that already exist in the workspace, added to
+    #: the connector's own when the item is created; ignored on every later
+    #: delivery of the reference, which never adds or removes a tag. An
+    #: unknown name is refused, never created (docs/adr/0092).
+    tags: list[Annotated[str, Field(min_length=1, max_length=120)]] = Field(
+        default_factory=list, max_length=20
+    )
     #: Task only.
     due_date: datetime.date | datetime.datetime | None = None
     importance: int | None = Field(default=None, ge=1, le=5)

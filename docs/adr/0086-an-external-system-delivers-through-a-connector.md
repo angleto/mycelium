@@ -73,6 +73,8 @@ same recording. Measured on 2.5 at 7678ad7c:
    provide.
    Decided in ADR-0091.
 
+Tags on what a connector creates are decided in ADR-0092.
+
 The outbound direction (events from Mycelium, a read API for scheduled jobs,
 actions on existing items) is studied in note bf6cdc97 and is not decided here.
 

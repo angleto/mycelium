@@ -13,7 +13,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core import keyed_secret
@@ -24,6 +24,7 @@ from mycelium_core.models.activity_log import ActivityLog
 from mycelium_core.models.ingest_connector import IngestConnector, IngestItem, IngestKind
 from mycelium_core.models.ingest_connector import IngestOutcome as Out
 from mycelium_core.models.note import Note
+from mycelium_core.models.tag import Tag, TagKind
 from mycelium_core.models.task import Task
 from mycelium_core.services import ingest_connectors as svc
 from mycelium_core.services import notes as notes_svc
@@ -423,3 +424,32 @@ async def test_the_default_project_is_used_and_must_be_a_project() -> None:
     assert first.target_id is not None
     async with tenant_session(str(org), str(user)) as s:
         assert await notes_svc.project_tag_for_note(s, note_id=first.target_id) == project_id
+
+
+async def test_a_deleted_tag_leaves_the_connectors_lists() -> None:
+    # The lists are rows with a cascading foreign key (migration 0049), so a
+    # tag that stops existing cannot linger as an id nobody can resolve.
+    org, user = await _workspace()
+    async with tenant_session(str(org), str(user)) as s:
+        inbox = await taxonomy.create_tag(
+            s, org_id=org, actor_id=user, kind=TagKind.generic, name="inbox"
+        )
+        plaud = await taxonomy.create_tag(
+            s, org_id=org, actor_id=user, kind=TagKind.generic, name="plaud"
+        )
+        made = await svc.create(
+            s,
+            org_id=org,
+            actor_id=user,
+            name="Plaud",
+            source="zapier",
+            default_tag_ids=[plaud.id],
+            unplaced_tag_ids=[inbox.id],
+        )
+        connector_id, inbox_id, plaud_id = made.connector.id, inbox.id, plaud.id
+    async with tenant_session(str(org), str(user)) as s:
+        gone = await s.execute(delete(Tag).where(Tag.id == inbox_id))
+        assert gone.rowcount == 1
+    async with tenant_session(str(org), str(user)) as s:
+        lists = (await svc.tags_of(s, [connector_id]))[connector_id]
+    assert lists == svc.ConnectorTags(default=(plaud_id,), unplaced=())

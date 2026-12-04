@@ -1,4 +1,5 @@
-"""Inbound connectors and the items they delivered (migration 0045, docs/adr/0086).
+"""Inbound connectors and the items they delivered (migration 0045, docs/adr/0086),
+and the tags a connector puts on what it creates (migration 0049, docs/adr/0092).
 
 An ``IngestConnector`` is one external source a person configured: a Zapier
 zap, a script. It owns a bearer key (``mycelium_ck_``), stored only as
@@ -125,6 +126,37 @@ class IngestConnector(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin,
     )
 
 
+class IngestConnectorTagRole(enum.StrEnum):
+    """Which of a connector's two tag lists a row belongs to (docs/adr/0092)."""
+
+    #: On every note or task the connector creates.
+    default = "default"
+    #: In addition, when the delivery named no project: for a recorder, the
+    #: inbox a person triages.
+    unplaced = "unplaced"
+
+
+class IngestConnectorTag(OrgScopedMixin, Base):
+    """One generic tag in one of a connector's lists (migration 0049). The
+    cascade from ``tags`` is what keeps the lists free of deleted tags."""
+
+    __tablename__ = "ingest_connector_tags"
+    __table_args__ = (
+        CheckConstraint("role IN ('default', 'unplaced')", name="ck_ingest_connector_tags_role"),
+        Index("ix_ingest_connector_tags_tag_id", "tag_id"),
+    )
+
+    connector_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("ingest_connectors.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    role: Mapped[str] = mapped_column(String(16), primary_key=True)
+    tag_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("tags.id", ondelete="CASCADE"), primary_key=True
+    )
+
+
 class IngestItem(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base):
     __tablename__ = "ingest_items"
     __table_args__ = (
@@ -163,4 +195,11 @@ class IngestItem(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base
     response_snapshot: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
 
 
-__all__ = ["IngestConnector", "IngestItem", "IngestKind", "IngestOutcome"]
+__all__ = [
+    "IngestConnector",
+    "IngestConnectorTag",
+    "IngestConnectorTagRole",
+    "IngestItem",
+    "IngestKind",
+    "IngestOutcome",
+]

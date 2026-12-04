@@ -24,6 +24,13 @@ The claim on the reference is the unique index of ``ingest_items``, taken in the
 transaction of the write, so two concurrent deliveries of one reference produce
 one note: the second waits on the index and then sees the first one's row.
 
+A connector also carries two lists of generic tags (docs/adr/0092): ``default``
+ones go on everything it creates, ``unplaced`` ones in addition when the
+delivery named no project. A delivery may name generic tags of its own, by
+name. All of them are applied when the note or task is created and never
+again: removing ``inbox`` is how a person says an item was triaged, and a
+re-delivery putting it back would undo that every time the source re-sends.
+
 What this does not do (each is a decision, recorded in docs/adr/0086):
 choosing the project by content (phase 2), OAuth (phase 3), a per-connector
 rate limit, and an IP allowlist.
@@ -40,7 +47,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import delete, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -51,12 +58,15 @@ from mycelium_core.errors import ConflictError, NotFoundError, UnprocessableErro
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.ingest_connector import (
     IngestConnector,
+    IngestConnectorTag,
+    IngestConnectorTagRole,
     IngestItem,
     IngestKind,
     IngestOutcome,
 )
 from mycelium_core.models.membership import Role
 from mycelium_core.models.note import Note, NoteKind
+from mycelium_core.models.tag import Tag, TagKind
 from mycelium_core.models.task import Task
 from mycelium_core.services import audit, note_parts, notes, tag_assignment, tasks
 from mycelium_core.services.rbac import require_role
@@ -123,6 +133,96 @@ async def _validate_project(
     )
 
 
+#: Per list. A connector's tags say what its items are and where they wait;
+#: a list longer than this is a vocabulary, which belongs in the source's
+#: own tags field, delivery by delivery.
+MAX_CONNECTOR_TAGS = 20
+
+
+def _dedupe(ids: Sequence[uuid.UUID]) -> list[uuid.UUID]:
+    return list(dict.fromkeys(ids))
+
+
+async def _validate_generic_tags(
+    session: AsyncSession, *, org_id: uuid.UUID, tag_ids: Sequence[uuid.UUID]
+) -> list[uuid.UUID]:
+    """The ids, deduped, if each is a generic tag of the workspace. A project
+    or a client is refused, not ignored: it has its own field, and here it
+    would place items without the project rule."""
+    ids = _dedupe(tag_ids)
+    if len(ids) > MAX_CONNECTOR_TAGS:
+        raise UnprocessableError(
+            MessageCode.INGEST_CONNECTOR_TOO_MANY_TAGS, limit=MAX_CONNECTOR_TAGS
+        )
+    if not ids:
+        return ids
+    rows = await session.execute(
+        select(Tag.id, Tag.kind).where(Tag.org_id == org_id, Tag.id.in_(ids))
+    )
+    kinds: dict[uuid.UUID, TagKind] = {tag_id: kind for tag_id, kind in rows}
+    for tag_id in ids:
+        if kinds.get(tag_id) is not TagKind.generic:
+            raise UnprocessableError(
+                MessageCode.INGEST_CONNECTOR_TAG_NOT_GENERIC, tag_id=str(tag_id)
+            )
+    return ids
+
+
+async def _replace_tags(
+    session: AsyncSession,
+    *,
+    connector: IngestConnector,
+    role: IngestConnectorTagRole,
+    tag_ids: Sequence[uuid.UUID],
+) -> None:
+    await session.execute(
+        delete(IngestConnectorTag).where(
+            IngestConnectorTag.connector_id == connector.id,
+            IngestConnectorTag.role == role.value,
+        )
+    )
+    session.add_all(
+        IngestConnectorTag(
+            org_id=connector.org_id, connector_id=connector.id, role=role.value, tag_id=t
+        )
+        for t in tag_ids
+    )
+    await session.flush()
+
+
+@dataclass(frozen=True, slots=True)
+class ConnectorTags:
+    default: tuple[uuid.UUID, ...] = ()
+    unplaced: tuple[uuid.UUID, ...] = ()
+
+
+async def tags_of(
+    session: AsyncSession, connector_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, ConnectorTags]:
+    """Each connector's two lists, ordered by tag name. A connector with no
+    tags is absent from the map: ``ConnectorTags()`` is its value."""
+    if not connector_ids:
+        return {}
+    rows = (
+        await session.execute(
+            select(IngestConnectorTag.connector_id, IngestConnectorTag.role, Tag.id)
+            .join(Tag, Tag.id == IngestConnectorTag.tag_id)
+            .where(IngestConnectorTag.connector_id.in_(connector_ids))
+            .order_by(Tag.name, Tag.id)
+        )
+    ).all()
+    lists: dict[uuid.UUID, dict[str, list[uuid.UUID]]] = {}
+    for connector_id, role, tag_id in rows:
+        lists.setdefault(connector_id, {}).setdefault(role, []).append(tag_id)
+    return {
+        cid: ConnectorTags(
+            default=tuple(by_role.get(IngestConnectorTagRole.default.value, ())),
+            unplaced=tuple(by_role.get(IngestConnectorTagRole.unplaced.value, ())),
+        )
+        for cid, by_role in lists.items()
+    }
+
+
 @dataclass(frozen=True, slots=True)
 class MintResult:
     connector: IngestConnector
@@ -140,6 +240,8 @@ async def create(
     accepted_kinds: Sequence[str] = (IngestKind.note.value,),
     default_project_tag_id: uuid.UUID | None = None,
     ttl_days: int | None = None,
+    default_tag_ids: Sequence[uuid.UUID] = (),
+    unplaced_tag_ids: Sequence[uuid.UUID] = (),
 ) -> MintResult:
     """A member creates a connector that writes as themselves. Owner is not
     required: the connector can do nothing its creator cannot already do."""
@@ -149,6 +251,8 @@ async def create(
         await _validate_project(
             session, org_id=org_id, actor_id=actor_id, project_tag_id=default_project_tag_id
         )
+    default_tags = await _validate_generic_tags(session, org_id=org_id, tag_ids=default_tag_ids)
+    unplaced_tags = await _validate_generic_tags(session, org_id=org_id, tag_ids=unplaced_tag_ids)
     raw = _generate_raw()
     row = IngestConnector(
         org_id=org_id,
@@ -164,6 +268,12 @@ async def create(
     )
     session.add(row)
     await session.flush()
+    await _replace_tags(
+        session, connector=row, role=IngestConnectorTagRole.default, tag_ids=default_tags
+    )
+    await _replace_tags(
+        session, connector=row, role=IngestConnectorTagRole.unplaced, tag_ids=unplaced_tags
+    )
     await audit.log(
         session,
         org_id=org_id,
@@ -178,6 +288,8 @@ async def create(
             "default_project_tag_id": str(default_project_tag_id)
             if default_project_tag_id
             else None,
+            "default_tag_ids": [str(t) for t in default_tags],
+            "unplaced_tag_ids": [str(t) for t in unplaced_tags],
         },
     )
     return MintResult(connector=row, raw=raw)
@@ -226,10 +338,14 @@ async def update(
     source: str | None = None,
     accepted_kinds: Sequence[str] | None = None,
     default_project_tag_id: uuid.UUID | None = UNCHANGED,
+    default_tag_ids: Sequence[uuid.UUID] | None = None,
+    unplaced_tag_ids: Sequence[uuid.UUID] | None = None,
 ) -> IngestConnector:
     """Edit the configuration. ``default_project_tag_id=None`` clears it;
-    omitting it leaves it. A stale ``expected_version`` is refused with the
-    current one, so the caller re-reads instead of overwriting."""
+    omitting it leaves it. A tag list replaces the stored one whole (``[]``
+    empties it); ``None`` leaves it. Items already created keep their tags.
+    A stale ``expected_version`` is refused with the current one, so the
+    caller re-reads instead of overwriting."""
     row = await get_manageable(session, org_id=org_id, actor_id=actor_id, connector_id=connector_id)
     if row.version != expected_version:
         raise ConflictError(MessageCode.CONFLICT_STALE_VERSION, current_version=int(row.version))
@@ -252,6 +368,15 @@ async def update(
         diff["default_project_tag_id"] = (
             str(default_project_tag_id) if default_project_tag_id else None
         )
+    for role, requested in (
+        (IngestConnectorTagRole.default, default_tag_ids),
+        (IngestConnectorTagRole.unplaced, unplaced_tag_ids),
+    ):
+        if requested is None:
+            continue
+        ids = await _validate_generic_tags(session, org_id=org_id, tag_ids=requested)
+        await _replace_tags(session, connector=row, role=role, tag_ids=ids)
+        diff[f"{role.value}_tag_ids"] = [str(t) for t in ids]
     row.version += 1
     await session.flush()
     await audit.log(
@@ -408,6 +533,10 @@ class Delivery:
     #: What the note is (a recording is ``voice``). None: ``text`` when the
     #: note is created, and whatever it already is afterwards.
     note_kind: NoteKind | None = None
+    #: Names of generic tags of the workspace, applied when the item is
+    #: created and never after. Not in the digest: a re-delivery that only
+    #: adds a tag changes nothing, so it replays instead of rewriting.
+    tags: tuple[str, ...] = ()
 
     def digest(self) -> bytes:
         """Stable over semantically equal payloads: key order and the
@@ -496,6 +625,10 @@ async def deliver(
     org_id = connector.org_id
     actor_id = connector.acting_user_id
     digest = delivery.digest()
+    # Resolved on every delivery, not only the first: a name that matches no
+    # tag is the sender's mistake whatever the reference's state, and saying
+    # so only on creation would let it pass unnoticed until the next item.
+    named_tags = await _resolve_tag_names(session, org_id=org_id, names=delivery.tags)
 
     # The claim. ON CONFLICT DO NOTHING on the unique index: a concurrent
     # delivery of the same reference blocks here until the first commits,
@@ -528,7 +661,12 @@ async def deliver(
 
     if claimed_id is not None:
         return await _create_target(
-            session, connector=connector, item=item, delivery=delivery, actor_id=actor_id
+            session,
+            connector=connector,
+            item=item,
+            delivery=delivery,
+            actor_id=actor_id,
+            named_tags=named_tags,
         )
 
     if item.kind != delivery.kind.value:
@@ -548,6 +686,39 @@ async def deliver(
 
 def _project_for(connector: IngestConnector, delivery: Delivery) -> uuid.UUID | None:
     return delivery.project_tag_id or connector.default_project_tag_id
+
+
+async def _resolve_tag_names(
+    session: AsyncSession, *, org_id: uuid.UUID, names: Sequence[str]
+) -> list[uuid.UUID]:
+    """Generic tags by exact name, in the order named. An unknown name is
+    refused with the name: a connector does not grow the vocabulary, because
+    nobody reviews what an automation's typo would add to it."""
+    wanted = list(dict.fromkeys(names))
+    if not wanted:
+        return []
+    rows = await session.execute(
+        select(Tag.name, Tag.id).where(
+            Tag.org_id == org_id, Tag.kind == TagKind.generic, Tag.name.in_(wanted)
+        )
+    )
+    found: dict[str, uuid.UUID] = {name: tag_id for name, tag_id in rows}
+    for name in wanted:
+        if name not in found:
+            raise UnprocessableError(MessageCode.INGEST_TAG_UNKNOWN, name=name)
+    return [found[n] for n in wanted]
+
+
+async def _tags_at_creation(
+    session: AsyncSession,
+    *,
+    connector: IngestConnector,
+    delivery: Delivery,
+    named_tags: Sequence[uuid.UUID],
+) -> list[uuid.UUID]:
+    lists = (await tags_of(session, [connector.id])).get(connector.id, ConnectorTags())
+    unplaced = lists.unplaced if delivery.project_tag_id is None else ()
+    return _dedupe([*lists.default, *unplaced, *named_tags])
 
 
 async def _record(
@@ -584,8 +755,12 @@ async def _create_target(
     item: IngestItem,
     delivery: Delivery,
     actor_id: uuid.UUID,
+    named_tags: Sequence[uuid.UUID],
 ) -> DeliveryResult:
     project = _project_for(connector, delivery)
+    tag_ids = await _tags_at_creation(
+        session, connector=connector, delivery=delivery, named_tags=named_tags
+    )
     if delivery.kind is IngestKind.note:
         note = await notes.create_note(
             session,
@@ -597,6 +772,18 @@ async def _create_target(
             project_id=project,
             channel="api",
         )
+        for tag_id in tag_ids:
+            # on_create: tagging at birth is part of the creation, which is
+            # audited once, as for a task's tags.
+            await tag_assignment.attach_generic(
+                session,
+                org_id=connector.org_id,
+                actor_id=actor_id,
+                entity="note",
+                entity_id=note.id,
+                tag_id=tag_id,
+                on_create=True,
+            )
         item.note_id = note.id
         target_id, version = note.id, int(note.version)
     else:
@@ -609,7 +796,7 @@ async def _create_target(
             importance=delivery.task.importance or 4,
             urgency=delivery.task.urgency or 4,
             due_date=delivery.task.due_date,
-            tag_ids=(project,) if project else (),
+            tag_ids=(*((project,) if project else ()), *tag_ids),
         )
         item.task_id = task.id
         target_id, version = task.id, int(task.version)
@@ -766,9 +953,11 @@ async def _apply_changed(
 
 
 __all__ = [
+    "MAX_CONNECTOR_TAGS",
     "RAW_PREFIX",
     "UNCHANGED",
     "AuthenticatedConnector",
+    "ConnectorTags",
     "Delivery",
     "DeliveryResult",
     "MintResult",
@@ -781,5 +970,6 @@ __all__ = [
     "load_connector",
     "revoke",
     "rotate",
+    "tags_of",
     "update",
 ]

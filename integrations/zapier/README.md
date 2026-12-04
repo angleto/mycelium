@@ -63,6 +63,14 @@ Plaud **Transcript & Summary Ready** -> Mycelium **Deliver to Mycelium**:
 | Title | Plaud `title` |
 | Text | Plaud `summary`, a separator, then Plaud `transcript` |
 | Kind | note |
+| Note kind | voice |
+| Tags | one of `call`, `meeting`, `memo` when the zap knows it; empty otherwise |
+
+The connector itself carries `inbox` in its tags for items that name no
+project (docs/adr/0092), so every recording arrives in the inbox and leaves it
+when a person removes the tag. Tags are applied when the note is created and
+never on a later delivery, so a re-summary does not put `inbox` back. The tags
+must already exist in Mycelium: an unknown name is refused, not created.
 
 What was measured on 2026-12-04, and why the reference is `create_time`:
 

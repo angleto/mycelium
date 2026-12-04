@@ -3110,7 +3110,7 @@ export const en = {
       'A connector lets an external system, such as a Zapier zap or a script, send notes and tasks into this workspace with a key of its own. It writes as you: it can do only what you can, and it stops if you leave the workspace.',
     endpointLabel: 'Endpoint for inbound connectors',
     howTo:
-      'POST JSON to this address with the header "Authorization: Bearer <key>". Body: kind (note or task), external_ref (the id the sending system uses for the item), title, text; for a task also due_date, importance, urgency. Sending the same external_ref again updates what it became instead of creating a duplicate, and never overwrites an edit made here.',
+      'POST JSON to this address with the header "Authorization: Bearer <key>". Body: kind (note or task), external_ref (the id the sending system uses for the item), title, text; for a task also due_date, importance, urgency; tags, a list of existing tag names added when the item is created. Sending the same external_ref again updates what it became instead of creating a duplicate, and never overwrites an edit made here.',
     keyLabel: 'Connector key',
     secretWarning: 'Copy the key now: it is shown only once and cannot be retrieved later.',
     copyKey: 'Copy key',
@@ -3126,6 +3126,11 @@ export const en = {
     defaultProject: 'Project',
     defaultProjectHint:
       'Where an item lands when it names no project. Without one, a note stays personal and a task goes to General.',
+    tags: {
+      default_tag_ids: 'Tags on every item',
+      unplaced_tag_ids: 'Tags added when the item names no project',
+      hint: 'Applied when an item is created, never on a later delivery of it: a tag you remove from a note, such as inbox, does not come back. A delivery can add tags of its own by name (tags: ["call"]); only tags that already exist are accepted.',
+    },
     noProject: 'no project',
     expiresAt: 'Expires',
     lastUsedAt: 'Last used',
