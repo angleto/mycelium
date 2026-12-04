@@ -411,6 +411,9 @@ class Delivery:
     #: A project tag id; None means the connector's default.
     project_tag_id: uuid.UUID | None = None
     task: TaskFields = field(default_factory=TaskFields)
+    #: What the note is (a recording is ``voice``). None: ``text`` when the
+    #: note is created, and whatever it already is afterwards.
+    note_kind: NoteKind | None = None
 
     def digest(self) -> bytes:
         """Stable over semantically equal payloads: key order and the
@@ -424,6 +427,11 @@ class Delivery:
             "importance": self.task.importance,
             "urgency": self.task.urgency,
         }
+        # Only when stated: every item stored before the field existed has
+        # the digest of a payload without it, and an identical re-delivery
+        # must still replay instead of rewriting its note.
+        if self.note_kind is not None:
+            payload["note_kind"] = self.note_kind.value
         canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(canonical.encode("utf-8")).digest()
 
@@ -589,7 +597,7 @@ async def _create_target(
             session,
             org_id=connector.org_id,
             actor_id=actor_id,
-            kind=NoteKind.text,
+            kind=delivery.note_kind or NoteKind.text,
             title=delivery.title,
             text=delivery.text,
             project_id=project,
@@ -644,6 +652,20 @@ async def _apply_changed(
             if item.note_id
             else None
         )
+        if (
+            note is not None
+            and delivery.note_kind is not None
+            and note.kind is not delivery.note_kind
+        ):
+            # A note's kind is fixed when it is created, here as everywhere
+            # in Mycelium. Refused rather than ignored: a sender that maps a
+            # recording onto a text would otherwise never be told.
+            raise UnprocessableError(
+                MessageCode.INGEST_NOTE_KIND_MISMATCH,
+                external_ref=delivery.external_ref,
+                existing=note.kind.value,
+                kind=delivery.note_kind.value,
+            )
         if note is None or note.deleted_at is not None:
             return await _record(
                 session,

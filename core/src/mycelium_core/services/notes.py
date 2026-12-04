@@ -291,6 +291,7 @@ async def list_notes(
     tag_id: uuid.UUID | None = None,
     note_ids: Sequence[uuid.UUID] | None = None,
     maturities: Sequence[str] | None = None,
+    kinds: Sequence[NoteKind] | None = None,
     q: str | None = None,
     created_from: dt.datetime | None = None,
     created_to: dt.datetime | None = None,
@@ -339,6 +340,10 @@ async def list_notes(
         stmt = stmt.where(Note.id.in_(note_ids))
     if maturities:
         stmt = stmt.where(Note.maturity.in_(list(maturities)))
+    if kinds:
+        # What a note is (a recording, a text, a conversation), the field
+        # every capture path sets, so "my recordings" needs no tag.
+        stmt = stmt.where(Note.kind.in_(list(kinds)))
     if project_id is not None:
         # Project lives in the junction (migration 0016): a project
         # focus is just a tag filter against the project tag.

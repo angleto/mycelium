@@ -179,6 +179,7 @@ class MessageCode(enum.StrEnum):
     INGEST_CONNECTOR_REVOKED = "ingest_connector.revoked"
     INGEST_KIND_NOT_ACCEPTED = "ingest.kind_not_accepted"
     INGEST_REF_KIND_MISMATCH = "ingest.ref_kind_mismatch"
+    INGEST_NOTE_KIND_MISMATCH = "ingest.note_kind_mismatch"
     INVOICE_BATCH_TOO_LARGE = "invoice.batch_too_large"
     WEBHOOK_ENDPOINT_NOT_FOUND = "webhook_endpoint.not_found"
     WEBHOOK_ENDPOINT_NOT_REVOKED = "webhook_endpoint.not_revoked"
@@ -650,6 +651,9 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         ),
         MessageCode.INGEST_REF_KIND_MISMATCH: (
             "Reference '{external_ref}' was delivered as a {existing} and cannot become a {kind}"
+        ),
+        MessageCode.INGEST_NOTE_KIND_MISMATCH: (
+            "Reference '{external_ref}' is a {existing} note and cannot become a {kind} note"
         ),
         MessageCode.INVOICE_BATCH_TOO_LARGE: "Too many items in the batch: {detail}",
         MessageCode.WEBHOOK_ENDPOINT_NOT_FOUND: "Webhook endpoint not found",
