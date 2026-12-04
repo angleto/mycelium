@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from mcp.server.fastmcp import FastMCP
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -8909,6 +8910,201 @@ async def set_invoice_line_altri_dati(
             "altri_dati": [_adg_out(b) for b in rows],
             "invoice_version": inv.version,
         }
+
+
+class _InvoiceChanges(BaseModel):
+    """The header fields a draft lets you change, the ones ``update_draft``
+    accepts. Present means "set" and an explicit null means "clear", the
+    PATCH semantics of REST; a key not listed is refused instead of dropped,
+    so a misspelt field cannot look like a saved edit."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    series: str | None = Field(default=None, max_length=20)
+    currency: str | None = Field(default=None, max_length=3)
+    purpose: str | None = Field(default=None, max_length=200)
+    notes: str | None = None
+    payment_iban: str | None = Field(default=None, max_length=34)
+    payment_due_date: dt.date | None = None
+    payment_conditions_code: str | None = Field(default=None, max_length=4)
+    payment_method_code: str | None = Field(default=None, max_length=4)
+    payment_terms_days: int | None = Field(default=None, ge=0, le=365)
+
+
+@mcp.tool()
+async def update_invoice(
+    token: str,
+    org_id: str,
+    invoice_id: str,
+    expected_version: int,
+    changes: dict[str, Any],
+) -> dict[str, Any]:
+    """Edit a draft invoice's header.
+
+    ``changes`` holds only the fields to change: a field you leave out is
+    kept, a field set to null is cleared. The fields are ``series``,
+    ``currency``, ``purpose``, ``notes``, ``payment_iban``,
+    ``payment_due_date`` ("YYYY-MM-DD"), ``payment_conditions_code``
+    (TPxx), ``payment_method_code`` (MPxx) and ``payment_terms_days``
+    (0-365). Any other key is refused. The client and the issuer cannot be
+    changed on a draft: delete it (``delete_invoice_draft``) and create a
+    new one.
+
+    ``expected_version`` is the invoice's ``version`` as you last read it.
+    A stale one is refused with ``concurrency.stale_version`` and the
+    current version: re-read the invoice before retrying, somebody else
+    changed it. The result is the invoice after the edit, with its new
+    ``version``.
+
+    Draft-only (scope ``invoices:write``): once transmitted the invoice is
+    immutable, and the correction is a credit note
+    (``invoice_credit_note``)."""
+    async with _tenant(token, org_id) as (s, org, user):
+        await _require_scope(s, "invoices:write")
+        try:
+            values = _InvoiceChanges.model_validate(changes).model_dump(exclude_unset=True)
+        except ValidationError as exc:
+            detail = "; ".join(
+                f"{'.'.join(str(x) for x in e['loc']) or 'changes'}: {e['msg']}"
+                for e in exc.errors(include_url=False)
+            )
+            raise DomainError(MessageCode.DOMAIN_ERROR, detail=detail) from None
+        inv = await invoice_svc.update_draft(
+            s,
+            org_id=org,
+            actor_id=user,
+            invoice_id=uuid.UUID(invoice_id),
+            expected_version=expected_version,
+            values=values,
+        )
+        return _invoice(inv)
+
+
+@mcp.tool()
+async def update_invoice_line(
+    token: str,
+    org_id: str,
+    invoice_id: str,
+    line_id: str,
+    expected_version: int,
+    description: str,
+    unit_price: float,
+    quantity: float = 1.0,
+    vat_rate: float | None = None,
+    vat_nature: str | None = None,
+    altri_dati: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Rewrite one line of a draft invoice.
+
+    The line is replaced as a whole: pass ``description``, ``unit_price``
+    and ``quantity`` as they must end up, not only the one that changes.
+    ``vat_rate``/``vat_nature`` left unset are resolved from the issuer's
+    regime, as in ``add_invoice_line``. ``altri_dati`` left unset keeps the
+    line's AltriDatiGestionali as they are; a list replaces them and ``[]``
+    clears them (the block format is in ``add_invoice_line``).
+
+    Get ``line_id`` from ``list_invoice_lines``. ``expected_version`` is the
+    INVOICE's version, not the line's: a line is part of the invoice, and
+    every line write moves the invoice's version and returns the new one as
+    ``invoice_version``. A stale one is refused with
+    ``concurrency.stale_version``.
+
+    Draft-only (scope ``invoices:write``)."""
+    async with _tenant(token, org_id) as (s, org, user):
+        await _require_scope(s, "invoices:write")
+        blocks = _adg_in(altri_dati) if altri_dati is not None else None
+        ln = await invoice_svc.update_line(
+            s,
+            org_id=org,
+            actor_id=user,
+            invoice_id=uuid.UUID(invoice_id),
+            line_id=uuid.UUID(line_id),
+            expected_version=expected_version,
+            description=description,
+            unit_price=Decimal(str(unit_price)),
+            quantity=Decimal(str(quantity)),
+            vat_rate=Decimal(str(vat_rate)) if vat_rate is not None else None,
+            vat_nature=vat_nature,
+            altri_dati=blocks,
+        )
+        # Re-read so the amounts come back at their stored 4-decimal
+        # precision, as list_invoice_lines shows them, not as typed.
+        await s.refresh(ln)
+        stored = await invoice_svc.list_line_altri_dati(s, org_id=org, line_id=ln.id)
+        inv = await invoice_svc.get_invoice(s, org_id=org, invoice_id=uuid.UUID(invoice_id))
+        return {
+            "id": str(ln.id),
+            "line_no": ln.line_no,
+            "description": ln.description,
+            "quantity": str(ln.quantity),
+            "unit_price": str(ln.unit_price),
+            "vat_rate": str(ln.vat_rate),
+            "vat_nature": ln.vat_nature,
+            "altri_dati": [_adg_out(b) for b in stored],
+            "invoice_version": inv.version,
+        }
+
+
+@mcp.tool()
+async def delete_invoice_line(
+    token: str,
+    org_id: str,
+    invoice_id: str,
+    line_id: str,
+    expected_version: int,
+) -> dict[str, Any]:
+    """Remove one line from a draft invoice.
+
+    ``expected_version`` is the invoice's version as you last read it; a
+    stale one is refused with ``concurrency.stale_version``. The result is
+    the invoice after the removal, with its new totals and its new
+    ``version``, so several removals chain without re-reading.
+
+    Draft-only (scope ``invoices:write``)."""
+    async with _tenant(token, org_id) as (s, org, user):
+        await _require_scope(s, "invoices:write")
+        inv = await invoice_svc.delete_line(
+            s,
+            org_id=org,
+            actor_id=user,
+            invoice_id=uuid.UUID(invoice_id),
+            line_id=uuid.UUID(line_id),
+            expected_version=expected_version,
+        )
+        return _invoice(inv)
+
+
+@mcp.tool()
+async def delete_invoice_draft(
+    token: str,
+    org_id: str,
+    invoice_id: str,
+    expected_version: int,
+) -> dict[str, Any]:
+    """Delete a draft invoice permanently, with its lines.
+
+    Only a draft: an invoice that was ever transmitted is a fiscal record
+    and is refused with ``invoice.not_draft`` (correct it with
+    ``invoice_credit_note``). A draft that was put in the trash can be
+    deleted too. There is no undo.
+
+    ``expected_version`` is the version you last read. A draft somebody
+    edited after that is refused with ``concurrency.stale_version``
+    instead of being destroyed with work you never saw: re-read it, then
+    decide.
+
+    Scope ``invoices:write``, the same as the web app's "delete
+    permanently"."""
+    async with _tenant(token, org_id) as (s, org, user):
+        await _require_scope(s, "invoices:write")
+        await invoice_svc.delete_draft(
+            s,
+            org_id=org,
+            actor_id=user,
+            invoice_id=uuid.UUID(invoice_id),
+            expected_version=expected_version,
+        )
+        return {"id": invoice_id, "deleted": True}
 
 
 @mcp.tool()

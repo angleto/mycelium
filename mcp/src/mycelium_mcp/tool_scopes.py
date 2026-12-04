@@ -176,6 +176,10 @@ TOOL_SCOPES: dict[str, str | frozenset[str] | SurfaceGate | None] = {
     # AltriDatiGestionali (FatturaPA 2.2.1.16) edits a draft line's
     # fiscal content, so it sits on the same key as the line itself.
     "set_invoice_line_altri_dati": "invoices:write",
+    "update_invoice": "invoices:write",
+    "update_invoice_line": "invoices:write",
+    "delete_invoice_line": "invoices:write",
+    "delete_invoice_draft": "invoices:write",
     "set_issuer_profile": "invoices:write",
     "transmit_invoice": "invoices:write",
     "kg_entities": "kg:read",
