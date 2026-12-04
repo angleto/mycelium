@@ -4,6 +4,7 @@ import { api, errMessage, workspaceHeader } from '../api/client'
 import type { components } from '../shared'
 import { ingestEndpointUrl } from '../lib/ingest'
 import { IngestOAuthGrants } from './IngestOAuthGrants'
+import { TagPicker } from './TagPicker'
 
 // Settings -> Connections -> Inbound connectors (docs/adr/0086).
 //
@@ -19,6 +20,11 @@ type Tag = components['schemas']['TagOut']
 
 const KINDS: Kind[] = ['note', 'task']
 
+// A connector's two tag lists (docs/adr/0092): generic tags only, applied
+// when an item is created and never after.
+type TagList = 'default_tag_ids' | 'unplaced_tag_ids'
+const TAG_LISTS: TagList[] = ['default_tag_ids', 'unplaced_tag_ids']
+
 function thrownMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }
@@ -27,6 +33,8 @@ export function IngestConnectors() {
   const { t } = useTranslation()
   const [rows, setRows] = useState<Connector[]>([])
   const [projects, setProjects] = useState<Tag[]>([])
+  const [generic, setGeneric] = useState<Tag[]>([])
+  const [pending, setPending] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [err, setErr] = useState<string | null>(null)
   const [tick, setTick] = useState(0)
@@ -36,6 +44,10 @@ export function IngestConnectors() {
   const [source, setSource] = useState('zapier')
   const [kinds, setKinds] = useState<Kind[]>(['note'])
   const [project, setProject] = useState('')
+  const [newTags, setNewTags] = useState<Record<TagList, string[]>>({
+    default_tag_ids: [],
+    unplaced_tag_ids: [],
+  })
 
   // Held in state only after a create or a rotate; never persisted.
   const [created, setCreated] = useState<ConnectorCreated | null>(null)
@@ -47,9 +59,10 @@ export function IngestConnectors() {
     void (async () => {
       const h = workspaceHeader()
       try {
-        const [list, tags] = await Promise.all([
+        const [list, tags, generics] = await Promise.all([
           api.GET('/ingest-connectors', { params: { header: h } }),
           api.GET('/tags', { params: { header: h, query: { kind: 'project' } } }),
+          api.GET('/tags', { params: { header: h, query: { kind: 'generic' } } }),
         ])
         if (!active) return
         if (list.error) {
@@ -58,6 +71,7 @@ export function IngestConnectors() {
           setRows(list.data ?? [])
         }
         if (!tags.error) setProjects(tags.data ?? [])
+        if (!generics.error) setGeneric(generics.data ?? [])
       } catch (e) {
         // A request that never got an answer (network down, server gone)
         // rejects instead of returning an error body: say so, do not spin.
@@ -80,6 +94,29 @@ export function IngestConnectors() {
     setKinds((cur) => (cur.includes(k) ? cur.filter((x) => x !== k) : [...cur, k]))
   }
 
+  /** The ids as the picker's chips; an id not in the catalogue shows as itself. */
+  function chips(ids: string[]) {
+    return ids.map((id) => generic.find((g) => g.id === id) ?? { id, name: id, kind: 'generic' })
+  }
+
+  async function onSetTags(c: Connector, list: TagList, ids: string[]) {
+    setErr(null)
+    setPending(c.id)
+    const res = await settle(
+      api.PATCH('/ingest-connectors/{connector_id}', {
+        params: { header: workspaceHeader(), path: { connector_id: c.id } },
+        body: { expected_version: c.version, [list]: ids },
+      }),
+    )
+    setPending(null)
+    if (!res) return
+    if (res.error) {
+      setErr(errMessage(res.error))
+      return
+    }
+    reload()
+  }
+
   function projectName(id: string | null | undefined): string {
     if (!id) return t('ingestConnectors.noProject')
     return projects.find((p) => p.id === id)?.name ?? id
@@ -93,6 +130,8 @@ export function IngestConnectors() {
       source,
       accepted_kinds: kinds,
       default_project_tag_id: project || null,
+      default_tag_ids: newTags.default_tag_ids,
+      unplaced_tag_ids: newTags.unplaced_tag_ids,
     }
     const res = await settle(
       api.POST('/ingest-connectors', { params: { header: workspaceHeader() }, body }),
@@ -108,6 +147,7 @@ export function IngestConnectors() {
     setName('')
     setKinds(['note'])
     setProject('')
+    setNewTags({ default_tag_ids: [], unplaced_tag_ids: [] })
     reload()
   }
 
@@ -244,6 +284,24 @@ export function IngestConnectors() {
                   >
                     {t('ingestConnectors.revoke')}
                   </button>
+                  {TAG_LISTS.map((list) => (
+                    <div key={list} className="field">
+                      <span className="muted">{t(`ingestConnectors.tags.${list}`)}</span>
+                      <TagPicker
+                        selected={chips(c[list])}
+                        all={generic}
+                        disabled={pending === c.id}
+                        onAdd={(id) => void onSetTags(c, list, [...c[list], id])}
+                        onRemove={(id) =>
+                          void onSetTags(
+                            c,
+                            list,
+                            c[list].filter((x) => x !== id),
+                          )
+                        }
+                      />
+                    </div>
+                  ))}
                   <IngestOAuthGrants connectorId={c.id} />
                 </>
               )}
@@ -294,6 +352,20 @@ export function IngestConnectors() {
             </select>
           </label>
           <p className="hint">{t('ingestConnectors.defaultProjectHint')}</p>
+          {TAG_LISTS.map((list) => (
+            <div key={list} className="field">
+              <span>{t(`ingestConnectors.tags.${list}`)}</span>
+              <TagPicker
+                selected={chips(newTags[list])}
+                all={generic}
+                onAdd={(id) => setNewTags((cur) => ({ ...cur, [list]: [...cur[list], id] }))}
+                onRemove={(id) =>
+                  setNewTags((cur) => ({ ...cur, [list]: cur[list].filter((x) => x !== id) }))
+                }
+              />
+            </div>
+          ))}
+          <p className="hint">{t('ingestConnectors.tags.hint')}</p>
           <button type="submit" className="btn--sm" disabled={kinds.length === 0}>
             {t('ingestConnectors.confirmCreate')}
           </button>{' '}

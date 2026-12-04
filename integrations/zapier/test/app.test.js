@@ -186,6 +186,21 @@ describe('deliver_note', () => {
     ).toEqual({ kind: 'task', external_ref: 'r', due_date: '2026-12-10', importance: 2, urgency: 3 });
   });
 
+  test('tags are sent as trimmed unique names, from a list or a comma string', () => {
+    expect(buildBody({ external_ref: 'r', tags: [' call ', '', 'inbox', 'call'] }).tags).toEqual([
+      'call',
+      'inbox',
+    ]);
+    expect(buildBody({ external_ref: 'r', tags: 'call, inbox' }).tags).toEqual(['call', 'inbox']);
+    expect(buildBody({ external_ref: 'r', tags: [] })).not.toHaveProperty('tags');
+    expect(buildBody({ external_ref: 'r', tags: ' ' })).not.toHaveProperty('tags');
+  });
+
+  test('note_kind is sent when chosen', () => {
+    expect(buildBody({ external_ref: 'r', note_kind: 'voice' }).note_kind).toBe('voice');
+    expect(buildBody({ external_ref: 'r', note_kind: '' })).not.toHaveProperty('note_kind');
+  });
+
   test('delivers with the bearer and returns the server answer', async () => {
     let seenBody;
     let seenAuth;

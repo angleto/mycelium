@@ -183,6 +183,10 @@ class MessageCode(enum.StrEnum):
     INGEST_KIND_NOT_ACCEPTED = "ingest.kind_not_accepted"
     INGEST_REF_KIND_MISMATCH = "ingest.ref_kind_mismatch"
     INGEST_NOTE_KIND_MISMATCH = "ingest.note_kind_mismatch"
+    # Connector tags (migration 0049, docs/adr/0092).
+    INGEST_CONNECTOR_TAG_NOT_GENERIC = "ingest_connector.tag_not_generic"
+    INGEST_CONNECTOR_TOO_MANY_TAGS = "ingest_connector.too_many_tags"
+    INGEST_TAG_UNKNOWN = "ingest.tag_unknown"
     INVOICE_BATCH_TOO_LARGE = "invoice.batch_too_large"
     WEBHOOK_ENDPOINT_NOT_FOUND = "webhook_endpoint.not_found"
     WEBHOOK_ENDPOINT_NOT_REVOKED = "webhook_endpoint.not_revoked"
@@ -667,6 +671,17 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         ),
         MessageCode.INGEST_NOTE_KIND_MISMATCH: (
             "Reference '{external_ref}' is a {existing} note and cannot become a {kind} note"
+        ),
+        MessageCode.INGEST_CONNECTOR_TAG_NOT_GENERIC: (
+            "Tag {tag_id} is not a generic tag of this workspace "
+            "(a project or a client has its own field)"
+        ),
+        MessageCode.INGEST_CONNECTOR_TOO_MANY_TAGS: (
+            "A connector's tag list holds at most {limit} tags"
+        ),
+        MessageCode.INGEST_TAG_UNKNOWN: (
+            "No generic tag named '{name}' in this workspace: a delivery names existing "
+            "tags, it does not create them"
         ),
         MessageCode.INVOICE_BATCH_TOO_LARGE: "Too many items in the batch: {detail}",
         MessageCode.WEBHOOK_ENDPOINT_NOT_FOUND: "Webhook endpoint not found",

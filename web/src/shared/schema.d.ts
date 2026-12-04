@@ -13225,6 +13225,10 @@ export interface components {
             default_project_tag_id?: string | null;
             /** Ttl Days */
             ttl_days?: number | null;
+            /** Default Tag Ids */
+            default_tag_ids?: string[];
+            /** Unplaced Tag Ids */
+            unplaced_tag_ids?: string[];
         };
         /** IngestConnectorCreateOut */
         IngestConnectorCreateOut: {
@@ -13241,6 +13245,10 @@ export interface components {
             accepted_kinds: components["schemas"]["IngestKind"][];
             /** Default Project Tag Id */
             default_project_tag_id: string | null;
+            /** Default Tag Ids */
+            default_tag_ids: string[];
+            /** Unplaced Tag Ids */
+            unplaced_tag_ids: string[];
             /**
              * Acting User Id
              * Format: uuid
@@ -13286,6 +13294,10 @@ export interface components {
             accepted_kinds: components["schemas"]["IngestKind"][];
             /** Default Project Tag Id */
             default_project_tag_id: string | null;
+            /** Default Tag Ids */
+            default_tag_ids: string[];
+            /** Unplaced Tag Ids */
+            unplaced_tag_ids: string[];
             /**
              * Acting User Id
              * Format: uuid
@@ -13317,7 +13329,8 @@ export interface components {
         /**
          * IngestConnectorUpdateIn
          * @description Edit a connector. Fields left out are unchanged; an explicit null for
-         *     ``default_project_tag_id`` clears it.
+         *     ``default_project_tag_id`` clears it. A tag list replaces the stored one
+         *     whole (``[]`` empties it); items already created keep their tags.
          */
         IngestConnectorUpdateIn: {
             /** Expected Version */
@@ -13330,6 +13343,10 @@ export interface components {
             accepted_kinds?: components["schemas"]["IngestKind"][] | null;
             /** Default Project Tag Id */
             default_project_tag_id?: string | null;
+            /** Default Tag Ids */
+            default_tag_ids?: string[] | null;
+            /** Unplaced Tag Ids */
+            unplaced_tag_ids?: string[] | null;
         };
         /**
          * IngestDeliveryIn
@@ -13347,6 +13364,8 @@ export interface components {
             /** Project Tag Id */
             project_tag_id?: string | null;
             note_kind?: components["schemas"]["NoteKind"] | null;
+            /** Tags */
+            tags?: string[];
             /** Due Date */
             due_date?: string | null;
             /** Importance */

@@ -25,6 +25,7 @@ import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_api.deps import IngestKeyCtx, TenantCtx, ingest_key_ctx, tenant_ctx
 from mycelium_api.schemas import (
@@ -45,13 +46,15 @@ from mycelium_core.services import ingest_oauth
 router = APIRouter(tags=["ingest"])
 
 
-def _out(c: IngestConnector) -> IngestConnectorOut:
+def _out(c: IngestConnector, tags: svc.ConnectorTags) -> IngestConnectorOut:
     return IngestConnectorOut(
         id=c.id,
         name=c.name,
         source=c.source,
         accepted_kinds=[IngestKind(k) for k in c.accepted_kinds],
         default_project_tag_id=c.default_project_tag_id,
+        default_tag_ids=list(tags.default),
+        unplaced_tag_ids=list(tags.unplaced),
         acting_user_id=c.acting_user_id,
         prefix=f"{svc.RAW_PREFIX}{c.key_public_id}",
         created_at=c.created_at,
@@ -64,8 +67,15 @@ def _out(c: IngestConnector) -> IngestConnectorOut:
     )
 
 
-def _create_out(c: IngestConnector, raw: str) -> IngestConnectorCreateOut:
-    return IngestConnectorCreateOut(**_out(c).model_dump(), raw=raw)
+async def _one_out(session: AsyncSession, c: IngestConnector) -> IngestConnectorOut:
+    tags = (await svc.tags_of(session, [c.id])).get(c.id, svc.ConnectorTags())
+    return _out(c, tags)
+
+
+async def _create_out(
+    session: AsyncSession, c: IngestConnector, raw: str
+) -> IngestConnectorCreateOut:
+    return IngestConnectorCreateOut(**(await _one_out(session, c)).model_dump(), raw=raw)
 
 
 @router.post("/api/v1/ingest", response_model=IngestDeliveryOut)
@@ -88,6 +98,7 @@ async def deliver(
             text=body.text,
             project_tag_id=body.project_tag_id,
             note_kind=body.note_kind,
+            tags=tuple(body.tags),
             task=svc.TaskFields(
                 due_date=body.due_date, importance=body.importance, urgency=body.urgency
             ),
@@ -108,7 +119,8 @@ async def list_connectors(
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
 ) -> list[IngestConnectorOut]:
     rows = await svc.list_connectors(ctx.session, org_id=ctx.org_id)
-    return [_out(c) for c in rows]
+    tags = await svc.tags_of(ctx.session, [c.id for c in rows])
+    return [_out(c, tags.get(c.id, svc.ConnectorTags())) for c in rows]
 
 
 @router.post("/ingest-connectors", response_model=IngestConnectorCreateOut)
@@ -126,8 +138,10 @@ async def create_connector(
         accepted_kinds=[k.value for k in body.accepted_kinds],
         default_project_tag_id=body.default_project_tag_id,
         ttl_days=body.ttl_days,
+        default_tag_ids=body.default_tag_ids,
+        unplaced_tag_ids=body.unplaced_tag_ids,
     )
-    return _create_out(res.connector, res.raw)
+    return await _create_out(ctx.session, res.connector, res.raw)
 
 
 @router.patch("/ingest-connectors/{connector_id}", response_model=IngestConnectorOut)
@@ -151,8 +165,10 @@ async def update_connector(
         default_project_tag_id=body.default_project_tag_id
         if "default_project_tag_id" in body.model_fields_set
         else svc.UNCHANGED,
+        default_tag_ids=body.default_tag_ids,
+        unplaced_tag_ids=body.unplaced_tag_ids,
     )
-    return _out(row)
+    return await _one_out(ctx.session, row)
 
 
 @router.post("/ingest-connectors/{connector_id}/rotate", response_model=IngestConnectorCreateOut)
@@ -170,7 +186,7 @@ async def rotate_connector_key(
         connector_id=connector_id,
         grace_seconds=grace_seconds,
     )
-    return _create_out(res.connector, res.raw)
+    return await _create_out(ctx.session, res.connector, res.raw)
 
 
 @router.post("/ingest-connectors/{connector_id}/revoke", response_model=IngestConnectorOut)
@@ -182,7 +198,7 @@ async def revoke_connector(
     row = await svc.revoke(
         ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, connector_id=connector_id
     )
-    return _out(row)
+    return await _one_out(ctx.session, row)
 
 
 def _grant_out(g: IngestOAuthGrant) -> IngestOAuthGrantOut:

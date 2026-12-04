@@ -48,6 +48,22 @@ module.exports = {
         helpText: "A project's id. Empty: the connector's default project.",
       },
       {
+        key: 'note_kind',
+        label: 'Note kind',
+        required: false,
+        choices: { text: 'Text', voice: 'Voice (a recording)' },
+        helpText:
+          'Notes only. Empty: a text note. Fixed when the note is created: naming another kind on a later delivery is refused.',
+      },
+      {
+        key: 'tags',
+        label: 'Tags',
+        list: true,
+        required: false,
+        helpText:
+          "Names of tags that already exist in Mycelium (e.g. `call`), added to the connector's own when the note or task is created and never on a later delivery. An unknown name is refused, not created.",
+      },
+      {
         key: 'due_date',
         label: 'Due date',
         type: 'datetime',

@@ -3098,7 +3098,7 @@ export const it: Catalog = {
       'Un connettore permette a un sistema esterno, per esempio uno zap di Zapier o uno script, di inviare note e task in questo workspace con una chiave propria. Scrive come te: può fare solo quello che puoi fare tu, e si ferma se lasci il workspace.',
     endpointLabel: 'Indirizzo per i connettori in ingresso',
     howTo:
-      'Invia JSON con POST a questo indirizzo, con l\'header "Authorization: Bearer <chiave>". Corpo: kind (note o task), external_ref (l\'id che il sistema mittente usa per l\'elemento), title, text; per un task anche due_date, importance, urgency. Se lo stesso external_ref arriva di nuovo, aggiorna ciò che era diventato invece di creare un doppione, e non sovrascrive mai una modifica fatta qui.',
+      'Invia JSON con POST a questo indirizzo, con l\'header "Authorization: Bearer <chiave>". Corpo: kind (note o task), external_ref (l\'id che il sistema mittente usa per l\'elemento), title, text; per un task anche due_date, importance, urgency; tags, un elenco di nomi di tag esistenti aggiunti quando l\'elemento viene creato. Se lo stesso external_ref arriva di nuovo, aggiorna ciò che era diventato invece di creare un doppione, e non sovrascrive mai una modifica fatta qui.',
     keyLabel: 'Chiave del connettore',
     secretWarning: 'Copia la chiave adesso: viene mostrata una sola volta e non si può recuperare.',
     copyKey: 'Copia chiave',
@@ -3114,6 +3114,11 @@ export const it: Catalog = {
     defaultProject: 'Progetto',
     defaultProjectHint:
       'Dove finisce un elemento che non indica un progetto. Senza, una nota resta personale e un task va in General.',
+    tags: {
+      default_tag_ids: 'Tag su ogni elemento',
+      unplaced_tag_ids: 'Tag aggiunti quando l’elemento non indica un progetto',
+      hint: 'Si applicano quando un elemento viene creato, mai a una consegna successiva dello stesso: un tag che togli da una nota, come inbox, non torna. Una consegna può aggiungere tag suoi per nome (tags: ["call"]); sono accettati solo tag che esistono già.',
+    },
     noProject: 'nessun progetto',
     expiresAt: 'Scade',
     lastUsedAt: 'Ultimo uso',
