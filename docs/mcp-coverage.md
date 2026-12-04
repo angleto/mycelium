@@ -54,7 +54,7 @@ handles (see the generated `tasks` section below). An agent never needs to
 over-fetch the org table and filter in its head.
 
 <!-- BEGIN GENERATED: mcp tool inventory (scripts/gen_mcp_coverage.py) -->
-**331 tools across 19 domains.** This inventory is generated from the live registry by `scripts/gen_mcp_coverage.py` — do not edit by hand; run `make mcp-coverage` to refresh. The one-line summary is each tool's first docstring line, so it cannot drift from the code.
+**335 tools across 19 domains.** This inventory is generated from the live registry by `scripts/gen_mcp_coverage.py` — do not edit by hand; run `make mcp-coverage` to refresh. The one-line summary is each tool's first docstring line, so it cannot drift from the code.
 
 ### search (3)
 
@@ -333,7 +333,7 @@ over-fetch the org table and filter in its head.
 | `update_note` | Edit a note's title/body. A blank title is re-derived from the |
 | `update_note_part` | Edit a part's body / title / lang. ``expected_version`` enforces |
 
-### billing (19)
+### billing (23)
 
 | Tool | Summary |
 |---|---|
@@ -342,6 +342,8 @@ over-fetch the org table and filter in its head.
 | `create_budget` | Create a budget envelope (period_kind: month\|quarter\|year\|custom). |
 | `create_invoice` | Create a draft invoice. |
 | `delete_budget` | Delete a budget envelope. |
+| `delete_invoice_draft` | Delete a draft invoice permanently, with its lines. |
+| `delete_invoice_line` | Remove one line from a draft invoice. |
 | `get_invoice` | Read one invoice's status + data (state, SdI status, number, total, |
 | `get_invoice_xml` | Return an invoice's FatturaPA XML inline (the frozen transmitted document, |
 | `grant_credits` | Admin: top up credits (manual grant; v1 has no payment gateway). |
@@ -355,6 +357,8 @@ over-fetch the org table and filter in its head.
 | `set_invoice_line_altri_dati` | Set one draft line's AltriDatiGestionali (FatturaPA 2.2.1.16). |
 | `transmit_invoice` | Validate, allocate the progressive number and transmit (channel |
 | `update_budget` | Edit a budget envelope (only the given fields). |
+| `update_invoice` | Edit a draft invoice's header. |
+| `update_invoice_line` | Rewrite one line of a draft invoice. |
 | `upsert_rate_card` | Admin: create or update a model rate card. |
 
 ### email (13)
