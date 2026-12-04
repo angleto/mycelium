@@ -250,7 +250,15 @@ async def test_altri_dati_http_surface() -> None:
         )
         assert keep.status_code == 200
         v = keep.json()["invoice_version"]
-        tx = await c.post(f"/invoices/{inv['id']}/transmit", headers=h, json={})
+        tx = await c.post(
+            f"/invoices/{inv['id']}/transmit",
+            headers=h,
+            json={
+                "expected_version": (await c.get(f"/invoices/{inv['id']}", headers=h)).json()[
+                    "version"
+                ]
+            },
+        )
         assert tx.status_code == 200 and tx.json()["state"] == "transmitted"
         late = await c.put(
             f"/invoices/{inv['id']}/lines/{ln['id']}/altri-dati",

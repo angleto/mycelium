@@ -82,30 +82,50 @@ async def test_invoice_trash_restore_archive_flow() -> None:
         assert iid not in await _ids(c, h, "trashed")
 
         # Trash -> leaves active, enters the bin; a direct GET 404s.
-        tr = await c.post(f"/invoices/{iid}/trash", headers=h)
+        tr = await c.post(
+            f"/invoices/{iid}/trash",
+            headers=h,
+            params={"expected_version": await _version(c, h, iid)},
+        )
         assert tr.status_code == 200 and tr.json()["deleted_at"] is not None
         assert iid not in await _ids(c, h)
         assert iid in await _ids(c, h, "trashed")
         assert (await c.get(f"/invoices/{iid}", headers=h)).status_code == 404
 
         # Restore -> back to active.
-        rs = await c.post(f"/invoices/{iid}/restore", headers=h)
+        rs = await c.post(
+            f"/invoices/{iid}/restore",
+            headers=h,
+            params={"expected_version": await _version(c, h, iid, "trashed")},
+        )
         assert rs.status_code == 200 and rs.json()["deleted_at"] is None
         assert iid in await _ids(c, h)
 
         # Archive -> leaves active, enters the archive band.
-        ar = await c.post(f"/invoices/{iid}/archive", headers=h)
+        ar = await c.post(
+            f"/invoices/{iid}/archive",
+            headers=h,
+            params={"expected_version": await _version(c, h, iid)},
+        )
         assert ar.status_code == 200 and ar.json()["is_archived"] is True
         assert iid not in await _ids(c, h)
         assert iid in await _ids(c, h, "archived")
 
         # Unarchive -> back to active.
-        un = await c.post(f"/invoices/{iid}/unarchive", headers=h)
+        un = await c.post(
+            f"/invoices/{iid}/unarchive",
+            headers=h,
+            params={"expected_version": await _version(c, h, iid, "archived")},
+        )
         assert un.status_code == 200 and un.json()["is_archived"] is False
         assert iid in await _ids(c, h)
 
         # Trash, then permanently delete the draft -> gone from every band.
-        await c.post(f"/invoices/{iid}/trash", headers=h)
+        await c.post(
+            f"/invoices/{iid}/trash",
+            headers=h,
+            params={"expected_version": await _version(c, h, iid)},
+        )
         purge = await c.delete(
             f"/invoices/{iid}",
             headers=h,
@@ -172,11 +192,21 @@ async def test_transmitted_invoice_can_be_trashed_but_not_purged() -> None:
             },
         )
         assert added.status_code == 200, added.text
-        tx = await c.post(f"/invoices/{iid}/transmit", headers=h, json={})
+        tx = await c.post(
+            f"/invoices/{iid}/transmit",
+            headers=h,
+            json={"expected_version": await _version(c, h, iid)},
+        )
         assert tx.status_code == 200 and tx.json()["state"] == "transmitted"
 
         # A transmitted invoice can still be trashed (just hidden)...
-        assert (await c.post(f"/invoices/{iid}/trash", headers=h)).status_code == 200
+        assert (
+            await c.post(
+                f"/invoices/{iid}/trash",
+                headers=h,
+                params={"expected_version": await _version(c, h, iid)},
+            )
+        ).status_code == 200
         assert iid in await _ids(c, h, "trashed")
         # ...but never hard-deleted (fiscal record): the draft-only guard 409s.
         refused = await c.delete(
@@ -186,5 +216,11 @@ async def test_transmitted_invoice_can_be_trashed_but_not_purged() -> None:
         )
         assert refused.status_code == 409 and "invoice.not_draft" in refused.text
         # It survives in the bin and restores fine.
-        assert (await c.post(f"/invoices/{iid}/restore", headers=h)).status_code == 200
+        assert (
+            await c.post(
+                f"/invoices/{iid}/restore",
+                headers=h,
+                params={"expected_version": await _version(c, h, iid, "trashed")},
+            )
+        ).status_code == 200
         assert iid in await _ids(c, h)

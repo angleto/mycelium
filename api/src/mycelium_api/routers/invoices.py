@@ -770,6 +770,7 @@ async def transmit(
         org_id=ctx.org_id,
         actor_id=ctx.user_id,
         invoice_id=invoice_id,
+        expected_version=body.expected_version,
         progressivo=body.progressivo,
     )
     return _inv_out(inv)
@@ -955,6 +956,7 @@ async def credit_note(
 @router.post("/invoices/{invoice_id}/paid", response_model=InvoiceOut)
 async def mark_paid(
     invoice_id: uuid.UUID,
+    expected_version: Annotated[int, Query(ge=1)],
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
 ) -> InvoiceOut:
     inv = await svc.mark_paid(
@@ -962,6 +964,7 @@ async def mark_paid(
         org_id=ctx.org_id,
         actor_id=ctx.user_id,
         invoice_id=invoice_id,
+        expected_version=expected_version,
     )
     return _inv_out(inv)
 
@@ -969,6 +972,7 @@ async def mark_paid(
 @router.post("/invoices/{invoice_id}/reopen", response_model=InvoiceOut)
 async def reopen_rejected(
     invoice_id: uuid.UUID,
+    expected_version: Annotated[int, Query(ge=1)],
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
 ) -> InvoiceOut:
     """Return a scartato (SdI NS / rejected) invoice to draft to correct and
@@ -978,6 +982,7 @@ async def reopen_rejected(
         org_id=ctx.org_id,
         actor_id=ctx.user_id,
         invoice_id=invoice_id,
+        expected_version=expected_version,
     )
     return _inv_out(inv)
 
@@ -998,17 +1003,26 @@ async def ingest_receipt(
 
 
 # --- recycle bin (soft-delete) + archive: reversible visibility, any state ---
+#
+# Every transition takes the version the caller read, in the query: it is a
+# write to the invoice like any other, and two of them at once used to both
+# write the same version (task 74427926).
 
 
 @router.post("/invoices/{invoice_id}/trash", response_model=InvoiceOut)
 async def trash_invoice(
     invoice_id: uuid.UUID,
+    expected_version: Annotated[int, Query(ge=1)],
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
 ) -> InvoiceOut:
     """Move an invoice to the recycle bin (reversible). Allowed in any
     state; the document is kept, only hidden from the active list."""
     inv = await svc.soft_delete_invoice(
-        ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, invoice_id=invoice_id
+        ctx.session,
+        org_id=ctx.org_id,
+        actor_id=ctx.user_id,
+        invoice_id=invoice_id,
+        expected_version=expected_version,
     )
     return _inv_out(inv)
 
@@ -1016,10 +1030,15 @@ async def trash_invoice(
 @router.post("/invoices/{invoice_id}/restore", response_model=InvoiceOut)
 async def restore_invoice(
     invoice_id: uuid.UUID,
+    expected_version: Annotated[int, Query(ge=1)],
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
 ) -> InvoiceOut:
     inv = await svc.restore_invoice(
-        ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, invoice_id=invoice_id
+        ctx.session,
+        org_id=ctx.org_id,
+        actor_id=ctx.user_id,
+        invoice_id=invoice_id,
+        expected_version=expected_version,
     )
     return _inv_out(inv)
 
@@ -1027,6 +1046,7 @@ async def restore_invoice(
 @router.post("/invoices/{invoice_id}/archive", response_model=InvoiceOut)
 async def archive_invoice(
     invoice_id: uuid.UUID,
+    expected_version: Annotated[int, Query(ge=1)],
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
 ) -> InvoiceOut:
     inv = await svc.archive_invoice(
@@ -1034,6 +1054,7 @@ async def archive_invoice(
         org_id=ctx.org_id,
         actor_id=ctx.user_id,
         invoice_id=invoice_id,
+        expected_version=expected_version,
         archived=True,
     )
     return _inv_out(inv)
@@ -1042,6 +1063,7 @@ async def archive_invoice(
 @router.post("/invoices/{invoice_id}/unarchive", response_model=InvoiceOut)
 async def unarchive_invoice(
     invoice_id: uuid.UUID,
+    expected_version: Annotated[int, Query(ge=1)],
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
 ) -> InvoiceOut:
     inv = await svc.archive_invoice(
@@ -1049,6 +1071,7 @@ async def unarchive_invoice(
         org_id=ctx.org_id,
         actor_id=ctx.user_id,
         invoice_id=invoice_id,
+        expected_version=expected_version,
         archived=False,
     )
     return _inv_out(inv)

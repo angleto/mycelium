@@ -400,7 +400,8 @@ class _LinkedDrafts(NamedTuple):
     shadow_drafts: frozenset[uuid.UUID]
     #: Drafts on which nothing has been spent yet: no fiscal number, no file
     #: name, no frozen XML. Those three being NULL is what makes a document
-    #: safe to delete and re-derive.
+    #: safe to delete and re-derive. And nobody has changed it since the
+    #: connector composed it: recomposing would destroy that edit unseen.
     recomposable_drafts: frozenset[uuid.UUID]
 
 
@@ -421,14 +422,22 @@ async def _draft_invoice_ids(
     found = (
         await ctx.session.execute(
             select(
-                Invoice.id, Invoice.dry_run, Invoice.number, Invoice.nome_file, Invoice.xml
+                Invoice.id,
+                Invoice.dry_run,
+                Invoice.number,
+                Invoice.nome_file,
+                Invoice.xml,
+                Invoice.version,
+                Invoice.composed_version,
             ).where(Invoice.id.in_(ids), Invoice.state == InvoiceState.draft)
         )
     ).all()
     return _LinkedDrafts(
         frozenset(r[0] for r in found),
         frozenset(r[0] for r in found if r[1]),
-        frozenset(r[0] for r in found if r[2] is None and r[3] is None and r[4] is None),
+        frozenset(
+            r[0] for r in found if r[2] is None and r[3] is None and r[4] is None and r[5] == r[6]
+        ),
     )
 
 
@@ -756,6 +765,9 @@ class AssignCustomerClientOut(BaseModel):
 
 class DiscardDryRunOut(BaseModel):
     discarded: int
+    #: Shadow documents somebody changed after the connector composed them:
+    #: kept, with their claims, still promotable.
+    kept: int
 
 
 @router.post(
@@ -808,10 +820,10 @@ async def discard_dry_run(
     """
     ensure_role(ctx.role, Role.owner)
     await _assert_in_issuer(ctx, issuer_profile_id, connector_id)
-    discarded = await svc.discard_dry_run(
+    outcome = await svc.discard_dry_run(
         ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, connector_id=connector_id
     )
-    return DiscardDryRunOut(discarded=discarded)
+    return DiscardDryRunOut(discarded=outcome.discarded, kept=outcome.kept)
 
 
 @router.post(
@@ -829,7 +841,9 @@ async def recompose_event(
 
     Owner-only: it deletes a document and re-arms an emission, which is the
     same weight as promoting or discarding a shadow run, not the weight of
-    reading the ledger. Refuses anything but an untouched draft.
+    reading the ledger. Refuses anything but an untouched draft, and a draft
+    somebody changed after the connector composed it
+    (``payment_connector.draft_edited``).
     """
     ensure_role(ctx.role, Role.owner)
     provider = await _assert_in_issuer(ctx, issuer_profile_id, connector_id)

@@ -64,7 +64,9 @@ async def test_mcp_invoicing() -> None:
     )
     # The write returns the version it produced, for the agent's next write.
     assert added["invoice_version"] == d["version"] + 1
-    tx = await transmit_invoice(token=token, org_id=org, invoice_id=d["id"])
+    tx = await transmit_invoice(
+        token=token, org_id=org, invoice_id=d["id"], expected_version=added["invoice_version"]
+    )
     assert tx["number"] == 1 and tx["state"] == "transmitted"
 
     note = await invoice_credit_note(token=token, org_id=org, parent_invoice_id=d["id"])

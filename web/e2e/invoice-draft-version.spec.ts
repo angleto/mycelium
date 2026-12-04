@@ -22,6 +22,7 @@ async function login(page: Page) {
 interface Seeded {
   id: string
   description: string
+  client: string
 }
 
 async function seedDraft(): Promise<Seeded> {
@@ -73,7 +74,7 @@ async function seedDraft(): Promise<Seeded> {
   })
   expect(line.ok(), await line.text()).toBe(true)
   await ctx.dispose()
-  return { id: inv.id, description }
+  return { id: inv.id, description, client: `Versione ${tag}` }
 }
 
 /** Another writer moves the invoice on, the way a second tab or an agent would. */
@@ -143,5 +144,63 @@ test('the invoice editor writes at the version it shows, and a stale write is re
   const { ctx, headers } = await authedApi({ 'X-Workspace-Role': 'owner' })
   const lines = await (await ctx.get(`/invoices/${seeded.id}/lines`, { headers })).json()
   expect(lines.map((l: { description: string }) => l.description)).toEqual([seeded.description])
+  await ctx.dispose()
+})
+
+test('Transmit from a view somebody else has moved on is refused, and nothing is filed', async ({
+  page,
+}) => {
+  // Task 74427926: a transition is a write like any other. Before, Transmit
+  // sent no version, and filed whatever the draft had become.
+  const seeded = await seedDraft()
+  await login(page)
+  await page.goto(`/invoices?id=${seeded.id}`)
+  const modal = page.locator('.modal__backdrop[role="dialog"]')
+  await expect(modal).toBeVisible({ timeout: 15_000 })
+
+  await writeElsewhere(seeded.id)
+  await modal.getByRole('button', { name: /^(Transmit|Trasmetti)$/ }).click()
+  await expect(modal.getByRole('alert')).toContainText(/changed elsewhere|modificata altrove/)
+
+  const { ctx, headers } = await authedApi({ 'X-Workspace-Role': 'owner' })
+  const now = await (await ctx.get(`/invoices/${seeded.id}`, { headers })).json()
+  expect(now.state).toBe('draft')
+  expect(now.number).toBeNull()
+  await ctx.dispose()
+})
+
+test('Cancelling "delete permanently" deletes nothing', async ({ page }) => {
+  // The request used to leave before the confirm dialog was answered: the
+  // action was handed an already-started request, so Cancel stopped nothing.
+  const seeded = await seedDraft()
+  {
+    const { ctx, headers } = await authedApi({ 'X-Workspace-Role': 'owner' })
+    const cur = await (await ctx.get(`/invoices/${seeded.id}`, { headers })).json()
+    const r = await ctx.post(`/invoices/${seeded.id}/trash`, {
+      headers,
+      params: { expected_version: cur.version },
+    })
+    expect(r.ok(), await r.text()).toBe(true)
+    await ctx.dispose()
+  }
+  await login(page)
+  await page.goto('/invoices')
+  await page.getByRole('button', { name: /^(Trash|Cestino)$/ }).click()
+  const row = page.locator('li').filter({ hasText: seeded.client })
+  await expect(row).toBeVisible({ timeout: 15_000 })
+
+  let asked = false
+  page.once('dialog', (d) => {
+    asked = true
+    void d.dismiss()
+  })
+  await row.getByRole('button', { name: /^(Delete permanently|Elimina definitivamente)$/ }).click()
+  await expect.poll(() => asked).toBe(true)
+  // Give a request that should not exist the time to land.
+  await page.waitForTimeout(1_000)
+
+  const { ctx, headers } = await authedApi({ 'X-Workspace-Role': 'owner' })
+  const bin = await (await ctx.get('/invoices', { headers, params: { view: 'trashed' } })).json()
+  expect(bin.map((i: { id: string }) => i.id)).toContain(seeded.id)
   await ctx.dispose()
 })

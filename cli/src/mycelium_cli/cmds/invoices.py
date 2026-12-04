@@ -169,11 +169,20 @@ def transmit(
     progressivo: str | None = typer.Option(
         None, "--progressivo", help="Override the file ProgressivoInvio (advanced)."
     ),
+    expected_version: int | None = typer.Option(
+        None,
+        "--expected-version",
+        help="The invoice version you reviewed; omit to read the current one first.",
+    ),
 ) -> None:
-    """Transmit a draft through the SdICoop channel; prints the IdentificativoSdI."""
+    """Transmit a draft through the SdICoop channel; prints the IdentificativoSdI.
+    A stale --expected-version is a 409 and nothing is sent (somebody changed
+    the draft: review it again)."""
     with client() as c:
         iid = resolve_id(c, invoice_id, endpoint="/invoices", kind="invoice")
-        body: dict[str, object] = {}
+        if expected_version is None:
+            expected_version = int(get_json(c.get(f"/invoices/{iid}"))["version"])
+        body: dict[str, object] = {"expected_version": expected_version}
         if progressivo:
             body["progressivo"] = progressivo
         inv = get_json(c.post(f"/invoices/{iid}/transmit", json=body))

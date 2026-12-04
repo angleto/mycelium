@@ -79,7 +79,8 @@ sent to SdI.
   typed change: the dialog reloads the current invoice. This is the same
   behaviour as tasks and notes, and the message tells them to redo it.
 
-What this does not cover:
+What this does not cover (the first two are closed by ADR-0093, the third by
+task 4553ce43):
 
 - The state transitions (`transmit`, `mark_paid`, trash, restore, archive)
   lock the row but take no version. Whoever transmits does not state which

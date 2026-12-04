@@ -1231,7 +1231,7 @@ async def test_discard_dry_run_is_owner_gated_and_reports_what_it_removed() -> N
         assert r.status_code == 200, r.text
         # Nothing was shadowed yet, so nothing is discarded -- and the call is
         # a clean no-op rather than an error, so it stays safe to repeat.
-        assert r.json() == {"discarded": 0}
+        assert r.json() == {"discarded": 0, "kept": 0}
 
         r = await c.post(
             f"/issuer-profiles/{uuid.uuid4()}/payment-connectors/{cid}/discard-dry-run",

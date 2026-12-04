@@ -138,7 +138,11 @@ async def test_t08_per_key_permission() -> None:
         )
         assert cn.status_code == 200 and cn.json()["document_type"] == "TD04"
         # ...but does NOT grant the generic transmit (no invoice:send).
-        t = await c.post(f"/api/v1/invoices/{parent}/transmit", headers=_h(cn_only, "t1"))
+        t = await c.post(
+            f"/api/v1/invoices/{parent}/transmit",
+            headers=_h(cn_only, "t1"),
+            params={"expected_version": r.json()["version"]},
+        )
         assert t.status_code == 403
 
 
@@ -256,10 +260,11 @@ async def test_t30_double_transmit_conflict() -> None:
     async with _client() as c:
         r = await c.post("/api/v1/invoices", headers=_h(key, "c30"), json=_compose_body(client))
         inv_id = r.json()["id"]
-        t1 = await c.post(f"/api/v1/invoices/{inv_id}/transmit", headers=_h(key, "t30a"))
+        v = {"expected_version": r.json()["version"]}
+        t1 = await c.post(f"/api/v1/invoices/{inv_id}/transmit", headers=_h(key, "t30a"), params=v)
         assert t1.status_code == 200 and t1.json()["state"] == "transmitted"
         # A second transmit (different idempotency key) hits the immutable state -> 409.
-        t2 = await c.post(f"/api/v1/invoices/{inv_id}/transmit", headers=_h(key, "t30b"))
+        t2 = await c.post(f"/api/v1/invoices/{inv_id}/transmit", headers=_h(key, "t30b"), params=v)
         assert t2.status_code == 409
 
 
@@ -354,7 +359,11 @@ async def test_t39_events_feed_reflects_state_changes() -> None:
         ev = (await c.get("/api/v1/events", headers=_h(key))).json()
         first = next(e for e in ev if e["invoice_id"] == inv_id)
         assert first["state"] == "draft"
-        t = await c.post(f"/api/v1/invoices/{inv_id}/transmit", headers=_h(key, "e2"))
+        t = await c.post(
+            f"/api/v1/invoices/{inv_id}/transmit",
+            headers=_h(key, "e2"),
+            params={"expected_version": r.json()["version"]},
+        )
         assert t.status_code == 200
         # Since the draft's updated_at, the transmitted state change surfaces.
         ev2 = (
@@ -524,14 +533,19 @@ async def test_t17g2_transmit_endpoint_same_key_resume() -> None:
         )
         assert r.status_code == 200
         inv_id = uuid.UUID(r.json()["id"])
+        v = {"expected_version": r.json()["version"]}
     set_channel_override(lambda: flaky)
     try:
         async with _client() as c:
-            r1 = await c.post(f"/api/v1/invoices/{inv_id}/transmit", headers=_h(key, "t17g2"))
+            r1 = await c.post(
+                f"/api/v1/invoices/{inv_id}/transmit", headers=_h(key, "t17g2"), params=v
+            )
             assert r1.status_code == 409
             assert r1.json()["code"] == "invoice.transmit_unconfirmed"
             await _expire_lease(org, user, inv_id)
-            r2 = await c.post(f"/api/v1/invoices/{inv_id}/transmit", headers=_h(key, "t17g2"))
+            r2 = await c.post(
+                f"/api/v1/invoices/{inv_id}/transmit", headers=_h(key, "t17g2"), params=v
+            )
             assert r2.status_code == 200
             assert uuid.UUID(r2.json()["id"]) == inv_id
             assert len(flaky.sent) == 2 and flaky.sent[0] == flaky.sent[1]

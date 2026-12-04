@@ -167,7 +167,15 @@ async def test_forfettario_draft_lines_causale_bollo_and_xml_preview() -> None:
         assert prev["number"] == "A-1"
 
         # Transmit freezes the same conformant document.
-        tx = await c.post(f"/invoices/{inv['id']}/transmit", headers=h, json={})
+        tx = await c.post(
+            f"/invoices/{inv['id']}/transmit",
+            headers=h,
+            json={
+                "expected_version": (await c.get(f"/invoices/{inv['id']}", headers=h)).json()[
+                    "version"
+                ]
+            },
+        )
         assert tx.status_code == 200
         body = tx.json()
         assert body["state"] == "transmitted"

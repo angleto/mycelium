@@ -207,7 +207,9 @@ async def test_a_stale_version_changes_nothing_on_any_of_the_four() -> None:
 
 async def test_a_transmitted_invoice_is_refused_as_not_a_draft() -> None:
     token, org, d, line, _user = await _draft_with_line()
-    tx = await transmit_invoice(token=token, org_id=org, invoice_id=d["id"])
+    tx = await transmit_invoice(
+        token=token, org_id=org, invoice_id=d["id"], expected_version=line["invoice_version"]
+    )
     with pytest.raises(ConflictError) as e:
         await delete_invoice_draft(
             token=token, org_id=org, invoice_id=d["id"], expected_version=tx["version"]

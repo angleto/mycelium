@@ -3165,6 +3165,9 @@ class InvoiceOut(BaseModel):
 
 
 class TransmitIn(BaseModel):
+    # The version the caller reviewed: what is filed is the document they
+    # saw, or nothing (409 with the current version).
+    expected_version: int = Field(ge=1)
     progressivo: str | None = None
 
 

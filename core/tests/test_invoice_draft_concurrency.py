@@ -231,7 +231,15 @@ async def test_a_write_to_a_sent_invoice_says_it_is_not_a_draft_whatever_the_ver
     iid, lid = await _draft(org, user)
     read, _ = await _read(org, user, iid)
     async with tenant_session(str(org), str(user)) as s:
-        await inv.transmit(s, org_id=org, actor_id=user, invoice_id=iid)
+        await inv.transmit(
+            s,
+            org_id=org,
+            actor_id=user,
+            invoice_id=iid,
+            expected_version=(
+                await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+            ).version,
+        )
     with pytest.raises(ConflictError) as caught:
         async with tenant_session(str(org), str(user)) as s:
             await _add_line(s, org, user, iid, lid, read.version)
@@ -294,7 +302,15 @@ async def test_a_line_write_racing_transmit_cannot_reach_the_sent_document(
 
     monkeypatch.setattr(inv, "tenant_checkpoint", held_checkpoint)
     async with tenant_session(str(org), str(user)) as s:
-        await inv.transmit(s, org_id=org, actor_id=user, invoice_id=iid)
+        await inv.transmit(
+            s,
+            org_id=org,
+            actor_id=user,
+            invoice_id=iid,
+            expected_version=(
+                await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+            ).version,
+        )
     result = await late["task"]
 
     assert isinstance(result, ConflictError), result
@@ -374,3 +390,153 @@ async def test_concurrent_writes_at_one_version_one_wins_the_rest_conflict() -> 
             )
         ).scalar_one()
     assert after.taxable == Decimal(net).quantize(Decimal("0.01"))
+
+
+# --- the transitions are versioned writes too (task 74427926) -----------------
+
+
+async def _transmit(s, org, user, iid, v):  # type: ignore[no-untyped-def]
+    return await inv.transmit(s, org_id=org, actor_id=user, invoice_id=iid, expected_version=v)
+
+
+async def _mark_paid(s, org, user, iid, v):  # type: ignore[no-untyped-def]
+    return await inv.mark_paid(s, org_id=org, actor_id=user, invoice_id=iid, expected_version=v)
+
+
+async def _trash(s, org, user, iid, v):  # type: ignore[no-untyped-def]
+    return await inv.soft_delete_invoice(
+        s, org_id=org, actor_id=user, invoice_id=iid, expected_version=v
+    )
+
+
+async def _archive(s, org, user, iid, v):  # type: ignore[no-untyped-def]
+    return await inv.archive_invoice(
+        s, org_id=org, actor_id=user, invoice_id=iid, expected_version=v
+    )
+
+
+async def _restore(s, org, user, iid, v):  # type: ignore[no-untyped-def]
+    return await inv.restore_invoice(
+        s, org_id=org, actor_id=user, invoice_id=iid, expected_version=v
+    )
+
+
+async def _reopen(s, org, user, iid, v):  # type: ignore[no-untyped-def]
+    return await inv.reopen_rejected(
+        s, org_id=org, actor_id=user, invoice_id=iid, expected_version=v
+    )
+
+
+async def _into(org: uuid.UUID, user: uuid.UUID, iid: uuid.UUID, setup: str) -> None:
+    """Put the draft in the state the transition starts from. Raw SQL, as
+    the tenant: no service reaches "rejected" without SdI, and the count
+    proves the row was hit (as admin, RLS hid it and the update was a no-op)."""
+    sql = {
+        "trashed": "UPDATE invoices SET deleted_at = now() WHERE id = :i",
+        "rejected": "UPDATE invoices SET state = 'rejected', number = 1 WHERE id = :i",
+    }.get(setup)
+    if sql is None:
+        return
+    async with tenant_session(str(org), str(user)) as s:
+        res = await s.execute(text(sql), {"i": iid})
+        assert res.rowcount == 1
+
+
+TRANSITIONS = [
+    pytest.param(_transmit, "draft", id="transmit"),
+    pytest.param(_mark_paid, "draft", id="mark_paid"),
+    pytest.param(_trash, "draft", id="trash"),
+    pytest.param(_archive, "draft", id="archive"),
+    pytest.param(_restore, "trashed", id="restore"),
+    pytest.param(_reopen, "rejected", id="reopen"),
+]
+
+
+@pytest.mark.parametrize(("transition", "setup"), TRANSITIONS)
+async def test_a_transition_at_a_stale_version_changes_nothing(
+    transition: Callable[..., Awaitable[Any]], setup: str
+) -> None:
+    """Somebody moved the invoice after this caller read it. Before, every
+    transition went ahead regardless: a person pressing Transmit filed a line
+    they had never seen."""
+    org, user = await _org()
+    iid, lid = await _draft(org, user)
+    seen, _ = await _read(org, user, iid)
+    # The other writer: a line added after the read.
+    async with tenant_session(str(org), str(user)) as s:
+        await _add_line(s, org, user, iid, lid, seen.version)
+    await _into(org, user, iid, setup)
+    before, lines_before = await _read(org, user, iid)
+
+    async with tenant_session(str(org), str(user)) as s:
+        with pytest.raises(ConflictError) as e:
+            await transition(s, org, user, iid, seen.version)
+    assert e.value.code == MessageCode.CONFLICT_STALE_VERSION
+    assert e.value.params["current_version"] == before.version
+
+    after, lines_after = await _read(org, user, iid)
+    assert after.version == before.version
+    assert (after.state, after.number, after.xml) == (before.state, before.number, before.xml)
+    assert (after.payment_status, after.deleted_at, after.is_archived) == (
+        before.payment_status,
+        before.deleted_at,
+        before.is_archived,
+    )
+    assert len(lines_after) == len(lines_before)
+
+
+@pytest.mark.parametrize(("transition", "setup"), TRANSITIONS)
+async def test_a_transition_at_the_current_version_goes_through(
+    transition: Callable[..., Awaitable[Any]], setup: str
+) -> None:
+    org, user = await _org()
+    iid, _lid = await _draft(org, user)
+    await _into(org, user, iid, setup)
+    current, _ = await _read(org, user, iid)
+    async with tenant_session(str(org), str(user)) as s:
+        out = await transition(s, org, user, iid, current.version)
+    assert out.version > current.version
+
+
+async def test_two_transitions_from_one_read_do_not_both_land() -> None:
+    """Archive and trash from two views loaded at the same version. Before,
+    neither locked: both read N, both wrote N+1, and the second change
+    overwrote nothing visible while the version said only one had happened.
+    The first now holds the row until the second is seen waiting on it; the
+    second is then refused as stale."""
+    org, user = await _org()
+    iid, _lid = await _draft(org, user)
+    seen, _ = await _read(org, user, iid)
+
+    async def trash_late() -> Any:
+        try:
+            async with tenant_session(str(org), str(user)) as s2:
+                return await _trash(s2, org, user, iid, seen.version)
+        except Exception as exc:
+            return exc
+
+    async with tenant_session(str(org), str(user)) as first:
+        await _archive(first, org, user, iid, seen.version)
+        late = asyncio.create_task(trash_late())
+        await _until_waiting_on(await _pid(first), late)
+    result = await late
+    assert isinstance(result, ConflictError), result
+    assert result.code == MessageCode.CONFLICT_STALE_VERSION
+    after, _ = await _read(org, user, iid)
+    assert after.is_archived is True and after.deleted_at is None
+    assert after.version == seen.version + 1
+
+
+async def test_a_lock_does_not_revert_a_change_not_yet_flushed() -> None:
+    """The session does not autoflush, and the lock reloads the row. A change
+    set on the object just before a transition must survive the reload; the
+    payment connector's shadow flag did not."""
+    org, user = await _org()
+    iid, _lid = await _draft(org, user)
+    async with tenant_session(str(org), str(user)) as s:
+        row = await inv.get_invoice(s, org_id=org, invoice_id=iid)
+        row.notes = "set, not flushed"
+        await _archive(s, org, user, iid, row.version)
+    after, _ = await _read(org, user, iid)
+    assert after.notes == "set, not flushed"
+    assert after.is_archived is True

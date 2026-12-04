@@ -529,7 +529,17 @@ async def test_a_shadow_document_cannot_be_transmitted_by_any_caller() -> None:
         shadow = (await inv_svc.list_invoices(s, org_id=org_id, view="archived"))[0]
         assert shadow.dry_run is True
         with pytest.raises(DomainError) as err:
-            await inv_svc.transmit(s, org_id=org_id, actor_id=user_id, invoice_id=shadow.id)
+            await inv_svc.transmit(
+                s,
+                org_id=org_id,
+                actor_id=user_id,
+                invoice_id=shadow.id,
+                expected_version=(
+                    await inv_svc.get_invoice(
+                        s, org_id=org_id, invoice_id=shadow.id, include_deleted=True
+                    )
+                ).version,
+            )
         assert err.value.code is MessageCode.INVOICE_DRY_RUN_NOT_SENDABLE
 
     # After promotion it is an ordinary draft again, and the refusal lifts.
@@ -538,7 +548,17 @@ async def test_a_shadow_document_cannot_be_transmitted_by_any_caller() -> None:
             s, org_id=org_id, actor_id=user_id, connector_id=connector_id, invoice_id=shadow.id
         )
     async with tenant_session(str(org_id), str(user_id)) as s:
-        filed = await inv_svc.transmit(s, org_id=org_id, actor_id=user_id, invoice_id=shadow.id)
+        filed = await inv_svc.transmit(
+            s,
+            org_id=org_id,
+            actor_id=user_id,
+            invoice_id=shadow.id,
+            expected_version=(
+                await inv_svc.get_invoice(
+                    s, org_id=org_id, invoice_id=shadow.id, include_deleted=True
+                )
+            ).version,
+        )
         assert filed.state is InvoiceState.transmitted
         assert filed.number is not None, "the number is spent HERE, at the real filing"
 
