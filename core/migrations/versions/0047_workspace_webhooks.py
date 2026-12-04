@@ -1,4 +1,4 @@
-"""Signed webhooks for workspace events, beside the invoice ones (docs/adr/0089).
+"""Signed webhooks for workspace events, beside the invoice ones (docs/adr/0090).
 
 ``webhook_endpoints`` gains a ``scope``: ``invoices`` (bound to an issuer
 profile, as since ADR-0047) or ``workspace`` (no issuer profile; it receives
