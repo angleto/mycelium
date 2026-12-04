@@ -426,6 +426,12 @@ ROUTE_SCOPES: dict[tuple[str, str], object] = {
     ("POST", "/ingest-connectors/{connector_id}/revoke"): HUMAN_ONLY,
     ("GET", "/ingest-connectors/{connector_id}/oauth-grants"): HUMAN_ONLY,
     ("POST", "/ingest-connectors/{connector_id}/oauth-grants/{grant_id}/revoke"): HUMAN_ONLY,
+    # --- mcp_connections (ADR-0095): a credential at a third party, people only ---
+    ("GET", "/mcp-connections"): HUMAN_ONLY,
+    ("POST", "/mcp-connections"): HUMAN_ONLY,
+    ("GET", "/mcp-connections/{connection_id}"): HUMAN_ONLY,
+    ("POST", "/mcp-connections/{connection_id}/consent"): HUMAN_ONLY,
+    ("POST", "/mcp-connections/{connection_id}/disconnect"): HUMAN_ONLY,
     # --- llm_provider ---
     ("GET", "/llm-provider"): HUMAN_ONLY,
     ("PUT", "/llm-provider"): HUMAN_ONLY,
@@ -562,6 +568,8 @@ ROUTE_SCOPES: dict[tuple[str, str], object] = {
     # --- oauth_google ---
     ("GET", "/oauth/google/callback"): PUBLIC,
     ("GET", "/oauth/google/start"): HUMAN_ONLY,
+    # --- mcp_connections callback: signed single-use state, metered per origin ---
+    ("GET", "/oauth/mcp/callback"): PUBLIC,
     # --- public_invoices ---
     ("GET", "/api/v1/events"): "invoices:read",
     ("GET", "/api/v1/invoices"): "invoices:read",

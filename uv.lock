@@ -1735,6 +1735,7 @@ dependencies = [
     { name = "httpx" },
     { name = "lxml" },
     { name = "markdown-it-py" },
+    { name = "mcp" },
     { name = "pgvector" },
     { name = "psycopg", extra = ["binary"] },
     { name = "pydantic" },
@@ -1773,6 +1774,7 @@ requires-dist = [
     { name = "leidenalg", marker = "extra == 'clustering'", specifier = ">=0.10" },
     { name = "lxml", specifier = ">=5" },
     { name = "markdown-it-py", specifier = ">=3" },
+    { name = "mcp", specifier = ">=1.27" },
     { name = "pgvector", specifier = ">=0.3" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2" },
     { name = "pydantic", specifier = ">=2.8" },
@@ -1793,15 +1795,11 @@ name = "mycelium-mcp"
 version = "0.0.0"
 source = { editable = "mcp" }
 dependencies = [
-    { name = "mcp" },
     { name = "mycelium-core" },
 ]
 
 [package.metadata]
-requires-dist = [
-    { name = "mcp", specifier = ">=1.2" },
-    { name = "mycelium-core", editable = "core" },
-]
+requires-dist = [{ name = "mycelium-core", editable = "core" }]
 
 [[package]]
 name = "mycelium-sdi-inbound"

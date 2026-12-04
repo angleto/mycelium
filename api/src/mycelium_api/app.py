@@ -49,6 +49,7 @@ from mycelium_api.routers import (
     kg,
     llm_provider,
     lookup,
+    mcp_connections,
     memory,
     memory_channels,
     mfa,
@@ -480,6 +481,7 @@ def create_app() -> FastAPI:
     app.include_router(capabilities.router)
     app.include_router(invoices.router)
     app.include_router(ingest.router)
+    app.include_router(mcp_connections.router)
     app.include_router(issuer_api_keys.router)
     app.include_router(webhook_endpoints.router)
     app.include_router(workspace_webhooks.router)

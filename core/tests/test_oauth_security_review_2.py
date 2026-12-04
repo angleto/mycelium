@@ -20,7 +20,7 @@ import httpx
 import pytest
 from tests_helpers import streamed_response
 
-from mycelium_core import public_origin
+from mycelium_core import outbound_http, public_origin
 from mycelium_core.config import Settings
 from mycelium_core.oauth import cimd
 from mycelium_core.oauth.origin import origin_bucket
@@ -171,7 +171,7 @@ async def test_hung_lookups_hold_capacity_until_their_threads_end(
     ["::ffff:0:a9fe:a9fe", "::ffff:0:7f00:1", "::ffff:0:808:808", "fec0::1", "fec0:1::5"],
 )
 def test_translated_and_site_local_addresses_are_refused(address: str) -> None:
-    assert cimd._is_global(address) is False
+    assert outbound_http.is_global_address(address) is False
 
 
 async def test_a_siit_answer_is_never_connected_to() -> None:

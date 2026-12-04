@@ -4,8 +4,9 @@ version = "0.0.0"
 description = "Mycelium MCP server: adapter sottile su mycelium-core, pari ad api/"
 requires-python = ">=3.12"
 dependencies = [
+    # The MCP SDK comes with mycelium-core, which declares it once with its
+    # bound (core/pyproject.toml).
     "mycelium-core",
-    "mcp>=1.2",
 ]
 
 [build-system]

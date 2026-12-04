@@ -19,7 +19,7 @@ import httpx
 import pytest
 from tests_helpers import streamed_response
 
-from mycelium_core import public_origin
+from mycelium_core import outbound_http, public_origin
 from mycelium_core.oauth import cimd
 from mycelium_core.oauth.origin import origin_bucket
 from mycelium_core.oauth.redirects import RedirectPolicy, RedirectUriError, redirect_target
@@ -328,7 +328,7 @@ def test_the_challenge_header_value_is_quoted_safely() -> None:
     ],
 )
 def test_embedded_ipv4_is_checked_not_trusted(address: str, ok: bool) -> None:
-    assert cimd._is_global(address) is ok
+    assert outbound_http.is_global_address(address) is ok
 
 
 # ----- 8. PKCE verifier grammar --------------------------------------------------------

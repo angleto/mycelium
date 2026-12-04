@@ -8314,6 +8314,89 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/mcp-connections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Connections */
+        get: operations["list_connections_mcp_connections_get"];
+        put?: never;
+        /**
+         * Create Connection
+         * @description Discovers the server's authorization, registers Mycelium there and
+         *     returns the URL to send the browser to. The connection exists from here,
+         *     ``pending`` until the consent completes.
+         */
+        post: operations["create_connection_mcp_connections_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/mcp-connections/{connection_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Connection */
+        get: operations["get_connection_mcp_connections__connection_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/mcp-connections/{connection_id}/consent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restart Consent
+         * @description A new consent on the same connection. A grant that works keeps working
+         *     until the new consent replaces it.
+         */
+        post: operations["restart_consent_mcp_connections__connection_id__consent_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/mcp-connections/{connection_id}/disconnect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Disconnect
+         * @description Revokes at the server when it offers revocation and forgets every
+         *     secret. Idempotent; ``last_error`` is ``revocation_failed`` when the
+         *     server did not confirm.
+         */
+        post: operations["disconnect_mcp_connections__connection_id__disconnect_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/issuer-profiles/{issuer_profile_id}/api-keys": {
         parameters: {
             query?: never;
@@ -14550,6 +14633,75 @@ export interface components {
             /** Matches */
             matches: components["schemas"]["LookupMatchOut"][];
         };
+        /**
+         * McpConnectionConsentOut
+         * @description Where to send the person's browser to consent at the server.
+         */
+        McpConnectionConsentOut: {
+            connection: components["schemas"]["McpConnectionOut"];
+            /** Authorize Url */
+            authorize_url: string;
+        };
+        /**
+         * McpConnectionCreateIn
+         * @description A remote MCP server to connect (docs/adr/0095). ``server_url`` is its
+         *     MCP endpoint, an https URL; the rest is discovered from it.
+         */
+        McpConnectionCreateIn: {
+            /** Name */
+            name: string;
+            /** Server Url */
+            server_url: string;
+        };
+        /**
+         * McpConnectionOut
+         * @description A remote MCP server its owner connected Mycelium to. Never a token, a
+         *     secret or a verifier. ``status``: ``pending`` (registered, waiting for the
+         *     first consent), ``active``, ``reconsent_required`` (only a new consent
+         *     restores it; ``last_error`` says why), ``revoked`` (disconnected).
+         *     ``awaiting_consent`` is true while a consent started here can still
+         *     complete.
+         */
+        McpConnectionOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /** Server Url */
+            server_url: string;
+            status: components["schemas"]["McpConnectionStatus"];
+            /** Issuer */
+            issuer: string | null;
+            /** Scope */
+            scope: string | null;
+            /** Token Endpoint Auth Method */
+            token_endpoint_auth_method: string | null;
+            /** Client Secret Expires At */
+            client_secret_expires_at: string | null;
+            /** Awaiting Consent */
+            awaiting_consent: boolean;
+            /** Connected At */
+            connected_at: string | null;
+            /** Last Refreshed At */
+            last_refreshed_at: string | null;
+            /** Last Error */
+            last_error: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Version */
+            version: number;
+        };
+        /**
+         * McpConnectionStatus
+         * @enum {string}
+         */
+        McpConnectionStatus: "pending" | "active" | "reconsent_required" | "revoked";
         /**
          * MeOut
          * @description Canonical identity for the SPA (hydrated on load). is_admin is
@@ -37230,6 +37382,186 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["IngestOAuthGrantOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_connections_mcp_connections_get: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpConnectionOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_connection_mcp_connections_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["McpConnectionCreateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpConnectionConsentOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_connection_mcp_connections__connection_id__get: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path: {
+                connection_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpConnectionOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    restart_consent_mcp_connections__connection_id__consent_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path: {
+                connection_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpConnectionConsentOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    disconnect_mcp_connections__connection_id__disconnect_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path: {
+                connection_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpConnectionOut"];
                 };
             };
             /** @description Validation Error */

@@ -28,6 +28,7 @@ from mycelium_core.models.invoice import (
     PaymentStatus,
     SdiStatus,
 )
+from mycelium_core.models.mcp_connection import McpConnectionStatus
 from mycelium_core.models.note import NoteKind, TurnRole
 from mycelium_core.models.notification import (
     NotificationChannelKind,
@@ -4029,6 +4030,47 @@ class IngestConnectorOut(BaseModel):
 class IngestConnectorCreateOut(IngestConnectorOut):
     #: The key. Sent once, at create and at rotate: copy it now.
     raw: str
+
+
+class McpConnectionCreateIn(BaseModel):
+    """A remote MCP server to connect (docs/adr/0095). ``server_url`` is its
+    MCP endpoint, an https URL; the rest is discovered from it."""
+
+    name: str = Field(min_length=1, max_length=120)
+    server_url: str = Field(min_length=1, max_length=2048)
+
+
+class McpConnectionOut(BaseModel):
+    """A remote MCP server its owner connected Mycelium to. Never a token, a
+    secret or a verifier. ``status``: ``pending`` (registered, waiting for the
+    first consent), ``active``, ``reconsent_required`` (only a new consent
+    restores it; ``last_error`` says why), ``revoked`` (disconnected).
+    ``awaiting_consent`` is true while a consent started here can still
+    complete."""
+
+    id: uuid.UUID
+    name: str
+    server_url: str
+    status: McpConnectionStatus
+    issuer: str | None
+    scope: str | None
+    #: ``none`` for a public client (PKCE only), else how the client
+    #: authenticates; ``client_secret_expires_at`` then says until when.
+    token_endpoint_auth_method: str | None
+    client_secret_expires_at: datetime.datetime | None
+    awaiting_consent: bool
+    connected_at: datetime.datetime | None
+    last_refreshed_at: datetime.datetime | None
+    last_error: str | None
+    created_at: datetime.datetime
+    version: int
+
+
+class McpConnectionConsentOut(BaseModel):
+    """Where to send the person's browser to consent at the server."""
+
+    connection: McpConnectionOut
+    authorize_url: str
 
 
 class IngestOAuthGrantOut(BaseModel):

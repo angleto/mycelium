@@ -288,6 +288,14 @@ class MessageCode(enum.StrEnum):
     OAUTH_REFRESH_FAILED = "oauth.refresh_failed"
     GOOGLE_CALENDAR_SUBSCRIPTION_NOT_FOUND = "google_calendar.subscription_not_found"
     GOOGLE_CALENDAR_API_ERROR = "google_calendar.api_error"
+    MCP_CONNECTION_NOT_FOUND = "mcp_connection.not_found"
+    MCP_CONNECTION_REVOKED = "mcp_connection.revoked"
+    MCP_SERVER_URL_INVALID = "mcp_connection.server_url_invalid"
+    MCP_SERVER_UNREACHABLE = "mcp_connection.server_unreachable"
+    MCP_AUTHORIZATION_UNSUPPORTED = "mcp_connection.authorization_unsupported"
+    MCP_REGISTRATION_FAILED = "mcp_connection.registration_failed"
+    MCP_RECONSENT_REQUIRED = "mcp_connection.reconsent_required"
+    MCP_TOO_MANY_PENDING = "mcp_connection.too_many_pending"
     TELEGRAM_NOT_CONFIGURED = "telegram.not_configured"
     TELEGRAM_WEBHOOK_FORBIDDEN = "telegram.webhook_forbidden"
     # Bot webhook replies (ADR-0026 P4 / ADR-0017): Mycelium-generated bot
@@ -951,6 +959,29 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "Google Calendar subscription not found"
         ),
         MessageCode.GOOGLE_CALENDAR_API_ERROR: ("Google Calendar API error: {detail}"),
+        MessageCode.MCP_CONNECTION_NOT_FOUND: "External MCP connection not found",
+        MessageCode.MCP_CONNECTION_REVOKED: (
+            "This connection was disconnected: connect the server again as a new source"
+        ),
+        MessageCode.MCP_SERVER_URL_INVALID: (
+            "The server address must be an https URL with a host, no credentials and no fragment"
+        ),
+        MessageCode.MCP_SERVER_UNREACHABLE: (
+            "The MCP server or its authorization server could not be reached, or answered"
+            " something this server cannot use"
+        ),
+        MessageCode.MCP_AUTHORIZATION_UNSUPPORTED: (
+            "The server's authorization does not offer what this connection needs: {detail}"
+        ),
+        MessageCode.MCP_REGISTRATION_FAILED: (
+            "The authorization server refused to register Mycelium as a client"
+        ),
+        MessageCode.MCP_RECONSENT_REQUIRED: (
+            "The server no longer accepts this connection's authorization: connect it again"
+        ),
+        MessageCode.MCP_TOO_MANY_PENDING: (
+            "Too many connections waiting for consent: finish or wait for the ones you started"
+        ),
         MessageCode.TELEGRAM_NOT_CONFIGURED: ("Telegram bot is not configured on this instance"),
         MessageCode.TELEGRAM_WEBHOOK_FORBIDDEN: "Forbidden webhook caller",
         MessageCode.TELEGRAM_HELP: (
