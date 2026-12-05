@@ -67,9 +67,13 @@ from typing import Literal
 from markdown_it.token import Token
 
 from mycelium_core.services.md_anchor import (
+    SourceMap,
+    inline_source_maps,
     normalise_line_endings,
     parse,
     rendered_source_spans,
+    skip_line_indent,
+    text_char_source,
 )
 
 Syntax = Literal["at", "mention", "chip", "bare"]
@@ -147,54 +151,23 @@ class _Found:
     end: int
 
 
-def _line_offsets(body: str) -> list[int]:
-    offs = [0]
-    for i, ch in enumerate(body):
-        if ch == "\n":
-            offs.append(i + 1)
-    return offs
-
-
-def _inline_base(body: str, line_off: list[int], tok: Token) -> int:
-    """Source offset of an inline token's ``content`` (block markers such as
-    ``# ``, ``> ``, ``- `` are stripped from it by the parser). Same
-    recovery as ``md_anchor._base_for_inline``."""
-    m = tok.map
-    if not m:
-        idx = body.find(tok.content)
-        return idx if idx >= 0 else 0
-    line_start = line_off[m[0]] if m[0] < len(line_off) else 0
-    line_end = line_off[m[1]] if m[1] < len(line_off) else len(body)
-    idx = body.find(tok.content, line_start, line_end)
-    return idx if idx >= 0 else line_start
-
-
 def _text_offsets(content: str, cursor: int, text: str) -> tuple[list[int], int]:
-    """Source offsets (relative to ``content``) of each character of a text
-    token, honouring backslash escapes, and the cursor after it. Mirrors the
-    text branch of ``md_anchor._render_inline``."""
+    """Content offsets of each character of a text token, and the cursor
+    after it, by the same reading as ``md_anchor._render_inline``."""
     out: list[int] = []
     c = cursor
-    n = len(content)
     for char in text:
-        if c < n and content[c] == "\\" and c + 1 < n and content[c + 1] == char:
-            out.append(c + 1)
-            c += 2
-        elif c < n and content[c] == char:
-            out.append(c)
-            c += 1
-        else:
-            out.append(min(c, n))
-            c = min(c + 1, n)
+        s0, c = text_char_source(content, c, char)
+        out.append(s0)
     return out, c
 
 
-def _bare_in_text(text: str, offsets: list[int], base: int) -> Iterator[_Found]:
+def _bare_in_text(text: str, offsets: list[int], src: SourceMap) -> Iterator[_Found]:
     masked = _URL_RE.sub(lambda m: "\x00" * len(m.group(0)), text)
     for m in _AT_RE.finditer(masked):
         # The written form includes the ``@``.
-        start = base + offsets[m.start()]
-        end = base + offsets[m.end() - 1] + 1
+        start = src.at(offsets[m.start()])
+        end = src.at(offsets[m.end() - 1]) + 1
         kind = m.group(1).lower() if m.group(1) else None
         code = m.group(2).lower()
         # A typed reference keeps its type in the token: it is part of what
@@ -208,17 +181,15 @@ def _bare_in_text(text: str, offsets: list[int], base: int) -> Iterator[_Found]:
     masked = _AT_ANY_RE.sub(lambda m: "\x00" * len(m.group(0)), masked)
     for m in _BARE_RE.finditer(masked):
         s, e = m.start(1), m.end(1)
-        start = base + offsets[s]
-        end = base + offsets[e - 1] + 1
+        start = src.at(offsets[s])
+        end = src.at(offsets[e - 1]) + 1
         yield _Found("bare", m.group(1).lower(), None, start, end)
 
 
-def _scan_inline(content: str, children: list[Token], base: int) -> Iterator[_Found]:
-    """Walk one block's inline children with a cursor into its source,
-    yielding the references it carries. The cursor discipline is
-    ``md_anchor._render_inline``'s; where it cannot be exact (an entity
-    decoded by the parser) the drift only affects the offsets of the bare
-    codes after it, which are hex and contain nothing to decode."""
+def _scan_inline(content: str, children: list[Token], src: SourceMap) -> Iterator[_Found]:
+    """Walk one block's inline children with a cursor into its content,
+    yielding the references it carries at their offsets in the body
+    (``src``). The cursor discipline is ``md_anchor._render_inline``'s."""
     c = 0
     n = len(content)
     link_depth = 0
@@ -229,7 +200,7 @@ def _scan_inline(content: str, children: list[Token], base: int) -> Iterator[_Fo
         if t == "text":
             offsets, c_after = _text_offsets(content, c, child.content)
             if link_depth == 0:
-                yield from _bare_in_text(child.content, offsets, base)
+                yield from _bare_in_text(child.content, offsets, src)
             c = c_after
         elif t == "code_inline":
             mk = child.markup or "`"
@@ -243,7 +214,7 @@ def _scan_inline(content: str, children: list[Token], base: int) -> Iterator[_Fo
             # A chip inside a link label is still a chip: both web
             # recognisers decorate inline code wherever it sits.
             if _CHIP_RE.match(code):
-                yield _Found("chip", code.lower(), None, base + o_start, base + end)
+                yield _Found("chip", code.lower(), None, src.at(o_start), src.end(end))
             c = end
         elif t == "link_open":
             if link_depth == 0:
@@ -269,11 +240,13 @@ def _scan_inline(content: str, children: list[Token], base: int) -> Iterator[_Fo
                 m = _MENTION_HREF_RE.match(link_href.strip())
                 if m is not None:
                     kind: MentionKind = m.group(1).lower()  # type: ignore[assignment]
-                    yield _Found("mention", m.group(2).lower(), kind, base + link_start, base + c)
+                    yield _Found(
+                        "mention", m.group(2).lower(), kind, src.at(link_start), src.end(c)
+                    )
                 link_href = None
         elif t == "softbreak" or t == "hardbreak":
             nl = content.find("\n", c)
-            c = (nl + 1) if nl >= 0 else c
+            c = skip_line_indent(content, nl + 1) if nl >= 0 else c
         elif t == "image":
             par = content.find(")", c)
             c = (par + 1) if par >= 0 else n
@@ -329,13 +302,11 @@ def extract_references(body: str) -> list[Reference]:
     if not norm:
         return []
     tokens = parse(norm)
-    line_off = _line_offsets(norm)
+    maps = inline_source_maps(norm, tokens)
     found: list[_Found] = []
-    for tok in tokens:
-        if tok.type != "inline":
-            continue
-        base = _inline_base(norm, line_off, tok)
-        found.extend(_scan_inline(tok.content, tok.children or [], base))
+    for i, src in maps.items():
+        tok = tokens[i]
+        found.extend(_scan_inline(tok.content, tok.children or [], src))
     if not found:
         return []
     # Reading order by where the written form starts: a mention whose label
