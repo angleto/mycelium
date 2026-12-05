@@ -3239,7 +3239,7 @@ button.btn--danger:hover {
   margin-bottom: var(--sp-2);
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: var(--radius-6, 6px);
+  border-radius: var(--radius-8);
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.15);
   white-space: nowrap;
   visibility: hidden;
