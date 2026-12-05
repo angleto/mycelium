@@ -1,12 +1,22 @@
 import { WidgetType, type EditorView } from '@codemirror/view'
 import { createRoot, type Root } from 'react-dom/client'
 import { createElement, type ReactNode } from 'react'
+import Markdown, { type Components } from 'react-markdown'
 import katex from 'katex'
 import 'katex/dist/katex.min.css'
 import i18n from '../../i18n'
 import { Mermaid } from '../../components/Mermaid'
 import { AttachmentImage } from './AttachmentImage'
 import type { ImageUploadParent } from '../imageUpload'
+import { readViewRehypePlugins, readViewRemarkPlugins } from '../readViewPlugins'
+
+// A link inside a rendered table opens in a new tab, as in the read view: a
+// plain navigation would leave the editor with whatever was being written.
+const tableComponents: Components = {
+  a({ href, children }) {
+    return createElement('a', { href, target: '_blank', rel: 'noopener noreferrer' }, children)
+  },
+}
 
 // The block widgets the live-preview layer puts in place of a construct's
 // source: a rendered diagram, a typeset formula, a real table.
@@ -319,61 +329,45 @@ export function rowAlignments(delim: string): ('left' | 'center' | 'right' | nul
   })
 }
 
-/** A GFM table, as a table. Built from the source directly rather than
- *  through the markdown renderer: the cells hold inline markup that this
- *  layer does not resolve, and showing it as text is honest -- clicking in
- *  gives the source anyway. */
-export class TableWidget extends WidgetType {
-  readonly source: string
+/** A GFM table, as the reader draws it.
+ *
+ *  The cells hold inline markup: emphasis, code, links and `$…$` formulas.
+ *  A first version wrote each cell with `textContent`, on the argument that
+ *  showing the markup was honest because clicking in gives the source anyway.
+ *  In practice a table of formulas read as a wall of `$(a,b) \in D$` and
+ *  `**Regge**` in the visual mode while the read view typeset them, and the
+ *  editor is where notes are read most.
+ *
+ *  So the table goes through the read view's own parser and plugin lists
+ *  (readViewPlugins.ts), not through a second inline renderer written for
+ *  the editor: what counts as a formula or a pipe escape is then the same in
+ *  both views by construction, which is what inlineMath.test.ts holds the
+ *  rest of the editor to. Raw HTML stays disabled and react-markdown's URL
+ *  filter stays on, as in the read view. It renders in its own React root,
+ *  as the diagram and the image do. What it does not carry is the read
+ *  view's router: an id in backticks stays code here instead of becoming a
+ *  mention chip. */
+export class TableWidget extends ReactWidget {
+  protected className = 'cm-md-widget cm-md-table'
+  readonly key: string
 
   constructor(source: string) {
     super()
-    this.source = source
+    this.key = source
   }
 
-  eq(other: WidgetType): boolean {
-    return other instanceof TableWidget && other.source === this.source
-  }
-
-  toDOM(view: EditorView): HTMLElement {
-    const dom = document.createElement('div')
-    dom.className = 'cm-md-widget cm-md-table'
-    dom.contentEditable = 'false'
-    const lines = this.source.split('\n')
-    const table = document.createElement('table')
-    const align = lines.length > 1 ? rowAlignments(lines[1]) : []
-    const head = document.createElement('thead')
-    const headRow = document.createElement('tr')
-    splitRow(lines[0] ?? '').forEach((cell, i) => {
-      const th = document.createElement('th')
-      th.textContent = cell
-      if (align[i]) th.style.textAlign = align[i] as string
-      headRow.append(th)
-    })
-    head.append(headRow)
-    table.append(head)
-    const body = document.createElement('tbody')
-    for (const line of lines.slice(2)) {
-      const tr = document.createElement('tr')
-      splitRow(line).forEach((cell, i) => {
-        const td = document.createElement('td')
-        td.textContent = cell
-        if (align[i]) td.style.textAlign = align[i] as string
-        tr.append(td)
-      })
-      body.append(tr)
-    }
-    table.append(body)
-    dom.append(table)
-    revealOnClick(dom, view)
-    return dom
-  }
-
-  ignoreEvent(): boolean {
-    return true
+  protected render(): ReactNode {
+    return createElement(
+      Markdown,
+      {
+        remarkPlugins: readViewRemarkPlugins,
+        rehypePlugins: readViewRehypePlugins,
+        components: tableComponents,
+      },
+      this.key,
+    )
   }
 }
-
 
 /**
  * An `![alt](src "title")` embed, as the image.
