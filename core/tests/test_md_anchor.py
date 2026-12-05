@@ -167,3 +167,56 @@ def test_splice_never_corrupts_on_unmodellable_input() -> None:
         if out is not None:
             head, _, tail = md_anchor.render_text(body).partition(original)
             assert md_anchor.render_text(out) == head + "Z" + tail
+
+
+# --------------------------------------------------------------------------
+# The source map holds on every line of a block. markdown-it takes a block's
+# markers off each line of its content, so a map recovered from the content
+# alone is off on every line but the first, and a suggestion there went
+# STALE (refused) although its quote was unique.
+# --------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    ("body", "original", "prefix", "expected"),
+    [
+        (
+            "1. primo rigo\n   il contenuto della scheda\n",
+            "contenuto",
+            None,
+            "1. primo rigo\n   il NUOVO della scheda\n",
+        ),
+        ("> uno\n> due tre\n", "tre", None, "> uno\n> due NUOVO\n"),
+        ("- a\n  - b\n    c d\n", "d", None, "- a\n  - b\n    c NUOVO\n"),
+        ("a &amp; b fine\n", "fine", None, "a &amp; b NUOVO\n"),
+        (
+            "| x | y |\n| --- | --- |\n| uguale | uguale |\n",
+            "uguale",
+            "uguale ",
+            "| x | y |\n| --- | --- |\n| uguale | NUOVO |\n",
+        ),
+        (
+            "- x\n\n  ```\n  uno\n  due\n  ```\n",
+            "due",
+            None,
+            "- x\n\n  ```\n  uno\n  NUOVO\n  ```\n",
+        ),
+    ],
+)
+def test_a_suggestion_applies_on_any_line_of_a_block(
+    body: str, original: str, prefix: str | None, expected: str
+) -> None:
+    assert _sp(body, original, "NUOVO", prefix=prefix) == expected
+
+
+def test_every_rendered_character_maps_to_its_own_source() -> None:
+    body = (
+        "1. uno **due**\n   tre &amp; `quattro`\n\n> cinque\n> sei\n\n"
+        "| a | b |\n| --- | --- |\n| x | x |\n\n    codice\n    indentato\n"
+    )
+    rendered, spans = md_anchor.rendered_source_spans(body)
+    for ch, (s, e) in zip(rendered, spans, strict=True):
+        if e > s:
+            src = body[s:e]
+            assert src == ch or (ch == " " and src == "\n") or (src, ch) == ("&amp;", "&"), (
+                ch,
+                src,
+            )

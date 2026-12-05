@@ -28,6 +28,7 @@ exactly degrade to STALE (a safe no-op), never to a corrupting splice.
 
 from __future__ import annotations
 
+import html
 import re
 from dataclasses import dataclass
 
@@ -212,15 +213,15 @@ _MARK_OPEN_CLOSE = {
 
 
 def _render_inline(
-    content: str, children: list[Token], base: int
+    content: str, children: list[Token], src: SourceMap
 ) -> tuple[list[_Char], list[_Region]]:
     """Render one block's inline ``content`` to ``_Char`` cells, mirroring
     ProseMirror textBetween: marks contribute only their text, links only
     their link-text, images/math nothing, softbreak a single space,
-    hardbreak nothing. ``base`` is the source offset of ``content`` within
-    the body. Where the cursor cannot be tracked exactly the cells drift;
-    the re-render gate in resolve_anchor turns any drift into a safe STALE,
-    never a corrupting splice.
+    hardbreak nothing. ``src`` maps ``content`` to the body. A cursor walks
+    ``content`` alongside the tokens; where it cannot be tracked exactly the
+    cells drift, and the re-render gate in resolve_anchor turns any drift
+    into a safe STALE, never a corrupting splice.
 
     Also returns the source spans of each inline RUN's paired delimiters
     (``**``/``*``/``~~`` for marks, ``[`` + ``](url)`` for links, the fence
@@ -247,67 +248,59 @@ def _render_inline(
         t = child.type
         if t == "text":
             for char in child.content:
-                if c < n and content[c] == "\\" and c + 1 < n and content[c + 1] == char:
-                    out.append(_Char(char, base + c, base + c + 2))
-                    c += 2
-                elif c < n and content[c] == char:
-                    out.append(_Char(char, base + c, base + c + 1))
-                    c += 1
-                else:
-                    # Drift (entity decode, smart punct): best effort.
-                    out.append(_Char(char, base + c, base + min(c + 1, n)))
-                    c = min(c + 1, n)
+                s0, c = text_char_source(content, c, char)
+                out.append(_Char(char, src.at(s0), src.end(c)))
         elif t in _MARK_OPEN_CLOSE:
             mk = child.markup or ""
             if t.endswith("_open"):
-                o_start = base + c
+                o_start = src.at(c)
                 skip(mk)
-                stack.append((o_start, base + c))
+                stack.append((o_start, src.end(c)))
             else:
-                cl_start = base + c
+                cl_start = src.at(c)
                 skip(mk)
                 if stack:
                     o0, o1 = stack.pop()
-                    regions.append(_Region(o0, o1, cl_start, base + c))
+                    regions.append(_Region(o0, o1, cl_start, src.end(c)))
         elif t == "code_inline":
             mk = child.markup or "`"
-            o_start = base + c
+            o_start = src.at(c)
             skip(mk)
-            o_end = base + c
+            o_end = src.end(c)
             close = content.find(mk, c)
             region_end = close if close >= 0 else n
             span = max(1, region_end - c)
             for k, char in enumerate(child.content):
-                off = c + min(k, span - 1)
-                out.append(_Char(char, base + off, base + off + 1))
+                off = src.at(c + min(k, span - 1))
+                out.append(_Char(char, off, off + 1))
             if close >= 0:
-                regions.append(_Region(o_start, o_end, base + close, base + close + len(mk)))
+                regions.append(_Region(o_start, o_end, src.at(close), src.end(close + len(mk))))
             c = (close + len(mk)) if close >= 0 else n
         elif t == "softbreak":
             nl = content.find("\n", c)
             pos = nl if nl >= 0 else c
-            out.append(_Char(" ", base + pos, base + pos + 1))
-            c = pos + 1
+            out.append(_Char(" ", src.at(pos), src.at(pos) + 1))
+            c = skip_line_indent(content, pos + 1)
         elif t == "hardbreak":
             nl = content.find("\n", c)
-            c = (nl + 1) if nl >= 0 else n
+            c = skip_line_indent(content, nl + 1) if nl >= 0 else n
         elif t == "link_open":
             idx = content.find("[", c)
             if idx >= 0:
-                stack.append((base + idx, base + idx + 1))
+                stack.append((src.at(idx), src.at(idx) + 1))
                 c = idx + 1
         elif t == "link_close":
             br = content.find("]", c)
             par = content.find(")", br if br >= 0 else c)
-            cl_start = base + (br if br >= 0 else c)
+            cl_start = src.at(br if br >= 0 else c)
             if par >= 0:
                 c = par + 1
-                cl_end = base + par + 1
+                cl_end = src.end(c)
             elif br >= 0:
                 c = br + 1
-                cl_end = base + br + 1
+                cl_end = src.end(c)
             else:
-                cl_end = base + c
+                cl_end = src.at(c)
             if stack:
                 o0, o1 = stack.pop()
                 regions.append(_Region(o0, o1, cl_start, cl_end))
@@ -323,19 +316,125 @@ def _render_inline(
     return out, regions
 
 
-def _base_for_inline(body: str, line_off: list[int], tok: Token) -> int:
-    """Source offset of an inline token's ``content``. markdown-it strips
-    block markers (``# ``, ``> ``, ``- ``, ``1. ``) from ``content``;
-    locating it inside the block's source lines recovers the marker width
-    so headings/lists/quotes map to true columns."""
-    m = tok.map
-    if not m:
-        idx = body.find(tok.content)
-        return idx if idx >= 0 else 0
-    line_start = line_off[m[0]] if m[0] < len(line_off) else 0
-    line_end = line_off[m[1]] if m[1] < len(line_off) else len(body)
-    idx = body.find(tok.content, line_start, line_end)
-    return idx if idx >= 0 else line_start
+_ENTITY_RE = re.compile(r"&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});")
+
+
+def text_char_source(content: str, c: int, char: str) -> tuple[int, int]:
+    """Where in ``content`` one character of a text token comes from, read
+    at cursor ``c``: the end of its source (the next cursor). A backslash
+    escape and a character reference (``&amp;``, ``&#35;``) are the source of
+    the one character they produce; anything else that does not match is a
+    drift of one character, which no construct of this configuration makes
+    (typographer and linkify are off)."""
+    n = len(content)
+    if c < n and content[c] == "\\" and c + 1 < n and content[c + 1] == char:
+        return c, c + 2
+    if c < n and content[c] == "&":
+        # Before the plain match: ``&amp;`` is one ``&``, not the first of
+        # five characters.
+        m = _ENTITY_RE.match(content, c)
+        if m is not None and html.unescape(m.group(0)) == char:
+            return c, m.end()
+    if c < n and content[c] == char:
+        return c, c + 1
+    return min(c, n), min(c + 1, n)
+
+
+def skip_line_indent(content: str, c: int) -> int:
+    """The cursor past the spaces and tabs that open a continuation line:
+    markdown-it's newline rule drops them, so no token carries them."""
+    n = len(content)
+    while c < n and content[c] in " \t":
+        c += 1
+    return c
+
+
+@dataclass(frozen=True)
+class SourceMap:
+    """Source offset of every character of a token's ``content``.
+
+    markdown-it builds the content of a block from its source lines with
+    the block's markers taken off each of them: the ``> `` of a quote, the
+    indentation of a list item's continuation lines or of an indented code
+    block, the whitespace trimmed at the two ends of a paragraph or a table
+    cell. Content and source therefore agree line by line and differ only
+    in where each line starts, so the map is built line by line, and it is
+    exact wherever the content line is a verbatim piece of its source line.
+    ``offsets`` has one entry per content character plus one for the end."""
+
+    offsets: list[int]
+
+    def at(self, i: int) -> int:
+        """Source offset of content position ``i``."""
+        return self.offsets[min(max(i, 0), len(self.offsets) - 1)]
+
+    def end(self, i: int) -> int:
+        """Source offset just past content position ``i - 1``: the exclusive
+        end of a span of content that ends at ``i``."""
+        return self.at(i - 1) + 1 if i > 0 else self.at(0)
+
+
+def source_map(
+    body: str, line_off: list[int], content: str, first_line: int, floor: int, *, cell: bool
+) -> SourceMap:
+    """The :class:`SourceMap` of ``content``, whose first line is source line
+    ``first_line`` of ``body`` (LF-normalised).
+
+    A content line is a suffix of its source line (the markers are a
+    prefix), up to whitespace trimmed at its end; a table cell is a piece of
+    its row, found from ``floor``, the end of what the previous token took,
+    so two cells with the same text map to their own places. A line that is
+    not found verbatim (a tab that markdown-it expanded into spaces) maps
+    from where it would start, which is the drift the callers' checks are
+    there for."""
+    offsets: list[int] = []
+    lines = content.split("\n")
+    last = len(line_off) - 1
+    for j, cl in enumerate(lines):
+        li = min(first_line + j, last)
+        ls = line_off[li]
+        le = line_off[li + 1] - 1 if li + 1 < len(line_off) else len(body)
+        lo = max(ls, floor) if j == 0 else ls
+        seg = body[ls:le]
+        idx = -1
+        if not cell:
+            for tail in (seg, seg.rstrip(" \t")):
+                if tail.endswith(cl) and ls + len(tail) - len(cl) >= lo:
+                    idx = ls + len(tail) - len(cl)
+                    break
+        if idx < 0:
+            idx = body.find(cl, lo, le)
+        if idx < 0:
+            idx = lo
+        offsets.extend(idx + k for k in range(len(cl)))
+        if j < len(lines) - 1:
+            offsets.append(max(idx + len(cl), min(le, len(body))))
+        else:
+            offsets.append(idx + len(cl))
+    return SourceMap(offsets)
+
+
+def inline_source_maps(body: str, tokens: list[Token]) -> dict[int, SourceMap]:
+    """The :class:`SourceMap` of every inline token, keyed by its index in
+    ``tokens``. Tokens come in source order, so each search starts where
+    the previous token ended."""
+    line_off = _line_offsets(body)
+    out: dict[int, SourceMap] = {}
+    floor = 0
+    prev = ""
+    for i, tok in enumerate(tokens):
+        if tok.type == "inline" and tok.map:
+            sm = source_map(
+                body, line_off, tok.content, tok.map[0], floor, cell=prev in ("th_open", "td_open")
+            )
+            out[i] = sm
+            floor = sm.offsets[-1]
+        elif tok.type == "inline":
+            idx = body.find(tok.content, floor)
+            base = idx if idx >= 0 else floor
+            out[i] = SourceMap([base + k for k in range(len(tok.content) + 1)])
+        prev = tok.type
+    return out
 
 
 def _render_with_map(body: str) -> tuple[str, list[_Char], list[_Region]]:
@@ -344,6 +443,7 @@ def _render_with_map(body: str) -> tuple[str, list[_Char], list[_Region]]:
     with a per-character source map and the inline-run delimiter spans."""
     tokens = _MD.parse(body)
     line_off = _line_offsets(body)
+    maps = inline_source_maps(body, tokens)
     chars: list[_Char] = []
     regions: list[_Region] = []
     # A block separator is owed only AFTER a block that actually produced
@@ -354,29 +454,32 @@ def _render_with_map(body: str) -> tuple[str, list[_Char], list[_Region]]:
     # or the next block emits a SECOND space where the editor's capture put
     # one, and every cross-figure suggestion then STALEs on accept.
     emitted = False
-    for tok in tokens:
+    floor = 0
+    for i, tok in enumerate(tokens):
         if tok.type == "inline":
-            base = _base_for_inline(body, line_off, tok)
+            src = maps[i]
+            floor = src.offsets[-1]
             if emitted:
-                chars.append(_Char(" ", base, base))
+                chars.append(_Char(" ", src.at(0), src.at(0)))
             before = len(chars)
-            cells, regs = _render_inline(tok.content, tok.children or [], base)
+            cells, regs = _render_inline(tok.content, tok.children or [], src)
             chars.extend(cells)
             regions.extend(regs)
             emitted = len(chars) > before
         elif tok.type in ("fence", "code_block"):
             # textBetween emits a code block's literal text (interior
             # newlines kept, trailing newline dropped) as one textblock.
+            # Its lines are its source lines less the block's indentation
+            # (and, for a fence, less the opening and closing fence lines).
             text = tok.content[:-1] if tok.content.endswith("\n") else tok.content
-            start = line_off[tok.map[0]] if tok.map and tok.map[0] < len(line_off) else 0
-            base = body.find(text, start) if text else start
-            if base < 0:
-                base = start
+            first = (tok.map[0] + (1 if tok.type == "fence" else 0)) if tok.map else 0
+            src = source_map(body, line_off, text, first, floor, cell=False)
+            floor = src.offsets[-1]
             if emitted:
-                chars.append(_Char(" ", base, base))
+                chars.append(_Char(" ", src.at(0), src.at(0)))
             before = len(chars)
             for k, ch in enumerate(text):
-                chars.append(_Char(ch, base + k, base + k + 1))
+                chars.append(_Char(ch, src.at(k), src.at(k) + 1))
             emitted = len(chars) > before
         # horizontal_rule / math_block and other non-text blocks: emit
         # nothing and NO separator (matches textBetween).
