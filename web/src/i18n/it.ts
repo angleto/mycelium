@@ -3159,6 +3159,13 @@ export const it: Catalog = {
       outcome: { ok: 'fatta', partial: 'alcune registrazioni non si sono potute leggere', failed: 'non riuscita' },
       counts: '{{created}} nuove, {{updated}} aggiornate, {{unchanged}} invariate, {{failed}} non lette',
       nextSync: 'prossima {{when}}',
+      replaces: 'Sostituisce',
+      replacesNone: 'niente: la fonte non è mai arrivata qui',
+      replacesHint:
+        'Se un tuo connettore ha ricevuto finora questa fonte (uno zap), sceglilo: quello che ha consegnato tiene la sua nota e non viene importato una seconda volta. Revocalo quando la prima sincronizzazione è fatta.',
+      adopted: '{{adopted}} già consegnate, tenute',
+      notAdopted: '{{count}} consegne non abbinate a una registrazione',
+      revokeReplaced: 'Sostituisce “{{name}}”: revocalo quando la prima sincronizzazione è fatta, altrimenti quello che consegna ancora può arrivare due volte.',
     },
   },
   externalSources: {

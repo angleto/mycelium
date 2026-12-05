@@ -312,12 +312,19 @@ async def create_pull(
     default_project_tag_id: uuid.UUID | None = None,
     default_tag_ids: Sequence[uuid.UUID] = (),
     unplaced_tag_ids: Sequence[uuid.UUID] = (),
+    takes_over_connector_id: uuid.UUID | None = None,
 ) -> IngestConnector:
     """A member creates a connector that reads, through ``adapter``, from an
     external source they connected (docs/adr/0097). It has no key: nobody
     delivers to it. It writes as its creator, the connection's owner; the
     connection is read under their own session, so a connection that is
-    someone else's is not found."""
+    someone else's is not found.
+
+    ``takes_over_connector_id`` names a push connector of the creator's that
+    has been delivering the same source (a zap): the sync binds what it
+    delivered to the recordings before writing anything, so nothing arrives
+    twice (decision 9). It must write as the same person, because the notes
+    it delivered become this connector's to update."""
     await require_role(session, org_id, actor_id, Role.member)
     if get_adapter(adapter) is None:
         raise UnprocessableError(MessageCode.INGEST_ADAPTER_UNKNOWN, adapter=adapter)
@@ -336,6 +343,23 @@ async def create_pull(
         await _validate_project(
             session, org_id=org_id, actor_id=actor_id, project_tag_id=default_project_tag_id
         )
+    if takes_over_connector_id is not None:
+        replaced = (
+            await session.execute(
+                select(IngestConnector).where(
+                    IngestConnector.id == takes_over_connector_id,
+                    IngestConnector.org_id == org_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if (
+            replaced is None
+            or replaced.mode != IngestConnectorMode.push.value
+            or replaced.revoked_at is not None
+            or replaced.acting_user_id != actor_id
+            or IngestKind.note.value not in replaced.accepted_kinds
+        ):
+            raise UnprocessableError(MessageCode.INGEST_TAKEOVER_INVALID)
     default_tags = await _validate_generic_tags(session, org_id=org_id, tag_ids=default_tag_ids)
     unplaced_tags = await _validate_generic_tags(session, org_id=org_id, tag_ids=unplaced_tag_ids)
     interval = SyncInterval(sync_interval)
@@ -351,6 +375,7 @@ async def create_pull(
         adapter=adapter,
         mcp_connection_id=conn.id,
         sync_interval=interval.value,
+        takes_over_connector_id=takes_over_connector_id,
         # The first read happens now, whatever the interval: a person who
         # just connected a source expects to see it arrive.
         sync_requested_at=_now(),

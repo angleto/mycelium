@@ -4,7 +4,9 @@
 // Pinned: a pull connector's row shows its last sync and offers "Sync now"
 // instead of a key to rotate; pressing it asks the server and says the sync
 // was requested. Creating one sends the person's active source, the adapter
-// and the interval to the pull route, never to the keyed one.
+// and the interval to the pull route, never to the keyed one. A live push
+// connector of the person's can be chosen as the one it replaces, and the row
+// then says to revoke it.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act } from 'react'
@@ -42,8 +44,27 @@ const pull = {
   last_sync_counts: { created: 2, updated: 1, unchanged: 4, failed: 1 },
 }
 
+const zap = {
+  ...pull,
+  id: 'c-zap',
+  name: 'Plaud via Zapier',
+  source: 'zapier',
+  mode: 'push',
+  prefix: 'myc_ingest_abc',
+  adapter: null,
+  mcp_connection_id: null,
+  sync_interval: null,
+  last_sync_at: null,
+  last_sync_outcome: null,
+  last_sync_error: null,
+  last_sync_counts: null,
+}
+const revokedZap = { ...zap, id: 'c-old', name: 'Old zap', revoked_at: '2026-11-01T00:00:00Z' }
+
+let rows: Record<string, unknown>[] = [pull]
+
 const GET = vi.fn((path: string) => {
-  if (path === '/ingest-connectors') return Promise.resolve({ data: [pull] })
+  if (path === '/ingest-connectors') return Promise.resolve({ data: rows })
   if (path === '/mcp-connections')
     return Promise.resolve({
       data: [
@@ -73,6 +94,7 @@ let host: HTMLDivElement
 let root: Root
 
 beforeEach(async () => {
+  rows = [pull]
   await i18n.changeLanguage('en')
   host = document.createElement('div')
   document.body.appendChild(host)
@@ -153,5 +175,56 @@ describe('IngestConnectors pull connector', () => {
       mcp_connection_id: 'm-1',
       sync_interval: 'hourly',
     })
+  })
+
+  it('replaces a live zap connector and says to revoke it', async () => {
+    rows = [zap, revokedZap]
+    await act(async () => {
+      root.render(<IngestConnectors />)
+    })
+    await settle()
+    await act(async () => {
+      button(i18n.t('ingestConnectors.create'))!.click()
+    })
+    const radios = host.querySelectorAll<HTMLInputElement>('input[name="ingest-mode"]')
+    await act(async () => {
+      radios[1].click()
+    })
+    const replaces = [...host.querySelectorAll('select')].find((x) =>
+      [...x.options].some((o) => o.value === 'c-zap'),
+    )!
+    expect([...replaces.options].map((o) => o.value)).toEqual(['', 'c-zap'])
+    await act(async () => {
+      replaces.value = 'c-zap'
+      replaces.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    const name = host.querySelector<HTMLInputElement>('form input:not([type])')!
+    await act(async () => {
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      set.call(name, 'Recorder')
+      name.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    rows = [
+      zap,
+      {
+        ...pull,
+        takes_over_connector_id: 'c-zap',
+        last_sync_counts: { created: 1, updated: 0, unchanged: 0, failed: 0, adopted: 5, not_adopted: 1 },
+      },
+    ]
+    await act(async () => {
+      button(i18n.t('ingestConnectors.confirmCreate'))!.click()
+    })
+    await settle()
+    const [path, opts] = POST.mock.calls[0] as unknown as [string, { body: Record<string, unknown> }]
+    expect(path).toBe('/ingest-connectors/pull')
+    expect(opts.body).toMatchObject({ takes_over_connector_id: 'c-zap' })
+
+    const text = host.textContent ?? ''
+    expect(text).toContain(
+      i18n.t('ingestConnectors.pull.revokeReplaced', { name: 'Plaud via Zapier' }),
+    )
+    expect(text).toContain(i18n.t('ingestConnectors.pull.adopted', { adopted: 5 }))
+    expect(text).toContain(i18n.t('ingestConnectors.pull.notAdopted', { count: 1 }))
   })
 })

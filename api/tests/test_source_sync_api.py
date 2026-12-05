@@ -153,3 +153,89 @@ async def test_a_pull_connector_on_someone_elses_connection_is_refused(
         )
         assert r.status_code == 422
         assert r.json()["code"] == "ingest_connector.source_not_active"
+
+
+async def test_a_pull_connector_takes_over_a_zap_over_http(fake: FakeMcpSourceServer) -> None:
+    """The switch from a zap as a person makes it: the zap delivered a
+    recording, the pull connector is created replacing the zap's connector,
+    the worker syncs, and the recording is still one note, now with audio."""
+    fake.add(FakeRecording("r1", "Standup", T0, 90_000, summary="## Summary\n\nAll good."))
+    async with _client() as c:
+        h, connection_id = await _connected(c, fake)
+        zap = (
+            await c.post("/ingest-connectors", headers=h, json={"name": "Zap", "source": "zapier"})
+        ).json()
+        delivered = await c.post(
+            "/api/v1/ingest",
+            headers={"Authorization": f"Bearer {zap['raw']}"},
+            json={
+                "kind": "note",
+                "external_ref": f"plaud:{int(T0.timestamp())}",
+                "title": "Standup",
+                "text": "From the zap.",
+                "note_kind": "voice",
+            },
+        )
+        assert delivered.status_code == 200, delivered.text
+        note_id = delivered.json()["target_id"]
+
+        made = await c.post(
+            "/ingest-connectors/pull",
+            headers=h,
+            json={
+                "name": "Recorder",
+                "adapter": "plaud",
+                "mcp_connection_id": connection_id,
+                "takes_over_connector_id": zap["id"],
+            },
+        )
+        assert made.status_code == 200, made.text
+        assert made.json()["takes_over_connector_id"] == zap["id"]
+        assert await worker.run_once() >= 1
+
+        [listed] = [
+            x
+            for x in (await c.get("/ingest-connectors", headers=h)).json()
+            if x["id"] == made.json()["id"]
+        ]
+        assert listed["last_sync_outcome"] == "ok", listed["last_sync_error"]
+        assert listed["last_sync_counts"]["adopted"] == 1
+        assert listed["last_sync_counts"]["created"] == 0
+        found = (await c.get("/notes", headers=h, params={"kind": "voice"})).json()["items"]
+        assert [n["id"] for n in found if n["title"] == "Standup"] == [note_id]
+
+
+async def test_takeover_of_a_connector_that_is_not_ones_live_push_is_refused(
+    fake: FakeMcpSourceServer,
+) -> None:
+    async with _client() as c:
+        h, connection_id = await _connected(c, fake)
+        other, _ = await _connected(c, fake)
+        theirs = (
+            await c.post("/ingest-connectors", headers=other, json={"name": "Z", "source": "z"})
+        ).json()
+        mine = (
+            await c.post("/ingest-connectors", headers=h, json={"name": "Z", "source": "z"})
+        ).json()
+        pull = (
+            await c.post(
+                "/ingest-connectors/pull",
+                headers=h,
+                json={"name": "P", "adapter": "plaud", "mcp_connection_id": connection_id},
+            )
+        ).json()
+        revoked = await c.post(f"/ingest-connectors/{mine['id']}/revoke", headers=h)
+        assert revoked.status_code == 200
+        for target in (theirs["id"], pull["id"], mine["id"]):
+            r = await c.post(
+                "/ingest-connectors/pull",
+                headers=h,
+                json={
+                    "name": "X",
+                    "adapter": "plaud",
+                    "mcp_connection_id": connection_id,
+                    "takes_over_connector_id": target,
+                },
+            )
+            assert r.status_code == 422, r.text
+            assert r.json()["code"] == "ingest_connector.takeover_invalid"

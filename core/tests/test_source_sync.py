@@ -38,9 +38,14 @@ from mycelium_core.models.note_part import NotePart
 from mycelium_core.models.note_tag import NoteTag
 from mycelium_core.models.tag import Tag, TagKind
 from mycelium_core.outbound_http import PublicOnlyTransport
-from mycelium_core.rekey_source_items import parse_start, rekey
 from mycelium_core.services import ingest_connectors as connectors
-from mycelium_core.services import mcp_connections, note_parts, source_sync, taxonomy
+from mycelium_core.services import (
+    mcp_connections,
+    note_parts,
+    source_sync,
+    source_takeover,
+    taxonomy,
+)
 from mycelium_core.services.auth import signup
 from mycelium_core.services.source_session import SourceNetwork
 
@@ -75,6 +80,8 @@ class World:
         self.user = user
         self.connection_id: uuid.UUID
         self.connector_id: uuid.UUID
+        #: The zap's notes, by the external_ref it delivered them with.
+        self.zapped: dict[str, uuid.UUID] = {}
 
     def session(self):  # type: ignore[no-untyped-def]
         return tenant_session(str(self.org), str(self.user))
@@ -140,8 +147,14 @@ class World:
 
 
 async def _world(
-    fake: FakeMcpSourceServer | None = None, *, interval: SyncInterval = SyncInterval.manual
+    fake: FakeMcpSourceServer | None = None,
+    *,
+    interval: SyncInterval = SyncInterval.manual,
+    zapped: list[str] | None = None,
 ) -> World:
+    """A person, their connection, and a pull connector. With ``zapped``, a
+    push connector first delivered those refs, and the pull connector is
+    created to take it over."""
     fake = fake or FakeMcpSourceServer()
     async with admin_session() as s:
         r = await signup(
@@ -166,6 +179,9 @@ async def _world(
         outcome = await mcp_connections.complete_consent(http, state=state, code=code, error=None)
     assert outcome is mcp_connections.ConsentOutcome.connected
     w.connection_id = start.connection.id
+    push_id = None
+    if zapped is not None:
+        push_id, w.zapped = await _zap_delivered(w, zapped)
     async with w.session() as s:
         row = await connectors.create_pull(
             s,
@@ -175,6 +191,7 @@ async def _world(
             adapter="plaud",
             mcp_connection_id=w.connection_id,
             sync_interval=interval,
+            takes_over_connector_id=push_id,
         )
         w.connector_id = row.id
     return w
@@ -626,7 +643,7 @@ async def test_a_pull_connector_needs_an_active_connection_of_ones_own() -> None
     assert err.value.code is MessageCode.INGEST_ADAPTER_UNKNOWN
 
 
-# --- switching from a zap: re-key -------------------------------------------------
+# --- switching from a zap: takeover -------------------------------------------------
 
 
 async def _zap_delivered(w: World, refs: list[str]) -> tuple[uuid.UUID, dict[str, uuid.UUID]]:
@@ -669,68 +686,112 @@ async def _org_notes(w: World) -> int:
         )
 
 
-async def test_rekey_dry_run_reports_and_apply_binds_without_duplicates(
+async def test_a_pull_connector_taking_over_a_zap_binds_its_notes_before_writing(
     store: FakeAttachmentStore,
 ) -> None:
-    # Seen failing first with the dry-run guard removed (``if not apply``):
-    # the dry run wrote the bindings.
-    w = await _world()
+    # Seen failing with the binding in ``_sync`` removed: the first sync wrote
+    # r1 and r2 a second time (created == 4, the org gained four notes).
+    fake = FakeMcpSourceServer()
     second = T0 + datetime.timedelta(hours=3)
-    w.fake.add(FakeRecording("r1", "One", T0, 60_000, transcript=_talk(2), summary=_summary()))
-    w.fake.add(FakeRecording("r2", "Two", second, 60_000, transcript=_talk(3), summary=_summary()))
+    fake.add(FakeRecording("r1", "One", T0, 60_000, transcript=_talk(2), summary=_summary()))
+    fake.add(FakeRecording("r2", "Two", second, 60_000, transcript=_talk(3), summary=_summary()))
     # Two recordings a second apart: a zap item between them is ambiguous.
-    w.fake.add(FakeRecording("r3", "Three", T0 + datetime.timedelta(days=2), 1000, audio=None))
-    w.fake.add(
+    fake.add(FakeRecording("r3", "Three", T0 + datetime.timedelta(days=2), 1000, audio=None))
+    fake.add(
         FakeRecording("r4", "Four", T0 + datetime.timedelta(days=2, seconds=1), 1000, audio=None)
     )
     epoch = str(int(T0.timestamp()))
     iso = second.isoformat().replace("+00:00", "Z")
     near_both = (T0 + datetime.timedelta(days=2, milliseconds=500)).isoformat()
-    push_id, zapped = await _zap_delivered(
-        w, [f"plaud:{epoch}", f"plaud:{iso}", f"plaud:{near_both}", "plaud:1999-01-01T00:00:00Z"]
-    )
-
-    kw = {
-        "org_id": w.org,
-        "user_id": w.user,
-        "push_connector_id": push_id,
-        "pull_connector_id": w.connector_id,
-        "network": _net(w.fake),
-    }
-    dry = await rekey(**kw)
-    assert sorted(b.source_id for b in dry.bound) == ["r1", "r2"]
-    assert dry.ambiguous == [f"plaud:{near_both}"]
-    assert dry.unmatched == ["plaud:1999-01-01T00:00:00Z"]
-    async with w.session() as s:
-        written = (
-            await s.execute(
-                select(func.count())
-                .select_from(IngestItem)
-                .where(IngestItem.connector_id == w.connector_id)
-            )
-        ).scalar_one()
-    assert written == 0
-
-    applied = await rekey(**kw, apply=True)
-    assert {b.source_id: b.note_id for b in applied.bound} == {
-        "r1": zapped[f"plaud:{epoch}"],
-        "r2": zapped[f"plaud:{iso}"],
-    }
+    gone = "plaud:1999-01-01T00:00:00Z"
+    w = await _world(fake, zapped=[f"plaud:{epoch}", f"plaud:{iso}", f"plaud:{near_both}", gone])
     before = await _org_notes(w)
+
     report = await w.sync()
+
+    assert report.takeover is not None
+    assert sorted(b.source_id for b in report.takeover.bind) == ["r1", "r2"]
+    assert report.takeover.ambiguous == [f"plaud:{near_both}"]
+    assert report.takeover.unmatched == [gone]
     # r3 and r4 are new; r1 and r2 are the zap's notes, given their audio.
     assert report.created == 2, report
     assert await _org_notes(w) == before + 2
-    note, parts = await w.note("r1")
-    assert note.id == zapped[f"plaud:{epoch}"]
-    assert note.audio_ref is not None
-    assert [p.body for p in parts] == ["From the zap."]
+    for ref, zap_ref in (("r1", f"plaud:{epoch}"), ("r2", f"plaud:{iso}")):
+        note, parts = await w.note(ref)
+        assert note.id == w.zapped[zap_ref]
+        assert note.audio_ref is not None
+        # Nothing is written over or beside the delivered text.
+        assert [p.body for p in parts] == ["From the zap."]
+    counts = (await w.connector()).last_sync_counts
+    assert counts is not None
+    assert counts["adopted"] == 2 and counts["not_adopted"] == 2
 
-    again = await rekey(**kw, apply=True)
-    assert again.bound == [] and len(again.already) == 2
+    again = await w.sync()
+    assert again.takeover is not None and again.takeover.bind == []
+    assert again.created == 0
+    assert await _org_notes(w) == before + 2
+
+
+async def test_a_section_the_source_changes_after_a_takeover_is_added_as_a_part(
+    store: FakeAttachmentStore,
+) -> None:
+    fake = FakeMcpSourceServer()
+    fake.add(FakeRecording("r1", "One", T0, 60_000, transcript=_talk(2), summary=_summary()))
+    w = await _world(fake, zapped=[f"plaud:{int(T0.timestamp())}"])
+    await w.sync()
+    fake.recordings["r1"] = FakeRecording(
+        "r1", "One", T0, 60_000, transcript=_talk(2), summary=_summary("A new plan.")
+    )
+    report = await w.sync()
+    assert report.updated == 1, report
+    _note, parts = await w.note("r1")
+    assert parts[0].body == "From the zap."
+    assert any("A new plan." in (p.body or "") for p in parts[1:])
+
+
+async def test_only_ones_own_live_push_connector_can_be_taken_over() -> None:
+    w = await _world(zapped=[])
+    other = await _world(w.fake)
+
+    async def create(world: World, takes_over: uuid.UUID) -> None:
+        async with world.session() as s:
+            await connectors.create_pull(
+                s,
+                org_id=world.org,
+                actor_id=world.user,
+                name="Again",
+                adapter="plaud",
+                mcp_connection_id=world.connection_id,
+                sync_interval=SyncInterval.manual,
+                takes_over_connector_id=takes_over,
+            )
+
+    async with w.session() as s:
+        push_id = (
+            await s.execute(
+                select(IngestConnector.id).where(
+                    IngestConnector.org_id == w.org, IngestConnector.mode == "push"
+                )
+            )
+        ).scalar_one()
+    cases = [
+        (other, push_id),  # another workspace's connector
+        (w, w.connector_id),  # a pull connector
+        (w, uuid.uuid4()),  # none at all
+    ]
+    for world, target in cases:
+        with pytest.raises(UnprocessableError) as err:
+            await create(world, target)
+        assert err.value.code is MessageCode.INGEST_TAKEOVER_INVALID
+    async with w.session() as s:
+        await connectors.revoke(s, org_id=w.org, actor_id=w.user, connector_id=push_id)
+    with pytest.raises(UnprocessableError) as err:
+        await create(w, push_id)
+    assert err.value.code is MessageCode.INGEST_TAKEOVER_INVALID
 
 
 def test_a_delivered_start_time_is_read_in_every_form_the_zap_used() -> None:
+    parse_start = source_takeover.parse_start
     at = datetime.datetime(2026, 12, 4, 9, 30, tzinfo=datetime.UTC)
     assert parse_start("1796376600") == at
     assert parse_start("1796376600000") == at
