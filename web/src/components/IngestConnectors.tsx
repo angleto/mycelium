@@ -39,6 +39,10 @@ function thrownMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }
 
+/** How often, and how many times per ask, a pending sync is re-read. */
+const SYNC_POLL_MS = 3000
+const SYNC_POLL_LIMIT = 100
+
 export function IngestConnectors() {
   const { t } = useTranslation()
   const [rows, setRows] = useState<Connector[]>([])
@@ -111,6 +115,40 @@ export function IngestConnectors() {
       active = false
     }
   }, [tick])
+
+  // A sync asked or running is followed until the server says it is done:
+  // the list is re-read every SYNC_POLL_MS, at most SYNC_POLL_LIMIT times
+  // per ask, and what it says replaces the local "asked" flag, so the row
+  // never keeps saying "sync requested" after the worker ran.
+  const [polls, setPolls] = useState(0)
+  const waiting =
+    Object.keys(asked).length > 0 ||
+    rows.some((c) => c.mode === 'pull' && !c.revoked_at && (c.sync_requested_at || c.sync_running))
+  useEffect(() => {
+    if (!waiting || polls >= SYNC_POLL_LIMIT) return
+    let active = true
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const list = await api.GET('/ingest-connectors', {
+            params: { header: workspaceHeader() },
+          })
+          if (!active) return
+          if (!list.error) {
+            setRows(list.data ?? [])
+            setAsked({})
+          }
+        } catch {
+          // Unreachable for a moment: the next poll, or a reload, tells.
+        }
+        if (active) setPolls((n) => n + 1)
+      })()
+    }, SYNC_POLL_MS)
+    return () => {
+      active = false
+      window.clearTimeout(timer)
+    }
+  }, [waiting, polls])
 
   function reload() {
     setErr(null)
@@ -225,6 +263,7 @@ export function IngestConnectors() {
     }
     const state = res.data?.state
     if (state) setAsked((cur) => ({ ...cur, [id]: state }))
+    setPolls(0)
   }
 
   /** The pull connector's state, in one line: running, asked, or the last sync. */

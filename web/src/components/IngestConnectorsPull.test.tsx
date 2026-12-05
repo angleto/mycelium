@@ -141,6 +141,52 @@ describe('IngestConnectors pull connector', () => {
     expect(host.textContent).toContain(i18n.t('ingestConnectors.pull.queued'))
   })
 
+  it('follows an asked sync until the server says it ran', async () => {
+    // Seen on production: the row kept "sync requested" after the worker had
+    // run three times, because only a reload re-read the connector. Seen
+    // failing here before the follow-up existed: the text never changed.
+    vi.useFakeTimers()
+    try {
+      rows = [{ ...pull, last_sync_at: null, last_sync_outcome: null, last_sync_error: null }]
+      await act(async () => {
+        root.render(<IngestConnectors />)
+      })
+      await settle()
+      await act(async () => {
+        button(i18n.t('ingestConnectors.pull.syncNow'))!.click()
+      })
+      await settle()
+      expect(host.textContent).toContain(i18n.t('ingestConnectors.pull.queued'))
+
+      // The worker has not run yet: the server says requested, the row too.
+      rows = [{ ...rows[0], sync_requested_at: '2026-12-05T10:00:00Z' }]
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000)
+      })
+      await settle()
+      expect(host.textContent).toContain(i18n.t('ingestConnectors.pull.queued'))
+
+      // It ran: the next read replaces the flag with the outcome.
+      rows = [{ ...pull, sync_requested_at: null, last_sync_outcome: 'ok', last_sync_error: null }]
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000)
+      })
+      await settle()
+      const text = host.textContent ?? ''
+      expect(text).not.toContain(i18n.t('ingestConnectors.pull.queued'))
+      expect(text).toContain(i18n.t('ingestConnectors.pull.outcome.ok'))
+
+      // Nothing pending: no more reads.
+      const reads = GET.mock.calls.filter(([p]) => p === '/ingest-connectors').length
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30000)
+      })
+      expect(GET.mock.calls.filter(([p]) => p === '/ingest-connectors').length).toBe(reads)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('creates one on the active source through the pull route', async () => {
     await act(async () => {
       root.render(<IngestConnectors />)
