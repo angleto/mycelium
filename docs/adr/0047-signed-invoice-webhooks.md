@@ -102,3 +102,18 @@ unpaid although the provider had collected it (173 shadows in production on
 2026-10-16). Keeping the record and deferring only the announcement removes
 both problems.
 
+**Amendment 2026-12-05 (task cb9174a9).** Decision 5 did not hold as written.
+The send-time check resolved the name once and the HTTP client then connected
+by name, which is a second lookup: a name answering a public address to the
+check and a private one to the connection reached the private one. The
+classifier, built from `is_private`, `is_loopback` and the like, also accepted
+100.64.0.0/10 (shared address space, commonly a Kubernetes cluster's pod
+range) and fec0::/10 (measured: `https://100.64.0.1/` and `https://[fec0::1]/`
+passed the create check). Deliveries now go through
+`outbound_http.PublicOnlyTransport` (ADR-0095): one lookup, every address
+public by `outbound_http.is_global_address`, and the connection made to the
+address checked, with the name as `Host` and TLS SNI. The create-time check
+remains, over the same classifier, to answer the person early; it is no longer
+what protects a send. A refused send stores a fixed message, never the
+addresses, because `last_error` is shown in the app.
+

@@ -22,8 +22,11 @@ Design invariants (see the ADR + the design review folded into it):
   ``ON CONFLICT DO NOTHING`` means the double-fire paths (SdI redelivery, lost-ACK
   reconcile) enqueue once; the receiver dedupes on the stable ``X-Webhook-Id``.
 - **Signed + SSRF-guarded.** Each POST carries an HMAC-SHA256 over
-  ``{timestamp}.{body}``; the destination is re-resolved and re-classified at send
-  time (not just at create) so a public host cannot rebind to a private address.
+  ``{timestamp}.{body}``. The destination is checked at create, for an answer
+  the person sees, and again by the transport of every send, which resolves the
+  name once and connects to the address it checked
+  (``outbound_http.PublicOnlyTransport``): a public name that rebinds to a
+  private address between the check and the connection reaches nothing.
 """
 
 from __future__ import annotations
@@ -35,13 +38,13 @@ import hmac
 import ipaddress
 import json
 import logging
-import socket
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 from urllib.parse import urlsplit
 
+import httpx
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -54,6 +57,13 @@ from mycelium_core.models.invoice import Invoice
 from mycelium_core.models.membership import Role
 from mycelium_core.models.tag import Tag, TagKind
 from mycelium_core.models.webhook import WebhookDelivery, WebhookEndpoint
+from mycelium_core.outbound_http import (
+    OutboundRefused,
+    PublicOnlyTransport,
+    Resolve,
+    is_global_address,
+    system_resolve,
+)
 from mycelium_core.services import audit
 from mycelium_core.services.rbac import require_role
 
@@ -173,30 +183,17 @@ async def seal_legacy_urls(session: AsyncSession) -> int:
 # --- SSRF destination guard -------------------------------------------------
 
 
-def _classify_ok(addr: str) -> bool:
-    try:
-        ip = ipaddress.ip_address(addr)
-    except ValueError:
-        return False
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
-    # Reject anything that is not a routable public unicast address.
-    return not (
-        ip.is_private
-        or ip.is_loopback
-        or ip.is_link_local
-        or ip.is_multicast
-        or ip.is_reserved
-        or ip.is_unspecified
-    )
+async def assert_safe_destination(url: str, *, resolve: Resolve = system_resolve) -> None:
+    """Fail-closed URL guard at create and update: HTTPS only, a real host,
+    and EVERY resolved address public (``outbound_http.is_global_address``, the
+    one classifier). It answers the person early; it is not what protects a
+    send, because a name can resolve differently later. The send is protected
+    by :class:`DefaultSender`'s transport, which connects to what it checked.
 
-
-async def assert_safe_destination(url: str) -> None:
-    """Fail-closed URL guard, run at BOTH create and send. HTTPS only, a real
-    host, and EVERY resolved address must be public unicast (a single private
-    answer rejects the whole name, defeating DNS-rebinding). Raises
-    :class:`UnprocessableError` (create) -- the worker catches it as a failed
-    attempt."""
+    It used to carry a classifier of its own built from ``is_private`` and
+    friends, which let through 100.64.0.0/10 (shared address space, where
+    Kubernetes clusters commonly put pods) and fec0::/10 (measured 2026-12-05,
+    task cb9174a9)."""
     parts = urlsplit(url)
     if parts.scheme != "https":
         raise UnprocessableError(MessageCode.WEBHOOK_URL_INVALID, detail="must be https")
@@ -209,15 +206,12 @@ async def assert_safe_destination(url: str) -> None:
         literals = [host]
     except ValueError:
         try:
-            infos = await asyncio.get_running_loop().getaddrinfo(
-                host, parts.port or 443, type=socket.SOCK_STREAM
-            )
+            literals = await resolve(host, parts.port or 443)
         except OSError as exc:
             raise UnprocessableError(
                 MessageCode.WEBHOOK_URL_INVALID, detail=f"cannot resolve host: {exc}"
             ) from exc
-        literals = [str(info[4][0]) for info in infos]
-    if not literals or not all(_classify_ok(a) for a in literals):
+    if not literals or not all(is_global_address(a) for a in literals):
         raise UnprocessableError(
             MessageCode.WEBHOOK_URL_INVALID, detail="resolves to a non-public address"
         )
@@ -242,17 +236,29 @@ class WebhookSender(Protocol):
 
 
 class DefaultSender:
-    """Reference sender (real httpx). CI injects a recording fake via
-    :func:`set_webhook_sender_override`; the network path is not exercised in
-    tests, the claim/backoff/dedupe state machine is."""
+    """Reference sender: httpx over :class:`PublicOnlyTransport`, so the
+    address a delivery connects to is the address that was checked, in the same
+    lookup. ``inner`` and ``resolve`` are the transport's seams: a test passes
+    a fake network and a fake resolver and the check in between stays real.
+    Redirects are not followed (a redirect is a second, unchecked URL)."""
+
+    def __init__(
+        self,
+        *,
+        inner: httpx.AsyncBaseTransport | None = None,
+        resolve: Resolve = system_resolve,
+    ) -> None:
+        self._inner = inner
+        self._resolve = resolve
 
     async def send(
         self, *, url: str, headers: dict[str, str], body: bytes, timeout_s: float
     ) -> SendResult:
-        import httpx
-
+        transport = PublicOnlyTransport(self._inner, resolve=self._resolve)
         try:
-            async with httpx.AsyncClient(timeout=timeout_s, follow_redirects=False) as client:
+            async with httpx.AsyncClient(
+                transport=transport, timeout=timeout_s, follow_redirects=False
+            ) as client:
                 resp = await client.post(url, content=body, headers=headers)
             excerpt = resp.text[:512] if resp.text else None
             return SendResult(
@@ -260,6 +266,11 @@ class DefaultSender:
                 status_code=resp.status_code,
                 excerpt=excerpt,
             )
+        except OutboundRefused as exc:
+            # The reason names the addresses: logged, not stored in last_error,
+            # which the app shows.
+            _log.warning("webhook destination refused: %s", exc.reason)
+            return SendResult(ok=False, error="unsafe destination: not a public https address")
         except Exception as exc:
             return SendResult(ok=False, error=str(exc)[:512])
 
@@ -902,14 +913,15 @@ async def deliver_due(
 async def _attempt(
     sender: WebhookSender, ep: WebhookEndpoint, d: WebhookDelivery, *, timeout_s: float
 ) -> SendResult:
-    # Re-classify at send time (DNS-rebinding guard).
+    # No separate pre-check here: the sender's transport checks the address
+    # it connects to, which a check done before the send cannot (a name can
+    # answer differently the second time it is asked).
     try:
         url = endpoint_url(ep)
-        await assert_safe_destination(url)
     except Exception as exc:
-        # The message of a refused destination never repeats the URL: it can
-        # carry a key, and last_error is shown in the app.
-        return SendResult(ok=False, error=f"unsafe destination ({ep.url_hint}): {exc}"[:512])
+        # The message never repeats the URL: it can carry a key, and
+        # last_error is shown in the app.
+        return SendResult(ok=False, error=f"unreadable destination ({ep.url_hint}): {exc}"[:512])
     body = json.dumps(d.payload_snapshot, separators=(",", ":")).encode()
     ts = int(datetime.datetime.now(tz=datetime.UTC).timestamp())
     secret = decrypt_secret(ep.secret_ciphertext)

@@ -131,13 +131,6 @@ def test_sign_is_deterministic_and_timestamp_bound() -> None:
     assert len(a) == 64  # sha256 hex
 
 
-def test_classify_rejects_non_public() -> None:
-    assert svc._classify_ok("1.1.1.1")
-    assert svc._classify_ok("8.8.8.8")
-    for bad in ("127.0.0.1", "10.0.0.1", "192.168.1.1", "169.254.1.1", "::1", "0.0.0.0"):  # noqa: S104
-        assert not svc._classify_ok(bad), bad
-
-
 async def test_assert_safe_destination() -> None:
     await svc.assert_safe_destination("https://1.1.1.1/hook")  # ok
     with pytest.raises(UnprocessableError):

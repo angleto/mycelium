@@ -126,8 +126,9 @@ What this does not protect against, and where it stops holding:
   and metadata addresses, nothing more.
 - The callback meter is per process: the deployment allows replicas times
   the per-origin bound.
-- The outbound webhooks (ADR-0047) still use their own older address check,
-  which resolves at send time but connects by name.
+- The outbound webhooks (ADR-0047) send through the same transport since
+  task cb9174a9 (amendment to ADR-0047); `outbound_http` is the only address
+  check in the code base.
 
 ## Alternatives rejected
 
