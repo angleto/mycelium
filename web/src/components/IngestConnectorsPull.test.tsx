@@ -209,7 +209,10 @@ describe('IngestConnectors pull connector', () => {
       {
         ...pull,
         takes_over_connector_id: 'c-zap',
-        last_sync_counts: { created: 1, updated: 0, unchanged: 0, failed: 0, adopted: 5, not_adopted: 1 },
+        // A later run bound nothing: the row still says where the takeover
+        // stands, which the server counts from the items on every read.
+        last_sync_counts: { created: 0, updated: 0, unchanged: 6, failed: 0, adopted: 0 },
+        takeover: { adopted: 5, not_adopted: 1 },
       },
     ]
     await act(async () => {

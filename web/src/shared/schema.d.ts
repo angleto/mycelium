@@ -13458,6 +13458,7 @@ export interface components {
             } | null;
             /** Takes Over Connector Id */
             takes_over_connector_id?: string | null;
+            takeover?: components["schemas"]["IngestTakeoverTallyOut"] | null;
             /** Raw */
             raw: string;
         };
@@ -13538,6 +13539,7 @@ export interface components {
             } | null;
             /** Takes Over Connector Id */
             takes_over_connector_id?: string | null;
+            takeover?: components["schemas"]["IngestTakeoverTallyOut"] | null;
         };
         /**
          * IngestConnectorUpdateIn
@@ -13687,6 +13689,17 @@ export interface components {
             state: "queued" | "running";
             /** Since */
             since: string | null;
+        };
+        /**
+         * IngestTakeoverTallyOut
+         * @description What a pull connector bound of the notes the connector it replaces
+         *     delivered (docs/adr/0097, decision 9).
+         */
+        IngestTakeoverTallyOut: {
+            /** Adopted */
+            adopted: number;
+            /** Not Adopted */
+            not_adopted: number;
         };
         /**
          * InvoiceCounterOut

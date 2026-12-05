@@ -885,3 +885,41 @@ async def test_the_takeover_reads_the_zaps_time_in_the_acting_persons_timezone(
     assert await _org_notes(w) == before
     note, _parts = await w.note("r1")
     assert note.id == w.zapped[f"plaud:{wall}"]
+
+
+async def _tally(w: World) -> source_takeover.Tally | None:
+    async with w.session() as s:
+        row = await s.get(IngestConnector, w.connector_id)
+        assert row is not None
+        return (await source_takeover.tallies(s, [row])).get(row.id)
+
+
+async def test_the_takeover_tally_survives_the_next_run_and_a_revoked_zap(
+    store: FakeAttachmentStore,
+) -> None:
+    # Seen on production: the second run overwrote last_sync_counts, and the
+    # person never saw what the first one bound. The tally is read from the
+    # items. The replaced connector is revoked first, as the person did: its
+    # deliveries are still bound and still counted.
+    fake = FakeMcpSourceServer()
+    fake.add(FakeRecording("r1", "One", T0, 60_000, transcript=_talk(2), summary=_summary()))
+    gone = "plaud:1999-01-01T00:00:00Z"
+    w = await _world(fake, zapped=[f"plaud:{int(T0.timestamp())}", gone])
+    async with w.session() as s:
+        push_id = (await w.connector()).takes_over_connector_id
+        assert push_id is not None
+        await connectors.revoke(s, org_id=w.org, actor_id=w.user, connector_id=push_id)
+    assert await _tally(w) == source_takeover.Tally(adopted=0, not_adopted=2)
+
+    first = await w.sync()
+    assert first.takeover is not None and len(first.takeover.bind) == 1
+    assert await _tally(w) == source_takeover.Tally(adopted=1, not_adopted=1)
+    await w.sync()
+    counts = (await w.connector()).last_sync_counts or {}
+    assert counts.get("adopted", 0) == 0  # the run's own counter moved on
+    assert await _tally(w) == source_takeover.Tally(adopted=1, not_adopted=1)
+
+
+async def test_a_pull_connector_without_a_takeover_has_no_tally() -> None:
+    w = await _world()
+    assert await _tally(w) is None

@@ -237,4 +237,64 @@ async def bind_delivered(
     return out
 
 
-__all__ = ["TOLERANCE", "Binding", "Plan", "bind_delivered", "parse_start", "plan", "readings"]
+@dataclass(frozen=True, slots=True)
+class Tally:
+    """Where a takeover stands, read from the rows rather than from a run:
+    ``adopted`` delivered notes a recording of the pull connector is bound
+    to, ``not_adopted`` delivered notes none is (yet)."""
+
+    adopted: int
+    not_adopted: int
+
+
+async def tallies(
+    session: AsyncSession, connectors: Sequence[IngestConnector]
+) -> dict[uuid.UUID, Tally]:
+    """The takeover tally of every pull connector in ``connectors`` that
+    takes one over. A per-run counter was overwritten by the next run, so the
+    person never saw what the first one bound: this is a fact of the items,
+    true whenever it is read. A connector whose replaced connector is gone
+    has no tally: what it delivered is no longer there to count."""
+    out: dict[uuid.UUID, Tally] = {}
+    for c in connectors:
+        replaced = c.takes_over_connector_id
+        if replaced is None or c.adapter is None:
+            continue
+        delivered = set(
+            (
+                await session.execute(
+                    select(IngestItem.note_id).where(
+                        IngestItem.connector_id == replaced,
+                        IngestItem.external_ref.startswith(f"{c.adapter}:"),
+                        IngestItem.note_id.is_not(None),
+                    )
+                )
+            ).scalars()
+        )
+        if not delivered and await session.get(IngestConnector, replaced) is None:
+            continue
+        mine = set(
+            (
+                await session.execute(
+                    select(IngestItem.note_id).where(
+                        IngestItem.connector_id == c.id, IngestItem.note_id.is_not(None)
+                    )
+                )
+            ).scalars()
+        )
+        adopted = len(delivered & mine)
+        out[c.id] = Tally(adopted=adopted, not_adopted=len(delivered) - adopted)
+    return out
+
+
+__all__ = [
+    "TOLERANCE",
+    "Binding",
+    "Plan",
+    "Tally",
+    "bind_delivered",
+    "parse_start",
+    "plan",
+    "readings",
+    "tallies",
+]

@@ -201,6 +201,17 @@ async def test_a_pull_connector_takes_over_a_zap_over_http(fake: FakeMcpSourceSe
         assert listed["last_sync_outcome"] == "ok", listed["last_sync_error"]
         assert listed["last_sync_counts"]["adopted"] == 1
         assert listed["last_sync_counts"]["created"] == 0
+        assert listed["takeover"] == {"adopted": 1, "not_adopted": 0}
+        # The next run's counters move on; where the takeover stands does not.
+        assert (await c.post(f"/ingest-connectors/{listed['id']}/sync", headers=h)).is_success
+        assert await worker.run_once() >= 1
+        [again] = [
+            x
+            for x in (await c.get("/ingest-connectors", headers=h)).json()
+            if x["id"] == listed["id"]
+        ]
+        assert again["last_sync_counts"].get("adopted", 0) == 0
+        assert again["takeover"] == {"adopted": 1, "not_adopted": 0}
         found = (await c.get("/notes", headers=h, params={"kind": "voice"})).json()["items"]
         assert [n["id"] for n in found if n["title"] == "Standup"] == [note_id]
 

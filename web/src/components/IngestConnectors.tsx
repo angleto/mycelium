@@ -244,9 +244,17 @@ export function IngestConnectors() {
         unchanged: counts.unchanged ?? 0,
         failed: counts.failed ?? 0,
       }),
-      ...(counts.adopted ? [t('ingestConnectors.pull.adopted', { adopted: counts.adopted })] : []),
-      ...(counts.not_adopted
-        ? [t('ingestConnectors.pull.notAdopted', { count: counts.not_adopted })]
+    ].join(' · ')
+  }
+
+  /** Where a takeover stands: counted by the server on every read, so it
+   *  does not vanish when the next run's counters replace the first's. */
+  function takeoverLine(c: Connector): string | null {
+    if (!c.takeover) return null
+    return [
+      t('ingestConnectors.pull.adopted', { adopted: c.takeover.adopted }),
+      ...(c.takeover.not_adopted
+        ? [t('ingestConnectors.pull.notAdopted', { count: c.takeover.not_adopted })]
         : []),
     ].join(' · ')
   }
@@ -435,6 +443,9 @@ export function IngestConnectors() {
                     </>
                   )}
                 </p>
+              )}
+              {c.mode === 'pull' && !c.revoked_at && takeoverLine(c) && (
+                <p className="ingest__meta muted">{takeoverLine(c)}</p>
               )}
               {c.mode === 'pull' && c.last_sync_error && !c.revoked_at && (
                 <p className="hint">{c.last_sync_error}</p>

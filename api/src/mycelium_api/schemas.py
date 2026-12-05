@@ -4047,6 +4047,17 @@ class IngestSyncOut(BaseModel):
     since: datetime.datetime | None
 
 
+class IngestTakeoverTallyOut(BaseModel):
+    """What a pull connector bound of the notes the connector it replaces
+    delivered (docs/adr/0097, decision 9)."""
+
+    #: Delivered notes a recording of the pull connector is bound to.
+    adopted: int
+    #: Delivered notes no recording is bound to (gone from the source, or two
+    #: recordings fit).
+    not_adopted: int
+
+
 class IngestConnectorOut(BaseModel):
     id: uuid.UUID
     name: str
@@ -4087,12 +4098,15 @@ class IngestConnectorOut(BaseModel):
     last_sync_outcome: SyncOutcome | None = None
     #: Why the last sync failed, or which recordings it could not read.
     last_sync_error: str | None = None
-    #: ``created``, ``updated``, ``unchanged``, ``failed`` recordings; with a
-    #: takeover, ``adopted`` (delivered notes bound in that run) and, after a
-    #: run that read the whole source, ``not_adopted``.
+    #: ``created``, ``updated``, ``unchanged``, ``failed`` recordings of the
+    #: last run, and with a takeover what that run bound (``adopted``) and
+    #: left (``not_adopted``). For where the takeover stands, read ``takeover``.
     last_sync_counts: dict[str, int] | None = None
     #: The push connector whose deliveries it binds (docs/adr/0097).
     takes_over_connector_id: uuid.UUID | None = None
+    #: Where the takeover stands, counted from the items on every read: null
+    #: without a takeover, or once the replaced connector is deleted.
+    takeover: IngestTakeoverTallyOut | None = None
 
 
 class IngestConnectorCreateOut(IngestConnectorOut):

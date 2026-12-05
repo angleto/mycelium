@@ -138,6 +138,13 @@ not documented and no account here exposes.
    the person's offset changes with daylight saving time, and the zap wrote
    the wall clock of the day each recording was made.
 
+   The connector's row says where the takeover stands: `adopted`, delivered
+   notes a recording of the pull connector is bound to, and `not_adopted`,
+   delivered notes none is. They are counted from the items whenever the
+   connector is read (`takeover` in its output), not kept as a run's
+   counter: the first design put them in `last_sync_counts`, and the next
+   run replaced them before the person saw what the first had bound.
+
    The replaced connector is left as it is: revoking it is the person's act,
    and the pull connector's row asks for it while it is live. Binding runs on
    every sync, not only the first, so a recording the zap delivers while both
