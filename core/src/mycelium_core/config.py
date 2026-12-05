@@ -300,7 +300,7 @@ class Settings(BaseSettings):
     payment_connector_max_body_bytes: int = 1_048_576
     payment_connector_poll_interval_seconds: int = 10
 
-    # --- pull connectors (docs/adr/0096) ---
+    # --- pull connectors (docs/adr/0097) ---
     # How often the worker looks for a pull connector that is due or that a
     # person asked to sync now: the wait a "Sync now" can have.
     source_sync_poll_interval_seconds: int = 20

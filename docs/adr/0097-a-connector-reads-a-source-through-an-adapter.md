@@ -1,4 +1,4 @@
-# ADR-0096: A connector reads a source through an adapter, and each recording becomes one note
+# ADR-0097: A connector reads a source through an adapter, and each recording becomes one note
 
 Status: Proposed (2026-12-05; layers 2 and 3 of design note 89986f80, task
 c72f3c6d, project mycelium, which Angelo approved). Not merged nor deployed
@@ -57,7 +57,7 @@ not documented and no account here exposes.
    storage host. No redirect is followed. An error never carries a URL, since
    a presigned URL is a credential.
 3. **A pull connector is an inbound connector in a second mode**
-   (`ingest_connectors.mode = 'pull'`, migration 0052). It has no key; it has
+   (`ingest_connectors.mode = 'pull'`, migration 0053). It has no key; it has
    an adapter, the acting person's connection, an interval (`manual`,
    `hourly`, `daily`), the adapter's cursor and the last sync's time, outcome,
    counts and error. A CHECK makes each mode's shape exact. It writes as its

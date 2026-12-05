@@ -1,4 +1,4 @@
-"""The pull sync: a source's recordings become notes (docs/adr/0096).
+"""The pull sync: a source's recordings become notes (docs/adr/0097).
 
 A pull connector (``ingest_connectors.mode = 'pull'``) reads, through a source
 adapter (``mycelium_core.sources``), from a remote MCP server its acting person

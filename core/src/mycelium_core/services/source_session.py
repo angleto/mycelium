@@ -1,4 +1,4 @@
-"""A session with a connected remote MCP server, for a source adapter (docs/adr/0096).
+"""A session with a connected remote MCP server, for a source adapter (docs/adr/0097).
 
 Two HTTP clients, both over ``outbound_http.PublicOnlyTransport`` so every
 request, including the URLs the server hands back, goes only to a checked

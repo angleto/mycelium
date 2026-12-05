@@ -4015,7 +4015,7 @@ class IngestConnectorUpdateIn(BaseModel):
 
 class IngestPullConnectorCreateIn(BaseModel):
     """Create a connector that reads from an external source the person
-    connected (docs/adr/0096). It writes notes, as the person creating it,
+    connected (docs/adr/0097). It writes notes, as the person creating it,
     who must own the connection."""
 
     name: str = Field(min_length=1, max_length=120)
@@ -4054,7 +4054,7 @@ class IngestConnectorOut(BaseModel):
     unplaced_tag_ids: list[uuid.UUID]
     acting_user_id: uuid.UUID
     #: ``push``: an external system delivers with the key. ``pull``: Mycelium
-    #: reads from a connected source (docs/adr/0096) and there is no key.
+    #: reads from a connected source (docs/adr/0097) and there is no key.
     mode: IngestConnectorMode
     #: The non-secret start of the key, to recognise it: never the key. None
     #: on a pull connector.

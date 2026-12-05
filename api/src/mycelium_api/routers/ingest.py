@@ -12,7 +12,7 @@ issuer keys and agent tokens.
 
 - ``GET    /ingest-connectors``                 -> [IngestConnectorOut] (no key)
 - ``POST   /ingest-connectors``                 -> IngestConnectorCreateOut (key once)
-- ``POST   /ingest-connectors/pull``            -> IngestConnectorOut (docs/adr/0096, no key)
+- ``POST   /ingest-connectors/pull``            -> IngestConnectorOut (docs/adr/0097, no key)
 - ``POST   /ingest-connectors/{id}/sync``       -> IngestSyncOut ("Sync now")
 - ``GET    /source-adapters``                   -> [SourceAdapterOut]
 - ``PATCH  /ingest-connectors/{id}``            -> IngestConnectorOut

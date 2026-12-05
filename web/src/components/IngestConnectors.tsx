@@ -13,7 +13,7 @@ import { TagPicker } from './TagPicker'
 // who creates it. The key is shown once, at create and at rotate; the list only
 // ever shows its non-secret prefix.
 //
-// A pull connector (docs/adr/0096) has no key: Mycelium reads, through a
+// A pull connector (docs/adr/0097) has no key: Mycelium reads, through a
 // source adapter, from an external source the person connected (the panel
 // above, docs/adr/0095). Its row shows the last sync and a "Sync now".
 

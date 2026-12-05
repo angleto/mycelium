@@ -71,7 +71,7 @@ def _enabled_jobs() -> list[Callable[[], Awaitable[None]]]:
      - written-reference drift repair (ADR-0073: re-projects bodies whose
        projection does not match the text; no model, so NOT gated either);
      - embedding backfill (both tiers, per-org hosted via resolver);
-     - pull connectors (docs/adr/0096): reads the external sources people
+     - pull connectors (docs/adr/0097): reads the external sources people
        connected, when due or asked (no-op without a pull connector).
 
     Opt-in:

@@ -1,4 +1,4 @@
-"""Source adapters: what a pull connector reads, normalised (docs/adr/0096).
+"""Source adapters: what a pull connector reads, normalised (docs/adr/0097).
 
 A source adapter is the ONLY place that knows a service: its tool names, the
 shape of its answers, its quirks. It turns what a remote MCP server returns

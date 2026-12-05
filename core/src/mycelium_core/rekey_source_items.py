@@ -1,5 +1,5 @@
 """Bind recordings a push connector delivered to the pull connector that now
-reads the same source (docs/adr/0096), so switching from a Zapier zap to the
+reads the same source (docs/adr/0097), so switching from a Zapier zap to the
 pull sync does not make every recording a second note.
 
 A zap delivered each recording with ``external_ref = "<prefix><create_time>"``

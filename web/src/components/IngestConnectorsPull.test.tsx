@@ -1,5 +1,5 @@
 // Settings -> Connections -> Inbound connectors: a pull connector
-// (docs/adr/0096).
+// (docs/adr/0097).
 //
 // Pinned: a pull connector's row shows its last sync and offers "Sync now"
 // instead of a key to rotate; pressing it asks the server and says the sync

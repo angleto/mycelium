@@ -314,7 +314,7 @@ async def create_pull(
     unplaced_tag_ids: Sequence[uuid.UUID] = (),
 ) -> IngestConnector:
     """A member creates a connector that reads, through ``adapter``, from an
-    external source they connected (docs/adr/0096). It has no key: nobody
+    external source they connected (docs/adr/0097). It has no key: nobody
     delivers to it. It writes as its creator, the connection's owner; the
     connection is read under their own session, so a connection that is
     someone else's is not found."""

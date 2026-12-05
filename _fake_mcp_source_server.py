@@ -1,4 +1,4 @@
-"""A recorder's MCP server, as an httpx transport (docs/adr/0096).
+"""A recorder's MCP server, as an httpx transport (docs/adr/0097).
 
 Used by the tests of the pull sync. It extends ``_fake_mcp_auth_server`` (the
 OAuth half: a connection is made against it exactly as in production) with the

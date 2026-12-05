@@ -1,4 +1,4 @@
-"""Pull connectors: an inbound connector that reads from a connected source (docs/adr/0096).
+"""Pull connectors: an inbound connector that reads from a connected source (docs/adr/0097).
 
 ``ingest_connectors`` gains a ``mode``. ``push`` is every row before this
 revision: an external system delivers with the connector's key. ``pull`` is
@@ -18,8 +18,8 @@ the fingerprints of what arrived, the audio attachment) and ``recheck_until``
 
 Nothing is backfilled: every existing connector is ``push``.
 
-Revision ID: 0052
-Revises: 0051
+Revision ID: 0053
+Revises: 0052
 Create Date: 2026-12-05
 """
 
@@ -32,8 +32,8 @@ from alembic import op
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 
-revision: str = "0052"
-down_revision: str | None = "0051"
+revision: str = "0053"
+down_revision: str | None = "0052"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

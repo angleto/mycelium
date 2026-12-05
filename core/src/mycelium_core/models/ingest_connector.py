@@ -66,7 +66,7 @@ class IngestOutcome(enum.StrEnum):
 
 
 class IngestConnectorMode(enum.StrEnum):
-    """How items reach a connector (docs/adr/0096)."""
+    """How items reach a connector (docs/adr/0097)."""
 
     #: An external system delivers with the connector's key (docs/adr/0086).
     push = "push"
@@ -176,7 +176,7 @@ class IngestConnector(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin,
         DateTime(timezone=True), nullable=True
     )
 
-    # --- pull (migration 0052, docs/adr/0096) ---------------------------------
+    # --- pull (migration 0053, docs/adr/0097) ---------------------------------
     mode: Mapped[str] = mapped_column(String(8), nullable=False, server_default=text("'push'"))
     #: The source adapter's name (``sources`` registry): ``plaud``.
     adapter: Mapped[str | None] = mapped_column(String(32), nullable=True)
@@ -278,7 +278,7 @@ class IngestItem(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base
     target_version: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     last_outcome: Mapped[str] = mapped_column(String(24), nullable=False)
     response_snapshot: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
-    #: A pulled item only (docs/adr/0096): each section's part and the part
+    #: A pulled item only (docs/adr/0097): each section's part and the part
     #: version the sync left, the fingerprints of what arrived, the audio.
     pull_state: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     #: Until when a recording still missing a section is read again.

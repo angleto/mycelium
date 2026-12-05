@@ -1,4 +1,4 @@
-"""The pull sync (docs/adr/0096), against the real engine and a fake recorder.
+"""The pull sync (docs/adr/0097), against the real engine and a fake recorder.
 
 The recorder is ``_fake_mcp_source_server``: its OAuth half connects exactly as
 in production (docs/adr/0095), its MCP half answers in the shapes Plaud's

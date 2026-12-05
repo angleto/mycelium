@@ -1,4 +1,4 @@
-"""Pull connectors over HTTP (docs/adr/0096), end to end.
+"""Pull connectors over HTTP (docs/adr/0097), end to end.
 
 A person connects a recorder (docs/adr/0095), creates a pull connector on it,
 presses "Sync now"; the worker's own entry point (``mycelium_worker.source_sync

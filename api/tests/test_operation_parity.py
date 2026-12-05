@@ -515,7 +515,7 @@ UNBOUND_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/ingest-connectors/{connector_id}/oauth-grants"),
         ("POST", "/ingest-connectors/{connector_id}/oauth-grants/{grant_id}/revoke"),
         # A pull connector binds a person's connection at a third party, and
-        # "Sync now" spends it (docs/adr/0096): the person's, like the above.
+        # "Sync now" spends it (docs/adr/0097): the person's, like the above.
         ("POST", "/ingest-connectors/pull"),
         ("POST", "/ingest-connectors/{connector_id}/sync"),
         ("GET", "/source-adapters"),

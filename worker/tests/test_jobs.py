@@ -74,7 +74,7 @@ def test_always_on_jobs_present_regardless_of_garden(monkeypatch: pytest.MonkeyP
         # sealed at start even where deliveries are off, since the URL can
         # carry a key whether or not anything is sent to it.
         webhooks.seal_legacy_urls,
-        # docs/adr/0096: a pull connector and its "Sync now" are served by
+        # docs/adr/0097: a pull connector and its "Sync now" are served by
         # this loop alone; without it a request waits forever, quietly.
         source_sync.run_forever,
     )

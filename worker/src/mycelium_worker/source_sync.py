@@ -1,4 +1,4 @@
-"""Pull connectors (docs/adr/0096): read each due source into notes.
+"""Pull connectors (docs/adr/0097): read each due source into notes.
 
 One tick claims the pull connectors that are due or that a person asked to
 sync now, then runs each claimed sync in turn. The claim is a lease on the
