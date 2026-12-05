@@ -63,6 +63,15 @@ same recording. Measured on 2.5 at 7678ad7c:
    separator per credential family; issuer keys keep the empty domain they were
    issued under. Payment connectors now honour the previous pepper.
 
+6. Amended 2026-12-05 (task c72f3c6d, [ADR-0096](0096-a-connector-reads-a-source-through-an-adapter.md)):
+   a connector has a `mode`. `push` is everything above. `pull` has no key:
+   Mycelium reads a source the connector's person connected (ADR-0095)
+   through a source adapter, on an interval or on "Sync now", and creates
+   notes only. Its key columns are NULL, a CHECK keeps each mode's shape, a
+   rotate is refused (`ingest_connector.not_push`), and the key's
+   authentication never matches it. Rule 4 applies at the grain of a part:
+   the sync rewrites a part only while it is at the version it left.
+
 ## Phases
 
 1. This record's decisions: connector, key, endpoint, upsert, settings screen.

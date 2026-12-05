@@ -28,6 +28,7 @@ from sqlalchemy import (
     Index,
     LargeBinary,
     String,
+    Text,
     UniqueConstraint,
     text,
 )
@@ -64,6 +65,30 @@ class IngestOutcome(enum.StrEnum):
     target_deleted = "target_deleted"
 
 
+class IngestConnectorMode(enum.StrEnum):
+    """How items reach a connector (docs/adr/0096)."""
+
+    #: An external system delivers with the connector's key (docs/adr/0086).
+    push = "push"
+    #: Mycelium reads from a connected source through an adapter.
+    pull = "pull"
+
+
+class SyncInterval(enum.StrEnum):
+    """How often a pull connector reads its source on its own."""
+
+    manual = "manual"
+    hourly = "hourly"
+    daily = "daily"
+
+
+class SyncOutcome(enum.StrEnum):
+    ok = "ok"
+    #: Some recordings could not be read or written; the rest were.
+    partial = "partial"
+    failed = "failed"
+
+
 class IngestConnector(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base):
     __tablename__ = "ingest_connectors"
     __table_args__ = (
@@ -80,6 +105,29 @@ class IngestConnector(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin,
             "AND accepted_kinds <@ ARRAY['note', 'task']::varchar[]",
             name="ck_ingest_connectors_accepted_kinds",
         ),
+        CheckConstraint("mode IN ('push', 'pull')", name="ck_ingest_connectors_mode"),
+        CheckConstraint(
+            "(mode = 'push' AND key_hash IS NOT NULL AND key_public_id IS NOT NULL "
+            "AND expires_at IS NOT NULL AND adapter IS NULL AND sync_interval IS NULL) "
+            "OR (mode = 'pull' AND key_hash IS NULL AND key_public_id IS NULL "
+            "AND previous_key_hash IS NULL AND adapter IS NOT NULL "
+            "AND sync_interval IS NOT NULL)",
+            name="ck_ingest_connectors_mode_shape",
+        ),
+        CheckConstraint(
+            "sync_interval IS NULL OR sync_interval IN ('manual', 'hourly', 'daily')",
+            name="ck_ingest_connectors_sync_interval",
+        ),
+        CheckConstraint(
+            "last_sync_outcome IS NULL OR last_sync_outcome IN ('ok', 'partial', 'failed')",
+            name="ck_ingest_connectors_last_sync_outcome",
+        ),
+        Index(
+            "ix_ingest_connectors_pull_due",
+            "next_sync_at",
+            postgresql_where=text("mode = 'pull' AND revoked_at IS NULL"),
+        ),
+        Index("ix_ingest_connectors_mcp_connection_id", "mcp_connection_id"),
         Index(
             "uq_ingest_connectors_previous_key_hash",
             "previous_key_hash",
@@ -105,8 +153,9 @@ class IngestConnector(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin,
     default_project_tag_id: Mapped[uuid.UUID | None] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("tags.id", ondelete="SET NULL"), nullable=True
     )
-    key_public_id: Mapped[str] = mapped_column(String(24), nullable=False)
-    key_hash: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    #: The key's columns are NULL on a pull connector, which has no key.
+    key_public_id: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    key_hash: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     previous_key_hash: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     previous_key_expires_at: Mapped[datetime.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
@@ -117,13 +166,49 @@ class IngestConnector(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin,
     rotated_at: Mapped[datetime.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
-    expires_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     last_used_at: Mapped[datetime.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
     revoked_at: Mapped[datetime.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+
+    # --- pull (migration 0052, docs/adr/0096) ---------------------------------
+    mode: Mapped[str] = mapped_column(String(8), nullable=False, server_default=text("'push'"))
+    #: The source adapter's name (``sources`` registry): ``plaud``.
+    adapter: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    #: The acting person's connection the adapter reads through.
+    mcp_connection_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("mcp_connections.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    sync_interval: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    #: The adapter's own position in the source (opaque to the sync).
+    sync_cursor: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    next_sync_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    #: A person asked for a sync now; cleared when a run claims the connector.
+    sync_requested_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    sync_started_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    #: The running sync's lease: renewed between items, NULL when none runs.
+    sync_claimed_until: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_sync_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_sync_outcome: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    last_sync_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_sync_counts: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
 
 
 class IngestConnectorTagRole(enum.StrEnum):
@@ -193,13 +278,23 @@ class IngestItem(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base
     target_version: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     last_outcome: Mapped[str] = mapped_column(String(24), nullable=False)
     response_snapshot: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    #: A pulled item only (docs/adr/0096): each section's part and the part
+    #: version the sync left, the fingerprints of what arrived, the audio.
+    pull_state: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    #: Until when a recording still missing a section is read again.
+    recheck_until: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
 
 __all__ = [
     "IngestConnector",
+    "IngestConnectorMode",
     "IngestConnectorTag",
     "IngestConnectorTagRole",
     "IngestItem",
     "IngestKind",
     "IngestOutcome",
+    "SyncInterval",
+    "SyncOutcome",
 ]

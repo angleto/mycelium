@@ -8214,6 +8214,68 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/ingest-connectors/pull": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Pull Connector
+         * @description A connector that reads from a source the person connected. No key: the
+         *     first sync is queued at once, then it reads at ``sync_interval``.
+         */
+        post: operations["create_pull_connector_ingest_connectors_pull_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ingest-connectors/{connector_id}/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Sync Connector Now
+         * @description Ask for a sync now. One runs per connector at a time: while one runs,
+         *     this answers ``running`` with its start instead of queueing another.
+         */
+        post: operations["sync_connector_now_ingest_connectors__connector_id__sync_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/source-adapters": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Source Adapters
+         * @description The services a pull connector can read.
+         */
+        get: operations["list_source_adapters_source_adapters_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/ingest-connectors/{connector_id}": {
         parameters: {
             query?: never;
@@ -13347,18 +13409,16 @@ export interface components {
              * Format: uuid
              */
             acting_user_id: string;
+            mode: components["schemas"]["IngestConnectorMode"];
             /** Prefix */
-            prefix: string;
+            prefix: string | null;
             /**
              * Created At
              * Format: date-time
              */
             created_at: string;
-            /**
-             * Expires At
-             * Format: date-time
-             */
-            expires_at: string;
+            /** Expires At */
+            expires_at: string | null;
             /** Last Used At */
             last_used_at: string | null;
             /** Previous Key Expires At */
@@ -13369,9 +13429,40 @@ export interface components {
             revoked_at: string | null;
             /** Version */
             version: number;
+            /** Adapter */
+            adapter?: string | null;
+            /** Mcp Connection Id */
+            mcp_connection_id?: string | null;
+            sync_interval?: components["schemas"]["SyncInterval"] | null;
+            /** Next Sync At */
+            next_sync_at?: string | null;
+            /**
+             * Sync Running
+             * @default false
+             */
+            sync_running?: boolean;
+            /** Sync Started At */
+            sync_started_at?: string | null;
+            /** Sync Requested At */
+            sync_requested_at?: string | null;
+            /** Last Sync At */
+            last_sync_at?: string | null;
+            last_sync_outcome?: components["schemas"]["SyncOutcome"] | null;
+            /** Last Sync Error */
+            last_sync_error?: string | null;
+            /** Last Sync Counts */
+            last_sync_counts?: {
+                [key: string]: number;
+            } | null;
             /** Raw */
             raw: string;
         };
+        /**
+         * IngestConnectorMode
+         * @description How items reach a connector (docs/adr/0096).
+         * @enum {string}
+         */
+        IngestConnectorMode: "push" | "pull";
         /** IngestConnectorOut */
         IngestConnectorOut: {
             /**
@@ -13396,18 +13487,16 @@ export interface components {
              * Format: uuid
              */
             acting_user_id: string;
+            mode: components["schemas"]["IngestConnectorMode"];
             /** Prefix */
-            prefix: string;
+            prefix: string | null;
             /**
              * Created At
              * Format: date-time
              */
             created_at: string;
-            /**
-             * Expires At
-             * Format: date-time
-             */
-            expires_at: string;
+            /** Expires At */
+            expires_at: string | null;
             /** Last Used At */
             last_used_at: string | null;
             /** Previous Key Expires At */
@@ -13418,6 +13507,31 @@ export interface components {
             revoked_at: string | null;
             /** Version */
             version: number;
+            /** Adapter */
+            adapter?: string | null;
+            /** Mcp Connection Id */
+            mcp_connection_id?: string | null;
+            sync_interval?: components["schemas"]["SyncInterval"] | null;
+            /** Next Sync At */
+            next_sync_at?: string | null;
+            /**
+             * Sync Running
+             * @default false
+             */
+            sync_running?: boolean;
+            /** Sync Started At */
+            sync_started_at?: string | null;
+            /** Sync Requested At */
+            sync_requested_at?: string | null;
+            /** Last Sync At */
+            last_sync_at?: string | null;
+            last_sync_outcome?: components["schemas"]["SyncOutcome"] | null;
+            /** Last Sync Error */
+            last_sync_error?: string | null;
+            /** Last Sync Counts */
+            last_sync_counts?: {
+                [key: string]: number;
+            } | null;
         };
         /**
          * IngestConnectorUpdateIn
@@ -13440,6 +13554,7 @@ export interface components {
             default_tag_ids?: string[] | null;
             /** Unplaced Tag Ids */
             unplaced_tag_ids?: string[] | null;
+            sync_interval?: components["schemas"]["SyncInterval"] | null;
         };
         /**
          * IngestDeliveryIn
@@ -13526,6 +13641,45 @@ export interface components {
          * @enum {string}
          */
         IngestOutcome: "created" | "updated" | "unchanged" | "kept_local_edits" | "target_deleted";
+        /**
+         * IngestPullConnectorCreateIn
+         * @description Create a connector that reads from an external source the person
+         *     connected (docs/adr/0096). It writes notes, as the person creating it,
+         *     who must own the connection.
+         */
+        IngestPullConnectorCreateIn: {
+            /** Name */
+            name: string;
+            /** Adapter */
+            adapter: string;
+            /**
+             * Mcp Connection Id
+             * Format: uuid
+             */
+            mcp_connection_id: string;
+            /** @default hourly */
+            sync_interval?: components["schemas"]["SyncInterval"];
+            /** Default Project Tag Id */
+            default_project_tag_id?: string | null;
+            /** Default Tag Ids */
+            default_tag_ids?: string[];
+            /** Unplaced Tag Ids */
+            unplaced_tag_ids?: string[];
+        };
+        /**
+         * IngestSyncOut
+         * @description What "Sync now" did: ``queued`` for the worker, or the sync that is
+         *     already ``running`` (one per connector at a time) and since when.
+         */
+        IngestSyncOut: {
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "queued" | "running";
+            /** Since */
+            since: string | null;
+        };
         /**
          * InvoiceCounterOut
          * @description A counter row for the admin override UI. ``max_emitted`` is the
@@ -18162,6 +18316,13 @@ export interface components {
              */
             email_verification_required?: boolean;
         };
+        /** SourceAdapterOut */
+        SourceAdapterOut: {
+            /** Name */
+            name: string;
+            /** Label */
+            label: string;
+        };
         /** StateOut */
         StateOut: {
             /**
@@ -18256,6 +18417,17 @@ export interface components {
             /** Instruction Id */
             instruction_id?: string | null;
         };
+        /**
+         * SyncInterval
+         * @description How often a pull connector reads its source on its own.
+         * @enum {string}
+         */
+        SyncInterval: "manual" | "hourly" | "daily";
+        /**
+         * SyncOutcome
+         * @enum {string}
+         */
+        SyncOutcome: "ok" | "partial" | "failed";
         /** SyncResultOut */
         SyncResultOut: {
             /**
@@ -37195,6 +37367,114 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["IngestConnectorCreateOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_pull_connector_ingest_connectors_pull_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IngestPullConnectorCreateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngestConnectorOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    sync_connector_now_ingest_connectors__connector_id__sync_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path: {
+                connector_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngestSyncOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_source_adapters_source_adapters_get: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceAdapterOut"][];
                 };
             };
             /** @description Validation Error */

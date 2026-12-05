@@ -299,6 +299,29 @@ class Settings(BaseSettings):
     # signature is even checked.
     payment_connector_max_body_bytes: int = 1_048_576
     payment_connector_poll_interval_seconds: int = 10
+
+    # --- pull connectors (docs/adr/0096) ---
+    # How often the worker looks for a pull connector that is due or that a
+    # person asked to sync now: the wait a "Sync now" can have.
+    source_sync_poll_interval_seconds: int = 20
+    # The lease a sync run holds on its connector, renewed after each
+    # recording. Longer than one recording can take (a 512 MiB audio download
+    # is the long pole), so a live run never loses it between renewals.
+    source_sync_lease_seconds: int = 900
+    # Recordings written per run. The rest wait for the next run: a backlog
+    # of a year of recordings does not hold one run, one connection and one
+    # lease for hours.
+    source_sync_max_items_per_run: int = 25
+    # How far before the cursor a run reads again, because a source's listing
+    # is not a change feed: a recording can appear late (a device that syncs
+    # the next day) under an older start time.
+    source_sync_overlap_days: int = 3
+    # How long a recording still missing a section (transcript, summary) is
+    # read again. A guess (design note 89986f80, open point 6): long enough
+    # for a person to transcribe by hand when the plan's minutes ran out.
+    source_sync_recheck_days: int = 7
+    # Deadline of one call to a source (a tool call, a download chunk).
+    source_sync_call_timeout_seconds: float = 60.0
     # MUST exceed sdi_dispatch_timeout_seconds + sdi_dispatch_lease_seconds:
     # an event whose lease expires is re-claimed, and re-claiming one whose SdI
     # dispatch could still be in flight is exactly the double-filing this

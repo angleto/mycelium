@@ -38,6 +38,7 @@ from mycelium_worker import (
     revisions,
     revisions_retention,
     revisions_summary,
+    source_sync,
     task_leases,
     task_search_backfill,
     telegram_assistant,
@@ -69,7 +70,9 @@ def _enabled_jobs() -> list[Callable[[], Awaitable[None]]]:
        windows -- hygiene, so NOT gated on the garden loop);
      - written-reference drift repair (ADR-0073: re-projects bodies whose
        projection does not match the text; no model, so NOT gated either);
-     - embedding backfill (both tiers, per-org hosted via resolver).
+     - embedding backfill (both tiers, per-org hosted via resolver);
+     - pull connectors (docs/adr/0096): reads the external sources people
+       connected, when due or asked (no-op without a pull connector).
 
     Opt-in:
      - garden seasonal-rule sweep (maturity transitions + garden-health
@@ -95,6 +98,7 @@ def _enabled_jobs() -> list[Callable[[], Awaitable[None]]]:
         fuel_retention.run_forever,
         body_references.run_forever,
         embedding_migration.run_forever,
+        source_sync.run_forever,
         # One-shot, not gated on webhooks_enabled (ADR-0090).
         webhooks.seal_legacy_urls,
     ]

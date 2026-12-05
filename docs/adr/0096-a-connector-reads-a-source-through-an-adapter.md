@@ -1,0 +1,162 @@
+# ADR-0096: A connector reads a source through an adapter, and each recording becomes one note
+
+Status: Proposed (2026-12-05; layers 2 and 3 of design note 89986f80, task
+c72f3c6d, project mycelium, which Angelo approved). Not merged nor deployed
+yet: branch `source-pull-2.5`.
+Relates to: ADR-0095 (layer 1: the person's connection to a remote MCP server,
+which this reads through), ADR-0086 (inbound connectors, which this extends
+with a second mode, see the amendment there), ADR-0087 (streaming attachments,
+the path the audio takes), ADR-0092 (a connector's tags).
+
+This record decides how Mycelium reads a person's recordings from a service
+it is connected to (ADR-0095) and turns each one into a note: a source
+adapter per service, a pull mode for inbound connectors, a leased sync run by
+the worker, one voice note per recording with a part per section, and a
+one-off re-key that binds recordings a zap already delivered.
+
+## Context
+
+A Plaud recording arrives in three steps hours or days apart: the audio when
+the device syncs, the transcript and the summary when Plaud has transcribed it,
+and never for a recording made after the plan's transcription minutes ran out
+until the person transcribes it by hand. The Zapier trigger fires only at the
+second step (design note 89986f80, measure 1), so a recording without a
+transcript never reaches Mycelium, and its audio never does at all.
+
+Plaud's MCP server is the only way to the data. Measured between 2026-12-04
+and 2026-12-05 (measures 2 to 6 of the note): `list_files(date_from, date_to)`
+lists by calendar day and pages; `get_file(file_id)` answers the recording
+with a presigned audio URL valid one hour and a block per section, each with an
+inline `data_content` that is sometimes empty and a presigned `data_link` to
+the same content, a gzip for transcripts. The summary is Markdown with
+`plaud://` links no reader can follow. A Plaud 4.0 account exposes another tool
+set (`list_recordings`, `get_recording`, `read_content`) whose arguments are
+not documented and no account here exposes.
+
+## Decision
+
+1. **A source adapter is the only place that knows a service**
+   (`mycelium_core/sources`). It lists recordings since a time and fetches one
+   as a normalised `Recording`: title, start in UTC, duration, summary
+   Markdown, transcript segments (speaker, start, text), outline, marked
+   moments, audio (URL, type, extension), and what is still missing (`None`
+   for a section the source does not have yet, distinct from an empty one).
+   Adapters are discovered by presence: a module of the package that defines
+   `ADAPTER` is one; a module that fails to import is logged and skipped.
+   Plaud is the first. It reads the legacy tool set, downloads a block from its
+   link when the inline content is empty, detects gzip by its magic bytes and
+   inflates at most 16 MiB, removes `plaud://` images and highlight cards,
+   turns a transcript source link into its timestamp, and refuses a server
+   that exposes only the 4.0 tool set with a plain error rather than guessing
+   its arguments.
+2. **Every request goes through the public-address check.** The adapter talks
+   to the server with the MCP SDK's streamable HTTP client over
+   `PublicOnlyTransport`, with the connection's access token (ADR-0095). Data
+   links and audio are fetched by a second client over the same transport
+   that carries no credential: the server's bearer never travels to the
+   storage host. No redirect is followed. An error never carries a URL, since
+   a presigned URL is a credential.
+3. **A pull connector is an inbound connector in a second mode**
+   (`ingest_connectors.mode = 'pull'`, migration 0052). It has no key; it has
+   an adapter, the acting person's connection, an interval (`manual`,
+   `hourly`, `daily`), the adapter's cursor and the last sync's time, outcome,
+   counts and error. A CHECK makes each mode's shape exact. It writes as its
+   person, the connection's owner (the connection is read under their
+   session, so another person's is not found), with the actor kind
+   `ingest_connector`, through the ordinary services, and applies its default
+   project and tags as a push delivery does.
+4. **One sync per connector at a time, claimed and leased.** The worker claims
+   due or requested connectors with `UPDATE ... FOR UPDATE SKIP LOCKED`,
+   setting `sync_claimed_until` and `sync_started_at` in a transaction that
+   commits before any work. A run renews its lease after every recording and
+   clears it at the end; a run that died is taken over when its lease ends,
+   and a run that lost its lease stops and records nothing. "Sync now"
+   (`POST /ingest-connectors/{id}/sync`) sets `sync_requested_at`, or answers
+   the running sync and its start instead. A run writes at most
+   `source_sync_max_items_per_run` recordings; the rest are listed again next
+   time.
+5. **The listing is read from the cursor minus an overlap.** A listing is not
+   a change feed: a device that syncs a day late adds a recording under an
+   older start. Each run reads from the cursor minus
+   `source_sync_overlap_days` (3), and re-reads every recording in that window;
+   fingerprints make an unchanged one cost a read and no write. A recording
+   still missing a section is read again for `source_sync_recheck_days`
+   (default 7) after it first arrived, whatever the cursor; so is a recording
+   a run failed to read before it was ever written, which the cursor keeps in
+   a retry set because no item remembers it. The 7 is a guess: long enough for
+   a person to transcribe by hand, pending the measure of open point 6 of the
+   design note. A run reads new recordings first, then those missing a
+   section, then the known ones in the overlap, so the per-run limit never
+   starves a new recording behind a busy week of known ones.
+6. **A recording is one `voice` note, with one part per section**: a header
+   (service, start in the person's time zone, duration, and "no transcript
+   yet" while there is none), the summary, the marked moments, the transcript
+   with its outline. Titles are in the person's language. The sync keeps, per
+   recording, each part it wrote and the version it left (`ingest_items.
+   pull_state`) and a fingerprint per section. A later run writes a section
+   only if its fingerprint changed, and rewrites its part only while the part
+   is still at that version: a person's edit to one part is kept, the other
+   parts still update, and a part a person removed is not brought back. A
+   section that arrives late is a new part placed after the sections before
+   it. This is ADR-0086's rule at the grain of a part.
+7. **The audio is streamed into the attachment store once** (ADR-0087), right
+   after the fetch while its URL is valid, and becomes the note's
+   `audio_ref`, with `audio_seconds` from the duration.
+8. **The type tag comes from the transcript**: one speaker `memo`, two `call`,
+   three or more `meeting`, applied once, and only if the workspace has a
+   generic tag of that name. It is never created.
+9. **Switching from a zap is a one-off re-key** (`python -m
+   mycelium_core.rekey_source_items`). It matches each item a push connector
+   delivered as `plaud:<create_time>` (epoch seconds or milliseconds, or ISO)
+   to the one recording that started within 2 seconds, and gives the pull
+   connector an item bound to the existing note, with the fingerprints of
+   what the source has now. The next sync adds the audio and the type tag and
+   writes no section twice. A dry run is the default and reports what it
+   would bind; an item that matches none or two is reported and not bound.
+   Running it again binds nothing new.
+
+## Consequences
+
+- A recording reaches Mycelium when its audio does, and is completed when its
+  transcript and summary exist, without Zapier.
+- A connection a person disconnects, or one that needs consent again, fails
+  the next sync with that error on the connector's row; nothing is retried
+  against a dead grant.
+- The worker gains a loop that, with no pull connector, costs one indexed
+  query per workspace per `source_sync_poll_interval_seconds` (20 s).
+- The note of a recording has several parts from the first sync; a reader
+  showing one body joins them.
+
+## Alternatives rejected
+
+- **An advisory lock for "one sync per connector".** The design note named it.
+  It holds only as long as one database session, while a run spans many
+  transactions (one per recording) and a remote call longer than any of them;
+  a lock taken in one transaction would be released before the work it
+  guards. A leased column survives the transactions, is visible to "Sync now"
+  (which must answer the running sync), and is taken over when its holder
+  dies.
+- **One body rewritten whole on each sync**, as a push delivery does. A
+  person's edit to the summary would freeze the transcript forever, or be
+  overwritten.
+- **Re-reading every recording on every run.** A year of recordings is
+  hundreds of `get_file` calls an hour for nothing; the overlap and the
+  re-check window bound it to what can still change.
+- **Matching zap items by title.** Titles are editable on the device and not
+  unique; the start time is the source's and to the second.
+
+## What it does not cover
+
+- The Plaud 4.0 tool set: its arguments are undocumented, and guessing them
+  would make a silent wrong read. A follow-up once an account can be measured.
+- A summary the source regenerates weeks later, outside the overlap and the
+  re-check window: it is not picked up.
+- Deleting a note when the recording is deleted at the source.
+- The audio with the database attachment store, which cannot take a stream:
+  the recording arrives without audio, which is recorded as missing and read
+  again during the re-check window, and the deployment needs the S3 store.
+- An agent tool for "Sync now": managing an inbound connector is a person's,
+  like the rest of ADR-0086's surface, and a sync spends that person's
+  connection.
+- A sync button in the main menu: a follow-up task, see the report of task
+  c72f3c6d.

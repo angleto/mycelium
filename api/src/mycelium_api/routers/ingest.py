@@ -12,6 +12,9 @@ issuer keys and agent tokens.
 
 - ``GET    /ingest-connectors``                 -> [IngestConnectorOut] (no key)
 - ``POST   /ingest-connectors``                 -> IngestConnectorCreateOut (key once)
+- ``POST   /ingest-connectors/pull``            -> IngestConnectorOut (docs/adr/0096, no key)
+- ``POST   /ingest-connectors/{id}/sync``       -> IngestSyncOut ("Sync now")
+- ``GET    /source-adapters``                   -> [SourceAdapterOut]
 - ``PATCH  /ingest-connectors/{id}``            -> IngestConnectorOut
 - ``POST   /ingest-connectors/{id}/rotate``     -> IngestConnectorCreateOut (new key once)
 - ``POST   /ingest-connectors/{id}/revoke``     -> IngestConnectorOut
@@ -21,6 +24,7 @@ issuer keys and agent tokens.
 
 from __future__ import annotations
 
+import datetime
 import uuid
 from typing import Annotated
 
@@ -36,12 +40,22 @@ from mycelium_api.schemas import (
     IngestDeliveryIn,
     IngestDeliveryOut,
     IngestOAuthGrantOut,
+    IngestPullConnectorCreateIn,
+    IngestSyncOut,
+    SourceAdapterOut,
 )
-from mycelium_core.models.ingest_connector import IngestConnector, IngestKind
+from mycelium_core.models.ingest_connector import (
+    IngestConnector,
+    IngestConnectorMode,
+    IngestKind,
+    SyncInterval,
+    SyncOutcome,
+)
 from mycelium_core.models.ingest_oauth import IngestOAuthGrant
 from mycelium_core.oauth.redirects import redirect_target
 from mycelium_core.services import ingest_connectors as svc
-from mycelium_core.services import ingest_oauth
+from mycelium_core.services import ingest_oauth, source_sync
+from mycelium_core.sources import adapters
 
 router = APIRouter(tags=["ingest"])
 
@@ -56,7 +70,8 @@ def _out(c: IngestConnector, tags: svc.ConnectorTags) -> IngestConnectorOut:
         default_tag_ids=list(tags.default),
         unplaced_tag_ids=list(tags.unplaced),
         acting_user_id=c.acting_user_id,
-        prefix=f"{svc.RAW_PREFIX}{c.key_public_id}",
+        mode=IngestConnectorMode(c.mode),
+        prefix=f"{svc.RAW_PREFIX}{c.key_public_id}" if c.key_public_id else None,
         created_at=c.created_at,
         expires_at=c.expires_at,
         last_used_at=c.last_used_at,
@@ -64,6 +79,18 @@ def _out(c: IngestConnector, tags: svc.ConnectorTags) -> IngestConnectorOut:
         rotated_at=c.rotated_at,
         revoked_at=c.revoked_at,
         version=int(c.version),
+        adapter=c.adapter,
+        mcp_connection_id=c.mcp_connection_id,
+        sync_interval=SyncInterval(c.sync_interval) if c.sync_interval else None,
+        next_sync_at=c.next_sync_at,
+        sync_running=c.sync_claimed_until is not None
+        and c.sync_claimed_until > datetime.datetime.now(datetime.UTC),
+        sync_started_at=c.sync_started_at,
+        sync_requested_at=c.sync_requested_at,
+        last_sync_at=c.last_sync_at,
+        last_sync_outcome=SyncOutcome(c.last_sync_outcome) if c.last_sync_outcome else None,
+        last_sync_error=c.last_sync_error,
+        last_sync_counts=c.last_sync_counts,
     )
 
 
@@ -144,6 +171,52 @@ async def create_connector(
     return await _create_out(ctx.session, res.connector, res.raw)
 
 
+@router.post("/ingest-connectors/pull", response_model=IngestConnectorOut)
+async def create_pull_connector(
+    body: IngestPullConnectorCreateIn,
+    ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
+) -> IngestConnectorOut:
+    """A connector that reads from a source the person connected. No key: the
+    first sync is queued at once, then it reads at ``sync_interval``."""
+    row = await svc.create_pull(
+        ctx.session,
+        org_id=ctx.org_id,
+        actor_id=ctx.user_id,
+        name=body.name,
+        adapter=body.adapter,
+        mcp_connection_id=body.mcp_connection_id,
+        sync_interval=body.sync_interval,
+        default_project_tag_id=body.default_project_tag_id,
+        default_tag_ids=body.default_tag_ids,
+        unplaced_tag_ids=body.unplaced_tag_ids,
+    )
+    return await _one_out(ctx.session, row)
+
+
+@router.post("/ingest-connectors/{connector_id}/sync", response_model=IngestSyncOut)
+async def sync_connector_now(
+    connector_id: uuid.UUID,
+    ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
+) -> IngestSyncOut:
+    """Ask for a sync now. One runs per connector at a time: while one runs,
+    this answers ``running`` with its start instead of queueing another."""
+    state = await source_sync.request_sync(
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, connector_id=connector_id
+    )
+    return IngestSyncOut(state="running" if state.running else "queued", since=state.since)
+
+
+@router.get("/source-adapters", response_model=list[SourceAdapterOut])
+async def list_source_adapters(
+    ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
+) -> list[SourceAdapterOut]:
+    """The services a pull connector can read."""
+    return [
+        SourceAdapterOut(name=a.name, label=a.label)
+        for a in sorted(adapters().values(), key=lambda a: a.name)
+    ]
+
+
 @router.patch("/ingest-connectors/{connector_id}", response_model=IngestConnectorOut)
 async def update_connector(
     connector_id: uuid.UUID,
@@ -167,6 +240,7 @@ async def update_connector(
         else svc.UNCHANGED,
         default_tag_ids=body.default_tag_ids,
         unplaced_tag_ids=body.unplaced_tag_ids,
+        sync_interval=body.sync_interval,
     )
     return await _one_out(ctx.session, row)
 

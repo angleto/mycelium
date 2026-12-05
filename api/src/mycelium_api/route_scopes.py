@@ -426,6 +426,12 @@ ROUTE_SCOPES: dict[tuple[str, str], object] = {
     ("POST", "/ingest-connectors/{connector_id}/revoke"): HUMAN_ONLY,
     ("GET", "/ingest-connectors/{connector_id}/oauth-grants"): HUMAN_ONLY,
     ("POST", "/ingest-connectors/{connector_id}/oauth-grants/{grant_id}/revoke"): HUMAN_ONLY,
+    # A pull connector (docs/adr/0096) binds a person's connection at a third
+    # party to a workspace; "Sync now" spends that connection. Both are the
+    # person's, like the rest of this surface, so no agent scope and no tool.
+    ("POST", "/ingest-connectors/pull"): HUMAN_ONLY,
+    ("POST", "/ingest-connectors/{connector_id}/sync"): HUMAN_ONLY,
+    ("GET", "/source-adapters"): HUMAN_ONLY,
     # --- mcp_connections (ADR-0095): a credential at a third party, people only ---
     ("GET", "/mcp-connections"): HUMAN_ONLY,
     ("POST", "/mcp-connections"): HUMAN_ONLY,

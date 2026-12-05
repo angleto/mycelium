@@ -1,0 +1,739 @@
+"""The pull sync (docs/adr/0096), against the real engine and a fake recorder.
+
+The recorder is ``_fake_mcp_source_server``: its OAuth half connects exactly as
+in production (docs/adr/0095), its MCP half answers in the shapes Plaud's
+server was measured to answer, failures included. Every request goes through
+the real ``PublicOnlyTransport``; only name resolution and the wire are faked.
+
+Each test that guards a defect names, beside it, the change to the code it was
+seen failing against before the code was right.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import datetime
+import uuid
+
+import httpx
+import pytest
+from _fake_attachment_store import FakeAttachmentStore
+from _fake_mcp_auth_server import EVIL_HOST, SERVER_URL
+from _fake_mcp_source_server import S3_HOST, FakeMcpSourceServer, FakeRecording
+from sqlalchemy import func, select, text, update
+
+from mycelium_core.attachment_store import set_attachment_store_override
+from mycelium_core.db import admin_session, tenant_session
+from mycelium_core.errors import ConflictError, UnprocessableError
+from mycelium_core.i18n import MessageCode
+from mycelium_core.models.ingest_connector import (
+    IngestConnector,
+    IngestItem,
+    IngestKind,
+    IngestOutcome,
+    SyncInterval,
+)
+from mycelium_core.models.note import Note
+from mycelium_core.models.note_part import NotePart
+from mycelium_core.models.note_tag import NoteTag
+from mycelium_core.models.tag import Tag, TagKind
+from mycelium_core.outbound_http import PublicOnlyTransport
+from mycelium_core.rekey_source_items import parse_start, rekey
+from mycelium_core.services import ingest_connectors as connectors
+from mycelium_core.services import mcp_connections, note_parts, source_sync, taxonomy
+from mycelium_core.services.auth import signup
+from mycelium_core.services.source_session import SourceNetwork
+
+REDIRECT = "https://mycelium.test/api/oauth/mcp/callback"
+#: Weeks before today: the listing ends tomorrow, so a recording a test puts
+#: ten days after T0 is still in it.
+T0 = (datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=40)).replace(
+    hour=9, minute=30, second=0, microsecond=0
+)
+
+
+# --- a person, a connection, a pull connector ------------------------------------
+
+
+def _http(fake: FakeMcpSourceServer) -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        transport=PublicOnlyTransport(fake.transport(), resolve=fake.resolver),
+        timeout=5.0,
+        follow_redirects=False,
+        trust_env=False,
+    )
+
+
+def _net(fake: FakeMcpSourceServer) -> SourceNetwork:
+    return SourceNetwork(inner=fake.transport(), resolve=fake.resolver)
+
+
+class World:
+    def __init__(self, fake: FakeMcpSourceServer, org: uuid.UUID, user: uuid.UUID) -> None:
+        self.fake = fake
+        self.org = org
+        self.user = user
+        self.connection_id: uuid.UUID
+        self.connector_id: uuid.UUID
+
+    def session(self):  # type: ignore[no-untyped-def]
+        return tenant_session(str(self.org), str(self.user))
+
+    async def sync(self) -> source_sync.RunReport:
+        """Ask, claim, run: what "Sync now" and the worker do."""
+        async with self.session() as s:
+            await source_sync.request_sync(
+                s, org_id=self.org, actor_id=self.user, connector_id=self.connector_id
+            )
+        claims = [c for c in await source_sync.claim_due() if c.connector_id == self.connector_id]
+        assert len(claims) == 1
+        return await source_sync.run(claims[0], network=_net(self.fake))
+
+    async def connector(self) -> IngestConnector:
+        async with self.session() as s:
+            row = await s.get(IngestConnector, self.connector_id)
+            assert row is not None
+            s.expunge(row)
+            return row
+
+    async def item(self, ref: str) -> IngestItem:
+        async with self.session() as s:
+            row = (
+                await s.execute(
+                    select(IngestItem).where(
+                        IngestItem.connector_id == self.connector_id,
+                        IngestItem.external_ref == ref,
+                    )
+                )
+            ).scalar_one()
+            s.expunge(row)
+            return row
+
+    async def note(self, ref: str) -> tuple[Note, list[NotePart]]:
+        item = await self.item(ref)
+        async with self.session() as s:
+            note = (await s.execute(select(Note).where(Note.id == item.note_id))).scalar_one()
+            parts = list(
+                (
+                    await s.execute(
+                        select(NotePart).where(NotePart.note_id == note.id).order_by(NotePart.ord)
+                    )
+                ).scalars()
+            )
+            s.expunge_all()
+            return note, parts
+
+    async def notes_count(self) -> int:
+        async with self.session() as s:
+            return int(
+                (
+                    await s.execute(
+                        select(func.count())
+                        .select_from(IngestItem)
+                        .where(
+                            IngestItem.connector_id == self.connector_id,
+                            IngestItem.note_id.is_not(None),
+                        )
+                    )
+                ).scalar_one()
+            )
+
+
+async def _world(
+    fake: FakeMcpSourceServer | None = None, *, interval: SyncInterval = SyncInterval.manual
+) -> World:
+    fake = fake or FakeMcpSourceServer()
+    async with admin_session() as s:
+        r = await signup(
+            s,
+            email=f"{uuid.uuid4().hex[:10]}@example.test",
+            password="pw-strong-123",
+            org_name="Recordings",
+        )
+    w = World(fake, r.org_id, r.user_id)
+    async with w.session() as s, _http(fake) as http:
+        start = await mcp_connections.start_connection(
+            s,
+            http,
+            org_id=w.org,
+            actor_id=w.user,
+            name="Recorder",
+            server_url=SERVER_URL,
+            redirect_uri=REDIRECT,
+        )
+    code, state = fake.consent(start.authorize_url)
+    async with _http(fake) as http:
+        outcome = await mcp_connections.complete_consent(http, state=state, code=code, error=None)
+    assert outcome is mcp_connections.ConsentOutcome.connected
+    w.connection_id = start.connection.id
+    async with w.session() as s:
+        row = await connectors.create_pull(
+            s,
+            org_id=w.org,
+            actor_id=w.user,
+            name="Recorder",
+            adapter="plaud",
+            mcp_connection_id=w.connection_id,
+            sync_interval=interval,
+        )
+        w.connector_id = row.id
+    return w
+
+
+@pytest.fixture
+def store() -> FakeAttachmentStore:
+    fake = FakeAttachmentStore()
+    set_attachment_store_override(lambda: fake)
+    return fake
+
+
+def _talk(n_speakers: int) -> list[tuple[str, int, str]]:
+    return [(f"Speaker {i % n_speakers + 1}", i * 4000, f"Line {i}.") for i in range(4)]
+
+
+def _summary(text: str = "The plan is agreed.") -> str:
+    return (
+        "[](plaud://image?type=summaryCard&id=x)\n\n"
+        f"## Summary\n\n{text} "
+        "[source](plaud://source?start_time=65000&end_time=70000)\n\n"
+        "[](plaud://highlight-card?id=y)\n"
+    )
+
+
+def _sections(parts: list[NotePart]) -> list[str | None]:
+    return [p.title for p in parts]
+
+
+# --- reading ----------------------------------------------------------------------
+
+
+async def test_a_recording_becomes_a_voice_note_with_a_part_per_section(
+    store: FakeAttachmentStore,
+) -> None:
+    w = await _world()
+    w.fake.add(
+        FakeRecording(
+            "r1",
+            "Budget call",
+            T0,
+            125_000,
+            transcript=_talk(2),
+            summary=_summary(),
+            marks=[61_000, 5_000],
+            outline=[(0, "Opening")],
+        )
+    )
+    report = await w.sync()
+    assert (report.outcome.value, report.created) == ("ok", 1)
+
+    note, parts = await w.note("r1")
+    assert note.kind.value == "voice"
+    assert note.title == "Budget call"
+    assert note.audio_seconds == 125
+    assert _sections(parts) == [None, "Summary", "Marked moments", "Transcript"]
+    header, summary, marks, transcript = (p.body for p in parts)
+    assert f"Plaud recording, {T0:%Y-%m-%d} 09:30, 2:05" in header
+    # plaud:// images and cards go, a source link becomes its timestamp.
+    assert "plaud://" not in summary
+    assert "The plan is agreed. [00:01:05]" in summary
+    assert marks == "- [00:00:05]\n- [00:01:01]"
+    assert "**[00:00:04] Speaker 2:** Line 1." in transcript
+    assert "- [00:00:00] Opening" in transcript
+
+    # The audio was streamed into the attachment store and is the note's.
+    assert note.audio_ref is not None and note.audio_ref.startswith("attachment:")
+    assert [v[0] for v in store.objects.values()] == [w.fake.recordings["r1"].audio]
+
+
+async def test_every_page_of_the_listing_is_read() -> None:
+    w = await _world(FakeMcpSourceServer(page_size=2))
+    for i in range(5):
+        w.fake.add(
+            FakeRecording(f"p{i}", f"Memo {i}", T0 + datetime.timedelta(hours=i), 1000, audio=None)
+        )
+    report = await w.sync()
+    assert report.created == 5
+    pages = [a.get("page") for n, a in w.fake.tool_calls if n == "list_files"]
+    assert pages == [1, 2, 3]
+
+
+async def test_blocks_only_behind_a_link_are_downloaded_and_inflated() -> None:
+    # Measured: the polished transcript and the marks come with an empty
+    # data_content and only a data_link, the transcript gzip-compressed.
+    w = await _world()
+    w.fake.add(
+        FakeRecording(
+            "g1", "Linked", T0, 9000, transcript=_talk(1), marks=[1000], inline=False, audio=None
+        )
+    )
+    report = await w.sync()
+    assert report.created == 1, report.error
+    _, parts = await w.note("g1")
+    assert "**[00:00:00] Speaker 1:** Line 0." in parts[-1].body
+    assert any(p.endswith("transaction.json.gz") for p in w.fake.downloads)
+
+
+async def test_a_server_with_only_the_new_tool_set_fails_plainly() -> None:
+    w = await _world(FakeMcpSourceServer(tool_set="current"))
+    report = await w.sync()
+    assert report.outcome.value == "failed"
+    assert "Plaud 4.0" in (report.error or "")
+    row = await w.connector()
+    assert row.last_sync_outcome == "failed" and row.sync_claimed_until is None
+
+
+# --- re-reading -------------------------------------------------------------------
+
+
+async def test_a_resync_of_an_unchanged_source_writes_nothing(store: FakeAttachmentStore) -> None:
+    # Seen failing first with the fingerprint comparison removed (every
+    # section rewritten each run): item and note versions moved.
+    w = await _world()
+    w.fake.add(FakeRecording("r1", "Call", T0, 60_000, transcript=_talk(2), summary=_summary()))
+    await w.sync()
+    item_before = await w.item("r1")
+    note_before, parts_before = await w.note("r1")
+
+    report = await w.sync()
+    assert (report.created, report.updated, report.unchanged) == (0, 0, 1)
+    item_after = await w.item("r1")
+    note_after, parts_after = await w.note("r1")
+    assert item_after.version == item_before.version
+    assert note_after.version == note_before.version
+    assert [p.version for p in parts_after] == [p.version for p in parts_before]
+    assert len(store.objects) == 1
+    assert sum(1 for d in w.fake.downloads if d.endswith("audio.ogg")) == 1
+
+
+async def test_audio_first_then_the_transcript_and_summary_arrive(
+    store: FakeAttachmentStore,
+) -> None:
+    # Seen failing first with the re-check window ignored (items with a
+    # missing section never listed again once behind the cursor).
+    w = await _world()
+    async with w.session() as s:
+        await taxonomy.create_tag(
+            s, org_id=w.org, actor_id=w.user, kind=TagKind.generic, name="call"
+        )
+    rec = w.fake.add(FakeRecording("r1", "Late", T0, 60_000))
+    await w.sync()
+    note, parts = await w.note("r1")
+    assert _sections(parts) == [None]
+    assert "No transcript yet" in parts[0].body
+    assert note.audio_ref is not None
+    item = await w.item("r1")
+    assert item.pull_state is not None
+    assert item.pull_state["missing"] == ["summary", "transcript"]
+    assert item.recheck_until is not None
+
+    # The listing no longer shows it (the cursor moved past), the re-check does.
+    w.fake.recordings.pop("r1")
+    rec.transcript, rec.summary = _talk(2), _summary()
+    later = FakeRecording("r2", "Newer", T0 + datetime.timedelta(days=10), 1000, audio=None)
+    w.fake.add(later)
+    await w.sync()  # moves the cursor ten days on
+    assert (await w.connector()).sync_cursor == {"since": later.start.isoformat()}
+    w.fake.add(rec)
+    report = await w.sync()
+    assert report.updated >= 1, report
+    note, parts = await w.note("r1")
+    assert _sections(parts) == [None, "Summary", "Transcript"]
+    assert "No transcript yet" not in parts[0].body
+    item = await w.item("r1")
+    assert item.pull_state["missing"] == [] and item.recheck_until is None
+    # Audio once; the type tag from two speakers, which the workspace has.
+    assert sum(1 for d in w.fake.downloads if d.endswith("r1/audio.ogg")) == 1
+    async with w.session() as s:
+        names = (
+            (
+                await s.execute(
+                    select(Tag.name)
+                    .join(NoteTag, NoteTag.tag_id == Tag.id)
+                    .where(NoteTag.note_id == note.id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert "call" in names
+
+
+async def test_no_type_tag_is_created_when_the_workspace_has_none() -> None:
+    w = await _world()
+    w.fake.add(FakeRecording("r1", "Solo", T0, 1000, transcript=_talk(1), audio=None))
+    await w.sync()
+    async with w.session() as s:
+        made = (
+            await s.execute(select(func.count()).select_from(Tag).where(Tag.name == "memo"))
+        ).scalar_one()
+    assert made == 0
+    assert (await w.item("r1")).pull_state["type_tag"] == "memo"
+
+
+async def test_a_persons_edit_to_a_part_survives_a_resync() -> None:
+    # Seen failing first with the part-version check removed: the summary
+    # the person rewrote was overwritten by the source's new one.
+    w = await _world()
+    rec = w.fake.add(
+        FakeRecording("r1", "Edit", T0, 1000, transcript=_talk(2), summary=_summary(), audio=None)
+    )
+    await w.sync()
+    _, parts = await w.note("r1")
+    summary = parts[1]
+    async with w.session() as s:
+        await note_parts.update_part(
+            s,
+            org_id=w.org,
+            actor_id=w.user,
+            part_id=summary.id,
+            expected_version=int(summary.version),
+            body="My own summary.",
+        )
+    rec.summary = _summary("A regenerated summary.")
+    rec.transcript = [*_talk(2), ("Speaker 1", 99_000, "One more line.")]
+    report = await w.sync()
+    assert report.updated == 1
+    _, parts = await w.note("r1")
+    assert parts[1].body == "My own summary."
+    assert "One more line." in parts[-1].body
+    assert (await w.item("r1")).last_outcome == IngestOutcome.kept_local_edits.value
+
+
+# --- failures ---------------------------------------------------------------------
+
+
+async def test_an_expired_link_fails_the_recording_and_a_later_run_reads_it() -> None:
+    fake = FakeMcpSourceServer(link_ttl=-1)
+    w = await _world(fake)
+    w.fake.add(
+        FakeRecording("r1", "Expired", T0, 1000, transcript=_talk(1), inline=False, audio=None)
+    )
+    report = await w.sync()
+    assert (report.outcome.value, report.failed, report.created) == ("partial", 1, 0)
+    assert "HTTP 403" in (report.error or "")
+    assert "X-Amz" not in (report.error or "")  # a presigned URL is a credential
+    fake.link_ttl = 3600
+    report = await w.sync()
+    assert report.created == 1
+
+
+async def test_a_new_recording_that_failed_is_read_after_the_cursor_passed_it() -> None:
+    # Seen failing first with the retry set left out (the cursor moved past a
+    # recording no item remembered, and the next listing no longer showed it).
+    w = await _world()
+    bad = w.fake.add(
+        FakeRecording(
+            "r1",
+            "Unreadable",
+            T0,
+            1000,
+            transcript=_talk(1),
+            inline=False,
+            link_host=EVIL_HOST,
+            audio=None,
+        )
+    )
+    w.fake.add(FakeRecording("r2", "Later", T0 + datetime.timedelta(days=10), 1000, audio=None))
+    report = await w.sync()
+    assert (report.created, report.failed) == (1, 1)
+    cursor = (await w.connector()).sync_cursor
+    assert cursor is not None and set(cursor["retry"]) == {"r1"}
+
+    bad.link_host = S3_HOST
+    report = await w.sync()
+    assert report.created == 1, report
+    assert (await w.connector()).sync_cursor == {
+        "since": (T0 + datetime.timedelta(days=10)).isoformat()
+    }
+
+
+async def test_a_server_error_is_recorded_and_nothing_is_written() -> None:
+    w = await _world()
+    w.fake.add(FakeRecording("r1", "Down", T0, 1000, transcript=_talk(1), audio=None))
+    w.fake.fail_tools.add("get_file")
+    report = await w.sync()
+    assert report.outcome.value == "partial"
+    assert "get_file failed" in (report.error or "")
+    assert await w.notes_count() == 0
+
+    w.fake.fail_tools.clear()
+    w.fake.http_status = 500
+    report = await w.sync()
+    assert report.outcome.value == "failed"
+    row = await w.connector()
+    assert row.last_sync_outcome == "failed" and row.last_sync_error
+    assert row.sync_claimed_until is None
+
+
+async def test_a_data_link_to_a_private_address_is_refused() -> None:
+    # Seen failing first with data links fetched by a plain httpx client:
+    # the request reached the private host.
+    w = await _world()
+    w.fake.add(
+        FakeRecording(
+            "r1",
+            "Evil",
+            T0,
+            1000,
+            transcript=_talk(1),
+            inline=False,
+            link_host=EVIL_HOST,
+            audio=None,
+        )
+    )
+    report = await w.sync()
+    assert report.failed == 1
+    assert "refused" in (report.error or "")
+    assert not [r for r in w.fake.requests if r[1] == EVIL_HOST]
+
+
+async def test_the_servers_bearer_never_travels_to_the_storage_host(
+    store: FakeAttachmentStore,
+) -> None:
+    # The fake storage answers 400 to a request carrying Authorization.
+    w = await _world()
+    w.fake.add(FakeRecording("r1", "Linked", T0, 1000, transcript=_talk(1), inline=False))
+    report = await w.sync()
+    assert report.created == 1, report.error
+
+
+# --- one sync per connector -------------------------------------------------------
+
+
+async def test_one_sync_per_connector_under_concurrency() -> None:
+    # Seen failing first with the lease condition dropped from the claim:
+    # the second claim took a connector the first was running.
+    w = await _world()
+    async with w.session() as s:
+        await source_sync.request_sync(
+            s, org_id=w.org, actor_id=w.user, connector_id=w.connector_id
+        )
+    a, b = await asyncio.gather(source_sync.claim_due(), source_sync.claim_due())
+    mine = [c for c in [*a, *b] if c.connector_id == w.connector_id]
+    assert len(mine) == 1
+
+    # Asked again while it runs: answered with the running one, not queued.
+    async with w.session() as s:
+        state = await source_sync.request_sync(
+            s, org_id=w.org, actor_id=w.user, connector_id=w.connector_id
+        )
+    assert state.running and state.since == mine[0].started_at
+    assert [c for c in await source_sync.claim_due() if c.connector_id == w.connector_id] == []
+    # Due again while it runs (a long run past its next time): still one.
+    async with w.session() as s:
+        await s.execute(
+            update(IngestConnector)
+            .where(IngestConnector.id == w.connector_id)
+            .values(next_sync_at=text("now() - interval '1 second'"))
+        )
+    assert [c for c in await source_sync.claim_due() if c.connector_id == w.connector_id] == []
+
+    # A run that died is taken over once its lease ends.
+    async with w.session() as s:
+        await s.execute(
+            update(IngestConnector)
+            .where(IngestConnector.id == w.connector_id)
+            .values(
+                sync_claimed_until=text("now() - interval '1 second'"),
+                sync_requested_at=text("now()"),
+            )
+        )
+    again = [c for c in await source_sync.claim_due() if c.connector_id == w.connector_id]
+    assert len(again) == 1
+    report = await source_sync.run(again[0], network=_net(w.fake))
+    assert report.outcome.value == "ok"
+    # The dead run's lease is gone: finishing it records nothing.
+    await source_sync._finish(mine[0], source_sync.RunReport(outcome=report.outcome))
+    assert (await w.connector()).sync_started_at is None
+
+
+async def test_a_due_hourly_connector_is_claimed_without_asking() -> None:
+    w = await _world(interval=SyncInterval.hourly)
+    await w.sync()  # the first, queued at creation
+    row = await w.connector()
+    assert row.next_sync_at is not None and row.next_sync_at > row.last_sync_at
+    assert [c for c in await source_sync.claim_due() if c.connector_id == w.connector_id] == []
+    async with w.session() as s:
+        await s.execute(
+            update(IngestConnector)
+            .where(IngestConnector.id == w.connector_id)
+            .values(next_sync_at=text("now() - interval '1 second'"))
+        )
+    assert [c for c in await source_sync.claim_due() if c.connector_id == w.connector_id]
+
+
+# --- configuration ------------------------------------------------------------------
+
+
+async def test_a_pull_connector_has_no_key_to_rotate_and_reads_notes_only() -> None:
+    w = await _world()
+    row = await w.connector()
+    assert row.mode == "pull" and row.key_hash is None and row.expires_at is None
+    async with w.session() as s:
+        with pytest.raises(UnprocessableError) as err:
+            await connectors.rotate(s, org_id=w.org, actor_id=w.user, connector_id=w.connector_id)
+    assert err.value.code is MessageCode.INGEST_CONNECTOR_NOT_PUSH
+    async with w.session() as s:
+        with pytest.raises(UnprocessableError):
+            await connectors.update(
+                s,
+                org_id=w.org,
+                actor_id=w.user,
+                connector_id=w.connector_id,
+                expected_version=int(row.version),
+                accepted_kinds=["note", "task"],
+            )
+
+
+async def test_a_revoked_pull_connector_is_not_synced() -> None:
+    w = await _world()
+    async with w.session() as s:
+        await connectors.revoke(s, org_id=w.org, actor_id=w.user, connector_id=w.connector_id)
+    async with w.session() as s:
+        with pytest.raises(ConflictError):
+            await source_sync.request_sync(
+                s, org_id=w.org, actor_id=w.user, connector_id=w.connector_id
+            )
+    assert [c for c in await source_sync.claim_due() if c.connector_id == w.connector_id] == []
+
+
+async def test_a_pull_connector_needs_an_active_connection_of_ones_own() -> None:
+    w = await _world()
+    other = await _world(w.fake)
+    async with other.session() as s:
+        with pytest.raises(UnprocessableError) as err:
+            await connectors.create_pull(
+                s,
+                org_id=other.org,
+                actor_id=other.user,
+                name="Not mine",
+                adapter="plaud",
+                mcp_connection_id=w.connection_id,
+                sync_interval=SyncInterval.manual,
+            )
+    assert err.value.code is MessageCode.INGEST_SOURCE_NOT_ACTIVE
+    async with w.session() as s:
+        with pytest.raises(UnprocessableError) as err:
+            await connectors.create_pull(
+                s,
+                org_id=w.org,
+                actor_id=w.user,
+                name="Unknown",
+                adapter="nope",
+                mcp_connection_id=w.connection_id,
+                sync_interval=SyncInterval.manual,
+            )
+    assert err.value.code is MessageCode.INGEST_ADAPTER_UNKNOWN
+
+
+# --- switching from a zap: re-key -------------------------------------------------
+
+
+async def _zap_delivered(w: World, refs: list[str]) -> tuple[uuid.UUID, dict[str, uuid.UUID]]:
+    async with w.session() as s:
+        made = await connectors.create(
+            s, org_id=w.org, actor_id=w.user, name="Recorder via Zapier", source="zapier"
+        )
+        push_id, raw = made.connector.id, made.raw
+    princ = await connectors.authenticate(raw)
+    assert princ is not None
+    notes: dict[str, uuid.UUID] = {}
+    for ref in refs:
+        async with tenant_session(
+            str(w.org),
+            str(w.user),
+            actor_kind="ingest_connector",
+            actor_subject_id=str(push_id),
+        ) as s:
+            connector = await connectors.load_connector(s, principal=princ)
+            res = await connectors.deliver(
+                s,
+                connector=connector,
+                delivery=connectors.Delivery(
+                    kind=IngestKind.note, external_ref=ref, title="Zapped", text="From the zap."
+                ),
+            )
+            assert res.target_id is not None
+            notes[ref] = res.target_id
+    return push_id, notes
+
+
+async def _org_notes(w: World) -> int:
+    async with w.session() as s:
+        return int(
+            (
+                await s.execute(
+                    select(func.count()).select_from(Note).where(Note.deleted_at.is_(None))
+                )
+            ).scalar_one()
+        )
+
+
+async def test_rekey_dry_run_reports_and_apply_binds_without_duplicates(
+    store: FakeAttachmentStore,
+) -> None:
+    # Seen failing first with the dry-run guard removed (``if not apply``):
+    # the dry run wrote the bindings.
+    w = await _world()
+    second = T0 + datetime.timedelta(hours=3)
+    w.fake.add(FakeRecording("r1", "One", T0, 60_000, transcript=_talk(2), summary=_summary()))
+    w.fake.add(FakeRecording("r2", "Two", second, 60_000, transcript=_talk(3), summary=_summary()))
+    # Two recordings a second apart: a zap item between them is ambiguous.
+    w.fake.add(FakeRecording("r3", "Three", T0 + datetime.timedelta(days=2), 1000, audio=None))
+    w.fake.add(
+        FakeRecording("r4", "Four", T0 + datetime.timedelta(days=2, seconds=1), 1000, audio=None)
+    )
+    epoch = str(int(T0.timestamp()))
+    iso = second.isoformat().replace("+00:00", "Z")
+    near_both = (T0 + datetime.timedelta(days=2, milliseconds=500)).isoformat()
+    push_id, zapped = await _zap_delivered(
+        w, [f"plaud:{epoch}", f"plaud:{iso}", f"plaud:{near_both}", "plaud:1999-01-01T00:00:00Z"]
+    )
+
+    kw = {
+        "org_id": w.org,
+        "user_id": w.user,
+        "push_connector_id": push_id,
+        "pull_connector_id": w.connector_id,
+        "network": _net(w.fake),
+    }
+    dry = await rekey(**kw)
+    assert sorted(b.source_id for b in dry.bound) == ["r1", "r2"]
+    assert dry.ambiguous == [f"plaud:{near_both}"]
+    assert dry.unmatched == ["plaud:1999-01-01T00:00:00Z"]
+    async with w.session() as s:
+        written = (
+            await s.execute(
+                select(func.count())
+                .select_from(IngestItem)
+                .where(IngestItem.connector_id == w.connector_id)
+            )
+        ).scalar_one()
+    assert written == 0
+
+    applied = await rekey(**kw, apply=True)
+    assert {b.source_id: b.note_id for b in applied.bound} == {
+        "r1": zapped[f"plaud:{epoch}"],
+        "r2": zapped[f"plaud:{iso}"],
+    }
+    before = await _org_notes(w)
+    report = await w.sync()
+    # r3 and r4 are new; r1 and r2 are the zap's notes, given their audio.
+    assert report.created == 2, report
+    assert await _org_notes(w) == before + 2
+    note, parts = await w.note("r1")
+    assert note.id == zapped[f"plaud:{epoch}"]
+    assert note.audio_ref is not None
+    assert [p.body for p in parts] == ["From the zap."]
+
+    again = await rekey(**kw, apply=True)
+    assert again.bound == [] and len(again.already) == 2
+
+
+def test_a_delivered_start_time_is_read_in_every_form_the_zap_used() -> None:
+    at = datetime.datetime(2026, 12, 4, 9, 30, tzinfo=datetime.UTC)
+    assert parse_start("1796376600") == at
+    assert parse_start("1796376600000") == at
+    assert parse_start("2026-12-04T09:30:00Z") == at
+    assert parse_start("2026-12-04T10:30:00+01:00") == at
+    assert parse_start("yesterday") is None

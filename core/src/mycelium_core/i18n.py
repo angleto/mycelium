@@ -187,6 +187,17 @@ class MessageCode(enum.StrEnum):
     INGEST_CONNECTOR_TAG_NOT_GENERIC = "ingest_connector.tag_not_generic"
     INGEST_CONNECTOR_TOO_MANY_TAGS = "ingest_connector.too_many_tags"
     INGEST_TAG_UNKNOWN = "ingest.tag_unknown"
+    INGEST_CONNECTOR_NOT_PUSH = "ingest_connector.not_push"
+    INGEST_CONNECTOR_NOT_PULL = "ingest_connector.not_pull"
+    INGEST_PULL_NOTES_ONLY = "ingest_connector.pull_notes_only"
+    INGEST_ADAPTER_UNKNOWN = "ingest_connector.adapter_unknown"
+    INGEST_SOURCE_NOT_ACTIVE = "ingest_connector.source_not_active"
+    SOURCE_PART_SUMMARY = "source.part.summary"
+    SOURCE_PART_MARKS = "source.part.marks"
+    SOURCE_PART_TRANSCRIPT = "source.part.transcript"
+    SOURCE_HEADER = "source.header"
+    SOURCE_OUTLINE = "source.outline"
+    SOURCE_NO_TRANSCRIPT_YET = "source.no_transcript_yet"
     INVOICE_BATCH_TOO_LARGE = "invoice.batch_too_large"
     WEBHOOK_ENDPOINT_NOT_FOUND = "webhook_endpoint.not_found"
     WEBHOOK_ENDPOINT_NOT_REVOKED = "webhook_endpoint.not_revoked"
@@ -692,6 +703,25 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "No generic tag named '{name}' in this workspace: a delivery names existing "
             "tags, it does not create them"
         ),
+        MessageCode.INGEST_CONNECTOR_NOT_PUSH: (
+            "This connector reads from a source: it has no key to rotate"
+        ),
+        MessageCode.INGEST_CONNECTOR_NOT_PULL: (
+            "Only a connector that reads from a source has a sync interval or a sync"
+        ),
+        MessageCode.INGEST_PULL_NOTES_ONLY: "A connector that reads from a source creates notes",
+        MessageCode.INGEST_ADAPTER_UNKNOWN: "No source adapter named '{adapter}'",
+        MessageCode.INGEST_SOURCE_NOT_ACTIVE: (
+            "That external source is not connected: connect it again in Settings, Connections"
+        ),
+        MessageCode.SOURCE_PART_SUMMARY: "Summary",
+        MessageCode.SOURCE_PART_MARKS: "Marked moments",
+        MessageCode.SOURCE_PART_TRANSCRIPT: "Transcript",
+        MessageCode.SOURCE_HEADER: "{source} recording, {start}, {duration}",
+        MessageCode.SOURCE_OUTLINE: "Outline",
+        MessageCode.SOURCE_NO_TRANSCRIPT_YET: (
+            "No transcript yet: it is added here when the source has one"
+        ),
         MessageCode.INVOICE_BATCH_TOO_LARGE: "Too many items in the batch: {detail}",
         MessageCode.WEBHOOK_ENDPOINT_NOT_FOUND: "Webhook endpoint not found",
         MessageCode.WEBHOOK_ENDPOINT_NOT_REVOKED: (
@@ -1187,6 +1217,25 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
     # notifications); any code missing from this table falls back to the
     # English template via ``render``.
     "it": {
+        MessageCode.INGEST_CONNECTOR_NOT_PUSH: (
+            "Questo connettore legge da una fonte: non ha una chiave da rinnovare"
+        ),
+        MessageCode.INGEST_CONNECTOR_NOT_PULL: (
+            "Solo un connettore che legge da una fonte ha un intervallo o una sincronizzazione"
+        ),
+        MessageCode.INGEST_PULL_NOTES_ONLY: "Un connettore che legge da una fonte crea note",
+        MessageCode.INGEST_ADAPTER_UNKNOWN: "Nessun adattatore di fonte chiamato '{adapter}'",
+        MessageCode.INGEST_SOURCE_NOT_ACTIVE: (
+            "Quella fonte esterna non è collegata: collegala di nuovo in Impostazioni, Connessioni"
+        ),
+        MessageCode.SOURCE_PART_SUMMARY: "Riassunto",
+        MessageCode.SOURCE_PART_MARKS: "Momenti segnati",
+        MessageCode.SOURCE_PART_TRANSCRIPT: "Trascrizione",
+        MessageCode.SOURCE_HEADER: "Registrazione {source}, {start}, {duration}",
+        MessageCode.SOURCE_OUTLINE: "Indice",
+        MessageCode.SOURCE_NO_TRANSCRIPT_YET: (
+            "Ancora nessuna trascrizione: si aggiunge qui quando la fonte la ha"
+        ),
         MessageCode.REMINDER_TITLE: "Attività in scadenza: {title}",
         MessageCode.REMINDER_DUE: "In scadenza {when}",
         MessageCode.REMINDER_DUE_BEFORE: "In scadenza {when} ({offset} prima)",

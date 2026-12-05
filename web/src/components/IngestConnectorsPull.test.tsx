@@ -1,0 +1,157 @@
+// Settings -> Connections -> Inbound connectors: a pull connector
+// (docs/adr/0096).
+//
+// Pinned: a pull connector's row shows its last sync and offers "Sync now"
+// instead of a key to rotate; pressing it asks the server and says the sync
+// was requested. Creating one sends the person's active source, the adapter
+// and the interval to the pull route, never to the keyed one.
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import i18n from '../i18n'
+
+const pull = {
+  id: 'c-pull',
+  name: 'Recorder',
+  source: 'plaud',
+  mode: 'pull',
+  accepted_kinds: ['note'],
+  default_project_tag_id: null,
+  default_tag_ids: [],
+  unplaced_tag_ids: [],
+  acting_user_id: 'u-1',
+  prefix: null,
+  created_at: '2026-12-04T10:00:00Z',
+  expires_at: null,
+  last_used_at: null,
+  previous_key_expires_at: null,
+  rotated_at: null,
+  revoked_at: null,
+  version: 3,
+  adapter: 'plaud',
+  mcp_connection_id: 'm-1',
+  sync_interval: 'hourly',
+  next_sync_at: '2026-12-05T11:00:00Z',
+  sync_running: false,
+  sync_started_at: null,
+  sync_requested_at: null,
+  last_sync_at: '2026-12-05T10:00:00Z',
+  last_sync_outcome: 'partial',
+  last_sync_error: 'get_file failed: Internal error',
+  last_sync_counts: { created: 2, updated: 1, unchanged: 4, failed: 1 },
+}
+
+const GET = vi.fn((path: string) => {
+  if (path === '/ingest-connectors') return Promise.resolve({ data: [pull] })
+  if (path === '/mcp-connections')
+    return Promise.resolve({
+      data: [
+        { id: 'm-old', name: 'Gone', status: 'revoked' },
+        { id: 'm-1', name: 'My recorder', status: 'active' },
+      ],
+    })
+  if (path === '/source-adapters') return Promise.resolve({ data: [{ name: 'plaud', label: 'Plaud' }] })
+  return Promise.resolve({ data: [] })
+})
+const POST = vi.fn((path: string) =>
+  Promise.resolve({ data: path.endsWith('/sync') ? { state: 'queued', since: null } : pull }),
+)
+
+vi.mock('../api/client', async (orig) => {
+  const real = await orig<typeof import('../api/client')>()
+  return {
+    ...real,
+    api: { ...real.api, GET, POST },
+    workspaceHeader: () => ({ 'X-Workspace-Id': 'ws-1' }),
+  }
+})
+
+const { IngestConnectors } = await import('./IngestConnectors')
+
+let host: HTMLDivElement
+let root: Root
+
+beforeEach(async () => {
+  await i18n.changeLanguage('en')
+  host = document.createElement('div')
+  document.body.appendChild(host)
+  root = createRoot(host)
+})
+
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+  vi.clearAllMocks()
+})
+
+async function settle() {
+  for (let i = 0; i < 4; i++) {
+    await act(async () => {
+      await Promise.resolve()
+    })
+  }
+}
+
+function button(label: string): HTMLButtonElement | undefined {
+  return [...host.querySelectorAll<HTMLButtonElement>('button')].find(
+    (b) => b.textContent === label,
+  )
+}
+
+describe('IngestConnectors pull connector', () => {
+  it('shows the last sync and asks for a sync now', async () => {
+    await act(async () => {
+      root.render(<IngestConnectors />)
+    })
+    await settle()
+    const text = host.textContent ?? ''
+    expect(text).toContain(i18n.t('ingestConnectors.pull.outcome.partial'))
+    expect(text).toContain('2 new, 1 updated, 4 unchanged, 1 not read')
+    expect(text).toContain('get_file failed')
+    expect(button(i18n.t('ingestConnectors.rotate'))).toBeUndefined()
+
+    await act(async () => {
+      button(i18n.t('ingestConnectors.pull.syncNow'))!.click()
+    })
+    await settle()
+    expect(POST.mock.calls[0]?.[0]).toBe('/ingest-connectors/{connector_id}/sync')
+    expect(host.textContent).toContain(i18n.t('ingestConnectors.pull.queued'))
+  })
+
+  it('creates one on the active source through the pull route', async () => {
+    await act(async () => {
+      root.render(<IngestConnectors />)
+    })
+    await settle()
+    await act(async () => {
+      button(i18n.t('ingestConnectors.create'))!.click()
+    })
+    const radios = host.querySelectorAll<HTMLInputElement>('input[name="ingest-mode"]')
+    await act(async () => {
+      radios[1].click()
+    })
+    const options = [...host.querySelectorAll('option')].map((o) => o.textContent)
+    expect(options).toContain('My recorder')
+    expect(options).not.toContain('Gone')
+
+    const name = host.querySelector<HTMLInputElement>('form input:not([type])')!
+    await act(async () => {
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      set.call(name, 'Recorder')
+      name.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      button(i18n.t('ingestConnectors.confirmCreate'))!.click()
+    })
+    await settle()
+    const [path, opts] = POST.mock.calls[0] as unknown as [string, { body: Record<string, unknown> }]
+    expect(path).toBe('/ingest-connectors/pull')
+    expect(opts.body).toMatchObject({
+      name: 'Recorder',
+      adapter: 'plaud',
+      mcp_connection_id: 'm-1',
+      sync_interval: 'hourly',
+    })
+  })
+})

@@ -19,7 +19,13 @@ from mycelium_core.models.dispatch_request import AutonomousDispatch, DispatchSt
 from mycelium_core.models.email import EmailAccountStatus, EmailProvider
 from mycelium_core.models.executor import ExecutorKind
 from mycelium_core.models.index_scope import IndexScope
-from mycelium_core.models.ingest_connector import IngestKind, IngestOutcome
+from mycelium_core.models.ingest_connector import (
+    IngestConnectorMode,
+    IngestKind,
+    IngestOutcome,
+    SyncInterval,
+    SyncOutcome,
+)
 from mycelium_core.models.invoice import (
     ConservationStatus,
     DocumentType,
@@ -4003,6 +4009,37 @@ class IngestConnectorUpdateIn(BaseModel):
     default_project_tag_id: uuid.UUID | None = None
     default_tag_ids: list[uuid.UUID] | None = Field(default=None, max_length=20)
     unplaced_tag_ids: list[uuid.UUID] | None = Field(default=None, max_length=20)
+    #: A pull connector only: how often it reads its source on its own.
+    sync_interval: SyncInterval | None = None
+
+
+class IngestPullConnectorCreateIn(BaseModel):
+    """Create a connector that reads from an external source the person
+    connected (docs/adr/0096). It writes notes, as the person creating it,
+    who must own the connection."""
+
+    name: str = Field(min_length=1, max_length=120)
+    #: The source adapter (``GET /source-adapters``): ``plaud``.
+    adapter: str = Field(min_length=1, max_length=32)
+    #: An active connection of the person's (``GET /mcp-connections``).
+    mcp_connection_id: uuid.UUID
+    sync_interval: SyncInterval = SyncInterval.hourly
+    default_project_tag_id: uuid.UUID | None = None
+    default_tag_ids: list[uuid.UUID] = Field(default_factory=list, max_length=20)
+    unplaced_tag_ids: list[uuid.UUID] = Field(default_factory=list, max_length=20)
+
+
+class SourceAdapterOut(BaseModel):
+    name: str
+    label: str
+
+
+class IngestSyncOut(BaseModel):
+    """What "Sync now" did: ``queued`` for the worker, or the sync that is
+    already ``running`` (one per connector at a time) and since when."""
+
+    state: Literal["queued", "running"]
+    since: datetime.datetime | None
 
 
 class IngestConnectorOut(BaseModel):
@@ -4016,15 +4053,37 @@ class IngestConnectorOut(BaseModel):
     #: Generic tags added when a delivery names no project, ordered by name.
     unplaced_tag_ids: list[uuid.UUID]
     acting_user_id: uuid.UUID
-    #: The non-secret start of the key, to recognise it: never the key.
-    prefix: str
+    #: ``push``: an external system delivers with the key. ``pull``: Mycelium
+    #: reads from a connected source (docs/adr/0096) and there is no key.
+    mode: IngestConnectorMode
+    #: The non-secret start of the key, to recognise it: never the key. None
+    #: on a pull connector.
+    prefix: str | None
     created_at: datetime.datetime
-    expires_at: datetime.datetime
+    #: When the key stops working. None on a pull connector.
+    expires_at: datetime.datetime | None
     last_used_at: datetime.datetime | None
     previous_key_expires_at: datetime.datetime | None
     rotated_at: datetime.datetime | None
     revoked_at: datetime.datetime | None
     version: int
+    # --- pull only ---
+    adapter: str | None = None
+    mcp_connection_id: uuid.UUID | None = None
+    sync_interval: SyncInterval | None = None
+    #: When it reads on its own next; None for ``manual``.
+    next_sync_at: datetime.datetime | None = None
+    #: A sync is running now (since ``sync_started_at``).
+    sync_running: bool = False
+    sync_started_at: datetime.datetime | None = None
+    #: "Sync now" was asked and waits for the worker.
+    sync_requested_at: datetime.datetime | None = None
+    last_sync_at: datetime.datetime | None = None
+    last_sync_outcome: SyncOutcome | None = None
+    #: Why the last sync failed, or which recordings it could not read.
+    last_sync_error: str | None = None
+    #: ``created``, ``updated``, ``unchanged``, ``failed`` recordings.
+    last_sync_counts: dict[str, int] | None = None
 
 
 class IngestConnectorCreateOut(IngestConnectorOut):
