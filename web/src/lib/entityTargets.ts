@@ -79,9 +79,14 @@ clearOnWorkspaceChange(() => {
   actorsNow = null
 })
 
+// Both lists are asked inside a promise chain, never directly: the
+// workspace header throws when there is no session (signed out, or a test),
+// and a synchronous throw here would escape the `.catch` below and reach the
+// chip as an unhandled rejection. A list that cannot be read is an empty list
+// for this render and is asked again by the next one.
 function tagList(): Promise<TagRow[]> {
-  tags ??= api
-    .GET('/tags', { params: { header: workspaceHeader() } })
+  tags ??= Promise.resolve()
+    .then(() => api.GET('/tags', { params: { header: workspaceHeader() } }))
     .then((r) => {
       tagsNow = (r.data ?? []).map((t) => ({ id: t.id, name: t.name, color: t.color }))
       return tagsNow
@@ -94,10 +99,12 @@ function tagList(): Promise<TagRow[]> {
 }
 
 function actorList(): Promise<ActorRow[]> {
-  actors ??= api
-    .GET('/actors', {
-      params: { header: workspaceHeader(), query: { include_inactive: true, limit: 500 } },
-    })
+  actors ??= Promise.resolve()
+    .then(() =>
+      api.GET('/actors', {
+        params: { header: workspaceHeader(), query: { include_inactive: true, limit: 500 } },
+      }),
+    )
     .then((r) => {
       actorsNow = r.data ?? []
       return actorsNow
