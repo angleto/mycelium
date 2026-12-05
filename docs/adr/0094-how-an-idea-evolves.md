@@ -158,6 +158,20 @@ along which the idea became what it is.
 **Keystone.** The item of highest PageRank on `Γ̂` directed from descendant to
 origin: the step most of the line rests on, the one to read first.
 
+**Foundation and solidity.** An idea that stopped changing is not abandoned
+when others build on it: it stays `mature`, which ranks before `dormant` (on
+the real corpus 12 of the 15 mature notes are quiet). How much rests on it is
+`fond(v)`, the number of items `v` dominates in `Γ`: every line reaching them
+passes through `v`, so they are what would fall with it. It is not the number
+of descendants, since a descendant with an independent second origin does not
+fall. Measured: the founding manifesto note dominates 11 of its 12
+descendants. Its solidity is the number of verifications it passed: tasks
+born from `v` closed with a result compared `+` to `v`. A `−` on a
+foundation changes no stage; it marks everything `v` dominates for review.
+Superseding is for a form valid nowhere any more: an idea that became the
+limit case of a newer one (Newton under relativity) stays, compared with it
+on different anchors.
+
 **Fitness.** `Φ(v) = Σ_{u ∈ {v} ∪ desc(v)} γ^{g(v,u)} · o(u)`, where `g` is the
 number of generations on `Γ̂`, `γ = 1/2`, and `o(u) = 1` when `u` is a task
 closed with a result (`R⁻¹(u) ≠ ∅`) or a note approved as a sediment, else 0.
