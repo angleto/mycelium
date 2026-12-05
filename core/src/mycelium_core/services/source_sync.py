@@ -378,12 +378,12 @@ async def _sync(
                 )
                 report.takeover_complete_listing = since is None
         if report.takeover is not None and report.takeover_complete_listing:
-            for ref in report.takeover.unmatched + report.takeover.ambiguous:
+            for delivered_ref in report.takeover.unmatched + report.takeover.ambiguous:
                 _log.info(
                     "takeover connector=%s left %s unbound (%s)",
                     claim.connector_id,
-                    ref,
-                    "ambiguous" if ref in report.takeover.ambiguous else "no recording",
+                    delivered_ref,
+                    "ambiguous" if delivered_ref in report.takeover.ambiguous else "no recording",
                 )
     now = _now()
     async with _session_for(claim) as s:
