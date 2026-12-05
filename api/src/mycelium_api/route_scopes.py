@@ -439,6 +439,7 @@ ROUTE_SCOPES: dict[tuple[str, str], object] = {
     ("GET", "/mcp-connections/{connection_id}"): HUMAN_ONLY,
     ("POST", "/mcp-connections/{connection_id}/consent"): HUMAN_ONLY,
     ("POST", "/mcp-connections/{connection_id}/disconnect"): HUMAN_ONLY,
+    ("DELETE", "/mcp-connections/{connection_id}"): HUMAN_ONLY,
     # --- llm_provider ---
     ("GET", "/llm-provider"): HUMAN_ONLY,
     ("PUT", "/llm-provider"): HUMAN_ONLY,

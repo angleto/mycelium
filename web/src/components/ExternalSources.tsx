@@ -121,6 +121,23 @@ export function ExternalSources() {
     }
   }
 
+  async function onDelete(c: Connection) {
+    if (!window.confirm(t('externalSources.deleteConfirm', { name: c.name }))) return
+    setErr(null)
+    setBusy(true)
+    try {
+      const { error } = await api.DELETE('/mcp-connections/{connection_id}', {
+        params: { header: workspaceHeader(), path: { connection_id: c.id } },
+      })
+      if (error) setErr(errMessage(error))
+      setTick((n) => n + 1)
+    } catch (e) {
+      setErr(thrownMessage(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   function statusLabel(s: Status): string {
     return t(`externalSources.status.${s}`)
   }
@@ -173,6 +190,16 @@ export function ExternalSources() {
                       onClick={() => void onDisconnect(c)}
                     >
                       {t('externalSources.disconnect')}
+                    </button>
+                  )}
+                  {c.status === 'revoked' && (
+                    <button
+                      type="button"
+                      className="btn--sm btn--danger"
+                      disabled={busy}
+                      onClick={() => void onDelete(c)}
+                    >
+                      {t('externalSources.delete')}
                     </button>
                   )}
                 </span>

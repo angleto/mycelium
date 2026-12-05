@@ -22,6 +22,7 @@ from typing import Any
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -75,10 +76,17 @@ class IngestConnectorMode(enum.StrEnum):
 
 
 class SyncInterval(enum.StrEnum):
-    """How often a pull connector reads its source on its own."""
+    """How often a pull connector reads its source on its own. A value fits
+    ``ingest_connectors.sync_interval`` (eight characters) and is listed in
+    its check constraint."""
 
     manual = "manual"
+    every_15m = "15m"
+    every_30m = "30m"
     hourly = "hourly"
+    every_3h = "3h"
+    every_6h = "6h"
+    every_12h = "12h"
     daily = "daily"
 
 
@@ -115,7 +123,8 @@ class IngestConnector(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin,
             name="ck_ingest_connectors_mode_shape",
         ),
         CheckConstraint(
-            "sync_interval IS NULL OR sync_interval IN ('manual', 'hourly', 'daily')",
+            "sync_interval IS NULL OR sync_interval IN "
+            "('manual', '15m', '30m', 'hourly', '3h', '6h', '12h', 'daily')",
             name="ck_ingest_connectors_sync_interval",
         ),
         CheckConstraint(
@@ -191,6 +200,11 @@ class IngestConnector(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin,
         nullable=True,
     )
     sync_interval: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    #: Tag a note memo, call or meeting from how many people speak
+    #: (docs/adr/0097, decision 8). On unless the person turns it off.
+    type_from_speakers: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("true"), default=True
+    )
     #: The adapter's own position in the source (opaque to the sync).
     sync_cursor: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     next_sync_at: Mapped[datetime.datetime | None] = mapped_column(

@@ -3141,6 +3141,7 @@ export const it: Catalog = {
     noProject: 'nessun progetto',
     expiresAt: 'Scade',
     lastUsedAt: 'Ultimo uso',
+    edit: 'Modifica',
     editTags: 'Modifica tag',
     doneTags: 'Fatto',
     rotate: 'Nuova chiave',
@@ -3173,7 +3174,17 @@ export const it: Catalog = {
       noConnection: 'Collega prima una fonte in Fonti esterne.',
       adapter: 'Servizio',
       interval: 'Legge da solo',
-      intervals: { manual: 'mai: solo quando premi Sincronizza ora', hourly: 'ogni ora', daily: 'ogni giorno' },
+      typeFromSpeakers: 'Etichetta ogni registrazione come memo, call o meeting dal numero di persone che parlano',
+      intervals: {
+        manual: 'mai: solo quando premi Sincronizza ora',
+        '15m': 'ogni 15 minuti',
+        '30m': 'ogni 30 minuti',
+        hourly: 'ogni ora',
+        '3h': 'ogni 3 ore',
+        '6h': 'ogni 6 ore',
+        '12h': 'ogni 12 ore',
+        daily: 'ogni giorno',
+      },
       syncNow: 'Sincronizza ora',
       syncing: 'sincronizzazione in corso',
       queued: 'sincronizzazione richiesta',
@@ -3191,6 +3202,13 @@ export const it: Catalog = {
       revokeReplaced: 'Sostituisce “{{name}}”: revocalo quando la prima sincronizzazione è fatta, altrimenti quello che consegna ancora può arrivare due volte.',
     },
   },
+  sourceSync: {
+    label: 'Sincronizza {{source}}',
+    queued: 'richiesta',
+    running: 'in corso',
+    done: 'fatta',
+    failed: 'non riuscita',
+  },
   externalSources: {
     title: 'Fonti esterne',
     intro:
@@ -3207,6 +3225,9 @@ export const it: Catalog = {
     disconnect: 'Scollega',
     disconnectConfirm:
       'Scollegare “{{name}}”? Mycelium chiede al server di revocare l\'accesso e lo dimentica.',
+    delete: 'Elimina',
+    deleteConfirm:
+      'Eliminare “{{name}}”? La riga sparisce; le note lette attraverso questa fonte restano. Un connettore in ingresso che legge ancora da qui va revocato prima.',
     connectedAt: 'collegata il {{when}}',
     secretExpires: 'registrazione valida fino al {{when}}',
     status: {

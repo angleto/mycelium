@@ -33,6 +33,7 @@ from mycelium_core.models.ingest_connector import (
     IngestOutcome,
     SyncInterval,
 )
+from mycelium_core.models.mcp_connection import McpConnection
 from mycelium_core.models.note import Note
 from mycelium_core.models.note_part import NotePart
 from mycelium_core.models.note_tag import NoteTag
@@ -393,6 +394,45 @@ async def test_no_type_tag_is_created_when_the_workspace_has_none() -> None:
     assert (await w.item("r1")).pull_state["type_tag"] == "memo"
 
 
+async def test_with_categorisation_off_no_type_tag_is_applied() -> None:
+    """The person turned automatic categorisation off: a call stays untagged
+    although the workspace has the tag, and nothing is recorded as applied,
+    so turning it back on tags the recordings read from then on."""
+    w = await _world()
+    async with w.session() as s:
+        await taxonomy.create_tag(
+            s, org_id=w.org, actor_id=w.user, kind=TagKind.generic, name="call"
+        )
+    row = await w.connector()
+    assert row.type_from_speakers is True
+    async with w.session() as s:
+        await connectors.update(
+            s,
+            org_id=w.org,
+            actor_id=w.user,
+            connector_id=w.connector_id,
+            expected_version=row.version,
+            type_from_speakers=False,
+        )
+    w.fake.add(FakeRecording("r1", "Call", T0, 1000, transcript=_talk(2), audio=None))
+    await w.sync()
+    note, _ = await w.note("r1")
+    async with w.session() as s:
+        names = (
+            (
+                await s.execute(
+                    select(Tag.name)
+                    .join(NoteTag, NoteTag.tag_id == Tag.id)
+                    .where(NoteTag.note_id == note.id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert "call" not in names
+    assert "type_tag" not in (await w.item("r1")).pull_state
+
+
 async def test_a_persons_edit_to_a_part_survives_a_resync() -> None:
     # Seen failing first with the part-version check removed: the summary
     # the person rewrote was overwritten by the source's new one.
@@ -583,6 +623,46 @@ async def test_a_due_hourly_connector_is_claimed_without_asking() -> None:
             .values(next_sync_at=text("now() - interval '1 second'"))
         )
     assert [c for c in await source_sync.claim_due() if c.connector_id == w.connector_id]
+
+
+@pytest.mark.parametrize(
+    ("value", "minutes"),
+    [
+        ("15m", 15),
+        ("30m", 30),
+        ("hourly", 60),
+        ("3h", 180),
+        ("6h", 360),
+        ("12h", 720),
+        ("daily", 1440),
+    ],
+)
+async def test_every_preset_interval_is_stored_and_sets_the_next_read(
+    value: str, minutes: int
+) -> None:
+    """Each preset of "Reads on its own" is a value the database accepts, and
+    the next read is that far from the edit."""
+    w = await _world()
+    row = await w.connector()
+    async with w.session() as s:
+        before = datetime.datetime.now(datetime.UTC)
+        await connectors.update(
+            s,
+            org_id=w.org,
+            actor_id=w.user,
+            connector_id=w.connector_id,
+            expected_version=row.version,
+            sync_interval=SyncInterval(value),
+        )
+    row = await w.connector()
+    assert row.sync_interval == value
+    assert row.next_sync_at is not None
+    delta = row.next_sync_at - before
+    assert (
+        datetime.timedelta(minutes=minutes)
+        <= delta
+        < datetime.timedelta(minutes=minutes, seconds=30)
+    )
 
 
 # --- configuration ------------------------------------------------------------------
@@ -993,3 +1073,56 @@ async def test_deleting_the_replaced_connector_ends_the_takeover_and_keeps_what_
     assert note.id == w.zapped[bound]
     again = await w.sync()
     assert again.takeover is None and again.created == 0, again
+
+
+async def test_a_disconnected_connection_is_deleted_once_nothing_live_reads_through_it() -> None:
+    """A connection in "External sources" is deleted only after Disconnect,
+    and not while a live pull connector reads through it: that connector
+    would be left reading from nothing. Revoked, the connector keeps its row
+    and loses the reference; the notes it wrote stay."""
+    w = await _world()
+    w.fake.add(FakeRecording("r1", "Kept", T0, 1000, transcript=_talk(1), audio=None))
+    await w.sync()
+    note, _ = await w.note("r1")
+    async with w.session() as s:
+        with pytest.raises(ConflictError) as err:
+            await mcp_connections.delete_disconnected(
+                s, org_id=w.org, actor_id=w.user, connection_id=w.connection_id
+            )
+    assert err.value.code is MessageCode.MCP_CONNECTION_NOT_DISCONNECTED
+    async with w.session() as s, _http(w.fake) as http:
+        await mcp_connections.disconnect(
+            s, http, org_id=w.org, actor_id=w.user, connection_id=w.connection_id
+        )
+    async with w.session() as s:
+        with pytest.raises(ConflictError) as err:
+            await mcp_connections.delete_disconnected(
+                s, org_id=w.org, actor_id=w.user, connection_id=w.connection_id
+            )
+    assert err.value.code is MessageCode.MCP_CONNECTION_IN_USE
+    assert err.value.params == {"names": "Recorder"}
+
+    async with w.session() as s:
+        await connectors.revoke(s, org_id=w.org, actor_id=w.user, connector_id=w.connector_id)
+    async with w.session() as s:
+        await mcp_connections.delete_disconnected(
+            s, org_id=w.org, actor_id=w.user, connection_id=w.connection_id
+        )
+    async with w.session() as s:
+        assert await s.get(McpConnection, w.connection_id) is None
+        row = await s.get(IngestConnector, w.connector_id)
+        assert row is not None and row.mcp_connection_id is None
+        kept = await s.get(Note, note.id)
+        assert kept is not None and kept.deleted_at is None
+
+    # Another person's connection is not found, disconnected or not.
+    other = await _world(w.fake)
+    async with other.session() as s, _http(w.fake) as http:
+        await mcp_connections.disconnect(
+            s, http, org_id=other.org, actor_id=other.user, connection_id=other.connection_id
+        )
+    async with w.session() as s:
+        with pytest.raises(NotFoundError):
+            await mcp_connections.delete_disconnected(
+                s, org_id=w.org, actor_id=w.user, connection_id=other.connection_id
+            )

@@ -8419,7 +8419,13 @@ export interface paths {
         get: operations["get_connection_mcp_connections__connection_id__get"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Delete Connection
+         * @description Delete a disconnected connection (409 ``mcp_connection.not_disconnected``
+         *     otherwise), so it does not stay as a dead row. Refused with 409
+         *     ``mcp_connection.in_use`` while a live pull connector reads through it.
+         */
+        delete: operations["delete_connection_mcp_connections__connection_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -13443,6 +13449,8 @@ export interface components {
             /** Mcp Connection Id */
             mcp_connection_id?: string | null;
             sync_interval?: components["schemas"]["SyncInterval"] | null;
+            /** Type From Speakers */
+            type_from_speakers?: boolean | null;
             /** Next Sync At */
             next_sync_at?: string | null;
             /**
@@ -13524,6 +13532,8 @@ export interface components {
             /** Mcp Connection Id */
             mcp_connection_id?: string | null;
             sync_interval?: components["schemas"]["SyncInterval"] | null;
+            /** Type From Speakers */
+            type_from_speakers?: boolean | null;
             /** Next Sync At */
             next_sync_at?: string | null;
             /**
@@ -13570,6 +13580,8 @@ export interface components {
             /** Unplaced Tag Ids */
             unplaced_tag_ids?: string[] | null;
             sync_interval?: components["schemas"]["SyncInterval"] | null;
+            /** Type From Speakers */
+            type_from_speakers?: boolean | null;
         };
         /**
          * IngestDeliveryIn
@@ -13682,6 +13694,11 @@ export interface components {
             unplaced_tag_ids?: string[];
             /** Takes Over Connector Id */
             takes_over_connector_id?: string | null;
+            /**
+             * Type From Speakers
+             * @default true
+             */
+            type_from_speakers?: boolean;
         };
         /**
          * IngestSyncOut
@@ -18447,10 +18464,12 @@ export interface components {
         };
         /**
          * SyncInterval
-         * @description How often a pull connector reads its source on its own.
+         * @description How often a pull connector reads its source on its own. A value fits
+         *     ``ingest_connectors.sync_interval`` (eight characters) and is listed in
+         *     its check constraint.
          * @enum {string}
          */
-        SyncInterval: "manual" | "hourly" | "daily";
+        SyncInterval: "manual" | "15m" | "30m" | "hourly" | "3h" | "6h" | "12h" | "daily";
         /**
          * SyncOutcome
          * @enum {string}
@@ -37833,6 +37852,40 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["McpConnectionOut"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_connection_mcp_connections__connection_id__delete: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path: {
+                connection_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

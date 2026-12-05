@@ -904,8 +904,10 @@ async def _ensure_type(
     state: dict[str, Any],
 ) -> bool:
     """Tag the note memo, call or meeting once a transcript says how many
-    people speak, if the workspace has that generic tag. Never creates it."""
-    if state.get("type_tag"):
+    people speak, if the workspace has that generic tag. Never creates it.
+    Nothing when the person turned it off for this connector, and nothing is
+    recorded, so turning it back on tags what is read from then on."""
+    if not connector.type_from_speakers or state.get("type_tag"):
         return False
     name = _type_name(recording)
     if name is None:

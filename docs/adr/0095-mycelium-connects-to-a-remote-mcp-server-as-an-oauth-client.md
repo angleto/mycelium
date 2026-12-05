@@ -75,6 +75,12 @@ hour, and every refresh rotates the refresh token.
    revocation endpoint (RFC 7009) when the authorization server advertises
    one, records `revocation_failed` if it did not answer 200, and wipes
    every secret either way. A revoked row holds no secret (a CHECK says so).
+   Once disconnected, the person can delete the row, so it does not stay
+   dead. Deleting is refused while a live pull connector reads through the
+   connection (docs/adr/0097): that connector would be left reading from
+   nothing, with no way to point it elsewhere. The person revokes it first;
+   the revoked connector keeps its row and the foreign key clears its
+   reference. The notes it wrote stay.
 7. **Every outbound request** goes through
    `mycelium_core.outbound_http.PublicOnlyTransport`: https only, the name
    resolved once and refused if any address is not global, the connection
@@ -84,13 +90,13 @@ hour, and every refresh rotates the refresh token.
    redirects, no proxy from the environment, a 10 s deadline per request,
    64 KiB per response.
 8. **Surfaces**: REST routes for a person (`/mcp-connections`: list, create,
-   get, a new consent, disconnect) and the public callback
+   get, a new consent, disconnect, delete) and the public callback
    `/oauth/mcp/callback`, metered per network origin in the process. The
    management routes are people-only, like the inbound connectors'. There is
    no MCP tool: connecting needs a browser at the remote's consent page, and
    the routes are recorded among the unbound routes of the parity test.
-   Settings -> Connections lists the person's external sources and connects
-   or disconnects them.
+   Settings -> Connections lists the person's external sources and connects,
+   disconnects or deletes them.
 
 ## Consequences
 

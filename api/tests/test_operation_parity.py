@@ -525,6 +525,7 @@ UNBOUND_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/mcp-connections/{connection_id}"),
         ("POST", "/mcp-connections/{connection_id}/consent"),
         ("POST", "/mcp-connections/{connection_id}/disconnect"),
+        ("DELETE", "/mcp-connections/{connection_id}"),
         ("GET", "/issuer-profiles"),
         ("POST", "/issuer-profiles"),
         ("GET", "/issuer-profiles/{issuer_profile_id}/api-keys"),

@@ -3153,6 +3153,7 @@ export const en = {
     noProject: 'no project',
     expiresAt: 'Expires',
     lastUsedAt: 'Last used',
+    edit: 'Edit',
     editTags: 'Edit tags',
     doneTags: 'Done',
     rotate: 'New key',
@@ -3185,7 +3186,17 @@ export const en = {
       noConnection: 'Connect a source under External sources first.',
       adapter: 'Service',
       interval: 'Reads on its own',
-      intervals: { manual: 'never: only when you press Sync now', hourly: 'every hour', daily: 'every day' },
+      typeFromSpeakers: 'Tag each recording memo, call or meeting from how many people speak',
+      intervals: {
+        manual: 'never: only when you press Sync now',
+        '15m': 'every 15 minutes',
+        '30m': 'every 30 minutes',
+        hourly: 'every hour',
+        '3h': 'every 3 hours',
+        '6h': 'every 6 hours',
+        '12h': 'every 12 hours',
+        daily: 'every day',
+      },
       syncNow: 'Sync now',
       syncing: 'syncing',
       queued: 'sync requested',
@@ -3203,6 +3214,13 @@ export const en = {
       revokeReplaced: 'Replaces “{{name}}”: revoke it once the first sync is done, or what it still delivers may arrive twice.',
     },
   },
+  sourceSync: {
+    label: 'Sync {{source}}',
+    queued: 'asked',
+    running: 'syncing',
+    done: 'done',
+    failed: 'failed',
+  },
   externalSources: {
     title: 'External sources',
     intro:
@@ -3219,6 +3237,9 @@ export const en = {
     disconnect: 'Disconnect',
     disconnectConfirm:
       'Disconnect “{{name}}”? Mycelium asks the server to revoke its access and forgets it.',
+    delete: 'Delete',
+    deleteConfirm:
+      'Delete “{{name}}”? The row goes; the notes read through it stay. An inbound connector that still reads through it must be revoked first.',
     connectedAt: 'connected {{when}}',
     secretExpires: 'registration valid until {{when}}',
     status: {

@@ -302,6 +302,8 @@ class MessageCode(enum.StrEnum):
     GOOGLE_CALENDAR_SUBSCRIPTION_NOT_FOUND = "google_calendar.subscription_not_found"
     GOOGLE_CALENDAR_API_ERROR = "google_calendar.api_error"
     MCP_CONNECTION_NOT_FOUND = "mcp_connection.not_found"
+    MCP_CONNECTION_NOT_DISCONNECTED = "mcp_connection.not_disconnected"
+    MCP_CONNECTION_IN_USE = "mcp_connection.in_use"
     MCP_CONNECTION_REVOKED = "mcp_connection.revoked"
     MCP_SERVER_URL_INVALID = "mcp_connection.server_url_invalid"
     MCP_SERVER_UNREACHABLE = "mcp_connection.server_unreachable"
@@ -999,6 +1001,12 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         ),
         MessageCode.GOOGLE_CALENDAR_API_ERROR: ("Google Calendar API error: {detail}"),
         MessageCode.MCP_CONNECTION_NOT_FOUND: "External MCP connection not found",
+        MessageCode.MCP_CONNECTION_NOT_DISCONNECTED: (
+            "Disconnect this external source before deleting it"
+        ),
+        MessageCode.MCP_CONNECTION_IN_USE: (
+            "Revoke the inbound connectors that read through this source first: {names}"
+        ),
         MessageCode.MCP_CONNECTION_REVOKED: (
             "This connection was disconnected: connect the server again as a new source"
         ),
@@ -1243,6 +1251,12 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         ),
         MessageCode.INGEST_CONNECTOR_NOT_REVOKED: (
             "Revoca questo connettore in ingresso prima di eliminarlo"
+        ),
+        MessageCode.MCP_CONNECTION_NOT_DISCONNECTED: (
+            "Disconnetti questa fonte esterna prima di eliminarla"
+        ),
+        MessageCode.MCP_CONNECTION_IN_USE: (
+            "Prima revoca i connettori in ingresso che leggono da questa fonte: {names}"
         ),
         MessageCode.SOURCE_PART_SUMMARY: "Riassunto",
         MessageCode.SOURCE_PART_MARKS: "Momenti segnati",

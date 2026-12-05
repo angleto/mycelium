@@ -26,7 +26,7 @@ type Interval = components['schemas']['SyncInterval']
 type Source = components['schemas']['McpConnectionOut']
 type Adapter = components['schemas']['SourceAdapterOut']
 
-const INTERVALS: Interval[] = ['hourly', 'daily', 'manual']
+const INTERVALS: Interval[] = ['15m', '30m', 'hourly', '3h', '6h', '12h', 'daily', 'manual']
 
 const KINDS: Kind[] = ['note', 'task']
 
@@ -59,6 +59,7 @@ export function IngestConnectors() {
   const [sourceId, setSourceId] = useState('')
   const [adapter, setAdapter] = useState('')
   const [syncInterval, setSyncInterval] = useState<Interval>('hourly')
+  const [typeFromSpeakers, setTypeFromSpeakers] = useState(true)
   // The push connector this one takes over (docs/adr/0097, decision 9).
   const [replaces, setReplaces] = useState('')
   // What "Sync now" answered, per connector, until the next reload shows it.
@@ -165,12 +166,20 @@ export function IngestConnectors() {
   }
 
   async function onSetTags(c: Connector, list: TagList, ids: string[]) {
+    await onPatch(c, { [list]: ids })
+  }
+
+  /** One edit of a connector's configuration, at the version the row shows. */
+  async function onPatch(
+    c: Connector,
+    change: Omit<components['schemas']['IngestConnectorUpdateIn'], 'expected_version'>,
+  ) {
     setErr(null)
     setPending(c.id)
     const res = await settle(
       api.PATCH('/ingest-connectors/{connector_id}', {
         params: { header: workspaceHeader(), path: { connector_id: c.id } },
-        body: { expected_version: c.version, [list]: ids },
+        body: { expected_version: c.version, ...change },
       }),
     )
     setPending(null)
@@ -229,6 +238,7 @@ export function IngestConnectors() {
           adapter: adapter || adapters[0]?.name || '',
           mcp_connection_id: sourceId || sources[0]?.id || '',
           sync_interval: syncInterval,
+          type_from_speakers: typeFromSpeakers,
           default_project_tag_id: project || null,
           default_tag_ids: newTags.default_tag_ids,
           unplaced_tag_ids: newTags.unplaced_tag_ids,
@@ -463,7 +473,11 @@ export function IngestConnectors() {
                       aria-expanded={editing === c.id}
                       onClick={() => setEditing(editing === c.id ? null : c.id)}
                     >
-                      {editing === c.id ? t('ingestConnectors.doneTags') : t('ingestConnectors.editTags')}
+                      {editing === c.id
+                        ? t('ingestConnectors.doneTags')
+                        : c.mode === 'pull'
+                          ? t('ingestConnectors.edit')
+                          : t('ingestConnectors.editTags')}
                     </button>
                     {c.mode === 'pull' ? (
                       <button type="button" className="btn--sm" onClick={() => void onSync(c.id)}>
@@ -566,6 +580,33 @@ export function IngestConnectors() {
                       ),
                     )}
                   </div>
+                  {c.mode === 'pull' && editing === c.id && (
+                    <div className="ingest__tags">
+                      <label className="field">
+                        <span>{t('ingestConnectors.pull.interval')}</span>
+                        <select
+                          value={c.sync_interval ?? 'manual'}
+                          disabled={pending === c.id}
+                          onChange={(e) => void onPatch(c, { sync_interval: e.target.value as Interval })}
+                        >
+                          {INTERVALS.map((i) => (
+                            <option key={i} value={i}>
+                              {t(`ingestConnectors.pull.intervals.${i}`)}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="row">
+                        <input
+                          type="checkbox"
+                          checked={c.type_from_speakers ?? true}
+                          disabled={pending === c.id}
+                          onChange={(e) => void onPatch(c, { type_from_speakers: e.target.checked })}
+                        />
+                        {t('ingestConnectors.pull.typeFromSpeakers')}
+                      </label>
+                    </div>
+                  )}
                   {c.mode !== 'pull' && <IngestOAuthGrants connectorId={c.id} />}
                 </>
               )}
@@ -639,6 +680,14 @@ export function IngestConnectors() {
                     </option>
                   ))}
                 </select>
+              </label>
+              <label className="row">
+                <input
+                  type="checkbox"
+                  checked={typeFromSpeakers}
+                  onChange={(e) => setTypeFromSpeakers(e.target.checked)}
+                />
+                {t('ingestConnectors.pull.typeFromSpeakers')}
               </label>
               {replaceable.length > 0 && (
                 <label>

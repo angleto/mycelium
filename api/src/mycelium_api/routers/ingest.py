@@ -87,6 +87,7 @@ def _out(
         adapter=c.adapter,
         mcp_connection_id=c.mcp_connection_id,
         sync_interval=SyncInterval(c.sync_interval) if c.sync_interval else None,
+        type_from_speakers=c.type_from_speakers if c.mode == "pull" else None,
         next_sync_at=c.next_sync_at,
         sync_running=c.sync_claimed_until is not None
         and c.sync_claimed_until > datetime.datetime.now(datetime.UTC),
@@ -204,6 +205,7 @@ async def create_pull_connector(
         default_tag_ids=body.default_tag_ids,
         unplaced_tag_ids=body.unplaced_tag_ids,
         takes_over_connector_id=body.takes_over_connector_id,
+        type_from_speakers=body.type_from_speakers,
     )
     return await _one_out(ctx.session, row)
 
@@ -256,6 +258,7 @@ async def update_connector(
         default_tag_ids=body.default_tag_ids,
         unplaced_tag_ids=body.unplaced_tag_ids,
         sync_interval=body.sync_interval,
+        type_from_speakers=body.type_from_speakers,
     )
     return await _one_out(ctx.session, row)
 

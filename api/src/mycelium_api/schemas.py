@@ -4011,6 +4011,8 @@ class IngestConnectorUpdateIn(BaseModel):
     unplaced_tag_ids: list[uuid.UUID] | None = Field(default=None, max_length=20)
     #: A pull connector only: how often it reads its source on its own.
     sync_interval: SyncInterval | None = None
+    #: Pull only: tag a note memo, call or meeting from how many people speak.
+    type_from_speakers: bool | None = None
 
 
 class IngestPullConnectorCreateIn(BaseModel):
@@ -4032,6 +4034,9 @@ class IngestPullConnectorCreateIn(BaseModel):
     #: writes anything, so they do not arrive a second time. Revoke it once
     #: the first sync is done.
     takes_over_connector_id: uuid.UUID | None = None
+    #: Tag a note memo, call or meeting from how many people speak, if the
+    #: workspace has that tag (docs/adr/0097, decision 8).
+    type_from_speakers: bool = True
 
 
 class SourceAdapterOut(BaseModel):
@@ -4087,6 +4092,8 @@ class IngestConnectorOut(BaseModel):
     adapter: str | None = None
     mcp_connection_id: uuid.UUID | None = None
     sync_interval: SyncInterval | None = None
+    #: Whether it tags a note memo, call or meeting from the speakers.
+    type_from_speakers: bool | None = None
     #: When it reads on its own next; None for ``manual``.
     next_sync_at: datetime.datetime | None = None
     #: A sync is running now (since ``sync_started_at``).

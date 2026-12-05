@@ -670,6 +670,33 @@ button.running__n {
   color: var(--accent);
   font-weight: 600;
 }
+/* "Sync <source>" under Notes: a small row indented under its item. It is a
+   <button>, so it drops the accent fill AND the accent ink. */
+.nav__sync {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-6);
+  padding: var(--sp-4) var(--sp-8) var(--sp-4) var(--sp-24);
+  border: 0;
+  border-radius: var(--radius-8);
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.8rem;
+  text-align: left;
+  cursor: pointer;
+}
+.nav__sync:hover:not(:disabled) {
+  background: var(--surface-2);
+  color: var(--text);
+}
+.nav__sync:disabled {
+  cursor: default;
+}
+.nav__sync-state {
+  margin-left: auto;
+  font-size: 0.72rem;
+}
 .content {
   flex: 1;
   min-width: 0;

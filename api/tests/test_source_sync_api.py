@@ -134,6 +134,22 @@ async def test_sync_now_through_the_route_and_the_worker(fake: FakeMcpSourceServ
         titles = [n["title"] for n in found.json()["items"]]
         assert "Standup" in titles
 
+        # The switch for automatic categorisation and a new interval preset
+        # are part of the connector's configuration.
+        assert listed["type_from_speakers"] is True
+        edited = await c.patch(
+            f"/ingest-connectors/{row['id']}",
+            headers=h,
+            json={
+                "expected_version": listed["version"],
+                "type_from_speakers": False,
+                "sync_interval": "15m",
+            },
+        )
+        assert edited.status_code == 200, edited.text
+        assert edited.json()["type_from_speakers"] is False
+        assert edited.json()["sync_interval"] == "15m"
+
         # Rotating a key it does not have is refused, plainly.
         rot = await c.post(f"/ingest-connectors/{row['id']}/rotate", headers=h)
         assert rot.status_code == 422
