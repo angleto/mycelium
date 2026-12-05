@@ -10,11 +10,23 @@ those recordings known.
 
 A zap delivered each recording with ``external_ref = "<adapter>:<create_time>"``
 (``plaud:1733390400`` or ``plaud:2026-12-04T09:30:00Z``): the source's own id
-was not in the zap's payload, its start time was. A delivered item is bound to
-the ONE listed recording that started within :data:`TOLERANCE` of it. One
-that matches none (the recording is gone from the source, or outside this
-run's listing) or two (two recordings a second apart) is not bound: guessing
-would attach a recording to someone else's note.
+was not in the zap's payload, its start time was. That time is not always the
+instant it claims to be. Measured on production (2026-12-05): a zap wrote the
+person's LOCAL wall clock with a ``Z``, ``plaud:2026-12-04T13:11:57Z`` for a
+recording Plaud lists at ``12:11:57Z`` in Europe/Rome, and none of seven
+deliveries matched. So a time written in UTC or with no offset is read two
+ways, as the instant it claims and as wall-clock time in the acting person's
+timezone (both readings of a wall time the clock passes twice), and a time
+with an explicit non-zero offset, or epoch seconds, only as the instant it
+is. A fixed offset would not do: the person's offset changes with daylight
+saving time, and a zap writes the wall clock of the day the recording was
+made.
+
+A delivered item is bound to the ONE listed recording that started within
+:data:`TOLERANCE` of any of its readings. One that matches none (the recording
+is gone from the source, or outside this run's listing) or two (two
+recordings a second apart, or one per reading) is not bound: guessing would
+attach a recording to someone else's note.
 
 A bound item carries the existing note and no fingerprints. The sync reads the
 recording as missing its audio (a zap never carried it), and the first time it
@@ -40,7 +52,9 @@ from mycelium_core.models.ingest_connector import (
     IngestKind,
     IngestOutcome,
 )
+from mycelium_core.models.user import User
 from mycelium_core.sources import RecordingRef
+from mycelium_core.timewindow import resolve_tz
 
 #: How far a delivered start time may be from the source's. The zap passed
 #: the source's own timestamp through, so they agree to the second; the
@@ -60,6 +74,29 @@ def parse_start(raw: str) -> datetime.datetime | None:
     except (ValueError, OverflowError, OSError):
         return None
     return (ts if ts.tzinfo else ts.replace(tzinfo=datetime.UTC)).astimezone(datetime.UTC)
+
+
+def readings(raw: str, tz: datetime.tzinfo) -> list[datetime.datetime]:
+    """Every instant a delivered ``create_time`` may mean, in UTC: the one it
+    claims, and, when it is written in UTC or with no offset, the same wall
+    clock in ``tz`` (both folds of an hour the clock passes twice). Empty
+    when it is not a time."""
+    instant = parse_start(raw)
+    if instant is None:
+        return []
+    out = [instant]
+    raw = raw.strip()
+    if raw.isdigit() or tz is datetime.UTC:
+        return out
+    ts = datetime.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    if ts.tzinfo is not None and ts.utcoffset() != datetime.timedelta(0):
+        return out  # an explicit offset is taken at its word
+    wall = ts.replace(tzinfo=None)
+    for fold in (0, 1):
+        at = wall.replace(tzinfo=tz, fold=fold).astimezone(datetime.UTC)
+        if at not in out:
+            out.append(at)
+    return out
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,17 +124,25 @@ def plan(
     prefix: str,
     known_source_ids: set[str],
     bound_notes: set[uuid.UUID],
+    tz: datetime.tzinfo = datetime.UTC,
 ) -> Plan:
-    """Match each delivered ``(external_ref, note_id)`` to a listed recording.
-    Pure: the caller reads the rows and writes the bindings."""
+    """Match each delivered ``(external_ref, note_id)`` to a listed recording,
+    reading its time as :func:`readings` does in the person's ``tz``. Pure:
+    the caller reads the rows and writes the bindings."""
     out = Plan()
     taken: set[str] = set(known_source_ids)
     for external_ref, note_id in delivered:
         if note_id in bound_notes:
             out.already.append(external_ref)
             continue
-        start = parse_start(external_ref[len(prefix) :])
-        hits = [r for r in refs if abs(r.started_at - start) <= TOLERANCE] if start else []
+        times = readings(external_ref[len(prefix) :], tz)
+        hits = list(
+            {
+                r.source_id: r
+                for r in refs
+                if any(abs(r.started_at - at) <= TOLERANCE for at in times)
+            }.values()
+        )
         if not hits:
             out.unmatched.append(external_ref)
             continue
@@ -158,7 +203,14 @@ async def bind_delivered(
         known.add(ref)
         if note_id is not None:
             bound_notes.add(note_id)
-    out = plan(delivered, refs, prefix=prefix, known_source_ids=known, bound_notes=bound_notes)
+    # The zap wrote the wall clock of the person it delivered as, who is the
+    # pull connector's acting person too (create_pull checks they are one).
+    tz = resolve_tz(
+        await session.scalar(select(User.timezone).where(User.id == connector.acting_user_id))
+    )
+    out = plan(
+        delivered, refs, prefix=prefix, known_source_ids=known, bound_notes=bound_notes, tz=tz
+    )
     recheck_until = datetime.datetime.now(datetime.UTC) + datetime.timedelta(
         days=get_settings().source_sync_recheck_days
     )
@@ -185,4 +237,4 @@ async def bind_delivered(
     return out
 
 
-__all__ = ["TOLERANCE", "Binding", "Plan", "bind_delivered", "parse_start", "plan"]
+__all__ = ["TOLERANCE", "Binding", "Plan", "bind_delivered", "parse_start", "plan", "readings"]
