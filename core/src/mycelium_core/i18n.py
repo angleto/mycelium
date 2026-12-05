@@ -192,6 +192,7 @@ class MessageCode(enum.StrEnum):
     INGEST_PULL_NOTES_ONLY = "ingest_connector.pull_notes_only"
     INGEST_ADAPTER_UNKNOWN = "ingest_connector.adapter_unknown"
     INGEST_SOURCE_NOT_ACTIVE = "ingest_connector.source_not_active"
+    INGEST_TAKEOVER_INVALID = "ingest_connector.takeover_invalid"
     SOURCE_PART_SUMMARY = "source.part.summary"
     SOURCE_PART_MARKS = "source.part.marks"
     SOURCE_PART_TRANSCRIPT = "source.part.transcript"
@@ -714,6 +715,10 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.INGEST_SOURCE_NOT_ACTIVE: (
             "That external source is not connected: connect it again in Settings, Connections"
         ),
+        MessageCode.INGEST_TAKEOVER_INVALID: (
+            "The connector to replace must be one of your own connectors that receive"
+            " deliveries in this workspace, and not revoked"
+        ),
         MessageCode.SOURCE_PART_SUMMARY: "Summary",
         MessageCode.SOURCE_PART_MARKS: "Marked moments",
         MessageCode.SOURCE_PART_TRANSCRIPT: "Transcript",
@@ -1227,6 +1232,10 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.INGEST_ADAPTER_UNKNOWN: "Nessun adattatore di fonte chiamato '{adapter}'",
         MessageCode.INGEST_SOURCE_NOT_ACTIVE: (
             "Quella fonte esterna non è collegata: collegala di nuovo in Impostazioni, Connessioni"
+        ),
+        MessageCode.INGEST_TAKEOVER_INVALID: (
+            "Il connettore da sostituire deve essere uno dei tuoi connettori che ricevono"
+            " consegne in questo workspace, e non revocato"
         ),
         MessageCode.SOURCE_PART_SUMMARY: "Riassunto",
         MessageCode.SOURCE_PART_MARKS: "Momenti segnati",

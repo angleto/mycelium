@@ -91,6 +91,7 @@ def _out(c: IngestConnector, tags: svc.ConnectorTags) -> IngestConnectorOut:
         last_sync_outcome=SyncOutcome(c.last_sync_outcome) if c.last_sync_outcome else None,
         last_sync_error=c.last_sync_error,
         last_sync_counts=c.last_sync_counts,
+        takes_over_connector_id=c.takes_over_connector_id,
     )
 
 
@@ -177,7 +178,9 @@ async def create_pull_connector(
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
 ) -> IngestConnectorOut:
     """A connector that reads from a source the person connected. No key: the
-    first sync is queued at once, then it reads at ``sync_interval``."""
+    first sync is queued at once, then it reads at ``sync_interval``. With
+    ``takes_over_connector_id`` every sync first binds what that push
+    connector delivered of the same source, so nothing arrives twice."""
     row = await svc.create_pull(
         ctx.session,
         org_id=ctx.org_id,
@@ -189,6 +192,7 @@ async def create_pull_connector(
         default_project_tag_id=body.default_project_tag_id,
         default_tag_ids=body.default_tag_ids,
         unplaced_tag_ids=body.unplaced_tag_ids,
+        takes_over_connector_id=body.takes_over_connector_id,
     )
     return await _one_out(ctx.session, row)
 

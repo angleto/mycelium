@@ -3171,6 +3171,13 @@ export const en = {
       outcome: { ok: 'done', partial: 'some recordings could not be read', failed: 'failed' },
       counts: '{{created}} new, {{updated}} updated, {{unchanged}} unchanged, {{failed}} not read',
       nextSync: 'next {{when}}',
+      replaces: 'Replaces',
+      replacesNone: 'nothing: the source has not been delivered here before',
+      replacesHint:
+        'If a connector of yours has been receiving this source (a zap), choose it: what it delivered keeps its note and is not imported a second time. Revoke it once the first sync is done.',
+      adopted: '{{adopted}} already delivered, kept',
+      notAdopted: '{{count}} delivered items not matched to a recording',
+      revokeReplaced: 'Replaces “{{name}}”: revoke it once the first sync is done, or what it still delivers may arrive twice.',
     },
   },
   externalSources: {

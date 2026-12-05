@@ -1,8 +1,9 @@
 # ADR-0097: A connector reads a source through an adapter, and each recording becomes one note
 
 Status: Proposed (2026-12-05; layers 2 and 3 of design note 89986f80, task
-c72f3c6d, project mycelium, which Angelo approved). Not merged nor deployed
-yet: branch `source-pull-2.5`.
+c72f3c6d, project mycelium, which Angelo approved). Released in 2.5.13
+(migration 0053); decision 9 as written here, the takeover, is migration 0054
+on branch `source-takeover-2.5`.
 Relates to: ADR-0095 (layer 1: the person's connection to a remote MCP server,
 which this reads through), ADR-0086 (inbound connectors, which this extends
 with a second mode, see the amendment there), ADR-0087 (streaming attachments,
@@ -12,7 +13,8 @@ This record decides how Mycelium reads a person's recordings from a service
 it is connected to (ADR-0095) and turns each one into a note: a source
 adapter per service, a pull mode for inbound connectors, a leased sync run by
 the worker, one voice note per recording with a part per section, and a
-one-off re-key that binds recordings a zap already delivered.
+takeover that binds the recordings a zap already delivered before the first
+sync writes anything.
 
 ## Context
 
@@ -105,15 +107,36 @@ not documented and no account here exposes.
 8. **The type tag comes from the transcript**: one speaker `memo`, two `call`,
    three or more `meeting`, applied once, and only if the workspace has a
    generic tag of that name. It is never created.
-9. **Switching from a zap is a one-off re-key** (`python -m
-   mycelium_core.rekey_source_items`). It matches each item a push connector
-   delivered as `plaud:<create_time>` (epoch seconds or milliseconds, or ISO)
-   to the one recording that started within 2 seconds, and gives the pull
-   connector an item bound to the existing note, with the fingerprints of
-   what the source has now. The next sync adds the audio and the type tag and
-   writes no section twice. A dry run is the default and reports what it
-   would bind; an item that matches none or two is reported and not bound.
-   Running it again binds nothing new.
+9. **Switching from a zap is part of creating the pull connector.** The
+   person names, as the connector it replaces, a live push connector of
+   theirs in the same workspace that delivers notes
+   (`ingest_connectors.takes_over_connector_id`, migration 0054). Every sync
+   of the pull connector, right after listing the source and before writing
+   anything, binds each item the replaced connector delivered as
+   `<adapter>:<create_time>` (epoch seconds or milliseconds, or ISO) to the
+   one listed recording that started within 2 seconds: the pull connector
+   gains an item for that recording, bound to the existing note, marked as
+   adopted and missing its audio. When the sync reads it, what the source
+   has is taken as the baseline: no part is written over or beside the
+   delivered text, the audio and the type tag are added, and a section the
+   source changes later becomes a part as for any recording. An item that
+   matches no recording or two is left unbound and counted (`not_adopted`,
+   after the run that listed the whole source); the bound ones are counted
+   as `adopted`. Binding again binds nothing new.
+
+   The replaced connector is left as it is: revoking it is the person's act,
+   and the pull connector's row asks for it while it is live. Binding runs on
+   every sync, not only the first, so a recording the zap delivers while both
+   still run is bound too, if the zap delivers before the sync reaches it;
+   one the sync writes first and the zap delivers after is a second note,
+   which is why the row asks to revoke the zap.
+
+   It is not a command run against the database. The first design was a
+   one-off script taking the pull connector's id, but creating the connector
+   queues its first sync at once, and that sync lists the whole source: by
+   the time the script could run, every delivered recording had been written
+   a second time. The script was removed with this change; nothing else used
+   it.
 
 ## Consequences
 
@@ -142,6 +165,10 @@ not documented and no account here exposes.
 - **Re-reading every recording on every run.** A year of recordings is
   hundreds of `get_file` calls an hour for nothing; the overlap and the
   re-check window bound it to what can still change.
+- **Creating the pull connector without its first sync, then re-keying.** It
+  would make the connector's first state a special case that a person must
+  know to leave, and a "Sync now" pressed in between would still duplicate.
+  The binding inside the sync holds whatever order things happen in.
 - **Matching zap items by title.** Titles are editable on the device and not
   unique; the start time is the source's and to the second.
 

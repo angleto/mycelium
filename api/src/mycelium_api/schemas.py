@@ -4027,6 +4027,11 @@ class IngestPullConnectorCreateIn(BaseModel):
     default_project_tag_id: uuid.UUID | None = None
     default_tag_ids: list[uuid.UUID] = Field(default_factory=list, max_length=20)
     unplaced_tag_ids: list[uuid.UUID] = Field(default_factory=list, max_length=20)
+    #: A push connector of the person's that has been delivering this source
+    #: (a zap): its deliveries are bound to their recordings before the sync
+    #: writes anything, so they do not arrive a second time. Revoke it once
+    #: the first sync is done.
+    takes_over_connector_id: uuid.UUID | None = None
 
 
 class SourceAdapterOut(BaseModel):
@@ -4082,8 +4087,12 @@ class IngestConnectorOut(BaseModel):
     last_sync_outcome: SyncOutcome | None = None
     #: Why the last sync failed, or which recordings it could not read.
     last_sync_error: str | None = None
-    #: ``created``, ``updated``, ``unchanged``, ``failed`` recordings.
+    #: ``created``, ``updated``, ``unchanged``, ``failed`` recordings; with a
+    #: takeover, ``adopted`` (delivered notes bound in that run) and, after a
+    #: run that read the whole source, ``not_adopted``.
     last_sync_counts: dict[str, int] | None = None
+    #: The push connector whose deliveries it binds (docs/adr/0097).
+    takes_over_connector_id: uuid.UUID | None = None
 
 
 class IngestConnectorCreateOut(IngestConnectorOut):

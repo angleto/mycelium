@@ -122,6 +122,10 @@ class IngestConnector(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin,
             "last_sync_outcome IS NULL OR last_sync_outcome IN ('ok', 'partial', 'failed')",
             name="ck_ingest_connectors_last_sync_outcome",
         ),
+        CheckConstraint(
+            "takes_over_connector_id IS NULL OR mode = 'pull'",
+            name="ck_ingest_connectors_takeover_is_pull",
+        ),
         Index(
             "ix_ingest_connectors_pull_due",
             "next_sync_at",
@@ -209,6 +213,13 @@ class IngestConnector(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin,
     last_sync_outcome: Mapped[str | None] = mapped_column(String(16), nullable=True)
     last_sync_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     last_sync_counts: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    #: The push connector whose deliveries of the same source this pull
+    #: connector binds before writing anything (migration 0054, docs/adr/0097).
+    takes_over_connector_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("ingest_connectors.id", ondelete="SET NULL"),
+        nullable=True,
+    )
 
 
 class IngestConnectorTagRole(enum.StrEnum):

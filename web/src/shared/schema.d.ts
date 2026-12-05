@@ -8226,7 +8226,9 @@ export interface paths {
         /**
          * Create Pull Connector
          * @description A connector that reads from a source the person connected. No key: the
-         *     first sync is queued at once, then it reads at ``sync_interval``.
+         *     first sync is queued at once, then it reads at ``sync_interval``. With
+         *     ``takes_over_connector_id`` every sync first binds what that push
+         *     connector delivered of the same source, so nothing arrives twice.
          */
         post: operations["create_pull_connector_ingest_connectors_pull_post"];
         delete?: never;
@@ -13454,6 +13456,8 @@ export interface components {
             last_sync_counts?: {
                 [key: string]: number;
             } | null;
+            /** Takes Over Connector Id */
+            takes_over_connector_id?: string | null;
             /** Raw */
             raw: string;
         };
@@ -13532,6 +13536,8 @@ export interface components {
             last_sync_counts?: {
                 [key: string]: number;
             } | null;
+            /** Takes Over Connector Id */
+            takes_over_connector_id?: string | null;
         };
         /**
          * IngestConnectorUpdateIn
@@ -13665,6 +13671,8 @@ export interface components {
             default_tag_ids?: string[];
             /** Unplaced Tag Ids */
             unplaced_tag_ids?: string[];
+            /** Takes Over Connector Id */
+            takes_over_connector_id?: string | null;
         };
         /**
          * IngestSyncOut

@@ -55,6 +55,8 @@ export function IngestConnectors() {
   const [sourceId, setSourceId] = useState('')
   const [adapter, setAdapter] = useState('')
   const [syncInterval, setSyncInterval] = useState<Interval>('hourly')
+  // The push connector this one takes over (docs/adr/0097, decision 9).
+  const [replaces, setReplaces] = useState('')
   // What "Sync now" answered, per connector, until the next reload shows it.
   const [asked, setAsked] = useState<Record<string, 'queued' | 'running'>>({})
 
@@ -192,6 +194,7 @@ export function IngestConnectors() {
           default_project_tag_id: project || null,
           default_tag_ids: newTags.default_tag_ids,
           unplaced_tag_ids: newTags.unplaced_tag_ids,
+          takes_over_connector_id: replaces || null,
         },
       }),
     )
@@ -203,6 +206,7 @@ export function IngestConnectors() {
     setShowForm(false)
     setName('')
     setProject('')
+    setReplaces('')
     setNewTags({ default_tag_ids: [], unplaced_tag_ids: [] })
     reload()
   }
@@ -240,7 +244,21 @@ export function IngestConnectors() {
         unchanged: counts.unchanged ?? 0,
         failed: counts.failed ?? 0,
       }),
+      ...(counts.adopted ? [t('ingestConnectors.pull.adopted', { adopted: counts.adopted })] : []),
+      ...(counts.not_adopted
+        ? [t('ingestConnectors.pull.notAdopted', { count: counts.not_adopted })]
+        : []),
     ].join(' · ')
+  }
+
+  // What a pull connector can take over: a live push connector that delivers notes.
+  const replaceable = rows.filter(
+    (c) => c.mode === 'push' && !c.revoked_at && c.accepted_kinds.includes('note'),
+  )
+  /** The push connector a pull one replaces, while it still receives deliveries. */
+  function liveReplaced(c: Connector): Connector | undefined {
+    if (!c.takes_over_connector_id) return undefined
+    return rows.find((r) => r.id === c.takes_over_connector_id && !r.revoked_at)
   }
 
   async function onRotate(id: string) {
@@ -421,6 +439,11 @@ export function IngestConnectors() {
               {c.mode === 'pull' && c.last_sync_error && !c.revoked_at && (
                 <p className="hint">{c.last_sync_error}</p>
               )}
+              {c.mode === 'pull' && !c.revoked_at && liveReplaced(c) && (
+                <p className="hint">
+                  {t('ingestConnectors.pull.revokeReplaced', { name: liveReplaced(c)?.name })}
+                </p>
+              )}
               {!c.revoked_at && (
                 <>
                   <div className="ingest__tags">
@@ -535,6 +558,20 @@ export function IngestConnectors() {
                   ))}
                 </select>
               </label>
+              {replaceable.length > 0 && (
+                <label>
+                  {t('ingestConnectors.pull.replaces')}
+                  <select value={replaces} onChange={(e) => setReplaces(e.target.value)}>
+                    <option value="">{t('ingestConnectors.pull.replacesNone')}</option>
+                    {replaceable.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} ({c.source})
+                      </option>
+                    ))}
+                  </select>
+                  <span className="hint">{t('ingestConnectors.pull.replacesHint')}</span>
+                </label>
+              )}
             </>
           ) : (
             <>

@@ -1,0 +1,188 @@
+"""A pull connector takes over a push connector's deliveries (docs/adr/0097,
+decision 9).
+
+Before a pull connector reads a source, the same recordings may have been
+arriving through a push connector, typically a zap. Without a takeover the
+first sync, which lists the whole source, would write every one of them as a
+second note. With one, each run binds, BEFORE it writes anything, every item
+the push connector delivered to the recording it was, and the run then finds
+those recordings known.
+
+A zap delivered each recording with ``external_ref = "<adapter>:<create_time>"``
+(``plaud:1733390400`` or ``plaud:2026-12-04T09:30:00Z``): the source's own id
+was not in the zap's payload, its start time was. A delivered item is bound to
+the ONE listed recording that started within :data:`TOLERANCE` of it. One
+that matches none (the recording is gone from the source, or outside this
+run's listing) or two (two recordings a second apart) is not bound: guessing
+would attach a recording to someone else's note.
+
+A bound item carries the existing note and no fingerprints. The sync reads the
+recording as missing its audio (a zap never carried it), and the first time it
+reads it, it takes what the source has as the baseline: it writes no part over
+the delivered text, adds the audio and the type tag, and from then on adds a
+section the source changes as a part, like for any recording.
+"""
+
+from __future__ import annotations
+
+import datetime
+import uuid
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from mycelium_core.config import get_settings
+from mycelium_core.models.ingest_connector import (
+    IngestConnector,
+    IngestItem,
+    IngestKind,
+    IngestOutcome,
+)
+from mycelium_core.sources import RecordingRef
+
+#: How far a delivered start time may be from the source's. The zap passed
+#: the source's own timestamp through, so they agree to the second; the
+#: tolerance absorbs a rounding to seconds, not a different clock.
+TOLERANCE = datetime.timedelta(seconds=2)
+
+
+def parse_start(raw: str) -> datetime.datetime | None:
+    """A delivered ``create_time``: epoch seconds or milliseconds, or ISO
+    8601. None when it is neither."""
+    raw = raw.strip()
+    try:
+        if raw.isdigit():
+            n = int(raw)
+            return datetime.datetime.fromtimestamp(n / 1000 if n > 10**11 else n, tz=datetime.UTC)
+        ts = datetime.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except (ValueError, OverflowError, OSError):
+        return None
+    return (ts if ts.tzinfo else ts.replace(tzinfo=datetime.UTC)).astimezone(datetime.UTC)
+
+
+@dataclass(frozen=True, slots=True)
+class Binding:
+    external_ref: str
+    source_id: str
+    note_id: uuid.UUID
+
+
+@dataclass
+class Plan:
+    """What a takeover binds from one listing, and what it leaves."""
+
+    bind: list[Binding] = field(default_factory=list)
+    #: Delivered items whose note or recording the pull connector already has.
+    already: list[str] = field(default_factory=list)
+    unmatched: list[str] = field(default_factory=list)
+    ambiguous: list[str] = field(default_factory=list)
+
+
+def plan(
+    delivered: Sequence[tuple[str, uuid.UUID]],
+    refs: Sequence[RecordingRef],
+    *,
+    prefix: str,
+    known_source_ids: set[str],
+    bound_notes: set[uuid.UUID],
+) -> Plan:
+    """Match each delivered ``(external_ref, note_id)`` to a listed recording.
+    Pure: the caller reads the rows and writes the bindings."""
+    out = Plan()
+    taken: set[str] = set(known_source_ids)
+    for external_ref, note_id in delivered:
+        if note_id in bound_notes:
+            out.already.append(external_ref)
+            continue
+        start = parse_start(external_ref[len(prefix) :])
+        hits = [r for r in refs if abs(r.started_at - start) <= TOLERANCE] if start else []
+        if not hits:
+            out.unmatched.append(external_ref)
+            continue
+        if len(hits) > 1:
+            out.ambiguous.append(external_ref)
+            continue
+        ref = hits[0]
+        if ref.source_id in taken:
+            out.already.append(external_ref)
+            continue
+        out.bind.append(Binding(external_ref, ref.source_id, note_id))
+        taken.add(ref.source_id)
+    return out
+
+
+async def bind_delivered(
+    session: AsyncSession,
+    *,
+    connector: IngestConnector,
+    adapter_name: str,
+    refs: Sequence[RecordingRef],
+) -> Plan:
+    """Bind, in ``session``, what ``connector.takes_over_connector_id``
+    delivered of this adapter's source to the listed recordings. Idempotent:
+    a delivered note or a recording the pull connector already has is left
+    alone, so a second run binds nothing new."""
+    replaced = connector.takes_over_connector_id
+    if replaced is None:
+        return Plan()
+    prefix = f"{adapter_name}:"
+    delivered = [
+        (ref, note_id)
+        for ref, note_id in (
+            await session.execute(
+                select(IngestItem.external_ref, IngestItem.note_id)
+                .where(
+                    IngestItem.connector_id == replaced,
+                    IngestItem.external_ref.startswith(prefix),
+                    IngestItem.note_id.is_not(None),
+                )
+                .order_by(IngestItem.external_ref)
+            )
+        ).tuples()
+        if note_id is not None
+    ]
+    if not delivered:
+        return Plan()
+    mine = (
+        await session.execute(
+            select(IngestItem.external_ref, IngestItem.note_id).where(
+                IngestItem.connector_id == connector.id
+            )
+        )
+    ).tuples()
+    known: set[str] = set()
+    bound_notes: set[uuid.UUID] = set()
+    for ref, note_id in mine:
+        known.add(ref)
+        if note_id is not None:
+            bound_notes.add(note_id)
+    out = plan(delivered, refs, prefix=prefix, known_source_ids=known, bound_notes=bound_notes)
+    recheck_until = datetime.datetime.now(datetime.UTC) + datetime.timedelta(
+        days=get_settings().source_sync_recheck_days
+    )
+    for b in out.bind:
+        session.add(
+            IngestItem(
+                org_id=connector.org_id,
+                connector_id=connector.id,
+                external_ref=b.source_id,
+                kind=IngestKind.note.value,
+                note_id=b.note_id,
+                payload_sha256=b"",
+                last_outcome=IngestOutcome.unchanged.value,
+                response_snapshot={"taken_over_from": b.external_ref},
+                # No part is the sync's: the delivered note is one body, and
+                # no fingerprint is known until the sync reads the recording,
+                # which it does as soon as it can because the audio the zap
+                # never carried is missing.
+                pull_state={"parts": {}, "adopted": True, "missing": ["audio"]},
+                recheck_until=recheck_until,
+            )
+        )
+    await session.flush()
+    return out
+
+
+__all__ = ["TOLERANCE", "Binding", "Plan", "bind_delivered", "parse_start", "plan"]

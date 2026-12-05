@@ -69,7 +69,14 @@ from mycelium_core.models.note_part import NotePart
 from mycelium_core.models.organization import Organization
 from mycelium_core.models.tag import Tag, TagKind
 from mycelium_core.models.user import User
-from mycelium_core.services import attachments, mcp_connections, note_parts, notes, tag_assignment
+from mycelium_core.services import (
+    attachments,
+    mcp_connections,
+    note_parts,
+    notes,
+    source_takeover,
+    tag_assignment,
+)
 from mycelium_core.services import ingest_connectors as connectors
 from mycelium_core.services.source_session import SourceNetwork, open_session
 from mycelium_core.sources import (
@@ -237,14 +244,23 @@ class RunReport:
     error: str | None = None
     position: Position | None = None
     errors: list[str] = field(default_factory=list)
+    #: A takeover (decision 9): delivered items bound this run, and, when the
+    #: run listed the whole source, those it could not bind.
+    takeover: source_takeover.Plan | None = None
+    takeover_complete_listing: bool = False
 
     def counts(self) -> dict[str, int]:
-        return {
+        out = {
             "created": self.created,
             "updated": self.updated,
             "unchanged": self.unchanged,
             "failed": self.failed,
         }
+        if self.takeover is not None:
+            out["adopted"] = len(self.takeover.bind)
+            if self.takeover_complete_listing:
+                out["not_adopted"] = len(self.takeover.unmatched) + len(self.takeover.ambiguous)
+        return out
 
 
 def _session_for(claim: Claim) -> Any:
@@ -271,6 +287,8 @@ class OpenSource:
     adapter: SourceAdapter
     tools: ToolSession
     position: Position
+    #: It takes over a push connector's deliveries (decision 9).
+    takes_over: bool = False
 
 
 @asynccontextmanager
@@ -298,6 +316,7 @@ async def open_source(
             raise SourceUnsupported("the external source is not connected")
         server_url, connection_id = conn.server_url, conn.id
         position = Position.load(connector.sync_cursor)
+        takes_over = connector.takes_over_connector_id is not None
     async with network.client() as auth_http:
         token = await mcp_connections.access_token(
             auth_http,
@@ -307,7 +326,7 @@ async def open_source(
         )
     async with open_session(server_url, token, network=network) as tools:
         adapter.check(tools)
-        yield OpenSource(adapter=adapter, tools=tools, position=position)
+        yield OpenSource(adapter=adapter, tools=tools, position=position, takes_over=takes_over)
 
 
 async def run(claim: Claim, *, network: SourceNetwork | None = None) -> RunReport:
@@ -316,7 +335,7 @@ async def run(claim: Claim, *, network: SourceNetwork | None = None) -> RunRepor
     report = RunReport(outcome=SyncOutcome.ok)
     try:
         async with open_source(claim, network=network) as src:
-            await _sync(claim, src.adapter, src.tools, src.position, report)
+            await _sync(claim, src.adapter, src.tools, src.position, report, src.takes_over)
     except DomainError as exc:
         report.outcome = SyncOutcome.failed
         report.error = exc.code.value
@@ -337,6 +356,7 @@ async def _sync(
     tools: ToolSession,
     position: Position,
     report: RunReport,
+    takes_over: bool = False,
 ) -> None:
     settings = get_settings()
     since = (
@@ -345,6 +365,26 @@ async def _sync(
         else None
     )
     refs = await adapter.list_since(tools, since)
+    if takes_over:
+        # Before anything is written: a recording the replaced connector
+        # delivered must be known when the loop below reaches it, or it
+        # becomes a second note. Every run binds, not only the first, so a
+        # recording the zap delivers while both still run is bound too.
+        async with _session_for(claim) as s:
+            connector = await s.get(IngestConnector, claim.connector_id)
+            if connector is not None:
+                report.takeover = await source_takeover.bind_delivered(
+                    s, connector=connector, adapter_name=adapter.name, refs=refs
+                )
+                report.takeover_complete_listing = since is None
+        if report.takeover is not None and report.takeover_complete_listing:
+            for delivered_ref in report.takeover.unmatched + report.takeover.ambiguous:
+                _log.info(
+                    "takeover connector=%s left %s unbound (%s)",
+                    claim.connector_id,
+                    delivered_ref,
+                    "ambiguous" if delivered_ref in report.takeover.ambiguous else "no recording",
+                )
     now = _now()
     async with _session_for(claim) as s:
         items = {
@@ -625,6 +665,12 @@ async def apply_recording(
     kept = False
     parts: dict[str, Any] = dict(state.get("parts") or {})
     old_fps: dict[str, str] = dict(state.get("fps") or {})
+    if state.pop("adopted", False) and not old_fps:
+        # A note a replaced connector delivered (decision 9): what the source
+        # has now is what that note already says, so it is the baseline and
+        # no part is written over the delivered text.
+        old_fps = dict(fps)
+        changed = True
     for section in SECTIONS:
         body = bodies.get(section)
         if body is None or old_fps.get(section) == fps[section]:
