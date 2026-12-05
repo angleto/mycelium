@@ -424,6 +424,7 @@ ROUTE_SCOPES: dict[tuple[str, str], object] = {
     ("PATCH", "/ingest-connectors/{connector_id}"): HUMAN_ONLY,
     ("POST", "/ingest-connectors/{connector_id}/rotate"): HUMAN_ONLY,
     ("POST", "/ingest-connectors/{connector_id}/revoke"): HUMAN_ONLY,
+    ("DELETE", "/ingest-connectors/{connector_id}"): HUMAN_ONLY,
     ("GET", "/ingest-connectors/{connector_id}/oauth-grants"): HUMAN_ONLY,
     ("POST", "/ingest-connectors/{connector_id}/oauth-grants/{grant_id}/revoke"): HUMAN_ONLY,
     # A pull connector (docs/adr/0097) binds a person's connection at a third

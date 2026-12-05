@@ -188,23 +188,71 @@ def get_json(resp: httpx.Response) -> Any:
     return resp.json()
 
 
+#: The largest page a paged list serves (``limit`` le=200 on ``/notes``).
+PAGE_MAX = 200
+
+#: Kinds the server resolves by prefix itself (``GET /lookup/{prefix}``,
+#: docs/adr/0038), over every row the caller may see rather than one page.
+_LOOKUP_KINDS = frozenset({"task", "note"})
+
+
+def list_rows(
+    c: httpx.Client,
+    endpoint: str,
+    *,
+    params: dict[str, str] | None = None,
+    limit: int | None = None,
+) -> list[dict[str, Any]]:
+    """The rows of a list endpoint, whatever shape it answers in.
+
+    Some lists answer a plain JSON array. A paged one (``/notes``) answers
+    ``{"items": [...], "next_cursor": ...}`` and is followed cursor by
+    cursor until ``limit`` rows are read or the last page is reached. The
+    CLI used to index the answer as an array, and ``note list`` crashed the
+    day ``/notes`` became paged.
+    """
+    query = dict(params or {})
+    rows: list[dict[str, Any]] = []
+    while True:
+        if limit is not None:
+            query["limit"] = str(min(limit - len(rows), PAGE_MAX))
+        payload = get_json(c.get(endpoint, params=query))
+        if isinstance(payload, list):
+            rows.extend(payload)
+            break
+        if not isinstance(payload, dict) or not isinstance(payload.get("items"), list):
+            raise CLIError(f"unexpected listing payload at {endpoint}")
+        rows.extend(payload["items"])
+        cursor = payload.get("next_cursor")
+        if not cursor or (limit is not None and len(rows) >= limit):
+            break
+        query["cursor"] = str(cursor)
+    return rows if limit is None else rows[:limit]
+
+
 def resolve_id(c: httpx.Client, partial: str, *, endpoint: str, kind: str) -> str:
     """Accept either a full UUID or a unique short prefix.
 
-    ``endpoint`` is the list endpoint (e.g. ``/tasks``, ``/notes``); we
-    add ``include_archived=true`` so a recently archived row is still
-    reachable. ``kind`` is the human label used in error messages.
+    A task or a note is resolved by the server's prefix lookup, archived
+    rows included, so an old one is found however many came after it. Any
+    other kind is matched against its list endpoint (``endpoint``), read
+    whole. ``kind`` is the human label used in error messages.
     """
     if len(partial) >= 32:
         return partial
-    rows = get_json(c.get(endpoint, params={"include_archived": "true"}))
-    if not isinstance(rows, list):
-        raise CLIError(f"unexpected listing payload at {endpoint}")
-    matches = [r for r in rows if str(r.get("id", "")).startswith(partial)]
-    if len(matches) == 1:
-        return str(matches[0]["id"])
-    if not matches:
+    if kind in _LOOKUP_KINDS:
+        found = get_json(
+            c.get(
+                f"/lookup/{partial}",
+                params={"kinds": kind, "include_archived": "true", "limit": "2"},
+            )
+        )
+        ids = [str(m["id"]) for m in found.get("matches", []) if m.get("kind") == kind]
+    else:
+        rows = list_rows(c, endpoint, params={"include_archived": "true"})
+        ids = [str(r["id"]) for r in rows if str(r.get("id", "")).startswith(partial)]
+    if len(ids) == 1:
+        return ids[0]
+    if not ids:
         raise CLIError(f"no {kind} matches '{partial}'.")
-    raise CLIError(
-        f"ambiguous {kind} prefix '{partial}' ({len(matches)} matches). Use more characters."
-    )
+    raise CLIError(f"ambiguous {kind} prefix '{partial}'. Use more characters.")

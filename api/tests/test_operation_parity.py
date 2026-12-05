@@ -511,6 +511,7 @@ UNBOUND_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/ingest-connectors"),
         ("PATCH", "/ingest-connectors/{connector_id}"),
         ("POST", "/ingest-connectors/{connector_id}/revoke"),
+        ("DELETE", "/ingest-connectors/{connector_id}"),
         ("POST", "/ingest-connectors/{connector_id}/rotate"),
         ("GET", "/ingest-connectors/{connector_id}/oauth-grants"),
         ("POST", "/ingest-connectors/{connector_id}/oauth-grants/{grant_id}/revoke"),

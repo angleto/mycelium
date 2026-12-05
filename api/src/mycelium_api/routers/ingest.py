@@ -28,7 +28,7 @@ import datetime
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_api.deps import IngestKeyCtx, TenantCtx, ingest_key_ctx, tenant_ctx
@@ -42,6 +42,7 @@ from mycelium_api.schemas import (
     IngestOAuthGrantOut,
     IngestPullConnectorCreateIn,
     IngestSyncOut,
+    IngestTakeoverTallyOut,
     SourceAdapterOut,
 )
 from mycelium_core.models.ingest_connector import (
@@ -54,13 +55,17 @@ from mycelium_core.models.ingest_connector import (
 from mycelium_core.models.ingest_oauth import IngestOAuthGrant
 from mycelium_core.oauth.redirects import redirect_target
 from mycelium_core.services import ingest_connectors as svc
-from mycelium_core.services import ingest_oauth, source_sync
+from mycelium_core.services import ingest_oauth, source_sync, source_takeover
 from mycelium_core.sources import adapters
 
 router = APIRouter(tags=["ingest"])
 
 
-def _out(c: IngestConnector, tags: svc.ConnectorTags) -> IngestConnectorOut:
+def _out(
+    c: IngestConnector,
+    tags: svc.ConnectorTags,
+    tally: source_takeover.Tally | None = None,
+) -> IngestConnectorOut:
     return IngestConnectorOut(
         id=c.id,
         name=c.name,
@@ -92,12 +97,17 @@ def _out(c: IngestConnector, tags: svc.ConnectorTags) -> IngestConnectorOut:
         last_sync_error=c.last_sync_error,
         last_sync_counts=c.last_sync_counts,
         takes_over_connector_id=c.takes_over_connector_id,
+        takeover=(
+            IngestTakeoverTallyOut(adopted=tally.adopted, not_adopted=tally.not_adopted)
+            if tally is not None
+            else None
+        ),
     )
 
 
 async def _one_out(session: AsyncSession, c: IngestConnector) -> IngestConnectorOut:
     tags = (await svc.tags_of(session, [c.id])).get(c.id, svc.ConnectorTags())
-    return _out(c, tags)
+    return _out(c, tags, (await source_takeover.tallies(session, [c])).get(c.id))
 
 
 async def _create_out(
@@ -148,7 +158,8 @@ async def list_connectors(
 ) -> list[IngestConnectorOut]:
     rows = await svc.list_connectors(ctx.session, org_id=ctx.org_id)
     tags = await svc.tags_of(ctx.session, [c.id for c in rows])
-    return [_out(c, tags.get(c.id, svc.ConnectorTags())) for c in rows]
+    tallies = await source_takeover.tallies(ctx.session, rows)
+    return [_out(c, tags.get(c.id, svc.ConnectorTags()), tallies.get(c.id)) for c in rows]
 
 
 @router.post("/ingest-connectors", response_model=IngestConnectorCreateOut)
@@ -277,6 +288,21 @@ async def revoke_connector(
         ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, connector_id=connector_id
     )
     return await _one_out(ctx.session, row)
+
+
+@router.delete("/ingest-connectors/{connector_id}", status_code=204)
+async def delete_connector(
+    connector_id: uuid.UUID,
+    ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
+) -> Response:
+    """Delete a revoked connector (409 ``ingest_connector.not_revoked``
+    otherwise). Its items go with it; the notes and tasks it delivered stay.
+    A pull connector that took it over keeps what it bound and stops taking
+    it over (docs/adr/0097)."""
+    await svc.delete_revoked(
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, connector_id=connector_id
+    )
+    return Response(status_code=204)
 
 
 def _grant_out(g: IngestOAuthGrant) -> IngestOAuthGrantOut:

@@ -587,6 +587,47 @@ async def revoke(
     return row
 
 
+async def delete_revoked(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    connector_id: uuid.UUID,
+) -> None:
+    """Delete a revoked connector, so it does not stay as a dead row.
+
+    Only a revoked one: deleting is the second step after "nothing reaches
+    it any more", never a shortcut around it. Its items, tags and OAuth
+    grants go with it (the foreign keys cascade). The notes and tasks it
+    delivered stay: they are the person's.
+
+    A pull connector that took it over keeps running and keeps every
+    recording it already bound, which are its own items. Its takeover ends
+    (``takes_over_connector_id`` is set to null by the foreign key): what the
+    deleted connector delivered and no recording was bound to can no longer
+    be bound, because the record of what was delivered as what is gone. The
+    web app says how many before asking. Deletion is not refused for it: a
+    delivery whose recording is gone from the source never binds, and a
+    refusal would leave a row the person could never remove.
+    """
+    row = await get_manageable(session, org_id=org_id, actor_id=actor_id, connector_id=connector_id)
+    if row.revoked_at is None:
+        raise ConflictError(MessageCode.INGEST_CONNECTOR_NOT_REVOKED)
+    await audit.log(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        entity="ingest_connector",
+        entity_id=row.id,
+        action="delete",
+        diff={"name": row.name, "mode": row.mode, "source": row.source},
+    )
+    # One statement: the database cascades the items, tags and grants, and
+    # sets a takeover pointing here to null.
+    await session.execute(delete(IngestConnector).where(IngestConnector.id == row.id))
+    session.expunge(row)
+
+
 # --- authentication ------------------------------------------------------------
 
 
@@ -1114,6 +1155,7 @@ __all__ = [
     "TaskFields",
     "authenticate",
     "create",
+    "delete_revoked",
     "deliver",
     "is_ingest_key",
     "list_connectors",

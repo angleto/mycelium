@@ -24,7 +24,7 @@ from sqlalchemy import func, select, text, update
 
 from mycelium_core.attachment_store import set_attachment_store_override
 from mycelium_core.db import admin_session, tenant_session
-from mycelium_core.errors import ConflictError, UnprocessableError
+from mycelium_core.errors import ConflictError, NotFoundError, UnprocessableError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.ingest_connector import (
     IngestConnector,
@@ -37,6 +37,7 @@ from mycelium_core.models.note import Note
 from mycelium_core.models.note_part import NotePart
 from mycelium_core.models.note_tag import NoteTag
 from mycelium_core.models.tag import Tag, TagKind
+from mycelium_core.models.user import User
 from mycelium_core.outbound_http import PublicOnlyTransport
 from mycelium_core.services import ingest_connectors as connectors
 from mycelium_core.services import (
@@ -48,6 +49,7 @@ from mycelium_core.services import (
 )
 from mycelium_core.services.auth import signup
 from mycelium_core.services.source_session import SourceNetwork
+from mycelium_core.sources import RecordingRef
 
 REDIRECT = "https://mycelium.test/api/oauth/mcp/callback"
 #: Weeks before today: the listing ends tomorrow, so a recording a test puts
@@ -151,6 +153,7 @@ async def _world(
     *,
     interval: SyncInterval = SyncInterval.manual,
     zapped: list[str] | None = None,
+    timezone: str | None = None,
 ) -> World:
     """A person, their connection, and a pull connector. With ``zapped``, a
     push connector first delivered those refs, and the pull connector is
@@ -164,6 +167,9 @@ async def _world(
             org_name="Recordings",
         )
     w = World(fake, r.org_id, r.user_id)
+    if timezone is not None:
+        async with admin_session() as s:
+            await s.execute(update(User).where(User.id == w.user).values(timezone=timezone))
     async with w.session() as s, _http(fake) as http:
         start = await mcp_connections.start_connection(
             s,
@@ -798,3 +804,192 @@ def test_a_delivered_start_time_is_read_in_every_form_the_zap_used() -> None:
     assert parse_start("2026-12-04T09:30:00Z") == at
     assert parse_start("2026-12-04T10:30:00+01:00") == at
     assert parse_start("yesterday") is None
+
+
+# --- a zap that wrote the local wall clock -------------------------------------------
+
+_ROME = __import__("zoneinfo").ZoneInfo("Europe/Rome")
+
+
+def _ref(source_id: str, iso: str) -> RecordingRef:
+    return RecordingRef(source_id, datetime.datetime.fromisoformat(iso), None)
+
+
+def _plan(delivered: list[str], refs: list[RecordingRef], tz: datetime.tzinfo = _ROME):
+    return source_takeover.plan(
+        [(d, uuid.uuid4()) for d in delivered],
+        refs,
+        prefix="plaud:",
+        known_source_ids=set(),
+        bound_notes=set(),
+        tz=tz,
+    )
+
+
+def test_a_zap_that_wrote_the_local_wall_clock_as_utc_is_bound() -> None:
+    # The shape measured on production (2026-12-05): Plaud lists 12:11:57Z, the
+    # zap delivered 13:11:57Z, the wall clock in Rome. Seen failing against the
+    # UTC-only reading: nothing bound, the item reported unmatched.
+    refs = [_ref("r1", "2026-12-04T12:11:57+00:00"), _ref("r2", "2026-12-04T17:17:19+00:00")]
+    out = _plan(["plaud:2026-12-04T13:11:57Z", "plaud:2026-12-04T18:17:19Z"], refs)
+    assert sorted(b.source_id for b in out.bind) == ["r1", "r2"]
+    assert out.unmatched == [] and out.ambiguous == []
+
+
+def test_the_wall_clock_is_read_with_the_offset_of_its_own_day() -> None:
+    # Summer time: Rome is two hours ahead, not one. A fixed offset learnt in
+    # December would miss it.
+    out = _plan(["plaud:2026-07-04T12:00:00Z"], [_ref("r1", "2026-07-04T10:00:00+00:00")])
+    assert [b.source_id for b in out.bind] == ["r1"]
+    # 02:30 on the night summer time ends happens twice in Rome: both readings
+    # are tried, and one recording at either is bound.
+    out = _plan(["plaud:2026-10-25T02:30:00Z"], [_ref("r1", "2026-10-25T01:30:00+00:00")])
+    assert [b.source_id for b in out.bind] == ["r1"]
+    out = _plan(["plaud:2026-10-25T02:30:00Z"], [_ref("r1", "2026-10-25T00:30:00+00:00")])
+    assert [b.source_id for b in out.bind] == ["r1"]
+
+
+def test_two_recordings_one_per_reading_are_ambiguous_and_nothing_is_bound() -> None:
+    refs = [_ref("utc", "2026-12-04T13:11:57+00:00"), _ref("wall", "2026-12-04T12:11:57+00:00")]
+    out = _plan(["plaud:2026-12-04T13:11:57Z"], refs)
+    assert out.bind == [] and out.ambiguous == ["plaud:2026-12-04T13:11:57Z"]
+    # Both folds of the repeated hour, each its own recording: ambiguous too.
+    refs = [_ref("a", "2026-10-25T00:30:00+00:00"), _ref("b", "2026-10-25T01:30:00+00:00")]
+    out = _plan(["plaud:2026-10-25T02:30:00Z"], refs)
+    assert out.bind == [] and out.ambiguous == ["plaud:2026-10-25T02:30:00Z"]
+
+
+def test_an_explicit_offset_an_epoch_or_a_person_without_timezone_is_read_once() -> None:
+    wall_only = [_ref("r1", "2026-12-04T12:11:57+00:00")]
+    # The offset is written: it is taken at its word, not read as Rome's clock.
+    assert _plan(["plaud:2026-12-04T13:11:57+02:00"], wall_only).bind == []
+    epoch = str(int(datetime.datetime(2026, 12, 4, 13, 11, 57, tzinfo=datetime.UTC).timestamp()))
+    assert _plan([f"plaud:{epoch}"], wall_only).bind == []
+    assert _plan(["plaud:2026-12-04T13:11:57Z"], wall_only, tz=datetime.UTC).bind == []
+
+
+async def test_the_takeover_reads_the_zaps_time_in_the_acting_persons_timezone(
+    store: FakeAttachmentStore,
+) -> None:
+    # End to end with the person's stored timezone: seen failing against the
+    # UTC-only reading (the zap's note was not adopted, a second note written).
+    fake = FakeMcpSourceServer()
+    fake.add(FakeRecording("r1", "One", T0, 60_000, transcript=_talk(2), summary=_summary()))
+    wall = T0.astimezone(_ROME).replace(tzinfo=None).isoformat() + "Z"
+    w = await _world(fake, zapped=[f"plaud:{wall}"], timezone="Europe/Rome")
+    before = await _org_notes(w)
+    report = await w.sync()
+    assert report.takeover is not None
+    assert [b.source_id for b in report.takeover.bind] == ["r1"]
+    assert report.created == 0
+    assert await _org_notes(w) == before
+    note, _parts = await w.note("r1")
+    assert note.id == w.zapped[f"plaud:{wall}"]
+
+
+async def _tally(w: World) -> source_takeover.Tally | None:
+    async with w.session() as s:
+        row = await s.get(IngestConnector, w.connector_id)
+        assert row is not None
+        return (await source_takeover.tallies(s, [row])).get(row.id)
+
+
+async def test_the_takeover_tally_survives_the_next_run_and_a_revoked_zap(
+    store: FakeAttachmentStore,
+) -> None:
+    # Seen on production: the second run overwrote last_sync_counts, and the
+    # person never saw what the first one bound. The tally is read from the
+    # items. The replaced connector is revoked first, as the person did: its
+    # deliveries are still bound and still counted.
+    fake = FakeMcpSourceServer()
+    fake.add(FakeRecording("r1", "One", T0, 60_000, transcript=_talk(2), summary=_summary()))
+    gone = "plaud:1999-01-01T00:00:00Z"
+    w = await _world(fake, zapped=[f"plaud:{int(T0.timestamp())}", gone])
+    async with w.session() as s:
+        push_id = (await w.connector()).takes_over_connector_id
+        assert push_id is not None
+        await connectors.revoke(s, org_id=w.org, actor_id=w.user, connector_id=push_id)
+    assert await _tally(w) == source_takeover.Tally(adopted=0, not_adopted=2)
+
+    first = await w.sync()
+    assert first.takeover is not None and len(first.takeover.bind) == 1
+    assert await _tally(w) == source_takeover.Tally(adopted=1, not_adopted=1)
+    await w.sync()
+    counts = (await w.connector()).last_sync_counts or {}
+    assert counts.get("adopted", 0) == 0  # the run's own counter moved on
+    assert await _tally(w) == source_takeover.Tally(adopted=1, not_adopted=1)
+
+
+async def test_a_pull_connector_without_a_takeover_has_no_tally() -> None:
+    w = await _world()
+    assert await _tally(w) is None
+
+
+# --- deleting a revoked connector ------------------------------------------------------
+
+
+async def _push_of(w: World) -> uuid.UUID:
+    async with w.session() as s:
+        return (
+            await s.execute(
+                select(IngestConnector.id).where(
+                    IngestConnector.org_id == w.org, IngestConnector.mode == "push"
+                )
+            )
+        ).scalar_one()
+
+
+async def test_only_a_revoked_connector_is_deleted_and_what_it_delivered_stays() -> None:
+    w = await _world(zapped=["plaud:1999-01-01T00:00:00Z"])
+    push_id = await _push_of(w)
+    [note_id] = w.zapped.values()
+    async with w.session() as s:
+        with pytest.raises(ConflictError) as err:
+            await connectors.delete_revoked(s, org_id=w.org, actor_id=w.user, connector_id=push_id)
+    assert err.value.code is MessageCode.INGEST_CONNECTOR_NOT_REVOKED
+    async with w.session() as s:
+        await connectors.revoke(s, org_id=w.org, actor_id=w.user, connector_id=push_id)
+    async with w.session() as s:
+        await connectors.delete_revoked(s, org_id=w.org, actor_id=w.user, connector_id=push_id)
+    async with w.session() as s:
+        assert await s.get(IngestConnector, push_id) is None
+        items = await s.execute(select(IngestItem).where(IngestItem.connector_id == push_id))
+        assert items.first() is None
+        note = await s.get(Note, note_id)
+        assert note is not None and note.deleted_at is None
+
+    # Another workspace's connector is not found, revoked or not.
+    other = await _world(w.fake, zapped=[])
+    other_push = await _push_of(other)
+    async with other.session() as s:
+        await connectors.revoke(s, org_id=other.org, actor_id=other.user, connector_id=other_push)
+    async with w.session() as s:
+        with pytest.raises(NotFoundError):
+            await connectors.delete_revoked(
+                s, org_id=w.org, actor_id=w.user, connector_id=other_push
+            )
+
+
+async def test_deleting_the_replaced_connector_ends_the_takeover_and_keeps_what_it_bound(
+    store: FakeAttachmentStore,
+) -> None:
+    # Deleting is allowed with deliveries still unbound: one whose recording
+    # is gone never binds, and refusing would leave a row nobody can remove.
+    fake = FakeMcpSourceServer()
+    fake.add(FakeRecording("r1", "One", T0, 60_000, transcript=_talk(2), summary=_summary()))
+    bound = f"plaud:{int(T0.timestamp())}"
+    w = await _world(fake, zapped=[bound, "plaud:1999-01-01T00:00:00Z"])
+    await w.sync()
+    assert await _tally(w) == source_takeover.Tally(adopted=1, not_adopted=1)
+    push_id = await _push_of(w)
+    async with w.session() as s:
+        await connectors.revoke(s, org_id=w.org, actor_id=w.user, connector_id=push_id)
+    async with w.session() as s:
+        await connectors.delete_revoked(s, org_id=w.org, actor_id=w.user, connector_id=push_id)
+
+    assert (await w.connector()).takes_over_connector_id is None
+    assert await _tally(w) is None
+    note, _parts = await w.note("r1")
+    assert note.id == w.zapped[bound]
+    again = await w.sync()
+    assert again.takeover is None and again.created == 0, again

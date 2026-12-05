@@ -39,6 +39,10 @@ function thrownMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }
 
+/** How often, and how many times per ask, a pending sync is re-read. */
+const SYNC_POLL_MS = 3000
+const SYNC_POLL_LIMIT = 100
+
 export function IngestConnectors() {
   const { t } = useTranslation()
   const [rows, setRows] = useState<Connector[]>([])
@@ -111,6 +115,40 @@ export function IngestConnectors() {
       active = false
     }
   }, [tick])
+
+  // A sync asked or running is followed until the server says it is done:
+  // the list is re-read every SYNC_POLL_MS, at most SYNC_POLL_LIMIT times
+  // per ask, and what it says replaces the local "asked" flag, so the row
+  // never keeps saying "sync requested" after the worker ran.
+  const [polls, setPolls] = useState(0)
+  const waiting =
+    Object.keys(asked).length > 0 ||
+    rows.some((c) => c.mode === 'pull' && !c.revoked_at && (c.sync_requested_at || c.sync_running))
+  useEffect(() => {
+    if (!waiting || polls >= SYNC_POLL_LIMIT) return
+    let active = true
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const list = await api.GET('/ingest-connectors', {
+            params: { header: workspaceHeader() },
+          })
+          if (!active) return
+          if (!list.error) {
+            setRows(list.data ?? [])
+            setAsked({})
+          }
+        } catch {
+          // Unreachable for a moment: the next poll, or a reload, tells.
+        }
+        if (active) setPolls((n) => n + 1)
+      })()
+    }, SYNC_POLL_MS)
+    return () => {
+      active = false
+      window.clearTimeout(timer)
+    }
+  }, [waiting, polls])
 
   function reload() {
     setErr(null)
@@ -225,6 +263,7 @@ export function IngestConnectors() {
     }
     const state = res.data?.state
     if (state) setAsked((cur) => ({ ...cur, [id]: state }))
+    setPolls(0)
   }
 
   /** The pull connector's state, in one line: running, asked, or the last sync. */
@@ -244,9 +283,17 @@ export function IngestConnectors() {
         unchanged: counts.unchanged ?? 0,
         failed: counts.failed ?? 0,
       }),
-      ...(counts.adopted ? [t('ingestConnectors.pull.adopted', { adopted: counts.adopted })] : []),
-      ...(counts.not_adopted
-        ? [t('ingestConnectors.pull.notAdopted', { count: counts.not_adopted })]
+    ].join(' · ')
+  }
+
+  /** Where a takeover stands: counted by the server on every read, so it
+   *  does not vanish when the next run's counters replace the first's. */
+  function takeoverLine(c: Connector): string | null {
+    if (!c.takeover) return null
+    return [
+      t('ingestConnectors.pull.adopted', { adopted: c.takeover.adopted }),
+      ...(c.takeover.not_adopted
+        ? [t('ingestConnectors.pull.notAdopted', { count: c.takeover.not_adopted })]
         : []),
     ].join(' · ')
   }
@@ -291,6 +338,29 @@ export function IngestConnectors() {
     const { error } = res
     if (error) {
       setErr(errMessage(error))
+      return
+    }
+    reload()
+  }
+
+  async function onDelete(c: Connector) {
+    // A pull connector that replaces this one stops binding its deliveries:
+    // say how many are still unbound before they become unbindable.
+    const heir = rows.find((r) => r.takes_over_connector_id === c.id && !r.revoked_at)
+    const unbound = heir?.takeover?.not_adopted ?? 0
+    const question = unbound
+      ? t('ingestConnectors.deleteEndsTakeover', { pull: heir?.name, count: unbound })
+      : t('ingestConnectors.deleteConfirm')
+    if (!window.confirm(question)) return
+    setErr(null)
+    const res = await settle(
+      api.DELETE('/ingest-connectors/{connector_id}', {
+        params: { header: workspaceHeader(), path: { connector_id: c.id } },
+      }),
+    )
+    if (!res) return
+    if (res.error) {
+      setErr(errMessage(res.error))
       return
     }
     reload()
@@ -375,7 +445,16 @@ export function IngestConnectors() {
                 <span className="muted">{c.source}</span>
                 {c.prefix && <code className="ingest__prefix">{c.prefix}</code>}
                 {c.revoked_at ? (
-                  <em className="ingest__actions">{t('ingestConnectors.revoked')}</em>
+                  <span className="ingest__actions">
+                    <em>{t('ingestConnectors.revoked')}</em>
+                    <button
+                      type="button"
+                      className="btn--sm btn--danger"
+                      onClick={() => void onDelete(c)}
+                    >
+                      {t('ingestConnectors.delete')}
+                    </button>
+                  </span>
                 ) : (
                   <span className="ingest__actions">
                     <button
@@ -435,6 +514,9 @@ export function IngestConnectors() {
                     </>
                   )}
                 </p>
+              )}
+              {c.mode === 'pull' && !c.revoked_at && takeoverLine(c) && (
+                <p className="ingest__meta muted">{takeoverLine(c)}</p>
               )}
               {c.mode === 'pull' && c.last_sync_error && !c.revoked_at && (
                 <p className="hint">{c.last_sync_error}</p>

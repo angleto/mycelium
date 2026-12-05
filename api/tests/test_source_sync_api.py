@@ -201,6 +201,17 @@ async def test_a_pull_connector_takes_over_a_zap_over_http(fake: FakeMcpSourceSe
         assert listed["last_sync_outcome"] == "ok", listed["last_sync_error"]
         assert listed["last_sync_counts"]["adopted"] == 1
         assert listed["last_sync_counts"]["created"] == 0
+        assert listed["takeover"] == {"adopted": 1, "not_adopted": 0}
+        # The next run's counters move on; where the takeover stands does not.
+        assert (await c.post(f"/ingest-connectors/{listed['id']}/sync", headers=h)).is_success
+        assert await worker.run_once() >= 1
+        [again] = [
+            x
+            for x in (await c.get("/ingest-connectors", headers=h)).json()
+            if x["id"] == listed["id"]
+        ]
+        assert again["last_sync_counts"].get("adopted", 0) == 0
+        assert again["takeover"] == {"adopted": 1, "not_adopted": 0}
         found = (await c.get("/notes", headers=h, params={"kind": "voice"})).json()["items"]
         assert [n["id"] for n in found if n["title"] == "Standup"] == [note_id]
 
@@ -239,3 +250,21 @@ async def test_takeover_of_a_connector_that_is_not_ones_live_push_is_refused(
             )
             assert r.status_code == 422, r.text
             assert r.json()["code"] == "ingest_connector.takeover_invalid"
+
+
+async def test_a_revoked_connector_is_deleted_over_http(fake: FakeMcpSourceServer) -> None:
+    async with _client() as c:
+        h, _connection_id = await _connected(c, fake)
+        zap = (
+            await c.post("/ingest-connectors", headers=h, json={"name": "Zap", "source": "zapier"})
+        ).json()
+        live = await c.delete(f"/ingest-connectors/{zap['id']}", headers=h)
+        assert live.status_code == 409, live.text
+        assert live.json()["code"] == "ingest_connector.not_revoked"
+        assert (await c.post(f"/ingest-connectors/{zap['id']}/revoke", headers=h)).is_success
+        gone = await c.delete(f"/ingest-connectors/{zap['id']}", headers=h)
+        assert gone.status_code == 204, gone.text
+        listed = (await c.get("/ingest-connectors", headers=h)).json()
+        assert zap["id"] not in [x["id"] for x in listed]
+        again = await c.delete(f"/ingest-connectors/{zap['id']}", headers=h)
+        assert again.status_code == 404

@@ -72,6 +72,13 @@ same recording. Measured on 2.5 at 7678ad7c:
    authentication never matches it. Rule 4 applies at the grain of a part:
    the sync rewrites a part only while it is at the version it left.
 
+7. Amended 2026-12-05 (task c72f3c6d): a revoked connector can be deleted
+   (`DELETE /ingest-connectors/{id}`, by whoever may manage it), so it does not
+   stay as a dead row. A live one cannot (409 `ingest_connector.not_revoked`):
+   revoking is the step that stops deliveries, and deleting only removes what
+   is left. Its items, tags and OAuth grants go with it; the notes and tasks
+   it delivered stay, because they are the person's.
+
 ## Phases
 
 1. This record's decisions: connector, key, endpoint, upsert, settings screen.

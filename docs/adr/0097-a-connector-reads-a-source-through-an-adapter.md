@@ -114,15 +114,46 @@ not documented and no account here exposes.
    of the pull connector, right after listing the source and before writing
    anything, binds each item the replaced connector delivered as
    `<adapter>:<create_time>` (epoch seconds or milliseconds, or ISO) to the
-   one listed recording that started within 2 seconds: the pull connector
-   gains an item for that recording, bound to the existing note, marked as
-   adopted and missing its audio. When the sync reads it, what the source
-   has is taken as the baseline: no part is written over or beside the
+   one listed recording that started within 2 seconds of it: the pull
+   connector gains an item for that recording, bound to the existing note,
+   marked as adopted and missing its audio. When the sync reads it, what the
+   source has is taken as the baseline: no part is written over or beside the
    delivered text, the audio and the type tag are added, and a section the
-   source changes later becomes a part as for any recording. An item that
-   matches no recording or two is left unbound and counted (`not_adopted`,
-   after the run that listed the whole source); the bound ones are counted
-   as `adopted`. Binding again binds nothing new.
+   source changes later becomes a part as for any recording. Binding again
+   binds nothing new.
+
+   A delivered time is not always the instant it claims. Measured on
+   production on 2026-12-05, a zap wrote the person's local wall clock with
+   a `Z` (`plaud:2026-12-04T13:11:57Z` for a recording Plaud lists at
+   `12:11:57Z`, Europe/Rome), and none of seven deliveries matched. So a time
+   written in UTC or with no offset is read two ways: as the instant it
+   claims, and as wall-clock time in the acting person's timezone
+   (`users.timezone`), both readings of an hour the clock passes twice. A
+   time with an explicit non-zero offset, or epoch seconds, is read only as
+   the instant it is, and so is every time of a person with no timezone. An
+   item binds when its readings together hit exactly one recording; none, or
+   two (two recordings a second apart, or one per reading), leaves it
+   unbound and counted, because guessing would attach a recording to someone
+   else's note. A fixed offset learnt from the first matches was not used:
+   the person's offset changes with daylight saving time, and the zap wrote
+   the wall clock of the day each recording was made.
+
+   The connector's row says where the takeover stands: `adopted`, delivered
+   notes a recording of the pull connector is bound to, and `not_adopted`,
+   delivered notes none is. They are counted from the items whenever the
+   connector is read (`takeover` in its output), not kept as a run's
+   counter: the first design put them in `last_sync_counts`, and the next
+   run replaced them before the person saw what the first had bound.
+
+   Deleting the replaced connector once it is revoked (ADR-0086, rule 7)
+   ends the takeover: `takes_over_connector_id` is set to null by its foreign
+   key, the pull connector keeps every recording it already bound (those are
+   its own items), and what the deleted connector delivered and nothing was
+   bound to can no longer be bound, because the record of what was delivered
+   as what goes with it. The web app says how many such deliveries there are
+   before it asks. Deletion is not refused while some are unbound: a delivery
+   whose recording is gone from the source never binds, and a refusal would
+   leave a row the person could never remove.
 
    The replaced connector is left as it is: revoking it is the person's act,
    and the pull connector's row asks for it while it is live. Binding runs on
