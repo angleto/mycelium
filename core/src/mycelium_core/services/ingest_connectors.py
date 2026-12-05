@@ -902,14 +902,24 @@ async def tags_for_new_item(
     return _dedupe([*lists.default, *(() if placed else lists.unplaced)])
 
 
+#: How long after a read each interval reads again. ``manual`` is absent: it
+#: reads only on request.
+_INTERVAL_PERIOD: dict[SyncInterval, datetime.timedelta] = {
+    SyncInterval.every_15m: datetime.timedelta(minutes=15),
+    SyncInterval.every_30m: datetime.timedelta(minutes=30),
+    SyncInterval.hourly: datetime.timedelta(hours=1),
+    SyncInterval.every_3h: datetime.timedelta(hours=3),
+    SyncInterval.every_6h: datetime.timedelta(hours=6),
+    SyncInterval.every_12h: datetime.timedelta(hours=12),
+    SyncInterval.daily: datetime.timedelta(days=1),
+}
+
+
 def next_sync_after(now: datetime.datetime, interval: SyncInterval) -> datetime.datetime | None:
     """When a pull connector reads its source on its own next. None: only on
     request."""
-    if interval is SyncInterval.hourly:
-        return now + datetime.timedelta(hours=1)
-    if interval is SyncInterval.daily:
-        return now + datetime.timedelta(days=1)
-    return None
+    period = _INTERVAL_PERIOD.get(interval)
+    return now + period if period is not None else None
 
 
 async def _record(

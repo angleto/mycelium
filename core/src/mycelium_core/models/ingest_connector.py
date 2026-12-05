@@ -75,10 +75,17 @@ class IngestConnectorMode(enum.StrEnum):
 
 
 class SyncInterval(enum.StrEnum):
-    """How often a pull connector reads its source on its own."""
+    """How often a pull connector reads its source on its own. A value fits
+    ``ingest_connectors.sync_interval`` (eight characters) and is listed in
+    its check constraint."""
 
     manual = "manual"
+    every_15m = "15m"
+    every_30m = "30m"
     hourly = "hourly"
+    every_3h = "3h"
+    every_6h = "6h"
+    every_12h = "12h"
     daily = "daily"
 
 
@@ -115,7 +122,8 @@ class IngestConnector(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin,
             name="ck_ingest_connectors_mode_shape",
         ),
         CheckConstraint(
-            "sync_interval IS NULL OR sync_interval IN ('manual', 'hourly', 'daily')",
+            "sync_interval IS NULL OR sync_interval IN "
+            "('manual', '15m', '30m', 'hourly', '3h', '6h', '12h', 'daily')",
             name="ck_ingest_connectors_sync_interval",
         ),
         CheckConstraint(

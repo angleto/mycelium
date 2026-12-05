@@ -80,12 +80,13 @@ const POST = vi.fn((path: string) =>
 )
 
 const DELETE = vi.fn(() => Promise.resolve({ data: undefined }))
+const PATCH = vi.fn(() => Promise.resolve({ data: pull }))
 
 vi.mock('../api/client', async (orig) => {
   const real = await orig<typeof import('../api/client')>()
   return {
     ...real,
-    api: { ...real.api, GET, POST, DELETE },
+    api: { ...real.api, GET, POST, DELETE, PATCH },
     workspaceHeader: () => ({ 'X-Workspace-Id': 'ws-1' }),
   }
 })
@@ -124,6 +125,36 @@ function button(label: string): HTMLButtonElement | undefined {
 }
 
 describe('IngestConnectors pull connector', () => {
+  it('edits how often a pull connector reads on its own, with the new presets', async () => {
+    await act(async () => {
+      root.render(<IngestConnectors />)
+    })
+    await settle()
+    await act(async () => {
+      button(i18n.t('ingestConnectors.edit'))!.click()
+    })
+    const select = [...host.querySelectorAll<HTMLSelectElement>('.ingest__item select')][0]!
+    expect([...select.options].map((o) => o.value)).toEqual([
+      '15m',
+      '30m',
+      'hourly',
+      '3h',
+      '6h',
+      '12h',
+      'daily',
+      'manual',
+    ])
+    await act(async () => {
+      select.value = '15m'
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await settle()
+    expect(PATCH).toHaveBeenCalledWith('/ingest-connectors/{connector_id}', {
+      params: { header: { 'X-Workspace-Id': 'ws-1' }, path: { connector_id: 'c-pull' } },
+      body: { expected_version: 3, sync_interval: '15m' },
+    })
+  })
+
   it('shows the last sync and asks for a sync now', async () => {
     await act(async () => {
       root.render(<IngestConnectors />)

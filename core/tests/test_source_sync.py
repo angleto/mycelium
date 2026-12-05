@@ -585,6 +585,46 @@ async def test_a_due_hourly_connector_is_claimed_without_asking() -> None:
     assert [c for c in await source_sync.claim_due() if c.connector_id == w.connector_id]
 
 
+@pytest.mark.parametrize(
+    ("value", "minutes"),
+    [
+        ("15m", 15),
+        ("30m", 30),
+        ("hourly", 60),
+        ("3h", 180),
+        ("6h", 360),
+        ("12h", 720),
+        ("daily", 1440),
+    ],
+)
+async def test_every_preset_interval_is_stored_and_sets_the_next_read(
+    value: str, minutes: int
+) -> None:
+    """Each preset of "Reads on its own" is a value the database accepts, and
+    the next read is that far from the edit."""
+    w = await _world()
+    row = await w.connector()
+    async with w.session() as s:
+        before = datetime.datetime.now(datetime.UTC)
+        await connectors.update(
+            s,
+            org_id=w.org,
+            actor_id=w.user,
+            connector_id=w.connector_id,
+            expected_version=row.version,
+            sync_interval=SyncInterval(value),
+        )
+    row = await w.connector()
+    assert row.sync_interval == value
+    assert row.next_sync_at is not None
+    delta = row.next_sync_at - before
+    assert (
+        datetime.timedelta(minutes=minutes)
+        <= delta
+        < datetime.timedelta(minutes=minutes, seconds=30)
+    )
+
+
 # --- configuration ------------------------------------------------------------------
 
 

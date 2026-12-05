@@ -18447,10 +18447,12 @@ export interface components {
         };
         /**
          * SyncInterval
-         * @description How often a pull connector reads its source on its own.
+         * @description How often a pull connector reads its source on its own. A value fits
+         *     ``ingest_connectors.sync_interval`` (eight characters) and is listed in
+         *     its check constraint.
          * @enum {string}
          */
-        SyncInterval: "manual" | "hourly" | "daily";
+        SyncInterval: "manual" | "15m" | "30m" | "hourly" | "3h" | "6h" | "12h" | "daily";
         /**
          * SyncOutcome
          * @enum {string}
