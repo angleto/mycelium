@@ -158,5 +158,5 @@ not documented and no account here exposes.
 - An agent tool for "Sync now": managing an inbound connector is a person's,
   like the rest of ADR-0086's surface, and a sync spends that person's
   connection.
-- A sync button in the main menu: a follow-up task, see the report of task
-  c72f3c6d.
+- A sync button in the main menu: follow-up task 05b9365b. The Plaud 4.0
+  adapter is follow-up task 883628e6.
