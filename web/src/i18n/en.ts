@@ -3214,6 +3214,13 @@ export const en = {
       revokeReplaced: 'Replaces “{{name}}”: revoke it once the first sync is done, or what it still delivers may arrive twice.',
     },
   },
+  sourceSync: {
+    label: 'Sync {{source}}',
+    queued: 'asked',
+    running: 'syncing',
+    done: 'done',
+    failed: 'failed',
+  },
   externalSources: {
     title: 'External sources',
     intro:

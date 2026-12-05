@@ -3202,6 +3202,13 @@ export const it: Catalog = {
       revokeReplaced: 'Sostituisce “{{name}}”: revocalo quando la prima sincronizzazione è fatta, altrimenti quello che consegna ancora può arrivare due volte.',
     },
   },
+  sourceSync: {
+    label: 'Sincronizza {{source}}',
+    queued: 'richiesta',
+    running: 'in corso',
+    done: 'fatta',
+    failed: 'non riuscita',
+  },
   externalSources: {
     title: 'Fonti esterne',
     intro:

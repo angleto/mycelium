@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { Fragment, useEffect, useState, type ReactNode } from 'react'
 import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { api, errMessage, workspaceHeader } from '../api/client'
@@ -18,6 +18,7 @@ import { useMyWorkspace } from '../auth/useMyWorkspace'
 import { Logo } from './Logo'
 import { UserAvatar } from './UserAvatar'
 import { Icon, type IconName } from './NavIcon'
+import { SourceSyncNav } from './SourceSyncNav'
 import { ThemeToggle } from './ThemeToggle'
 import { PomodoroTimer } from './PomodoroTimer'
 import { MemoPopover } from './MemoPopover'
@@ -34,7 +35,9 @@ import { useMediaQuery, MOBILE_QUERY } from '../lib/useMediaQuery'
 import type { components } from '../shared'
 import i18n from '../i18n'
 
-type Item = { to: string; label: string; icon: IconName }
+// ``below``: a control the menu shows right under the item, such as the
+// "Sync <source>" buttons under Notes.
+type Item = { to: string; label: string; icon: IconName; below?: ReactNode }
 type Project = components['schemas']['ProjectOut']
 
 // Focus: pick a client (all its projects) and optionally narrow to one
@@ -303,17 +306,19 @@ function NavGroup({ title, items }: { title: string; items: Item[] }) {
     <div className="nav__group">
       <div className="nav__title">{title}</div>
       {items.map((it) => (
-        <NavLink
-          key={it.to}
-          to={it.to}
-          end={it.to === '/'}
-          className={({ isActive }) =>
-            isActive ? 'nav__link nav__link--active' : 'nav__link'
-          }
-        >
-          <Icon name={it.icon} />
-          {it.label}
-        </NavLink>
+        <Fragment key={it.to}>
+          <NavLink
+            to={it.to}
+            end={it.to === '/'}
+            className={({ isActive }) =>
+              isActive ? 'nav__link nav__link--active' : 'nav__link'
+            }
+          >
+            <Icon name={it.icon} />
+            {it.label}
+          </NavLink>
+          {it.below}
+        </Fragment>
       ))}
     </div>
   )
@@ -446,7 +451,7 @@ export function AppShell() {
     {
       title: t('nav.groups.knowledge'),
       items: [
-        { to: '/notes', label: t('notes.nav'), icon: 'notes' },
+        { to: '/notes', label: t('notes.nav'), icon: 'notes', below: <SourceSyncNav /> },
         { to: '/garden', label: t('garden.nav'), icon: 'notes' },
         { to: '/memory', label: t('memory.nav'), icon: 'memory' },
       ],
