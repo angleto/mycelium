@@ -74,7 +74,7 @@ class Resolved:
 Resolver = Callable[[Reference], Awaitable[Resolved | None]]
 """Resolves a reference; ``None`` when the occurrence is not a reference."""
 
-SkipReason = Literal["ambiguous", "context"]
+SkipReason = Literal["ambiguous", "context", "gone"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,7 +95,10 @@ class Skip:
 
     ``ambiguous``: it names more than one entity and nobody chose.
     ``context``: its ``@`` form would not be read as a reference where it
-    stands (after a dot or a slash, inside a link label)."""
+    stands (after a dot or a slash, inside a link label).
+    ``gone``: what it named, as the projection recorded it, no longer
+    exists, not even archived or in the bin, so its ``@`` form would name
+    nothing; as text it says what it always said."""
 
     start: int
     end: int
@@ -252,30 +255,27 @@ async def plan_body(
         out.append(norm[cur:])
         candidate = "".join(out)
         at_spans = {(r.start, r.end): r for r in extract_references(candidate) if r.syntax == "at"}
-        failed: list[int] = []
+        failed: dict[int, SkipReason] = {}
         ordered = sorted(wanted, key=lambda w: w[0].start)
         for i, ((_ref, target, _new), span) in enumerate(zip(ordered, placed, strict=True)):
             back = at_spans.get(span)
-            ok = False
-            if back is not None:
-                res = await resolve(back)
-                ok = res is not None and res.status == "resolved" and res.target == target
-            if not ok:
-                failed.append(i)
+            if back is None:
+                failed[i] = "context"
+                continue
+            res = await resolve(back)
+            if res is not None and res.status == "resolved" and res.target == target:
+                continue
+            # Read as an ``@`` reference, and naming nothing: the target
+            # recorded for the occurrence is not there any more.
+            failed[i] = "gone" if res is None or res.status == "dangling" else "context"
         if not failed:
             break
+        for i, reason in failed.items():
+            ref = ordered[i][0]
+            plan.skips.append(
+                Skip(src[ref.start], src[ref.end], norm[ref.start : ref.end], ref.syntax, reason)
+            )
         drop = {id(ordered[i][0]) for i in failed}
-        for ref, _t, _n in ordered:
-            if id(ref) in drop:
-                plan.skips.append(
-                    Skip(
-                        src[ref.start],
-                        src[ref.end],
-                        norm[ref.start : ref.end],
-                        ref.syntax,
-                        "context",
-                    )
-                )
         wanted = [w for w in ordered if id(w[0]) not in drop]
 
     if not wanted:
@@ -296,3 +296,73 @@ async def plan_body(
     plan.skips.sort(key=lambda k: k.start)
     plan.named_after = await _named(normalise_line_endings(plan.new_body), resolve, picks)
     return plan
+
+
+# ----------------------------------------------------------- anchors
+
+AnchorEffect = Literal["untouched", "rewritten", "cut", "unlocated"]
+
+ANCHOR_FIELDS = ("anchor_quote", "anchor_prefix", "anchor_suffix", "original_text")
+
+
+@dataclass(frozen=True, slots=True)
+class AnchorMove:
+    """What the rewrite of a body does to one annotation's anchor.
+
+    ``rewritten``: the edits it overlaps each lie inside one of its parts
+    (prefix, quote, suffix), and ``fields`` are its anchor fields with the
+    same edits applied, so it finds the rewritten text as it found the old.
+    ``cut``: an edit straddles the edge of a part; no rewrite of the anchor
+    says what the person quoted, and the body is left for a person.
+    ``untouched``: no edit overlaps it. ``unlocated``: it does not find its
+    text today either, and the rewrite changes nothing about that."""
+
+    effect: AnchorEffect
+    fields: dict[str, str | None] = field(default_factory=dict)
+
+
+def move_anchor(body: str, edits: list[Edit], anchor: Mapping[str, str | None]) -> AnchorMove:
+    """Apply ``edits`` (offsets in ``body``) to one source-domain anchor.
+
+    The anchor is found as the annotation finds it: prefix, quote and
+    suffix together when they occur once, else the quote alone when it
+    occurs once. ``anchor`` holds :data:`ANCHOR_FIELDS`; a suggestion's
+    ``original_text`` is its quote and moves with it."""
+    quote = anchor.get("anchor_quote") or anchor.get("original_text") or ""
+    if not quote:
+        return AnchorMove("untouched")
+    pfx, sfx = anchor.get("anchor_prefix") or "", anchor.get("anchor_suffix") or ""
+    needle = pfx + quote + sfx
+    i = body.find(needle)
+    if i < 0 or body.find(needle, i + 1) >= 0:
+        i = body.find(quote)
+        if i < 0 or body.find(quote, i + 1) >= 0:
+            return AnchorMove("unlocated")
+        pfx, sfx = "", ""
+    q0 = i + len(pfx)
+    q1 = q0 + len(quote)
+    parts = {"prefix": (i, q0), "quote": (q0, q1), "suffix": (q1, q1 + len(sfx))}
+    lo, hi = i, q1 + len(sfx)
+    touched = [e for e in edits if e.start < hi and e.end > lo]
+    if not touched:
+        return AnchorMove("untouched")
+    moved: dict[str, str] = {}
+    for name, (a, b) in parts.items():
+        text = body[a:b]
+        inside = [e for e in touched if e.start < b and e.end > a]
+        if any(e.start < a or e.end > b for e in inside):
+            return AnchorMove("cut")
+        for e in sorted(inside, key=lambda e: e.start, reverse=True):
+            text = text[: e.start - a] + e.new + text[e.end - a :]
+        moved[name] = text
+    out: dict[str, str | None] = {}
+    if moved["quote"] != quote:
+        if anchor.get("anchor_quote"):
+            out["anchor_quote"] = moved["quote"]
+        if anchor.get("original_text"):
+            out["original_text"] = moved["quote"]
+    if pfx and moved["prefix"] != pfx:
+        out["anchor_prefix"] = moved["prefix"]
+    if sfx and moved["suffix"] != sfx:
+        out["anchor_suffix"] = moved["suffix"]
+    return AnchorMove("rewritten", out)
