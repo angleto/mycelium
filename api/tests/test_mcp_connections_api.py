@@ -104,6 +104,26 @@ async def test_connect_list_and_disconnect(fake: FakeMcpAuthServer) -> None:
         assert gone.json()["status"] == "revoked"
         assert fake.live_grants() == []
 
+        # Disconnected, it can be deleted, and then it is not listed.
+        deleted = await c.delete(f"/mcp-connections/{row['id']}", headers=h)
+        assert deleted.status_code == 204, deleted.text
+        assert (await c.get("/mcp-connections", headers=h)).json() == []
+        again = await c.delete(f"/mcp-connections/{row['id']}", headers=h)
+        assert again.status_code == 404
+
+
+async def test_a_live_connection_is_not_deleted(fake: FakeMcpAuthServer) -> None:
+    async with _client() as c:
+        h, _, _ = await _signup(c)
+        made = await c.post(
+            "/mcp-connections", headers=h, json={"name": "Recorder", "server_url": SERVER_URL}
+        )
+        assert await _callback(c, fake, made.json()["authorize_url"]) == "connected"
+        cid = made.json()["connection"]["id"]
+        refused = await c.delete(f"/mcp-connections/{cid}", headers=h)
+        assert refused.status_code == 409
+        assert refused.json()["code"] == "mcp_connection.not_disconnected"
+
 
 async def test_the_callback_is_single_use_and_says_nothing_more(fake: FakeMcpAuthServer) -> None:
     async with _client() as c:

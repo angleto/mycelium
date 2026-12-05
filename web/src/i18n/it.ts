@@ -3218,6 +3218,9 @@ export const it: Catalog = {
     disconnect: 'Scollega',
     disconnectConfirm:
       'Scollegare “{{name}}”? Mycelium chiede al server di revocare l\'accesso e lo dimentica.',
+    delete: 'Elimina',
+    deleteConfirm:
+      'Eliminare “{{name}}”? La riga sparisce; le note lette attraverso questa fonte restano. Un connettore in ingresso che legge ancora da qui va revocato prima.',
     connectedAt: 'collegata il {{when}}',
     secretExpires: 'registrazione valida fino al {{when}}',
     status: {

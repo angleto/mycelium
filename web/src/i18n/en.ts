@@ -3230,6 +3230,9 @@ export const en = {
     disconnect: 'Disconnect',
     disconnectConfirm:
       'Disconnect “{{name}}”? Mycelium asks the server to revoke its access and forgets it.',
+    delete: 'Delete',
+    deleteConfirm:
+      'Delete “{{name}}”? The row goes; the notes read through it stay. An inbound connector that still reads through it must be revoked first.',
     connectedAt: 'connected {{when}}',
     secretExpires: 'registration valid until {{when}}',
     status: {

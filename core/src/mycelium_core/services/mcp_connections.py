@@ -98,12 +98,14 @@ from mycelium_core import signed_state
 from mycelium_core.crypto import decrypt_secret, encrypt_secret
 from mycelium_core.db import tenant_session
 from mycelium_core.errors import (
+    ConflictError,
     DomainError,
     NotFoundError,
     QuotaExceededError,
     UnprocessableError,
 )
 from mycelium_core.i18n import MessageCode
+from mycelium_core.models.ingest_connector import IngestConnector
 from mycelium_core.models.mcp_connection import McpConnection, McpConnectionStatus
 from mycelium_core.models.membership import Role
 from mycelium_core.outbound_http import PublicOnlyTransport, read_capped
@@ -846,6 +848,58 @@ async def disconnect(
     return row
 
 
+async def delete_disconnected(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    connection_id: uuid.UUID,
+) -> None:
+    """Delete a disconnected connection, so it does not stay as a dead row.
+
+    Only a disconnected one: Disconnect is the step that revokes the tokens at
+    the server and forgets them, and deleting is never a shortcut around it.
+    Refused while a live pull connector reads through it (docs/adr/0097):
+    deleting would leave that connector reading from nothing, with no way to
+    point it elsewhere. The person revokes the connector first; a revoked one
+    keeps its row, and the foreign key clears its reference. The notes it
+    wrote are the person's and stay.
+    """
+    row = await _get_owned(
+        session, org_id=org_id, actor_id=actor_id, connection_id=connection_id, lock=True
+    )
+    if row.status is not McpConnectionStatus.revoked:
+        raise ConflictError(MessageCode.MCP_CONNECTION_NOT_DISCONNECTED)
+    readers = (
+        (
+            await session.execute(
+                select(IngestConnector.name)
+                .where(
+                    IngestConnector.org_id == org_id,
+                    IngestConnector.mcp_connection_id == row.id,
+                    IngestConnector.revoked_at.is_(None),
+                )
+                .order_by(IngestConnector.name)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if readers:
+        raise ConflictError(MessageCode.MCP_CONNECTION_IN_USE, names=", ".join(readers))
+    await audit.log(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        entity="mcp_connection",
+        entity_id=row.id,
+        action="delete",
+        diff={"name": row.name, "server_url": row.server_url},
+    )
+    await session.execute(delete(McpConnection).where(McpConnection.id == row.id))
+    session.expunge(row)
+
+
 # --- tokens for the code that calls the server ------------------------------------
 
 
@@ -963,6 +1017,7 @@ __all__ = [
     "callback_url",
     "complete_consent",
     "default_http",
+    "delete_disconnected",
     "disconnect",
     "discover",
     "get_mine",

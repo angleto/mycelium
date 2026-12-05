@@ -32,7 +32,7 @@ from collections.abc import AsyncIterator
 from typing import Annotated
 
 import httpx
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request, Response
 from starlette.responses import RedirectResponse
 
 from mycelium_api.deps import TenantCtx, _resolve_issuer_client_ip, tenant_ctx
@@ -147,6 +147,17 @@ async def disconnect(connection_id: uuid.UUID, ctx: Ctx, http: Http) -> McpConne
         ctx.session, http, org_id=ctx.org_id, actor_id=ctx.user_id, connection_id=connection_id
     )
     return _out(row)
+
+
+@router.delete("/mcp-connections/{connection_id}", status_code=204)
+async def delete_connection(connection_id: uuid.UUID, ctx: Ctx) -> Response:
+    """Delete a disconnected connection (409 ``mcp_connection.not_disconnected``
+    otherwise), so it does not stay as a dead row. Refused with 409
+    ``mcp_connection.in_use`` while a live pull connector reads through it."""
+    await svc.delete_disconnected(
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, connection_id=connection_id
+    )
+    return Response(status_code=204)
 
 
 # --- the public callback ------------------------------------------------------------

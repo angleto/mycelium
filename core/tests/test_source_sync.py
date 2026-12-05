@@ -33,6 +33,7 @@ from mycelium_core.models.ingest_connector import (
     IngestOutcome,
     SyncInterval,
 )
+from mycelium_core.models.mcp_connection import McpConnection
 from mycelium_core.models.note import Note
 from mycelium_core.models.note_part import NotePart
 from mycelium_core.models.note_tag import NoteTag
@@ -1072,3 +1073,56 @@ async def test_deleting_the_replaced_connector_ends_the_takeover_and_keeps_what_
     assert note.id == w.zapped[bound]
     again = await w.sync()
     assert again.takeover is None and again.created == 0, again
+
+
+async def test_a_disconnected_connection_is_deleted_once_nothing_live_reads_through_it() -> None:
+    """A connection in "External sources" is deleted only after Disconnect,
+    and not while a live pull connector reads through it: that connector
+    would be left reading from nothing. Revoked, the connector keeps its row
+    and loses the reference; the notes it wrote stay."""
+    w = await _world()
+    w.fake.add(FakeRecording("r1", "Kept", T0, 1000, transcript=_talk(1), audio=None))
+    await w.sync()
+    note, _ = await w.note("r1")
+    async with w.session() as s:
+        with pytest.raises(ConflictError) as err:
+            await mcp_connections.delete_disconnected(
+                s, org_id=w.org, actor_id=w.user, connection_id=w.connection_id
+            )
+    assert err.value.code is MessageCode.MCP_CONNECTION_NOT_DISCONNECTED
+    async with w.session() as s, _http(w.fake) as http:
+        await mcp_connections.disconnect(
+            s, http, org_id=w.org, actor_id=w.user, connection_id=w.connection_id
+        )
+    async with w.session() as s:
+        with pytest.raises(ConflictError) as err:
+            await mcp_connections.delete_disconnected(
+                s, org_id=w.org, actor_id=w.user, connection_id=w.connection_id
+            )
+    assert err.value.code is MessageCode.MCP_CONNECTION_IN_USE
+    assert err.value.params == {"names": "Recorder"}
+
+    async with w.session() as s:
+        await connectors.revoke(s, org_id=w.org, actor_id=w.user, connector_id=w.connector_id)
+    async with w.session() as s:
+        await mcp_connections.delete_disconnected(
+            s, org_id=w.org, actor_id=w.user, connection_id=w.connection_id
+        )
+    async with w.session() as s:
+        assert await s.get(McpConnection, w.connection_id) is None
+        row = await s.get(IngestConnector, w.connector_id)
+        assert row is not None and row.mcp_connection_id is None
+        kept = await s.get(Note, note.id)
+        assert kept is not None and kept.deleted_at is None
+
+    # Another person's connection is not found, disconnected or not.
+    other = await _world(w.fake)
+    async with other.session() as s, _http(w.fake) as http:
+        await mcp_connections.disconnect(
+            s, http, org_id=other.org, actor_id=other.user, connection_id=other.connection_id
+        )
+    async with w.session() as s:
+        with pytest.raises(NotFoundError):
+            await mcp_connections.delete_disconnected(
+                s, org_id=w.org, actor_id=w.user, connection_id=other.connection_id
+            )
