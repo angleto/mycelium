@@ -23,12 +23,7 @@ import { PomodoroTimer } from './PomodoroTimer'
 import { MemoPopover } from './MemoPopover'
 import { hms, activeElapsedSec, isPaused } from '../lib/time'
 import { useRunningTimers, refreshRunning } from '../lib/useRunningTimer'
-import {
-  getCachedLookup,
-  lookupPrefix,
-  RESOLVE_ID,
-  type LookupOut,
-} from '../lib/prefixLookup'
+import { useEntityLinks } from '../lib/useEntityLinks'
 import { CommandPalette } from './CommandPalette'
 import { SessionsAttention } from './SessionsAttention'
 import { UpdateBanner } from './UpdateBanner'
@@ -417,54 +412,7 @@ export function AppShell() {
   // platform admin is a separate axis (handled by the same chip).
   const canSwitchRole = (ws?.my_role ?? 'member') === 'owner'
 
-  // One capture-phase interceptor, for the one click target the browser
-  // would otherwise mishandle: a UUID-prefix chip (the entityChips
-  // decoration over the markdown source) carries a ``data-entity-prefix``
-  // attribute. Resolve it (the cache is warmed by the editor's resolver
-  // loop, so this is usually synchronous) and route to the entity, falling
-  // back to the /t/:prefix resolver route (a friendly 404 / disambiguator)
-  // when nothing is cached yet.
-  //
-  // It used to carry three more branches: one for mention links, two for
-  // the shapes of attachment link. They were there because the
-  // document-model editor put plain <a> marks in the DOM with no React
-  // handler on them. That editor is gone and its replacement renders no
-  // anchors at all, so every link a reader can click now comes from
-  // MarkdownView, which turns its own mentions into router links and marks
-  // its own attachment links `md-att` with a preventDefault on them. The
-  // branches had nothing left to serve.
-  //
-  // What keeps that true is the invariant asserted in Markdown.test.tsx: an
-  // attachment href reaching the DOM without `md-att` navigates in the clear
-  // and answers 401, because the route is bearer-authenticated. If that test
-  // fails, the fix is the renderer, or a fallback back here -- never a
-  // relaxed assertion.
-  useEffect(() => {
-    const onClick = (e: MouseEvent) => {
-      const target = e.target as HTMLElement | null
-      const chip = target?.closest('[data-entity-prefix]') as HTMLElement | null
-      const prefix = chip?.getAttribute('data-entity-prefix') ?? ''
-      if (!prefix) return
-      e.preventDefault()
-      // A typed `@task:` / `@note:` reference names only its kind (ADR-0096).
-      const kind = chip?.getAttribute('data-entity-kind')
-      const opts =
-        kind === 'task' || kind === 'note' ? { ...RESOLVE_ID, kinds: [kind] as const } : RESOLVE_ID
-      const go = (res: LookupOut | null) => {
-        const m =
-          res?.matches.find((x) => x.kind === 'task') ?? res?.matches?.[0]
-        navigate(m ? m.route_url : `/t/${prefix}`)
-      }
-      const cached = getCachedLookup(prefix, opts)
-      if (cached) go(cached)
-      else
-        void lookupPrefix(prefix, opts)
-          .then(go)
-          .catch(() => navigate(`/t/${prefix}`))
-    }
-    document.addEventListener('click', onClick, true)
-    return () => document.removeEventListener('click', onClick, true)
-  }, [navigate])
+  useEntityLinks(navigate)
 
   // Drawer: close on Escape (keyboard parity with the backdrop tap).
   useEffect(() => {

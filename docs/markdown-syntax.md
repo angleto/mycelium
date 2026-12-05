@@ -46,11 +46,21 @@ body cannot inject markup.
 | --- | --- |
 | `@91cf6aaa` | the chip of the task or note whose id starts with those 8 hex digits; a longer id (more UUID groups, up to the full UUID) works too (ADR-0096) |
 | `@task:91cf6aaa`, `@note:91cf6aaa`, `@tag:91cf6aaa` | the same, naming only that kind: an id of another kind is a broken reference, shown as written with a wavy underline |
-| `@angeloleto`, `@user:angeloleto` | a person or an agent, by handle (no chip yet) |
+| `@angeloleto`, `@user:angeloleto` | the chip of a person or an agent, by handle, with the display name; an untyped `@word` that is nobody's handle stays text, a typed `@user:` that names nobody is a broken reference |
 | `` `91cf6aaa` ``, `[label](@task:<uuid>)` | the older forms (ADR-0038, ADR-0073), still read until the stored bodies are rewritten to `@` (task 17013870); do not write them |
 | `![name](/attachments/<id>/download)` | the attachment inline: image, audio, video, or text preview |
 | `![alt](file.png)` | same, resolved by filename against the note's or task's own attachments |
 | ` ```mermaid ` | live diagram, in the reader and in the editor |
+
+Every reference is drawn by one chip, the same in the reader, the visual
+editor, a table cell and a comment: a click opens the entity in the same tab
+(Cmd/Ctrl-click in a new one). Hovering it, or focusing it with the keyboard,
+shows a small bar over the text: the eye opens a preview in the same window
+(title, state, project, first paragraph; Esc closes it), the pin pins a task
+or a note, and copy puts the reference on the clipboard as it is written
+(`@91cf6aaa`, or `@task:91cf6aaa` when typed). In the visual editor the chip
+is one character to the caret and to Backspace; select it to edit its source.
+The markdown view always shows the source.
 
 Only the `@` form is a reference. A bare id (`7d101690`) is text and a
 backticked one is code: that is what a pasted commit hash or a log line has to

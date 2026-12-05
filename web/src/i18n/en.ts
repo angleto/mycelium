@@ -4,6 +4,25 @@
 // (string values, not literals) so other locales must mirror it.
 export const en = {
   app: { title: 'Mycelium' },
+  eref: {
+    actions: 'Actions on this reference',
+    preview: 'Preview',
+    closePreview: 'Close the preview',
+    copy: 'Copy the reference',
+    copied: 'Copied',
+    copyFailed: 'Could not copy',
+    open: 'Open',
+    loading: 'Loading…',
+    project: 'Project',
+    noText: 'No text yet.',
+    person: 'person',
+    agent: 'agent',
+    tag: 'tag',
+    task: 'task',
+    note: 'note',
+    broken: 'Broken reference: it names nothing in this workspace',
+    others: '{{count}} other matches',
+  },
   sessions: {
     nav: 'Sessions',
     title: 'Sessions',

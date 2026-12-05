@@ -3209,6 +3209,100 @@ button.btn--danger:hover {
   opacity: 0.85;
 }
 
+/* The one chip of a written reference (EntityRef, task dd291bc6): in the
+   read view, comments, the visual editor and its table cells. The bar of
+   actions is laid OVER the text, so showing it never moves a line; it shows
+   on hover after a short delay, and at once on keyboard focus. */
+.eref {
+  position: relative;
+  display: inline;
+}
+.eref__chip {
+  text-decoration: none;
+  cursor: pointer;
+}
+.eref__chip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.eref__chip--user {
+  cursor: default;
+}
+.eref__bar {
+  position: absolute;
+  left: 0;
+  bottom: 100%;
+  z-index: 30;
+  display: inline-flex;
+  gap: var(--sp-2);
+  padding: var(--sp-2);
+  margin-bottom: var(--sp-2);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-8);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.15);
+  white-space: nowrap;
+  visibility: hidden;
+  opacity: 0;
+  transition:
+    opacity 120ms ease,
+    visibility 0s linear 120ms;
+}
+.eref:hover > .eref__bar {
+  visibility: visible;
+  opacity: 1;
+  transition-delay: 350ms, 350ms;
+}
+.eref:focus-within > .eref__bar {
+  visibility: visible;
+  opacity: 1;
+  transition-delay: 0s, 0s;
+}
+.eref__bar .pinbtn__refused {
+  position: absolute;
+  top: 100%;
+  left: 0;
+}
+.eref__btn {
+  min-width: 1.75rem;
+}
+.eref-preview {
+  position: fixed;
+  z-index: 1100;
+  width: min(360px, calc(100vw - 16px));
+  box-sizing: border-box;
+  padding: var(--sp-12);
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-12);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.25);
+  font-size: 0.9rem;
+}
+.eref-preview__head {
+  margin-bottom: var(--sp-4);
+}
+.eref-preview__title {
+  color: var(--text-h);
+}
+.eref-preview__state,
+.eref-preview__meta {
+  color: var(--muted);
+}
+.eref-preview__excerpt {
+  margin: var(--sp-8) 0;
+  line-height: 1.45;
+}
+.eref-preview__foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--sp-6);
+}
+/* The editor's widget around the chip: inline, and as tall as the text. */
+.cm-md-entity-ref {
+  display: inline;
+}
+
 /* Cmd/Ctrl+K command palette: title search + UUID-code resolver. */
 .cmdk {
   position: fixed;

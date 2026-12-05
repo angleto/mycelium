@@ -1,6 +1,6 @@
 import { WidgetType, type EditorView } from '@codemirror/view'
 import { createRoot, type Root } from 'react-dom/client'
-import { createElement, useEffect, useState, type ReactNode } from 'react'
+import { createElement, type ReactNode } from 'react'
 import Markdown, { type Components } from 'react-markdown'
 import katex from 'katex'
 import 'katex/dist/katex.min.css'
@@ -9,85 +9,50 @@ import { Mermaid } from '../../components/Mermaid'
 import { AttachmentImage } from './AttachmentImage'
 import type { ImageUploadParent } from '../imageUpload'
 import { readViewRehypePlugins, readViewRemarkPlugins } from '../readViewPlugins'
-import { getCachedLookup, isPrefixCandidate, lookupPrefix, type AtKind } from '../prefixLookup'
-import { chipLook, hitLookupOpts, resolutionFromLookup, type Resolution } from './entityChips'
+import { isPrefixCandidate } from '../prefixLookup'
+import { EntityRef } from '../../components/EntityRef'
+import type { RefKind } from '../entityTargets'
 
-/**
- * A reference inside a table cell, as the chip the editor draws for the same
- * reference in a paragraph: the `@` form (ADR-0096), written as it was, or a
- * backticked code until the migration of task 17013870.
- *
- * Same element kind as the entityChips decoration, same classes (`chipLook`
- * is shared), same `data-entity-prefix` and `data-entity-kind` attributes, so
- * the one capture-phase interceptor in AppShell resolves and routes the
- * click. The widget's React root has no router of its own; it does not need
- * one.
- */
-function TableEntityRef({
-  prefix,
-  kind = null,
-  written,
-  as = 'span',
-}: {
-  prefix: string
-  kind?: AtKind | null
-  written: string
-  /** `code` for a backticked code, which is code to the eye too. */
-  as?: 'span' | 'code'
-}) {
-  const opts = hitLookupOpts(kind)
-  const [res, setRes] = useState<Resolution | undefined>(() => {
-    const cached = getCachedLookup(prefix, opts)
-    return cached === undefined ? undefined : resolutionFromLookup(cached)
-  })
-  useEffect(() => {
-    if (res !== undefined) return
-    let alive = true
-    void lookupPrefix(prefix, opts)
-      .then((out) => {
-        if (alive) setRes(resolutionFromLookup(out))
-      })
-      .catch(() => {
-        if (alive) setRes(resolutionFromLookup(null))
-      })
-    return () => {
-      alive = false
-    }
-    // ``opts`` is derived from ``kind``.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [prefix, kind, res])
-  const { cls, title } = chipLook(prefix, res)
-  const attrs: Record<string, string> = { className: cls, title, 'data-entity-prefix': prefix }
-  if (kind) attrs['data-entity-kind'] = kind
-  return createElement(as, attrs, written)
-}
-
+// A reference inside a rendered table cell is the same chip as everywhere
+// else (EntityRef, task dd291bc6): the cell is rendered by the read view's
+// own pipeline, so the read view's span and code handlers are reused here
+// with the router-free chip, which is what lets a widget root with no router
+// above it navigate (AppShell's interceptor).
 const tableComponents: Components = {
   // A link inside a rendered table opens in a new tab, as in the read view: a
   // plain navigation would leave the editor with whatever was being written.
   a({ href, children }) {
     return createElement('a', { href, target: '_blank', rel: 'noopener noreferrer' }, children)
   },
-  // Inline code only (a fenced block carries a `language-` class): a
-  // resolvable prefix becomes a chip, anything else stays code.
+  // Inline code only (a fenced block carries a `language-` class): the
+  // backticked code of ADR-0038, a chip once it is known to name something.
   code({ className, children }) {
     if (!className && typeof children === 'string' && isPrefixCandidate(children.trim())) {
-      const prefix = children.trim().toLowerCase()
-      return createElement(TableEntityRef, { prefix, written: prefix, as: 'code' })
+      const code = children.trim().toLowerCase()
+      return createElement(EntityRef, { code, written: code, fallback: 'code' })
     }
     return createElement('code', { className }, children)
   },
-  // A written `@` reference, as remarkEntityRefs marks it.
+  // A written `@` reference or a person, as remarkEntityRefs marks them.
   span({ node, children, ...rest }) {
     const props = (node?.properties ?? {}) as Record<string, unknown>
+    const written = typeof children === 'string' ? children : String(children ?? '')
     const code = props.dataEntityRef
-    const kind = props.dataEntityKind
-    if (typeof code === 'string' && code && kind !== 'tag') {
-      const written = typeof children === 'string' ? children : String(children ?? '')
-      return createElement(TableEntityRef, {
-        prefix: code,
-        kind: kind === 'task' || kind === 'note' ? kind : null,
+    if (typeof code === 'string' && code) {
+      const kind = props.dataEntityKind
+      return createElement(EntityRef, {
+        code,
+        kind: kind === 'task' || kind === 'note' || kind === 'tag' ? kind : null,
         written,
+      })
+    }
+    const handle = props.dataEntityHandle
+    if (typeof handle === 'string' && handle) {
+      return createElement(EntityRef, {
+        code: handle,
+        kind: 'user',
+        written,
+        quiet: props.dataEntityTyped !== 'user',
       })
     }
     // Every other span (KaTeX draws formulas out of them) keeps its props.
@@ -146,9 +111,10 @@ function revealOnClick(dom: HTMLElement, view: EditorView): void {
     // without losing the rendered view, and revealing the source under it
     // would unmount the button before its click arrives.
     if (event.target instanceof Element && event.target.closest('[data-viewer-trigger]')) return
-    // A chip in a rendered table cell is a link to an entity, not a request
-    // for the table's source: its click belongs to the AppShell interceptor.
-    if (event.target instanceof Element && event.target.closest('[data-entity-prefix]')) return
+    // A chip in a rendered table cell, and its bar of actions, are not a
+    // request for the table's source: the chip's click belongs to the AppShell
+    // interceptor, the bar's buttons to themselves.
+    if (event.target instanceof Element && event.target.closest('[data-entity-ref-root]')) return
     event.preventDefault()
     view.dispatch({ selection: { anchor: view.posAtDOM(dom) } })
     view.focus()
@@ -508,5 +474,63 @@ export function parseImageEmbed(
     src: dest.replace(/\\([\s\S])/g, '$1'),
     alt: m[1].replace(/\\([\s\S])/g, '$1'),
     title: m[3] ?? m[4],
+  }
+}
+
+
+/**
+ * A resolved reference in the visual editor, as the one chip (EntityRef).
+ *
+ * Inline, and ATOMIC (entityRefWidgets.ts lists it in `atomicRanges`): the
+ * caret steps over it as over one character and Backspace deletes it whole,
+ * which is what a person expects of something that reads as a name rather
+ * than as eight hex digits. Its source comes back when a selection is made
+ * across it, or when the caret is put strictly inside the code by other
+ * means (the reveal rule of ADR-0055, made strict for this construct).
+ *
+ * `ignoreEvent()` is true: a press on the chip is a navigation (AppShell's
+ * interceptor), a press on its bar is the bar's, and neither may move the
+ * caret into the middle of the code.
+ */
+export class EntityRefWidget extends WidgetType {
+  readonly code: string
+  readonly kind: RefKind | null
+  readonly written: string
+
+  constructor(code: string, kind: RefKind | null, written: string) {
+    super()
+    this.code = code
+    this.kind = kind
+    this.written = written
+  }
+
+  eq(other: WidgetType): boolean {
+    return (
+      other instanceof EntityRefWidget &&
+      other.code === this.code &&
+      other.kind === this.kind &&
+      other.written === this.written
+    )
+  }
+
+  toDOM(): HTMLElement {
+    const dom = document.createElement('span')
+    dom.className = 'cm-md-entity-ref'
+    dom.contentEditable = 'false'
+    const root = createRoot(dom)
+    roots.set(dom, root)
+    root.render(createElement(EntityRef, { code: this.code, kind: this.kind, written: this.written }))
+    return dom
+  }
+
+  destroy(dom: HTMLElement): void {
+    const root = roots.get(dom)
+    if (!root) return
+    roots.delete(dom)
+    queueMicrotask(() => root.unmount())
+  }
+
+  ignoreEvent(): boolean {
+    return true
   }
 }

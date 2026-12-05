@@ -87,7 +87,7 @@ const NOT_PROSE = new Set([
   'LinkReference',
 ])
 
-function inProse(state: EditorState, pos: number): boolean {
+export function inProse(state: EditorState, pos: number): boolean {
   for (let n: SyntaxNode | null = syntaxTree(state).resolveInner(pos, 1); n; n = n.parent) {
     if (NOT_PROSE.has(n.name)) return false
   }
@@ -142,13 +142,18 @@ export function collectHits(state: EditorState): Hit[] {
   })
   // The `@` form, line by line: the boundaries are findAtRefs's, and
   // whether the `@` sits in prose is the syntax tree's.
-  for (let i = 1; i <= doc.lines; i++) {
-    const line = doc.line(i)
-    for (const r of findAtRefs(line.text)) {
-      const from = line.from + r.start
-      if (!inProse(state, from)) continue
-      hits.push({ from, to: line.from + r.end, prefix: r.code, syntax: 'at', kind: r.kind })
+  // `iterLines` with a running offset rather than `doc.line(i)`, which walks
+  // the rope from the root for every line.
+  let pos = 0
+  for (const text of doc.iterLines()) {
+    if (text.includes('@')) {
+      for (const r of findAtRefs(text)) {
+        const from = pos + r.start
+        if (!inProse(state, from)) continue
+        hits.push({ from, to: pos + r.end, prefix: r.code, syntax: 'at', kind: r.kind })
+      }
     }
+    pos += text.length + 1
   }
   hits.sort((a, b) => a.from - b.from)
   return hits
@@ -240,6 +245,15 @@ const chipField = StateField.define<ChipState>({
   },
   provide: (f) => EditorView.decorations.from(f, (v) => v.deco),
 })
+
+/** The references the editor found, and the field's identity, which changes
+ *  whenever a hit or a resolution does: the visual layer redraws on it. */
+export function chipHitsOf(state: EditorState): Hit[] | null {
+  return state.field(chipField, false)?.hits ?? null
+}
+export function chipVersionOf(state: EditorState): unknown {
+  return state.field(chipField, false)
+}
 
 /** Warms the shared lookup cache for every prefix in the document and feeds
  *  each answer back in. One request per distinct prefix per editor. */

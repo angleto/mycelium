@@ -26,8 +26,8 @@ import { clearOnWorkspaceChange } from './tenantCache'
 
 export type { LookupMatch, LookupOpts, LookupOut }
 export { RESOLVE_ID }
-export { findAtRefs, formatAtRef, isFullUuid, isPrefixCandidate } from '../shared'
-export type { AtKind, AtRef } from '../shared'
+export { findAtRefs, findHandleRefs, formatAtRef, isFullUuid, isPrefixCandidate } from '../shared'
+export type { AtKind, AtRef, HandleRef } from '../shared'
 
 const cache = new Map<string, LookupOut>()
 const inflight = new Map<string, Promise<LookupOut | null>>()

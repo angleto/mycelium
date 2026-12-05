@@ -157,3 +157,36 @@ export function formatAtRef(id: string, kind: AtKind | null = null): string {
   const code = id.trim().toLowerCase().replace(/-/g, '').slice(0, 8)
   return kind ? `@${kind}:${code}` : `@${code}`
 }
+
+/** A person or an agent named in prose: `@handle` or `@user:handle`. */
+export interface HandleRef {
+  start: number
+  end: number
+  /** The handle, lowercased. */
+  handle: string
+  /** Whether `user:` was written. An untyped `@media` that names nobody is
+   *  ordinary text; a typed `@user:x` that names nobody is a broken
+   *  reference. */
+  typed: boolean
+}
+
+// The handle charset of core/src/mycelium_core/services/actors.py
+// (`[a-z][a-z0-9-]{1,38}[a-z0-9]`). Same left boundary as a code reference;
+// on the right a `:` also stops it, or `@task:7d101690` would read as the
+// handle `task`.
+const HANDLE_REF_RE = /(?<![0-9a-zA-Z_./@-])@(user:)?([a-z][a-z0-9-]{1,38}[a-z0-9])(?![0-9a-zA-Z_:-])/gi
+const CODE_SHAPE_RE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){0,3}(?:-[0-9a-f]{12})?$/i
+const TYPE_WORDS = new Set(['task', 'note', 'tag', 'user'])
+
+/** Every `@handle` in a run of prose, in order. A handle never has the shape
+ *  of a code (ADR-0096 D4), so a code-shaped match is left to findAtRefs. */
+export function findHandleRefs(text: string): HandleRef[] {
+  const out: HandleRef[] = []
+  for (const m of text.matchAll(HANDLE_REF_RE)) {
+    const handle = (m[2] ?? '').toLowerCase()
+    if (!handle || CODE_SHAPE_RE.test(handle) || (!m[1] && TYPE_WORDS.has(handle))) continue
+    const start = m.index ?? 0
+    out.push({ start, end: start + m[0].length, handle, typed: !!m[1] })
+  }
+  return out
+}
