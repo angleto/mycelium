@@ -81,6 +81,10 @@ def _fetch_ids(prof: Profile, cred: Credential, endpoint: str) -> list[str]:
             payload = resp.json()
     except (httpx.HTTPError, ValueError):
         return []
+    # A paged list (``/notes``) answers ``{"items": [...]}``: its first page,
+    # newest first, is what a completion offers.
+    if isinstance(payload, dict) and isinstance(payload.get("items"), list):
+        payload = payload["items"]
     if not isinstance(payload, list):
         return []
     return [str(r.get("id")) for r in payload if isinstance(r, dict) and r.get("id")]

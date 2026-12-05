@@ -18,6 +18,7 @@ import typer
 from mycelium_cli.cmds._common import (
     client,
     get_json,
+    list_rows,
     resolve_id,
     short_id,
     upload_attachments,
@@ -220,8 +221,7 @@ def list_(
     with client() as c:
         if tag:
             params["tag_id"] = _resolve_tag(c, tag)
-        rows = get_json(c.get("/notes", params=params))
-    rows = rows[:limit]
+        rows = list_rows(c, "/notes", params=params, limit=limit)
     if json_mode():
         emit_json(rows)
         return
