@@ -1,5 +1,5 @@
 import type { EditorState, Extension } from '@codemirror/state'
-import { EditorSelection } from '@codemirror/state'
+import { Annotation, EditorSelection } from '@codemirror/state'
 import { EditorView, keymap } from '@codemirror/view'
 import { Prec } from '@codemirror/state'
 import { scanBlocks } from './blockScan'
@@ -21,6 +21,12 @@ import { escapeCell, rowAlignments, splitRow } from './widgets'
 // something that fires on Tab. Rewriting bytes nobody typed is the category
 // of behaviour this whole substrate exists to remove, and a table is not an
 // exception to it.
+
+/** A structural edit of a table: a row, a column, the whole table, an
+ *  explicit re-align. The visual view's grid (tableGrid.ts) lets a
+ *  keystroke change one cell and nothing else; a change carrying this
+ *  annotation is one of these commands, and is let through whole. */
+export const tableEdit = Annotation.define<boolean>()
 
 type TableAt = { from: number; to: number; lines: string[] }
 
@@ -132,6 +138,7 @@ export function addRowAfter(view: EditorView): boolean {
   view.dispatch({
     changes: { from: insertAfter, insert: state.lineBreak + '|' + '  |'.repeat(cols) },
     userEvent: 'input.format',
+    annotations: tableEdit.of(true),
     scrollIntoView: true,
   })
   view.focus()
@@ -156,7 +163,12 @@ export function addColumnAfter(view: EditorView): boolean {
     })
     at += text.length + 1
   })
-  view.dispatch({ changes, userEvent: 'input.format', scrollIntoView: true })
+  view.dispatch({
+    changes,
+    userEvent: 'input.format',
+    annotations: tableEdit.of(true),
+    scrollIntoView: true,
+  })
   view.focus()
   return true
 }
@@ -178,7 +190,11 @@ export function deleteTable(view: EditorView): boolean {
   if (blankAbove && blankBelow) {
     to = Math.min(state.doc.length, state.doc.line(lastLine + 1).to + 1)
   }
-  view.dispatch({ changes: { from: t.from, to }, userEvent: 'delete' })
+  view.dispatch({
+    changes: { from: t.from, to },
+    userEvent: 'delete',
+    annotations: tableEdit.of(true),
+  })
   view.focus()
   return true
 }
@@ -234,6 +250,7 @@ export function formatTable(view: EditorView): boolean {
   view.dispatch({
     changes: { from: t.from, to: t.to, insert: out.join(state.lineBreak) },
     userEvent: 'input.format',
+    annotations: tableEdit.of(true),
   })
   view.focus()
   return true

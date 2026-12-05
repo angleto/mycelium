@@ -1,67 +1,18 @@
 import { WidgetType, type EditorView } from '@codemirror/view'
 import { createRoot, type Root } from 'react-dom/client'
 import { createElement, type ReactNode } from 'react'
-import Markdown, { type Components } from 'react-markdown'
 import katex from 'katex'
 import 'katex/dist/katex.min.css'
 import i18n from '../../i18n'
 import { Mermaid } from '../../components/Mermaid'
 import { AttachmentImage } from './AttachmentImage'
 import type { ImageUploadParent } from '../imageUpload'
-import { readViewRehypePlugins, readViewRemarkPlugins } from '../readViewPlugins'
-import { isPrefixCandidate } from '../prefixLookup'
 import { EntityRef } from '../../components/EntityRef'
 import type { RefKind } from '../entityTargets'
 
-// A reference inside a rendered table cell is the same chip as everywhere
-// else (EntityRef, task dd291bc6): the cell is rendered by the read view's
-// own pipeline, so the read view's span and code handlers are reused here
-// with the router-free chip, which is what lets a widget root with no router
-// above it navigate (AppShell's interceptor).
-const tableComponents: Components = {
-  // A link inside a rendered table opens in a new tab, as in the read view: a
-  // plain navigation would leave the editor with whatever was being written.
-  a({ href, children }) {
-    return createElement('a', { href, target: '_blank', rel: 'noopener noreferrer' }, children)
-  },
-  // Inline code only (a fenced block carries a `language-` class): the
-  // backticked code of ADR-0038, a chip once it is known to name something.
-  code({ className, children }) {
-    if (!className && typeof children === 'string' && isPrefixCandidate(children.trim())) {
-      const code = children.trim().toLowerCase()
-      return createElement(EntityRef, { code, written: code, fallback: 'code' })
-    }
-    return createElement('code', { className }, children)
-  },
-  // A written `@` reference or a person, as remarkEntityRefs marks them.
-  span({ node, children, ...rest }) {
-    const props = (node?.properties ?? {}) as Record<string, unknown>
-    const written = typeof children === 'string' ? children : String(children ?? '')
-    const code = props.dataEntityRef
-    if (typeof code === 'string' && code) {
-      const kind = props.dataEntityKind
-      return createElement(EntityRef, {
-        code,
-        kind: kind === 'task' || kind === 'note' || kind === 'tag' ? kind : null,
-        written,
-      })
-    }
-    const handle = props.dataEntityHandle
-    if (typeof handle === 'string' && handle) {
-      return createElement(EntityRef, {
-        code: handle,
-        kind: 'user',
-        written,
-        quiet: props.dataEntityTyped !== 'user',
-      })
-    }
-    // Every other span (KaTeX draws formulas out of them) keeps its props.
-    return createElement('span', rest, children)
-  },
-}
-
 // The block widgets the live-preview layer puts in place of a construct's
-// source: a rendered diagram, a typeset formula, a real table.
+// source: a rendered diagram, a typeset formula. A table is not one of them:
+// it is a grid over its own lines (tableGrid.ts).
 //
 // Every one of them obeys the same three rules.
 //
@@ -373,46 +324,6 @@ export function rowAlignments(delim: string): ('left' | 'center' | 'right' | nul
     if (left) return 'left'
     return null
   })
-}
-
-/** A GFM table, as the reader draws it.
- *
- *  The cells hold inline markup: emphasis, code, links and `$…$` formulas.
- *  A first version wrote each cell with `textContent`, on the argument that
- *  showing the markup was honest because clicking in gives the source anyway.
- *  In practice a table of formulas read as a wall of `$(a,b) \in D$` and
- *  `**Regge**` in the visual mode while the read view typeset them, and the
- *  editor is where notes are read most.
- *
- *  So the table goes through the read view's own parser and plugin lists
- *  (readViewPlugins.ts), not through a second inline renderer written for
- *  the editor: what counts as a formula or a pipe escape is then the same in
- *  both views by construction, which is what inlineMath.test.ts holds the
- *  rest of the editor to. Raw HTML stays disabled and react-markdown's URL
- *  filter stays on, as in the read view. It renders in its own React root,
- *  as the diagram and the image do. What it does not carry is the read
- *  view's router: an id in backticks becomes the editor's own chip
- *  (`data-entity-prefix`), which the AppShell interceptor routes. */
-export class TableWidget extends ReactWidget {
-  protected className = 'cm-md-widget cm-md-table'
-  readonly key: string
-
-  constructor(source: string) {
-    super()
-    this.key = source
-  }
-
-  protected render(): ReactNode {
-    return createElement(
-      Markdown,
-      {
-        remarkPlugins: readViewRemarkPlugins,
-        rehypePlugins: readViewRehypePlugins,
-        components: tableComponents,
-      },
-      this.key,
-    )
-  }
 }
 
 /**

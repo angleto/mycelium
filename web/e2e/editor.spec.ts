@@ -60,28 +60,41 @@ test('the editor is not wrapped in a <label> (double-click must not bold)', asyn
   expect(wrappedInLabel).toBe(false)
 })
 
-test('a markdown table previews as a table, and the source is untouched', async ({
+test('a markdown table is a grid you type in, and only the cell typed in changes', async ({
   page,
 }) => {
   await login(page)
   await openFreshNoteEditor(page)
   await awaitSourceEditor(page)
-  // A trailing paragraph so the caret has somewhere to be that is NOT the
-  // table: a block the selection touches shows its source, which is the whole
-  // reveal rule.
-  const md = ['| Name | Age |', '| --- | --- |', '| Alice | 30 |', '', 'dopo'].join('\n')
+  // Padded unevenly on purpose: a grid that re-aligned on an edit would
+  // rewrite the second row, which nobody typed in.
+  const md = ['| Name | Age |', '| --- | --- |', '| Alice | 30 |', '|  Bob|   41 |', '', 'dopo'].join('\n')
   await setSource(page, md)
-  // Put the caret on that trailing paragraph EXPLICITLY. This used to click
-  // the middle of the editor and trust it to land somewhere harmless, which
-  // stopped being true when clicking a rendered block became the way to ask
-  // for its source back: the click landed on the table, revealed it, and the
-  // widget under test was gone.
   await placeCaret(page, md, md.length)
-  // The table is PREVIEWED as a table -- a widget over the source, not a
-  // second document model -- so there is nothing to serialise back.
-  await expect(page.locator('.cm-md-table table').first()).toBeVisible()
-  expect(await page.locator('.cm-md-table th').count()).toBe(2)
+  // The table is drawn as a grid over its own lines (ADR-0098): a header row
+  // and two body rows of two cells, the delimiter row folded away.
+  await expect(page.locator('.cm-md-trow--head').first()).toBeVisible()
+  expect(await page.locator('.cm-md-trow').count()).toBe(3)
+  expect(await page.locator('.cm-md-tcell').count()).toBe(6)
+  await expect(page.locator('.rte__src')).not.toContainText('---')
   expect(await readSource(page)).toBe(md)
+
+  // Typing in a cell goes through the browser's real input path; a pipe
+  // typed there is escaped, so the row keeps its two cells. (placeCaret
+  // selects all first, which shows the table's source by the reveal rule,
+  // so its line and column address the source here too.)
+  await placeCaret(page, md, md.indexOf('Alice') + 'Alice'.length)
+  await page.keyboard.type('|x')
+  const typed = md.replace('Alice', 'Alice\\|x')
+  await expect.poll(() => readSource(page)).toBe(typed)
+  // Backspace empties the cell and then stops: one more would delete the
+  // pipe before it, which would merge two cells.
+  await placeCaret(page, typed, typed.indexOf('30') + 2)
+  for (let i = 0; i < 4; i += 1) await page.keyboard.press('Backspace')
+  const emptied = typed.replace('| 30 |', '| |')
+  await expect.poll(() => readSource(page)).toBe(emptied)
+  await placeCaret(page, emptied, emptied.length)
+  expect(await page.locator('.cm-md-trow').count()).toBe(3)
 })
 
 // Markdown that is deliberately NOT a fixed point of the editor's

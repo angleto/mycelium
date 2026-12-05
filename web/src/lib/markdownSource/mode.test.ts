@@ -81,7 +81,7 @@ describe('what each mode shows', () => {
   it('visual mode draws the blocks and hides the markup', () => {
     const { view } = open(RICH, 'visual')
     view.dispatch({ selection: { anchor: 0 } })
-    expect(view.contentDOM.querySelector('.cm-md-table')).not.toBeNull()
+    expect(view.contentDOM.querySelector('.cm-md-trow--head')).not.toBeNull()
     expect(view.contentDOM.querySelector('.cm-md-mermaid')).not.toBeNull()
     const text = view.contentDOM.textContent ?? ''
     expect(text).toContain('un grassetto, un codice e una guida.')
