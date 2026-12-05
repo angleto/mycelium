@@ -1,9 +1,12 @@
 # ADR-0097: A connector reads a source through an adapter, and each recording becomes one note
 
-Status: Proposed (2026-12-05; layers 2 and 3 of design note 89986f80, task
-c72f3c6d, project mycelium, which Angelo approved). Released in 2.5.13
-(migration 0053); decision 9 as written here, the takeover, is migration 0054
-on branch `source-takeover-2.5`.
+Status: Accepted (2026-12-05, by Angelo; layers 2 and 3 of design note 89986f80,
+task c72f3c6d, project mycelium). Released in 2.5.13 (migration 0053); the
+takeover in 2.5.14 (migration 0054), its timezone reading, the tally on read
+and deletion in 2.5.16, the interval presets and the categorisation switch in
+2.5.17 (migrations 0055, 0056). Not yet observed in production when accepted:
+a pull of a recording made after the connector was created, and the first
+refresh of the access token (ADR-0095).
 Relates to: ADR-0095 (layer 1: the person's connection to a remote MCP server,
 which this reads through), ADR-0086 (inbound connectors, which this extends
 with a second mode, see the amendment there), ADR-0087 (streaming attachments,
