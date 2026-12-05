@@ -79,6 +79,7 @@ from mycelium_core.models.task import Task
 from mycelium_core.services import lookup as lookup_svc
 from mycelium_core.services.note_effective import effective_note_clause
 from mycelium_core.services.reference_extract import Reference, extract_references
+from mycelium_core.services.reference_migration import Resolved
 
 SourceKind = Literal["note_part", "task"]
 TargetKind = Literal["note", "task", "tag"]
@@ -594,6 +595,61 @@ async def choose_target(
     ref.chosen_at = func.now()
     await session.flush()
     return ref
+
+
+# ------------------------------------------------- for the @ migration
+
+
+async def resolve_reference(session: AsyncSession, ref: Reference) -> Resolved | None:
+    """One occurrence resolved on the projection's terms, as the ``@``
+    migration (``reference_migration``) asks it: ``None`` when it is not a
+    reference."""
+    res = await _resolve_one(session, ref)
+    if res is None:
+        return None
+    target = (
+        (res.target_kind, res.target_id)
+        if res.status == "resolved" and res.target_kind and res.target_id
+        else None
+    )
+    return Resolved(res.status, target)  # type: ignore[arg-type]
+
+
+async def recorded_targets(
+    session: AsyncSession, *, source_kind: SourceKind, source_id: uuid.UUID, body: str | None
+) -> dict[tuple[str, str, int], tuple[str, uuid.UUID]]:
+    """The target the projection recorded for each resolved occurrence of
+    a body, a person's choice included. Empty when the projection is not
+    of this body (it drifted, or was never computed): a record of another
+    text says nothing about this one."""
+    col = (
+        BodyReferenceSource.note_part_id
+        if source_kind == "note_part"
+        else BodyReferenceSource.task_id
+    )
+    src = (
+        await session.execute(
+            select(BodyReferenceSource.id, BodyReferenceSource.body_sha256).where(col == source_id)
+        )
+    ).first()
+    if src is None or src.body_sha256 != body_sha256(body):
+        return {}
+    rows = (
+        await session.execute(
+            select(
+                BodyReference.syntax,
+                BodyReference.token,
+                BodyReference.ordinal,
+                BodyReference.target_kind,
+                BodyReference.target_id,
+            ).where(BodyReference.source_id == src.id, BodyReference.status == "resolved")
+        )
+    ).all()
+    return {
+        (r.syntax, r.token, r.ordinal): (r.target_kind, r.target_id)
+        for r in rows
+        if r.target_kind and r.target_id
+    }
 
 
 # ---------------------------------------------------------------- reading
