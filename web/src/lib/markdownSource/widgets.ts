@@ -1,6 +1,6 @@
 import { WidgetType, type EditorView } from '@codemirror/view'
 import { createRoot, type Root } from 'react-dom/client'
-import { createElement, type ReactNode } from 'react'
+import { createElement, useEffect, useState, type ReactNode } from 'react'
 import Markdown, { type Components } from 'react-markdown'
 import katex from 'katex'
 import 'katex/dist/katex.min.css'
@@ -9,12 +9,54 @@ import { Mermaid } from '../../components/Mermaid'
 import { AttachmentImage } from './AttachmentImage'
 import type { ImageUploadParent } from '../imageUpload'
 import { readViewRehypePlugins, readViewRemarkPlugins } from '../readViewPlugins'
+import { getCachedLookup, isPrefixCandidate, lookupPrefix, RESOLVE_ID } from '../prefixLookup'
+import { chipLook, resolutionFromLookup, type Resolution } from './entityChips'
 
-// A link inside a rendered table opens in a new tab, as in the read view: a
-// plain navigation would leave the editor with whatever was being written.
+/**
+ * A backticked id inside a table cell, as the chip the editor draws for the
+ * same id in a paragraph.
+ *
+ * Same element, same classes, same `data-entity-prefix` attribute as the
+ * entityChips decoration (`chipLook` is shared), so the one capture-phase
+ * interceptor in AppShell resolves and routes the click. The widget's React
+ * root has no router of its own; it does not need one.
+ */
+function TableEntityRef({ prefix }: { prefix: string }) {
+  const [res, setRes] = useState<Resolution | undefined>(() => {
+    const cached = getCachedLookup(prefix, RESOLVE_ID)
+    return cached === undefined ? undefined : resolutionFromLookup(cached)
+  })
+  useEffect(() => {
+    if (res !== undefined) return
+    let alive = true
+    void lookupPrefix(prefix, RESOLVE_ID)
+      .then((out) => {
+        if (alive) setRes(resolutionFromLookup(out))
+      })
+      .catch(() => {
+        if (alive) setRes(resolutionFromLookup(null))
+      })
+    return () => {
+      alive = false
+    }
+  }, [prefix, res])
+  const { cls, title } = chipLook(prefix, res)
+  return createElement('code', { className: cls, title, 'data-entity-prefix': prefix }, prefix)
+}
+
 const tableComponents: Components = {
+  // A link inside a rendered table opens in a new tab, as in the read view: a
+  // plain navigation would leave the editor with whatever was being written.
   a({ href, children }) {
     return createElement('a', { href, target: '_blank', rel: 'noopener noreferrer' }, children)
+  },
+  // Inline code only (a fenced block carries a `language-` class): a
+  // resolvable prefix becomes a chip, anything else stays code.
+  code({ className, children }) {
+    if (!className && typeof children === 'string' && isPrefixCandidate(children.trim())) {
+      return createElement(TableEntityRef, { prefix: children.trim().toLowerCase() })
+    }
+    return createElement('code', { className }, children)
   },
 }
 
@@ -69,6 +111,9 @@ function revealOnClick(dom: HTMLElement, view: EditorView): void {
     // without losing the rendered view, and revealing the source under it
     // would unmount the button before its click arrives.
     if (event.target instanceof Element && event.target.closest('[data-viewer-trigger]')) return
+    // A chip in a rendered table cell is a link to an entity, not a request
+    // for the table's source: its click belongs to the AppShell interceptor.
+    if (event.target instanceof Element && event.target.closest('[data-entity-prefix]')) return
     event.preventDefault()
     view.dispatch({ selection: { anchor: view.posAtDOM(dom) } })
     view.focus()
@@ -345,8 +390,8 @@ export function rowAlignments(delim: string): ('left' | 'center' | 'right' | nul
  *  rest of the editor to. Raw HTML stays disabled and react-markdown's URL
  *  filter stays on, as in the read view. It renders in its own React root,
  *  as the diagram and the image do. What it does not carry is the read
- *  view's router: an id in backticks stays code here instead of becoming a
- *  mention chip. */
+ *  view's router: an id in backticks becomes the editor's own chip
+ *  (`data-entity-prefix`), which the AppShell interceptor routes. */
 export class TableWidget extends ReactWidget {
   protected className = 'cm-md-widget cm-md-table'
   readonly key: string

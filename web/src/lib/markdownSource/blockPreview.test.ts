@@ -4,6 +4,7 @@ import { EditorView } from '@codemirror/view'
 import { forceParsing } from '@codemirror/language'
 import { markdownSourceExtensions } from './extensions'
 import { rowAlignments, splitRow } from './widgets'
+import { _clearCacheForTest, _seedCacheForTest, RESOLVE_ID } from '../prefixLookup'
 
 // The block preview layer. As with the inline one, the first assertion in
 // every test is that the DOCUMENT is untouched: these decorations replace
@@ -250,6 +251,50 @@ describe('table cells render their inline markup', () => {
     expect(tds[2].textContent).not.toContain('$')
     expect(tds[3].textContent).toBe('uno | due')
     expect(view.state.sliceDoc()).toBe(src)
+  })
+
+  it('a backticked id in a cell is the editor chip, and clicking it does not reveal the source', async () => {
+    _clearCacheForTest()
+    _seedCacheForTest(
+      '91cf6aaa',
+      {
+        prefix: '91cf6aaa',
+        matches: [
+          {
+            kind: 'task',
+            id: '91cf6aaa-0000-4000-8000-000000000001',
+            title: 'Roadmap',
+            state_name: 'done',
+            is_terminal: true,
+            is_archived: false,
+            is_deleted: false,
+            route_url: '/tasks/91cf6aaa-0000-4000-8000-000000000001',
+          },
+        ],
+      },
+      RESOLVE_ID,
+    )
+    const src = 'prima\n\n| a | b |\n|---|---|\n| `91cf6aaa` | `npm run` |\n\ndopo\n'
+    const view = open(src)
+    putCaret(view, 0)
+    const table = await renderedTable(view)
+    const chip = table.querySelector('[data-entity-prefix]') as HTMLElement | null
+    expect(chip).not.toBeNull()
+    expect(chip!.getAttribute('data-entity-prefix')).toBe('91cf6aaa')
+    expect(chip!.className).toContain('entity-ref--resolved')
+    expect(chip!.className).toContain('entity-ref--closed')
+    expect(chip!.title).toBe('Roadmap')
+    // Plain code that is not an id stays code, with no chip attribute.
+    const codes = Array.from(table.querySelectorAll('code')).filter(
+      (el) => !el.hasAttribute('data-entity-prefix'),
+    )
+    expect(codes.map((el) => el.textContent)).toEqual(['npm run'])
+    // Pressing the chip leaves the table rendered: its click is a navigation
+    // for the AppShell interceptor, not a request for the source.
+    chip!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))
+    expect(view.contentDOM.querySelector('.cm-md-table')).not.toBeNull()
+    expect(view.state.sliceDoc()).toBe(src)
+    _clearCacheForTest()
   })
 
   it('a script in a cell stays text', async () => {
