@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EditorState } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { forceParsing } from '@codemirror/language'
@@ -33,6 +33,16 @@ function lines(view: EditorView): string[] {
 
 function putCaret(view: EditorView, at: number): void {
   view.dispatch({ selection: { anchor: at } })
+}
+
+// The table renders in its own React root, which commits after `toDOM`
+// returns: wait for the <table> rather than reading an empty box.
+async function renderedTable(view: EditorView): Promise<Element> {
+  return vi.waitFor(() => {
+    const table = view.contentDOM.querySelector('.cm-md-table table')
+    if (!table) throw new Error('table not rendered yet')
+    return table
+  })
 }
 
 afterEach(() => {
@@ -200,12 +210,11 @@ describe('block widgets', () => {
     expect(view.state.sliceDoc()).toBe(src)
   })
 
-  it('renders a table, with its alignments, and gives the source back on click-in', () => {
+  it('renders a table, with its alignments, and gives the source back on click-in', async () => {
     const src = 'prima\n\n| a | b |\n| :-- | --: |\n| 1 | 2 |\n\ndopo\n'
     const view = open(src)
     putCaret(view, 0)
-    const table = view.contentDOM.querySelector('.cm-md-table table')
-    expect(table).not.toBeNull()
+    const table = await renderedTable(view)
     const ths = table!.querySelectorAll('th')
     expect(Array.from(ths).map((el) => el.textContent)).toEqual(['a', 'b'])
     expect((ths[0] as HTMLElement).style.textAlign).toBe('left')
@@ -219,6 +228,37 @@ describe('block widgets', () => {
     expect(view.contentDOM.querySelector('.cm-md-table')).toBeNull()
     expect(lines(view).join('\n')).toContain('| :-- | --: |')
     expect(view.state.sliceDoc()).toBe(src)
+  })
+})
+
+describe('table cells render their inline markup', () => {
+  // A table in the visual mode used to show its cells as text: `**b**` and
+  // `$x^2$` stayed markup until clicked into, while the read view typeset
+  // them. The widget now goes through the read view's parser, so these are
+  // the cases that regress first if it ever stops doing so.
+  it('emphasis, code, an inline formula and an escaped pipe', async () => {
+    const src = 'prima\n\n| a | b |\n|---|---|\n| **forte** | `c` |\n| $x^2$ | uno \\| due |\n\ndopo\n'
+    const view = open(src)
+    putCaret(view, 0)
+    const table = await renderedTable(view)
+    const tds = Array.from(table!.querySelectorAll('td'))
+    expect(tds).toHaveLength(4)
+    expect(tds[0].querySelector('strong')?.textContent).toBe('forte')
+    expect(tds[0].textContent).not.toContain('**')
+    expect(tds[1].querySelector('code')?.textContent).toBe('c')
+    expect(tds[2].querySelector('.katex')).not.toBeNull()
+    expect(tds[2].textContent).not.toContain('$')
+    expect(tds[3].textContent).toBe('uno | due')
+    expect(view.state.sliceDoc()).toBe(src)
+  })
+
+  it('a script in a cell stays text', async () => {
+    const src = '| a |\n|---|\n| <script>alert(1)</script> [x](javascript:alert(1)) |\n\nfine\n'
+    const view = open(src)
+    putCaret(view, src.length)
+    const table = await renderedTable(view)
+    expect(table!.querySelector('script')).toBeNull()
+    expect(table!.querySelector('a')?.getAttribute('href') ?? '').not.toContain('javascript')
   })
 })
 

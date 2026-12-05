@@ -1,6 +1,6 @@
 # ADR-0029: Note garden ecosystem and typed note/task relations
 
-Status: Proposed
+Status: Proposed. D2 (maturity lifecycle) superseded by ADR-0094 (2026-12-04): a note's stage is computed from the genealogy of ideas and tasks and from the events that wrote it, not from the recency of its edits.
 Date: 2026-05-23
 Relates to: ADR-0028 (Identity-first addressing), ADR-0027
 (Adjudication framework), ADR-0025 (orchestration), ADR-0005
