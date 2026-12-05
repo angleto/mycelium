@@ -143,7 +143,8 @@ export function findAtRefs(text: string): AtRef[] {
     out.push({
       start,
       end: start + m[0].length,
-      code: m[2].toLowerCase(),
+      // Group 2 is not optional, so it is always set on a match.
+      code: (m[2] ?? '').toLowerCase(),
       kind: m[1] ? (m[1].toLowerCase() as AtKind) : null,
     })
   }

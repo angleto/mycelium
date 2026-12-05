@@ -2,10 +2,10 @@ import { test, expect, type Page } from '@playwright/test'
 import { E2E_EMAIL as EMAIL, E2E_PASSWORD as PASSWORD } from './global-setup'
 import { readSource } from './source-editor'
 
-// ADR-0038 layer E (task 6e1b5b95): typing ``[[`` in the note editor
-// opens an entity autocomplete; selecting a match inserts the 8-char
-// backtick-prefix code span (the roadmap convention the EntityPrefix
-// decoration renders as a live chip).
+// ADR-0038 layer E (task 6e1b5b95), revised by ADR-0096: typing ``[[`` in
+// the note editor opens an entity autocomplete; selecting a match inserts the
+// written reference ``@<8 hex>``, which the editor and the reader render as a
+// live chip.
 
 async function login(page: Page) {
   await page.goto('/login')
@@ -24,7 +24,7 @@ async function openFreshNoteEditor(page: Page, title: string) {
   await page.waitForTimeout(500)
 }
 
-test('[[ autocomplete inserts a backtick-prefix code span', async ({ page }) => {
+test('[[ autocomplete inserts an @ reference', async ({ page }) => {
   await login(page)
   // A note with a unique title so the typeahead has exactly one match.
   const marker = `e2e-autocomplete-${Date.now()}`
@@ -48,9 +48,9 @@ test('[[ autocomplete inserts a backtick-prefix code span', async ({ page }) => 
   await page.waitForTimeout(200)
   await page.keyboard.press('Enter')
 
-  // The [[query range is replaced by the backticked 8-hex chip, in the
+  // The [[query range is replaced by the @ reference (ADR-0096), in the
   // SOURCE -- which is what the reader turns into a clickable entity.
   await expect(async () => {
-    expect(await readSource(page)).toMatch(/^`[0-9a-f]{8}` $/)
+    expect(await readSource(page)).toMatch(/^@[0-9a-f]{8} $/)
   }).toPass({ timeout: 5_000 })
 })
