@@ -24,7 +24,7 @@ from sqlalchemy import func, select, text, update
 
 from mycelium_core.attachment_store import set_attachment_store_override
 from mycelium_core.db import admin_session, tenant_session
-from mycelium_core.errors import ConflictError, UnprocessableError
+from mycelium_core.errors import ConflictError, NotFoundError, UnprocessableError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.ingest_connector import (
     IngestConnector,
@@ -923,3 +923,73 @@ async def test_the_takeover_tally_survives_the_next_run_and_a_revoked_zap(
 async def test_a_pull_connector_without_a_takeover_has_no_tally() -> None:
     w = await _world()
     assert await _tally(w) is None
+
+
+# --- deleting a revoked connector ------------------------------------------------------
+
+
+async def _push_of(w: World) -> uuid.UUID:
+    async with w.session() as s:
+        return (
+            await s.execute(
+                select(IngestConnector.id).where(
+                    IngestConnector.org_id == w.org, IngestConnector.mode == "push"
+                )
+            )
+        ).scalar_one()
+
+
+async def test_only_a_revoked_connector_is_deleted_and_what_it_delivered_stays() -> None:
+    w = await _world(zapped=["plaud:1999-01-01T00:00:00Z"])
+    push_id = await _push_of(w)
+    [note_id] = w.zapped.values()
+    async with w.session() as s:
+        with pytest.raises(ConflictError) as err:
+            await connectors.delete_revoked(s, org_id=w.org, actor_id=w.user, connector_id=push_id)
+    assert err.value.code is MessageCode.INGEST_CONNECTOR_NOT_REVOKED
+    async with w.session() as s:
+        await connectors.revoke(s, org_id=w.org, actor_id=w.user, connector_id=push_id)
+    async with w.session() as s:
+        await connectors.delete_revoked(s, org_id=w.org, actor_id=w.user, connector_id=push_id)
+    async with w.session() as s:
+        assert await s.get(IngestConnector, push_id) is None
+        items = await s.execute(select(IngestItem).where(IngestItem.connector_id == push_id))
+        assert items.first() is None
+        note = await s.get(Note, note_id)
+        assert note is not None and note.deleted_at is None
+
+    # Another workspace's connector is not found, revoked or not.
+    other = await _world(w.fake, zapped=[])
+    other_push = await _push_of(other)
+    async with other.session() as s:
+        await connectors.revoke(s, org_id=other.org, actor_id=other.user, connector_id=other_push)
+    async with w.session() as s:
+        with pytest.raises(NotFoundError):
+            await connectors.delete_revoked(
+                s, org_id=w.org, actor_id=w.user, connector_id=other_push
+            )
+
+
+async def test_deleting_the_replaced_connector_ends_the_takeover_and_keeps_what_it_bound(
+    store: FakeAttachmentStore,
+) -> None:
+    # Deleting is allowed with deliveries still unbound: one whose recording
+    # is gone never binds, and refusing would leave a row nobody can remove.
+    fake = FakeMcpSourceServer()
+    fake.add(FakeRecording("r1", "One", T0, 60_000, transcript=_talk(2), summary=_summary()))
+    bound = f"plaud:{int(T0.timestamp())}"
+    w = await _world(fake, zapped=[bound, "plaud:1999-01-01T00:00:00Z"])
+    await w.sync()
+    assert await _tally(w) == source_takeover.Tally(adopted=1, not_adopted=1)
+    push_id = await _push_of(w)
+    async with w.session() as s:
+        await connectors.revoke(s, org_id=w.org, actor_id=w.user, connector_id=push_id)
+    async with w.session() as s:
+        await connectors.delete_revoked(s, org_id=w.org, actor_id=w.user, connector_id=push_id)
+
+    assert (await w.connector()).takes_over_connector_id is None
+    assert await _tally(w) is None
+    note, _parts = await w.note("r1")
+    assert note.id == w.zapped[bound]
+    again = await w.sync()
+    assert again.takeover is None and again.created == 0, again

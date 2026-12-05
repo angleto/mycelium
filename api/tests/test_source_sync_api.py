@@ -250,3 +250,21 @@ async def test_takeover_of_a_connector_that_is_not_ones_live_push_is_refused(
             )
             assert r.status_code == 422, r.text
             assert r.json()["code"] == "ingest_connector.takeover_invalid"
+
+
+async def test_a_revoked_connector_is_deleted_over_http(fake: FakeMcpSourceServer) -> None:
+    async with _client() as c:
+        h, _connection_id = await _connected(c, fake)
+        zap = (
+            await c.post("/ingest-connectors", headers=h, json={"name": "Zap", "source": "zapier"})
+        ).json()
+        live = await c.delete(f"/ingest-connectors/{zap['id']}", headers=h)
+        assert live.status_code == 409, live.text
+        assert live.json()["code"] == "ingest_connector.not_revoked"
+        assert (await c.post(f"/ingest-connectors/{zap['id']}/revoke", headers=h)).is_success
+        gone = await c.delete(f"/ingest-connectors/{zap['id']}", headers=h)
+        assert gone.status_code == 204, gone.text
+        listed = (await c.get("/ingest-connectors", headers=h)).json()
+        assert zap["id"] not in [x["id"] for x in listed]
+        again = await c.delete(f"/ingest-connectors/{zap['id']}", headers=h)
+        assert again.status_code == 404

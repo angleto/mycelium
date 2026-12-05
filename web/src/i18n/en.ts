@@ -3160,6 +3160,10 @@ export const en = {
     revoke: 'Revoke',
     revokeConfirm: 'Revoke this connector? Its key stops working at once. What it already delivered stays.',
     revoked: 'revoked',
+    delete: 'Delete',
+    deleteConfirm: 'Delete this revoked connector? The notes and tasks it delivered stay.',
+    deleteEndsTakeover:
+      'Delete this revoked connector? The notes and tasks it delivered stay. “{{pull}}” replaces it and has not matched {{count}} of its deliveries to a recording: once it is deleted they can no longer be matched, and a recording of theirs that appears later becomes a second note.',
     grantsTitle: 'OAuth connections',
     grantsEmpty: 'No application is connected to this connector through OAuth.',
     grantLine:

@@ -193,6 +193,7 @@ class MessageCode(enum.StrEnum):
     INGEST_ADAPTER_UNKNOWN = "ingest_connector.adapter_unknown"
     INGEST_SOURCE_NOT_ACTIVE = "ingest_connector.source_not_active"
     INGEST_TAKEOVER_INVALID = "ingest_connector.takeover_invalid"
+    INGEST_CONNECTOR_NOT_REVOKED = "ingest_connector.not_revoked"
     SOURCE_PART_SUMMARY = "source.part.summary"
     SOURCE_PART_MARKS = "source.part.marks"
     SOURCE_PART_TRANSCRIPT = "source.part.transcript"
@@ -719,6 +720,9 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "The connector to replace must be one of your own connectors that receive"
             " deliveries in this workspace, and not revoked"
         ),
+        MessageCode.INGEST_CONNECTOR_NOT_REVOKED: (
+            "Revoke this inbound connector before deleting it"
+        ),
         MessageCode.SOURCE_PART_SUMMARY: "Summary",
         MessageCode.SOURCE_PART_MARKS: "Marked moments",
         MessageCode.SOURCE_PART_TRANSCRIPT: "Transcript",
@@ -1236,6 +1240,9 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.INGEST_TAKEOVER_INVALID: (
             "Il connettore da sostituire deve essere uno dei tuoi connettori che ricevono"
             " consegne in questo workspace, e non revocato"
+        ),
+        MessageCode.INGEST_CONNECTOR_NOT_REVOKED: (
+            "Revoca questo connettore in ingresso prima di eliminarlo"
         ),
         MessageCode.SOURCE_PART_SUMMARY: "Riassunto",
         MessageCode.SOURCE_PART_MARKS: "Momenti segnati",

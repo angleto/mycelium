@@ -79,11 +79,13 @@ const POST = vi.fn((path: string) =>
   Promise.resolve({ data: path.endsWith('/sync') ? { state: 'queued', since: null } : pull }),
 )
 
+const DELETE = vi.fn(() => Promise.resolve({ data: undefined }))
+
 vi.mock('../api/client', async (orig) => {
   const real = await orig<typeof import('../api/client')>()
   return {
     ...real,
-    api: { ...real.api, GET, POST },
+    api: { ...real.api, GET, POST, DELETE },
     workspaceHeader: () => ({ 'X-Workspace-Id': 'ws-1' }),
   }
 })
@@ -275,5 +277,36 @@ describe('IngestConnectors pull connector', () => {
     )
     expect(text).toContain(i18n.t('ingestConnectors.pull.adopted', { adopted: 5 }))
     expect(text).toContain(i18n.t('ingestConnectors.pull.notAdopted', { count: 1 }))
+  })
+
+  it('deletes a revoked connector, and says what ends when a pull connector replaces it', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    try {
+      rows = [
+        revokedZap,
+        { ...pull, takes_over_connector_id: 'c-old', takeover: { adopted: 3, not_adopted: 2 } },
+      ]
+      await act(async () => {
+        root.render(<IngestConnectors />)
+      })
+      await settle()
+      // A live connector offers no Delete: revoking comes first.
+      const deletes = [...host.querySelectorAll<HTMLButtonElement>('button')].filter(
+        (b) => b.textContent === i18n.t('ingestConnectors.delete'),
+      )
+      expect(deletes).toHaveLength(1)
+      await act(async () => {
+        deletes[0].click()
+      })
+      await settle()
+      expect(confirm).toHaveBeenCalledWith(
+        i18n.t('ingestConnectors.deleteEndsTakeover', { pull: 'Recorder', count: 2 }),
+      )
+      expect(DELETE).toHaveBeenCalledWith('/ingest-connectors/{connector_id}', {
+        params: { header: { 'X-Workspace-Id': 'ws-1' }, path: { connector_id: 'c-old' } },
+      })
+    } finally {
+      confirm.mockRestore()
+    }
   })
 })

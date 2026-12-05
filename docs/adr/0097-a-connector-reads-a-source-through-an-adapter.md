@@ -145,6 +145,16 @@ not documented and no account here exposes.
    counter: the first design put them in `last_sync_counts`, and the next
    run replaced them before the person saw what the first had bound.
 
+   Deleting the replaced connector once it is revoked (ADR-0086, rule 7)
+   ends the takeover: `takes_over_connector_id` is set to null by its foreign
+   key, the pull connector keeps every recording it already bound (those are
+   its own items), and what the deleted connector delivered and nothing was
+   bound to can no longer be bound, because the record of what was delivered
+   as what goes with it. The web app says how many such deliveries there are
+   before it asks. Deletion is not refused while some are unbound: a delivery
+   whose recording is gone from the source never binds, and a refusal would
+   leave a row the person could never remove.
+
    The replaced connector is left as it is: revoking it is the person's act,
    and the pull connector's row asks for it while it is live. Binding runs on
    every sync, not only the first, so a recording the zap delivers while both

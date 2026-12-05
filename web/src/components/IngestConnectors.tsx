@@ -343,6 +343,29 @@ export function IngestConnectors() {
     reload()
   }
 
+  async function onDelete(c: Connector) {
+    // A pull connector that replaces this one stops binding its deliveries:
+    // say how many are still unbound before they become unbindable.
+    const heir = rows.find((r) => r.takes_over_connector_id === c.id && !r.revoked_at)
+    const unbound = heir?.takeover?.not_adopted ?? 0
+    const question = unbound
+      ? t('ingestConnectors.deleteEndsTakeover', { pull: heir?.name, count: unbound })
+      : t('ingestConnectors.deleteConfirm')
+    if (!window.confirm(question)) return
+    setErr(null)
+    const res = await settle(
+      api.DELETE('/ingest-connectors/{connector_id}', {
+        params: { header: workspaceHeader(), path: { connector_id: c.id } },
+      }),
+    )
+    if (!res) return
+    if (res.error) {
+      setErr(errMessage(res.error))
+      return
+    }
+    reload()
+  }
+
   /** Awaits a request; one that never got an answer is shown, not thrown. */
   async function settle<T>(p: Promise<T>): Promise<T | null> {
     try {
@@ -422,7 +445,16 @@ export function IngestConnectors() {
                 <span className="muted">{c.source}</span>
                 {c.prefix && <code className="ingest__prefix">{c.prefix}</code>}
                 {c.revoked_at ? (
-                  <em className="ingest__actions">{t('ingestConnectors.revoked')}</em>
+                  <span className="ingest__actions">
+                    <em>{t('ingestConnectors.revoked')}</em>
+                    <button
+                      type="button"
+                      className="btn--sm btn--danger"
+                      onClick={() => void onDelete(c)}
+                    >
+                      {t('ingestConnectors.delete')}
+                    </button>
+                  </span>
                 ) : (
                   <span className="ingest__actions">
                     <button

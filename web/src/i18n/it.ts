@@ -3148,6 +3148,10 @@ export const it: Catalog = {
     revoke: 'Revoca',
     revokeConfirm: 'Revocare questo connettore? La sua chiave smette subito di funzionare. Quello che ha già consegnato resta.',
     revoked: 'revocato',
+    delete: 'Elimina',
+    deleteConfirm: 'Eliminare questo connettore revocato? Le note e i task che ha consegnato restano.',
+    deleteEndsTakeover:
+      'Eliminare questo connettore revocato? Le note e i task che ha consegnato restano. “{{pull}}” lo sostituisce e non ha abbinato {{count}} delle sue consegne a una registrazione: eliminandolo non si potranno più abbinare, e una loro registrazione che compare dopo diventa una seconda nota.',
     grantsTitle: 'Collegamenti OAuth',
     grantsEmpty: 'Nessuna applicazione è collegata a questo connettore tramite OAuth.',
     grantLine:

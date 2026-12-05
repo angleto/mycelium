@@ -28,7 +28,7 @@ import datetime
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_api.deps import IngestKeyCtx, TenantCtx, ingest_key_ctx, tenant_ctx
@@ -288,6 +288,21 @@ async def revoke_connector(
         ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, connector_id=connector_id
     )
     return await _one_out(ctx.session, row)
+
+
+@router.delete("/ingest-connectors/{connector_id}", status_code=204)
+async def delete_connector(
+    connector_id: uuid.UUID,
+    ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
+) -> Response:
+    """Delete a revoked connector (409 ``ingest_connector.not_revoked``
+    otherwise). Its items go with it; the notes and tasks it delivered stay.
+    A pull connector that took it over keeps what it bound and stops taking
+    it over (docs/adr/0097)."""
+    await svc.delete_revoked(
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, connector_id=connector_id
+    )
+    return Response(status_code=204)
 
 
 def _grant_out(g: IngestOAuthGrant) -> IngestOAuthGrantOut:

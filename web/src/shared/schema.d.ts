@@ -8288,7 +8288,14 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Delete Connector
+         * @description Delete a revoked connector (409 ``ingest_connector.not_revoked``
+         *     otherwise). Its items go with it; the notes and tasks it delivered stay.
+         *     A pull connector that took it over keeps what it bound and stops taking
+         *     it over (docs/adr/0097).
+         */
+        delete: operations["delete_connector_ingest_connectors__connector_id__delete"];
         options?: never;
         head?: never;
         /** Update Connector */
@@ -37497,6 +37504,40 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["SourceAdapterOut"][];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_connector_ingest_connectors__connector_id__delete: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path: {
+                connector_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
