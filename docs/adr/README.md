@@ -37,7 +37,7 @@ Format: Status, Context, Decision, Consequences, Alternatives rejected.
 - [0026 Telegram as an in-process LLM assistant channel](0026-telegram-llm-assistant-channel.md)
 - [0027 Adjudication framework for multi-agent convergence](0027-adjudication-framework.md)
 - [0028 Identity-first addressing and explicit task ownership](0028-identity-first-addressing.md)
-- [0029 Note garden ecosystem and typed note/task relations](0029-note-garden-ecosystem.md)
+- [0029 Note garden ecosystem and typed note/task relations](0029-note-garden-ecosystem.md) — D2 (maturity as recency of edits) superseded by [0094](0094-how-an-idea-evolves.md)
 - [0030 Embedding model migration (dual-column)](0030-embedding-model-migration.md)
 - [0031 Mindmap layout and edge weights](0031-mindmap-layout-edge-weights.md)
 - [0032 `garden_classify(node_id)`: the proposal engine (incl. automatic maturity promotion)](0032-garden-classify-api.md)
@@ -48,7 +48,7 @@ Format: Status, Context, Decision, Consequences, Alternatives rejected.
 - [0037 Online learning loop on garden suggestions](0037-online-learning-loop.md)
 - [0038 UUID-prefix entity resolver (`/lookup/{prefix}`)](0038-uuid-prefix-resolver.md)
 - [0039 Fungal decomposition pipeline (humus producer)](0039-fungal-decomposition-pipeline.md)
-- [0040 Mycelial 4-verb note-note link model](0040-mycelial-link-model.md) — revises ADR-0029 D3
+- [0040 Mycelial 4-verb note-note link model](0040-mycelial-link-model.md) — revises ADR-0029 D3; D3 (`atom_of` folded into `hypha_of`) revised by [0094](0094-how-an-idea-evolves.md), which restores part-of
 - [0041 Autonomous retention spares the originals](0041-autonomous-retention-spares-originals.md)
 - [0042 Tasks as graph nodes + complete auto-classify-on-ingest](0042-tasks-as-graph-nodes-and-complete-autoclassify.md)
 - [0043 Human-gated review state for AI-generated nodes](0043-human-gated-review-state-for-ai-generated-nodes.md) — superseded in part by [0075](0075-a-proposal-is-read-before-it-is-decided.md): a reject is the stored state `declined`, not a soft-delete
@@ -102,3 +102,4 @@ Format: Status, Context, Decision, Consequences, Alternatives rejected.
 - [0091 An inbound connector is reached over OAuth, by a client that proves a secret and a person who chose the connector](0091-an-inbound-connector-is-reached-over-oauth.md) — accepted 2026-12-04; phase 3 of [0086](0086-an-external-system-delivers-through-a-connector.md): confidential clients (`mycelium_cc_` with a secret) registered in the settings, scope `ingest:deliver` turns the consent into a choice of connector, one-hour access tokens and single-use rotating refresh tokens bound to the grant, a replayed refresh token revokes it
 - [0092 An inbound connector tags what it creates, once, with tags a person made](0092-an-inbound-connector-tags-what-it-creates.md) — accepted 2026-12-04; a connector carries generic `default` tags (every item) and `unplaced` tags (added when the delivery names no project), a delivery may name existing generic tags (`tags`, unknown name refused), and all are applied at creation only, never on re-delivery (migration 0049)
 - [0093 An invoice transition is a versioned write, and a connector does not throw away a person's edit](0093-an-invoice-transition-is-a-versioned-write.md) — proposed; transmit, mark paid, trash, restore, archive and reopen go through the locked funnel of [0085](0085-a-draft-invoice-is-one-versioned-document.md) with `expected_version` on every surface (public API transmit included); `invoices.composed_version` (migration 0050) lets a shadow discard and a recompose keep a draft somebody changed
+- [0094 How an idea evolves: two planes and a bridge, a typed temporal graph, and stage, trajectory and fitness computed from it](0094-how-an-idea-evolves.md) — accepted in principle 2026-12-04, definitions proposed; a person only connects (ideas, bridge, work), the workspace is a typed graph rewritten by a grammar of events, genealogy excludes dependencies, stage/trajectory (main path)/keystone/fitness/structural balance per anchor/convergence/recombination are computed, dominant ideas by centrality over time; a person answers pairs as same, connected or distinct; measured on the real corpus 2026-12-05 (the bridge is empty, so it comes first); restores part-of; supersedes [0029](0029-note-garden-ecosystem.md) D2, revises [0040](0040-mycelial-link-model.md) D3

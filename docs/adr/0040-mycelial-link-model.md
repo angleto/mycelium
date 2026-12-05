@@ -1,6 +1,6 @@
 # ADR-0040: Mycelial 4-verb note-note link model
 
-Status: Accepted
+Status: Accepted. D3 revised by ADR-0094 (2026-12-04): "is part of" is restored as a relation distinct from "derives from".
 Date: 2026-05-29
 Revises: ADR-0029 (note garden ecosystem) — its D3 note-note link model.
 Relates to: ADR-0031 (mindmap layout + edge weights), ADR-0039 (fungal
