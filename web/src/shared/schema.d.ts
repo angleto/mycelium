@@ -13459,7 +13459,7 @@ export interface components {
         };
         /**
          * IngestConnectorMode
-         * @description How items reach a connector (docs/adr/0096).
+         * @description How items reach a connector (docs/adr/0097).
          * @enum {string}
          */
         IngestConnectorMode: "push" | "pull";
@@ -13644,7 +13644,7 @@ export interface components {
         /**
          * IngestPullConnectorCreateIn
          * @description Create a connector that reads from an external source the person
-         *     connected (docs/adr/0096). It writes notes, as the person creating it,
+         *     connected (docs/adr/0097). It writes notes, as the person creating it,
          *     who must own the connection.
          */
         IngestPullConnectorCreateIn: {
