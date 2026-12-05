@@ -29,6 +29,13 @@ dependencies = [
     # anchors against the markdown source. Already resolved transitively
     # (via rich); pinned here as a direct dependency of the owning package.
     "markdown-it-py>=3",
+    # Remote MCP servers as OAuth resources (services/mcp_connections, ADR-0095):
+    # the discovery URL builders in mcp.client.auth.utils and the OAuth models
+    # in mcp.shared.auth. Declared here, where the first import lives; the MCP
+    # server package inherits it through mycelium-core. The floor is the
+    # release this was built and tested against (1.27.1 is locked); the
+    # helpers' signatures changed across earlier 1.x releases.
+    "mcp>=1.27",
 ]
 
 # Opt-in local embedder (ADR-0012): the privacy-first default runs a

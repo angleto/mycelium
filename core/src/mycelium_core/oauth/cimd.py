@@ -54,7 +54,6 @@ is slow but within 3 s still costs this process a connection for that long.
 from __future__ import annotations
 
 import asyncio
-import ipaddress
 import json
 import logging
 import re
@@ -70,6 +69,7 @@ from urllib.parse import unquote, urlsplit, urlunsplit
 import httpx
 
 from mycelium_core.oauth.redirects import RedirectPolicy, RedirectUriError, parse_authority
+from mycelium_core.outbound_http import is_global_address
 
 MAX_CLIENT_ID_LENGTH = 2048
 MAX_DOCUMENT_BYTES = 16 * 1024
@@ -208,47 +208,6 @@ async def system_resolve(host: str, port: int) -> list[str]:
     return list(dict.fromkeys(str(info[4][0]) for info in infos))
 
 
-_NAT64_WELL_KNOWN = ipaddress.IPv6Network("64:ff9b::/96")
-# SIIT IPv4-translated addresses (RFC 2765/6145), which ``ipv4_mapped`` does
-# not recognise, and the deprecated site-local range, which ``is_global``
-# does not exclude. Both refused outright.
-_SIIT_TRANSLATED = ipaddress.IPv6Network("::ffff:0:0:0/96")
-_SITE_LOCAL = ipaddress.IPv6Network("fec0::/10")
-_NAT64_LOCAL = ipaddress.IPv6Network("64:ff9b:1::/48")
-_IPV4_COMPATIBLE = ipaddress.IPv6Network("::/96")
-
-
-def _is_global(address: str) -> bool:
-    """Whether a connection to ``address`` reaches the public internet.
-
-    An IPv6 address that CARRIES an IPv4 address is judged by the IPv4 it
-    carries, because that is where a translator or tunnel delivers it:
-    IPv4-mapped (``::ffff:a.b.c.d``), IPv4-compatible (``::a.b.c.d``), NAT64
-    (``64:ff9b::/96``) and 6to4 (``2002::/16``). Local-use NAT64
-    (``64:ff9b:1::/48``), SIIT (``::ffff:0:0:0/96``), site-local
-    (``fec0::/10``) and Teredo are refused outright: what they reach depends
-    on a translator or a site this process cannot see."""
-    try:
-        ip = ipaddress.ip_address(address.split("%", 1)[0])
-    except ValueError:
-        return False
-    if isinstance(ip, ipaddress.IPv6Address):
-        if (
-            ip in _NAT64_LOCAL
-            or ip in _SIIT_TRANSLATED
-            or ip in _SITE_LOCAL
-            or ip.teredo is not None
-        ):
-            return False
-        if ip.ipv4_mapped is not None:
-            ip = ip.ipv4_mapped
-        elif ip in _NAT64_WELL_KNOWN or (ip in _IPV4_COMPATIBLE and int(ip) > 1):
-            ip = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
-        elif ip.sixtofour is not None:
-            ip = ip.sixtofour
-    return ip.is_global and not ip.is_multicast
-
-
 def _ttl(cache_control: str | None) -> float:
     if cache_control:
         m = _MAX_AGE.search(cache_control)
@@ -363,7 +322,7 @@ class MetadataFetcher:
         addresses = await self._resolve(host, 443)
         if not addresses:
             raise self._refuse(client_id, "no address")
-        if not all(_is_global(a) for a in addresses):
+        if not all(is_global_address(a) for a in addresses):
             raise self._refuse(client_id, f"non-public address among {addresses}")
         ip = addresses[0].split("%", 1)[0]
         netloc = f"[{ip}]" if ":" in ip else ip
