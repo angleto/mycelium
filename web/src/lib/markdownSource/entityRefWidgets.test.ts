@@ -109,6 +109,14 @@ describe('the visual editor draws a resolved reference as the chip', () => {
     expect(view.contentDOM.textContent).toContain('@91cf6aaa')
   })
 
+  it('a caret put inside it, by a click or a search, gives its source back', async () => {
+    const view = await open(SRC, 0)
+    expect(chipIn(view)).not.toBeNull()
+    view.dispatch({ selection: EditorSelection.cursor(AT + 3) })
+    expect(chipIn(view)).toBeNull()
+    expect(view.contentDOM.textContent).toContain('@91cf6aaa')
+  })
+
   it('a reference that names nothing stays editable text', async () => {
     _seedCacheForTest('deadbeef', { prefix: 'deadbeef', matches: [] }, RESOLVE_ID)
     const view = await open('vedi @deadbeef ora\n', 5)

@@ -49,10 +49,21 @@ test('the same @ reference is the same chip in a paragraph, a table cell and a c
   await expect(page.locator('.cm-md-entity-ref a.eref__chip')).toHaveCount(1)
   const inCell = page.locator('.cm-md-table a.eref__chip')
   await expect(inCell).toHaveCount(1)
+  const inComment = page.locator('.anno__body a.eref__chip')
+  await expect(inComment).toHaveCount(1)
 
   // The bar appears on hover, over the text.
   await inCell.hover()
   await expect(page.locator('.cm-md-table [role="toolbar"]')).toBeVisible({ timeout: 2_000 })
+
+  // The keyboard reaches the same bar: focus on the chip opens it, and Tab
+  // moves into its actions.
+  await page.mouse.move(0, 0)
+  await inComment.focus()
+  const bar = page.locator('.anno__body [role="toolbar"]')
+  await expect(bar).toBeVisible({ timeout: 2_000 })
+  await page.keyboard.press('Tab')
+  await expect(bar.getByRole('button').first()).toBeFocused()
 
   // A click on the chip in the cell opens the entity, in the same tab.
   await inCell.click()

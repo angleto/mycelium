@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act } from 'react'
+import { act, type ReactElement } from 'react'
+import type { NavigateFunction } from 'react-router-dom'
 import { createRoot, type Root } from 'react-dom/client'
 import i18n from '../i18n'
-import { _clearCacheForTest, _seedCacheForTest, RESOLVE_ID } from '../lib/prefixLookup'
+import { _clearCacheForTest, _seedCacheForTest, RESOLVE_ID, type LookupMatch } from '../lib/prefixLookup'
+import { resetPinsForTest } from '../api/pins'
+import { useEntityLinks } from '../lib/useEntityLinks'
 
 // The one chip of a written reference (task dd291bc6): what it shows, what
 // its bar does, and what it leaves alone. The network is the API client,
@@ -24,6 +27,7 @@ vi.mock('../api/client', async (orig) => {
         ],
       }
     }
+    if (path === '/tasks') return { data: [] }
     if (path === '/tasks/{task_id}') {
       return {
         data: {
@@ -36,36 +40,41 @@ vi.mock('../api/client', async (orig) => {
     }
     return { data: null }
   })
-  return { ...real, api: { ...real.api, GET }, workspaceHeader: () => ({ 'x-workspace-id': 'ws' }) }
+  const POST = vi.fn(async () => ({ data: {}, error: undefined }))
+  return {
+    ...real,
+    api: { ...real.api, GET, POST },
+    workspaceHeader: () => ({ 'x-workspace-id': 'ws' }),
+  }
 })
+
+const { api } = await import('../api/client')
 
 const { EntityRef } = await import('./EntityRef')
 
 let host: HTMLDivElement
 let root: Root
 
+function task(over: Partial<LookupMatch> = {}): LookupMatch {
+  return {
+    kind: 'task',
+    id: TASK_ID,
+    title: 'Roadmap',
+    state_name: 'todo',
+    is_terminal: false,
+    is_archived: false,
+    is_deleted: false,
+    route_url: `/tasks/${TASK_ID}`,
+    ...over,
+  }
+}
+
 beforeEach(async () => {
   await i18n.changeLanguage('en')
   _clearCacheForTest()
-  _seedCacheForTest(
-    '91cf6aaa',
-    {
-      prefix: '91cf6aaa',
-      matches: [
-        {
-          kind: 'task',
-          id: TASK_ID,
-          title: 'Roadmap',
-          state_name: 'todo',
-          is_terminal: false,
-          is_archived: false,
-          is_deleted: false,
-          route_url: `/tasks/${TASK_ID}`,
-        },
-      ],
-    },
-    RESOLVE_ID,
-  )
+  resetPinsForTest()
+  vi.mocked(api.POST).mockClear()
+  _seedCacheForTest('91cf6aaa', { prefix: '91cf6aaa', matches: [task()] }, RESOLVE_ID)
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
@@ -75,10 +84,9 @@ afterEach(() => {
   act(() => root.unmount())
   host.remove()
   _clearCacheForTest()
-  vi.restoreAllMocks()
 })
 
-async function render(el: React.ReactElement): Promise<HTMLDivElement> {
+async function render(el: ReactElement): Promise<HTMLDivElement> {
   await act(async () => {
     root.render(el)
   })
@@ -97,6 +105,21 @@ describe('the chip', () => {
     expect(a.textContent).toContain('(todo)')
   })
 
+  it('is struck through when the task is closed, and grey when archived', async () => {
+    _seedCacheForTest('aaaa0001', { prefix: 'aaaa0001', matches: [task({ is_terminal: true, state_name: 'done' })] }, RESOLVE_ID)
+    _seedCacheForTest('aaaa0002', { prefix: 'aaaa0002', matches: [task({ is_archived: true })] }, RESOLVE_ID)
+    await render(
+      <>
+        <EntityRef code="aaaa0001" written="@aaaa0001" />
+        <EntityRef code="aaaa0002" written="@aaaa0002" />
+      </>,
+    )
+    const [closed, archived] = Array.from(host.querySelectorAll('a.eref__chip'))
+    expect(closed.classList.contains('chip--task-closed')).toBe(true)
+    expect(closed.textContent).toContain('(done)')
+    expect(archived.classList.contains('chip--archived')).toBe(true)
+  })
+
   it('a reference that names nothing stays the text written, marked broken', async () => {
     _seedCacheForTest('deadbeef', { prefix: 'deadbeef', matches: [] }, RESOLVE_ID)
     await render(<EntityRef code="deadbeef" written="@deadbeef" />)
@@ -108,6 +131,53 @@ describe('the chip', () => {
     _seedCacheForTest('deadbeef', { prefix: 'deadbeef', matches: [] }, RESOLVE_ID)
     await render(<EntityRef code="deadbeef" written="deadbeef" fallback="code" />)
     expect(host.querySelector('code.md-prefix--unresolved')?.textContent).toBe('deadbeef')
+  })
+})
+
+// The app's interceptor (AppShell mounts it) over the chip as drawn.
+function Routed({ go, children }: { go: NavigateFunction; children: ReactElement }) {
+  useEntityLinks(go)
+  return children
+}
+
+describe('a click on the chip', () => {
+  async function chip(go: NavigateFunction): Promise<HTMLAnchorElement> {
+    await render(
+      <Routed go={go}>
+        <EntityRef code="91cf6aaa" written="@91cf6aaa" />
+      </Routed>,
+    )
+    return host.querySelector('a.eref__chip') as HTMLAnchorElement
+  }
+
+  it('opens the entity in the app, in the same tab', async () => {
+    const go = vi.fn()
+    const a = await chip(go)
+    const ev = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 })
+    a.dispatchEvent(ev)
+    expect(go).toHaveBeenCalledWith(`/tasks/${TASK_ID}`)
+    expect(ev.defaultPrevented).toBe(true)
+  })
+
+  it.each([['metaKey'], ['ctrlKey'], ['shiftKey']])(
+    'with %s is left to the browser, which opens the href in a new tab',
+    async (mod) => {
+      const go = vi.fn()
+      const a = await chip(go)
+      const ev = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, [mod]: true })
+      a.dispatchEvent(ev)
+      expect(go).not.toHaveBeenCalled()
+      expect(ev.defaultPrevented).toBe(false)
+      expect(a.getAttribute('href')).toBe(`/tasks/${TASK_ID}`)
+    },
+  )
+
+  it('on a bar button does not navigate', async () => {
+    const go = vi.fn()
+    await chip(go)
+    const copy = host.querySelector('button[aria-label="Copy the reference"]') as HTMLButtonElement
+    copy.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }))
+    expect(go).not.toHaveBeenCalled()
   })
 })
 
@@ -128,33 +198,24 @@ describe('the bar', () => {
     expect(buttons.every((b) => !b.disabled && b.tabIndex !== -1)).toBe(true)
   })
 
+  it('pins the task it names', async () => {
+    await render(<EntityRef code="91cf6aaa" written="@91cf6aaa" />)
+    const pin = host.querySelector(`button[aria-label="${i18n.t('tasks.pin')}"]`) as HTMLButtonElement
+    expect(pin.getAttribute('aria-pressed')).toBe('false')
+    await act(async () => {
+      pin.click()
+    })
+    expect(api.POST).toHaveBeenCalledWith(
+      '/tasks/pin',
+      expect.objectContaining({ body: { task_id: TASK_ID } }),
+    )
+    expect(pin.getAttribute('aria-pressed')).toBe('true')
+  })
+
   it('copies the reference as ADR-0096 writes it, typed when it was written typed', async () => {
     const writeText = vi.fn(() => Promise.resolve())
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
-    _seedCacheForTest(
-      '91cf6aaa',
-      { prefix: '91cf6aaa', matches: [] },
-      { ...RESOLVE_ID, kinds: ['note'] },
-    )
-    _seedCacheForTest(
-      '91cf6aaa',
-      {
-        prefix: '91cf6aaa',
-        matches: [
-          {
-            kind: 'task',
-            id: TASK_ID,
-            title: 'Roadmap',
-            state_name: 'todo',
-            is_terminal: false,
-            is_archived: false,
-            is_deleted: false,
-            route_url: `/tasks/${TASK_ID}`,
-          },
-        ],
-      },
-      { ...RESOLVE_ID, kinds: ['task'] },
-    )
+    _seedCacheForTest('91cf6aaa', { prefix: '91cf6aaa', matches: [task()] }, { ...RESOLVE_ID, kinds: ['task'] })
     await render(<EntityRef code="91cf6aaa" kind="task" written="@task:91cf6aaa" />)
     const copy = host.querySelector('button[aria-label="Copy the reference"]') as HTMLButtonElement
     await act(async () => {
