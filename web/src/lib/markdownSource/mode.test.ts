@@ -203,4 +203,16 @@ describe('switching modes is not an edit', () => {
     setMarkdownMode(view, 'source')
     expect(view.contentDOM.querySelectorAll('[data-entity-prefix]').length).toBe(1)
   })
+
+  it('an @ reference is decorated with its code and the kind it was written with', async () => {
+    const src = 'vedi @91cf6aaa e @task:abcd1234, non `@91cf6aaa` ne x@91cf6aaa.com\n'
+    const { view } = open(src, 'visual')
+    await vi.waitFor(() =>
+      expect(view.contentDOM.querySelectorAll('[data-entity-prefix]').length).toBe(2),
+    )
+    const chips = Array.from(view.contentDOM.querySelectorAll('[data-entity-prefix]'))
+    expect(chips.map((c) => c.textContent)).toEqual(['@91cf6aaa', '@task:abcd1234'])
+    expect(chips.map((c) => c.getAttribute('data-entity-kind'))).toEqual([null, 'task'])
+    expect(view.state.sliceDoc()).toBe(src)
+  })
 })

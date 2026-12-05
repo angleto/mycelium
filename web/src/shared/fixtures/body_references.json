@@ -1,5 +1,5 @@
 {
-  "description": "Shared corpus for ADR-0073 decision 2. Each case lists the references a body carries, as [syntax, token, ordinal] plus the mention kind for mentions. The Python extractor must produce exactly this list. The web suite checks the chip and mention entries against the renderer's recognisers; bare codes are not recognised by the renderer and are checked by Python only.",
+  "description": "Shared corpus for ADR-0073 decision 2 and ADR-0096. Each case lists the references a body carries, as [syntax, token, ordinal] plus the mention kind for mentions. The Python extractor must produce exactly this list. The web suite checks the at, chip and mention entries against the editor's recognisers; bare codes are not recognised by the editor and are checked by Python only. A typed at reference carries its type in the token (task:91cf6aaa).",
   "cases": [
     {
       "name": "chip in prose",
@@ -328,6 +328,223 @@
       "name": "empty body",
       "body": "",
       "expected": []
+    },
+    {
+      "name": "at in prose",
+      "body": "See @91cf6aaa here.",
+      "expected": [
+        [
+          "at",
+          "91cf6aaa",
+          0
+        ]
+      ]
+    },
+    {
+      "name": "at full uuid",
+      "body": "Ref @9cf6bc7f-1111-2222-3333-444455556666.",
+      "expected": [
+        [
+          "at",
+          "9cf6bc7f-1111-2222-3333-444455556666",
+          0
+        ]
+      ]
+    },
+    {
+      "name": "at cut after a group",
+      "body": "Ref @9cf6bc7f-1111 here.",
+      "expected": [
+        [
+          "at",
+          "9cf6bc7f-1111",
+          0
+        ]
+      ]
+    },
+    {
+      "name": "at uppercase is lowercased",
+      "body": "Ref @91CF6AAA.",
+      "expected": [
+        [
+          "at",
+          "91cf6aaa",
+          0
+        ]
+      ]
+    },
+    {
+      "name": "at typed task note tag",
+      "body": "@task:91cf6aaa, @note:abcd1234 and @tag:0a1b2c3d",
+      "expected": [
+        [
+          "at",
+          "task:91cf6aaa",
+          0
+        ],
+        [
+          "at",
+          "note:abcd1234",
+          0
+        ],
+        [
+          "at",
+          "tag:0a1b2c3d",
+          0
+        ]
+      ]
+    },
+    {
+      "name": "at typed uppercase type",
+      "body": "Ref @Task:91CF6AAA.",
+      "expected": [
+        [
+          "at",
+          "task:91cf6aaa",
+          0
+        ]
+      ]
+    },
+    {
+      "name": "at unknown type is text",
+      "body": "Ref @foo:91cf6aaa and @user:91cf6aaa.",
+      "expected": []
+    },
+    {
+      "name": "at handle is not an entity reference",
+      "body": "Ask @angeloleto and @media here.",
+      "expected": []
+    },
+    {
+      "name": "at with fewer than eight digits is text",
+      "body": "Ref @91cf6aa here.",
+      "expected": []
+    },
+    {
+      "name": "at in an email is text",
+      "body": "Write to x@91cf6aaa.com today.",
+      "expected": []
+    },
+    {
+      "name": "at after a dot or slash is text",
+      "body": "a.@91cf6aaa b/@91cf6aaa",
+      "expected": []
+    },
+    {
+      "name": "at run on into a longer token is text",
+      "body": "@91cf6aaa12 and @91cf6aaay and @91cf6aaa_x",
+      "expected": []
+    },
+    {
+      "name": "at followed by punctuation",
+      "body": "Fatto (@91cf6aaa), poi @abcd1234: ok.",
+      "expected": [
+        [
+          "at",
+          "91cf6aaa",
+          0
+        ],
+        [
+          "at",
+          "abcd1234",
+          0
+        ]
+      ]
+    },
+    {
+      "name": "at in code is code",
+      "body": "Write `@91cf6aaa` to cite.",
+      "expected": []
+    },
+    {
+      "name": "at in fenced code holds nothing",
+      "body": "```\n@91cf6aaa\n```",
+      "expected": []
+    },
+    {
+      "name": "at in a link label is not a reference",
+      "body": "[see @91cf6aaa](https://example.test/x)",
+      "expected": []
+    },
+    {
+      "name": "at in a bare url holds nothing",
+      "body": "Go to https://example.test/@91cf6aaa now.",
+      "expected": []
+    },
+    {
+      "name": "at in a table cell",
+      "body": "| a | b |\n|---|---|\n| @91cf6aaa | x |",
+      "expected": [
+        [
+          "at",
+          "91cf6aaa",
+          0
+        ]
+      ]
+    },
+    {
+      "name": "at in bold and heading",
+      "body": "# Head @11112222\n\nIs **@33334444** bold.",
+      "expected": [
+        [
+          "at",
+          "11112222",
+          0
+        ],
+        [
+          "at",
+          "33334444",
+          0
+        ]
+      ]
+    },
+    {
+      "name": "at repeated counts ordinals, typed apart",
+      "body": "@91cf6aaa @task:91cf6aaa @91cf6aaa",
+      "expected": [
+        [
+          "at",
+          "91cf6aaa",
+          0
+        ],
+        [
+          "at",
+          "task:91cf6aaa",
+          0
+        ],
+        [
+          "at",
+          "91cf6aaa",
+          1
+        ]
+      ]
+    },
+    {
+      "name": "at is not also a bare code",
+      "body": "done @91cf6aaa and 91cf6aaa",
+      "expected": [
+        [
+          "at",
+          "91cf6aaa",
+          0
+        ],
+        [
+          "bare",
+          "91cf6aaa",
+          0
+        ]
+      ]
+    },
+    {
+      "name": "at at line start",
+      "body": "@91cf6aaa opens the line.",
+      "expected": [
+        [
+          "at",
+          "91cf6aaa",
+          0
+        ]
+      ]
     }
   ]
 }

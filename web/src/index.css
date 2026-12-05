@@ -3142,6 +3142,16 @@ button.btn--danger:hover {
   text-decoration: line-through dotted;
   text-decoration-color: var(--muted);
 }
+/* A reference written with `@` (ADR-0096) before it resolves, and when it
+   names nothing: the text as written, never code. */
+.md-ref--pending {
+  color: var(--muted);
+}
+.md-ref--unresolved {
+  color: var(--muted);
+  text-decoration: underline wavy;
+  text-decoration-color: var(--muted);
+}
 .md-prefix-chip .chip__glyph {
   font-size: 0.85em;
   margin-right: var(--sp-4);

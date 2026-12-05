@@ -102,3 +102,57 @@ export function lookupPath(prefix: string, opts: LookupOpts = {}): string {
   const q = qs.toString()
   return `/lookup/${encodeURIComponent(prefix.trim().toLowerCase())}${q ? `?${q}` : ''}`
 }
+
+// ------------------------------------------------------------- @ (ADR-0096)
+//
+// The written reference: `@` and an entity code, optionally typed
+// (`@7d101690`, `@task:7d101690`, `@note:<full uuid>`, `@tag:<id>`). The
+// server's reader is core/src/mycelium_core/services/reference_extract.py
+// (``_AT_RE``); the two read the shared corpus fixtures/body_references.json
+// and a disagreement is a failing test on either side.
+//
+// This function reads plain TEXT. Which text is prose -- not code, not a link
+// label or destination, not a URL -- is the caller's parser's business; the
+// boundaries below are the part of the rule a parser does not see:
+//   * the `@` must not follow a word character, a dot, a slash or another
+//     `@` (`name@cafe1234.com` is an address);
+//   * the code must not run on into a longer hex, word or dashed token.
+
+export type AtKind = 'task' | 'note' | 'tag'
+
+export interface AtRef {
+  /** Offset of the `@` in the text. */
+  start: number
+  /** Offset just past the code. */
+  end: number
+  /** The code, lowercased: an 8-hex prefix, a UUID cut after a group, or a
+   *  full UUID. */
+  code: string
+  /** The type written between `@` and the code, or null. */
+  kind: AtKind | null
+}
+
+const AT_REF_RE =
+  /(?<![0-9a-zA-Z_./@-])@(?:(task|note|tag):)?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{8}(?:-[0-9a-f]{4}){0,3})(?![0-9a-zA-Z_-])/gi
+
+/** Every `@` reference in a run of prose, in order. */
+export function findAtRefs(text: string): AtRef[] {
+  const out: AtRef[] = []
+  for (const m of text.matchAll(AT_REF_RE)) {
+    const start = m.index ?? 0
+    out.push({
+      start,
+      end: start + m[0].length,
+      code: m[2].toLowerCase(),
+      kind: m[1] ? (m[1].toLowerCase() as AtKind) : null,
+    })
+  }
+  return out
+}
+
+/** The written form of a reference, as the completion and the copy button
+ *  insert it: the 8-digit code, typed when the writer typed a type. */
+export function formatAtRef(id: string, kind: AtKind | null = null): string {
+  const code = id.trim().toLowerCase().replace(/-/g, '').slice(0, 8)
+  return kind ? `@${kind}:${code}` : `@${code}`
+}

@@ -1,6 +1,6 @@
 # ADR-0038: UUID-prefix entity resolver (`/lookup/{prefix}`)
 
-Status: Accepted (v1 shipped)
+Status: Accepted (v1 shipped); revised by ADR-0096 (2026-12-05): the backticked prefix is no longer how a task or a note is cited, `@<code>` is
 Date: 2026-05-28
 Relates to: ADR-0015 (RLS two-role), ADR-0028 (identity-first
 addressing), ADR-0029 (note garden ecosystem). Implements the analysis

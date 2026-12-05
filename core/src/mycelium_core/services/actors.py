@@ -47,12 +47,23 @@ class Actor:
 _SLUG = re.compile(r"[^a-z0-9]+")
 
 
+# The code of a written reference (ADR-0096): eight hex digits and the
+# UUID's further groups. ``@handle`` and ``@7d101690`` share the ``@``, so a
+# handle that reads as a code would be taken for a reference to a note or a
+# task -- or would hide one.
+_REFERENCE_CODE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){0,3}(?:-[0-9a-f]{12})?")
+
+
 def _slugify(seed: str) -> str:
     """Normalise ``seed`` to the actor-handle charset
     ``[a-z][a-z0-9-]{1,38}[a-z0-9]``. Empty/all-symbol seeds collapse
-    to an empty string (the caller adds a dedupe suffix or rejects)."""
-    base = _SLUG.sub("-", seed.strip().lower()).strip("-")
-    return base[:38]
+    to an empty string (the caller adds a dedupe suffix or rejects). A
+    seed that would read as the code of a reference (``deadbeef``) gets a
+    suffix that no code can carry."""
+    base = _SLUG.sub("-", seed.strip().lower()).strip("-")[:38]
+    if _REFERENCE_CODE.fullmatch(base):
+        base = f"{base[:36]}-u"
+    return base
 
 
 async def list_actors(

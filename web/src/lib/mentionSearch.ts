@@ -1,6 +1,5 @@
 import { api, workspaceHeader } from '../api/client'
 import { findNotes } from '../api/notes'
-import type { MentionKind } from './mentions'
 import { isPrefixCandidate, lookupPrefix } from './prefixLookup'
 
 // The two typeahead searches the editors share.
@@ -11,24 +10,55 @@ import { isPrefixCandidate, lookupPrefix } from './prefixLookup'
 // be a second set of answers to "what can I link to from here" -- so they
 // moved out. Nothing about them is rendering; they are data.
 
-export type Cand = { kind: MentionKind; id: string; label: string }
+/** What an `@` reference can name (ADR-0096). A person is named by handle,
+ *  so for a `user` candidate ``id`` IS the handle. */
+export type AtTarget = 'task' | 'note' | 'tag' | 'user'
+export type Cand = { kind: AtTarget; id: string; label: string }
 
-export async function searchCandidates(query: string): Promise<Cand[]> {
+/**
+ * The `@` typeahead's search. Without a type it offers what an untyped
+ * reference can name -- tasks, notes and people -- and no tags: an untyped
+ * code resolves only to a task or a note, so a tag has to be written typed
+ * (`@tag:`) and is offered only when the writer typed that type. With a
+ * type, it offers that type alone: the disambiguation the typed form exists
+ * for.
+ */
+export async function searchCandidates(query: string, only: AtTarget | null = null): Promise<Cand[]> {
   const h = workspaceHeader()
-  const [tk, tg, nt] = await Promise.all([
-    api.GET('/tasks', { params: { header: h } }),
-    api.GET('/tags', { params: { header: h } }),
-    noteCandidates(query),
+  const want = (k: AtTarget) => (only ? only === k : k !== 'tag')
+  const none = Promise.resolve(null)
+  const [tk, tg, nt, ac] = await Promise.all([
+    want('task') ? api.GET('/tasks', { params: { header: h } }) : none,
+    want('tag') ? api.GET('/tags', { params: { header: h } }) : none,
+    want('note') ? noteCandidates(query) : Promise.resolve([]),
+    want('user')
+      ? api.GET('/actors', { params: { header: h, query: { q: query.trim() || null, limit: 8 } } })
+      : none,
   ])
   const q = query.trim().toLowerCase()
   const out: Cand[] = []
-  for (const t of tk.data ?? []) {
+  const seen = new Set<string>()
+  // A code already typed after the `@` resolves first, so the writer sees
+  // what it names before the title matches.
+  const kinds = (['task', 'note'] as const).filter(want)
+  if (kinds.length && isPrefixCandidate(q)) {
+    const res = await lookupPrefix(q, { kinds: [...kinds] })
+    for (const m of res?.matches ?? []) {
+      seen.add(m.id)
+      out.push({ kind: m.kind, id: m.id, label: m.title ?? m.id })
+    }
+  }
+  for (const t of tk?.data ?? []) {
+    if (seen.has(t.id)) continue
     if (!q || t.title.toLowerCase().includes(q)) {
       out.push({ kind: 'task', id: t.id, label: t.title })
     }
   }
-  for (const n of nt) out.push({ kind: 'note', id: n.id, label: n.label })
-  for (const g of tg.data ?? []) {
+  for (const n of nt) if (!seen.has(n.id)) out.push({ kind: 'note', id: n.id, label: n.label })
+  for (const a of ac?.data ?? []) {
+    out.push({ kind: 'user', id: a.handle, label: a.display_name || a.handle })
+  }
+  for (const g of tg?.data ?? []) {
     if (!q || g.name.toLowerCase().includes(q)) {
       out.push({ kind: 'tag', id: g.id, label: g.name })
     }

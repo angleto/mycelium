@@ -446,15 +446,19 @@ export function AppShell() {
       const prefix = chip?.getAttribute('data-entity-prefix') ?? ''
       if (!prefix) return
       e.preventDefault()
+      // A typed `@task:` / `@note:` reference names only its kind (ADR-0096).
+      const kind = chip?.getAttribute('data-entity-kind')
+      const opts =
+        kind === 'task' || kind === 'note' ? { ...RESOLVE_ID, kinds: [kind] as const } : RESOLVE_ID
       const go = (res: LookupOut | null) => {
         const m =
           res?.matches.find((x) => x.kind === 'task') ?? res?.matches?.[0]
         navigate(m ? m.route_url : `/t/${prefix}`)
       }
-      const cached = getCachedLookup(prefix, RESOLVE_ID)
+      const cached = getCachedLookup(prefix, opts)
       if (cached) go(cached)
       else
-        void lookupPrefix(prefix, RESOLVE_ID)
+        void lookupPrefix(prefix, opts)
           .then(go)
           .catch(() => navigate(`/t/${prefix}`))
     }

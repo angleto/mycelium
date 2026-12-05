@@ -2,6 +2,7 @@ import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import rehypeKatex from 'rehype-katex'
 import { remarkSubSup } from './remarkSubSup'
+import { remarkEntityRefs } from './remarkEntityRefs'
 
 // The plugin lists of the read view (components/Markdown.tsx), in one place.
 //
@@ -13,6 +14,8 @@ import { remarkSubSup } from './remarkSubSup'
 // the test would let the read view change its maths plugin and the test keep
 // passing against the old one.
 
-export const readViewRemarkPlugins = [remarkGfm, remarkMath, remarkSubSup]
+// remarkEntityRefs runs after remarkMath, so a `$…$` span is already maths
+// (opaque) when it reads the prose for `@` references.
+export const readViewRemarkPlugins = [remarkGfm, remarkMath, remarkSubSup, remarkEntityRefs]
 
 export const readViewRehypePlugins = [rehypeKatex]

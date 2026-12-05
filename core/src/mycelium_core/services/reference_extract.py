@@ -5,8 +5,25 @@ every reference a person wrote in it, with where it sits. Resolving a
 reference to an entity is :mod:`mycelium_core.services.body_references`'s
 job; this module only reads text.
 
-Three syntaxes are recognised, the three a body can carry today:
+Four syntaxes are recognised. ``at`` is the one a person and an agent write
+(ADR-0096); the other three are what bodies carried before it, read until
+the migration of task 17013870 rewrites them, and then retired:
 
+``at``
+    ``@`` followed by an entity code: eight hex digits, optionally followed
+    by the UUID's further dash-separated groups, up to a full UUID
+    (``@7d101690``, ``@7d101690-bd5d-421f-8251-401b1e1ac401``). A type may
+    be written between them to disambiguate, ``@task:``, ``@note:`` or
+    ``@tag:``, and is then the reference's kind; without it the kind is
+    unknown until resolution. Read in prose only: never inside code, a link
+    label or destination, an autolink or a bare URL. The ``@`` must not
+    follow a word character, a dot, a slash or another ``@``, so
+    ``name@cafe1234.com`` is an address and not a reference, and the code
+    must not run on into a longer hex, word or dashed token. An ``at``
+    reference that resolves to nothing is dangling: unlike a hex run in
+    backticks, it was written as a reference and nothing else. ``@handle``
+    and ``@user:<handle>`` name a person or an agent, which is not a node
+    of the graph this projection feeds, so they are not extracted here.
 ``mention``
     A markdown link whose target is ``@task:<uuid>``, ``@note:<uuid>`` or
     ``@tag:<uuid>``, the shape the ``@`` typeahead inserts
@@ -55,17 +72,26 @@ from mycelium_core.services.md_anchor import (
     rendered_source_spans,
 )
 
-Syntax = Literal["mention", "chip", "bare"]
+Syntax = Literal["at", "mention", "chip", "bare"]
 MentionKind = Literal["task", "note", "tag"]
 
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 _MENTION_HREF_RE = re.compile(rf"^@(task|note|tag):({_UUID})$", re.IGNORECASE)
 # web/src/shared/prefix.ts HEX_PREFIX_RE, and lookup._PREFIX_RE.
 _CHIP_RE = re.compile(r"^[0-9a-f][0-9a-f-]{2,34}[0-9a-f]$", re.IGNORECASE)
+# web/src/shared/prefix.ts AT_REF_SOURCE: the written reference (ADR-0096).
+_AT_CODE = rf"{_UUID}|[0-9a-f]{{8}}(?:-[0-9a-f]{{4}}){{0,3}}"
+_AT_RE = re.compile(
+    r"(?<![0-9a-zA-Z_./@-])@(?:(task|note|tag):)?" rf"({_AT_CODE})" r"(?![0-9a-zA-Z_-])",
+    re.IGNORECASE,
+)
+# ``@`` with any word as a type, for masking (see :func:`_bare_in_text`).
+_AT_ANY_RE = re.compile(r"@(?:[A-Za-z]+:)?[0-9a-fA-F-]+")
 # normalize_note_uuids._TOKEN_RE: a full UUID or an 8-hex run, never a
-# sub-run of a longer hex, dashed or word token.
+# sub-run of a longer hex, dashed or word token, and never the code of an
+# ``at`` reference (the ``@`` in the lookbehind).
 _BARE_RE = re.compile(
-    r"(?<![0-9a-zA-Z`_-])"
+    r"(?<![0-9a-zA-Z`_@-])"
     rf"({_UUID}|[0-9a-f]{{8}})"
     r"(?![0-9a-zA-Z`_-])",
     re.IGNORECASE,
@@ -93,12 +119,14 @@ class Anchor:
 class Reference:
     """One occurrence of a reference in a body.
 
-    ``token`` is what identifies the target as written: the lowercased UUID
-    of a mention, the lowercased prefix of a chip or a bare code.
+    ``token`` is what identifies the target as written: the lowercased code
+    of an ``at`` reference, prefixed by its type when one is written
+    (``task:7d101690``); the lowercased UUID of a mention; the lowercased
+    prefix of a chip or a bare code.
     ``ordinal`` counts earlier occurrences of the same ``(syntax, token)``
     in the same body, so an occurrence keeps its identity when text around
-    it changes. ``start``/``end`` delimit the whole written form (the
-    backticks of a chip, ``[label](@kind:id)`` of a mention) in the
+    it changes. ``start``/``end`` delimit the whole written form (the ``@``
+    of an ``at`` reference, the backticks of a chip, ``[label](@kind:id)`` of a mention) in the
     LF-normalised body."""
 
     syntax: Syntax
@@ -163,6 +191,21 @@ def _text_offsets(content: str, cursor: int, text: str) -> tuple[list[int], int]
 
 def _bare_in_text(text: str, offsets: list[int], base: int) -> Iterator[_Found]:
     masked = _URL_RE.sub(lambda m: "\x00" * len(m.group(0)), text)
+    for m in _AT_RE.finditer(masked):
+        # The written form includes the ``@``.
+        start = base + offsets[m.start()]
+        end = base + offsets[m.end() - 1] + 1
+        kind = m.group(1).lower() if m.group(1) else None
+        code = m.group(2).lower()
+        # A typed reference keeps its type in the token: it is part of what
+        # identifies the target as written, so retyping ``@note:x`` as
+        # ``@task:x`` is a different occurrence and is resolved again.
+        token = f"{kind}:{code}" if kind else code
+        yield _Found("at", token, kind, start, end)  # type: ignore[arg-type]
+    # A code written after ``@`` or ``@word:`` is never also a bare code: it
+    # is either the ``at`` reference just read, or text with an ``@`` the
+    # writer put there (an unknown type, an address).
+    masked = _AT_ANY_RE.sub(lambda m: "\x00" * len(m.group(0)), masked)
     for m in _BARE_RE.finditer(masked):
         s, e = m.start(1), m.end(1)
         start = base + offsets[s]

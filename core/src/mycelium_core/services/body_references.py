@@ -25,6 +25,12 @@ Resolution (decision 3)
     ambiguous until a person chooses (:func:`choose_target`), and the choice
     is carried over like a resolution.
 
+    * ``at`` (ADR-0096): resolved against tasks and notes on the same terms
+      as a chip, or against the one kind written in a typed reference
+      (``@task:``, ``@note:``, ``@tag:``): a typed code that names an
+      entity of another kind does not name it. One match resolves, several
+      are ambiguous, none is dangling: the ``@`` says it was written as a
+      reference, so it is recorded whatever its shape.
     * ``mention``: the kind and the full id are written; resolved when the
       row exists in any state (the read side decides what is shown),
       dangling otherwise.
@@ -86,6 +92,19 @@ TASK_DIRTY_KEY = "body_reference_task_dirty"
 _CODE_SHAPE_RE = re.compile(
     r"^[0-9a-f]{8}(?:-[0-9a-f]{4}(?:-4[0-9a-f]{3}(?:-[89ab][0-9a-f]{3}(?:-[0-9a-f]{12})?)?)?)?$"
 )
+
+
+#: The syntaxes whose dangling occurrences :func:`recheck_dangling` looks
+#: up again: a mention's target is written in full, a bare code that names
+#: nothing is never recorded.
+_RECHECKED = ("chip", "at")
+
+
+def _kind_of_token(syntax: str, token: str) -> Any:
+    """The kind written in a typed ``at`` token (``task:7d101690``)."""
+    if syntax == "at" and ":" in token:
+        return token.split(":", 1)[0]
+    return None
 
 
 def chip_could_name_an_entity(token: str) -> bool:
@@ -332,6 +351,8 @@ async def _resolve_one(session: AsyncSession, ref: Reference) -> _Resolution | N
         if found is None:
             return _Resolution("dangling", None, None)
         return _Resolution("resolved", ref.mention_kind, target)
+    if ref.syntax == "at":
+        return await _resolve_at(session, ref)
     try:
         prefix = lookup_svc.normalise_prefix(ref.token)
     except DomainError:
@@ -353,6 +374,40 @@ async def _resolve_one(session: AsyncSession, ref: Reference) -> _Resolution | N
     return None
 
 
+async def _resolve_at(session: AsyncSession, ref: Reference) -> _Resolution:
+    """An ``@`` reference: the code after the optional ``kind:`` prefix of
+    its token, looked up in the kind written or in tasks and notes."""
+    code = ref.token.split(":", 1)[-1]
+    kind = ref.mention_kind
+    if kind == "tag":
+        found = list(
+            (
+                await session.execute(
+                    select(Tag.id)
+                    .where(text("tags.id::text LIKE :pat").bindparams(pat=f"{code}%"))
+                    .limit(2)
+                )
+            ).scalars()
+        )
+        if len(found) == 1:
+            return _Resolution("resolved", "tag", found[0])
+        return _Resolution("ambiguous" if found else "dangling", None, None)
+    prefix = lookup_svc.normalise_prefix(code)
+    matches = await lookup_svc.resolve_prefix(
+        session,
+        prefix=prefix,
+        kinds=(kind,) if kind else ("task", "note"),
+        include_archived=True,
+        include_deleted=True,
+        limit=2,
+    )
+    if len(matches) == 1:
+        return _Resolution("resolved", matches[0].kind, matches[0].id)
+    if len(matches) > 1:
+        return _Resolution("ambiguous", None, None)
+    return _Resolution("dangling", None, None)
+
+
 async def recheck_dangling(
     session: AsyncSession,
     *,
@@ -372,7 +427,7 @@ async def recheck_dangling(
         .where(
             BodyReference.org_id == org_id,
             BodyReference.status == "dangling",
-            BodyReference.syntax == "chip",
+            BodyReference.syntax.in_(_RECHECKED),
         )
         .group_by(BodyReference.source_id)
         .order_by(BodyReference.source_id)
@@ -395,7 +450,7 @@ async def recheck_dangling(
                 .where(
                     BodyReference.source_id == source_id,
                     BodyReference.status == "dangling",
-                    BodyReference.syntax == "chip",
+                    BodyReference.syntax.in_(_RECHECKED),
                 )
                 .execution_options(populate_existing=True)
             )
@@ -404,10 +459,10 @@ async def recheck_dangling(
             res = await _resolve_one(
                 session,
                 Reference(
-                    syntax="chip",
+                    syntax=row.syntax,  # type: ignore[arg-type]
                     token=row.token,
                     ordinal=row.ordinal,
-                    mention_kind=None,
+                    mention_kind=_kind_of_token(row.syntax, row.token),
                     start=0,
                     end=0,
                     anchor=None,

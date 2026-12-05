@@ -1,6 +1,6 @@
 # ADR-0073: What a person writes in a body is a link, and the graph reads it without guessing
 
-Status: Proposed (2026-11-23)
+Status: Proposed (2026-11-23); revised by ADR-0096 (2026-12-05): the written form is `@<code>`, projected as syntax `at`
 Relates to: ADR-0038 (the UUID-prefix chip; this record reopens its
 deferred item #F), ADR-0039 (the decomposition pipeline, whose existence
 was the condition #F waited for), ADR-0040 (the typed note link model,

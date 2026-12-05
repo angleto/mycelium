@@ -21,11 +21,14 @@ import {
 // grammar and what gets INSERTED: bodies written by the retired surface are
 // still stored, so a mismatch with what it inserted would leave two
 // spellings of the same reference in one workspace.
+const searched: [string, string | null][] = []
 vi.mock('../mentionSearch', () => ({
-  searchCandidates: async (q: string) =>
-    q === 'none'
-      ? []
-      : [{ kind: 'task', id: '0f9c6aaa-1111-2222-3333-444444444444', label: 'Fix ] the parser' }],
+  searchCandidates: async (q: string, only: string | null = null) => {
+    searched.push([q, only])
+    if (q === 'none') return []
+    if (only === 'user') return [{ kind: 'user', id: 'angeloleto', label: 'Angelo' }]
+    return [{ kind: 'task', id: '0f9c6aaa-1111-2222-3333-444444444444', label: 'Fix ] the parser' }]
+  },
   searchEntities: async () => [
     { kind: 'task', id: '91cf6aaa-1111-2222-3333-444444444444', label: 'Roadmap' },
   ],
@@ -48,10 +51,10 @@ afterEach(() => {
 })
 
 describe('the trigger grammar', () => {
-  it('matches what the user TYPES, not what gets inserted', () => {
-    // The `@` typeahead produces `[label](@task:id)`. A trigger keyed on the
-    // OUTPUT would only ever fire after the completion had happened.
+  it('matches what the user TYPES, with or without a type', () => {
     expect(MENTION_TRIGGER.test('scrivi @fi')).toBe(true)
+    expect(MENTION_TRIGGER.test('scrivi @task:fi')).toBe(true)
+    expect(MENTION_TRIGGER.test('scrivi (@note:')).toBe(true)
     expect(MENTION_TRIGGER.test('@fi')).toBe(true)
     expect(MENTION_TRIGGER.test('mail@example.com')).toBe(false)
     // A space ends it, so an unterminated `@` does not keep matching the
@@ -62,12 +65,19 @@ describe('the trigger grammar', () => {
   })
 })
 
-describe('what a completion inserts', () => {
-  it('escapes the label, so a title with a bracket stays a link', () => {
-    const c = mentionCompletion('task', '0f9c6aaa-1111-2222-3333-444444444444', 'Fix ] the parser')
-    expect(c.apply).toBe(
-      String.raw`[Fix \] the parser](@task:0f9c6aaa-1111-2222-3333-444444444444) `,
-    )
+describe('what a completion inserts (ADR-0096)', () => {
+  const ID = '0f9c6aaa-1111-2222-3333-444444444444'
+  it('the 8-digit code after the @, whatever the title holds', () => {
+    expect(mentionCompletion('task', ID, 'Fix ] the parser').apply).toBe('@0f9c6aaa ')
+    expect(mentionCompletion('note', ID, 'x').apply).toBe('@0f9c6aaa ')
+  })
+  it('keeps the type the writer typed', () => {
+    expect(mentionCompletion('task', ID, 'x', 'task').apply).toBe('@task:0f9c6aaa ')
+    expect(mentionCompletion('user', 'angeloleto', 'Angelo', 'user').apply).toBe('@user:angeloleto ')
+  })
+  it('a person by handle, a tag always typed', () => {
+    expect(mentionCompletion('user', 'angeloleto', 'Angelo').apply).toBe('@angeloleto ')
+    expect(mentionCompletion('tag', ID, 'design').apply).toBe('@tag:0f9c6aaa ')
   })
 })
 
@@ -77,9 +87,15 @@ describe('the mention source', () => {
     expect(res).not.toBeNull()
     // 'scrivi @fi' -> the `@` is at index 7.
     expect(res?.from).toBe(7)
-    expect(res?.options[0].apply).toBe(
-      String.raw`[Fix \] the parser](@task:0f9c6aaa-1111-2222-3333-444444444444) `,
-    )
+    expect(res?.options[0].apply).toBe('@0f9c6aaa ')
+  })
+
+  it('a typed @ searches only that type, opens without a query, and replaces from the @', async () => {
+    searched.length = 0
+    const res = await mentionSource(ctxFor('chiedi a @user:'))
+    expect(searched).toEqual([['', 'user']])
+    expect(res?.from).toBe(9)
+    expect(res?.options[0].apply).toBe('@user:angeloleto ')
   })
 
   it('stays quiet on a bare @ unless asked explicitly', async () => {
@@ -93,10 +109,10 @@ describe('the mention source', () => {
 })
 
 describe('the entity source', () => {
-  it('inserts the backticked 8-hex prefix, replacing from the [[', async () => {
+  it('inserts the @ reference, replacing from the [[', async () => {
     const res = await entitySource(ctxFor('vedi [[road'))
     expect(res?.from).toBe(5)
-    expect(res?.options[0].apply).toBe('`91cf6aaa` ')
+    expect(res?.options[0].apply).toBe('@91cf6aaa ')
   })
 })
 
@@ -157,10 +173,8 @@ describe('the popup actually opens', () => {
     // has not seen yet. Waiting it out here is part of the contract, not a
     // flake workaround.
     await new Promise((r) => setTimeout(r, 120))
-    // Accepting REPLACES from the trigger character, leaving the link.
+    // Accepting REPLACES from the trigger character, leaving the reference.
     expect(acceptCompletion(view)).toBe(true)
-    expect(view.state.sliceDoc()).toBe(
-      String.raw`scrivi [Fix \] the parser](@task:0f9c6aaa-1111-2222-3333-444444444444) `,
-    )
+    expect(view.state.sliceDoc()).toBe('scrivi @0f9c6aaa ')
   })
 })

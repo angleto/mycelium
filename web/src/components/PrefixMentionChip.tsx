@@ -44,32 +44,54 @@ function pickPrimary(matches: LookupMatch[]): LookupMatch | null {
   return task ?? matches[0]
 }
 
-export function PrefixMentionChip({ prefix }: { prefix: string }) {
+export function PrefixMentionChip({
+  prefix,
+  kind = null,
+  written,
+}: {
+  prefix: string
+  /** The type written in a typed `@` reference (ADR-0096): the lookup asks
+   *  only that kind, so `@task:x` never resolves to the note `x`. */
+  kind?: 'task' | 'note' | null
+  /** What to show while loading or when nothing matches: the reference as
+   *  written (`@7d101690`). Defaults to the bare prefix, the backtick form. */
+  written?: string
+}) {
   const { t } = useTranslation()
+  const opts = kind ? { ...RESOLVE_ID, kinds: [kind] as const } : RESOLVE_ID
   const [data, setData] = useState<LookupOut | null | undefined>(() =>
-    getCachedLookup(prefix, RESOLVE_ID) ?? undefined,
+    getCachedLookup(prefix, opts) ?? undefined,
   )
   useEffect(() => {
     if (data !== undefined) return
     let alive = true
-    void lookupPrefix(prefix, RESOLVE_ID).then((res) => {
+    void lookupPrefix(prefix, opts).then((res) => {
       if (alive) setData(res)
     })
     return () => {
       alive = false
     }
-  }, [prefix, data])
+    // ``opts`` is derived from ``kind``.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prefix, kind, data])
 
   if (data === undefined) {
     // Loading: render the bare prefix so the layout doesn't jump.
+    if (written !== undefined) return <span className="md-ref md-ref--pending">{written}</span>
     return <code className="md-prefix md-prefix--pending">{prefix}</code>
   }
   if (!data || data.matches.length === 0) {
+    // A reference written with `@` that names nothing stays the text that was
+    // written, marked as broken; a backticked code that names nothing is code.
+    if (written !== undefined) return <span className="md-ref md-ref--unresolved">{written}</span>
     return <code className="md-prefix md-prefix--unresolved">{prefix}</code>
   }
 
   const primary = pickPrimary(data.matches)
   if (!primary) {
+    // A reference written with `@` that names nothing stays the text that was
+    // written, marked as broken; a backticked code that names nothing is code.
+    if (written !== undefined) return <span className="md-ref md-ref--unresolved">{written}</span>
     return <code className="md-prefix md-prefix--unresolved">{prefix}</code>
   }
   const extras = data.matches.length - 1
