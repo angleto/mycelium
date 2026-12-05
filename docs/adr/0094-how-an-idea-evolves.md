@@ -233,11 +233,15 @@ come from three lines: `k = 3`.
   None of it needs an effort estimate, and the weight of `A` is calibrated on
   the person's judgements.
 - **Dominant ideas**: PageRank over the whole graph (notes, tasks, subtasks,
-  every relation including `related`), today and 30 days ago, with the ideas
-  rising fastest. It measures no evolution: it is a photograph of which ideas
-  the work currently rests on, to question them when they are poor. A new idea
-  that connects to mature ones and rises can come to supplant them, and is
-  seen rising before any supersede is written. Distinct from the keystone,
+  every relation including `related`), today and 30 days ago. One snapshot
+  measures the state of the network, how much each idea matters now: which
+  ideas the work rests on, to question them when they are poor. Evolution is
+  the difference between two snapshots, taken over the items present in both:
+  a new idea that connects to mature ones and rises can come to supplant them,
+  and is seen rising before any supersede is written. Items born inside the
+  window are ranked by the centrality they reach at birth, not by their rise,
+  which would only measure the birth (on the real corpus, 4 of the first 5
+  "rising" notes were born in the window). Distinct from the keystone,
   which is internal to one line. Most of the centrality comes from the work
   linked to a note, so it ranks investment, not quality.
 
@@ -284,7 +288,8 @@ hour after creation. Details and figures in note 8f161866 part 8.
 | Stages | 147 seed, 42 growing, 35 dormant, 15 mature, 1 transplanted (stored today: 236 seed) |
 | Kanban | 66 cards, 27.5% of the notes: 114 of 240 notes were written since November |
 | Fitness | `Φ > 0` for 1 note; 33 task roots closed with a result, one of them born from a note |
-| Dominant ideas | the ten most central notes date from May to July and rose 3 to 10% in 30 days; the fastest rising are from November |
+| Dominant ideas | the ten most central notes date from May to July and rose 3 to 10% in 30 days |
+| Centrality change over 30 days, 127 notes present in both snapshots | median by stage: growing +0.25, mature +0.16, seed +0.07, dormant +0.06; partly by construction, since the links that make a note growing also raise its centrality |
 
 The bridge is empty, as on the Humus chain, now across the whole workspace.
 The first implementation step is therefore the bridge, not the computation:
@@ -311,9 +316,10 @@ the first batch of point 5.
 ## Alternatives rejected
 
 - **Keep maturity as recency of edits (ADR-0029 D2).** Measured flat.
-- **Use PageRank, or a time-decayed PageRank, as the measure of evolution.**
-  Measured above: it ranks what is cited and cannot reach the newest item.
-  Kept for the keystone.
+- **Use one PageRank snapshot, or a time-decayed PageRank, as the measure of
+  evolution.** Measured above: a snapshot is the state of the network, it
+  ranks what is cited and cannot reach the newest item. Kept for the keystone,
+  and as the difference between two snapshots for the dominant ideas.
 - **Infer lineage or opposition from text similarity or search co-retrieval.**
   Similarity without a question or a purpose is the noise of task e4eb9104, it
   cannot see composition, and embeddings do not separate opposite statements.
