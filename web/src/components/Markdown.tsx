@@ -422,6 +422,27 @@ function makeComponents(parent?: ImageUploadParent, depth = 0): Components {
   // Unwrap the <pre> around a ```mermaid block so the diagram renders on
   // its own — a block-level <div>/<svg> can't be nested inside <pre>, and
   // the <pre> chrome (mono background, padding) would frame the graph.
+  // A written `@` reference (ADR-0096), as remarkEntityRefs marks it.
+  span({ node, children, ...rest }) {
+    const props = (node?.properties ?? {}) as Record<string, unknown>
+    const code = props.dataEntityRef
+    if (typeof code === 'string' && code) {
+      const kind = props.dataEntityKind
+      const written = codeText(children)
+      if (kind === 'tag') {
+        // Tags have no chip yet (task dd291bc6); the text stays as written.
+        return <span className="md-ref">{written}</span>
+      }
+      return (
+        <PrefixMentionChip
+          prefix={code}
+          kind={kind === 'task' || kind === 'note' ? kind : null}
+          written={written}
+        />
+      )
+    }
+    return <span {...rest}>{children}</span>
+  },
   // Every other code block keeps its normal <pre> wrapper.
   pre({ node, children, ...rest }) {
     const child = node?.children?.[0]

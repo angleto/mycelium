@@ -74,7 +74,9 @@ class BodyReferenceSource(UUIDPKMixin, OrgScopedMixin, Base):
 class BodyReference(UUIDPKMixin, OrgScopedMixin, Base):
     __tablename__ = "body_reference"
     __table_args__ = (
-        CheckConstraint("syntax IN ('mention', 'chip', 'bare')", name="ck_body_reference_syntax"),
+        CheckConstraint(
+            "syntax IN ('at', 'mention', 'chip', 'bare')", name="ck_body_reference_syntax"
+        ),
         CheckConstraint(
             "target_kind IS NULL OR target_kind IN ('note', 'task', 'tag')",
             name="ck_body_reference_target_kind",
@@ -103,7 +105,8 @@ class BodyReference(UUIDPKMixin, OrgScopedMixin, Base):
         nullable=False,
     )
     syntax: Mapped[str] = mapped_column(String(8), nullable=False)
-    token: Mapped[str] = mapped_column(String(36), nullable=False)
+    # A typed ``at`` token carries its kind: ``task:`` and a full UUID is 41.
+    token: Mapped[str] = mapped_column(String(48), nullable=False)
     ordinal: Mapped[int] = mapped_column(Integer, nullable=False)
     target_kind: Mapped[str | None] = mapped_column(String(8), nullable=True)
     target_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)

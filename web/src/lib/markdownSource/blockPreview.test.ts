@@ -297,6 +297,39 @@ describe('table cells render their inline markup', () => {
     _clearCacheForTest()
   })
 
+  it('an @ reference in a cell is the same chip, typed ones ask only their kind', async () => {
+    _clearCacheForTest()
+    const roadmap = {
+      kind: 'task' as const,
+      id: '91cf6aaa-0000-4000-8000-000000000001',
+      title: 'Roadmap',
+      state_name: 'todo',
+      is_terminal: false,
+      is_archived: false,
+      is_deleted: false,
+      route_url: '/tasks/91cf6aaa-0000-4000-8000-000000000001',
+    }
+    _seedCacheForTest('91cf6aaa', { prefix: '91cf6aaa', matches: [roadmap] }, RESOLVE_ID)
+    _seedCacheForTest(
+      '91cf6aaa',
+      { prefix: '91cf6aaa', matches: [] },
+      { ...RESOLVE_ID, kinds: ['note'] },
+    )
+    const src = 'prima\n\n| a | b |\n|---|---|\n| @91cf6aaa | @note:91cf6aaa |\n\ndopo\n'
+    const view = open(src)
+    putCaret(view, 0)
+    const table = await renderedTable(view)
+    await vi.waitFor(() => {
+      const chips = Array.from(table.querySelectorAll('[data-entity-prefix]')) as HTMLElement[]
+      expect(chips.map((c) => c.textContent)).toEqual(['@91cf6aaa', '@note:91cf6aaa'])
+      expect(chips[0].className).toContain('entity-ref--resolved')
+      expect(chips[1].getAttribute('data-entity-kind')).toBe('note')
+      expect(chips[1].className).not.toContain('entity-ref--resolved')
+    })
+    expect(view.state.sliceDoc()).toBe(src)
+    _clearCacheForTest()
+  })
+
   it('a script in a cell stays text', async () => {
     const src = '| a |\n|---|\n| <script>alert(1)</script> [x](javascript:alert(1)) |\n\nfine\n'
     const view = open(src)

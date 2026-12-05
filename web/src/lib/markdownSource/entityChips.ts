@@ -1,13 +1,17 @@
 import { syntaxTree } from '@codemirror/language'
+import type { SyntaxNode } from '@lezer/common'
 import { StateEffect, StateField, type EditorState, type Extension, type Range } from '@codemirror/state'
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate } from '@codemirror/view'
 import i18n from '../../i18n'
 import {
+  findAtRefs,
   getCachedLookup,
   isPrefixCandidate,
   lookupPrefix,
   RESOLVE_ID,
+  type AtKind,
   type LookupMatch,
+  type LookupOpts,
   type LookupOut,
 } from '../prefixLookup'
 
@@ -35,10 +39,60 @@ export type Resolution = {
   archived: boolean
 }
 
-/** One resolved prefix, pushed in when its lookup settles. */
-const setResolution = StateEffect.define<{ prefix: string; res: Resolution }>()
+/** One resolved reference, pushed in when its lookup settles. ``key`` is
+ *  :func:`hitKey`: the same prefix asked for one kind and for any kind are
+ *  two questions with two answers. */
+const setResolution = StateEffect.define<{ key: string; res: Resolution }>()
 
-export type Hit = { from: number; to: number; prefix: string }
+/**
+ * One reference in the source. ``syntax`` is how it was written: ``at`` for
+ * the `@` form of ADR-0096 (``from``/``to`` include the `@` and any type),
+ * ``chip`` for the backticked code of ADR-0038, read until the migration of
+ * task 17013870 rewrites it. ``kind`` is the type written in a typed `@`
+ * reference, which is then the only kind the lookup asks.
+ */
+export type Hit = {
+  from: number
+  to: number
+  prefix: string
+  syntax: 'at' | 'chip'
+  kind: AtKind | null
+}
+
+/** The resolution key of a hit, and the lookup it stands for. */
+export function hitKey(h: Pick<Hit, 'prefix' | 'kind'>): string {
+  return `${h.kind ?? ''}:${h.prefix}`
+}
+
+export function hitLookupOpts(kind: AtKind | null): LookupOpts {
+  return kind === 'task' || kind === 'note' ? { ...RESOLVE_ID, kinds: [kind] } : RESOLVE_ID
+}
+
+/** Syntax nodes whose text is not prose: an `@` inside one is not a
+ *  reference. The same set the read view treats as opaque
+ *  (lib/remarkEntityRefs.ts) and the server skips (reference_extract.py). */
+const NOT_PROSE = new Set([
+  'InlineCode',
+  'FencedCode',
+  'CodeBlock',
+  'InlineMath',
+  'MathBlock',
+  'Link',
+  'Image',
+  'URL',
+  'Autolink',
+  'HTMLTag',
+  'HTMLBlock',
+  'Comment',
+  'LinkReference',
+])
+
+function inProse(state: EditorState, pos: number): boolean {
+  for (let n: SyntaxNode | null = syntaxTree(state).resolveInner(pos, 1); n; n = n.parent) {
+    if (NOT_PROSE.has(n.name)) return false
+  }
+  return true
+}
 
 /**
  * Every inline code span whose content is a resolvable prefix.
@@ -81,9 +135,22 @@ export function collectHits(state: EditorState): Hit[] {
         from: from + lead,
         to: from + lead + trimmed.length,
         prefix: trimmed.toLowerCase(),
+        syntax: 'chip',
+        kind: null,
       })
     },
   })
+  // The `@` form, line by line: the boundaries are findAtRefs's, and
+  // whether the `@` sits in prose is the syntax tree's.
+  for (let i = 1; i <= doc.lines; i++) {
+    const line = doc.line(i)
+    for (const r of findAtRefs(line.text)) {
+      const from = line.from + r.start
+      if (!inProse(state, from)) continue
+      hits.push({ from, to: line.from + r.end, prefix: r.code, syntax: 'at', kind: r.kind })
+    }
+  }
+  hits.sort((a, b) => a.from - b.from)
   return hits
 }
 
@@ -135,13 +202,13 @@ export function chipLook(prefix: string, r: Resolution | undefined): { cls: stri
 function build(hits: Hit[], resolved: Map<string, Resolution>): DecorationSet {
   const out: Range<Decoration>[] = []
   for (const h of hits) {
-    const { cls, title } = chipLook(h.prefix, resolved.get(h.prefix))
-    out.push(
-      Decoration.mark({
-        class: cls,
-        attributes: { title, 'data-entity-prefix': h.prefix },
-      }).range(h.from, h.to),
-    )
+    // A tag has no chip yet (task dd291bc6): `/lookup` resolves tasks and
+    // notes, and a tag reference is read (the agreement test) but not drawn.
+    if (h.kind === 'tag') continue
+    const { cls, title } = chipLook(h.prefix, resolved.get(hitKey(h)))
+    const attributes: Record<string, string> = { title, 'data-entity-prefix': h.prefix }
+    if (h.kind) attributes['data-entity-kind'] = h.kind
+    out.push(Decoration.mark({ class: cls, attributes }).range(h.from, h.to))
   }
   return Decoration.set(out, true)
 }
@@ -163,7 +230,7 @@ const chipField = StateField.define<ChipState>({
         resolved = new Map(resolved)
         touched = true
       }
-      resolved.set(e.value.prefix, e.value.res)
+      resolved.set(e.value.key, e.value.res)
     }
     if (!tr.docChanged && !touched) return value
     // Re-scan only when the text changed. A resolution arriving does not
@@ -196,28 +263,31 @@ const resolverPump = ViewPlugin.fromClass(
       const st = this.view.state.field(chipField, false)
       if (!st) return
       for (const h of st.hits) {
-        if (this.requested.has(h.prefix) || st.resolved.has(h.prefix)) continue
-        this.requested.add(h.prefix)
+        if (h.kind === 'tag') continue
+        const key = hitKey(h)
+        if (this.requested.has(key) || st.resolved.has(key)) continue
+        this.requested.add(key)
         const deliver = (res: LookupOut | null) => {
           // The view may be gone by the time a lookup answers; dispatching
           // into a destroyed view throws.
           try {
             this.view.dispatch({
-              effects: setResolution.of({ prefix: h.prefix, res: resolutionFromLookup(res) }),
+              effects: setResolution.of({ key, res: resolutionFromLookup(res) }),
             })
           } catch {
             // The editor was destroyed mid-flight. Nothing to update.
           }
         }
-        const cached = getCachedLookup(h.prefix, RESOLVE_ID)
+        const opts = hitLookupOpts(h.kind)
+        const cached = getCachedLookup(h.prefix, opts)
         if (cached) deliver(cached)
-        else void lookupPrefix(h.prefix, RESOLVE_ID).then(deliver).catch(() => {})
+        else void lookupPrefix(h.prefix, opts).then(deliver).catch(() => {})
       }
     }
   },
 )
 
-/** Clickable chips for backticked UUID prefixes. Presentational: it adds
+/** Clickable chips for written references, `@` and backticked. Presentational: it adds
  *  decorations and never dispatches a document change. */
 export function entityChips(): Extension {
   return [chipField, resolverPump]

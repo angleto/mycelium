@@ -9,27 +9,41 @@ import { Mermaid } from '../../components/Mermaid'
 import { AttachmentImage } from './AttachmentImage'
 import type { ImageUploadParent } from '../imageUpload'
 import { readViewRehypePlugins, readViewRemarkPlugins } from '../readViewPlugins'
-import { getCachedLookup, isPrefixCandidate, lookupPrefix, RESOLVE_ID } from '../prefixLookup'
-import { chipLook, resolutionFromLookup, type Resolution } from './entityChips'
+import { getCachedLookup, isPrefixCandidate, lookupPrefix, type AtKind } from '../prefixLookup'
+import { chipLook, hitLookupOpts, resolutionFromLookup, type Resolution } from './entityChips'
 
 /**
- * A backticked id inside a table cell, as the chip the editor draws for the
- * same id in a paragraph.
+ * A reference inside a table cell, as the chip the editor draws for the same
+ * reference in a paragraph: the `@` form (ADR-0096), written as it was, or a
+ * backticked code until the migration of task 17013870.
  *
- * Same element, same classes, same `data-entity-prefix` attribute as the
- * entityChips decoration (`chipLook` is shared), so the one capture-phase
- * interceptor in AppShell resolves and routes the click. The widget's React
- * root has no router of its own; it does not need one.
+ * Same element kind as the entityChips decoration, same classes (`chipLook`
+ * is shared), same `data-entity-prefix` and `data-entity-kind` attributes, so
+ * the one capture-phase interceptor in AppShell resolves and routes the
+ * click. The widget's React root has no router of its own; it does not need
+ * one.
  */
-function TableEntityRef({ prefix }: { prefix: string }) {
+function TableEntityRef({
+  prefix,
+  kind = null,
+  written,
+  as = 'span',
+}: {
+  prefix: string
+  kind?: AtKind | null
+  written: string
+  /** `code` for a backticked code, which is code to the eye too. */
+  as?: 'span' | 'code'
+}) {
+  const opts = hitLookupOpts(kind)
   const [res, setRes] = useState<Resolution | undefined>(() => {
-    const cached = getCachedLookup(prefix, RESOLVE_ID)
+    const cached = getCachedLookup(prefix, opts)
     return cached === undefined ? undefined : resolutionFromLookup(cached)
   })
   useEffect(() => {
     if (res !== undefined) return
     let alive = true
-    void lookupPrefix(prefix, RESOLVE_ID)
+    void lookupPrefix(prefix, opts)
       .then((out) => {
         if (alive) setRes(resolutionFromLookup(out))
       })
@@ -39,9 +53,13 @@ function TableEntityRef({ prefix }: { prefix: string }) {
     return () => {
       alive = false
     }
-  }, [prefix, res])
+    // ``opts`` is derived from ``kind``.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prefix, kind, res])
   const { cls, title } = chipLook(prefix, res)
-  return createElement('code', { className: cls, title, 'data-entity-prefix': prefix }, prefix)
+  const attrs: Record<string, string> = { className: cls, title, 'data-entity-prefix': prefix }
+  if (kind) attrs['data-entity-kind'] = kind
+  return createElement(as, attrs, written)
 }
 
 const tableComponents: Components = {
@@ -54,9 +72,26 @@ const tableComponents: Components = {
   // resolvable prefix becomes a chip, anything else stays code.
   code({ className, children }) {
     if (!className && typeof children === 'string' && isPrefixCandidate(children.trim())) {
-      return createElement(TableEntityRef, { prefix: children.trim().toLowerCase() })
+      const prefix = children.trim().toLowerCase()
+      return createElement(TableEntityRef, { prefix, written: prefix, as: 'code' })
     }
     return createElement('code', { className }, children)
+  },
+  // A written `@` reference, as remarkEntityRefs marks it.
+  span({ node, children, ...rest }) {
+    const props = (node?.properties ?? {}) as Record<string, unknown>
+    const code = props.dataEntityRef
+    const kind = props.dataEntityKind
+    if (typeof code === 'string' && code && kind !== 'tag') {
+      const written = typeof children === 'string' ? children : String(children ?? '')
+      return createElement(TableEntityRef, {
+        prefix: code,
+        kind: kind === 'task' || kind === 'note' ? kind : null,
+        written,
+      })
+    }
+    // Every other span (KaTeX draws formulas out of them) keeps its props.
+    return createElement('span', rest, children)
   },
 }
 

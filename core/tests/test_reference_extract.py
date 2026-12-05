@@ -37,7 +37,7 @@ def test_corpus(case: dict[str, Any]) -> None:
 
 def test_corpus_covers_every_syntax() -> None:
     syntaxes = {row[0] for case in _cases() for row in case["expected"]}
-    assert syntaxes == {"mention", "chip", "bare"}
+    assert syntaxes == {"at", "mention", "chip", "bare"}
 
 
 @pytest.mark.parametrize("case", _cases(), ids=lambda c: c["name"])
@@ -76,3 +76,14 @@ def test_editing_around_a_reference_keeps_its_identity() -> None:
     assert [(r.syntax, r.token, r.ordinal) for r in before] == [
         (r.syntax, r.token, r.ordinal) for r in after
     ]
+
+
+def test_at_offsets_include_the_sign() -> None:
+    body = "Fatto (@task:91cf6aaa), poi @abcd1234."
+    spans = [body[r.start : r.end] for r in extract_references(body)]
+    assert spans == ["@task:91cf6aaa", "@abcd1234"]
+
+
+def test_typed_at_carries_its_kind() -> None:
+    (ref,) = extract_references("See @note:91cf6aaa.")
+    assert (ref.syntax, ref.token, ref.mention_kind) == ("at", "note:91cf6aaa", "note")

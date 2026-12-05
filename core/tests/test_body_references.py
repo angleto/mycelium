@@ -1013,3 +1013,65 @@ async def test_a_written_reference_from_the_bin_is_not_an_edge(
         )
     assert graph._pair_key(citing, target) not in await _weights(w)  # pyright: ignore[reportPrivateUsage]
     assert await _local(w, target) == {}
+
+
+# ---------------------------------------------------------------- @ (ADR-0096)
+
+
+async def _rows(w: W) -> list[tuple[str, str, str, str | None, uuid.UUID | None]]:
+    async with tenant_session(str(w.org), str(w.user)) as s:
+        rows = (
+            (await s.execute(select(BodyReference).where(BodyReference.org_id == w.org)))
+            .scalars()
+            .all()
+        )
+    return sorted((r.syntax, r.token, r.status, r.target_kind, r.target_id) for r in rows)  # type: ignore[return-value]
+
+
+async def test_an_at_reference_resolves_to_a_task_or_a_note() -> None:
+    w = await _ws()
+    note = await _note(w)
+    task = await _task(w)
+    n8 = str(note)[:8]
+    await _note(w, text=f"see @{n8} and @{task}", title="Cites")
+    assert await _rows(w) == sorted(
+        [
+            ("at", n8, "resolved", "note", note),
+            ("at", str(task), "resolved", "task", task),
+        ]
+    )
+    assert [b.syntax for b in await _backlinks(w, "note", note)] == ["at"]
+
+
+async def test_a_typed_at_reference_names_only_its_kind() -> None:
+    w = await _ws()
+    note = await _note(w)
+    n8 = str(note)[:8]
+    await _note(w, text=f"right @note:{n8}, wrong @task:{n8}", title="Cites")
+    assert await _rows(w) == sorted(
+        [
+            ("at", f"note:{n8}", "resolved", "note", note),
+            ("at", f"task:{n8}", "dangling", None, None),
+        ]
+    )
+
+
+async def test_an_at_reference_that_names_nothing_is_dangling_whatever_its_shape() -> None:
+    w = await _ws()
+    # A decimal code in backticks is not recorded (it is likelier a number);
+    # written after an @ it was written as a reference, and is.
+    await _note(w, text="see @12345678 and `12345678`", title="Cites")
+    assert await _rows(w) == [("at", "12345678", "dangling", None, None)]
+
+
+async def test_a_dangling_at_reference_resolves_when_its_target_appears() -> None:
+    w = await _ws()
+    code = uuid.uuid4().hex[:7] + "a"
+    nid = await _note(w, text=f"see @{code}", title="Cites")
+    assert await _rows(w) == [("at", code, "dangling", None, None)]
+    target = uuid.UUID(code + str(uuid.uuid4())[8:])
+    await _note_with_id(w, nid, target, "Now exists")
+    async with tenant_session(str(w.org), str(w.user)) as s:
+        changed, _ = await br.recheck_dangling(s, org_id=w.org, limit=10)
+    assert changed == 1
+    assert await _rows(w) == [("at", code, "resolved", "note", target)]

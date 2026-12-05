@@ -11,7 +11,8 @@ import { parseMentionHref } from '../mentions'
 // a body they read differently fails this test rather than drifting.
 //
 // Bare codes are not decorated by the editor (only the server reads them, on
-// the old normaliser's gate), so this side checks chips and mentions.
+// the old normaliser's gate), so this side checks `@` references (ADR-0096),
+// chips and mentions.
 
 type Expected = [string, string, number] | [string, string, number, string]
 type Case = { name: string; body: string; expected: Expected[] }
@@ -34,7 +35,8 @@ function recognised(body: string): Expected[] {
   const state = stateFor(body)
   const found: { at: number; mention: boolean; ref: Expected }[] = []
   for (const h of collectHits(state)) {
-    found.push({ at: h.from, mention: false, ref: ['chip', h.prefix, 0] })
+    const token = h.syntax === 'at' && h.kind ? `${h.kind}:${h.prefix}` : h.prefix
+    found.push({ at: h.from, mention: false, ref: [h.syntax, token, 0] })
   }
   syntaxTree(state).iterate({
     enter: (node) => {

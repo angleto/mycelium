@@ -44,11 +44,19 @@ body cannot inject markup.
 
 | you write | you get |
 | --- | --- |
-| `` `91cf6aaa` `` | clickable chip for a task/note whose id starts with those hex digits (ADR-0038) |
-| `[label](@task:<uuid>)`, `@note:`, `@tag:` | in-app link chip |
+| `@91cf6aaa` | the chip of the task or note whose id starts with those 8 hex digits; a longer id (more UUID groups, up to the full UUID) works too (ADR-0096) |
+| `@task:91cf6aaa`, `@note:91cf6aaa`, `@tag:91cf6aaa` | the same, naming only that kind: an id of another kind is a broken reference, shown as written with a wavy underline |
+| `@angeloleto`, `@user:angeloleto` | a person or an agent, by handle (no chip yet) |
+| `` `91cf6aaa` ``, `[label](@task:<uuid>)` | the older forms (ADR-0038, ADR-0073), still read until the stored bodies are rewritten to `@` (task 17013870); do not write them |
 | `![name](/attachments/<id>/download)` | the attachment inline: image, audio, video, or text preview |
 | `![alt](file.png)` | same, resolved by filename against the note's or task's own attachments |
 | ` ```mermaid ` | live diagram, in the reader and in the editor |
+
+Only the `@` form is a reference. A bare id (`7d101690`) is text and a
+backticked one is code: that is what a pasted commit hash or a log line has to
+stay. Inside code, a link, a URL or an address (`x@7d101690.com`) the `@` is
+not read either. An `@` with a type Mycelium does not know (`@foo:7d101690`)
+stays text.
 
 ## Verbatim bodies: the storage guarantee
 
@@ -248,10 +256,12 @@ the key keeps its usual meaning outside a table.
 
 ### Typeaheads and pasting
 
-`@` followed by a title searches this workspace's tasks, notes and tags and
-inserts `[label](@kind:uuid)`. `[[` followed by a title, or by an 8-character
-id prefix, inserts the backticked chip (`` `91cf6aaa` ``). Both escape the
-label they wrap.
+`@` followed by a title (or an id) searches this workspace's tasks, notes
+and people and inserts `@91cf6aaa`, or `@handle` for a person. Typing a type
+first restricts the search to it and keeps it in what is inserted:
+`@task:roadmap` offers only tasks and inserts `@task:91cf6aaa`; `@tag:` is
+the way to cite a tag, which an untyped reference cannot name. `[[` followed
+by a title or an id inserts `@91cf6aaa` as well.
 
 Pasting markdown source works: the document IS the text, so a reference, a
 table or a whole document lands as itself. (The visual editor took a pasted

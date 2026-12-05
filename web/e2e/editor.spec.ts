@@ -260,10 +260,9 @@ test('a markdown-source edit is what gets saved, byte for byte', async ({ page }
   expect(bodies.at(-1)).toBe(VERBATIM.slice(0, at) + 'X' + VERBATIM.slice(at))
 })
 
-test('the @ typeahead inserts a mention link in markdown mode', async ({ page }) => {
-  // The trigger has to match what the user TYPES (`@` + a title), not the
-  // `@note:<uuid>` the completion produces -- a source keyed on the output
-  // would never fire.
+test('the @ typeahead inserts an @ reference in markdown mode', async ({ page }) => {
+  // The trigger matches what the user TYPES (`@` + a title); the completion
+  // replaces it with the written reference of ADR-0096, `@<8 hex>`.
   await login(page)
   await openFreshNoteEditor(page)
   await awaitSourceEditor(page)
@@ -280,5 +279,5 @@ test('the @ typeahead inserts a mention link in markdown mode', async ({ page })
   await page.keyboard.press('Enter')
 
   const back = await readSource(page)
-  expect(back).toMatch(/\]\(@(note|task):[0-9a-f-]{36}\) $/)
+  expect(back).toMatch(/(^|\s)@[0-9a-f]{8} $/)
 })
