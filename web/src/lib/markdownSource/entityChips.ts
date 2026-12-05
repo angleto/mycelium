@@ -26,7 +26,7 @@ import {
 // the router to bind: one interceptor, no per-editor wiring. It is the only
 // target that interceptor has left.
 
-type Resolution = {
+export type Resolution = {
   state: 'loading' | 'resolved' | 'closed' | 'unresolved'
   title: string | null
   /** On the archive shelf. Orthogonal to ``state``: an archived entity
@@ -87,7 +87,7 @@ export function collectHits(state: EditorState): Hit[] {
   return hits
 }
 
-function resolutionFromLookup(res: LookupOut | null): Resolution {
+export function resolutionFromLookup(res: LookupOut | null): Resolution {
   if (!res || res.matches.length === 0) {
     return { state: 'unresolved', title: null, archived: false }
   }
@@ -100,33 +100,45 @@ function resolutionFromLookup(res: LookupOut | null): Resolution {
   }
 }
 
+/**
+ * How a prefix chip looks: its classes and its hover title.
+ *
+ * Shared by the decoration over the source (below) and by the table widget,
+ * which draws cells outside the source and so cannot be decorated. One
+ * function, so a chip inside a table and one in a paragraph cannot drift
+ * apart in what "closed" or "archived" looks like.
+ */
+export function chipLook(prefix: string, r: Resolution | undefined): { cls: string; title: string } {
+  const cls = ['entity-ref']
+  let title = prefix
+  if (!r || r.state === 'loading') {
+    cls.push('entity-ref--loading')
+  } else if (r.state === 'unresolved') {
+    cls.push('entity-ref--unresolved')
+  } else {
+    cls.push('entity-ref--resolved')
+    if (r.state === 'closed') cls.push('entity-ref--closed')
+    if (r.title) title = r.title
+    if (r.archived) {
+      cls.push('entity-ref--archived')
+      // The i18next instance directly, not the React hook: this runs
+      // inside a CodeMirror state field. The tooltip is built when the
+      // resolution arrives, so a language switch reaches it at the next
+      // document change -- acceptable for a hover label, and the reason
+      // the visible signal is the class and not this string.
+      title = `${title} (${i18n.t('common.archived')})`
+    }
+  }
+  return { cls: cls.join(' '), title }
+}
+
 function build(hits: Hit[], resolved: Map<string, Resolution>): DecorationSet {
   const out: Range<Decoration>[] = []
   for (const h of hits) {
-    const r = resolved.get(h.prefix)
-    const cls = ['entity-ref']
-    let title = h.prefix
-    if (!r || r.state === 'loading') {
-      cls.push('entity-ref--loading')
-    } else if (r.state === 'unresolved') {
-      cls.push('entity-ref--unresolved')
-    } else {
-      cls.push('entity-ref--resolved')
-      if (r.state === 'closed') cls.push('entity-ref--closed')
-      if (r.title) title = r.title
-      if (r.archived) {
-        cls.push('entity-ref--archived')
-        // The i18next instance directly, not the React hook: this runs
-        // inside a CodeMirror state field. The tooltip is built when the
-        // resolution arrives, so a language switch reaches it at the next
-        // document change -- acceptable for a hover label, and the reason
-        // the visible signal is the class and not this string.
-        title = `${title} (${i18n.t('common.archived')})`
-      }
-    }
+    const { cls, title } = chipLook(h.prefix, resolved.get(h.prefix))
     out.push(
       Decoration.mark({
-        class: cls.join(' '),
+        class: cls,
         attributes: { title, 'data-entity-prefix': h.prefix },
       }).range(h.from, h.to),
     )
