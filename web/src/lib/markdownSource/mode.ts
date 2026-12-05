@@ -2,6 +2,7 @@ import { Compartment, type Extension } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
 import { blockPreview } from './blockPreview'
 import { inlineMathPreview } from './inlineMathPreview'
+import { entityRefWidgets } from './entityRefWidgets'
 import { livePreview } from './livePreview'
 import { sourceTheme, visualTheme } from './theme'
 import type { ImageUploadParent } from '../imageUpload'
@@ -49,6 +50,7 @@ export function presentationFor(mode: MarkdownMode, opts: PresentationOptions = 
     livePreview({ getParent: opts.getParent }),
     blockPreview(),
     inlineMathPreview(),
+    entityRefWidgets(),
     visualTheme,
   ]
 }

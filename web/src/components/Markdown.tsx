@@ -1,22 +1,16 @@
 import Markdown from 'react-markdown'
 import type { Components } from 'react-markdown'
-import { Link } from 'react-router-dom'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import 'katex/dist/katex.min.css'
-import { parseMentionHref, routeForMention, type MentionKind } from '../lib/mentions'
+import { parseMentionHref } from '../lib/mentions'
 import { useAttachmentMedia } from '../lib/useAuthBlobUrl'
 import { attachmentKind, isMarkdown } from '../lib/attachmentKind'
 import { isAttachmentRef, openAttachmentByRef } from '../lib/attachmentRef'
 import type { ImageUploadParent } from '../lib/imageUpload'
-import {
-  fetchTaskMention,
-  getCachedTaskMention,
-  type TaskMentionInfo,
-} from '../lib/taskMentionCache'
 import { isPrefixCandidate } from '../lib/prefixLookup'
 import { readViewRehypePlugins, readViewRemarkPlugins } from '../lib/readViewPlugins'
-import { PrefixMentionChip } from './PrefixMentionChip'
+import { EntityRef } from './EntityRef'
 import { Mermaid } from './Mermaid'
 import { ViewableImage } from './ImageViewer'
 
@@ -302,50 +296,6 @@ function AttachmentLink({
   )
 }
 
-// Task mention chip: looks the task up so the label can carry the
-// task's current workflow state (in parens) and, when the state is
-// terminal, render strikethrough-gray. The lookup is cached
-// module-side so many references on one page collapse to one fetch.
-function TaskMentionChip({
-  id,
-  kind,
-  children,
-}: {
-  id: string
-  kind: MentionKind
-  children: ReactNode
-}) {
-  const [info, setInfo] = useState<TaskMentionInfo | null | undefined>(() =>
-    getCachedTaskMention(id),
-  )
-  useEffect(() => {
-    if (info !== undefined) return
-    let alive = true
-    void fetchTaskMention(id).then((res) => {
-      if (alive) setInfo(res)
-    })
-    return () => {
-      alive = false
-    }
-  }, [id, info])
-  const closed = info?.isTerminal === true
-  const cls =
-    'chip' +
-    (closed ? ' chip--task-closed' : '') +
-    (info && !closed && info.stateName ? ' chip--task-open' : '')
-  return (
-    <Link className={cls} to={routeForMention(kind, id)} title={info?.title ?? undefined}>
-      <span className="chip__label">{children}</span>
-      {info?.stateName && (
-        <span className="chip__state" aria-label={`state ${info.stateName}`}>
-          {' '}
-          ({info.stateName})
-        </span>
-      )}
-    </Link>
-  )
-}
-
 // A paragraph whose only meaningful child is a single image reference. Such
 // a `![]()` on its own line may render as a BLOCK media embed (an
 // audio/video/text <figure>), which must not be nested inside a <p>
@@ -372,18 +322,9 @@ function makeComponents(parent?: ImageUploadParent, depth = 0): Components {
   a({ href, children }) {
     const m = href ? parseMentionHref(href) : null
     if (m) {
-      if (m.kind === 'task') {
-        return (
-          <TaskMentionChip id={m.id} kind={m.kind}>
-            {children}
-          </TaskMentionChip>
-        )
-      }
-      return (
-        <Link className="chip" to={routeForMention(m.kind, m.id)}>
-          {children}
-        </Link>
-      )
+      // A mention link (ADR-0073), the same chip as `@<code>`; its label is
+      // what shows until the entity resolves, then the live title does.
+      return <EntityRef code={m.id} kind={m.kind} written={codeText(children) || m.id.slice(0, 8)} />
     }
     if (isAttachmentRef(href, parent)) {
       return (
@@ -422,22 +363,29 @@ function makeComponents(parent?: ImageUploadParent, depth = 0): Components {
   // Unwrap the <pre> around a ```mermaid block so the diagram renders on
   // its own — a block-level <div>/<svg> can't be nested inside <pre>, and
   // the <pre> chrome (mono background, padding) would frame the graph.
-  // A written `@` reference (ADR-0096), as remarkEntityRefs marks it.
+  // A written `@` reference (ADR-0096) or a person, as remarkEntityRefs
+  // marks them: the one chip (EntityRef) every surface shows.
   span({ node, children, ...rest }) {
     const props = (node?.properties ?? {}) as Record<string, unknown>
     const code = props.dataEntityRef
     if (typeof code === 'string' && code) {
       const kind = props.dataEntityKind
-      const written = codeText(children)
-      if (kind === 'tag') {
-        // Tags have no chip yet (task dd291bc6); the text stays as written.
-        return <span className="md-ref">{written}</span>
-      }
       return (
-        <PrefixMentionChip
-          prefix={code}
-          kind={kind === 'task' || kind === 'note' ? kind : null}
-          written={written}
+        <EntityRef
+          code={code}
+          kind={kind === 'task' || kind === 'note' || kind === 'tag' ? kind : null}
+          written={codeText(children)}
+        />
+      )
+    }
+    const handle = props.dataEntityHandle
+    if (typeof handle === 'string' && handle) {
+      return (
+        <EntityRef
+          code={handle}
+          kind="user"
+          written={codeText(children)}
+          quiet={props.dataEntityTyped !== 'user'}
         />
       )
     }
@@ -462,7 +410,9 @@ function makeComponents(parent?: ImageUploadParent, depth = 0): Components {
       return <Mermaid code={codeText(children).replace(/\n$/, '')} openOnClick />
     }
     if (!className && typeof children === 'string' && isPrefixCandidate(children)) {
-      return <PrefixMentionChip prefix={children} />
+      // The backticked form of ADR-0038, read until task 17013870 rewrites
+      // it: code to the eye until it is known to name something.
+      return <EntityRef code={children.trim().toLowerCase()} written={children} fallback="code" />
     }
     return (
       <code className={className} {...rest}>

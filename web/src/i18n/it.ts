@@ -3,6 +3,25 @@ import type { Catalog } from './en'
 // Italian catalog. Same key shape as en (typed via Catalog).
 export const it: Catalog = {
   app: { title: 'Mycelium' },
+  eref: {
+    actions: 'Azioni su questo riferimento',
+    preview: 'Anteprima',
+    closePreview: "Chiudi l'anteprima",
+    copy: 'Copia il riferimento',
+    copied: 'Copiato',
+    copyFailed: 'Copia non riuscita',
+    open: 'Apri',
+    loading: 'Caricamento…',
+    project: 'Progetto',
+    noText: 'Ancora nessun testo.',
+    person: 'persona',
+    agent: 'agente',
+    tag: 'tag',
+    task: 'task',
+    note: 'nota',
+    broken: 'Riferimento rotto: non nomina niente in questo workspace',
+    others: 'altre {{count}} corrispondenze',
+  },
   sessions: {
     nav: 'Sessioni',
     title: 'Sessioni',

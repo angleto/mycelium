@@ -417,31 +417,39 @@ export function AppShell() {
   // platform admin is a separate axis (handled by the same chip).
   const canSwitchRole = (ws?.my_role ?? 'member') === 'owner'
 
-  // One capture-phase interceptor, for the one click target the browser
-  // would otherwise mishandle: a UUID-prefix chip (the entityChips
-  // decoration over the markdown source) carries a ``data-entity-prefix``
-  // attribute. Resolve it (the cache is warmed by the editor's resolver
-  // loop, so this is usually synchronous) and route to the entity, falling
-  // back to the /t/:prefix resolver route (a friendly 404 / disambiguator)
-  // when nothing is cached yet.
+  // One capture-phase interceptor for the click targets that are not router
+  // links because they cannot be: a written reference's chip (EntityRef,
+  // task dd291bc6) renders as a plain anchor in every root, including the
+  // editor's widgets, which have no router above them.
   //
-  // It used to carry three more branches: one for mention links, two for
-  // the shapes of attachment link. They were there because the
-  // document-model editor put plain <a> marks in the DOM with no React
-  // handler on them. That editor is gone and its replacement renders no
-  // anchors at all, so every link a reader can click now comes from
-  // MarkdownView, which turns its own mentions into router links and marks
-  // its own attachment links `md-att` with a preventDefault on them. The
-  // branches had nothing left to serve.
+  //   * `data-entity-route` -- a resolved chip: navigate in the app. A
+  //     Cmd/Ctrl/Shift click (and a middle click, which is not a `click`) is
+  //     left to the browser, which opens the anchor's `href` in a new tab.
+  //   * `data-entity-prefix` without a route -- the editor's source-mode
+  //     mark over a code that may not be resolved yet: resolve it (the cache
+  //     is warmed by the editor's resolver loop, so this is usually
+  //     synchronous) and route, falling back to the /t/:prefix resolver
+  //     route (a friendly 404 / disambiguator) when nothing is cached.
   //
-  // What keeps that true is the invariant asserted in Markdown.test.tsx: an
+  // Every other link a reader can click comes from MarkdownView, which marks
+  // its own attachment links `md-att` with a preventDefault on them. What
+  // keeps that true is the invariant asserted in Markdown.test.tsx: an
   // attachment href reaching the DOM without `md-att` navigates in the clear
   // and answers 401, because the route is bearer-authenticated. If that test
   // fails, the fix is the renderer, or a fallback back here -- never a
   // relaxed assertion.
   useEffect(() => {
     const onClick = (e: MouseEvent) => {
+      if (e.button !== 0 || e.defaultPrevented) return
       const target = e.target as HTMLElement | null
+      const routed = target?.closest('[data-entity-route]') as HTMLElement | null
+      const route = routed?.getAttribute('data-entity-route') ?? ''
+      if (route) {
+        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
+        e.preventDefault()
+        navigate(route)
+        return
+      }
       const chip = target?.closest('[data-entity-prefix]') as HTMLElement | null
       const prefix = chip?.getAttribute('data-entity-prefix') ?? ''
       if (!prefix) return

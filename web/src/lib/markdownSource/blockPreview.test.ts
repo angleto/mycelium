@@ -281,9 +281,13 @@ describe('table cells render their inline markup', () => {
     const chip = table.querySelector('[data-entity-prefix]') as HTMLElement | null
     expect(chip).not.toBeNull()
     expect(chip!.getAttribute('data-entity-prefix')).toBe('91cf6aaa')
-    expect(chip!.className).toContain('entity-ref--resolved')
-    expect(chip!.className).toContain('entity-ref--closed')
-    expect(chip!.title).toBe('Roadmap')
+    // The one chip (EntityRef): the live title and the state, a link to the
+    // entity, closed tasks struck through.
+    expect(chip!.tagName).toBe('A')
+    expect(chip!.getAttribute('href')).toBe('/tasks/91cf6aaa-0000-4000-8000-000000000001')
+    expect(chip!.className).toContain('chip--task-closed')
+    expect(chip!.textContent).toContain('Roadmap')
+    expect(chip!.textContent).toContain('(done)')
     // Plain code that is not an id stays code, with no chip attribute.
     const codes = Array.from(table.querySelectorAll('code')).filter(
       (el) => !el.hasAttribute('data-entity-prefix'),
@@ -320,11 +324,13 @@ describe('table cells render their inline markup', () => {
     putCaret(view, 0)
     const table = await renderedTable(view)
     await vi.waitFor(() => {
-      const chips = Array.from(table.querySelectorAll('[data-entity-prefix]')) as HTMLElement[]
-      expect(chips.map((c) => c.textContent)).toEqual(['@91cf6aaa', '@note:91cf6aaa'])
-      expect(chips[0].className).toContain('entity-ref--resolved')
-      expect(chips[1].getAttribute('data-entity-kind')).toBe('note')
-      expect(chips[1].className).not.toContain('entity-ref--resolved')
+      // The resolved one is the chip, with its title; the typed one names a
+      // note, finds none, and stays the text written, marked as broken.
+      const chip = table.querySelector('a[data-entity-prefix]') as HTMLElement | null
+      expect(chip?.textContent).toContain('Roadmap')
+      expect(chip?.getAttribute('data-entity-kind')).toBeNull()
+      const broken = table.querySelector('.md-ref--unresolved')
+      expect(broken?.textContent).toBe('@note:91cf6aaa')
     })
     expect(view.state.sliceDoc()).toBe(src)
     _clearCacheForTest()
