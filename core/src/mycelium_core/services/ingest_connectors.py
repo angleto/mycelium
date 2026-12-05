@@ -58,18 +58,22 @@ from mycelium_core.errors import ConflictError, NotFoundError, UnprocessableErro
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.ingest_connector import (
     IngestConnector,
+    IngestConnectorMode,
     IngestConnectorTag,
     IngestConnectorTagRole,
     IngestItem,
     IngestKind,
     IngestOutcome,
+    SyncInterval,
 )
+from mycelium_core.models.mcp_connection import McpConnection, McpConnectionStatus
 from mycelium_core.models.membership import Role
 from mycelium_core.models.note import Note, NoteKind
 from mycelium_core.models.tag import Tag, TagKind
 from mycelium_core.models.task import Task
 from mycelium_core.services import audit, note_parts, notes, tag_assignment, tasks
 from mycelium_core.services.rbac import require_role
+from mycelium_core.sources import get_adapter
 
 RAW_PREFIX = "mycelium_ck_"
 _RAW_ENTROPY_BYTES = 32
@@ -262,6 +266,7 @@ async def create(
         source=source,
         accepted_kinds=kinds,
         default_project_tag_id=default_project_tag_id,
+        mode=IngestConnectorMode.push.value,
         key_public_id=secrets.token_hex(_PUBLIC_ID_BYTES),
         key_hash=keyed_secret.digest(raw, domain=_KEY_DOMAIN),
         expires_at=await _resolve_expiry(session, ttl_days),
@@ -293,6 +298,92 @@ async def create(
         },
     )
     return MintResult(connector=row, raw=raw)
+
+
+async def create_pull(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    name: str,
+    adapter: str,
+    mcp_connection_id: uuid.UUID,
+    sync_interval: SyncInterval,
+    default_project_tag_id: uuid.UUID | None = None,
+    default_tag_ids: Sequence[uuid.UUID] = (),
+    unplaced_tag_ids: Sequence[uuid.UUID] = (),
+) -> IngestConnector:
+    """A member creates a connector that reads, through ``adapter``, from an
+    external source they connected (docs/adr/0097). It has no key: nobody
+    delivers to it. It writes as its creator, the connection's owner; the
+    connection is read under their own session, so a connection that is
+    someone else's is not found."""
+    await require_role(session, org_id, actor_id, Role.member)
+    if get_adapter(adapter) is None:
+        raise UnprocessableError(MessageCode.INGEST_ADAPTER_UNKNOWN, adapter=adapter)
+    conn = (
+        await session.execute(
+            select(McpConnection).where(
+                McpConnection.id == mcp_connection_id,
+                McpConnection.org_id == org_id,
+                McpConnection.owner_user_id == actor_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if conn is None or conn.status is not McpConnectionStatus.active:
+        raise UnprocessableError(MessageCode.INGEST_SOURCE_NOT_ACTIVE)
+    if default_project_tag_id is not None:
+        await _validate_project(
+            session, org_id=org_id, actor_id=actor_id, project_tag_id=default_project_tag_id
+        )
+    default_tags = await _validate_generic_tags(session, org_id=org_id, tag_ids=default_tag_ids)
+    unplaced_tags = await _validate_generic_tags(session, org_id=org_id, tag_ids=unplaced_tag_ids)
+    interval = SyncInterval(sync_interval)
+    row = IngestConnector(
+        org_id=org_id,
+        created_by=actor_id,
+        acting_user_id=actor_id,
+        name=name,
+        source=adapter,
+        accepted_kinds=[IngestKind.note.value],
+        default_project_tag_id=default_project_tag_id,
+        mode=IngestConnectorMode.pull.value,
+        adapter=adapter,
+        mcp_connection_id=conn.id,
+        sync_interval=interval.value,
+        # The first read happens now, whatever the interval: a person who
+        # just connected a source expects to see it arrive.
+        sync_requested_at=_now(),
+    )
+    session.add(row)
+    await session.flush()
+    await _replace_tags(
+        session, connector=row, role=IngestConnectorTagRole.default, tag_ids=default_tags
+    )
+    await _replace_tags(
+        session, connector=row, role=IngestConnectorTagRole.unplaced, tag_ids=unplaced_tags
+    )
+    await audit.log(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        entity="ingest_connector",
+        entity_id=row.id,
+        action="create",
+        diff={
+            "name": name,
+            "mode": row.mode,
+            "adapter": adapter,
+            "mcp_connection_id": str(conn.id),
+            "sync_interval": interval.value,
+            "default_project_tag_id": str(default_project_tag_id)
+            if default_project_tag_id
+            else None,
+            "default_tag_ids": [str(t) for t in default_tags],
+            "unplaced_tag_ids": [str(t) for t in unplaced_tags],
+        },
+    )
+    return row
 
 
 async def list_connectors(session: AsyncSession, *, org_id: uuid.UUID) -> list[IngestConnector]:
@@ -340,6 +431,7 @@ async def update(
     default_project_tag_id: uuid.UUID | None = UNCHANGED,
     default_tag_ids: Sequence[uuid.UUID] | None = None,
     unplaced_tag_ids: Sequence[uuid.UUID] | None = None,
+    sync_interval: SyncInterval | None = None,
 ) -> IngestConnector:
     """Edit the configuration. ``default_project_tag_id=None`` clears it;
     omitting it leaves it. A tag list replaces the stored one whole (``[]``
@@ -357,8 +449,18 @@ async def update(
         row.source = source
         diff["source"] = source
     if accepted_kinds is not None:
-        row.accepted_kinds = _normalize_kinds(accepted_kinds)
+        kinds = _normalize_kinds(accepted_kinds)
+        if row.mode == IngestConnectorMode.pull.value and kinds != [IngestKind.note.value]:
+            # A source adapter produces recordings, which become notes.
+            raise UnprocessableError(MessageCode.INGEST_PULL_NOTES_ONLY)
+        row.accepted_kinds = kinds
         diff["accepted_kinds"] = row.accepted_kinds
+    if sync_interval is not None:
+        if row.mode != IngestConnectorMode.pull.value:
+            raise UnprocessableError(MessageCode.INGEST_CONNECTOR_NOT_PULL)
+        row.sync_interval = SyncInterval(sync_interval).value
+        row.next_sync_at = next_sync_after(_now(), SyncInterval(sync_interval))
+        diff["sync_interval"] = row.sync_interval
     if default_project_tag_id is not UNCHANGED:
         if default_project_tag_id is not None:
             await _validate_project(
@@ -404,6 +506,9 @@ async def rotate(
     row = await get_manageable(session, org_id=org_id, actor_id=actor_id, connector_id=connector_id)
     if row.revoked_at is not None:
         raise ConflictError(MessageCode.INGEST_CONNECTOR_REVOKED)
+    if row.mode != IngestConnectorMode.push.value:
+        # A pull connector has no key: Mycelium reads, nobody delivers.
+        raise UnprocessableError(MessageCode.INGEST_CONNECTOR_NOT_PUSH)
     settings = get_settings()
     requested = (
         grace_seconds if grace_seconds is not None else settings.ingest_key_rotation_grace_seconds
@@ -719,6 +824,26 @@ async def _tags_at_creation(
     lists = (await tags_of(session, [connector.id])).get(connector.id, ConnectorTags())
     unplaced = lists.unplaced if delivery.project_tag_id is None else ()
     return _dedupe([*lists.default, *unplaced, *named_tags])
+
+
+async def tags_for_new_item(
+    session: AsyncSession, *, connector: IngestConnector, placed: bool
+) -> list[uuid.UUID]:
+    """The connector's tags for an item it creates now: the ``default`` list,
+    and the ``unplaced`` list too when nothing placed the item in a project.
+    The pull sync applies them the way a delivery does."""
+    lists = (await tags_of(session, [connector.id])).get(connector.id, ConnectorTags())
+    return _dedupe([*lists.default, *(() if placed else lists.unplaced)])
+
+
+def next_sync_after(now: datetime.datetime, interval: SyncInterval) -> datetime.datetime | None:
+    """When a pull connector reads its source on its own next. None: only on
+    request."""
+    if interval is SyncInterval.hourly:
+        return now + datetime.timedelta(hours=1)
+    if interval is SyncInterval.daily:
+        return now + datetime.timedelta(days=1)
+    return None
 
 
 async def _record(

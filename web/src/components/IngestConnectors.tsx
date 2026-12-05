@@ -12,11 +12,21 @@ import { TagPicker } from './TagPicker'
 // and tasks into this workspace with a key of its own. It writes as the person
 // who creates it. The key is shown once, at create and at rotate; the list only
 // ever shows its non-secret prefix.
+//
+// A pull connector (docs/adr/0097) has no key: Mycelium reads, through a
+// source adapter, from an external source the person connected (the panel
+// above, docs/adr/0095). Its row shows the last sync and a "Sync now".
 
 type Connector = components['schemas']['IngestConnectorOut']
 type ConnectorCreated = components['schemas']['IngestConnectorCreateOut']
 type Kind = components['schemas']['IngestKind']
 type Tag = components['schemas']['TagOut']
+type Mode = components['schemas']['IngestConnectorMode']
+type Interval = components['schemas']['SyncInterval']
+type Source = components['schemas']['McpConnectionOut']
+type Adapter = components['schemas']['SourceAdapterOut']
+
+const INTERVALS: Interval[] = ['hourly', 'daily', 'manual']
 
 const KINDS: Kind[] = ['note', 'task']
 
@@ -38,6 +48,15 @@ export function IngestConnectors() {
   const [loading, setLoading] = useState(true)
   const [err, setErr] = useState<string | null>(null)
   const [tick, setTick] = useState(0)
+
+  const [sources, setSources] = useState<Source[]>([])
+  const [adapters, setAdapters] = useState<Adapter[]>([])
+  const [mode, setMode] = useState<Mode>('push')
+  const [sourceId, setSourceId] = useState('')
+  const [adapter, setAdapter] = useState('')
+  const [syncInterval, setSyncInterval] = useState<Interval>('hourly')
+  // What "Sync now" answered, per connector, until the next reload shows it.
+  const [asked, setAsked] = useState<Record<string, 'queued' | 'running'>>({})
 
   const [showForm, setShowForm] = useState(false)
   // The connector whose tag lists are open for editing; one at a time.
@@ -61,10 +80,12 @@ export function IngestConnectors() {
     void (async () => {
       const h = workspaceHeader()
       try {
-        const [list, tags, generics] = await Promise.all([
+        const [list, tags, generics, conns, kinds] = await Promise.all([
           api.GET('/ingest-connectors', { params: { header: h } }),
           api.GET('/tags', { params: { header: h, query: { kind: 'project' } } }),
           api.GET('/tags', { params: { header: h, query: { kind: 'generic' } } }),
+          api.GET('/mcp-connections', { params: { header: h } }),
+          api.GET('/source-adapters', { params: { header: h } }),
         ])
         if (!active) return
         if (list.error) {
@@ -74,6 +95,8 @@ export function IngestConnectors() {
         }
         if (!tags.error) setProjects(tags.data ?? [])
         if (!generics.error) setGeneric(generics.data ?? [])
+        if (!conns.error) setSources((conns.data ?? []).filter((x) => x.status === 'active'))
+        if (!kinds.error) setAdapters(kinds.data ?? [])
       } catch (e) {
         // A request that never got an answer (network down, server gone)
         // rejects instead of returning an error body: say so, do not spin.
@@ -127,6 +150,10 @@ export function IngestConnectors() {
   async function onCreate(e: FormEvent) {
     e.preventDefault()
     setErr(null)
+    if (mode === 'pull') {
+      await onCreatePull()
+      return
+    }
     const body: components['schemas']['IngestConnectorCreateIn'] = {
       name,
       source,
@@ -151,6 +178,69 @@ export function IngestConnectors() {
     setProject('')
     setNewTags({ default_tag_ids: [], unplaced_tag_ids: [] })
     reload()
+  }
+
+  async function onCreatePull() {
+    const res = await settle(
+      api.POST('/ingest-connectors/pull', {
+        params: { header: workspaceHeader() },
+        body: {
+          name,
+          adapter: adapter || adapters[0]?.name || '',
+          mcp_connection_id: sourceId || sources[0]?.id || '',
+          sync_interval: syncInterval,
+          default_project_tag_id: project || null,
+          default_tag_ids: newTags.default_tag_ids,
+          unplaced_tag_ids: newTags.unplaced_tag_ids,
+        },
+      }),
+    )
+    if (!res) return
+    if (res.error) {
+      setErr(errMessage(res.error))
+      return
+    }
+    setShowForm(false)
+    setName('')
+    setProject('')
+    setNewTags({ default_tag_ids: [], unplaced_tag_ids: [] })
+    reload()
+  }
+
+  async function onSync(id: string) {
+    setErr(null)
+    const res = await settle(
+      api.POST('/ingest-connectors/{connector_id}/sync', {
+        params: { header: workspaceHeader(), path: { connector_id: id } },
+      }),
+    )
+    if (!res) return
+    if (res.error) {
+      setErr(errMessage(res.error))
+      return
+    }
+    const state = res.data?.state
+    if (state) setAsked((cur) => ({ ...cur, [id]: state }))
+  }
+
+  /** The pull connector's state, in one line: running, asked, or the last sync. */
+  function syncLine(c: Connector): string {
+    if (c.sync_running || asked[c.id] === 'running') return t('ingestConnectors.pull.syncing')
+    if (asked[c.id] === 'queued' || c.sync_requested_at) return t('ingestConnectors.pull.queued')
+    if (!c.last_sync_at || !c.last_sync_outcome) return t('ingestConnectors.pull.neverSynced')
+    const counts = c.last_sync_counts ?? {}
+    return [
+      t('ingestConnectors.pull.lastSync', {
+        when: new Date(c.last_sync_at).toLocaleString(),
+        outcome: t(`ingestConnectors.pull.outcome.${c.last_sync_outcome}`),
+      }),
+      t('ingestConnectors.pull.counts', {
+        created: counts.created ?? 0,
+        updated: counts.updated ?? 0,
+        unchanged: counts.unchanged ?? 0,
+        failed: counts.failed ?? 0,
+      }),
+    ].join(' · ')
   }
 
   async function onRotate(id: string) {
@@ -265,7 +355,7 @@ export function IngestConnectors() {
               <div className="ingest__head">
                 <strong>{c.name}</strong>
                 <span className="muted">{c.source}</span>
-                <code className="ingest__prefix">{c.prefix}</code>
+                {c.prefix && <code className="ingest__prefix">{c.prefix}</code>}
                 {c.revoked_at ? (
                   <em className="ingest__actions">{t('ingestConnectors.revoked')}</em>
                 ) : (
@@ -278,9 +368,15 @@ export function IngestConnectors() {
                     >
                       {editing === c.id ? t('ingestConnectors.doneTags') : t('ingestConnectors.editTags')}
                     </button>
-                    <button type="button" className="btn--sm" onClick={() => void onRotate(c.id)}>
-                      {t('ingestConnectors.rotate')}
-                    </button>
+                    {c.mode === 'pull' ? (
+                      <button type="button" className="btn--sm" onClick={() => void onSync(c.id)}>
+                        {t('ingestConnectors.pull.syncNow')}
+                      </button>
+                    ) : (
+                      <button type="button" className="btn--sm" onClick={() => void onRotate(c.id)}>
+                        {t('ingestConnectors.rotate')}
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="btn--sm btn--danger"
@@ -295,7 +391,13 @@ export function IngestConnectors() {
                 {c.accepted_kinds.map((k) => t(`ingestConnectors.kind.${k}`)).join(', ')} →{' '}
                 {projectName(c.default_project_tag_id)}
                 {' · '}
-                {t('ingestConnectors.expiresAt')}: {new Date(c.expires_at).toLocaleDateString()}
+                {c.expires_at ? (
+                  <>
+                    {t('ingestConnectors.expiresAt')}: {new Date(c.expires_at).toLocaleDateString()}
+                  </>
+                ) : (
+                  t(`ingestConnectors.pull.intervals.${c.sync_interval ?? 'manual'}`)
+                )}
                 {c.last_used_at && (
                   <>
                     {' · '}
@@ -303,6 +405,22 @@ export function IngestConnectors() {
                   </>
                 )}
               </p>
+              {c.mode === 'pull' && !c.revoked_at && (
+                <p className="ingest__meta muted">
+                  {syncLine(c)}
+                  {c.next_sync_at && (
+                    <>
+                      {' · '}
+                      {t('ingestConnectors.pull.nextSync', {
+                        when: new Date(c.next_sync_at).toLocaleString(),
+                      })}
+                    </>
+                  )}
+                </p>
+              )}
+              {c.mode === 'pull' && c.last_sync_error && !c.revoked_at && (
+                <p className="hint">{c.last_sync_error}</p>
+              )}
               {!c.revoked_at && (
                 <>
                   <div className="ingest__tags">
@@ -343,7 +461,7 @@ export function IngestConnectors() {
                       ),
                     )}
                   </div>
-                  <IngestOAuthGrants connectorId={c.id} />
+                  {c.mode !== 'pull' && <IngestOAuthGrants connectorId={c.id} />}
                 </>
               )}
             </li>
@@ -359,10 +477,67 @@ export function IngestConnectors() {
 
       {showForm && (
         <form onSubmit={(e) => void onCreate(e)}>
+          <fieldset className="field">
+            <legend>{t('ingestConnectors.pull.modeLabel')}</legend>
+            {(['push', 'pull'] as Mode[]).map((m) => (
+              <label key={m} className="row">
+                <input
+                  type="radio"
+                  name="ingest-mode"
+                  checked={mode === m}
+                  onChange={() => setMode(m)}
+                />
+                {t(m === 'push' ? 'ingestConnectors.pull.modePush' : 'ingestConnectors.pull.modePull')}
+              </label>
+            ))}
+          </fieldset>
           <label>
             {t('ingestConnectors.name')}
             <input required maxLength={120} value={name} onChange={(e) => setName(e.target.value)} />
           </label>
+          {mode === 'pull' ? (
+            <>
+              <p className="hint">{t('ingestConnectors.pull.pullHint')}</p>
+              {sources.length === 0 ? (
+                <p className="err">{t('ingestConnectors.pull.noConnection')}</p>
+              ) : (
+                <label>
+                  {t('ingestConnectors.pull.connection')}
+                  <select value={sourceId} onChange={(e) => setSourceId(e.target.value)}>
+                    {sources.map((x) => (
+                      <option key={x.id} value={x.id}>
+                        {x.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              <label>
+                {t('ingestConnectors.pull.adapter')}
+                <select value={adapter} onChange={(e) => setAdapter(e.target.value)}>
+                  {adapters.map((a) => (
+                    <option key={a.name} value={a.name}>
+                      {a.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                {t('ingestConnectors.pull.interval')}
+                <select
+                  value={syncInterval}
+                  onChange={(e) => setSyncInterval(e.target.value as Interval)}
+                >
+                  {INTERVALS.map((i) => (
+                    <option key={i} value={i}>
+                      {t(`ingestConnectors.pull.intervals.${i}`)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </>
+          ) : (
+            <>
           <label>
             {t('ingestConnectors.source')}
             <input
@@ -381,6 +556,8 @@ export function IngestConnectors() {
               </label>
             ))}
           </fieldset>
+            </>
+          )}
           <label>
             {t('ingestConnectors.defaultProject')}
             <select value={project} onChange={(e) => setProject(e.target.value)}>
@@ -407,7 +584,13 @@ export function IngestConnectors() {
             </div>
           ))}
           <p className="hint">{t('ingestConnectors.tags.hint')}</p>
-          <button type="submit" className="btn--sm" disabled={kinds.length === 0}>
+          <button
+            type="submit"
+            className="btn--sm"
+            disabled={
+              mode === 'pull' ? sources.length === 0 || adapters.length === 0 : kinds.length === 0
+            }
+          >
             {t('ingestConnectors.confirmCreate')}
           </button>{' '}
           <button type="button" className="btn--sm btn--ghost" onClick={() => setShowForm(false)}>
