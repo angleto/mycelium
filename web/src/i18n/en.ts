@@ -3186,6 +3186,7 @@ export const en = {
       noConnection: 'Connect a source under External sources first.',
       adapter: 'Service',
       interval: 'Reads on its own',
+      typeFromSpeakers: 'Tag each recording memo, call or meeting from how many people speak',
       intervals: {
         manual: 'never: only when you press Sync now',
         '15m': 'every 15 minutes',

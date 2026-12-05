@@ -393,6 +393,45 @@ async def test_no_type_tag_is_created_when_the_workspace_has_none() -> None:
     assert (await w.item("r1")).pull_state["type_tag"] == "memo"
 
 
+async def test_with_categorisation_off_no_type_tag_is_applied() -> None:
+    """The person turned automatic categorisation off: a call stays untagged
+    although the workspace has the tag, and nothing is recorded as applied,
+    so turning it back on tags the recordings read from then on."""
+    w = await _world()
+    async with w.session() as s:
+        await taxonomy.create_tag(
+            s, org_id=w.org, actor_id=w.user, kind=TagKind.generic, name="call"
+        )
+    row = await w.connector()
+    assert row.type_from_speakers is True
+    async with w.session() as s:
+        await connectors.update(
+            s,
+            org_id=w.org,
+            actor_id=w.user,
+            connector_id=w.connector_id,
+            expected_version=row.version,
+            type_from_speakers=False,
+        )
+    w.fake.add(FakeRecording("r1", "Call", T0, 1000, transcript=_talk(2), audio=None))
+    await w.sync()
+    note, _ = await w.note("r1")
+    async with w.session() as s:
+        names = (
+            (
+                await s.execute(
+                    select(Tag.name)
+                    .join(NoteTag, NoteTag.tag_id == Tag.id)
+                    .where(NoteTag.note_id == note.id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert "call" not in names
+    assert "type_tag" not in (await w.item("r1")).pull_state
+
+
 async def test_a_persons_edit_to_a_part_survives_a_resync() -> None:
     # Seen failing first with the part-version check removed: the summary
     # the person rewrote was overwritten by the source's new one.

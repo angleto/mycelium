@@ -313,6 +313,7 @@ async def create_pull(
     default_tag_ids: Sequence[uuid.UUID] = (),
     unplaced_tag_ids: Sequence[uuid.UUID] = (),
     takes_over_connector_id: uuid.UUID | None = None,
+    type_from_speakers: bool = True,
 ) -> IngestConnector:
     """A member creates a connector that reads, through ``adapter``, from an
     external source they connected (docs/adr/0097). It has no key: nobody
@@ -376,6 +377,7 @@ async def create_pull(
         mcp_connection_id=conn.id,
         sync_interval=interval.value,
         takes_over_connector_id=takes_over_connector_id,
+        type_from_speakers=type_from_speakers,
         # The first read happens now, whatever the interval: a person who
         # just connected a source expects to see it arrive.
         sync_requested_at=_now(),
@@ -401,6 +403,7 @@ async def create_pull(
             "adapter": adapter,
             "mcp_connection_id": str(conn.id),
             "sync_interval": interval.value,
+            "type_from_speakers": type_from_speakers,
             "default_project_tag_id": str(default_project_tag_id)
             if default_project_tag_id
             else None,
@@ -457,6 +460,7 @@ async def update(
     default_tag_ids: Sequence[uuid.UUID] | None = None,
     unplaced_tag_ids: Sequence[uuid.UUID] | None = None,
     sync_interval: SyncInterval | None = None,
+    type_from_speakers: bool | None = None,
 ) -> IngestConnector:
     """Edit the configuration. ``default_project_tag_id=None`` clears it;
     omitting it leaves it. A tag list replaces the stored one whole (``[]``
@@ -486,6 +490,11 @@ async def update(
         row.sync_interval = SyncInterval(sync_interval).value
         row.next_sync_at = next_sync_after(_now(), SyncInterval(sync_interval))
         diff["sync_interval"] = row.sync_interval
+    if type_from_speakers is not None:
+        if row.mode != IngestConnectorMode.pull.value:
+            raise UnprocessableError(MessageCode.INGEST_CONNECTOR_NOT_PULL)
+        row.type_from_speakers = type_from_speakers
+        diff["type_from_speakers"] = type_from_speakers
     if default_project_tag_id is not UNCHANGED:
         if default_project_tag_id is not None:
             await _validate_project(

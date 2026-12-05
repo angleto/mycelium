@@ -3174,6 +3174,7 @@ export const it: Catalog = {
       noConnection: 'Collega prima una fonte in Fonti esterne.',
       adapter: 'Servizio',
       interval: 'Legge da solo',
+      typeFromSpeakers: 'Etichetta ogni registrazione come memo, call o meeting dal numero di persone che parlano',
       intervals: {
         manual: 'mai: solo quando premi Sincronizza ora',
         '15m': 'ogni 15 minuti',

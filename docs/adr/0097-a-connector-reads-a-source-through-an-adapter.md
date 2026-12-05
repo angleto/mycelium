@@ -60,8 +60,9 @@ not documented and no account here exposes.
    a presigned URL is a credential.
 3. **A pull connector is an inbound connector in a second mode**
    (`ingest_connectors.mode = 'pull'`, migration 0053). It has no key; it has
-   an adapter, the acting person's connection, an interval (`manual`,
-   `hourly`, `daily`), the adapter's cursor and the last sync's time, outcome,
+   an adapter, the acting person's connection, an interval (`manual`, every
+   15 or 30 minutes, `hourly`, every 3, 6 or 12 hours, `daily`; migration
+   0055), the adapter's cursor and the last sync's time, outcome,
    counts and error. A CHECK makes each mode's shape exact. It writes as its
    person, the connection's owner (the connection is read under their
    session, so another person's is not found), with the actor kind
@@ -106,7 +107,11 @@ not documented and no account here exposes.
    `audio_ref`, with `audio_seconds` from the duration.
 8. **The type tag comes from the transcript**: one speaker `memo`, two `call`,
    three or more `meeting`, applied once, and only if the workspace has a
-   generic tag of that name. It is never created.
+   generic tag of that name. It is never created. The person can turn it off
+   per connector (`ingest_connectors.type_from_speakers`, on by default,
+   migration 0056); off, nothing is applied or recorded, so turning it back
+   on tags the recordings read from then on. The thresholds are not
+   configurable.
 9. **Switching from a zap is part of creating the pull connector.** The
    person names, as the connector it replaces, a live push connector of
    theirs in the same workspace that delivers notes

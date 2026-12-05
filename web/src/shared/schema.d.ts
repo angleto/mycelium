@@ -13443,6 +13443,8 @@ export interface components {
             /** Mcp Connection Id */
             mcp_connection_id?: string | null;
             sync_interval?: components["schemas"]["SyncInterval"] | null;
+            /** Type From Speakers */
+            type_from_speakers?: boolean | null;
             /** Next Sync At */
             next_sync_at?: string | null;
             /**
@@ -13524,6 +13526,8 @@ export interface components {
             /** Mcp Connection Id */
             mcp_connection_id?: string | null;
             sync_interval?: components["schemas"]["SyncInterval"] | null;
+            /** Type From Speakers */
+            type_from_speakers?: boolean | null;
             /** Next Sync At */
             next_sync_at?: string | null;
             /**
@@ -13570,6 +13574,8 @@ export interface components {
             /** Unplaced Tag Ids */
             unplaced_tag_ids?: string[] | null;
             sync_interval?: components["schemas"]["SyncInterval"] | null;
+            /** Type From Speakers */
+            type_from_speakers?: boolean | null;
         };
         /**
          * IngestDeliveryIn
@@ -13682,6 +13688,11 @@ export interface components {
             unplaced_tag_ids?: string[];
             /** Takes Over Connector Id */
             takes_over_connector_id?: string | null;
+            /**
+             * Type From Speakers
+             * @default true
+             */
+            type_from_speakers?: boolean;
         };
         /**
          * IngestSyncOut

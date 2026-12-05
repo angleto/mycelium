@@ -34,6 +34,7 @@ const pull = {
   adapter: 'plaud',
   mcp_connection_id: 'm-1',
   sync_interval: 'hourly',
+  type_from_speakers: true,
   next_sync_at: '2026-12-05T11:00:00Z',
   sync_running: false,
   sync_started_at: null,
@@ -125,6 +126,26 @@ function button(label: string): HTMLButtonElement | undefined {
 }
 
 describe('IngestConnectors pull connector', () => {
+  it('turns automatic categorisation off for a pull connector', async () => {
+    await act(async () => {
+      root.render(<IngestConnectors />)
+    })
+    await settle()
+    await act(async () => {
+      button(i18n.t('ingestConnectors.edit'))!.click()
+    })
+    const box = [...host.querySelectorAll<HTMLInputElement>('.ingest__item input[type=checkbox]')][0]!
+    expect(box.checked).toBe(true)
+    await act(async () => {
+      box.click()
+    })
+    await settle()
+    expect(PATCH).toHaveBeenCalledWith('/ingest-connectors/{connector_id}', {
+      params: { header: { 'X-Workspace-Id': 'ws-1' }, path: { connector_id: 'c-pull' } },
+      body: { expected_version: 3, type_from_speakers: false },
+    })
+  })
+
   it('edits how often a pull connector reads on its own, with the new presets', async () => {
     await act(async () => {
       root.render(<IngestConnectors />)
@@ -253,6 +274,7 @@ describe('IngestConnectors pull connector', () => {
       adapter: 'plaud',
       mcp_connection_id: 'm-1',
       sync_interval: 'hourly',
+      type_from_speakers: true,
     })
   })
 

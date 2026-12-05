@@ -22,6 +22,7 @@ from typing import Any
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -199,6 +200,11 @@ class IngestConnector(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin,
         nullable=True,
     )
     sync_interval: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    #: Tag a note memo, call or meeting from how many people speak
+    #: (docs/adr/0097, decision 8). On unless the person turns it off.
+    type_from_speakers: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("true"), default=True
+    )
     #: The adapter's own position in the source (opaque to the sync).
     sync_cursor: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     next_sync_at: Mapped[datetime.datetime | None] = mapped_column(
