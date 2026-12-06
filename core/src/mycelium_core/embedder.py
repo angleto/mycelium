@@ -29,6 +29,7 @@ import asyncio
 import enum
 import importlib.util
 import math
+import threading
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol, cast, runtime_checkable
@@ -110,6 +111,17 @@ def group_by_token_budget(texts: list[str], *, budget: int, window: int) -> list
     return out
 
 
+# How often a thread waiting for the encode slot looks whether its caller
+# has given up. Short against an encode (hundreds of ms), long against a
+# spin.
+_SLOT_POLL_S = 0.05
+
+
+class _Abandoned(Exception):
+    """The caller of an encode gave up before it started. Raised inside the
+    worker thread, into a future nobody awaits any more."""
+
+
 class LocalEmbedder:
     """Reference local model (sentence-transformers, CPU/ARM). Lazily
     imported so the heavy dependency is optional and never loaded in
@@ -161,9 +173,29 @@ class LocalEmbedder:
         self._mrl = mrl
         self._revision = revision
         self._model: object | None = None
-        self._load_lock = asyncio.Lock()
+        # Both guards are THREADING primitives and are held by the work, not
+        # by whoever awaits it. A caller under a deadline (the write path's
+        # 2 s budget, asyncio.wait_for) is cancelled while its thread keeps
+        # going, since a thread cannot be interrupted. With asyncio guards the
+        # cancellation released the guard while the work still ran: the next
+        # caller started a second load of the model, and every timed-out
+        # encode left a thread behind it competing for the CPU. Measured on
+        # the 2026-12-06 production sample of the reference migration (20
+        # documents in one process): six loads of bge-m3 and fourteen
+        # overlapping encodes of one short text each, 15 to 78 s apiece,
+        # every one past its budget, so the CPU bought no vector at all.
+        # Loop-independent too: the instance outlives any one event loop.
+        self._load_guard = threading.Lock()
+        # One encode at a time per process. Encodes do not run faster side by
+        # side: the model already spreads one encode over every core, so a
+        # second one only halves the speed of both.
+        self._encode_slot = threading.Lock()
 
     def _load_sync(self) -> object:
+        with self._load_guard:
+            return self._load_locked()
+
+    def _load_locked(self) -> object:
         if self._model is None:
             try:
                 from sentence_transformers import SentenceTransformer
@@ -223,13 +255,12 @@ class LocalEmbedder:
         return get_settings().embed_model_is_mrl if self._mrl is None else self._mrl
 
     async def _model_ready(self) -> object:
-        # Fast path: already loaded, no lock contention.
+        # Fast path: already loaded, no thread hop.
         if self._model is not None:
             return self._model
-        async with self._load_lock:
-            if self._model is None:
-                return await asyncio.to_thread(self._load_sync)
-            return self._model
+        # A cancelled caller leaves its thread loading under the guard; the
+        # next one waits on that guard and finds the model it loaded.
+        return await asyncio.to_thread(self._load_sync)
 
     async def prewarm(self) -> None:
         """Force the in-memory load now (off the request path). Safe to
@@ -274,6 +305,34 @@ class LocalEmbedder:
         a ValueError, not a no-op."""
         return side.value if self.declared_prompt(side) is not None else None
 
+    async def _encode[T](self, work: Callable[[], T]) -> T:
+        """Run one encode in a thread, behind the process's single slot.
+
+        A caller cancelled while its encode WAITS for the slot (its deadline
+        passed behind somebody else's encode) gives the work up: the thread
+        sees the flag, frees itself and never encodes. One cancelled while
+        its encode RUNS cannot stop it, and that encode keeps the slot until
+        it ends, so what is behind it waits rather than piling up beside it.
+        """
+        abandoned = threading.Event()
+
+        def gated() -> T:
+            while not self._encode_slot.acquire(timeout=_SLOT_POLL_S):
+                if abandoned.is_set():
+                    raise _Abandoned
+            try:
+                if abandoned.is_set():
+                    raise _Abandoned
+                return work()
+            finally:
+                self._encode_slot.release()
+
+        try:
+            return await asyncio.to_thread(gated)
+        except asyncio.CancelledError:
+            abandoned.set()
+            raise
+
     async def embed(  # pragma: no cover - network/model
         self, text: str, *, side: EmbedSide
     ) -> EmbedResult:
@@ -287,7 +346,7 @@ class LocalEmbedder:
                 )
             )
 
-        vec = await asyncio.to_thread(_run)
+        vec = await self._encode(_run)
         return EmbedResult(
             vector=_truncate_normalize(vec, EMBED_DIM),
             model_id=self._model_name,
@@ -338,7 +397,7 @@ class LocalEmbedder:
                 rows.extend(list(row) for row in arr)
             return rows
 
-        vecs = await asyncio.to_thread(_run)
+        vecs = await self._encode(_run)
         return [
             EmbedResult(
                 vector=_truncate_normalize(v, EMBED_DIM),
