@@ -5793,6 +5793,11 @@ button.btn--danger:hover {
   margin: 0;
   font-size: 0.82rem;
 }
+.ingest__leftovers ul {
+  margin: 0;
+  padding-left: var(--sp-16);
+  font-size: 0.82rem;
+}
 .ingest__taglist {
   display: flex;
   flex-wrap: wrap;

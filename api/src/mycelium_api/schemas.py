@@ -4052,6 +4052,16 @@ class IngestSyncOut(BaseModel):
     since: datetime.datetime | None
 
 
+class IngestTakeoverLeftoverOut(BaseModel):
+    """A delivered note no recording is bound to: the person merges it into
+    the pulled note or deletes it, and then it no longer counts."""
+
+    note_id: uuid.UUID
+    title: str | None = None
+    #: What the replaced connector delivered it as (``plaud:<start time>``).
+    external_ref: str
+
+
 class IngestTakeoverTallyOut(BaseModel):
     """What a pull connector bound of the notes the connector it replaces
     delivered (docs/adr/0097, decision 9)."""
@@ -4059,8 +4069,10 @@ class IngestTakeoverTallyOut(BaseModel):
     #: Delivered notes a recording of the pull connector is bound to.
     adopted: int
     #: Delivered notes no recording is bound to (gone from the source, or two
-    #: recordings fit).
+    #: recordings fit). Deleted or merged notes no longer count.
     not_adopted: int
+    #: Which those are, oldest delivery first.
+    leftovers: list[IngestTakeoverLeftoverOut] = []
 
 
 class IngestConnectorOut(BaseModel):

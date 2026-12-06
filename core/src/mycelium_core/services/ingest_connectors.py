@@ -49,6 +49,7 @@ from typing import Any
 
 from sqlalchemy import delete, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core import keyed_secret, security_events
@@ -300,6 +301,28 @@ async def create(
     return MintResult(connector=row, raw=raw)
 
 
+_TAKEOVER_INDEX = "uq_ingest_connectors_live_takeover"
+
+
+async def _refuse_second_taker(
+    session: AsyncSession, *, org_id: uuid.UUID, replaced_id: uuid.UUID
+) -> None:
+    """409 when a live pull connector already takes ``replaced_id`` over: two
+    would each bind the same delivered notes and both read them as theirs.
+    The database holds the same rule (migration 0058); this names the taker."""
+    taker = (
+        await session.execute(
+            select(IngestConnector.name).where(
+                IngestConnector.org_id == org_id,
+                IngestConnector.takes_over_connector_id == replaced_id,
+                IngestConnector.revoked_at.is_(None),
+            )
+        )
+    ).scalar_one_or_none()
+    if taker is not None:
+        raise ConflictError(MessageCode.INGEST_TAKEOVER_TAKEN, name=taker)
+
+
 async def create_pull(
     session: AsyncSession,
     *,
@@ -361,6 +384,7 @@ async def create_pull(
             or IngestKind.note.value not in replaced.accepted_kinds
         ):
             raise UnprocessableError(MessageCode.INGEST_TAKEOVER_INVALID)
+        await _refuse_second_taker(session, org_id=org_id, replaced_id=takes_over_connector_id)
     default_tags = await _validate_generic_tags(session, org_id=org_id, tag_ids=default_tag_ids)
     unplaced_tags = await _validate_generic_tags(session, org_id=org_id, tag_ids=unplaced_tag_ids)
     interval = SyncInterval(sync_interval)
@@ -382,8 +406,17 @@ async def create_pull(
         # just connected a source expects to see it arrive.
         sync_requested_at=_now(),
     )
-    session.add(row)
-    await session.flush()
+    try:
+        async with session.begin_nested():
+            session.add(row)
+            await session.flush()
+    except IntegrityError as exc:
+        # Two creations racing past the check above: the partial unique
+        # index decides, and the loser gets the same answer as a late one.
+        if takes_over_connector_id is None or _TAKEOVER_INDEX not in str(exc.orig):
+            raise
+        await _refuse_second_taker(session, org_id=org_id, replaced_id=takes_over_connector_id)
+        raise
     await _replace_tags(
         session, connector=row, role=IngestConnectorTagRole.default, tag_ids=default_tags
     )
