@@ -40,8 +40,10 @@ async function createTask(page: Page, title: string): Promise<string> {
   const row = page.locator('.recentlist .recentrow__title', { hasText: title })
   await expect(row).toBeVisible({ timeout: 10_000 })
   await row.click()
-  await page.waitForURL(/\/tasks\/[0-9a-f-]{36}/, { timeout: 10_000 })
-  const m = page.url().match(/\/tasks\/([0-9a-f-]{36})/)
+  // The row opens the task as a dialog over the list (ADR-0099), its id in
+  // the address.
+  await page.waitForURL(/open=task%3A[0-9a-f-]{36}/, { timeout: 10_000 })
+  const m = page.url().match(/open=task%3A([0-9a-f-]{36})/)
   if (!m) throw new Error(`no task id in URL: ${page.url()}`)
   return m[1]
 }

@@ -85,7 +85,11 @@ test('the same @ reference is the same chip in a paragraph, a table cell and a c
   // nothing.
   await inCell.click()
   await expect(page.locator('.cm-md-tcell .eref__chip')).toHaveCount(0)
-  await expect(page.locator('.cm-md-tcell')).toContainText(`@${target.slice(0, 8)}`)
+  // The source shows in the cell (a cell can be drawn as more than one
+  // mark around the caret, so the text is looked for, not one element).
+  await expect(
+    page.locator('.cm-md-tcell', { hasText: `@${target.slice(0, 8)}` }).first(),
+  ).toBeVisible()
   await expect(dialogs).toHaveCount(1)
   await expect(page).toHaveURL(self)
 
