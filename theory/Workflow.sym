@@ -1,0 +1,232 @@
+-- Slice 1 of the core theory of Mycelium (task ed22f28f): a task's state and
+-- the workflow it belongs to.
+--
+-- One task at a time: no operation of this slice reads or writes two tasks,
+-- so the invariant of each task depends on that task's operations only.
+--
+-- Fixed by the workspace's configuration, and universally quantified in every
+-- claim, so that each theorem holds for EVERY configuration:
+--   w  : num -> num          the workflow a state belongs to
+--   tr : num -> num -> bool  the declared transitions
+--   ini: num -> num          the initial state of each workflow
+--
+-- The task: SYS p s f, in project p, in state s, where f gives the workflow
+-- each project uses (the project's own, else the default).
+
+datatype sys = SYS num num (num -> num)
+
+-- The operations, as the code performs them today (2.6, afcee8a2):
+--   SETSTATE s   set_state (services/tasks.py:1348-1516): s must belong to
+--                the task's effective workflow, and the move must be a
+--                declared transition.
+--   MOVE p       move_to_project (services/tag_assignment.py:346-373): the
+--                project changes, the state does not.
+--   SETPWF q g   set_project_workflow (services/workflow.py:550-592): the
+--                workflow of project q becomes g; no task is touched.
+datatype op = SETSTATE num | MOVE num | SETPWF num num
+
+define PROJ : sys -> num
+  PROJ (SYS p s f) = p
+end
+
+define STATE : sys -> num
+  STATE (SYS p s f) = s
+end
+
+define PWF : sys -> num -> num
+  PWF (SYS p s f) = f
+end
+
+-- The invariant: the task's state belongs to the workflow of its project.
+define INV : (num -> num) -> sys -> bool
+  INV w (SYS p s f) = (w s = f p)
+end
+
+-- One step as the code performs it today, as a relation between the state
+-- before (a) and after (b).
+define STEP : op -> (num -> num) -> (num -> num -> bool) -> sys -> sys -> bool
+  STEP (SETSTATE s) w tr a b = (w s = PWF a (PROJ a) /\ (STATE a = s \/ tr (STATE a) s) /\ b = SYS (PROJ a) s (PWF a))
+  STEP (MOVE p) w tr a b = (b = SYS p (STATE a) (PWF a))
+  STEP (SETPWF q g) w tr a b = (PROJ b = PROJ a /\ STATE b = STATE a /\ PWF b q = g /\ (!p:num. ~(p = q) ==> PWF b p = PWF a p))
+end
+
+-- Moving a task within its workflow keeps the invariant, whatever the
+-- configuration and whatever the state before.
+theorem SETSTATE_KEEPS : !s w tr a b. STEP (SETSTATE s) w tr a b ==> INV w b
+proof
+  fix s w tr a b
+  rewrite STEP
+  assume h
+  have hb : b = SYS (PROJ a) s (PWF a) by auto from h
+  have hw : w s = PWF a (PROJ a) by auto from h
+  rewrite hb
+  rewrite INV
+  by exact hw
+qed
+
+-- Moving a task to another project breaks it: a configuration, a task and
+-- a move such that the state before is coherent and the state after is not.
+theorem MOVE_BREAKS : ?w:num->num. ?a. ?b. INV w a /\ STEP (MOVE 0) w (\x:num. \y:num. T) a b /\ ~INV w b
+proof
+  witness \x:num. x
+  witness SYS 1 1 (\x:num. x)
+  witness SYS 0 1 (\x:num. x)
+  simp [INV, STEP, STATE, PWF]
+  rewrite NUM_ONE_SUC
+  by apply NUM_SUC_NOT_ZERO
+qed
+
+-- Giving a project another workflow breaks it for the tasks already in it.
+theorem SETPWF_BREAKS : ?w:num->num. ?a. ?b. INV w a /\ STEP (SETPWF 1 0) w (\x:num. \y:num. T) a b /\ ~INV w b
+proof
+  witness \x:num. x
+  witness SYS 1 1 (\x:num. x)
+  witness SYS 1 1 (\x:num. COND (x = 1) 0 x)
+  have hc : COND T (0:num) 1 = 0
+  proof
+    apply COND_TRUE
+    by auto
+  qed
+  have hf : !p:num. ~(p = 1) ==> COND (p = 1) (0:num) p = p
+  proof
+    fix p
+    assume hp
+    apply COND_FALSE
+    by exact hp
+  qed
+  simp [INV, STEP, PROJ, STATE, PWF, hc]
+  split
+  case left:
+    by exact hf
+  case right:
+    rewrite NUM_ONE_SUC
+    by apply NUM_SUC_NOT_ZERO
+  end
+qed
+
+-- The invariant read through the accessors, for a state not written as SYS.
+theorem INV_AT : !w a. INV w a = (w (STATE a) = PWF a (PROJ a))
+proof
+  fix w a
+  induction a using SYS_INDUCT
+  case 1 p s f:
+    simp [INV, STATE, PWF, PROJ]
+  end
+qed
+
+-- The operations as they should be: a task that changes workflow, because
+-- it moved project or because its project changed workflow, lands in the
+-- initial state of the new workflow (ini).
+define FSTEP : op -> (num -> num) -> (num -> num -> bool) -> (num -> num) -> sys -> sys -> bool
+  FSTEP (SETSTATE s) w tr ini a b = STEP (SETSTATE s) w tr a b
+  FSTEP (MOVE p) w tr ini a b = (b = SYS p (ini (PWF a p)) (PWF a))
+  FSTEP (SETPWF q g) w tr ini a b = (PROJ b = PROJ a /\ PWF b q = g /\ (!p:num. ~(p = q) ==> PWF b p = PWF a p) /\ (PROJ a = q ==> STATE b = ini g) /\ (~(PROJ a = q) ==> STATE b = STATE a))
+end
+
+-- Each corrected operation keeps the invariant, for every configuration
+-- whose initial states belong to their workflow.
+theorem FSTEP_KEEPS : !o w tr ini a b. (!k:num. w (ini k) = k) ==> INV w a ==> FSTEP o w tr ini a b ==> INV w b
+proof
+  fix o
+  induction o using OP_INDUCT
+  case 1 s:
+    fix w tr ini a b
+    rewrite FSTEP
+    assume hini ha h
+    have hk : STEP (SETSTATE s) w tr a b ==> INV w b by apply SETSTATE_KEEPS
+    by auto from hk, h
+  case 2 p:
+    fix w tr ini a b
+    rewrite FSTEP
+    assume hini ha h
+    rewrite h
+    simp [INV, PWF]
+    by auto from hini
+  case 3 q g:
+    fix w tr ini a b
+    rewrite FSTEP, INV_AT
+    assume hini ha h
+    have h1 : PROJ b = PROJ a by auto from h
+    cases hq : PROJ a = q
+    case pos:
+      have h4 : STATE b = ini g by auto from h, hq
+      have h2 : PWF b q = g by auto from h
+      calc w (STATE b) = w (ini g) by rewrite h4
+           _ = g by rewrite hini
+           _ = PWF b q by rewrite h2
+           _ = PWF b (PROJ b) by rewrite h1, hq
+    case neg:
+      have h5 : STATE b = STATE a by auto from h, hq
+      have h3 : !n:num. ~(n = q) ==> PWF b n = PWF a n by auto from h
+      have hp : PWF b (PROJ a) = PWF a (PROJ a)
+      proof
+        apply h3
+        by exact hq
+      qed
+      calc w (STATE b) = w (STATE a) by rewrite h5
+           _ = PWF a (PROJ a) by rewrite ha
+           _ = PWF b (PROJ a) by rewrite hp
+           _ = PWF b (PROJ b) by rewrite h1
+    end
+  end
+qed
+
+-- A run: a sequence of corrected operations taking a to b.
+datatype ops = ONIL | OCONS op ops
+
+define FRUN : ops -> (num -> num) -> (num -> num -> bool) -> (num -> num) -> sys -> sys -> bool
+  FRUN ONIL w tr ini a b = (a = b)
+  FRUN (OCONS o os) w tr ini a b = (?m:sys. FSTEP o w tr ini a m /\ FRUN os w tr ini m b)
+end
+
+theorem RUN_KEEPS : !os w tr ini a b. (!k:num. w (ini k) = k) ==> INV w a ==> FRUN os w tr ini a b ==> INV w b
+proof
+  fix os
+  induction os using OPS_INDUCT
+  case 1:
+    fix w tr ini a b
+    rewrite FRUN
+    assume hini ha h
+    have e : INV w b = INV w a by rewrite h
+    rewrite e
+    by exact ha
+  case 2 o os ih:
+    fix w tr ini a b
+    rewrite FRUN
+    assume hini ha h
+    obtain m hm from h
+    have hs : FSTEP o w tr ini a m ==> INV w m
+    proof
+      have hk : (!k:num. w (ini k) = k) ==> INV w a ==> FSTEP o w tr ini a m ==> INV w m by apply FSTEP_KEEPS
+      by auto from hk, hini, ha
+    qed
+    have hr : (!k:num. w (ini k) = k) ==> INV w m ==> FRUN os w tr ini m b ==> INV w b by apply ih
+    by auto from hs, hr, hm, hini
+  end
+qed
+
+-- A task is created in the initial state of its project's workflow
+-- (services/tasks.py:282-283, :374).
+theorem CREATE_OK : !w ini p f. (!k:num. w (ini k) = k) ==> INV w (SYS p (ini (f p)) f)
+proof
+  fix w ini p f
+  assume hini
+  simp [INV]
+  by auto from hini
+qed
+
+-- Every situation a task can reach, from its creation and through any
+-- sequence of the corrected operations, has its state in the workflow of
+-- its project.
+theorem EVERY_REACHABLE : !os w tr ini p f b. (!k:num. w (ini k) = k) ==> FRUN os w tr ini (SYS p (ini (f p)) f) b ==> INV w b
+proof
+  fix os w tr ini p f b
+  assume hini h
+  have hc : INV w (SYS p (ini (f p)) f)
+  proof
+    have hk : (!k:num. w (ini k) = k) ==> INV w (SYS p (ini (f p)) f) by apply CREATE_OK
+    by auto from hk, hini
+  qed
+  have hr : (!k:num. w (ini k) = k) ==> INV w (SYS p (ini (f p)) f) ==> FRUN os w tr ini (SYS p (ini (f p)) f) b ==> INV w b by apply RUN_KEEPS
+  by auto from hr, hini, hc, h
+qed
