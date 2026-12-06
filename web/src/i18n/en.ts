@@ -3187,6 +3187,9 @@ export const en = {
       adapter: 'Service',
       interval: 'Reads on its own',
       typeFromSpeakers: 'Tag each recording memo, call or meeting from how many people speak',
+      categorisation: 'Automatic categorisation',
+      on: 'on',
+      off: 'off',
       intervals: {
         manual: 'never: only when you press Sync now',
         '15m': 'every 15 minutes',
@@ -3211,6 +3214,7 @@ export const en = {
         'If a connector of yours has been receiving this source (a zap), choose it: what it delivered keeps its note and is not imported a second time. Revoke it once the first sync is done.',
       adopted: '{{adopted}} already delivered, kept',
       notAdopted: '{{count}} delivered items not matched to a recording',
+      leftovers: 'Merge each into the note read from the source, or delete it: then it no longer counts.',
       revokeReplaced: 'Replaces “{{name}}”: revoke it once the first sync is done, or what it still delivers may arrive twice.',
     },
   },

@@ -141,6 +141,15 @@ class IngestConnector(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin,
             postgresql_where=text("mode = 'pull' AND revoked_at IS NULL"),
         ),
         Index("ix_ingest_connectors_mcp_connection_id", "mcp_connection_id"),
+        # One live pull connector per replaced push connector (migration
+        # 0058): two would each bind the same delivered notes and both read
+        # them as theirs. A revoked taker no longer syncs, so it frees the slot.
+        Index(
+            "uq_ingest_connectors_live_takeover",
+            "takes_over_connector_id",
+            unique=True,
+            postgresql_where=text("takes_over_connector_id IS NOT NULL AND revoked_at IS NULL"),
+        ),
         Index(
             "uq_ingest_connectors_previous_key_hash",
             "previous_key_hash",

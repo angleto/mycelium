@@ -11,6 +11,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { MemoryRouter } from 'react-router-dom'
 import i18n from '../i18n'
 
 const pull = {
@@ -126,6 +127,49 @@ function button(label: string): HTMLButtonElement | undefined {
 }
 
 describe('IngestConnectors pull connector', () => {
+  it('shows the interval and the categorisation without pressing Edit', async () => {
+    // Seen on 2.5.18: both settings were drawn only after "Edit", and the
+    // person could not find the switch.
+    rows = [{ ...pull, type_from_speakers: false }]
+    await act(async () => {
+      root.render(<IngestConnectors />)
+    })
+    await settle()
+    const text = host.querySelector('.ingest__item')!.textContent ?? ''
+    expect(text).toContain(
+      `${i18n.t('ingestConnectors.pull.categorisation')}:${i18n.t('ingestConnectors.pull.off')}`,
+    )
+    expect(text).toContain(
+      `${i18n.t('ingestConnectors.pull.interval')}:${i18n.t('ingestConnectors.pull.intervals.hourly')}`,
+    )
+    expect(host.querySelector('.ingest__item input[type=checkbox]')).toBeNull()
+  })
+
+  it('lists the delivered notes a takeover left, each a link to its note', async () => {
+    rows = [
+      {
+        ...pull,
+        takes_over_connector_id: 'c-old',
+        takeover: {
+          adopted: 3,
+          not_adopted: 1,
+          leftovers: [{ note_id: 'n-9', title: 'Old call', external_ref: 'plaud:1700000000' }],
+        },
+      },
+    ]
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <IngestConnectors />
+        </MemoryRouter>,
+      )
+    })
+    await settle()
+    const link = host.querySelector<HTMLAnchorElement>('.ingest__leftovers a')!
+    expect(link.textContent).toBe('Old call')
+    expect(link.getAttribute('href')).toBe('/notes/n-9')
+  })
+
   it('turns automatic categorisation off for a pull connector', async () => {
     await act(async () => {
       root.render(<IngestConnectors />)

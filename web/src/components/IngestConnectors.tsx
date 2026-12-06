@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
+import { Link } from 'react-router-dom'
 import { api, errMessage, workspaceHeader } from '../api/client'
 import type { components } from '../shared'
 import { ingestEndpointUrl } from '../lib/ingest'
@@ -501,13 +502,11 @@ export function IngestConnectors() {
               <p className="ingest__meta muted">
                 {c.accepted_kinds.map((k) => t(`ingestConnectors.kind.${k}`)).join(', ')} →{' '}
                 {projectName(c.default_project_tag_id)}
-                {' · '}
-                {c.expires_at ? (
+                {c.expires_at && (
                   <>
+                    {' · '}
                     {t('ingestConnectors.expiresAt')}: {new Date(c.expires_at).toLocaleDateString()}
                   </>
-                ) : (
-                  t(`ingestConnectors.pull.intervals.${c.sync_interval ?? 'manual'}`)
                 )}
                 {c.last_used_at && (
                   <>
@@ -531,6 +530,20 @@ export function IngestConnectors() {
               )}
               {c.mode === 'pull' && !c.revoked_at && takeoverLine(c) && (
                 <p className="ingest__meta muted">{takeoverLine(c)}</p>
+              )}
+              {c.mode === 'pull' && !c.revoked_at && (c.takeover?.leftovers?.length ?? 0) > 0 && (
+                // Which deliveries no recording took: the count alone left the
+                // person to search the worker log for them.
+                <div className="ingest__leftovers">
+                  <p className="hint">{t('ingestConnectors.pull.leftovers')}</p>
+                  <ul>
+                    {c.takeover?.leftovers?.map((x) => (
+                      <li key={x.note_id}>
+                        <Link to={`/notes/${x.note_id}`}>{x.title || x.external_ref}</Link>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
               )}
               {c.mode === 'pull' && c.last_sync_error && !c.revoked_at && (
                 <p className="hint">{c.last_sync_error}</p>
@@ -580,6 +593,24 @@ export function IngestConnectors() {
                       ),
                     )}
                   </div>
+                  {c.mode === 'pull' && editing !== c.id && (
+                    // Read-only until "Edit", like the tags: a setting that is
+                    // only drawn while editing is one nobody knows exists.
+                    <div className="ingest__tags">
+                      <div className="ingest__taglist">
+                        <span className="muted">{t('ingestConnectors.pull.interval')}:</span>
+                        <span>{t(`ingestConnectors.pull.intervals.${c.sync_interval ?? 'manual'}`)}</span>
+                      </div>
+                      <div className="ingest__taglist">
+                        <span className="muted">{t('ingestConnectors.pull.categorisation')}:</span>
+                        <span>
+                          {(c.type_from_speakers ?? true)
+                            ? t('ingestConnectors.pull.on')
+                            : t('ingestConnectors.pull.off')}
+                        </span>
+                      </div>
+                    </div>
+                  )}
                   {c.mode === 'pull' && editing === c.id && (
                     <div className="ingest__tags">
                       <label className="field">

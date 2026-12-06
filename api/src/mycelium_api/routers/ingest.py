@@ -42,6 +42,7 @@ from mycelium_api.schemas import (
     IngestOAuthGrantOut,
     IngestPullConnectorCreateIn,
     IngestSyncOut,
+    IngestTakeoverLeftoverOut,
     IngestTakeoverTallyOut,
     SourceAdapterOut,
 )
@@ -99,7 +100,16 @@ def _out(
         last_sync_counts=c.last_sync_counts,
         takes_over_connector_id=c.takes_over_connector_id,
         takeover=(
-            IngestTakeoverTallyOut(adopted=tally.adopted, not_adopted=tally.not_adopted)
+            IngestTakeoverTallyOut(
+                adopted=tally.adopted,
+                not_adopted=tally.not_adopted,
+                leftovers=[
+                    IngestTakeoverLeftoverOut(
+                        note_id=x.note_id, title=x.title, external_ref=x.external_ref
+                    )
+                    for x in tally.leftovers
+                ],
+            )
             if tally is not None
             else None
         ),
@@ -192,7 +202,9 @@ async def create_pull_connector(
     """A connector that reads from a source the person connected. No key: the
     first sync is queued at once, then it reads at ``sync_interval``. With
     ``takes_over_connector_id`` every sync first binds what that push
-    connector delivered of the same source, so nothing arrives twice."""
+    connector delivered of the same source, so nothing arrives twice; a push
+    connector another live pull connector already takes over answers 409
+    ``ingest_connector.takeover_taken``."""
     row = await svc.create_pull(
         ctx.session,
         org_id=ctx.org_id,

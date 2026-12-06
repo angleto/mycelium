@@ -4,7 +4,8 @@ Status: Accepted (2026-12-05, by Angelo; layers 2 and 3 of design note 89986f80,
 task c72f3c6d, project mycelium). Released in 2.5.13 (migration 0053); the
 takeover in 2.5.14 (migration 0054), its timezone reading, the tally on read
 and deletion in 2.5.16, the interval presets and the categorisation switch in
-2.5.17 (migrations 0055, 0056). Not yet observed in production when accepted:
+2.5.17 (migrations 0055, 0056); one live taker per replaced connector and the
+list of deliveries left unbound in 2.6 (migration 0058). Not yet observed in production when accepted:
 a pull of a recording made after the connector was created, and the first
 refresh of the access token (ADR-0095).
 Relates to: ADR-0095 (layer 1: the person's connection to a remote MCP server,
@@ -147,11 +148,22 @@ not documented and no account here exposes.
    the wall clock of the day each recording was made.
 
    The connector's row says where the takeover stands: `adopted`, delivered
-   notes a recording of the pull connector is bound to, and `not_adopted`,
-   delivered notes none is. They are counted from the items whenever the
-   connector is read (`takeover` in its output), not kept as a run's
-   counter: the first design put them in `last_sync_counts`, and the next
-   run replaced them before the person saw what the first had bound.
+   notes a recording of the pull connector is bound to, `not_adopted`,
+   delivered notes none is, and `leftovers`, which those are, each linked to
+   its note so the person can merge it into the pulled note or delete it.
+   They are computed from the items whenever the connector is read
+   (`takeover` in its output), not kept as a run's counter: the first design
+   put them in `last_sync_counts`, and the next run replaced them before the
+   person saw what the first had bound. Only notes that still exist count: a
+   delivered note the person merged or deleted has been dealt with. Before
+   2.6 the list was only in the worker's log, which the person cannot read.
+
+   A replaced connector has one live taker at most: a partial unique index on
+   `takes_over_connector_id` over the rows not revoked (migration 0058), and a
+   409 `ingest_connector.takeover_taken` naming the taker when a second pull
+   connector is created for it. Two would each bind the same delivered notes
+   and both would read them as theirs. A revoked taker no longer syncs, so it
+   frees the place.
 
    Deleting the replaced connector once it is revoked (ADR-0086, rule 7)
    ends the takeover: `takes_over_connector_id` is set to null by its foreign
@@ -224,5 +236,4 @@ not documented and no account here exposes.
 - An agent tool for "Sync now": managing an inbound connector is a person's,
   like the rest of ADR-0086's surface, and a sync spends that person's
   connection.
-- A sync button in the main menu: follow-up task 05b9365b. The Plaud 4.0
-  adapter is follow-up task 883628e6.
+- The Plaud 4.0 adapter: follow-up task 883628e6.

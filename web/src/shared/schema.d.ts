@@ -8228,7 +8228,9 @@ export interface paths {
          * @description A connector that reads from a source the person connected. No key: the
          *     first sync is queued at once, then it reads at ``sync_interval``. With
          *     ``takes_over_connector_id`` every sync first binds what that push
-         *     connector delivered of the same source, so nothing arrives twice.
+         *     connector delivered of the same source, so nothing arrives twice; a push
+         *     connector another live pull connector already takes over answers 409
+         *     ``ingest_connector.takeover_taken``.
          */
         post: operations["create_pull_connector_ingest_connectors_pull_post"];
         delete?: never;
@@ -13715,6 +13717,22 @@ export interface components {
             since: string | null;
         };
         /**
+         * IngestTakeoverLeftoverOut
+         * @description A delivered note no recording is bound to: the person merges it into
+         *     the pulled note or deletes it, and then it no longer counts.
+         */
+        IngestTakeoverLeftoverOut: {
+            /**
+             * Note Id
+             * Format: uuid
+             */
+            note_id: string;
+            /** Title */
+            title?: string | null;
+            /** External Ref */
+            external_ref: string;
+        };
+        /**
          * IngestTakeoverTallyOut
          * @description What a pull connector bound of the notes the connector it replaces
          *     delivered (docs/adr/0097, decision 9).
@@ -13724,6 +13742,11 @@ export interface components {
             adopted: number;
             /** Not Adopted */
             not_adopted: number;
+            /**
+             * Leftovers
+             * @default []
+             */
+            leftovers?: components["schemas"]["IngestTakeoverLeftoverOut"][];
         };
         /**
          * InvoiceCounterOut

@@ -52,6 +52,7 @@ from mycelium_core.models.ingest_connector import (
     IngestKind,
     IngestOutcome,
 )
+from mycelium_core.models.note import Note
 from mycelium_core.models.user import User
 from mycelium_core.sources import RecordingRef
 from mycelium_core.timewindow import resolve_tz
@@ -238,13 +239,24 @@ async def bind_delivered(
 
 
 @dataclass(frozen=True, slots=True)
+class Leftover:
+    """A delivered note no recording of the pull connector is bound to: the
+    person decides whether to merge it into the pulled note or delete it."""
+
+    note_id: uuid.UUID
+    title: str | None
+    external_ref: str
+
+
+@dataclass(frozen=True, slots=True)
 class Tally:
     """Where a takeover stands, read from the rows rather than from a run:
     ``adopted`` delivered notes a recording of the pull connector is bound
-    to, ``not_adopted`` delivered notes none is (yet)."""
+    to, ``not_adopted`` delivered notes none is (yet), and which those are."""
 
     adopted: int
     not_adopted: int
+    leftovers: tuple[Leftover, ...] = ()
 
 
 async def tallies(
@@ -253,24 +265,30 @@ async def tallies(
     """The takeover tally of every pull connector in ``connectors`` that
     takes one over. A per-run counter was overwritten by the next run, so the
     person never saw what the first one bound: this is a fact of the items,
-    true whenever it is read. A connector whose replaced connector is gone
-    has no tally: what it delivered is no longer there to count."""
+    true whenever it is read. Only notes that still exist count: one the
+    person merged into the pulled note, or deleted, has been dealt with. A
+    connector whose replaced connector is gone has no tally: what it
+    delivered is no longer there to count."""
     out: dict[uuid.UUID, Tally] = {}
     for c in connectors:
         replaced = c.takes_over_connector_id
         if replaced is None or c.adapter is None:
             continue
-        delivered = set(
-            (
+        delivered = {
+            note_id: (title, external_ref)
+            for note_id, title, external_ref in (
                 await session.execute(
-                    select(IngestItem.note_id).where(
+                    select(Note.id, Note.title, IngestItem.external_ref)
+                    .join(Note, Note.id == IngestItem.note_id)
+                    .where(
                         IngestItem.connector_id == replaced,
                         IngestItem.external_ref.startswith(f"{c.adapter}:"),
-                        IngestItem.note_id.is_not(None),
+                        Note.deleted_at.is_(None),
                     )
+                    .order_by(IngestItem.created_at, IngestItem.external_ref)
                 )
-            ).scalars()
-        )
+            ).tuples()
+        }
         if not delivered and await session.get(IngestConnector, replaced) is None:
             continue
         mine = set(
@@ -282,14 +300,23 @@ async def tallies(
                 )
             ).scalars()
         )
-        adopted = len(delivered & mine)
-        out[c.id] = Tally(adopted=adopted, not_adopted=len(delivered) - adopted)
+        leftovers = tuple(
+            Leftover(note_id=n, title=title, external_ref=ref)
+            for n, (title, ref) in delivered.items()
+            if n not in mine
+        )
+        out[c.id] = Tally(
+            adopted=len(delivered) - len(leftovers),
+            not_adopted=len(leftovers),
+            leftovers=leftovers,
+        )
     return out
 
 
 __all__ = [
     "TOLERANCE",
     "Binding",
+    "Leftover",
     "Plan",
     "Tally",
     "bind_delivered",

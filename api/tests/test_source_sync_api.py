@@ -217,7 +217,7 @@ async def test_a_pull_connector_takes_over_a_zap_over_http(fake: FakeMcpSourceSe
         assert listed["last_sync_outcome"] == "ok", listed["last_sync_error"]
         assert listed["last_sync_counts"]["adopted"] == 1
         assert listed["last_sync_counts"]["created"] == 0
-        assert listed["takeover"] == {"adopted": 1, "not_adopted": 0}
+        assert listed["takeover"] == {"adopted": 1, "not_adopted": 0, "leftovers": []}
         # The next run's counters move on; where the takeover stands does not.
         assert (await c.post(f"/ingest-connectors/{listed['id']}/sync", headers=h)).is_success
         assert await worker.run_once() >= 1
@@ -227,7 +227,7 @@ async def test_a_pull_connector_takes_over_a_zap_over_http(fake: FakeMcpSourceSe
             if x["id"] == listed["id"]
         ]
         assert again["last_sync_counts"].get("adopted", 0) == 0
-        assert again["takeover"] == {"adopted": 1, "not_adopted": 0}
+        assert again["takeover"] == {"adopted": 1, "not_adopted": 0, "leftovers": []}
         found = (await c.get("/notes", headers=h, params={"kind": "voice"})).json()["items"]
         assert [n["id"] for n in found if n["title"] == "Standup"] == [note_id]
 
@@ -266,6 +266,99 @@ async def test_takeover_of_a_connector_that_is_not_ones_live_push_is_refused(
             )
             assert r.status_code == 422, r.text
             assert r.json()["code"] == "ingest_connector.takeover_invalid"
+
+
+async def test_a_push_connector_has_one_live_taker(fake: FakeMcpSourceServer) -> None:
+    """Two live pull connectors replacing one zap would each bind its notes;
+    the second is refused with the first one's name, and once the first is
+    revoked the slot is free again."""
+    async with _client() as c:
+        h, connection_id = await _connected(c, fake)
+        zap = (
+            await c.post("/ingest-connectors", headers=h, json={"name": "Zap", "source": "zapier"})
+        ).json()
+        body = {
+            "adapter": "plaud",
+            "mcp_connection_id": connection_id,
+            "takes_over_connector_id": zap["id"],
+        }
+        first = await c.post("/ingest-connectors/pull", headers=h, json={**body, "name": "One"})
+        assert first.status_code == 200, first.text
+        second = await c.post("/ingest-connectors/pull", headers=h, json={**body, "name": "Two"})
+        assert second.status_code == 409, second.text
+        assert second.json()["code"] == "ingest_connector.takeover_taken"
+        assert "One" in second.json()["detail"]
+        revoked = await c.post(f"/ingest-connectors/{first.json()['id']}/revoke", headers=h)
+        assert revoked.status_code == 200
+        third = await c.post("/ingest-connectors/pull", headers=h, json={**body, "name": "Three"})
+        assert third.status_code == 200, third.text
+
+
+async def test_the_notes_a_takeover_left_are_listed_until_dealt_with(
+    fake: FakeMcpSourceServer,
+) -> None:
+    """A zap delivery no recording fits is listed by note under the takeover,
+    so the person can merge or delete it; once deleted it no longer counts."""
+    fake.add(FakeRecording("r1", "Standup", T0, 90_000, summary="## Summary\n\nAll good."))
+    async with _client() as c:
+        h, connection_id = await _connected(c, fake)
+        zap = (
+            await c.post("/ingest-connectors", headers=h, json={"name": "Zap", "source": "zapier"})
+        ).json()
+        zap_h = {"Authorization": f"Bearer {zap['raw']}"}
+        gone_at = int((T0 - datetime.timedelta(days=30)).timestamp())
+        for ref, title in ((int(T0.timestamp()), "Standup"), (gone_at, "Deleted at the source")):
+            r = await c.post(
+                "/api/v1/ingest",
+                headers=zap_h,
+                json={
+                    "kind": "note",
+                    "external_ref": f"plaud:{ref}",
+                    "title": title,
+                    "text": "From the zap.",
+                    "note_kind": "voice",
+                },
+            )
+            assert r.status_code == 200, r.text
+        left_id = r.json()["target_id"]
+        made = await c.post(
+            "/ingest-connectors/pull",
+            headers=h,
+            json={
+                "name": "Recorder",
+                "adapter": "plaud",
+                "mcp_connection_id": connection_id,
+                "takes_over_connector_id": zap["id"],
+            },
+        )
+        assert made.status_code == 200, made.text
+        assert await worker.run_once() >= 1
+
+        async def takeover() -> dict:
+            [row] = [
+                x
+                for x in (await c.get("/ingest-connectors", headers=h)).json()
+                if x["id"] == made.json()["id"]
+            ]
+            return row["takeover"]
+
+        assert await takeover() == {
+            "adopted": 1,
+            "not_adopted": 1,
+            "leftovers": [
+                {
+                    "note_id": left_id,
+                    "title": "Deleted at the source",
+                    "external_ref": f"plaud:{gone_at}",
+                }
+            ],
+        }
+        note = (await c.get(f"/notes/{left_id}", headers=h)).json()
+        deleted = await c.post(
+            f"/notes/{left_id}/delete", headers=h, json={"expected_version": note["version"]}
+        )
+        assert deleted.status_code == 200, deleted.text
+        assert await takeover() == {"adopted": 1, "not_adopted": 0, "leftovers": []}
 
 
 async def test_a_revoked_connector_is_deleted_over_http(fake: FakeMcpSourceServer) -> None:

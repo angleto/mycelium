@@ -3175,6 +3175,9 @@ export const it: Catalog = {
       adapter: 'Servizio',
       interval: 'Legge da solo',
       typeFromSpeakers: 'Etichetta ogni registrazione come memo, call o meeting dal numero di persone che parlano',
+      categorisation: 'Categorizzazione automatica',
+      on: 'attiva',
+      off: 'disattivata',
       intervals: {
         manual: 'mai: solo quando premi Sincronizza ora',
         '15m': 'ogni 15 minuti',
@@ -3199,6 +3202,7 @@ export const it: Catalog = {
         'Se un tuo connettore ha ricevuto finora questa fonte (uno zap), sceglilo: quello che ha consegnato tiene la sua nota e non viene importato una seconda volta. Revocalo quando la prima sincronizzazione è fatta.',
       adopted: '{{adopted}} già consegnate, tenute',
       notAdopted: '{{count}} consegne non abbinate a una registrazione',
+      leftovers: 'Unisci ciascuna alla nota letta dalla fonte, oppure eliminala: poi non conta più.',
       revokeReplaced: 'Sostituisce “{{name}}”: revocalo quando la prima sincronizzazione è fatta, altrimenti quello che consegna ancora può arrivare due volte.',
     },
   },

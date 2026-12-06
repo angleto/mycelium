@@ -967,11 +967,15 @@ async def test_the_takeover_reads_the_zaps_time_in_the_acting_persons_timezone(
     assert note.id == w.zapped[f"plaud:{wall}"]
 
 
-async def _tally(w: World) -> source_takeover.Tally | None:
+async def _tally(w: World) -> tuple[int, int, list[str]] | None:
+    """(adopted, not_adopted, the external refs of the notes left)."""
     async with w.session() as s:
         row = await s.get(IngestConnector, w.connector_id)
         assert row is not None
-        return (await source_takeover.tallies(s, [row])).get(row.id)
+        t = (await source_takeover.tallies(s, [row])).get(row.id)
+    if t is None:
+        return None
+    return t.adopted, t.not_adopted, [x.external_ref for x in t.leftovers]
 
 
 async def test_the_takeover_tally_survives_the_next_run_and_a_revoked_zap(
@@ -989,15 +993,15 @@ async def test_the_takeover_tally_survives_the_next_run_and_a_revoked_zap(
         push_id = (await w.connector()).takes_over_connector_id
         assert push_id is not None
         await connectors.revoke(s, org_id=w.org, actor_id=w.user, connector_id=push_id)
-    assert await _tally(w) == source_takeover.Tally(adopted=0, not_adopted=2)
+    assert await _tally(w) == (0, 2, [f"plaud:{int(T0.timestamp())}", gone])
 
     first = await w.sync()
     assert first.takeover is not None and len(first.takeover.bind) == 1
-    assert await _tally(w) == source_takeover.Tally(adopted=1, not_adopted=1)
+    assert await _tally(w) == (1, 1, [gone])
     await w.sync()
     counts = (await w.connector()).last_sync_counts or {}
     assert counts.get("adopted", 0) == 0  # the run's own counter moved on
-    assert await _tally(w) == source_takeover.Tally(adopted=1, not_adopted=1)
+    assert await _tally(w) == (1, 1, [gone])
 
 
 async def test_a_pull_connector_without_a_takeover_has_no_tally() -> None:
@@ -1060,7 +1064,7 @@ async def test_deleting_the_replaced_connector_ends_the_takeover_and_keeps_what_
     bound = f"plaud:{int(T0.timestamp())}"
     w = await _world(fake, zapped=[bound, "plaud:1999-01-01T00:00:00Z"])
     await w.sync()
-    assert await _tally(w) == source_takeover.Tally(adopted=1, not_adopted=1)
+    assert await _tally(w) == (1, 1, ["plaud:1999-01-01T00:00:00Z"])
     push_id = await _push_of(w)
     async with w.session() as s:
         await connectors.revoke(s, org_id=w.org, actor_id=w.user, connector_id=push_id)
