@@ -1,20 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { MemoryRouter, Routes, Route, useLocation } from 'react-router-dom'
-import { PeekButton } from './PeekButton'
+import { Link, MemoryRouter, Routes, Route, useLocation, useNavigate } from 'react-router-dom'
+import { EntityDialogs, OpenOver } from './EntityDialogs'
+import { useEntityLinks } from '../lib/useEntityLinks'
+import { seedEntity } from '../lib/open'
 import { clearSession, setSession } from '../auth/session'
 import '../i18n'
 
-// The promise of the eye: open the row without leaving the list.
-//
-// Two assertions carry it. The NEGATIVE one — the route does not change —
-// and the one that says WHAT opened: the detail screen itself, not a second
-// rendering of it. The first version of this dialog drew its own markdown
-// view and its own checkbox list, and the way that shows in a test is that
-// there is nothing to assert except markup this file invented. So the probe
-// is the editor toolbar and the properties column, which only the real
-// screen has, plus the absence of the back link, which only a page has.
+// The one way a task or a note opens (ADR-0099): a dialog over the page,
+// with its address in the page's query. Asserted through what a person does:
+// a link clicked anywhere in the shell, an old address typed in, Escape.
+// What opens is the detail screen itself, not a second rendering of it, so
+// the probes are the editor and the properties column, which only the real
+// screen has.
 //
 // The stub has to be installed BEFORE this module's imports run, not in a
 // `beforeEach`: openapi-fetch destructures `globalThis.fetch` when the
@@ -45,7 +44,8 @@ let root: Root
  *  component that writes to something outside itself during render is
  *  impure, and the lint rules say so. */
 function Probe() {
-  return <p className="probe-path">{useLocation().pathname}</p>
+  const { pathname, search } = useLocation()
+  return <p className="probe-path">{pathname + search}</p>
 }
 
 function path(): string {
@@ -112,38 +112,45 @@ function answerAll(task: unknown = TASK): void {
   })
 }
 
-async function open(): Promise<HTMLElement> {
-  const eye = host.querySelector('button.peek')
-  if (!(eye instanceof HTMLElement)) throw new Error('no peek button')
-  await act(async () => eye.click())
-  // The response lands a microtask after the click; act() flushes React,
-  // not the network.
-  await act(async () => {
-    await Promise.resolve()
-  })
-  const dialog = document.querySelector('[role="dialog"]')
-  if (!(dialog instanceof HTMLElement)) throw new Error('no dialog')
-  return dialog
+/** A page under the shell's link interception, with a link to the task. */
+function Page() {
+  useEntityLinks(useNavigate())
+  return (
+    <>
+      <Link to={`/tasks/${TASK.id}`}>row</Link>
+      <EntityDialogs />
+    </>
+  )
 }
 
-function mount(): void {
+function mount(at = '/tasks?q=una'): void {
   act(() =>
     root.render(
-      <MemoryRouter initialEntries={['/tasks?q=una']}>
+      <MemoryRouter initialEntries={[at]}>
         <Probe />
         <Routes>
-          <Route
-            path="/tasks"
-            element={
-              <PeekButton target={{ kind: 'task', id: TASK.id, title: TASK.title }} />
-            }
-          />
-          <Route path="/tasks/:id" element={<p>detail</p>} />
+          <Route path="/tasks" element={<Page />} />
+          <Route path="/tasks/:id" element={<OpenOver kind="task" />} />
         </Routes>
       </MemoryRouter>,
     ),
   )
 }
+
+async function settle(): Promise<void> {
+  // The responses land a microtask after the render; act() flushes React,
+  // not the network.
+  for (let i = 0; i < 3; i++)
+    await act(async () => {
+      await Promise.resolve()
+    })
+}
+
+function dialogs(): HTMLElement[] {
+  return [...document.querySelectorAll<HTMLElement>('.entity-dialog')]
+}
+
+const OPEN = `open=task%3A${TASK.id}`
 
 beforeEach(() => {
   // Every surface in this app runs under RequireAuth, and the workspace
@@ -162,64 +169,63 @@ afterEach(() => {
   clearSession()
 })
 
-describe('PeekButton', () => {
-  it('opens over the list without navigating away from it', async () => {
+describe('a task opens as a dialog with an address', () => {
+  it('a link opens it over the page, keeping the page and its search', async () => {
     answerAll()
     mount()
-    expect(path()).toBe('/tasks')
-    const dialog = await open()
-    expect(dialog.textContent).toContain('Una card')
-    // The whole point: the list route is still the route.
-    expect(path()).toBe('/tasks')
-  })
-
-  it('holds the detail screen itself, not a second rendering of it', async () => {
-    answerAll()
-    mount()
-    const dialog = await open()
-    // Things only the real screen has. A read-only imitation had none of
-    // them, which is what made it look like a worse version of the page.
-    expect(dialog.querySelector('.taskdetail')).not.toBeNull()
+    const link = host.querySelector('a') as HTMLAnchorElement
+    await act(async () => {
+      link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }))
+    })
+    await settle()
+    expect(path()).toBe(`/tasks?q=una&${OPEN}`)
+    const [dialog] = dialogs()
+    // Named by kind and code, whatever the link said; the title is the
+    // screen's own first field.
+    expect(dialog.querySelector('.modal__head')?.textContent).toContain(`task ${TASK.id.slice(0, 8)}`)
+    expect(dialog.querySelector('input')?.value).toBe('Una card')
+    // The screen itself, and no way back to a list that is right behind it.
     expect(dialog.querySelector('.taskdetail__main')).not.toBeNull()
-    expect(dialog.querySelector('[role="tablist"], .tabs__tab')).not.toBeNull()
-    // And the thing only a PAGE has: the way back to the list. In a dialog
-    // the list is behind the modal, so a link to it is a second exit that
-    // leaves the modal open over a route that changed underneath.
     expect(dialog.querySelector('.taskdetail__back')).toBeNull()
   })
 
-  it('asks for the task it was given, not for the row it was rendered from', async () => {
+  it('Escape closes it and gives the page its address back', async () => {
     answerAll()
     mount()
-    await open()
+    const link = host.querySelector('a') as HTMLAnchorElement
+    await act(async () => {
+      link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }))
+    })
+    await settle()
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    expect(dialogs()).toHaveLength(0)
+    expect(path()).toBe('/tasks?q=una')
+  })
+
+  it('an old address lands on the list with the dialog open', async () => {
+    answerAll()
+    mount(`/tasks/${TASK.id}`)
+    await settle()
+    expect(path()).toBe(`/tasks?${OPEN}`)
+    expect(dialogs()).toHaveLength(1)
+    // Closing what arrived with the address leaves the list, not the app.
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    expect(path()).toBe('/tasks')
+  })
+
+  it('a task its creator handed over renders without asking for it', async () => {
+    answerAll()
+    seedEntity(TASK.id, TASK)
+    mount(`/tasks?${OPEN}`)
+    await settle()
+    expect(dialogs()[0].querySelector('input')?.value).toBe('Una card')
     const urls = fetchMock.mock.calls.map((c) =>
-      typeof c[0] === 'string' ? c[0] : (c[0] as Request).url,
+      new URL(typeof c[0] === 'string' ? c[0] : (c[0] as Request).url, 'http://t').pathname,
     )
-    expect(urls.some((u) => u.includes(`/tasks/${TASK.id}`))).toBe(true)
-  })
-
-  it('reports a failed read instead of staying on "loading" forever', async () => {
-    // A factory, not one Response: the screen makes many calls and a body
-    // can only be read once.
-    fetchMock.mockImplementation(() =>
-      Promise.resolve(
-        new Response(JSON.stringify({ detail: 'Task not found' }), {
-          status: 404,
-          headers: { 'content-type': 'application/json' },
-        }),
-      ),
-    )
-    mount()
-    const dialog = await open()
-    expect(dialog.querySelector('.err')?.textContent).toBe('Task not found')
-  })
-
-  it('reports a request that never reached the server at all', async () => {
-    // A throw rather than a response. It used to escape the effect as an
-    // unhandled rejection and leave the dialog on "Loading…".
-    fetchMock.mockRejectedValue(new Error('network down'))
-    mount()
-    const dialog = await open()
-    expect(dialog.textContent).not.toContain('Loading')
+    expect(urls).not.toContain(`/api/tasks/${TASK.id}`)
   })
 })

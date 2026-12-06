@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
+import { openEntity, targetOfPath } from '../lib/open'
 import { api, logSearchClick, searchTasksByText, workspaceHeader } from '../api/client'
 import { findNotes } from '../api/notes'
 import {
@@ -126,11 +127,15 @@ export function CommandPalette() {
         e.preventDefault()
         setOpen((v) => !v)
       } else if (e.key === 'Escape' && open) {
+        // Closes the palette only, not a dialog under it (ModalShell).
+        e.preventDefault()
         setOpen(false)
       }
     }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    // Capture on the document, so its Escape is handled before an open
+    // dialog's (ModalShell), which skips a key already handled.
+    document.addEventListener('keydown', onKey, true)
+    return () => document.removeEventListener('keydown', onKey, true)
   }, [open])
 
   // Reset query/selection when the palette toggles. Render-time
@@ -373,7 +378,11 @@ export function CommandPalette() {
     }
     setOpen(false)
     pushRecent({ kind: r.kind, id: r.id, title: r.title, route: r.route })
-    navigate(r.route)
+    // A task or a note opens as every one does, over the page (ADR-0099);
+    // anything else the palette finds is a page.
+    const named = targetOfPath(r.route)
+    if (named) openEntity(named)
+    else navigate(r.route)
   }
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {

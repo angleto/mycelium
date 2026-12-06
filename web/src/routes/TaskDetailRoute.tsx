@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
-import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { api, authFetch, errCode, errMessage, errParam, workspaceHeader } from '../api/client'
+import { takeSeed } from '../lib/open'
 import { fmtDateTime } from '../lib/tz'
 import { AnnotationsPanel } from '../components/AnnotationsPanel'
 import { RefreshHint } from '../components/RefreshHint'
@@ -29,7 +29,6 @@ import { FocusHereButton } from '../components/FocusHereButton'
 import { PinButton } from '../components/PinButton'
 import { MoreMenu } from '../components/MoreMenu'
 import { formatHours } from '../lib/estimate'
-import { TASKS_LASTSEARCH_KEY } from '../lib/taskFilter'
 import { useEditSession } from '../lib/useEditSession'
 import { useUnsavedGuard } from '../lib/unsavedGuard'
 import { useMediaQuery, MOBILE_QUERY } from '../lib/useMediaQuery'
@@ -74,25 +73,19 @@ function annoSig(
 // mention chips and no way to change anything -- a surface that looked like
 // the task and was not it. One component, two mounts.
 //
-// ``embedded`` is what a dialog needs and a page does not: no back link (the
-// list is behind the modal, not behind a link) and no self-navigation. The
-// four gestures that leave the task -- archive, delete, new child, new
-// linked note -- call ``leave()``, which navigates on the page and closes
-// the dialog when embedded, because navigating under an open modal would
-// leave the modal floating over a screen it no longer describes.
+// The screen of a task. It is always a dialog over a page (ADR-0099,
+// components/EntityDialogs.tsx): there is no task page any more, so there
+// is no back link. The gestures that leave the task -- archive, delete, new
+// child, new linked note -- call ``leave(to)``: the host closes the dialog,
+// or puts the task or note `to` names in its place.
 export function TaskDetailRoute({
-  id: idProp,
-  embedded = false,
-  onLeave,
+  id,
+  onLeave: leave,
 }: {
-  id?: string
-  embedded?: boolean
-  onLeave?: () => void
-} = {}) {
+  id: string
+  onLeave: (to: string) => void
+}) {
   const { t } = useTranslation()
-  const navigate = useNavigate()
-  const { id: idParam = '' } = useParams()
-  const id = idProp ?? idParam
   // Annotations on the task description (its work diary + review). One
   // shared fetch feeds both the inline editor decorations and the panel.
   const {
@@ -105,39 +98,11 @@ export function TaskDetailRoute({
   // scroll the description editor to an annotation's anchored passage.
   const descViewRef = useRef<AnnotationViewHandle>(null)
   // "Add & Open" from TasksRoute hands us the freshly-created TaskOut
-  // via router state. We hydrate from it on the very first render so
-  // the user lands on the editable surface without a GET round-trip
-  // (and without exposure to the create-commit / read race that
-  // surfaced "Task not found" intermittently). Cleared after consumption
-  // so a navigation away + back via deep link still triggers GET.
-  const location = useLocation()
-  // Leaving the task. On a page that is a navigation; in a dialog the
-  // navigation IS the dismissal, and doing both would drop the user on the
-  // destination with the modal still open over it.
-  const leave = useCallback(
-    (to: string) => {
-      if (embedded) onLeave?.()
-      else navigate(to)
-    },
-    [embedded, onLeave, navigate],
-  )
-  // The "back to tasks" link returns to the filtered list the user came
-  // from. ``q`` + tag filter live in the /tasks URL; the list route
-  // mirrors its current search into sessionStorage per tab, so the link
-  // restores it whatever entry point (row / kanban / recent) opened this
-  // task. Read once on mount: stable for this view, and the browser Back
-  // button independently restores the same URL from history.
-  const [tasksBackSearch] = useState(() => {
-    try {
-      return sessionStorage.getItem(TASKS_LASTSEARCH_KEY) ?? ''
-    } catch {
-      return ''
-    }
-  })
-  const seedTask = (location.state as { task?: Task } | null)?.task
-  const seededTaskRef = useRef<Task | null>(
-    seedTask && seedTask.id === id ? seedTask : null,
-  )
+  // (lib/open.ts `seedTask`). We hydrate from it on the very first render
+  // so the user lands on the editable surface without a GET round-trip
+  // (and without exposure to the create-commit / read race that surfaced
+  // "Task not found" intermittently). Taken once: a later open refetches.
+  const seededTaskRef = useRef<Task | null>(takeSeed<Task>(id))
   const [task, setTask] = useState<Task | null>(null)
   const [states, setStates] = useState<State[]>([])
   // The live possession, or null when nobody holds the task
@@ -310,13 +275,6 @@ export function TaskDetailRoute({
     if (seed) {
       apply(seed)
       seededTaskRef.current = null
-      // Drop the seed from history.state so back/forward doesn't
-      // resurface a stale snapshot if the user edits then navigates
-      // back. The URL stays put.
-      navigate(location.pathname + location.search, {
-        replace: true,
-        state: null,
-      })
     }
     void (async () => {
       const h = workspaceHeader()
@@ -378,10 +336,6 @@ export function TaskDetailRoute({
     return () => {
       active = false
     }
-    // ``location.*`` and ``navigate`` are only used to clear the
-    // one-shot seed; they're stable identities and listing them would
-    // re-run the whole mount fetch on every URL/state change.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, apply])
 
   // Form submit (Enter in the title input) flushes the pending text
@@ -446,7 +400,7 @@ export function TaskDetailRoute({
       setErr(errMessage(error))
       return
     }
-    leave(`/tasks${tasksBackSearch}`)
+    leave('/tasks')
   }
 
   async function onArchive() {
@@ -460,7 +414,7 @@ export function TaskDetailRoute({
       setErr(errMessage(error))
       return
     }
-    leave(`/tasks${tasksBackSearch}`)
+    leave('/tasks')
   }
 
   async function onRestore() {
@@ -990,11 +944,6 @@ export function TaskDetailRoute({
         />
       )}
       <header className="taskdetail__header">
-        {!embedded && (
-          <p className="hint taskdetail__back">
-            <Link to={`/tasks${tasksBackSearch}`}>{t('tasks.back')}</Link>
-          </p>
-        )}
         {/* The two most-used controls (advance the state, start/stop the
             clock) plus the autosave status live in the header so they
             stay visible on every breakpoint — never behind the mobile

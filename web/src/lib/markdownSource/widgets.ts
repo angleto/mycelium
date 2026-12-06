@@ -430,7 +430,9 @@ export class EntityRefWidget extends WidgetType {
     dom.contentEditable = 'false'
     const root = createRoot(dom)
     roots.set(dom, root)
-    root.render(createElement(EntityRef, { code: this.code, kind: this.kind, written: this.written }))
+    root.render(
+      createElement(EntityRef, { code: this.code, kind: this.kind, written: this.written, editing: true }),
+    )
     return dom
   }
 
@@ -441,7 +443,11 @@ export class EntityRefWidget extends WidgetType {
     queueMicrotask(() => root.unmount())
   }
 
-  ignoreEvent(): boolean {
-    return true
+  /** The bar's buttons (the eye, open, pin, copy) are the widget's own;
+   *  every other event on the chip is the editor's, so a press on it opens
+   *  its source (entityRefWidgets.ts) as a press on any construct does. */
+  ignoreEvent(event: Event): boolean {
+    const t = event.target
+    return t instanceof Element && t.closest('.eref__bar') !== null
   }
 }

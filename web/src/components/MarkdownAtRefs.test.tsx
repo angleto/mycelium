@@ -68,7 +68,7 @@ describe('MarkdownView reads @ references', () => {
 
   it('asks a typed reference only its kind', () => {
     render('Giusto @task:91cf6aaa, sbagliato @note:91cf6aaa.')
-    const anchors = Array.from(host.querySelectorAll('a'))
+    const anchors = Array.from(host.querySelectorAll('a.eref__chip'))
     expect(anchors.map((a) => a.getAttribute('href'))).toEqual([TASK.route_url])
     const broken = host.querySelector('.md-ref--unresolved')
     expect(broken?.textContent).toBe('@note:91cf6aaa')

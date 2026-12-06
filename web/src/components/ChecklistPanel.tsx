@@ -410,6 +410,8 @@ function ChecklistRow({
               ;(e.target as HTMLInputElement).blur()
             }
             if (e.key === 'Escape') {
+              // Cancels this edit only, not an enclosing dialog (ModalShell).
+              e.preventDefault()
               setDraft(item.text)
               ;(e.target as HTMLInputElement).blur()
             }

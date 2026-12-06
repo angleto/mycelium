@@ -2439,30 +2439,23 @@ button.btn--danger:hover {
    then it carries information (this row IS the current focus) and is shown
    at full strength, in the accent, without waiting for the pointer. */
 .copyid,
-.peek,
 .focushere--icon {
   padding: var(--sp-2) var(--sp-6);
   line-height: 1;
   opacity: 0.4;
 }
 .taskrow:hover .copyid,
-.taskrow:hover .peek,
 .taskrow:hover .focushere--icon,
 .kanban__card:hover .copyid,
-.kanban__card:hover .peek,
 .kanban__card:hover .focushere--icon,
 .recentrow:hover .copyid,
-.recentrow:hover .peek,
 .recentrow:hover .focushere--icon,
-.noteitem:hover .copyid,
-.noteitem:hover .peek {
+.noteitem:hover .copyid {
   opacity: 0.75;
 }
 .copyid:hover,
-.peek:hover,
 .focushere--icon:hover,
 .copyid:focus-visible,
-.peek:focus-visible,
 .focushere--icon:focus-visible,
 .focushere--icon.is-on {
   opacity: 1;
@@ -2474,9 +2467,11 @@ button.btn--danger:hover {
    into reading width was what made the first version look like a worse
    version of the page rather than the page. The body scrolls; the head
    stays, because the close button is the way out of a screen this tall. */
+/* A task or a note opened over the page (ADR-0099) takes as much of it as
+   it can: it is how every task and note is read and edited, not a glance. */
 .modal__panel--detail {
-  width: min(1200px, 96vw);
-  height: 92vh;
+  width: 96vw;
+  height: 94vh;
 }
 /* On a phone the detail is a screen, not a card over a screen: the 2vw
    gutter and the rounded frame cost the width the content needs and
@@ -2513,14 +2508,14 @@ button.btn--danger:hover {
     font-size: 1.1rem;
   }
 }
-.peek__body {
+.entity-dialog__body {
   overflow: auto;
   padding: 0;
 }
 /* The detail brings its own card chrome (border, radius, padding) from the
    page, where it sits on the app background. Inside the panel that is a
    second frame around the first: drop it and let the panel be the frame. */
-.peek__body > .card {
+.entity-dialog__body > .card {
   border: 0;
   border-radius: 0;
   box-shadow: none;
@@ -3247,6 +3242,17 @@ button.btn--danger:hover {
 .eref__chip {
   text-decoration: none;
   cursor: pointer;
+  /* A reference sits in running text, so it wraps as the text does. As a
+     `.chip` (inline-flex, nowrap) a long title could not break: the whole
+     chip jumped to the next line and left `- ` alone on a list item's
+     first line. Inline, it breaks between words, and every line it covers
+     keeps its own rounded box. */
+  display: inline;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  line-height: 1.6;
 }
 .eref__chip:focus-visible {
   outline: 2px solid var(--accent);
@@ -3254,6 +3260,10 @@ button.btn--danger:hover {
 }
 .eref__chip--user {
   cursor: default;
+}
+/* In the editor a press on the chip opens its source to edit it. */
+.cm-md-entity-ref .eref__chip {
+  cursor: text;
 }
 .eref__bar {
   position: absolute;
@@ -3292,38 +3302,6 @@ button.btn--danger:hover {
 }
 .eref__btn {
   min-width: 1.75rem;
-}
-.eref-preview {
-  position: fixed;
-  z-index: 1100;
-  width: min(360px, calc(100vw - 16px));
-  box-sizing: border-box;
-  padding: var(--sp-12);
-  background: var(--surface);
-  color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-12);
-  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.25);
-  font-size: 0.9rem;
-}
-.eref-preview__head {
-  margin-bottom: var(--sp-4);
-}
-.eref-preview__title {
-  color: var(--text-h);
-}
-.eref-preview__state,
-.eref-preview__meta {
-  color: var(--muted);
-}
-.eref-preview__excerpt {
-  margin: var(--sp-8) 0;
-  line-height: 1.45;
-}
-.eref-preview__foot {
-  display: flex;
-  justify-content: flex-end;
-  gap: var(--sp-6);
 }
 /* The editor's widget around the chip: inline, and as tall as the text. */
 .cm-md-entity-ref {
@@ -5433,7 +5411,6 @@ button.btn--danger:hover {
    controls stayed at 40% forever on a touch screen and read as disabled. */
 @media (hover: none) {
   .copyid,
-  .peek,
   .focushere--icon {
     opacity: 0.75;
   }
@@ -5995,7 +5972,7 @@ button.btn--danger:hover {
   }
   /* The detail is the whole screen here: the card's desktop gutter only
      narrows the title and the editor. */
-  .peek__body > .card {
+  .entity-dialog__body > .card {
     padding: var(--sp-12);
   }
 }

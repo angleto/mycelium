@@ -251,7 +251,7 @@ export function TaskKanban({
                         onMouseDown={(e) => e.stopPropagation()}
                         onClick={(e) => e.stopPropagation()}
                       >
-                        <TaskQuickActions id={tk.id} title={tk.title} tags={tk.tags} />
+                        <TaskQuickActions id={tk.id} tags={tk.tags} />
                       </div>
                     </div>
                   </li>

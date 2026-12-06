@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
+import { openEntity } from '../lib/open'
 import {
   api,
   authFetch,
@@ -26,9 +27,9 @@ type Tag = components['schemas']['TagOut']
 const KINDS: Kind[] = ['text', 'voice', 'conversation']
 
 // Notes list: project + tag filters, free-text search, a quick-create
-// modal and the canonical-command box. Opening a note navigates to the
-// full-page editor (/notes/:id, NoteDetailRoute) — the edit surface is
-// no longer a modal. The create modal is the only modal left here.
+// modal and the canonical-command box. Opening a note opens it as a
+// dialog over the list, with an address, as every task and note opens
+// (ADR-0099, components/EntityDialogs.tsx).
 /** Rows per page of the notes list: what one screen shows, not the
  * workspace. */
 const PAGE_SIZE = 50
@@ -44,7 +45,6 @@ export function NotesRoute() {
     focusIds,
     active: focusActive,
   } = useFocus()
-  const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const [notes, setNotes] = useState<Note[]>([])
   // The list is read a page at a time; ``nextCursor`` is the page after
@@ -225,23 +225,20 @@ export function NotesRoute() {
           return queryTokens.every((tok) => hay.includes(tok))
         })
 
-  // Deep links: ``?open=<id>`` redirects to the canonical ``/notes/<id>``
-  // page; ``?tag=<id>`` pre-filters; ``?action=new`` opens the create
-  // modal (PWA shortcut).
+  // Deep links: ``?open=`` is the dialog's own (EntityDialogs, a bare id
+  // naming a note); ``?tag=<id>`` pre-filters; ``?action=new`` opens the
+  // create modal (PWA shortcut).
   useEffect(() => {
-    const openId = searchParams.get('open')
     const tagId = searchParams.get('tag')
     const action = searchParams.get('action')
-    if (!openId && !tagId && action !== 'new') return
+    if (!tagId && action !== 'new') return
     // eslint-disable-next-line react-hooks/set-state-in-effect
     if (tagId) setFTag(tagId)
-    if (openId) {
-      setSearchParams({}, { replace: true })
-      navigate(`/notes/${openId}`, { replace: true })
-      return
-    }
     if (action === 'new') openCreate()
-    setSearchParams({}, { replace: true })
+    const rest = new URLSearchParams(searchParams)
+    rest.delete('tag')
+    rest.delete('action')
+    setSearchParams(rest, { replace: true })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams])
 
@@ -323,8 +320,8 @@ export function NotesRoute() {
       }
     }
     closeCreate()
-    // Continue editing on the dedicated note page.
-    navigate(`/notes/${data.id}`)
+    // Continue editing it, over the list.
+    openEntity({ kind: 'note', id: data.id })
   }
 
   async function onCommand(e: FormEvent) {
@@ -369,7 +366,7 @@ export function NotesRoute() {
       return
     }
     setConverting(null)
-    navigate(`/tasks/${data.task_id}`)
+    openEntity({ kind: 'task', id: data.task_id })
   }
 
   // Promote a note into a task (kind=promoted_from): 1:1, the note is
@@ -390,7 +387,7 @@ export function NotesRoute() {
       return
     }
     setConverting(null)
-    navigate(`/tasks/${data.task_id}`)
+    openEntity({ kind: 'task', id: data.task_id })
   }
 
   async function archiveNote(n: Note) {
@@ -519,7 +516,7 @@ export function NotesRoute() {
               derivedTaskTitles={(n.derived_task_ids ?? [])
                 .map((id) => linkTasks.find((tk) => tk.id === id)?.title)
                 .filter((s): s is string => Boolean(s))}
-              onOpen={() => navigate(`/notes/${n.id}`)}
+              onOpen={() => openEntity({ kind: 'note', id: n.id })}
               onConvert={() => void onConvert(n)}
               onPromote={() => void onPromote(n)}
               onArchive={() => void archiveNote(n)}

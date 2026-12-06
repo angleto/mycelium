@@ -21,6 +21,9 @@ import { useTranslation } from 'react-i18next'
 // body, the foot, and where focus lands — a confirmation puts it on the
 // safe control and a read-only preview on the close button, and nothing
 // here can choose between those.
+/** The dialogs mounted now, in the order they opened. */
+const open: object[] = []
+
 export function ModalShell({
   title,
   headExtra,
@@ -52,9 +55,27 @@ export function ModalShell({
   // at the window to close the mobile drawer, and the command palette does
   // the same — without it, dismissing this dialog on a phone would also
   // collapse the sidebar underneath.
+  // Escape closes the dialog on TOP only. Dialogs open over each other (a
+  // chip inside a peeked task peeks another one), every one of them listens
+  // on the document, and stopPropagation does not stop the other listeners
+  // on the same node: without the stack one Escape closed them all.
+  const self = useRef({})
+  useEffect(() => {
+    const me = self.current
+    open.push(me)
+    return () => {
+      const i = open.indexOf(me)
+      if (i >= 0) open.splice(i, 1)
+    }
+  }, [])
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return
+      // Something inside already closed on it: a popover, a menu, the
+      // editor's own completion. Those listen in the capture phase and mark
+      // the key as handled, so one Escape closes one thing.
+      if (e.defaultPrevented) return
+      if (open[open.length - 1] !== self.current) return
       e.stopPropagation()
       onClose()
     }

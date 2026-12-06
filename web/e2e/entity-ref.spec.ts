@@ -39,19 +39,17 @@ test('the same @ reference is the same chip in a paragraph, a table cell and a c
   await login(page)
   await page.goto(`/tasks/${citing}`)
 
-  const chips = page.locator('a.eref__chip')
-  // Paragraph and cell (the editor's chip widget: a cell is source drawn as
-  // a grid, ADR-0098), comment (read view).
+  // Paragraph and cell (the editor's chip widget, no link: a press edits
+  // it), comment (read view, a link).
+  const chips = page.locator('.eref__chip')
   await expect(chips).toHaveCount(3, { timeout: 15_000 })
-  for (const chip of await chips.all()) {
-    await expect(chip).toContainText(title)
-    await expect(chip).toHaveAttribute('href', `/tasks/${target}`)
-  }
-  await expect(page.locator('.cm-md-entity-ref a.eref__chip')).toHaveCount(2)
-  const inCell = page.locator('.cm-md-tcell a.eref__chip')
+  for (const chip of await chips.all()) await expect(chip).toContainText(title)
+  await expect(page.locator('.cm-md-entity-ref .eref__chip')).toHaveCount(2)
+  const inCell = page.locator('.cm-md-tcell .eref__chip')
   await expect(inCell).toHaveCount(1)
   const inComment = page.locator('.anno__body a.eref__chip')
   await expect(inComment).toHaveCount(1)
+  await expect(inComment).toHaveAttribute('href', `/tasks/${target}`)
 
   // The bar appears on hover, over the text.
   await inCell.hover()
@@ -66,7 +64,40 @@ test('the same @ reference is the same chip in a paragraph, a table cell and a c
   await page.keyboard.press('Tab')
   await expect(bar.getByRole('button').first()).toBeFocused()
 
-  // A click on the chip in the cell opens the entity, in the same tab.
+  // The address of a task is its dialog over the list (ADR-0099).
+  const self = new RegExp(`/tasks\\?open=task%3A${citing}$`)
+  await expect(page).toHaveURL(self)
+  const dialogs = page.locator('.entity-dialog')
+  await expect(dialogs).toHaveCount(1)
+
+  // The eye opens the cited task in a second dialog, over this one; Escape
+  // closes that one only, and the address follows.
+  await page.mouse.move(0, 0)
+  await inCell.hover()
+  await page.locator('.cm-md-tcell .eref__bar button').first().click()
+  await expect(dialogs).toHaveCount(2, { timeout: 10_000 })
+  await expect(page).toHaveURL(new RegExp(`open=task%3A${citing}&open=task%3A${target}$`))
+  await page.keyboard.press('Escape')
+  await expect(dialogs).toHaveCount(1)
+  await expect(page).toHaveURL(self)
+
+  // A press on the chip in the editor opens its source to edit, and opens
+  // nothing.
   await inCell.click()
-  await page.waitForURL(`**/tasks/${target}`, { timeout: 10_000 })
+  await expect(page.locator('.cm-md-tcell .eref__chip')).toHaveCount(0)
+  // The source shows in the cell (a cell can be drawn as more than one
+  // mark around the caret, so the text is looked for, not one element).
+  await expect(
+    page.locator('.cm-md-tcell', { hasText: `@${target.slice(0, 8)}` }).first(),
+  ).toBeVisible()
+  await expect(dialogs).toHaveCount(1)
+  await expect(page).toHaveURL(self)
+
+  // A link in a comment opens like everything else: a dialog, and Back
+  // closes it.
+  await inComment.click()
+  await expect(dialogs).toHaveCount(2, { timeout: 10_000 })
+  await page.goBack()
+  await expect(dialogs).toHaveCount(1)
+  await expect(page).toHaveURL(self)
 })

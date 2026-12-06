@@ -13,7 +13,7 @@ import { AdminUsersRoute } from './routes/AdminUsersRoute'
 import { AuthLayout } from './components/AuthLayout'
 import { TrashRoute } from './routes/TrashRoute'
 import { ClientsProjectsRoute } from './routes/ClientsProjectsRoute'
-import { TaskDetailRoute } from './routes/TaskDetailRoute'
+import { OpenOver } from './components/EntityDialogs'
 import { WorkflowsRoute } from './routes/WorkflowsRoute'
 import { GraphRoute } from './routes/GraphRoute'
 import { SchedulerRoute } from './routes/SchedulerRoute'
@@ -26,7 +26,6 @@ import { EmailRoute } from './routes/EmailRoute'
 import { BillingRoute } from './routes/BillingRoute'
 import { MemoryRoute } from './routes/MemoryRoute'
 import { NotesRoute } from './routes/NotesRoute'
-import { NoteDetailRoute } from './routes/NoteDetailRoute'
 import { GardenRoute } from './routes/GardenRoute'
 import { GardenHealthRoute } from './routes/GardenHealthRoute'
 import { GardenAuditRoute } from './routes/GardenAuditRoute'
@@ -64,7 +63,7 @@ function App() {
               path="/tasks/:id"
               element={
                 <PrefixOrUuid kind="task">
-                  <TaskDetailRoute />
+                  <OpenOver kind="task" />
                 </PrefixOrUuid>
               }
             />
@@ -88,7 +87,7 @@ function App() {
               path="/notes/:id"
               element={
                 <PrefixOrUuid kind="note">
-                  <NoteDetailRoute />
+                  <OpenOver kind="note" />
                 </PrefixOrUuid>
               }
             />

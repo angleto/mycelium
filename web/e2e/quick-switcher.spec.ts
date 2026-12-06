@@ -40,8 +40,10 @@ async function createTask(page: Page, title: string): Promise<string> {
   const row = page.locator('.recentlist .recentrow__title', { hasText: title })
   await expect(row).toBeVisible({ timeout: 10_000 })
   await row.click()
-  await page.waitForURL(/\/tasks\/[0-9a-f-]{36}/, { timeout: 10_000 })
-  const m = page.url().match(/\/tasks\/([0-9a-f-]{36})/)
+  // The row opens the task as a dialog over the list (ADR-0099), its id in
+  // the address.
+  await page.waitForURL(/open=task%3A[0-9a-f-]{36}/, { timeout: 10_000 })
+  const m = page.url().match(/open=task%3A([0-9a-f-]{36})/)
   if (!m) throw new Error(`no task id in URL: ${page.url()}`)
   return m[1]
 }
@@ -84,7 +86,8 @@ test('Cmd+K quick-switcher: open/close, title filter, id branch, Recent', async 
   await expect(idRow).toBeVisible({ timeout: 10_000 })
   await expect(idRow.locator('.cmdk__code mark.cmdk__hl')).toHaveText(prefix)
   await page.keyboard.press('Enter')
-  await page.waitForURL(new RegExp(`/tasks/${id}`), { timeout: 10_000 })
+  await page.waitForURL(new RegExp(`open=task%3A${id}`), { timeout: 10_000 })
+  await expect(page.locator('.entity-dialog')).toBeVisible()
 
   // Recent: the palette navigation pushed the task to recents, so
   // reopening with an empty query lists it under the Recent section.

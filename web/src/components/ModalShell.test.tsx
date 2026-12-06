@@ -144,3 +144,50 @@ describe('ModalShell', () => {
     expect(document.activeElement?.getAttribute('aria-label')).toBe('conferma')
   })
 })
+
+describe('dialogs over dialogs', () => {
+  it('Escape closes the one on top, then the one under it', () => {
+    const box = document.createElement('div')
+    document.body.appendChild(box)
+    const r = createRoot(box)
+    const closed: string[] = []
+    const render = (n: number) =>
+      act(() =>
+        r.render(
+          <>
+            {n >= 1 && <ModalShell title="a" onClose={() => closed.push('a')}>a</ModalShell>}
+            {n >= 2 && <ModalShell title="b" onClose={() => closed.push('b')}>b</ModalShell>}
+          </>,
+        ),
+      )
+    render(2)
+    const esc = () =>
+      act(() => {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      })
+    esc()
+    expect(closed).toEqual(['b'])
+    render(1)
+    esc()
+    expect(closed).toEqual(['b', 'a'])
+    act(() => r.unmount())
+    box.remove()
+  })
+
+  it('an Escape something inside already handled closes nothing', () => {
+    const box = document.createElement('div')
+    document.body.appendChild(box)
+    const r = createRoot(box)
+    const closed: string[] = []
+    act(() => r.render(<ModalShell title="a" onClose={() => closed.push('a')}>a</ModalShell>))
+    const popover = (e: KeyboardEvent) => e.preventDefault()
+    document.addEventListener('keydown', popover, true)
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    document.removeEventListener('keydown', popover, true)
+    expect(closed).toEqual([])
+    act(() => r.unmount())
+    box.remove()
+  })
+})

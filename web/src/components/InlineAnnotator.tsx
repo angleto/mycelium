@@ -204,8 +204,10 @@ export const InlineAnnotator = forwardRef<InlineAnnotatorHandle, Props>(
         closeAll()
       }
     }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    // Capture, so it runs before an enclosing dialog's Escape (ModalShell),
+    // which skips a key already handled.
+    document.addEventListener('keydown', onKey, true)
+    return () => document.removeEventListener('keydown', onKey, true)
   }, [compose, active, closeAll])
 
   const openCompose = useCallback(
