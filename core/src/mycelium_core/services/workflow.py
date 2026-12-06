@@ -379,6 +379,13 @@ async def set_default_workflow(
         entity_id=workflow_id,
         action="set_default",
     )
+    # Every project without a workflow of its own now follows this one, and
+    # its tasks with it (task e052b320). Lazy import: tasks imports us.
+    from mycelium_core.services import tasks as tasks_svc
+
+    await tasks_svc.realign_states(
+        session, org_id=org_id, actor_id=actor_id, cause="default_workflow_changed"
+    )
 
 
 async def delete_workflow(
@@ -589,6 +596,17 @@ async def set_project_workflow(
         entity_id=project_tag_id,
         action="set_workflow",
     )
+    # The project's tasks follow its workflow (task e052b320). Lazy import:
+    # tasks imports us.
+    from mycelium_core.services import tasks as tasks_svc
+
+    await tasks_svc.realign_states(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        cause="project_workflow_changed",
+        project_tag_id=project_tag_id,
+    )
     return int(row[0])
 
 
@@ -609,6 +627,72 @@ async def effective_workflow_for_task(
         )
     ).scalar_one_or_none()
     return await resolve_effective_workflow(session, org_id, project_tag_id)
+
+
+async def counterpart_state(
+    session: AsyncSession, old: WorkflowState, workflow_id: uuid.UUID
+) -> WorkflowState:
+    """Where a task in ``old`` goes when its effective workflow becomes
+    ``workflow_id``, which does not contain ``old``.
+
+    A task's state must belong to its effective workflow: ``set_state`` asks
+    for a transition of that workflow out of the current state, so a task
+    left in a state of another workflow can never move again
+    (theory/Workflow.sym, MOVE_BREAKS and SETPWF_BREAKS). Any state of the
+    new workflow restores that (FSTEP_KEEPS asks nothing more), and the
+    choice among them keeps what the old state said about the work:
+
+    - a state of the same name and the same terminal flag, when there is
+      one: the two workflows mean the same station;
+    - a terminal state for a task that was in a terminal one, preferring one
+      that agrees on ``closes_work``, lowest ``ord`` first: finished or
+      dropped work is not reopened by a change of configuration;
+    - otherwise the initial state.
+
+    A non-terminal state never maps to a terminal one, so the move never
+    completes work, and the completion fan-out of ``set_state`` has nothing
+    to do here.
+    """
+    states = await get_states(session, workflow_id)
+    for st in states:
+        if st.name == old.name and st.is_terminal == old.is_terminal:
+            return st
+    if old.is_terminal:
+        terminals = [st for st in states if st.is_terminal]
+        agreeing = [st for st in terminals if st.closes_work == old.closes_work]
+        if agreeing or terminals:
+            return (agreeing or terminals)[0]
+    return await get_initial_state(session, workflow_id)
+
+
+async def misaligned_task_ids(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    *,
+    project_tag_id: uuid.UUID | None = None,
+) -> list[uuid.UUID]:
+    """The tasks whose state is not in their effective workflow, the
+    project's override or else the default (the rule of
+    ``resolve_effective_workflow``), deleted and archived ones included: a
+    restored task must be able to move. ``project_tag_id`` narrows it to the
+    tasks of one project."""
+    default_id = (await get_default_workflow(session, org_id)).id
+    project = (
+        select(TaskTag.task_id, TaskTag.tag_id, ProjectProfile.workflow_id)
+        .join(Tag, Tag.id == TaskTag.tag_id)
+        .outerjoin(ProjectProfile, ProjectProfile.tag_id == Tag.id)
+        .where(Tag.kind == TagKind.project)
+        .subquery()
+    )
+    stmt = (
+        select(Task.id)
+        .join(WorkflowState, WorkflowState.id == Task.state_id)
+        .outerjoin(project, project.c.task_id == Task.id)
+        .where(WorkflowState.workflow_id != func.coalesce(project.c.workflow_id, default_id))
+    )
+    if project_tag_id is not None:
+        stmt = stmt.where(project.c.tag_id == project_tag_id)
+    return list((await session.execute(stmt.order_by(Task.id))).scalars().all())
 
 
 async def state_in_workflow(

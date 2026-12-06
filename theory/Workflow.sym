@@ -15,14 +15,15 @@
 
 datatype sys = SYS num num (num -> num)
 
--- The operations, as the code performs them today (2.6, afcee8a2):
---   SETSTATE s   set_state (services/tasks.py:1348-1516): s must belong to
+-- The operations, as the code performed them before task e052b320 (2.6,
+-- afcee8a2). STEP is that code; FSTEP, further down, is the code since.
+--   SETSTATE s   set_state (services/tasks.py, set_state): s must belong to
 --                the task's effective workflow, and the move must be a
 --                declared transition.
---   MOVE p       move_to_project (services/tag_assignment.py:346-373): the
---                project changes, the state does not.
---   SETPWF q g   set_project_workflow (services/workflow.py:550-592): the
---                workflow of project q becomes g; no task is touched.
+--   MOVE p       move_to_project (services/tag_assignment.py): the project
+--                changed, the state did not.
+--   SETPWF q g   set_project_workflow (services/workflow.py): the workflow
+--                of project q became g; no task was touched.
 datatype op = SETSTATE num | MOVE num | SETPWF num num
 
 define PROJ : sys -> num
@@ -114,45 +115,87 @@ proof
   end
 qed
 
--- The operations as they should be: a task that changes workflow, because
--- it moved project or because its project changed workflow, lands in the
--- initial state of the new workflow (ini).
-define FSTEP : op -> (num -> num) -> (num -> num -> bool) -> (num -> num) -> sys -> sys -> bool
-  FSTEP (SETSTATE s) w tr ini a b = STEP (SETSTATE s) w tr a b
-  FSTEP (MOVE p) w tr ini a b = (b = SYS p (ini (PWF a p)) (PWF a))
-  FSTEP (SETPWF q g) w tr ini a b = (PROJ b = PROJ a /\ PWF b q = g /\ (!p:num. ~(p = q) ==> PWF b p = PWF a p) /\ (PROJ a = q ==> STATE b = ini g) /\ (~(PROJ a = q) ==> STATE b = STATE a))
+-- The operations as the code makes them since task e052b320
+-- (services/tasks.py, realign_state): a task whose effective workflow
+-- changes, because it moved project or because its project's workflow
+-- changed, keeps its state when that state is in the new workflow, and
+-- otherwise goes to cp g s, the counterpart in g of its state s
+-- (services/workflow.py, counterpart_state). The proof asks of cp only
+-- that it lands in the workflow it is given. A new default workflow is
+-- SETPWF for each project without one of its own: for one task, only its
+-- own project's workflow matters.
+define FSTEP : op -> (num -> num) -> (num -> num -> bool) -> (num -> num -> num) -> sys -> sys -> bool
+  FSTEP (SETSTATE s) w tr cp a b = STEP (SETSTATE s) w tr a b
+  FSTEP (MOVE p) w tr cp a b = (b = SYS p (COND (w (STATE a) = PWF a p) (STATE a) (cp (PWF a p) (STATE a))) (PWF a))
+  FSTEP (SETPWF q g) w tr cp a b = (PROJ b = PROJ a /\ PWF b q = g /\ (!p:num. ~(p = q) ==> PWF b p = PWF a p) /\ (PROJ a = q ==> STATE b = COND (w (STATE a) = g) (STATE a) (cp g (STATE a))) /\ (~(PROJ a = q) ==> STATE b = STATE a))
 end
 
+-- Keeping the state when it is in the new workflow, and taking its
+-- counterpart otherwise, lands in the new workflow.
+theorem REALIGN_IN : !w cp g s. (!k:num. !t:num. w (cp k t) = k) ==> w (COND (w s = g) s (cp g s)) = g
+proof
+  fix w cp g s
+  assume hcp
+  cases hs : w s = g
+  case pos:
+    have e : COND (w s = g) s (cp g s) = s
+    proof
+      apply COND_TRUE
+      by exact hs
+    qed
+    rewrite e
+    by exact hs
+  case neg:
+    have e : COND (w s = g) s (cp g s) = cp g s
+    proof
+      apply COND_FALSE
+      by exact hs
+    qed
+    rewrite e
+    by apply hcp
+  end
+qed
+
 -- Each corrected operation keeps the invariant, for every configuration
--- whose initial states belong to their workflow.
-theorem FSTEP_KEEPS : !o w tr ini a b. (!k:num. w (ini k) = k) ==> INV w a ==> FSTEP o w tr ini a b ==> INV w b
+-- and every counterpart map that lands in the workflow it is given.
+theorem FSTEP_KEEPS : !o w tr cp a b. (!k:num. !t:num. w (cp k t) = k) ==> INV w a ==> FSTEP o w tr cp a b ==> INV w b
 proof
   fix o
   induction o using OP_INDUCT
   case 1 s:
-    fix w tr ini a b
+    fix w tr cp a b
     rewrite FSTEP
-    assume hini ha h
+    assume hcp ha h
     have hk : STEP (SETSTATE s) w tr a b ==> INV w b by apply SETSTATE_KEEPS
     by auto from hk, h
   case 2 p:
-    fix w tr ini a b
+    fix w tr cp a b
     rewrite FSTEP
-    assume hini ha h
+    assume hcp ha h
+    have hr : w (COND (w (STATE a) = PWF a p) (STATE a) (cp (PWF a p) (STATE a))) = PWF a p
+    proof
+      have hk : (!k:num. !t:num. w (cp k t) = k) ==> w (COND (w (STATE a) = PWF a p) (STATE a) (cp (PWF a p) (STATE a))) = PWF a p by apply REALIGN_IN
+      by auto from hk, hcp
+    qed
     rewrite h
-    simp [INV, PWF]
-    by auto from hini
+    simp [INV]
+    by exact hr
   case 3 q g:
-    fix w tr ini a b
+    fix w tr cp a b
     rewrite FSTEP, INV_AT
-    assume hini ha h
+    assume hcp ha h
     have h1 : PROJ b = PROJ a by auto from h
     cases hq : PROJ a = q
     case pos:
-      have h4 : STATE b = ini g by auto from h, hq
+      have h4 : STATE b = COND (w (STATE a) = g) (STATE a) (cp g (STATE a)) by auto from h, hq
       have h2 : PWF b q = g by auto from h
-      calc w (STATE b) = w (ini g) by rewrite h4
-           _ = g by rewrite hini
+      have hr : w (COND (w (STATE a) = g) (STATE a) (cp g (STATE a))) = g
+      proof
+        have hk : (!k:num. !t:num. w (cp k t) = k) ==> w (COND (w (STATE a) = g) (STATE a) (cp g (STATE a))) = g by apply REALIGN_IN
+        by auto from hk, hcp
+      qed
+      calc w (STATE b) = w (COND (w (STATE a) = g) (STATE a) (cp g (STATE a))) by rewrite h4
+           _ = g by rewrite hr
            _ = PWF b q by rewrite h2
            _ = PWF b (PROJ b) by rewrite h1, hq
     case neg:
@@ -174,34 +217,34 @@ qed
 -- A run: a sequence of corrected operations taking a to b.
 datatype ops = ONIL | OCONS op ops
 
-define FRUN : ops -> (num -> num) -> (num -> num -> bool) -> (num -> num) -> sys -> sys -> bool
-  FRUN ONIL w tr ini a b = (a = b)
-  FRUN (OCONS o os) w tr ini a b = (?m:sys. FSTEP o w tr ini a m /\ FRUN os w tr ini m b)
+define FRUN : ops -> (num -> num) -> (num -> num -> bool) -> (num -> num -> num) -> sys -> sys -> bool
+  FRUN ONIL w tr cp a b = (a = b)
+  FRUN (OCONS o os) w tr cp a b = (?m:sys. FSTEP o w tr cp a m /\ FRUN os w tr cp m b)
 end
 
-theorem RUN_KEEPS : !os w tr ini a b. (!k:num. w (ini k) = k) ==> INV w a ==> FRUN os w tr ini a b ==> INV w b
+theorem RUN_KEEPS : !os w tr cp a b. (!k:num. !t:num. w (cp k t) = k) ==> INV w a ==> FRUN os w tr cp a b ==> INV w b
 proof
   fix os
   induction os using OPS_INDUCT
   case 1:
-    fix w tr ini a b
+    fix w tr cp a b
     rewrite FRUN
-    assume hini ha h
+    assume hcp ha h
     have e : INV w b = INV w a by rewrite h
     rewrite e
     by exact ha
   case 2 o os ih:
-    fix w tr ini a b
+    fix w tr cp a b
     rewrite FRUN
-    assume hini ha h
+    assume hcp ha h
     obtain m hm from h
-    have hs : FSTEP o w tr ini a m ==> INV w m
+    have hs : FSTEP o w tr cp a m ==> INV w m
     proof
-      have hk : (!k:num. w (ini k) = k) ==> INV w a ==> FSTEP o w tr ini a m ==> INV w m by apply FSTEP_KEEPS
-      by auto from hk, hini, ha
+      have hk : (!k:num. !t:num. w (cp k t) = k) ==> INV w a ==> FSTEP o w tr cp a m ==> INV w m by apply FSTEP_KEEPS
+      by auto from hk, hcp, ha
     qed
-    have hr : (!k:num. w (ini k) = k) ==> INV w m ==> FRUN os w tr ini m b ==> INV w b by apply ih
-    by auto from hs, hr, hm, hini
+    have hr : (!k:num. !t:num. w (cp k t) = k) ==> INV w m ==> FRUN os w tr cp m b ==> INV w b by apply ih
+    by auto from hs, hr, hm, hcp
   end
 qed
 
@@ -218,15 +261,15 @@ qed
 -- Every situation a task can reach, from its creation and through any
 -- sequence of the corrected operations, has its state in the workflow of
 -- its project.
-theorem EVERY_REACHABLE : !os w tr ini p f b. (!k:num. w (ini k) = k) ==> FRUN os w tr ini (SYS p (ini (f p)) f) b ==> INV w b
+theorem EVERY_REACHABLE : !os w tr ini cp p f b. (!k:num. w (ini k) = k) ==> (!k:num. !t:num. w (cp k t) = k) ==> FRUN os w tr cp (SYS p (ini (f p)) f) b ==> INV w b
 proof
-  fix os w tr ini p f b
-  assume hini h
+  fix os w tr ini cp p f b
+  assume hini hcp h
   have hc : INV w (SYS p (ini (f p)) f)
   proof
     have hk : (!k:num. w (ini k) = k) ==> INV w (SYS p (ini (f p)) f) by apply CREATE_OK
     by auto from hk, hini
   qed
-  have hr : (!k:num. w (ini k) = k) ==> INV w (SYS p (ini (f p)) f) ==> FRUN os w tr ini (SYS p (ini (f p)) f) b ==> INV w b by apply RUN_KEEPS
-  by auto from hr, hini, hc, h
+  have hr : (!k:num. !t:num. w (cp k t) = k) ==> INV w (SYS p (ini (f p)) f) ==> FRUN os w tr cp (SYS p (ini (f p)) f) b ==> INV w b by apply RUN_KEEPS
+  by auto from hr, hcp, hc, h
 qed

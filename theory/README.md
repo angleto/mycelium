@@ -46,27 +46,34 @@ For writing proofs, `theory/warm.py serve` keeps one checker alive and
 
 Invariant: the state of a task belongs to the workflow of its project.
 
-| operation | code (2.6, afcee8a2) | the invariant |
+| operation | code (2.6) | the invariant |
 |---|---|---|
 | create | `services/tasks.py:282-283`, `:374` | holds (`CREATE_OK`) |
 | set the state | `services/tasks.py:1392-1397` | kept (`SETSTATE_KEEPS`) |
-| move to another project | `services/tag_assignment.py:346-373` | **broken** (`MOVE_BREAKS`) |
-| give the project another workflow | `services/workflow.py:550-592` | **broken** (`SETPWF_BREAKS`) |
+| move to another project, before task e052b320 | `services/tag_assignment.py`, `move_to_project` | **broken** (`MOVE_BREAKS`) |
+| give the project another workflow, before task e052b320 | `services/workflow.py`, `set_project_workflow` | **broken** (`SETPWF_BREAKS`) |
+| both, and a new default workflow, since task e052b320 | `services/tag_assignment.py:270`, `services/workflow.py:386`, `:603` | kept (`FSTEP_KEEPS`) |
 
 The two counterexamples are proved, not observed: a configuration, a task and
-one step from a coherent state to an incoherent one. A task left there can
+one step from a coherent state to an incoherent one. A task left there could
 never move again, because `set_state` asks for a transition of the new
-workflow out of a state of the old one.
+workflow out of a state of the old one. In production on 2026-12-06,
+read-only: 0 of 1778 live tasks were outside their project's workflow, and
+no project had a workflow of its own yet.
 
-The corrected operations (`FSTEP`) put a task that changes workflow in the
-initial state of the new one. With them every step keeps the invariant
-(`FSTEP_KEEPS`), and so does every sequence of steps from creation
-(`EVERY_REACHABLE`), for every configuration in which a workflow's initial
-state belongs to it.
-
-Measured in production on 2026-12-06, read-only: 0 of 1778 live tasks are
-outside their project's workflow, and no project has a workflow of its own
-yet. The defect is latent until the first one does.
+The corrected operations (`FSTEP`) are what the code now does
+(`services/tasks.py`, `realign_state`): a task whose workflow changes keeps
+its state when that state is in the new workflow, and otherwise goes to its
+counterpart there (`services/workflow.py`, `counterpart_state`: the station of
+the same name, a terminal state for finished work, else the initial state).
+The proof asks of the counterpart only that it lands in the workflow it is
+given (`REALIGN_IN`), so the choice among the states is free and the
+theorem covers it whatever it is. A new default workflow is the same step for
+every project without a workflow of its own. With these operations every step
+keeps the invariant (`FSTEP_KEEPS`), and so does every sequence of steps from
+creation (`EVERY_REACHABLE`), for every configuration.
+`test_task_workflow_realign.py` checks each operation against the database:
+against the code before the fix every test there failed on the state.
 
 ## Slice 2: dependencies stay acyclic (`Deps.sym`)
 
