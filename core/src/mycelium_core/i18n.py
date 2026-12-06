@@ -246,6 +246,8 @@ class MessageCode(enum.StrEnum):
     AGENT_SCOPE_DENIED = "agent.scope_denied"
     AGENT_PERSON_ONLY = "agent.person_only"
     AGENT_WORKSPACE_MISMATCH = "agent.workspace_mismatch"
+    AGENT_PERSONAL_WORKSPACE = "agent.personal_workspace"
+    AGENT_ACCOUNT_BINDING_PERSONAL = "agent.account_binding_personal"
     MANDATE_REQUIRED = "invoice.mandate_required"
     MANDATE_NOT_FOUND = "invoice.mandate_not_found"
     NOTIFICATION_NOT_FOUND = "notification.not_found"
@@ -297,6 +299,8 @@ class MessageCode(enum.StrEnum):
     RECURRENCE_WITH_DEPS = "recurrence.with_dependencies"
     WORKSPACE_NOT_OWNER = "workspace.not_owner"
     WORKSPACE_SOLE = "workspace.sole"
+    WORKSPACE_PERSONAL_NOT_SOLE = "workspace.personal_not_sole"
+    WORKSPACE_PERSONAL_MEMBERS_REFUSED = "workspace.personal_members_refused"
     OAUTH_NOT_CONFIGURED = "oauth.not_configured"
     OAUTH_STATE_INVALID = "oauth.state_invalid"
     OAUTH_EXCHANGE_FAILED = "oauth.exchange_failed"
@@ -849,6 +853,16 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "terminal unlocked with: mycelium auth unlock"
         ),
         MessageCode.AGENT_WORKSPACE_MISMATCH: ("This credential belongs to another workspace"),
+        MessageCode.AGENT_PERSONAL_WORKSPACE: (
+            "This is a personal workspace, and a credential that reaches every workspace "
+            "of the account does not reach it. Connect a credential created in this "
+            "workspace"
+        ),
+        MessageCode.AGENT_ACCOUNT_BINDING_PERSONAL: (
+            "A credential that reaches every workspace of the account cannot be created "
+            "in a personal workspace: create one bound to this workspace, or approve "
+            "from another workspace"
+        ),
         MessageCode.MANDATE_REQUIRED: (
             "No active SdI transmission mandate for this issuer profile; grant one "
             "before transmitting through the accredited channel"
@@ -997,6 +1011,14 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.WORKSPACE_NOT_OWNER: "Only the workspace owner can do this",
         MessageCode.WORKSPACE_SOLE: (
             "Cannot delete your only workspace: create or join another first"
+        ),
+        MessageCode.WORKSPACE_PERSONAL_NOT_SOLE: (
+            "A workspace can be personal only while its owner is its only member: "
+            "remove the other members first"
+        ),
+        MessageCode.WORKSPACE_PERSONAL_MEMBERS_REFUSED: (
+            "This is a personal workspace: its owner is its only member, and nobody "
+            "else can be added"
         ),
         MessageCode.OAUTH_NOT_CONFIGURED: ("Google OAuth is not configured on this server"),
         MessageCode.OAUTH_STATE_INVALID: "Invalid or expired OAuth state",
@@ -1301,6 +1323,24 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             " (agisci come {role})"
         ),
         MessageCode.TIME_ENTRY_OWN_ONLY: "Puoi leggere solo le tue registrazioni di tempo",
+        MessageCode.WORKSPACE_PERSONAL_NOT_SOLE: (
+            "Un workspace può essere personale solo se il suo proprietario ne è l'unico "
+            "membro: rimuovi prima gli altri membri"
+        ),
+        MessageCode.WORKSPACE_PERSONAL_MEMBERS_REFUSED: (
+            "Questo è un workspace personale: il proprietario ne è l'unico membro e non "
+            "si può aggiungere nessun altro"
+        ),
+        MessageCode.AGENT_PERSONAL_WORKSPACE: (
+            "Questo è un workspace personale, e una credenziale che raggiunge tutti i "
+            "workspace dell'account non lo raggiunge. Collega una credenziale creata in "
+            "questo workspace"
+        ),
+        MessageCode.AGENT_ACCOUNT_BINDING_PERSONAL: (
+            "Da un workspace personale non si può creare una credenziale che raggiunge "
+            "tutti i workspace dell'account: creane una legata a questo workspace, oppure "
+            "approva da un altro workspace"
+        ),
     },
 }
 

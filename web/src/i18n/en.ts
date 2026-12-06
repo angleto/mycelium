@@ -1160,6 +1160,11 @@ export const en = {
     loading: 'Loading...',
     none: 'No workspaces.',
     archived: 'archived',
+    personal: 'personal',
+    personalHint:
+      'Only you are a member, and no account-wide connection (browser panel, device login) reaches it. Personal and health data belong here.',
+    markPersonal: 'Make personal',
+    unmarkPersonal: 'Make ordinary',
     current: 'current',
     switch: 'Switch to',
     switchHint: 'Switch workspace',

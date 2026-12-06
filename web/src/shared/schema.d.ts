@@ -753,6 +753,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/workspaces/{workspace_id}/personal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mark Workspace Personal
+         * @description Make this the owner's personal workspace (docs/adr/0101): from now
+         *     on its owner is its only member and no account-wide credential reaches
+         *     it. Owner only, and refused while anyone else is a member
+         *     (``workspace.personal_not_sole``): marking removes nobody.
+         */
+        post: operations["mark_workspace_personal_workspaces__workspace_id__personal_post"];
+        /**
+         * Unmark Workspace Personal
+         * @description Make it an ordinary workspace again: members can be added and
+         *     account-wide credentials reach it. Owner only.
+         */
+        delete: operations["unmark_workspace_personal_workspaces__workspace_id__personal_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/tags": {
         parameters: {
             query?: never;
@@ -19989,6 +20017,11 @@ export interface components {
              * @default active
              */
             status?: string;
+            /**
+             * Personal
+             * @default false
+             */
+            personal?: boolean;
         };
         /** WorkspacePatchIn */
         WorkspacePatchIn: {
@@ -20075,6 +20108,11 @@ export interface components {
             role: string;
             /** Status */
             status: string;
+            /**
+             * Personal
+             * @default false
+             */
+            personal?: boolean;
         };
         /**
          * WorkspaceWebhookIn
@@ -21392,6 +21430,64 @@ export interface operations {
         };
     };
     unarchive_my_workspace_workspaces__workspace_id__unarchive_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    mark_workspace_personal_workspaces__workspace_id__personal_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    unmark_workspace_personal_workspaces__workspace_id__personal_delete: {
         parameters: {
             query?: never;
             header?: never;

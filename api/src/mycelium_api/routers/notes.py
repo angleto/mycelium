@@ -12,6 +12,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_api import idempotency as idem
 from mycelium_api.deps import (
@@ -83,7 +84,7 @@ from mycelium_api.textstream import (
     text_block_download,
 )
 from mycelium_core.config import get_settings
-from mycelium_core.db import admin_session
+from mycelium_core.db import tenant_session
 from mycelium_core.errors import DomainError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.note import NoteKind, NoteTurn
@@ -1407,7 +1408,7 @@ async def _agent_principal(
     return principal
 
 
-async def _resolve_project(org_id: uuid.UUID, needle: str | None) -> uuid.UUID | None:
+async def _resolve_project(session: AsyncSession, needle: str | None) -> uuid.UUID | None:
     """``needle`` may be a UUID (exact match), a project name (exact,
     case-insensitive), or a substring (case-insensitive partial). The
     first matching project tag wins; absent project yields ``None``
@@ -1418,36 +1419,27 @@ async def _resolve_project(org_id: uuid.UUID, needle: str | None) -> uuid.UUID |
         return uuid.UUID(needle)
     except ValueError:
         pass
-    async with admin_session() as session:
-        # Set the org GUC so RLS lets us see the tags.
-        from sqlalchemy import text as sql_text
-
+    # Exact case-insensitive first; partial as fallback.
+    exact = (
         await session.execute(
-            sql_text("SELECT set_config('app.current_org', :o, true)"),
-            {"o": str(org_id)},
+            select(Tag.id)
+            .join(ProjectProfile, ProjectProfile.tag_id == Tag.id)
+            .where(Tag.kind == TagKind.project)
+            .where(Tag.name.ilike(needle))
+            .limit(1)
         )
-        # Exact case-insensitive first; partial as fallback.
-        exact = (
-            await session.execute(
-                select(Tag.id)
-                .join(ProjectProfile, ProjectProfile.tag_id == Tag.id)
-                .where(Tag.kind == TagKind.project)
-                .where(Tag.name.ilike(needle))
-                .limit(1)
-            )
-        ).scalar_one_or_none()
-        if exact:
-            return exact
-        partial = (
-            await session.execute(
-                select(Tag.id)
-                .join(ProjectProfile, ProjectProfile.tag_id == Tag.id)
-                .where(Tag.kind == TagKind.project)
-                .where(Tag.name.ilike(f"%{needle}%"))
-                .limit(1)
-            )
-        ).scalar_one_or_none()
-        return partial
+    ).scalar_one_or_none()
+    if exact:
+        return exact
+    return (
+        await session.execute(
+            select(Tag.id)
+            .join(ProjectProfile, ProjectProfile.tag_id == Tag.id)
+            .where(Tag.kind == TagKind.project)
+            .where(Tag.name.ilike(f"%{needle}%"))
+            .limit(1)
+        )
+    ).scalar_one_or_none()
 
 
 @router.post("/quick-create", response_model=QuickCreateOut)
@@ -1459,18 +1451,18 @@ async def quick_create(
     one-liner client. The agent token's bound user becomes the actor.
     Resolves ``project`` to a project tag; creates the note via
     ``services/notes.create_note``."""
-    project_id = await _resolve_project(principal.org_id, body.project)
-    async with admin_session() as session:
-        from sqlalchemy import text as sql_text
-
-        await session.execute(
-            sql_text("SELECT set_config('app.current_org', :o, true)"),
-            {"o": str(principal.org_id)},
-        )
-        await session.execute(
-            sql_text("SELECT set_config('app.current_user', :u, true)"),
-            {"u": str(principal.user_id)},
-        )
+    # A tenant session like every other door, opened with the token as its
+    # actor subject: that is what refuses an account-wide credential whose
+    # home is a personal workspace (docs/adr/0101), and what attributes the
+    # note to the credential. This route used to set the tenant GUCs by
+    # hand on a no-tenant session, which skipped both.
+    async with tenant_session(
+        str(principal.org_id),
+        str(principal.user_id),
+        actor_kind="human_api",
+        actor_subject_id=str(principal.token_id),
+    ) as session:
+        project_id = await _resolve_project(session, body.project)
         note = await svc.create_note(
             session,
             org_id=principal.org_id,
@@ -1480,7 +1472,6 @@ async def quick_create(
             title=body.title,
             project_id=project_id,
         )
-        await session.commit()
     # ``project_id`` is now stored in ``note_tags``; the resolved
     # value comes back as-is for the caller's reference.
     return QuickCreateOut(id=note.id, project_id=project_id, kind=note.kind)

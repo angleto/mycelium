@@ -167,9 +167,18 @@ async def _expand_prefixes(args: dict[str, Any]) -> dict[str, Any] | None:
     # without this branch was given ids it could not pass back.
     async with contextlib.AsyncExitStack() as stack:
         if principal is not None:
-            user_id, org_id, _token_id = principal
+            user_id, org_id, token_id = principal
+            # The token rides as the actor subject like on every other MCP
+            # session: it is what ``tenant_session`` admits or refuses at a
+            # personal workspace's door (docs/adr/0101), and expanding an id
+            # reads the workspace as much as any tool does.
             session = await stack.enter_async_context(
-                tenant_session(str(org_id), str(user_id), actor_kind="mcp_token")
+                tenant_session(
+                    str(org_id),
+                    str(user_id),
+                    actor_kind="mcp_token",
+                    actor_subject_id=str(token_id) if token_id is not None else None,
+                )
             )
         else:
             from mycelium_mcp.server import _tenant
@@ -327,7 +336,12 @@ async def _meter_io(tool: str, request: Any, result: Any) -> None:
     user_id, org_id, token_id = principal
     operation_id = f"mcp_io:{token_id}:{uuid.uuid4().hex}"
     try:
-        async with tenant_session(str(org_id), str(user_id), actor_kind="mcp_token") as s:
+        async with tenant_session(
+            str(org_id),
+            str(user_id),
+            actor_kind="mcp_token",
+            actor_subject_id=str(token_id) if token_id is not None else None,
+        ) as s:
             await billing.meter_if_billable(
                 s,
                 org_id=org_id,

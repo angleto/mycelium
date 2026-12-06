@@ -136,6 +136,12 @@ async def get_agent_workspaces(
         # honour.
         bound = str(claims.get("org_id") or "")
         rows = [r for r in rows if str(r.id) == bound]
+    elif is_agent:
+        # An account-wide credential does not reach a personal workspace
+        # (docs/adr/0101): listing it would advertise a place every request
+        # will be refused in. A credential minted IN the personal workspace
+        # is workspace-bound and keeps it, in the branch above.
+        rows = [r for r in rows if not r.personal]
     return SelfWorkspacesOut(
         binding=binding.value,
         workspaces=[SelfWorkspaceOut(id=r.id, name=r.name, role=str(r.role)) for r in rows],

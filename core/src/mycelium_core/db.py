@@ -33,6 +33,8 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.util import await_only
 
 from mycelium_core.config import get_settings
+from mycelium_core.errors import ForbiddenError
+from mycelium_core.i18n import MessageCode
 
 if TYPE_CHECKING:  # import-time cost + no runtime need: typing only
     from sqlalchemy.engine.interfaces import DBAPIConnection, Dialect
@@ -411,6 +413,7 @@ async def tenant_session(
                     "asubj": actor_subject_id or "",
                 },
             )
+            await _admit_credential(session, org_id, actor_subject_id)
             yield session
             # Resync task-search index for any task/checklist row that
             # mutated inside this transaction. Sits before the commit so
@@ -440,6 +443,44 @@ async def tenant_session(
         except BaseException:
             await session.rollback()
             raise
+
+
+async def _admit_credential(
+    session: AsyncSession, org_id: str, actor_subject_id: str | None
+) -> None:
+    """Refuse an account-wide credential at the door of a personal workspace.
+
+    Here, and not in each adapter, because this is the one place every
+    door passes through with the credential it carries: the REST tenant
+    context and the part-body stream publish the agent token's id as the
+    actor subject, the MCP transport publishes the token behind its
+    principal, a capability token publishes itself and the database finds
+    the agent token that minted it. An adapter that forgot a check of its
+    own would still be stopped here; one that forgot to publish its
+    credential would also lose its audit attribution.
+
+    A person's session publishes no subject and is never refused: the
+    owner reads their own personal workspace. A subject that is not an
+    agent or capability token (an issuer key, a connector, a run) is
+    answered true by ``credential_reaches_workspace`` (migration 0059),
+    which holds the rule; this only turns its answer into the domain
+    error. docs/adr/0101."""
+    if not actor_subject_id:
+        return
+    try:
+        subject = uuid.UUID(actor_subject_id)
+    except ValueError:
+        # Every credential this rule is about is a uuid row id; a subject
+        # of another shape names something else.
+        return
+    reaches = (
+        await session.execute(
+            text("SELECT credential_reaches_workspace(CAST(:org AS uuid), :subj)"),
+            {"org": org_id, "subj": subject},
+        )
+    ).scalar()
+    if reaches is False:
+        raise ForbiddenError(MessageCode.AGENT_PERSONAL_WORKSPACE)
 
 
 async def _capture_gucs(session: AsyncSession) -> tuple[str, ...]:

@@ -34,6 +34,7 @@ from mycelium_core.errors import DomainError, ForbiddenError, NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.membership import Role
 from mycelium_core.models.user import User
+from mycelium_core.services import personal_workspace
 
 _VALID_ROLES = {r.value for r in Role}
 
@@ -126,6 +127,10 @@ async def add_member(
     ).scalar_one_or_none()
     if target is None:
         raise NotFoundError(MessageCode.MEMBER_NOT_FOUND)
+    # A personal workspace has its owner as its only member (docs/adr/0101).
+    # The membership trigger refuses it too; this is so the owner is told
+    # why in words rather than by a failed statement.
+    await personal_workspace.refuse_member(session, org_id=org_id, user_id=target.id)
     result = await session.execute(
         text("SELECT add_org_member(:o, :a, :e, :r)"),
         {"o": str(org_id), "a": str(actor_id), "e": email, "r": role},

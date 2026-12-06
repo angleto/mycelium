@@ -1154,6 +1154,11 @@ export const it: Catalog = {
     loading: 'Caricamento...',
     none: 'Nessun workspace.',
     archived: 'archiviato',
+    personal: 'personale',
+    personalHint:
+      "Sei l'unico membro, e nessuna connessione valida per tutto l'account (pannello del browser, accesso da dispositivo) lo raggiunge. Qui vanno i dati personali e di salute.",
+    markPersonal: 'Rendi personale',
+    unmarkPersonal: 'Rendi ordinario',
     current: 'corrente',
     switch: 'Passa a',
     switchHint: 'Cambia workspace',

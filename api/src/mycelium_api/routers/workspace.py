@@ -49,6 +49,7 @@ from mycelium_core.services.auth import (
     create_org_for_user,
     delete_org_for_user,
     list_user_orgs,
+    set_workspace_personal,
     set_workspace_status,
 )
 from mycelium_core.services.rbac import ensure_role, get_role
@@ -63,7 +64,10 @@ async def list_my_workspaces(
     """Workspaces the authenticated user belongs to (for the switcher)."""
     async with admin_session() as session:
         rows = await list_user_orgs(session, user_id=user_id)
-    return [WorkspaceSummaryOut(id=r.id, name=r.name, role=r.role, status=r.status) for r in rows]
+    return [
+        WorkspaceSummaryOut(id=r.id, name=r.name, role=r.role, status=r.status, personal=r.personal)
+        for r in rows
+    ]
 
 
 @router.post("", response_model=WorkspaceOut)
@@ -111,6 +115,7 @@ async def get_my_workspace(
         settings=settings_out,
         my_role=my_role,
         status=org.status,
+        personal=org.personal_owner_id is not None,
     )
 
 
@@ -336,4 +341,38 @@ async def unarchive_my_workspace(
     """Restore an archived workspace to the default switcher view."""
     async with admin_session() as session:
         await set_workspace_status(session, user_id=user_id, org_id=workspace_id, status="active")
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post(
+    "/{workspace_id}/personal",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_class=Response,
+)
+async def mark_workspace_personal(
+    workspace_id: uuid.UUID,
+    user_id: Annotated[uuid.UUID, Depends(current_user_id)],
+) -> Response:
+    """Make this the owner's personal workspace (docs/adr/0101): from now
+    on its owner is its only member and no account-wide credential reaches
+    it. Owner only, and refused while anyone else is a member
+    (``workspace.personal_not_sole``): marking removes nobody."""
+    async with admin_session() as session:
+        await set_workspace_personal(session, user_id=user_id, org_id=workspace_id, personal=True)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.delete(
+    "/{workspace_id}/personal",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_class=Response,
+)
+async def unmark_workspace_personal(
+    workspace_id: uuid.UUID,
+    user_id: Annotated[uuid.UUID, Depends(current_user_id)],
+) -> Response:
+    """Make it an ordinary workspace again: members can be added and
+    account-wide credentials reach it. Owner only."""
+    async with admin_session() as session:
+        await set_workspace_personal(session, user_id=user_id, org_id=workspace_id, personal=False)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

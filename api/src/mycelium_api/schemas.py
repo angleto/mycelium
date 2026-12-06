@@ -328,6 +328,9 @@ class WorkspaceOut(BaseModel):
     # separately fetching the whole list. The switcher badges the active
     # workspace from this field.
     status: str = "active"
+    # The owner's personal workspace (docs/adr/0101): only its owner is a
+    # member and no account-wide credential reaches it.
+    personal: bool = False
 
 
 class MemberOut(BaseModel):
@@ -404,6 +407,9 @@ class WorkspaceSummaryOut(BaseModel):
     name: str
     role: str
     status: str
+    # The owner's personal workspace (docs/adr/0101). Shown as a marker in
+    # the switcher; the owner marks and unmarks it from Settings.
+    personal: bool = False
 
 
 class VersionOut(BaseModel):

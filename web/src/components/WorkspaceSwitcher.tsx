@@ -107,6 +107,7 @@ export function WorkspaceSwitcher() {
         onClick={() => (open ? close() : setOpen(true))}
       >
         <span className="wssw__name">{label}</span>
+        {fromList?.personal && <span className="tag">{t('wsmgr.personal')}</span>}
         {isArchived && (
           <span className="tag tag--muted">{t('wsmgr.archived')}</span>
         )}
@@ -141,6 +142,7 @@ export function WorkspaceSwitcher() {
                     {w.id === activeId ? '✓' : ''}
                   </span>
                   <span className="wssw__rowname">{w.name}</span>
+                  {w.personal && <span className="tag">{t('wsmgr.personal')}</span>}
                   {w.status === ARCHIVED && (
                     <span className="tag tag--muted">{t('wsmgr.archived')}</span>
                   )}

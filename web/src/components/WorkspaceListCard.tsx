@@ -102,6 +102,26 @@ export function WorkspaceListCard() {
     if (next) switchWorkspace(next)
   }
 
+  // Personal (ADR-0101): only the owner is a member, and no account-wide
+  // credential reaches it. Pre-tenant like archiving. The server refuses
+  // marking while anyone else is a member and says so; that message is
+  // shown as it comes, rather than guessed at here from a roster this card
+  // does not hold.
+  async function setPersonal(w: Summary, personal: boolean) {
+    setBusy(true)
+    setErr(null)
+    const path = { params: { path: { workspace_id: w.id } } }
+    const { error } = personal
+      ? await api.POST('/workspaces/{workspace_id}/personal', path)
+      : await api.DELETE('/workspaces/{workspace_id}/personal', path)
+    setBusy(false)
+    if (error) {
+      setErr(errMessage(error))
+      return
+    }
+    await reloadWorkspaces()
+  }
+
   async function onDelete(w: Summary) {
     setBusy(true)
     setDialogErr(null)
@@ -139,6 +159,11 @@ export function WorkspaceListCard() {
           <span className="cpitem__name">{w.name}</span>
           <span className="cpmeta">
             <span className="tag tag--muted">{t(`roles.${w.role}`)}</span>
+            {w.personal && (
+              <span className="tag" title={t('wsmgr.personalHint')}>
+                {t('wsmgr.personal')}
+              </span>
+            )}
             {w.status === ARCHIVED && (
               <span className="tag tag--muted">{t('wsmgr.archived')}</span>
             )}
@@ -171,6 +196,15 @@ export function WorkspaceListCard() {
             }}
           >
             {w.status === ARCHIVED ? t('wsmgr.unarchive') : t('wsmgr.archive')}
+          </button>
+          <button
+            type="button"
+            className="btn--ghost btn--sm"
+            disabled={busy || w.role !== 'owner'}
+            title={w.role === 'owner' ? t('wsmgr.personalHint') : t('wsmgr.ownerOnly')}
+            onClick={() => void setPersonal(w, !w.personal)}
+          >
+            {w.personal ? t('wsmgr.unmarkPersonal') : t('wsmgr.markPersonal')}
           </button>
           <button
             type="button"
