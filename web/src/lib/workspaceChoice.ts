@@ -123,6 +123,32 @@ export function effectiveRole(ceiling: string, requested: string): string {
   return (RANK[want] ?? RANK.member) <= cap ? want : ceiling
 }
 
+/** Whether the role you act as reads the workspace's economic data:
+ * invoices, issuers, credits and usage, and every person's time entries
+ * (docs/adr/0100). The server decides it in one place from the same
+ * effective role; this mirrors it only so the UI does not offer a page
+ * or a control that would be refused. `admin` counts as owner until the
+ * two are merged, and admin mode acts as owner of any workspace. */
+export function readsEconomics(
+  ceiling: string,
+  requested: string,
+  adminMode: boolean,
+): boolean {
+  if (adminMode) return true
+  return (RANK[effectiveRole(ceiling, requested)] ?? RANK.member) >= RANK.admin
+}
+
+/** Whether the role you act as writes time: start, stop, correct and
+ * delete its own entries. A member's and up; a guest only reads its own. */
+export function tracksTime(
+  ceiling: string,
+  requested: string,
+  adminMode: boolean,
+): boolean {
+  if (adminMode) return true
+  return (RANK[effectiveRole(ceiling, requested)] ?? RANK.member) >= RANK.member
+}
+
 /** Whether the TENANT-SCOPED privileged writes are open: renaming the
  * workspace, its settings bag, its members. All of them are
  * `ensure_role(ctx.role, owner)` server-side, and `ctx.role` is the

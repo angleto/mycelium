@@ -6,6 +6,7 @@ import {
 } from 'react'
 import { useTranslation } from 'react-i18next'
 import { api, errMessage, workspaceHeader } from '../api/client'
+import { useReadsEconomics } from '../auth/useReadsEconomics'
 import { useSession } from '../auth/useSession'
 import type { components } from '../shared'
 
@@ -133,6 +134,9 @@ function AddProjectInline({
 export function ClientsProjectsRoute() {
   const { t } = useTranslation()
   const session = useSession()
+  // The invoice numbering is the owner's (docs/adr/0100); its widget would
+  // be refused to anyone else.
+  const readsMoney = useReadsEconomics() === true
   const activeId = session?.workspaceId
   const [clients, setClients] = useState<Client[]>([])
   const [projects, setProjects] = useState<Project[]>([])
@@ -749,7 +753,7 @@ export function ClientsProjectsRoute() {
                     </form>
                   )}
 
-                  {editC === c.id && (
+                  {editC === c.id && readsMoney && (
                     <ClientStartingNumber client={c} />
                   )}
 

@@ -15,6 +15,7 @@ import {
 } from '../auth/useSession'
 import { useMe } from '../auth/useMe'
 import { useMyWorkspace } from '../auth/useMyWorkspace'
+import { useReadsEconomics } from '../auth/useReadsEconomics'
 import { Logo } from './Logo'
 import { UserAvatar } from './UserAvatar'
 import { Icon, type IconName } from './NavIcon'
@@ -417,6 +418,7 @@ export function AppShell() {
   // Owner is the only privileged namespace role to switch into;
   // platform admin is a separate axis (handled by the same chip).
   const canSwitchRole = (ws?.my_role ?? 'member') === 'owner'
+  const readsMoney = useReadsEconomics() === true
 
   useEntityLinks(navigate)
 
@@ -492,14 +494,18 @@ export function AppShell() {
         { to: '/notifications', label: t('notif.nav'), icon: 'notifications' },
       ],
     },
-    {
+  ]
+  // Billing and invoices are the owner's (docs/adr/0100): to anyone else
+  // the server refuses every read they make, so they are not offered.
+  if (readsMoney) {
+    groups.push({
       title: t('nav.groups.billing'),
       items: [
         { to: '/billing', label: t('billing.nav'), icon: 'billing' },
         { to: '/invoices', label: t('invoices.nav'), icon: 'invoices' },
       ],
-    },
-  ]
+    })
+  }
   // Admin nav appears only while elevated (sudo-style): a normal-mode
   // admin sees exactly the normal app.
   if (canAdmin && elevated) {
