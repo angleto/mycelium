@@ -414,3 +414,12 @@ jobs:
           done
           curl -sf http://localhost:5173/ >/dev/null
           pnpm e2e
+      # A browser test that fails in CI and passes locally can only be read
+      # from its screenshot and trace, which Playwright writes here.
+      - name: Keep the e2e screenshots and traces of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-test-results
+          path: web/test-results/
+          retention-days: 7
