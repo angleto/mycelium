@@ -363,7 +363,7 @@ async def test_mcp_io_meters_the_wallet_when_rate_card_configured() -> None:
     user_id, org_id = await _signup_principal()
     await _seed_card(org_id, user_id, with_card=True)
     async with tenant_session(str(org_id), str(user_id)) as s:
-        before = await billing.balance(s, org_id=org_id)
+        before = await billing.balance(s, org_id=org_id, actor_id=user_id)
     tok = _PRINCIPAL.set((user_id, org_id, None))
     try:
         await execute_tool(name="list_tags", arguments={})
@@ -376,7 +376,7 @@ async def test_mcp_io_meters_the_wallet_when_rate_card_configured() -> None:
     assert rec.actor_kind == "mcp_token"
     assert rec.units_in > 0 and rec.units_out > 0
     async with tenant_session(str(org_id), str(user_id)) as s:
-        after = await billing.balance(s, org_id=org_id)
+        after = await billing.balance(s, org_id=org_id, actor_id=user_id)
     assert after < before
 
 
@@ -389,7 +389,7 @@ async def test_mcp_io_is_free_without_rate_card() -> None:
     user_id, org_id = await _signup_principal()
     await _seed_card(org_id, user_id, with_card=False)
     async with tenant_session(str(org_id), str(user_id)) as s:
-        before = await billing.balance(s, org_id=org_id)
+        before = await billing.balance(s, org_id=org_id, actor_id=user_id)
     tok = _PRINCIPAL.set((user_id, org_id, None))
     try:
         await execute_tool(name="list_tags", arguments={})
@@ -397,7 +397,7 @@ async def test_mcp_io_is_free_without_rate_card() -> None:
         _PRINCIPAL.reset(tok)
     assert await _mcp_io_records(org_id, user_id) == []
     async with tenant_session(str(org_id), str(user_id)) as s:
-        assert await billing.balance(s, org_id=org_id) == before
+        assert await billing.balance(s, org_id=org_id, actor_id=user_id) == before
 
 
 # --- Calling convention -------------------------------------------------

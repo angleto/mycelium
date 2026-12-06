@@ -78,8 +78,17 @@ async def require_role(
     operations even though their stored membership is higher. Falls
     back to stored membership when no request role is published
     (workers/tests)."""
+    role = await acting_role(session, org_id, user_id)
+    ensure_role(role, minimum)
+    return role
+
+
+async def acting_role(session: AsyncSession, org_id: uuid.UUID, user_id: uuid.UUID) -> Role:
+    """The role the request acts as: the published sudo-clamped one, or the
+    stored membership where nothing published it (workers, tests, the MCP
+    transport). What a rule that is not a plain minimum asks, such as the
+    economic reads (``services.economics``)."""
     role = await effective_request_role(session)
     if role is None:
         role = await get_role(session, org_id, user_id)
-    ensure_role(role, minimum)
     return role

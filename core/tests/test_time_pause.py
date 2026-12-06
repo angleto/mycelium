@@ -63,7 +63,7 @@ async def test_pause_banks_and_freezes_then_resume_sums(monkeypatch) -> None:
         assert paused.resumed_at is None  # frozen
         assert paused.accumulated_seconds == 600
         # While paused it is still "running" for the listing (open row)…
-        running = await tt.running_entries(s, org_id=org, user_id=user)
+        running = await tt.running_entries(s, org_id=org, actor_id=user, user_id=user)
         assert [r.id for r in running] == [e.id]
 
         clock.advance(300)  # 5 min elapse *during* the pause -> not billed
@@ -139,12 +139,12 @@ async def test_start_serial_finalizes_paused_with_banked_duration(monkeypatch) -
 
         # Starting a new serial timer auto-stops the open (paused) serial.
         await tt.start_timer(s, org_id=org, actor_id=user, task_id=t2.id)
-        e1f = await tt.get_entry(s, org_id=org, entry_id=e1.id)
+        e1f = await tt.get_entry(s, org_id=org, actor_id=user, entry_id=e1.id)
         assert e1f.ended_at is not None
         assert e1f.resumed_at is None
         assert e1f.duration_seconds == 300  # banked active time, gap excluded
         # Only the new serial timer is running now.
-        running = await tt.running_entries(s, org_id=org, user_id=user)
+        running = await tt.running_entries(s, org_id=org, actor_id=user, user_id=user)
         assert [r.task_id for r in running] == [t2.id]
 
 
@@ -198,7 +198,7 @@ async def test_update_interval_collapses_pause_structure(monkeypatch) -> None:
             expected_version=paused.version,
             values={"started_at": start, "ended_at": end},
         )
-        fixed = await tt.get_entry(s, org_id=org, entry_id=e.id)
+        fixed = await tt.get_entry(s, org_id=org, actor_id=user, entry_id=e.id)
         assert fixed.ended_at == end
         assert fixed.duration_seconds == 3600
         assert fixed.accumulated_seconds == 3600  # collapsed to the interval

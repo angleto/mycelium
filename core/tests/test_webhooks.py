@@ -240,7 +240,7 @@ async def test_revoke_cancels_pending_and_purge_requires_revoked() -> None:
                 url="https://1.1.1.1/h",
             )
         ).endpoint
-        invoice = await inv.get_invoice(s, org_id=org, invoice_id=invoice_id)
+        invoice = await inv.get_invoice(s, org_id=org, actor_id=user, invoice_id=invoice_id)
         await svc.enqueue_invoice_event(
             s,
             org_id=org,
@@ -288,7 +288,7 @@ async def test_enqueue_fans_out_filters_and_dedupes() -> None:
             url="https://1.1.1.1/deliv",
             event_types=[svc.EVENT_DELIVERED],
         )
-        invoice = await inv.get_invoice(s, org_id=org, invoice_id=invoice_id)
+        invoice = await inv.get_invoice(s, org_id=org, actor_id=user, invoice_id=invoice_id)
         n = await svc.enqueue_invoice_event(
             s,
             org_id=org,
@@ -324,7 +324,7 @@ async def test_enqueue_disabled_is_noop(monkeypatch) -> None:
             name="e",
             url="https://1.1.1.1/h",
         )
-        invoice = await inv.get_invoice(s, org_id=org, invoice_id=invoice_id)
+        invoice = await inv.get_invoice(s, org_id=org, actor_id=user, invoice_id=invoice_id)
         assert (
             await svc.enqueue_invoice_event(
                 s,
@@ -358,7 +358,7 @@ async def test_enqueue_fault_never_aborts_the_fiscal_tx(monkeypatch) -> None:
             name="e",
             url="https://1.1.1.1/h",
         )
-        invoice = await inv.get_invoice(s, org_id=org, invoice_id=invoice_id)
+        invoice = await inv.get_invoice(s, org_id=org, actor_id=user, invoice_id=invoice_id)
         n = await svc.enqueue_invoice_event(
             s,
             org_id=org,
@@ -375,11 +375,13 @@ async def test_enqueue_fault_never_aborts_the_fiscal_tx(monkeypatch) -> None:
             actor_id=user,
             invoice_id=invoice_id,
             expected_version=(
-                await inv.get_invoice(s, org_id=org, invoice_id=invoice_id, include_deleted=True)
+                await inv.get_invoice(
+                    s, org_id=org, actor_id=user, invoice_id=invoice_id, include_deleted=True
+                )
             ).version,
         )
     async with tenant_session(str(org), str(user)) as s:
-        again = await inv.get_invoice(s, org_id=org, invoice_id=invoice_id)
+        again = await inv.get_invoice(s, org_id=org, actor_id=user, invoice_id=invoice_id)
         assert again.payment_status.value == "paid"
 
 
@@ -393,7 +395,7 @@ async def _one_pending(org, user, issuer, invoice_id, *, url="https://1.1.1.1/h"
                 s, org_id=org, actor_id=user, issuer_profile_id=issuer, name="e", url=url
             )
         ).endpoint
-        invoice = await inv.get_invoice(s, org_id=org, invoice_id=invoice_id)
+        invoice = await inv.get_invoice(s, org_id=org, actor_id=user, invoice_id=invoice_id)
         await svc.enqueue_invoice_event(
             s,
             org_id=org,
@@ -524,7 +526,9 @@ async def test_real_transmit_enqueues_transmitted_event() -> None:
             invoice_id=invoice_id,
             channel=_SuccessCoop(),
             expected_version=(
-                await inv.get_invoice(s, org_id=org, invoice_id=invoice_id, include_deleted=True)
+                await inv.get_invoice(
+                    s, org_id=org, actor_id=user, invoice_id=invoice_id, include_deleted=True
+                )
             ).version,
         )
         assert done.identificativo_sdi is not None
@@ -567,7 +571,9 @@ async def test_a_draft_payment_is_recorded_now_and_announced_when_filed() -> Non
             actor_id=user,
             invoice_id=invoice_id,
             expected_version=(
-                await inv.get_invoice(s, org_id=org, invoice_id=invoice_id, include_deleted=True)
+                await inv.get_invoice(
+                    s, org_id=org, actor_id=user, invoice_id=invoice_id, include_deleted=True
+                )
             ).version,
         )
         assert paid.payment_status is PaymentStatus.paid
@@ -582,7 +588,9 @@ async def test_a_draft_payment_is_recorded_now_and_announced_when_filed() -> Non
             invoice_id=invoice_id,
             channel=_SuccessCoop(),
             expected_version=(
-                await inv.get_invoice(s, org_id=org, invoice_id=invoice_id, include_deleted=True)
+                await inv.get_invoice(
+                    s, org_id=org, actor_id=user, invoice_id=invoice_id, include_deleted=True
+                )
             ).version,
         )
     async with tenant_session(str(org), str(user)) as s:
@@ -599,7 +607,9 @@ async def test_a_draft_payment_is_recorded_now_and_announced_when_filed() -> Non
             actor_id=user,
             invoice_id=invoice_id,
             expected_version=(
-                await inv.get_invoice(s, org_id=org, invoice_id=invoice_id, include_deleted=True)
+                await inv.get_invoice(
+                    s, org_id=org, actor_id=user, invoice_id=invoice_id, include_deleted=True
+                )
             ).version,
         )
     async with tenant_session(str(org), str(user)) as s:

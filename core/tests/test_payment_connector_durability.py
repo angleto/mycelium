@@ -319,7 +319,7 @@ async def _event(
 
 async def _invoices(org_id: uuid.UUID, user_id: uuid.UUID) -> list[Invoice]:
     async with tenant_session(str(org_id), str(user_id)) as s:
-        return await inv_svc.list_invoices(s, org_id=org_id)
+        return await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id)
 
 
 async def _links(
@@ -498,8 +498,8 @@ async def test_shadow_mode_never_reaches_sdi_on_any_path() -> None:
     # this assertion would pass for the wrong reason. (There is no "all" view --
     # anything the service does not recognise falls back to active.)
     async with tenant_session(str(org_id), str(user_id)) as s:
-        invoices = await inv_svc.list_invoices(s, org_id=org_id, view="archived")
-        assert not await inv_svc.list_invoices(s, org_id=org_id, view="active"), (
+        invoices = await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id, view="archived")
+        assert not await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id, view="active"), (
             "a shadow document must never sit where an operator transmits"
         )
     assert invoices, "the shadow run must still COMPOSE, or it verifies nothing"
@@ -526,7 +526,9 @@ async def test_a_shadow_document_cannot_be_transmitted_by_any_caller() -> None:
     assert await _run(org_id, connector_id, event_id) == "done"
 
     async with tenant_session(str(org_id), str(user_id)) as s:
-        shadow = (await inv_svc.list_invoices(s, org_id=org_id, view="archived"))[0]
+        shadow = (await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id, view="archived"))[
+            0
+        ]
         assert shadow.dry_run is True
         with pytest.raises(DomainError) as err:
             await inv_svc.transmit(
@@ -536,7 +538,11 @@ async def test_a_shadow_document_cannot_be_transmitted_by_any_caller() -> None:
                 invoice_id=shadow.id,
                 expected_version=(
                     await inv_svc.get_invoice(
-                        s, org_id=org_id, invoice_id=shadow.id, include_deleted=True
+                        s,
+                        org_id=org_id,
+                        actor_id=user_id,
+                        invoice_id=shadow.id,
+                        include_deleted=True,
                     )
                 ).version,
             )
@@ -555,7 +561,7 @@ async def test_a_shadow_document_cannot_be_transmitted_by_any_caller() -> None:
             invoice_id=shadow.id,
             expected_version=(
                 await inv_svc.get_invoice(
-                    s, org_id=org_id, invoice_id=shadow.id, include_deleted=True
+                    s, org_id=org_id, actor_id=user_id, invoice_id=shadow.id, include_deleted=True
                 )
             ).version,
         )
@@ -1111,7 +1117,7 @@ async def test_payment_tables_fail_closed_without_a_tenant_guc() -> None:
 
 async def _client_tag_ids(org_id: uuid.UUID, user_id: uuid.UUID) -> set[uuid.UUID]:
     async with tenant_session(str(org_id), str(user_id)) as s:
-        invoices = await inv_svc.list_invoices(s, org_id=org_id)
+        invoices = await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id)
     return {i.client_tag_id for i in invoices}
 
 

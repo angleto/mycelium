@@ -164,8 +164,9 @@ async def work_digest(ctx: OpCtx, p: WorkDigestIn) -> WorkDigestOut:
     activity first, each with its events in order: created, state changes,
     description edits (consecutive ones folded, ``count``), work-diary
     comments in full, and the time entries started in the window with their
-    memo. Hours count completed entries only; a running timer is listed
-    with ``running``. Tasks in the bin are left out, archived ones kept.
+    memo: every person's for the owner, the caller's own otherwise. Hours
+    count completed entries only; a running timer is listed with
+    ``running``. Tasks in the bin are left out, archived ones kept.
     Without client or project, the whole workspace. Sections the
     credential may not read (tasks, comments, time) are named in
     ``withheld``. To write the report, compose from this and cite each task."""
@@ -173,6 +174,7 @@ async def work_digest(ctx: OpCtx, p: WorkDigestIn) -> WorkDigestOut:
     d = await digest_svc.digest(
         ctx.session,
         org_id=ctx.org_id,
+        actor_id=ctx.actor_id,
         start_from=p.start_from,
         start_to=p.start_to,
         client_tag_id=p.client_tag_id,

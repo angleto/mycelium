@@ -201,7 +201,7 @@ async def test_a_record_written_before_the_check_is_refused_at_transmit() -> Non
             vat_rate=Decimal(22),
         )
         with pytest.raises(DomainError) as excinfo:
-            await inv_svc.get_xml_preview(s, org_id=org_id, invoice_id=inv.id)
+            await inv_svc.get_xml_preview(s, org_id=org_id, actor_id=user_id, invoice_id=inv.id)
         assert "tax_code" in str(excinfo.value)
 
 

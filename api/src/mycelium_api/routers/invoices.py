@@ -147,8 +147,12 @@ async def _line_write_out(
     """The line a write left, with the invoice version it produced. The
     invoice is already in the session from the write's lock, so the
     re-read returns the bumped row."""
-    inv = await svc.get_invoice(ctx.session, org_id=ctx.org_id, invoice_id=invoice_id)
-    blocks = await svc.list_line_altri_dati(ctx.session, org_id=ctx.org_id, line_id=ln.id)
+    inv = await svc.get_invoice(
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, invoice_id=invoice_id
+    )
+    blocks = await svc.list_line_altri_dati(
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, line_id=ln.id
+    )
     return InvoiceLineWriteOut(
         **_line_out(ln, blocks).model_dump(),
         invoice_version=inv.version,
@@ -219,7 +223,7 @@ def _mandate_out(m: SdiMandate) -> SdiMandateOut:
 async def list_issuer_profiles(
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
 ) -> list[IssuerProfileOut]:
-    rows = await svc.list_issuer_profiles(ctx.session, org_id=ctx.org_id)
+    rows = await svc.list_issuer_profiles(ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id)
     return [_ip_out(p) for p in rows]
 
 
@@ -273,7 +277,9 @@ async def get_issuer_profile(
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
 ) -> IssuerProfileOut:
     return _ip_out(
-        await svc.get_issuer_profile(ctx.session, org_id=ctx.org_id, profile_id=profile_id)
+        await svc.get_issuer_profile(
+            ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, profile_id=profile_id
+        )
     )
 
 
@@ -371,7 +377,9 @@ async def get_issuer_logo(
     profile_id: uuid.UUID,
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
 ) -> Response:
-    logo = await svc.get_issuer_logo(ctx.session, org_id=ctx.org_id, profile_id=profile_id)
+    logo = await svc.get_issuer_logo(
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, profile_id=profile_id
+    )
     if logo is None:
         return Response(status_code=status.HTTP_404_NOT_FOUND)
     data, mime = logo
@@ -404,7 +412,9 @@ async def list_counters(
     """Counters owned by this issuer, with ``max_emitted`` as the lower
     bound for any override. The UI uses it to disable an out-of-range
     input before the user hits Save."""
-    rows = await svc.list_counters(ctx.session, org_id=ctx.org_id, issuer_profile_id=profile_id)
+    rows = await svc.list_counters(
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, issuer_profile_id=profile_id
+    )
     return [
         InvoiceCounterOut(
             issuer_profile_id=r.issuer_profile_id,
@@ -611,9 +621,13 @@ async def list_lines(
     invoice_id: uuid.UUID,
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
 ) -> list[InvoiceLineOut]:
-    rows = await svc.list_lines(ctx.session, org_id=ctx.org_id, invoice_id=invoice_id)
+    rows = await svc.list_lines(
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, invoice_id=invoice_id
+    )
     # One extra query for the whole invoice, not one per line.
-    adg = await svc.list_invoice_altri_dati(ctx.session, org_id=ctx.org_id, invoice_id=invoice_id)
+    adg = await svc.list_invoice_altri_dati(
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, invoice_id=invoice_id
+    )
     return [_line_out(r, adg.get(r.id, [])) for r in rows]
 
 
@@ -630,8 +644,12 @@ async def list_line_altri_dati(
     order. Readable in any state; only a draft can be edited."""
     # Resolves the line inside its invoice, so a foreign line id is a 404
     # rather than an empty list.
-    ln = await svc.get_line(ctx.session, org_id=ctx.org_id, invoice_id=invoice_id, line_id=line_id)
-    rows = await svc.list_line_altri_dati(ctx.session, org_id=ctx.org_id, line_id=ln.id)
+    ln = await svc.get_line(
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, invoice_id=invoice_id, line_id=line_id
+    )
+    rows = await svc.list_line_altri_dati(
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, line_id=ln.id
+    )
     return [_adg_out(r) for r in rows]
 
 
@@ -661,7 +679,9 @@ async def replace_line_altri_dati(
         expected_version=expected_version,
         blocks=_adg_in(body) or [],
     )
-    ln = await svc.get_line(ctx.session, org_id=ctx.org_id, invoice_id=invoice_id, line_id=line_id)
+    ln = await svc.get_line(
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, invoice_id=invoice_id, line_id=line_id
+    )
     return await _line_write_out(ctx, invoice_id, ln)
 
 
@@ -670,7 +690,11 @@ async def get_invoice(
     invoice_id: uuid.UUID,
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
 ) -> InvoiceOut:
-    return _inv_out(await svc.get_invoice(ctx.session, org_id=ctx.org_id, invoice_id=invoice_id))
+    return _inv_out(
+        await svc.get_invoice(
+            ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, invoice_id=invoice_id
+        )
+    )
 
 
 @router.get("/invoices", response_model=list[InvoiceOut])
@@ -687,6 +711,7 @@ async def list_invoices(
     rows = await svc.list_invoices(
         ctx.session,
         org_id=ctx.org_id,
+        actor_id=ctx.user_id,
         states=state,
         payment_status=payment_status,
         view=view,
@@ -706,7 +731,7 @@ async def list_invoice_notifications(
     oldest first. An NS carries the parsed rejection error list; an NE the
     buyer's EC verdict."""
     rows = await svc.list_invoice_notifications(
-        ctx.session, org_id=ctx.org_id, invoice_id=invoice_id
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, invoice_id=invoice_id
     )
     out: list[InvoiceNotificationOut] = []
     for n in rows:
@@ -741,6 +766,7 @@ async def get_notification_xml(
     xml, file_name = await svc.get_invoice_notification_xml(
         ctx.session,
         org_id=ctx.org_id,
+        actor_id=ctx.user_id,
         invoice_id=invoice_id,
         notification_id=notification_id,
     )
@@ -785,7 +811,9 @@ async def get_xml(
     # built from the current draft (never 404 for a valid draft). The
     # service validates first, so a draft missing fiscal data raises the
     # domain error (the UI shows exactly what is missing).
-    xml = await svc.get_xml_preview(ctx.session, org_id=ctx.org_id, invoice_id=invoice_id)
+    xml = await svc.get_xml_preview(
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, invoice_id=invoice_id
+    )
     return InvoiceXmlOut(xml=xml)
 
 
@@ -794,7 +822,9 @@ async def get_pdf(
     invoice_id: uuid.UUID,
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
 ) -> Response:
-    number, pdf = await svc.render_pdf(ctx.session, org_id=ctx.org_id, invoice_id=invoice_id)
+    number, pdf = await svc.render_pdf(
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, invoice_id=invoice_id
+    )
     return Response(
         content=pdf,
         media_type="application/pdf",
@@ -850,7 +880,9 @@ async def get_preview(
 ) -> InvoicePreviewOut:
     import datetime as _dt
 
-    inv, p = await svc.get_preview(ctx.session, org_id=ctx.org_id, invoice_id=invoice_id)
+    inv, p = await svc.get_preview(
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, invoice_id=invoice_id
+    )
     issuer = (
         _party_out(
             # Display name: Denominazione, else the persona-fisica Nome Cognome.

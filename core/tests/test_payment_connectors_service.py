@@ -246,7 +246,9 @@ async def test_invoice_paid_emits_one_transmitted_invoice() -> None:
             )
         ).scalar_one()
         assert event.invoice_id is not None
-        inv = await inv_svc.get_invoice(s, org_id=org_id, invoice_id=event.invoice_id)
+        inv = await inv_svc.get_invoice(
+            s, org_id=org_id, actor_id=user_id, invoice_id=event.invoice_id
+        )
         assert inv.document_type is DocumentType.TD01
         assert inv.state is InvoiceState.transmitted
         assert inv.number is not None, "a transmitted invoice must carry a fiscal number"
@@ -288,7 +290,7 @@ async def test_second_event_for_the_same_money_does_not_double_invoice() -> None
     assert status == "done"
 
     async with tenant_session(str(org_id), str(user_id)) as s:
-        invoices = await inv_svc.list_invoices(s, org_id=org_id)
+        invoices = await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id)
         assert len(invoices) == 1, "one payment must never yield two fiscal documents"
 
 
@@ -315,7 +317,7 @@ async def test_missing_fiscal_data_parks_as_no_billing_data_not_quarantine() -> 
         ).scalar_one()
         assert event.last_error == "client_billing_data_missing"
         assert event.invoice_id is None
-        assert await inv_svc.list_invoices(s, org_id=org_id) == []
+        assert await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id) == []
 
 
 async def test_draft_mode_composes_without_transmitting() -> None:
@@ -327,7 +329,7 @@ async def test_draft_mode_composes_without_transmitting() -> None:
     assert await _run(org_id, connector_id, event_id) == "done"
 
     async with tenant_session(str(org_id), str(user_id)) as s:
-        invoices = await inv_svc.list_invoices(s, org_id=org_id)
+        invoices = await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id)
         assert len(invoices) == 1
         assert invoices[0].state is InvoiceState.draft
         assert invoices[0].number is None, "a draft must not consume a fiscal number"
@@ -345,14 +347,16 @@ async def test_charge_succeeded_marks_paid_without_emitting() -> None:
     await _run(org_id, connector_id, emission)
 
     async with tenant_session(str(org_id), str(user_id)) as s:
-        inv = (await inv_svc.list_invoices(s, org_id=org_id))[0]
+        inv = (await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id))[0]
         await inv_svc.transmit(
             s,
             org_id=org_id,
             actor_id=user_id,
             invoice_id=inv.id,
             expected_version=(
-                await inv_svc.get_invoice(s, org_id=org_id, invoice_id=inv.id, include_deleted=True)
+                await inv_svc.get_invoice(
+                    s, org_id=org_id, actor_id=user_id, invoice_id=inv.id, include_deleted=True
+                )
             ).version,
         )
 
@@ -367,7 +371,7 @@ async def test_charge_succeeded_marks_paid_without_emitting() -> None:
     assert await _run(org_id, connector_id, event_id) == "done"
 
     async with tenant_session(str(org_id), str(user_id)) as s:
-        invoices = await inv_svc.list_invoices(s, org_id=org_id)
+        invoices = await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id)
         assert len(invoices) == 1, "a payment event must not mint a document"
         assert invoices[0].payment_status is PaymentStatus.paid
 
@@ -536,7 +540,7 @@ async def test_the_2026_stripe_tax_shape_does_not_inflate_the_invoice() -> None:
     assert await _run(org_id, connector_id, event_id) == "done"
 
     async with tenant_session(str(org_id), str(user_id)) as s:
-        inv = (await inv_svc.list_invoices(s, org_id=org_id, view="active"))[0]
+        inv = (await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id, view="active"))[0]
         assert inv.total == Decimal("25.00"), (
             "the document must be for the money that was actually collected"
         )
@@ -789,7 +793,7 @@ async def test_full_refund_emits_a_matching_credit_note() -> None:
     async with tenant_session(str(org_id), str(user_id)) as s:
         notes = [
             i
-            for i in await inv_svc.list_invoices(s, org_id=org_id)
+            for i in await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id)
             if i.document_type is DocumentType.TD04
         ]
         assert len(notes) == 1
@@ -810,7 +814,7 @@ async def test_partial_refund_scales_the_credit_note() -> None:
     async with tenant_session(str(org_id), str(user_id)) as s:
         notes = [
             i
-            for i in await inv_svc.list_invoices(s, org_id=org_id)
+            for i in await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id)
             if i.document_type is DocumentType.TD04
         ]
         assert len(notes) == 1
@@ -864,7 +868,7 @@ async def test_a_connector_acts_on_one_refund_announcement_and_files_the_other()
         )
         notes = [
             i
-            for i in await inv_svc.list_invoices(s, org_id=org_id)
+            for i in await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id)
             if i.document_type is DocumentType.TD04
         ]
         assert not notes, "the unselected announcement must not reverse anything"
@@ -887,7 +891,7 @@ async def test_the_legacy_refund_announcement_works_when_selected() -> None:
     async with tenant_session(str(org_id), str(user_id)) as s:
         notes = [
             i
-            for i in await inv_svc.list_invoices(s, org_id=org_id)
+            for i in await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id)
             if i.document_type is DocumentType.TD04
         ]
         assert len(notes) == 1
@@ -936,7 +940,7 @@ async def test_refund_is_not_reversed_twice() -> None:
     async with tenant_session(str(org_id), str(user_id)) as s:
         notes = [
             i
-            for i in await inv_svc.list_invoices(s, org_id=org_id)
+            for i in await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id)
             if i.document_type is DocumentType.TD04
         ]
         assert len(notes) == 1, "one reversal must never yield two credit notes"
@@ -960,7 +964,7 @@ async def test_credit_note_mode_off_quarantines_for_manual_handling() -> None:
         assert event.last_error == "credit_note_manual"
         notes = [
             i
-            for i in await inv_svc.list_invoices(s, org_id=org_id)
+            for i in await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id)
             if i.document_type is DocumentType.TD04
         ]
         assert notes == []
@@ -1121,7 +1125,7 @@ async def test_a_payment_waits_for_billing_data_then_emits_by_itself() -> None:
         ).scalar_one()
         assert row.last_error == "client_billing_data_missing"
         assert row.provider_customer_id == "cus_1", "parked against the customer it waits on"
-        assert await inv_svc.list_invoices(s, org_id=org_id) == []
+        assert await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id) == []
 
     # 2. The customer finally fills their billing details in.
     _c2, customer = await _ingest(org_id, connector_id, _customer_event())
@@ -1140,7 +1144,7 @@ async def test_a_payment_waits_for_billing_data_then_emits_by_itself() -> None:
 
     assert await _run(org_id, connector_id, payment) == "done"
     async with tenant_session(str(org_id), str(user_id)) as s:
-        invoices = await inv_svc.list_invoices(s, org_id=org_id)
+        invoices = await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id)
         assert len(invoices) == 1
         assert invoices[0].state is InvoiceState.transmitted
         assert invoices[0].total == Decimal("122.00")
@@ -1196,7 +1200,7 @@ async def test_a_foreign_counterpart_is_addressed_by_the_standard_not_by_a_defau
     assert await _run(org_id, connector_id, event_id) == "done"
 
     async with tenant_session(str(org_id), str(user_id)) as s:
-        invoices = await inv_svc.list_invoices(s, org_id=org_id)
+        invoices = await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id)
         assert len(invoices) == 1
         profile = (
             await s.execute(
@@ -1224,7 +1228,7 @@ async def test_an_italian_counterpart_without_a_recipient_code_is_not_emitted() 
             )
         ).scalar_one()
         assert "sdi_code|pec" in (row.error_detail or "")
-        assert await inv_svc.list_invoices(s, org_id=org_id) == []
+        assert await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id) == []
 
 
 # --- shadow mode -----------------------------------------------------------
@@ -1259,7 +1263,9 @@ async def test_dry_run_builds_a_valid_xml_without_spending_a_number() -> None:
         # ...and unmistakably not a filed one.
         assert "<ProgressivoInvio>ANTEPRIMA</ProgressivoInvio>" in xml
 
-        inv = await inv_svc.get_invoice(s, org_id=org_id, invoice_id=event.invoice_id)
+        inv = await inv_svc.get_invoice(
+            s, org_id=org_id, actor_id=user_id, invoice_id=event.invoice_id
+        )
         assert inv.state is InvoiceState.draft, "a shadow document is never transmitted"
         assert inv.number is None, "a shadow run must not consume a fiscal number"
         # The money arrived: Stripe sent invoice.paid. A shadow records it like
@@ -1303,12 +1309,12 @@ async def test_dry_run_does_not_block_the_real_emission_once_the_flag_comes_off(
     async with tenant_session(str(org_id), str(user_id)) as s:
         transmitted = [
             i
-            for i in await inv_svc.list_invoices(s, org_id=org_id, view="active")
+            for i in await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id, view="active")
             if i.state is InvoiceState.transmitted
         ]
         assert len(transmitted) == 1, "exactly one real document"
         assert transmitted[0].number is not None
-        shadowed = await inv_svc.list_invoices(s, org_id=org_id, view="archived")
+        shadowed = await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id, view="archived")
         assert len(shadowed) == 1, "the shadow document survives as evidence"
         assert shadowed[0].id != transmitted[0].id
         assert shadowed[0].number is None
@@ -1332,7 +1338,9 @@ async def test_a_shadow_document_says_why_it_was_not_sent() -> None:
     assert await _run(org_id, connector_id, event_id) == "done"
 
     async with tenant_session(str(org_id), str(user_id)) as s:
-        shadow = (await inv_svc.list_invoices(s, org_id=org_id, view="archived"))[0]
+        shadow = (await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id, view="archived"))[
+            0
+        ]
         assert shadow.dry_run is True
         assert shadow.state is InvoiceState.draft
         assert shadow.number is None, "a shadow run spends no fiscal number"
@@ -1348,7 +1356,7 @@ async def test_a_shadow_document_says_why_it_was_not_sent() -> None:
     async with tenant_session(str(org_id), str(user_id)) as s:
         real = [
             i
-            for i in await inv_svc.list_invoices(s, org_id=org_id, view="active")
+            for i in await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id, view="active")
             if i.state is InvoiceState.transmitted
         ]
         assert len(real) == 1
@@ -1372,7 +1380,9 @@ async def test_promoting_a_shadow_makes_it_sendable_and_moves_its_claim() -> Non
     assert await _run(org_id, connector_id, shadow_event) == "done"
 
     async with tenant_session(str(org_id), str(user_id)) as s:
-        shadow = (await inv_svc.list_invoices(s, org_id=org_id, view="archived"))[0]
+        shadow = (await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id, view="archived"))[
+            0
+        ]
         promoted = await svc.promote_dry_run(
             s,
             org_id=org_id,
@@ -1403,8 +1413,8 @@ async def test_promoting_a_shadow_makes_it_sendable_and_moves_its_claim() -> Non
         # Both bands, explicitly: a promoted document leaves the archive, so
         # counting only one band could miss a second document rather than prove
         # there is none.
-        active = await inv_svc.list_invoices(s, org_id=org_id, view="active")
-        archived = await inv_svc.list_invoices(s, org_id=org_id, view="archived")
+        active = await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id, view="active")
+        archived = await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id, view="archived")
         everything = active + archived
         assert len(everything) == 1, "one payment, one document -- promoted then transmitted"
         assert everything[0].state is InvoiceState.transmitted
@@ -1435,7 +1445,9 @@ async def test_promoting_is_refused_when_a_real_document_already_covers_it() -> 
     assert await _run(org_id, connector_id, live) == "done"
 
     async with tenant_session(str(org_id), str(user_id)) as s:
-        shadow = (await inv_svc.list_invoices(s, org_id=org_id, view="archived"))[0]
+        shadow = (await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id, view="archived"))[
+            0
+        ]
         with pytest.raises(DomainError) as err:
             await svc.promote_dry_run(
                 s,
@@ -1447,7 +1459,7 @@ async def test_promoting_is_refused_when_a_real_document_already_covers_it() -> 
         assert err.value.code is MessageCode.PAYMENT_CONNECTOR_ALREADY_EMITTED
 
     async with tenant_session(str(org_id), str(user_id)) as s:
-        still = await inv_svc.list_invoices(s, org_id=org_id, view="archived")
+        still = await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id, view="archived")
         assert still[0].dry_run is True, "the refusal changed nothing"
 
 
@@ -1462,7 +1474,7 @@ async def test_promoting_a_document_that_was_never_shadowed_is_refused() -> None
     assert await _run(org_id, connector_id, event_id) == "done"
 
     async with tenant_session(str(org_id), str(user_id)) as s:
-        real = (await inv_svc.list_invoices(s, org_id=org_id, view="active"))[0]
+        real = (await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id, view="active"))[0]
         with pytest.raises(DomainError) as err:
             await svc.promote_dry_run(
                 s,
@@ -1497,7 +1509,7 @@ async def test_discard_leaves_a_promoted_document_alone() -> None:
     assert await _run(org_id, connector_id, drop) == "done"
 
     async with tenant_session(str(org_id), str(user_id)) as s:
-        shadows = await inv_svc.list_invoices(s, org_id=org_id, view="archived")
+        shadows = await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id, view="archived")
         assert len(shadows) == 2
         kept = next(i for i in shadows if i.id)  # promote one of them
         await svc.promote_dry_run(
@@ -1511,8 +1523,8 @@ async def test_discard_leaves_a_promoted_document_alone() -> None:
         assert discarded.discarded == 1, "only the document still marked as a shadow"
 
     async with tenant_session(str(org_id), str(user_id)) as s:
-        active = await inv_svc.list_invoices(s, org_id=org_id, view="active")
-        archived = await inv_svc.list_invoices(s, org_id=org_id, view="archived")
+        active = await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id, view="active")
+        archived = await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id, view="archived")
         left = active + archived
         assert [i.id for i in left] == [kept.id]
         assert left[0].dry_run is False
@@ -1529,7 +1541,10 @@ async def test_dry_run_is_idempotent_under_redelivery() -> None:
         assert await _run(org_id, connector_id, eid) == "done"
 
     async with tenant_session(str(org_id), str(user_id)) as s:
-        assert len(await inv_svc.list_invoices(s, org_id=org_id, view="archived")) == 1
+        assert (
+            len(await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id, view="archived"))
+            == 1
+        )
 
 
 async def test_dry_run_surfaces_an_invalid_document_instead_of_retrying_it() -> None:
@@ -1564,10 +1579,12 @@ async def test_dry_run_surfaces_an_invalid_document_instead_of_retrying_it() -> 
         # (2026-10-16): the document was left as an unflagged draft in the
         # active list, where it read as a real invoice awaiting payment.
         assert event.invoice_id is not None
-        shadow = await inv_svc.get_invoice(s, org_id=org_id, invoice_id=event.invoice_id)
+        shadow = await inv_svc.get_invoice(
+            s, org_id=org_id, actor_id=user_id, invoice_id=event.invoice_id
+        )
         assert shadow.dry_run is True
         assert shadow.is_archived is True
-        assert await inv_svc.list_invoices(s, org_id=org_id) == []
+        assert await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id) == []
 
 
 async def test_dry_run_refuses_to_pretend_about_credit_notes() -> None:
@@ -1661,11 +1678,11 @@ async def test_a_sender_cannot_reach_a_shadow_document_through_its_reference() -
     assert await _run(org_id, connector_id, forged) == "done"
 
     async with tenant_session(str(org_id), str(user_id)) as s:
-        archived = await inv_svc.list_invoices(s, org_id=org_id, view="archived")
+        archived = await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id, view="archived")
         assert len(archived) == 1, "the shadow document is untouched"
         assert archived[0].state is InvoiceState.draft
         assert archived[0].number is None, "the shadow document was never filed"
-        active = await inv_svc.list_invoices(s, org_id=org_id, view="active")
+        active = await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id, view="active")
         assert len(active) == 1, "the forged reference emitted its OWN document"
         assert active[0].id != archived[0].id
 
@@ -1685,7 +1702,9 @@ async def test_a_shadow_run_can_actually_be_thrown_away() -> None:
     assert await _run(org_id, connector_id, event_id) == "done"
 
     async with tenant_session(str(org_id), str(user_id)) as s:
-        shadow = (await inv_svc.list_invoices(s, org_id=org_id, view="archived"))[0]
+        shadow = (await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id, view="archived"))[
+            0
+        ]
         # The direct route is genuinely blocked; that is WHY the operation exists.
         # IntegrityError, not a bare Exception: the bare form kept passing on
         # a TypeError when delete_draft's signature changed (task 9ccc15e8).
@@ -1706,7 +1725,9 @@ async def test_a_shadow_run_can_actually_be_thrown_away() -> None:
         assert discarded.discarded == 1
 
     async with tenant_session(str(org_id), str(user_id)) as s:
-        assert await inv_svc.list_invoices(s, org_id=org_id, view="archived") == []
+        assert (
+            await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id, view="archived") == []
+        )
         links = (
             (
                 await s.execute(
@@ -1755,7 +1776,7 @@ async def test_discarding_a_shadow_run_never_touches_a_live_document() -> None:
         assert outcome.discarded == 1
 
     async with tenant_session(str(org_id), str(user_id)) as s:
-        active = await inv_svc.list_invoices(s, org_id=org_id, view="active")
+        active = await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id, view="active")
         assert len(active) == 1, "the real invoice is untouched"
         assert active[0].state is InvoiceState.transmitted
         live_links = (
@@ -1852,7 +1873,7 @@ async def test_billing_data_entered_in_mycelium_unblocks_the_payment() -> None:
 
     assert await _run(org_id, connector_id, payment) == "done"
     async with tenant_session(str(org_id), str(user_id)) as s:
-        invoices = await inv_svc.list_invoices(s, org_id=org_id)
+        invoices = await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id)
         assert len(invoices) == 1
         assert invoices[0].state is InvoiceState.transmitted
         assert invoices[0].client_tag_id == client_tag_id
@@ -1972,9 +1993,9 @@ async def test_a_connector_document_does_not_inherit_the_issuer_bonifico_iban() 
     assert await _run(org_id, connector_id, event_id) == "done"
 
     async with tenant_session(str(org_id), str(user_id)) as s:
-        inv = (await inv_svc.list_invoices(s, org_id=org_id))[0]
+        inv = (await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id))[0]
         assert inv.payment_iban is None
-        xml = await inv_svc.get_xml_preview(s, org_id=org_id, invoice_id=inv.id)
+        xml = await inv_svc.get_xml_preview(s, org_id=org_id, actor_id=user_id, invoice_id=inv.id)
     assert "<DatiPagamento>" not in xml
     assert "MP05" not in xml
     assert "IT60X0542811101000000123456" not in xml
@@ -1994,8 +2015,8 @@ async def test_a_connector_that_states_a_method_states_the_terms_with_it() -> No
     assert await _run(org_id, connector_id, event_id) == "done"
 
     async with tenant_session(str(org_id), str(user_id)) as s:
-        inv = (await inv_svc.list_invoices(s, org_id=org_id))[0]
-        xml = await inv_svc.get_xml_preview(s, org_id=org_id, invoice_id=inv.id)
+        inv = (await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id))[0]
+        xml = await inv_svc.get_xml_preview(s, org_id=org_id, actor_id=user_id, invoice_id=inv.id)
     assert "<ModalitaPagamento>MP08</ModalitaPagamento>" in xml
     assert "<CondizioniPagamento>TP02</CondizioniPagamento>" in xml
 
@@ -2114,7 +2135,7 @@ async def test_recompose_discards_the_document_and_rearms_the_event() -> None:
     assert await _run(org_id, connector_id, event_id) == "done"
 
     async with tenant_session(str(org_id), str(user_id)) as s:
-        before = (await inv_svc.list_invoices(s, org_id=org_id))[0]
+        before = (await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id))[0]
         assert before.number is None
         row = await svc.recompose_event(
             s, org_id=org_id, actor_id=user_id, connector_id=connector_id, event_id=event_id
@@ -2124,7 +2145,7 @@ async def test_recompose_discards_the_document_and_rearms_the_event() -> None:
         assert row.invoice_id is None
         # The document is gone, and so is its claim: the event is free to
         # compose again and re-claim the same object keys.
-        assert await inv_svc.list_invoices(s, org_id=org_id) == []
+        assert await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id) == []
         claims = (
             (
                 await s.execute(
@@ -2140,7 +2161,7 @@ async def test_recompose_discards_the_document_and_rearms_the_event() -> None:
     # deleted one.
     assert await _run(org_id, connector_id, event_id) == "done"
     async with tenant_session(str(org_id), str(user_id)) as s:
-        again = await inv_svc.list_invoices(s, org_id=org_id)
+        again = await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id)
         assert len(again) == 1, "exactly one document, not zero and not two"
         assert again[0].id != before.id
 
@@ -2157,7 +2178,7 @@ async def test_recompose_refuses_a_draft_that_already_spent_a_fiscal_number() ->
     assert await _run(org_id, connector_id, event_id) == "done"
 
     async with tenant_session(str(org_id), str(user_id)) as s:
-        doc = (await inv_svc.list_invoices(s, org_id=org_id))[0]
+        doc = (await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id))[0]
         doc.number = 7
         doc.nome_file = "IT01234567890_00007.xml"
         await s.flush()
@@ -2166,7 +2187,7 @@ async def test_recompose_refuses_a_draft_that_already_spent_a_fiscal_number() ->
                 s, org_id=org_id, actor_id=user_id, connector_id=connector_id, event_id=event_id
             )
         # Nothing was touched by the refusal.
-        assert len(await inv_svc.list_invoices(s, org_id=org_id)) == 1
+        assert len(await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id)) == 1
 
 
 # --- who numbers the document -----------------------------------------------
@@ -2175,8 +2196,10 @@ async def test_recompose_refuses_a_draft_that_already_spent_a_fiscal_number() ->
 async def _composed_xml(org_id, user_id, connector_id, event_id):
     assert await _run(org_id, connector_id, event_id) == "done"
     async with tenant_session(str(org_id), str(user_id)) as s:
-        inv = (await inv_svc.list_invoices(s, org_id=org_id))[0]
-        return inv, await inv_svc.get_xml_preview(s, org_id=org_id, invoice_id=inv.id)
+        inv = (await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id))[0]
+        return inv, await inv_svc.get_xml_preview(
+            s, org_id=org_id, actor_id=user_id, invoice_id=inv.id
+        )
 
 
 async def test_provider_numbering_emits_the_number_verbatim_and_spends_no_counter() -> None:
@@ -2297,7 +2320,7 @@ async def test_the_observed_instrument_beats_the_configured_assumption() -> None
     assert first is not None
     assert await _run(org_id, connector_id, first) == "done"
     async with tenant_session(str(org_id), str(user_id)) as s:
-        inv = (await inv_svc.list_invoices(s, org_id=org_id))[0]
+        inv = (await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id))[0]
         assert inv.payment_method_code == "MP08"
 
     # The charge arrives and says how the money actually moved.
@@ -2320,7 +2343,10 @@ async def test_the_observed_instrument_beats_the_configured_assumption() -> None
     assert second is not None
     assert await _run(org_id, connector_id, second) == "done"
     async with tenant_session(str(org_id), str(user_id)) as s:
-        docs = sorted(await inv_svc.list_invoices(s, org_id=org_id), key=lambda i: i.created_at)
+        docs = sorted(
+            await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id),
+            key=lambda i: i.created_at,
+        )
         assert docs[-1].payment_method_code == "MP19", "SEPA Direct Debit, read not guessed"
 
 
@@ -2363,7 +2389,9 @@ async def test_the_early_check_composes_nothing_and_claims_nothing() -> None:
     assert await _run(org_id, connector_id, event_id) == "done"
 
     async with tenant_session(str(org_id), str(user_id)) as s:
-        assert await inv_svc.list_invoices(s, org_id=org_id) == [], "no document may exist yet"
+        assert await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id) == [], (
+            "no document may exist yet"
+        )
         claims = (await s.execute(select(PaymentObjectLink))).scalars().all()
         assert claims == [], "and nothing may be claimed, or invoice.paid would settle it"
 
@@ -2372,7 +2400,7 @@ async def test_the_early_check_composes_nothing_and_claims_nothing() -> None:
     assert paid is not None
     assert await _run(org_id, connector_id, paid) == "done"
     async with tenant_session(str(org_id), str(user_id)) as s:
-        assert len(await inv_svc.list_invoices(s, org_id=org_id)) == 1
+        assert len(await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id)) == 1
 
 
 async def test_the_early_check_parks_a_counterpart_we_could_not_invoice() -> None:
@@ -2474,7 +2502,7 @@ async def test_the_instrument_is_known_before_the_first_invoice() -> None:
     assert paid is not None
     assert await _run(org_id, connector_id, paid) == "done"
     async with tenant_session(str(org_id), str(user_id)) as s:
-        inv = (await inv_svc.list_invoices(s, org_id=org_id))[0]
+        inv = (await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id))[0]
         assert inv.payment_method_code == "MP19", "known before the first charge existed"
 
 
@@ -2652,7 +2680,10 @@ async def test_a_retried_invalid_shadow_is_validated_again() -> None:
             )
         ).scalar_one()
         assert event.dry_run_xml is not None
-        assert len(await inv_svc.list_invoices(s, org_id=org_id, view="archived")) == 1
+        assert (
+            len(await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id, view="archived"))
+            == 1
+        )
 
 
 async def test_0020_clears_a_clamped_code_and_normalizes_the_rest() -> None:
@@ -2745,7 +2776,9 @@ async def test_an_invalid_shadow_still_records_the_payment() -> None:
             )
         ).scalar_one()
         assert event.invoice_id is not None
-        inv = await inv_svc.get_invoice(s, org_id=org_id, invoice_id=event.invoice_id)
+        inv = await inv_svc.get_invoice(
+            s, org_id=org_id, actor_id=user_id, invoice_id=event.invoice_id
+        )
         assert inv.payment_status is PaymentStatus.paid
 
 
@@ -2776,7 +2809,7 @@ async def test_a_promoted_shadow_is_filed_paid() -> None:
             invoice_id=shadow_id,
             expected_version=(
                 await inv_svc.get_invoice(
-                    s, org_id=org_id, invoice_id=shadow_id, include_deleted=True
+                    s, org_id=org_id, actor_id=user_id, invoice_id=shadow_id, include_deleted=True
                 )
             ).version,
         )
@@ -2848,7 +2881,7 @@ async def test_0021_records_skipped_payments_and_nothing_else() -> None:
 
 async def _edit_as_a_person(org_id, user_id, invoice_id) -> None:
     async with tenant_session(str(org_id), str(user_id)) as s:
-        doc = await inv_svc.get_invoice(s, org_id=org_id, invoice_id=invoice_id)
+        doc = await inv_svc.get_invoice(s, org_id=org_id, actor_id=user_id, invoice_id=invoice_id)
         await inv_svc.update_draft(
             s,
             org_id=org_id,
@@ -2876,7 +2909,7 @@ async def test_discarding_a_shadow_run_keeps_a_document_a_person_edited() -> Non
         assert event_id is not None
         assert await _run(org_id, connector_id, event_id) == "done"
     async with tenant_session(str(org_id), str(user_id)) as s:
-        shadows = await inv_svc.list_invoices(s, org_id=org_id, view="archived")
+        shadows = await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id, view="archived")
         assert len(shadows) == 2
         # Composed paid: the connector's own mark_paid did not count as an edit.
         assert all(d.composed_version == d.version for d in shadows)
@@ -2890,7 +2923,7 @@ async def test_discarding_a_shadow_run_keeps_a_document_a_person_edited() -> Non
     assert (outcome.discarded, outcome.kept) == (1, 1)
 
     async with tenant_session(str(org_id), str(user_id)) as s:
-        left = await inv_svc.list_invoices(s, org_id=org_id, view="archived")
+        left = await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id, view="archived")
         assert [d.id for d in left] == [edited]
         assert left[0].notes == "corrected by hand before promoting"
         assert left[0].dry_run is True
@@ -2918,7 +2951,7 @@ async def test_recompose_refuses_a_draft_a_person_edited() -> None:
     assert event_id is not None
     assert await _run(org_id, connector_id, event_id) == "done"
     async with tenant_session(str(org_id), str(user_id)) as s:
-        doc = (await inv_svc.list_invoices(s, org_id=org_id))[0]
+        doc = (await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id))[0]
         assert doc.composed_version == doc.version
     await _edit_as_a_person(org_id, user_id, doc.id)
 
@@ -2929,5 +2962,5 @@ async def test_recompose_refuses_a_draft_a_person_edited() -> None:
             )
         assert e.value.code is MessageCode.PAYMENT_CONNECTOR_DRAFT_EDITED
     async with tenant_session(str(org_id), str(user_id)) as s:
-        kept = await inv_svc.get_invoice(s, org_id=org_id, invoice_id=doc.id)
+        kept = await inv_svc.get_invoice(s, org_id=org_id, actor_id=user_id, invoice_id=doc.id)
         assert kept.notes == "corrected by hand before promoting"

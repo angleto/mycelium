@@ -4419,13 +4419,16 @@ async def list_time_entries(
     note of the session) and its task, project and client. Filters, as on
     ``GET /time/entries``: task, user, entries STARTED in the ISO-8601
     window ``start_from`` (inclusive) / ``start_to`` (exclusive), billable,
-    and the client or project tag of the task.
+    and the client or project tag of the task. The workspace owner reads
+    every person's entries; anyone else reads their own, and a ``user_id``
+    naming somebody else is refused (``time_entry.own_only``).
     ``fields`` opt-in keeps only the named columns (``id`` always kept).
     ``limit``/``offset`` paginate at the DB level (default limit 100)."""
-    async with _tenant(token, org_id) as (s, org, _user):
+    async with _tenant(token, org_id) as (s, org, user):
         rows = await time_svc.list_entries(
             s,
             org_id=org,
+            actor_id=user,
             task_id=uuid.UUID(task_id) if task_id else None,
             user_id=uuid.UUID(user_id) if user_id else None,
             start_from=dt.datetime.fromisoformat(start_from) if start_from else None,
@@ -4443,8 +4446,8 @@ async def list_time_entries(
 @mcp.tool()
 async def get_time_entry(token: str, org_id: str, entry_id: str) -> dict[str, Any]:
     """Read one time entry."""
-    async with _tenant(token, org_id) as (s, org, _user):
-        e = await time_svc.get_entry(s, org_id=org, entry_id=uuid.UUID(entry_id))
+    async with _tenant(token, org_id) as (s, org, user):
+        e = await time_svc.get_entry(s, org_id=org, actor_id=user, entry_id=uuid.UUID(entry_id))
         return await _time_entry_one(s, e)
 
 
@@ -4454,7 +4457,8 @@ async def list_running_timers(
 ) -> list[dict[str, Any]]:
     """A person's own live timers (the serial one plus any parallel), not
     their agents'. Defaults to the CALLER's; pass ``user_id`` (uuid) or ``handle`` (a workspace
-    user handle / ``@handle`` / login email) to read someone else's. An
+    user handle / ``@handle`` / login email) to read someone else's, which
+    only the workspace owner may do (``time_entry.own_only`` otherwise). An
     unknown ``handle`` or a non-user identity yields an empty list."""
     from mycelium_core.services import identities as identities_svc
 
@@ -4471,7 +4475,7 @@ async def list_running_timers(
             target = ident_row.user_id
         else:
             target = user
-        rows = await time_svc.running_entries(s, org_id=org, user_id=target)
+        rows = await time_svc.running_entries(s, org_id=org, actor_id=user, user_id=target)
         return await _time_entries_many(s, rows)
 
 
@@ -5260,8 +5264,8 @@ def _rate_card(c: RateCard) -> dict[str, Any]:
 @mcp.tool()
 async def billing_balance(token: str, org_id: str) -> dict[str, Any]:
     """Current credit balance for the org."""
-    async with _tenant(token, org_id) as (s, org, _user):
-        return {"balance": str(await billing_svc.balance(s, org_id=org))}
+    async with _tenant(token, org_id) as (s, org, user):
+        return {"balance": str(await billing_svc.balance(s, org_id=org, actor_id=user))}
 
 
 @mcp.tool()
@@ -5336,15 +5340,20 @@ async def upsert_rate_card(
 @mcp.tool()
 async def list_rate_cards(token: str, org_id: str) -> list[dict[str, Any]]:
     """List the org rate cards."""
-    async with _tenant(token, org_id) as (s, org, _user):
-        return [_rate_card(c) for c in await billing_svc.list_rate_cards(s, org_id=org)]
+    async with _tenant(token, org_id) as (s, org, user):
+        return [
+            _rate_card(c) for c in await billing_svc.list_rate_cards(s, org_id=org, actor_id=user)
+        ]
 
 
 @mcp.tool()
 async def list_usage(token: str, org_id: str, limit: int = 100) -> list[dict[str, Any]]:
     """List recent metered usage records."""
-    async with _tenant(token, org_id) as (s, org, _user):
-        return [_usage(r) for r in await billing_svc.list_usage(s, org_id=org, limit=limit)]
+    async with _tenant(token, org_id) as (s, org, user):
+        return [
+            _usage(r)
+            for r in await billing_svc.list_usage(s, org_id=org, actor_id=user, limit=limit)
+        ]
 
 
 # --- F6: hierarchical memory (FR-8) ---
@@ -8702,7 +8711,7 @@ async def set_issuer_profile(
     this issuer's own reception CodiceDestinatario (passive SdI cycle)."""
     async with _tenant(token, org_id) as (s, org, user):
         await _require_scope(s, "invoices:write")
-        current = await invoice_svc.get_default_issuer_profile(s, org_id=org)
+        current = await invoice_svc.get_default_issuer_profile(s, org_id=org, actor_id=user)
         if current is None:
             p = await invoice_svc.create_issuer_profile(
                 s,
@@ -8845,9 +8854,13 @@ async def add_invoice_line(
         # (normalised, ord assigned). A line born without blocks has
         # none, so the read is skipped rather than queried for [].
         stored = (
-            await invoice_svc.list_line_altri_dati(s, org_id=org, line_id=ln.id) if blocks else []
+            await invoice_svc.list_line_altri_dati(s, org_id=org, actor_id=user, line_id=ln.id)
+            if blocks
+            else []
         )
-        inv = await invoice_svc.get_invoice(s, org_id=org, invoice_id=uuid.UUID(invoice_id))
+        inv = await invoice_svc.get_invoice(
+            s, org_id=org, actor_id=user, invoice_id=uuid.UUID(invoice_id)
+        )
         return {
             "id": str(ln.id),
             "line_no": ln.line_no,
@@ -8911,7 +8924,9 @@ async def set_invoice_line_altri_dati(
             expected_version=expected_version,
             blocks=_adg_in(altri_dati),
         )
-        inv = await invoice_svc.get_invoice(s, org_id=org, invoice_id=uuid.UUID(invoice_id))
+        inv = await invoice_svc.get_invoice(
+            s, org_id=org, actor_id=user, invoice_id=uuid.UUID(invoice_id)
+        )
         return {
             "invoice_id": invoice_id,
             "line_id": line_id,
@@ -9038,8 +9053,10 @@ async def update_invoice_line(
         # Re-read so the amounts come back at their stored 4-decimal
         # precision, as list_invoice_lines shows them, not as typed.
         await s.refresh(ln)
-        stored = await invoice_svc.list_line_altri_dati(s, org_id=org, line_id=ln.id)
-        inv = await invoice_svc.get_invoice(s, org_id=org, invoice_id=uuid.UUID(invoice_id))
+        stored = await invoice_svc.list_line_altri_dati(s, org_id=org, actor_id=user, line_id=ln.id)
+        inv = await invoice_svc.get_invoice(
+            s, org_id=org, actor_id=user, invoice_id=uuid.UUID(invoice_id)
+        )
         return {
             "id": str(ln.id),
             "line_no": ln.line_no,
@@ -9187,11 +9204,12 @@ async def list_invoices(
     l'ultima fattura del cliente XY") -- and/or ``issuer_profile_id`` (the
     cedente), and/or ``state`` (draft|transmitted|delivered|accepted|rejected).
     Read-only (scope ``invoices:read``)."""
-    async with _tenant(token, org_id) as (s, org, _user):
+    async with _tenant(token, org_id) as (s, org, user):
         await _require_scope(s, "invoices:read")
         rows = await invoice_svc.list_invoices(
             s,
             org_id=org,
+            actor_id=user,
             client_tag_id=uuid.UUID(client_tag_id) if client_tag_id else None,
             issuer_profile_id=uuid.UUID(issuer_profile_id) if issuer_profile_id else None,
             state=InvoiceState(state) if state else None,
@@ -9203,9 +9221,11 @@ async def list_invoices(
 async def get_invoice(token: str, org_id: str, invoice_id: str) -> dict[str, Any]:
     """Read one invoice's status + data (state, SdI status, number, total,
     conservation). Read-only (scope ``invoices:read``)."""
-    async with _tenant(token, org_id) as (s, org, _user):
+    async with _tenant(token, org_id) as (s, org, user):
         await _require_scope(s, "invoices:read")
-        inv = await invoice_svc.get_invoice(s, org_id=org, invoice_id=uuid.UUID(invoice_id))
+        inv = await invoice_svc.get_invoice(
+            s, org_id=org, actor_id=user, invoice_id=uuid.UUID(invoice_id)
+        )
         return _invoice(inv)
 
 
@@ -9222,15 +9242,17 @@ async def list_invoice_lines(token: str, org_id: str, invoice_id: str) -> list[d
     actually emitted. Amounts come back as strings at their stored
     4-decimal precision, which is what the XML emits. Read-only (scope
     ``invoices:read``)."""
-    async with _tenant(token, org_id) as (s, org, _user):
+    async with _tenant(token, org_id) as (s, org, user):
         await _require_scope(s, "invoices:read")
         inv_id = uuid.UUID(invoice_id)
         # Existence check first: list_lines on an id outside the tenant
         # returns [], which would read as "an invoice with no lines".
-        await invoice_svc.get_invoice(s, org_id=org, invoice_id=inv_id)
-        lines = await invoice_svc.list_lines(s, org_id=org, invoice_id=inv_id)
+        await invoice_svc.get_invoice(s, org_id=org, actor_id=user, invoice_id=inv_id)
+        lines = await invoice_svc.list_lines(s, org_id=org, actor_id=user, invoice_id=inv_id)
         # One grouped query for the whole invoice, not one per line.
-        grouped = await invoice_svc.list_invoice_altri_dati(s, org_id=org, invoice_id=inv_id)
+        grouped = await invoice_svc.list_invoice_altri_dati(
+            s, org_id=org, actor_id=user, invoice_id=inv_id
+        )
         return [_invoice_line(ln, grouped.get(ln.id, [])) for ln in lines]
 
 
@@ -9240,9 +9262,11 @@ async def get_invoice_xml(token: str, org_id: str, invoice_id: str) -> dict[str,
     or a live preview for a draft). XML is text, so it travels over MCP directly;
     for the courtesy PDF (binary) download it from the REST ``/api/v1`` surface.
     Read-only (scope ``invoices:read``)."""
-    async with _tenant(token, org_id) as (s, org, _user):
+    async with _tenant(token, org_id) as (s, org, user):
         await _require_scope(s, "invoices:read")
-        xml = await invoice_svc.get_xml_preview(s, org_id=org, invoice_id=uuid.UUID(invoice_id))
+        xml = await invoice_svc.get_xml_preview(
+            s, org_id=org, actor_id=user, invoice_id=uuid.UUID(invoice_id)
+        )
         return {"invoice_id": invoice_id, "xml": xml}
 
 
@@ -9251,9 +9275,9 @@ async def list_issuer_profiles(token: str, org_id: str) -> list[dict[str, Any]]:
     """List the workspace's issuer profiles (the cedente VAT subjects) so an
     agent can pick which identity to invoice under. Read-only (scope
     ``invoices:read``)."""
-    async with _tenant(token, org_id) as (s, org, _user):
+    async with _tenant(token, org_id) as (s, org, user):
         await _require_scope(s, "invoices:read")
-        rows = await invoice_svc.list_issuer_profiles(s, org_id=org)
+        rows = await invoice_svc.list_issuer_profiles(s, org_id=org, actor_id=user)
         return [
             {
                 "id": str(p.id),

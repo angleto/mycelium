@@ -11,7 +11,10 @@ Conceptual entities. The physical schema is in
   structured address, REA,
   cassa) needed for invoicing. Everything is org-scoped.
 - **User / Membership / Role**: users, membership in one or more Orgs,
-  RBAC (owner, admin, member, read-only guest).
+  RBAC (owner, admin, member, read-only guest). The economic data
+  (invoices, issuers, credits, usage) is the owner's, and a person who is
+  not the owner reads only their own time entries
+  ([ADR-0100](adr/0100-economic-data-is-the-owners.md)).
 - **Tag** with `kind` in {generic, client, project, memory_channel}. A
   single label concept. Legal/fiscal and billing data does not live in
   free JSONB but in typed satellite profiles with an FK to `tag.id`:

@@ -103,7 +103,7 @@ async def test_update_invoice_sets_and_clears_header_fields() -> None:
     assert out["version"] == v + 2
     async with tenant_session(org, user) as s:
         stored = await invoice_svc.get_invoice(
-            s, org_id=uuid.UUID(org), invoice_id=uuid.UUID(d["id"])
+            s, org_id=uuid.UUID(org), actor_id=uuid.UUID(user), invoice_id=uuid.UUID(d["id"])
         )
         assert stored.notes == "rivisto"
         assert stored.payment_due_date is None

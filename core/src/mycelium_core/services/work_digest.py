@@ -331,14 +331,18 @@ async def _comment_events(
 async def _time_events(
     session: AsyncSession,
     org_id: uuid.UUID,
+    actor_id: uuid.UUID,
     client_tag_id: uuid.UUID | None,
     project_tag_id: uuid.UUID | None,
     start_from: dt.datetime,
     start_to: dt.datetime,
 ) -> list[tuple[uuid.UUID, DigestEvent, uuid.UUID]]:
+    # Through the reader's rule (``services.economics``): an owner's digest
+    # lists everyone's time, anyone else's only their own.
     entries = await time_svc.list_entries(
         session,
         org_id=org_id,
+        actor_id=actor_id,
         start_from=start_from,
         start_to=start_to,
         client_tag_id=client_tag_id,
@@ -397,6 +401,7 @@ async def digest(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
+    actor_id: uuid.UUID,
     start_from: dt.datetime,
     start_to: dt.datetime,
     client_tag_id: uuid.UUID | None = None,
@@ -419,7 +424,7 @@ async def digest(
         pending.extend(await _task_events(session, org_id, scope, start_from, start_to))
     if Section.time in readable:
         for task_id, ev, user_id in await _time_events(
-            session, org_id, client_tag_id, project_tag_id, start_from, start_to
+            session, org_id, actor_id, client_tag_id, project_tag_id, start_from, start_to
         ):
             pending.append((task_id, ev, user_id))
             if ev.duration_seconds is not None:

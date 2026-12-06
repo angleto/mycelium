@@ -103,11 +103,11 @@ async def test_metered_llm_local_with_rate_card_charges_and_is_idempotent() -> N
         ).scalar_one()
         assert rec.basis is CostBasis.local
         assert rec.credits == Decimal("7.0000")  # 3 in + 4 out at 1/credit
-        assert await billing.balance(s, org_id=org) == Decimal("93.0000")
+        assert await billing.balance(s, org_id=org, actor_id=user) == Decimal("93.0000")
         # Re-run the SAME operation_id: idempotent, no second debit.
         await llm.complete(system=None, messages=[("user", "hi")])
         assert await _usage_count(s, op_id) == 1
-        assert await billing.balance(s, org_id=org) == Decimal("93.0000")
+        assert await billing.balance(s, org_id=org, actor_id=user) == Decimal("93.0000")
 
 
 async def test_metered_llm_byok_charges_factor_without_rate_card() -> None:

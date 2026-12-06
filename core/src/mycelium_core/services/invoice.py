@@ -60,6 +60,7 @@ from mycelium_core.sdi_channel import IntermediaryIdentity, SdiChannel, get_chan
 from mycelium_core.sdi_code import is_valid_sdi_code, normalize_sdi_code
 from mycelium_core.services import audit
 from mycelium_core.services import webhooks as webhooks_svc
+from mycelium_core.services.economics import require_owner
 from mycelium_core.services.image_validation import (
     IMAGE_MAX_BYTES,
     IMAGE_MIMES,
@@ -141,7 +142,7 @@ _PROFILE_FIELDS = frozenset(
 )
 
 
-async def list_issuer_profiles(session: AsyncSession, *, org_id: uuid.UUID) -> list[IssuerProfile]:
+async def _issuer_profiles(session: AsyncSession, *, org_id: uuid.UUID) -> list[IssuerProfile]:
     return list(
         (
             await session.execute(
@@ -153,7 +154,7 @@ async def list_issuer_profiles(session: AsyncSession, *, org_id: uuid.UUID) -> l
     )
 
 
-async def get_issuer_profile(
+async def _issuer_profile(
     session: AsyncSession, *, org_id: uuid.UUID, profile_id: uuid.UUID
 ) -> IssuerProfile:
     p = (
@@ -164,12 +165,36 @@ async def get_issuer_profile(
     return p
 
 
-async def get_default_issuer_profile(
+async def _default_issuer_profile(
     session: AsyncSession, *, org_id: uuid.UUID
 ) -> IssuerProfile | None:
     return (
         await session.execute(select(IssuerProfile).where(IssuerProfile.is_default.is_(True)))
     ).scalar_one_or_none()
+
+
+async def list_issuer_profiles(
+    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID
+) -> list[IssuerProfile]:
+    """The issuer profiles, for the owner (``services.economics``)."""
+    await require_owner(session, org_id=org_id, actor_id=actor_id)
+    return await _issuer_profiles(session, org_id=org_id)
+
+
+async def get_issuer_profile(
+    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, profile_id: uuid.UUID
+) -> IssuerProfile:
+    """One issuer profile, for the owner (``services.economics``)."""
+    await require_owner(session, org_id=org_id, actor_id=actor_id)
+    return await _issuer_profile(session, org_id=org_id, profile_id=profile_id)
+
+
+async def get_default_issuer_profile(
+    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID
+) -> IssuerProfile | None:
+    """The default issuer profile, for the owner (``services.economics``)."""
+    await require_owner(session, org_id=org_id, actor_id=actor_id)
+    return await _default_issuer_profile(session, org_id=org_id)
 
 
 async def _clear_default(session: AsyncSession, *, except_id: uuid.UUID | None = None) -> None:
@@ -230,7 +255,7 @@ async def create_issuer_profile(
         )
     # The first profile is always the default; an explicit default
     # demotes the others (partial unique index: one default per org).
-    existing = await list_issuer_profiles(session, org_id=org_id)
+    existing = await _issuer_profiles(session, org_id=org_id)
     make_default = is_default or not existing
     if make_default:
         await _clear_default(session)
@@ -309,7 +334,7 @@ async def update_issuer_profile(
     is_default: bool | None = None,
 ) -> IssuerProfile:
     await require_role(session, org_id, actor_id, Role.admin)
-    p = await get_issuer_profile(session, org_id=org_id, profile_id=profile_id)
+    p = await _issuer_profile(session, org_id=org_id, profile_id=profile_id)
     unknown = set(values) - _PROFILE_FIELDS
     if unknown:
         raise DomainError(MessageCode.DOMAIN_ERROR, detail=", ".join(sorted(unknown)))
@@ -392,7 +417,7 @@ async def set_default_issuer_profile(
     profile_id: uuid.UUID,
 ) -> IssuerProfile:
     await require_role(session, org_id, actor_id, Role.admin)
-    p = await get_issuer_profile(session, org_id=org_id, profile_id=profile_id)
+    p = await _issuer_profile(session, org_id=org_id, profile_id=profile_id)
     await _clear_default(session, except_id=p.id)
     p.is_default = True
     p.version += 1
@@ -416,7 +441,7 @@ async def delete_issuer_profile(
     profile_id: uuid.UUID,
 ) -> None:
     await require_role(session, org_id, actor_id, Role.admin)
-    p = await get_issuer_profile(session, org_id=org_id, profile_id=profile_id)
+    p = await _issuer_profile(session, org_id=org_id, profile_id=profile_id)
     used = (
         await session.execute(
             select(func.count()).select_from(Invoice).where(Invoice.issuer_profile_id == profile_id)
@@ -426,7 +451,7 @@ async def delete_issuer_profile(
         # FK is ON DELETE RESTRICT; surface a friendly domain error
         # instead of a raw IntegrityError. Drafts keep their issuer.
         raise ConflictError(MessageCode.ISSUER_PROFILE_IN_USE)
-    profiles = await list_issuer_profiles(session, org_id=org_id)
+    profiles = await _issuer_profiles(session, org_id=org_id)
     if p.is_default and len(profiles) > 1:
         raise ConflictError(MessageCode.ISSUER_PROFILE_SOLE_DEFAULT)
     await session.execute(delete(IssuerProfile).where(IssuerProfile.id == profile_id))
@@ -492,7 +517,7 @@ async def set_issuer_logo(
     # render for this issuer at draw time. Decode-validate before persist.
     if not image_is_decodable(data):
         raise DomainError(MessageCode.DOMAIN_ERROR, detail="logo not a decodable image")
-    p = await get_issuer_profile(session, org_id=org_id, profile_id=profile_id)
+    p = await _issuer_profile(session, org_id=org_id, profile_id=profile_id)
     p.logo_data = data
     p.logo_mime = mime
     p.logo_kind = kind
@@ -517,7 +542,7 @@ async def set_issuer_logo(
     return p
 
 
-async def get_issuer_logo(
+async def _issuer_logo(
     session: AsyncSession, *, org_id: uuid.UUID, profile_id: uuid.UUID
 ) -> tuple[bytes, str] | None:
     """The logo bytes + mime, or None when unset. An explicit column-
@@ -536,6 +561,14 @@ async def get_issuer_logo(
     return bytes(row[0]), (row[1] or "application/octet-stream")
 
 
+async def get_issuer_logo(
+    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, profile_id: uuid.UUID
+) -> tuple[bytes, str] | None:
+    """The letterhead logo, for the owner (``services.economics``)."""
+    await require_owner(session, org_id=org_id, actor_id=actor_id)
+    return await _issuer_logo(session, org_id=org_id, profile_id=profile_id)
+
+
 async def clear_issuer_logo(
     session: AsyncSession,
     *,
@@ -545,7 +578,7 @@ async def clear_issuer_logo(
 ) -> IssuerProfile:
     """Remove the issuer's letterhead logo."""
     await require_role(session, org_id, actor_id, Role.admin)
-    p = await get_issuer_profile(session, org_id=org_id, profile_id=profile_id)
+    p = await _issuer_profile(session, org_id=org_id, profile_id=profile_id)
     p.logo_data = None
     p.logo_mime = None
     p.logo_filename = None
@@ -574,7 +607,7 @@ async def set_conservation_adhesion(
     identity (it is per P.IVA); Mycelium guides it, it cannot adhere on the
     tenant's behalf."""
     await require_role(session, org_id, actor_id, Role.admin)
-    p = await get_issuer_profile(session, org_id=org_id, profile_id=profile_id)
+    p = await _issuer_profile(session, org_id=org_id, profile_id=profile_id)
     p.conservation_adhesion = ConservationAdhesion(adhesion)
     p.version += 1
     await session.flush()
@@ -609,6 +642,7 @@ async def list_counters(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
+    actor_id: uuid.UUID,
     issuer_profile_id: uuid.UUID,
 ) -> list[InvoiceCounterRow]:
     """Every counter row owned by this issuer, decorated with the
@@ -616,7 +650,8 @@ async def list_counters(
     floor any override must respect (we never decrement below an already
     issued number, otherwise the next allocation collides with the unique
     constraint on ``invoices``)."""
-    await get_issuer_profile(session, org_id=org_id, profile_id=issuer_profile_id)
+    await require_owner(session, org_id=org_id, actor_id=actor_id)
+    await _issuer_profile(session, org_id=org_id, profile_id=issuer_profile_id)
     rows = list(
         (
             await session.execute(
@@ -678,7 +713,7 @@ async def set_counter(
     await require_role(session, org_id, actor_id, Role.admin)
     if last_number < 0:
         raise DomainError(MessageCode.DOMAIN_ERROR, detail=f"last_number '{last_number}'")
-    issuer = await get_issuer_profile(session, org_id=org_id, profile_id=issuer_profile_id)
+    issuer = await _issuer_profile(session, org_id=org_id, profile_id=issuer_profile_id)
     counter = (
         await session.execute(
             select(InvoiceCounter)
@@ -735,7 +770,7 @@ async def set_counter(
 # --- invoice draft lifecycle ---
 
 
-async def get_invoice(
+async def load_invoice(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
@@ -743,6 +778,9 @@ async def get_invoice(
     include_deleted: bool = False,
     for_update: bool = False,
 ) -> Invoice:
+    """The invoice row with no check of who reads it: for the service's own
+    composition (and the payment connector's, which acts for the issuer). A
+    surface reads through :func:`get_invoice`."""
     stmt = select(Invoice).where(Invoice.id == invoice_id)
     if for_update:
         # Serialise concurrent state transitions (transmit / reopen) on this
@@ -769,6 +807,21 @@ async def get_invoice(
     if inv is None or (inv.deleted_at is not None and not include_deleted):
         raise NotFoundError(MessageCode.INVOICE_NOT_FOUND)
     return inv
+
+
+async def get_invoice(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    invoice_id: uuid.UUID,
+    include_deleted: bool = False,
+) -> Invoice:
+    """One invoice, for the owner (``services.economics``)."""
+    await require_owner(session, org_id=org_id, actor_id=actor_id)
+    return await load_invoice(
+        session, org_id=org_id, invoice_id=invoice_id, include_deleted=include_deleted
+    )
 
 
 def _require_draft(inv: Invoice) -> None:
@@ -834,8 +887,10 @@ async def _lock_invoice(
 ) -> Invoice:
     """The entry of every write to an invoice, the content of a draft and
     the transitions of any invoice alike: take the row FOR UPDATE, run the
-    caller's state check under that lock, require the member role, then
-    compare ``expected_version``.
+    caller's state check under that lock, require the owner, then compare
+    ``expected_version``. The owner and not any member because the answer
+    to a write is the invoice itself: a member allowed to write one would
+    read it through the write (``services.economics``).
 
     A transition is a write like any other, and it was a blind one: a
     person reviewed the draft at version N, somebody added a line (N+1),
@@ -848,7 +903,7 @@ async def _lock_invoice(
     The state check comes before the version because "this invoice can no
     longer do that" is the truer answer when both hold, and reloading does
     not fix it. The caller bumps ``inv.version`` once its write is done."""
-    inv = await get_invoice(
+    inv = await load_invoice(
         session,
         org_id=org_id,
         invoice_id=invoice_id,
@@ -857,7 +912,7 @@ async def _lock_invoice(
     )
     if state_check is not None:
         state_check(inv)
-    await require_role(session, org_id, actor_id, Role.member)
+    await require_owner(session, org_id=org_id, actor_id=actor_id)
     if inv.version != expected_version:
         raise_stale_version(inv.version)
     return inv
@@ -923,13 +978,14 @@ async def create_draft(
     parent_invoice_id: uuid.UUID | None = None,
     inherit_payment_defaults: bool = True,
 ) -> Invoice:
-    await require_role(session, org_id, actor_id, Role.member)
+    # The owner, like every other invoice write (see ``_lock_invoice``).
+    await require_owner(session, org_id=org_id, actor_id=actor_id)
     issuer: IssuerProfile | None
     if issuer_profile_id is not None:
         # validate it belongs to this org (RLS-scoped lookup)
-        issuer = await get_issuer_profile(session, org_id=org_id, profile_id=issuer_profile_id)
+        issuer = await _issuer_profile(session, org_id=org_id, profile_id=issuer_profile_id)
     else:
-        issuer = await get_default_issuer_profile(session, org_id=org_id)
+        issuer = await _default_issuer_profile(session, org_id=org_id)
         issuer_profile_id = issuer.id if issuer is not None else None
     cp = (
         await session.execute(select(ClientProfile).where(ClientProfile.tag_id == client_tag_id))
@@ -1196,7 +1252,7 @@ async def update_line(
         expected_version=expected_version,
     )
     validated = _validate_altri_dati(altri_dati or ())
-    line = await get_line(session, org_id=org_id, invoice_id=invoice_id, line_id=line_id)
+    line = await _line(session, org_id=org_id, invoice_id=invoice_id, line_id=line_id)
     issuer = await _resolve_issuer(session, org_id=org_id, inv=inv)
     vat_rate, vat_nature = _resolve_line_tax(issuer, vat_rate, vat_nature)
     line.description = description
@@ -1233,7 +1289,7 @@ async def delete_line(
     )
     # Presence check only: the line's AltriDatiGestionali rows go with it
     # (FK ON DELETE CASCADE, migration 0088).
-    await get_line(session, org_id=org_id, invoice_id=invoice_id, line_id=line_id)
+    await _line(session, org_id=org_id, invoice_id=invoice_id, line_id=line_id)
     await session.execute(delete(InvoiceLine).where(InvoiceLine.id == line_id))
     await session.flush()
     # Re-sequence the survivors to 1..n so line numbers stay contiguous.
@@ -1261,8 +1317,18 @@ async def delete_line(
 
 
 async def list_lines(
+    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, invoice_id: uuid.UUID
+) -> list[InvoiceLine]:
+    """An invoice's lines, for the owner (``services.economics``)."""
+    await require_owner(session, org_id=org_id, actor_id=actor_id)
+    return await load_lines(session, org_id=org_id, invoice_id=invoice_id)
+
+
+async def load_lines(
     session: AsyncSession, *, org_id: uuid.UUID, invoice_id: uuid.UUID
 ) -> list[InvoiceLine]:
+    """The lines with no check of who reads them; a surface reads through
+    :func:`list_lines`."""
     return list(
         (
             await session.execute(
@@ -1493,6 +1559,19 @@ def _validate_altri_dati(blocks: Sequence[AltriDatiBlock]) -> list[AltriDatiBloc
 
 
 async def get_line(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    invoice_id: uuid.UUID,
+    line_id: uuid.UUID,
+) -> InvoiceLine:
+    """One line, for the owner (``services.economics``)."""
+    await require_owner(session, org_id=org_id, actor_id=actor_id)
+    return await _line(session, org_id=org_id, invoice_id=invoice_id, line_id=line_id)
+
+
+async def _line(
     session: AsyncSession, *, org_id: uuid.UUID, invoice_id: uuid.UUID, line_id: uuid.UUID
 ) -> InvoiceLine:
     """The line, scoped to its invoice (and to the org by RLS, like
@@ -1542,6 +1621,22 @@ async def _write_altri_dati(
 
 
 async def list_line_altri_dati(
+    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, line_id: uuid.UUID
+) -> list[InvoiceLineAltriDati]:
+    """One line's blocks, for the owner (``services.economics``)."""
+    await require_owner(session, org_id=org_id, actor_id=actor_id)
+    return await _line_altri_dati(session, org_id=org_id, line_id=line_id)
+
+
+async def list_invoice_altri_dati(
+    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, invoice_id: uuid.UUID
+) -> dict[uuid.UUID, list[InvoiceLineAltriDati]]:
+    """Every line's blocks of one invoice, for the owner (``services.economics``)."""
+    await require_owner(session, org_id=org_id, actor_id=actor_id)
+    return await _invoice_altri_dati(session, org_id=org_id, invoice_id=invoice_id)
+
+
+async def _line_altri_dati(
     session: AsyncSession, *, org_id: uuid.UUID, line_id: uuid.UUID
 ) -> list[InvoiceLineAltriDati]:
     """One line's blocks in emission order. Readable in any state: the
@@ -1559,7 +1654,7 @@ async def list_line_altri_dati(
     )
 
 
-async def list_invoice_altri_dati(
+async def _invoice_altri_dati(
     session: AsyncSession, *, org_id: uuid.UUID, invoice_id: uuid.UUID
 ) -> dict[uuid.UUID, list[InvoiceLineAltriDati]]:
     """Every line's blocks for one invoice, keyed by line id, in emission
@@ -1608,11 +1703,11 @@ async def replace_line_altri_dati(
         expected_version=expected_version,
     )
     validated = _validate_altri_dati(blocks)
-    line = await get_line(session, org_id=org_id, invoice_id=invoice_id, line_id=line_id)
+    line = await _line(session, org_id=org_id, invoice_id=invoice_id, line_id=line_id)
     await _write_altri_dati(session, org_id=org_id, line_id=line.id, blocks=validated)
     inv.version += 1
     await session.flush()
-    return await list_line_altri_dati(session, org_id=org_id, line_id=line.id)
+    return await _line_altri_dati(session, org_id=org_id, line_id=line.id)
 
 
 async def delete_draft(
@@ -1699,12 +1794,12 @@ async def delete_test_invoices(
 
 
 async def list_invoice_notifications(
-    session: AsyncSession, *, org_id: uuid.UUID, invoice_id: uuid.UUID
+    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, invoice_id: uuid.UUID
 ) -> list[InvoiceNotification]:
     """Every SdI notification recorded against this invoice, oldest first
     (the transmission timeline: RC/MC/NS/AT/NE/DT). Validates the invoice
     is in the tenant first (404 otherwise)."""
-    await get_invoice(session, org_id=org_id, invoice_id=invoice_id)
+    await get_invoice(session, org_id=org_id, actor_id=actor_id, invoice_id=invoice_id)
     return list(
         (
             await session.execute(
@@ -1722,6 +1817,7 @@ async def get_invoice_notification_xml(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
+    actor_id: uuid.UUID,
     invoice_id: uuid.UUID,
     notification_id: uuid.UUID,
 ) -> tuple[str, str | None]:
@@ -1730,7 +1826,7 @@ async def get_invoice_notification_xml(
     transmission outcome. Scoped to the invoice + tenant (404 if the invoice is
     not the tenant's or no such notification hangs off it). ``raw_xml`` decodes
     as UTF-8 (SdI notifiche are enveloped-signature XML, not a p7m envelope)."""
-    await get_invoice(session, org_id=org_id, invoice_id=invoice_id)
+    await get_invoice(session, org_id=org_id, actor_id=actor_id, invoice_id=invoice_id)
     n = (
         await session.execute(
             select(InvoiceNotification).where(
@@ -1750,8 +1846,8 @@ async def _resolve_issuer(
     """The invoice's issuer identity: the explicitly chosen profile, or
     the org default when none was picked."""
     if inv.issuer_profile_id is not None:
-        return await get_issuer_profile(session, org_id=org_id, profile_id=inv.issuer_profile_id)
-    return await get_default_issuer_profile(session, org_id=org_id)
+        return await _issuer_profile(session, org_id=org_id, profile_id=inv.issuer_profile_id)
+    return await _default_issuer_profile(session, org_id=org_id)
 
 
 async def _persist_totals(session: AsyncSession, *, org_id: uuid.UUID, inv: Invoice) -> Totals:
@@ -1759,7 +1855,7 @@ async def _persist_totals(session: AsyncSession, *, org_id: uuid.UUID, inv: Invo
     stay consistent with the lines and the issuer's regime. Called from
     every mutation that changes lines or the issuer."""
     issuer = await _resolve_issuer(session, org_id=org_id, inv=inv)
-    lines = await list_lines(session, org_id=org_id, invoice_id=inv.id)
+    lines = await load_lines(session, org_id=org_id, invoice_id=inv.id)
     totals = _compute_totals(lines, issuer)
     inv.taxable = totals.taxable
     inv.vat = totals.vat
@@ -1966,7 +2062,7 @@ async def _resolve_collegata(
     DatiFattureCollegate (not the internal UUID). None when no parent."""
     if inv.parent_invoice_id is None:
         return None
-    parent = await get_invoice(session, org_id=org_id, invoice_id=inv.parent_invoice_id)
+    parent = await load_invoice(session, org_id=org_id, invoice_id=inv.parent_invoice_id)
     # The SAME accessor the parent's own <Numero> used. Rebuilding the string
     # here is how a TD04 ends up naming a document nobody has: the parent may
     # carry a provider-assigned number, which is emitted verbatim and does not
@@ -2087,7 +2183,7 @@ async def _record_dispatch_failure(
     record of a dispatched file) and the leg no-ops if the inbound reconcile
     settled the invoice while the dispatch was in flight (a late RC adopting
     the ident): a settled fiscal document is never reverted."""
-    inv = await get_invoice(
+    inv = await load_invoice(
         session, org_id=org_id, invoice_id=invoice_id, for_update=True, include_deleted=True
     )
     if not (inv.state is InvoiceState.transmitted and inv.identificativo_sdi is None):
@@ -2214,13 +2310,11 @@ async def transmit(
         # into inv.xml below, so later edits never touch this document.
         fiscal = await _resolve_issuer(session, org_id=org_id, inv=inv)
         client = await _client(session, inv.client_tag_id)
-        lines = await list_lines(session, org_id=org_id, invoice_id=invoice_id)
+        lines = await load_lines(session, org_id=org_id, invoice_id=invoice_id)
         # The lines' AltriDatiGestionali (FatturaPA 2.2.1.16), loaded with
         # the lines so they are frozen into inv.xml below together with
         # them: a block that is not read here would never reach SdI.
-        line_altri_dati = await list_invoice_altri_dati(
-            session, org_id=org_id, invoice_id=invoice_id
-        )
+        line_altri_dati = await _invoice_altri_dati(session, org_id=org_id, invoice_id=invoice_id)
         _validate(fiscal, client, lines)
         assert fiscal is not None  # _validate raised otherwise  # noqa: S101
         # Who goes in IdTrasmittente (the cedente itself for self-transmission,
@@ -2355,7 +2449,7 @@ async def transmit(
     # include_deleted: recording the outcome of a file that already left must
     # not depend on the trash flag (a concurrent trash landed in the unlocked
     # dispatch window).
-    inv = await get_invoice(
+    inv = await load_invoice(
         session, org_id=org_id, invoice_id=invoice_id, for_update=True, include_deleted=True
     )
     if inv.state is InvoiceState.transmitted and inv.identificativo_sdi is None:
@@ -2462,7 +2556,7 @@ async def create_credit_note(
     """TD04 credit note linked to a transmitted invoice (ADR-0009: the
     only post-emission correction). Copies the parent's lines."""
     purpose = validate_purpose(purpose)
-    parent = await get_invoice(session, org_id=org_id, invoice_id=parent_invoice_id)
+    parent = await load_invoice(session, org_id=org_id, invoice_id=parent_invoice_id)
     # A TD04 corrects an EMITTED invoice. A draft is not yet issued; a scartato
     # (rejected) one was never validly issued -> it is corrected by resend
     # (reopen_rejected), not by a credit note against a non-existent document.
@@ -2498,7 +2592,7 @@ async def create_credit_note(
         kind=InvoiceKind.credit_note,
         parent_invoice_id=parent.id,
     )
-    for ln in await list_lines(session, org_id=org_id, invoice_id=parent.id):
+    for ln in await load_lines(session, org_id=org_id, invoice_id=parent.id):
         # The note was created in this transaction and nobody else can see
         # it yet; its version is the one just read, and each append moves
         # it on the same object.
@@ -2992,10 +3086,13 @@ async def ingest_receipt(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
-    actor_id: uuid.UUID | None,
+    actor_id: uuid.UUID,
     identificativo_sdi: str,
     outcome: str,
 ) -> Invoice:
+    # A state change of an invoice, answered with the invoice: the owner's,
+    # like every other invoice write (``services.economics``).
+    await require_owner(session, org_id=org_id, actor_id=actor_id)
     if outcome not in _RECEIPT_MAP:
         raise DomainError(MessageCode.DOMAIN_ERROR)
     inv = (
@@ -3053,6 +3150,7 @@ async def list_invoices(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
+    actor_id: uuid.UUID,
     state: InvoiceState | None = None,
     states: Sequence[InvoiceState] | None = None,
     payment_status: PaymentStatus | None = None,
@@ -3066,7 +3164,8 @@ async def list_invoices(
     axis (paid/unpaid), AND-ed with the state filter. ``view`` selects the
     visibility band (orthogonal to everything else): ``active`` (default)
     hides trashed and archived; ``archived`` shows filed-away non-trashed;
-    ``trashed`` shows the recycle bin."""
+    ``trashed`` shows the recycle bin. For the owner (``services.economics``)."""
+    await require_owner(session, org_id=org_id, actor_id=actor_id)
     stmt = select(Invoice)
     if view == "trashed":
         stmt = stmt.where(Invoice.deleted_at.is_not(None))
@@ -3093,6 +3192,7 @@ async def list_invoice_changes(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
+    actor_id: uuid.UUID,
     issuer_profile_id: uuid.UUID,
     since: dt.datetime | None = None,
     limit: int = 100,
@@ -3101,6 +3201,7 @@ async def list_invoice_changes(
     ``since`` (their ``updated_at``), oldest change first, so the public API can
     hand integrators a cursor over changes instead of the whole table. The
     caller advances ``since`` to the last row's ``updated_at`` (task 19b7e874)."""
+    await require_owner(session, org_id=org_id, actor_id=actor_id)
     stmt = select(Invoice).where(Invoice.issuer_profile_id == issuer_profile_id)
     if since is not None:
         stmt = stmt.where(Invoice.updated_at > since)
@@ -3161,7 +3262,7 @@ async def _gather_preview(
             select(ClientProfile).where(ClientProfile.tag_id == inv.client_tag_id)
         )
     ).scalar_one_or_none()
-    lines = await list_lines(session, org_id=org_id, invoice_id=inv.id)
+    lines = await load_lines(session, org_id=org_id, invoice_id=inv.id)
     totals = _compute_totals(lines, issuer)
     iban, src = _effective_iban(inv, client, issuer)
     if inv.number_label:
@@ -3188,7 +3289,7 @@ async def _gather_preview(
         issuer=issuer,
         client=client,
         lines=lines,
-        altri_dati=await list_invoice_altri_dati(session, org_id=org_id, invoice_id=inv.id),
+        altri_dati=await _invoice_altri_dati(session, org_id=org_id, invoice_id=inv.id),
         totals=totals,
         effective_iban=iban,
         iban_source=src,
@@ -3204,23 +3305,31 @@ async def _gather_preview(
 
 
 async def get_preview(
-    session: AsyncSession, *, org_id: uuid.UUID, invoice_id: uuid.UUID
+    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, invoice_id: uuid.UUID
 ) -> tuple[Invoice, InvoicePreview]:
     """Structured preview of the full document. Does NOT validate: an
     incomplete draft still returns (so the UI can show what is filled
     and what is missing)."""
-    inv = await get_invoice(session, org_id=org_id, invoice_id=invoice_id)
+    inv = await get_invoice(session, org_id=org_id, actor_id=actor_id, invoice_id=invoice_id)
     return inv, await _gather_preview(session, org_id=org_id, inv=inv)
 
 
 async def get_xml_preview(
+    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, invoice_id: uuid.UUID
+) -> str:
+    """The XML of :func:`build_xml_preview`, for the owner (``services.economics``)."""
+    await require_owner(session, org_id=org_id, actor_id=actor_id)
+    return await build_xml_preview(session, org_id=org_id, invoice_id=invoice_id)
+
+
+async def build_xml_preview(
     session: AsyncSession, *, org_id: uuid.UUID, invoice_id: uuid.UUID
 ) -> str:
     """The transited XML if already transmitted, else a LIVE preview
     built from the current draft. Validates first (the preview must
     reflect a sendable document): missing fiscal data raises the domain
     error so the UI shows exactly what is missing, never a 404."""
-    inv = await get_invoice(session, org_id=org_id, invoice_id=invoice_id)
+    inv = await load_invoice(session, org_id=org_id, invoice_id=invoice_id)
     if inv.xml is not None:
         return inv.xml
     p = await _gather_preview(session, org_id=org_id, inv=inv)
@@ -3272,13 +3381,13 @@ async def get_xml_preview(
 
 
 async def render_pdf(
-    session: AsyncSession, *, org_id: uuid.UUID, invoice_id: uuid.UUID
+    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, invoice_id: uuid.UUID
 ) -> tuple[str, bytes]:
     """Courtesy A4 PDF of the document (draft preview or emitted).
     Validates like the XML preview; returns (number, pdf_bytes)."""
     from mycelium_core.services.invoice_pdf import build_pdf
 
-    inv = await get_invoice(session, org_id=org_id, invoice_id=invoice_id)
+    inv = await get_invoice(session, org_id=org_id, actor_id=actor_id, invoice_id=invoice_id)
     p = await _gather_preview(session, org_id=org_id, inv=inv)
     _validate(p.issuer, p.client or ClientProfile(), p.lines)
     assert p.issuer is not None and p.client is not None  # _validate raised  # noqa: S101
@@ -3290,7 +3399,7 @@ async def render_pdf(
     # (which number am I about to emit?).
     is_draft = inv.state == InvoiceState.draft
     # Load the (deferred) letterhead logo only here, on the PDF path.
-    logo_row = await get_issuer_logo(session, org_id=org_id, profile_id=p.issuer.id)
+    logo_row = await _issuer_logo(session, org_id=org_id, profile_id=p.issuer.id)
     pdf = build_pdf(
         inv,
         p.issuer,

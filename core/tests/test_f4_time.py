@@ -45,13 +45,13 @@ async def test_single_running_timer_and_stop() -> None:
         assert e1.ended_at is None and e1.parallel is False
         e2 = await tt.start_timer(s, org_id=org, actor_id=user, task_id=t2.id)
         assert e2.id != e1.id
-        running = await tt.running_entries(s, org_id=org, user_id=user)
+        running = await tt.running_entries(s, org_id=org, actor_id=user, user_id=user)
         assert [r.id for r in running] == [e2.id]  # e1 auto-stopped
 
         # Parallel timer runs alongside the serial one.
         p3 = await tt.start_timer(s, org_id=org, actor_id=user, task_id=t3.id, parallel=True)
         assert p3.parallel is True
-        running = await tt.running_entries(s, org_id=org, user_id=user)
+        running = await tt.running_entries(s, org_id=org, actor_id=user, user_id=user)
         assert {r.id for r in running} == {e2.id, p3.id}
 
         # The same task can't be double-tracked simultaneously.
@@ -61,13 +61,13 @@ async def test_single_running_timer_and_stop() -> None:
         # Stop a specific row by task; the other keeps running.
         s3 = await tt.stop_timer(s, org_id=org, actor_id=user, task_id=t3.id)
         assert s3.id == p3.id and s3.ended_at is not None
-        running = await tt.running_entries(s, org_id=org, user_id=user)
+        running = await tt.running_entries(s, org_id=org, actor_id=user, user_id=user)
         assert [r.id for r in running] == [e2.id]
 
         # No task -> stop the serial one. Then nothing running -> error.
         s2 = await tt.stop_timer(s, org_id=org, actor_id=user)
         assert s2.id == e2.id and s2.ended_at is not None
-        assert await tt.running_entries(s, org_id=org, user_id=user) == []
+        assert await tt.running_entries(s, org_id=org, actor_id=user, user_id=user) == []
         with pytest.raises(DomainError):
             await tt.stop_timer(s, org_id=org, actor_id=user)
 
@@ -257,7 +257,7 @@ async def test_update_entry_resnapshots_billing_on_task_move() -> None:
             expected_version=entry.version,
             values={"task_id": right_task.id},
         )
-        fixed = await tt.get_entry(s, org_id=org, entry_id=entry.id)
+        fixed = await tt.get_entry(s, org_id=org, actor_id=user, entry_id=entry.id)
         assert fixed.version == v
         assert fixed.task_id == right_task.id
         assert fixed.rate_snapshot == Decimal(200)
@@ -278,6 +278,6 @@ async def test_time_entries_are_org_isolated() -> None:
             started_at=dt.datetime(2026, 1, 12, 9, 0, tzinfo=dt.UTC),
             duration_seconds=600,
         )
-        assert len(await tt.list_entries(s, org_id=a.org_id)) == 1
+        assert len(await tt.list_entries(s, org_id=a.org_id, actor_id=a.user_id)) == 1
     async with tenant_session(str(b.org_id), str(b.user_id), actor_kind="human_api") as s:
-        assert await tt.list_entries(s, org_id=b.org_id) == []
+        assert await tt.list_entries(s, org_id=b.org_id, actor_id=b.user_id) == []

@@ -155,7 +155,7 @@ async def test_distill_note_meters_through_the_seam(_wire_llm: None) -> None:
     org, user = await _org()
     async with tenant_session(str(org), str(user)) as s:
         await _seed_billing(s, org, user)
-        before = await billing.balance(s, org_id=org)
+        before = await billing.balance(s, org_id=org, actor_id=user)
         source = await nt.create_note(
             s,
             org_id=org,
@@ -173,7 +173,7 @@ async def test_distill_note_meters_through_the_seam(_wire_llm: None) -> None:
         assert rec.op == "distill"
         assert rec.basis is CostBasis.local
         assert rec.model_id == res.model_id  # the REAL model, not the 'cached' sentinel
-        assert await billing.balance(s, org_id=org) < before
+        assert await billing.balance(s, org_id=org, actor_id=user) < before
 
 
 async def test_distill_accepts_caller_supplied_text() -> None:

@@ -58,7 +58,9 @@ def _rate_out(c: RateCard) -> RateCardOut:
 async def get_balance(
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
 ) -> BalanceOut:
-    return BalanceOut(balance=await svc.balance(ctx.session, org_id=ctx.org_id))
+    return BalanceOut(
+        balance=await svc.balance(ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id)
+    )
 
 
 @router.post("/grant", response_model=BalanceOut)
@@ -101,7 +103,9 @@ async def ledger(
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[LedgerOut]:
-    rows = await svc.list_ledger(ctx.session, org_id=ctx.org_id, limit=limit, offset=offset)
+    rows = await svc.list_ledger(
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, limit=limit, offset=offset
+    )
 
     def _out(e: CreditLedger) -> LedgerOut:
         return LedgerOut(
@@ -121,7 +125,7 @@ async def usage(
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
 ) -> list[UsageOut]:
-    rows = await svc.list_usage(ctx.session, org_id=ctx.org_id, limit=limit)
+    rows = await svc.list_usage(ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, limit=limit)
     return [_usage_out(r) for r in rows]
 
 
@@ -129,7 +133,10 @@ async def usage(
 async def list_rate_cards(
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
 ) -> list[RateCardOut]:
-    return [_rate_out(c) for c in await svc.list_rate_cards(ctx.session, org_id=ctx.org_id)]
+    return [
+        _rate_out(c)
+        for c in await svc.list_rate_cards(ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id)
+    ]
 
 
 @router.post("/rate-cards", response_model=RateCardOut)

@@ -20,6 +20,13 @@ from mycelium_cli.ui import emit_json, emit_table, info, json_mode, out, success
 
 app = typer.Typer(no_args_is_help=True, help="Time tracking: start/stop/status + entry CRUD.")
 
+# The workspace owner reads every person's time entries, anyone else their own
+# (docs/adr/0100). The CLI acts as a member unless it asks for more, so the
+# commands that list, report or correct entries ask for owner; the server
+# clamps it to the caller's membership. ``status`` keeps the default: it is
+# the caller's own day.
+_OWNER = "owner"
+
 
 def _resolve_task(c: Any, partial: str) -> str:
     return resolve_id(c, partial, endpoint="/tasks", kind="task")
@@ -242,7 +249,7 @@ def entry_list(
         params["start_from"] = _parse_iso(since).isoformat()
     if until:
         params["start_to"] = _parse_iso(until).isoformat()
-    with client() as c:
+    with client(role=_OWNER) as c:
         if task:
             params["task_id"] = _resolve_task(c, task)
         rows = get_json(c.get("/time/entries", params=params))
@@ -278,7 +285,7 @@ def entry_edit(
     end: str | None = typer.Option(None, "--end"),
 ) -> None:
     """Patch a time entry. Only fields you pass change."""
-    with client() as c:
+    with client(role=_OWNER) as c:
         full = resolve_id(c, entry_id, endpoint="/time/entries", kind="time entry")
         current = get_json(c.get(f"/time/entries/{full}"))
         payload: dict[str, Any] = {"expected_version": current["version"]}
@@ -302,7 +309,7 @@ def entry_edit(
 @entry_app.command("rm")
 def entry_rm(entry_id: str = typer.Argument(...)) -> None:
     """Delete a time entry. Accepts a full UUID or a unique short prefix."""
-    with client() as c:
+    with client(role=_OWNER) as c:
         full = resolve_id(c, entry_id, endpoint="/time/entries", kind="time entry")
         resp = c.delete(f"/time/entries/{full}")
         if resp.status_code not in (200, 204):
@@ -365,7 +372,7 @@ def report(
         params["start_to"] = _parse_iso(until).isoformat()
     if billable is not None:
         params["billable"] = str(billable).lower()
-    with client() as c:
+    with client(role=_OWNER) as c:
         if client_id:
             params["client_tag_id"] = resolve_id(c, client_id, endpoint="/clients", kind="client")
         if project:

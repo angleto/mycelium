@@ -171,7 +171,9 @@ async def resume_timer(
 async def running(
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
 ) -> list[TimeEntryOut]:
-    rows = await svc.running_entries(ctx.session, org_id=ctx.org_id, user_id=ctx.user_id)
+    rows = await svc.running_entries(
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, user_id=ctx.user_id
+    )
     return await _out_many(ctx, rows)
 
 
@@ -215,6 +217,7 @@ async def list_entries(
     rows = await svc.list_entries(
         ctx.session,
         org_id=ctx.org_id,
+        actor_id=ctx.user_id,
         task_id=task_id,
         user_id=user_id,
         start_from=start_from,
@@ -233,7 +236,7 @@ async def get_entry(
     entry_id: uuid.UUID,
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
 ) -> TimeEntryOut:
-    e = await svc.get_entry(ctx.session, org_id=ctx.org_id, entry_id=entry_id)
+    e = await svc.get_entry(ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, entry_id=entry_id)
     return await _out_one(ctx, e)
 
 
@@ -551,6 +554,7 @@ async def entries_csv(
     rows = await svc.list_entries(
         ctx.session,
         org_id=ctx.org_id,
+        actor_id=ctx.user_id,
         task_id=task_id,
         user_id=user_id,
         start_from=start_from,
