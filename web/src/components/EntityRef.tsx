@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { formatAtRef } from '../lib/prefixLookup'
 import { cachedTarget, resolveTarget, type RefKind, type Resolved, type Target } from '../lib/entityTargets'
-import { openPeek } from '../lib/peek'
+import { openEntity } from '../lib/open'
 import { PinButton } from './PinButton'
 
 // The one chip a written reference shows as (task dd291bc6), wherever it is:
@@ -25,11 +25,13 @@ import { PinButton } from './PinButton'
 // with no href, so neither the browser nor the AppShell interceptor can
 // leave the page from it.
 //
+// Outside the editor a click on the chip opens the task or the note the way
+// everything opens one (ADR-0099): a dialog over the page, with an address.
+//
 // The bar of actions sits OVER the text, absolutely positioned, so showing
-// it never moves a line: the eye opens the task or the note in the same
-// peek dialog a list row opens (PeekButton, through lib/peek.ts, since the
-// editor's widget has no router to mount it under), the arrow opens its
-// page, then pin and copy. It shows on hover after a short delay and on
+// it never moves a line: the eye opens that same dialog (the only way to
+// open it from the editor, where a press edits the chip), then pin and
+// copy. It shows on hover after a short delay and on
 // keyboard focus anywhere in the chip, both in CSS: there is no hover state
 // to get stuck when a pointer leaves faster than an event fires.
 
@@ -186,21 +188,10 @@ function Chip({
             className="btn--ghost btn--sm eref__btn"
             aria-label={t('common.peek')}
             title={t('common.peek')}
-            onClick={() => openPeek({ kind: target.kind, id: target.id, title: target.label })}
+            onClick={() => openEntity({ kind: target.kind, id: target.id })}
           >
             <span aria-hidden="true">👁</span>
           </button>
-        )}
-        {route && (
-          <a
-            className="btn--ghost btn--sm eref__btn"
-            href={route}
-            data-entity-route={route}
-            aria-label={t('eref.open')}
-            title={t('eref.open')}
-          >
-            <span aria-hidden="true">↗</span>
-          </a>
         )}
         {(target.kind === 'task' || target.kind === 'note') && (
           <PinButton kind={target.kind} id={target.id} />

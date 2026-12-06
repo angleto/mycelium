@@ -63,7 +63,7 @@ test('a diagram opens in the viewer, zooms, pans and downloads as SVG and PNG', 
   await diagram.hover()
   await diagram.getByRole('button', { name: /open in viewer/i }).click()
 
-  const dialog = page.getByRole('dialog')
+  const dialog = page.getByRole('dialog').filter({ has: page.locator('.viewer__scale') })
   await expect(dialog).toBeVisible()
   // The source stays hidden: the press on the button was not a press on
   // the widget.
@@ -138,7 +138,7 @@ test('an image in the body opens in the viewer and downloads', async ({ page }) 
   await widget.hover()
   await widget.getByRole('button', { name: /open in viewer/i }).click()
 
-  const dialog = page.getByRole('dialog')
+  const dialog = page.getByRole('dialog').filter({ has: page.locator('.viewer__scale') })
   await expect(dialog).toBeVisible()
   // Small images are not blown up: fit stops at natural size.
   await expect(dialog.locator('.viewer__scale')).toHaveText('100%')
@@ -170,7 +170,7 @@ test('an image in the Attachments panel opens in the same viewer', async ({ page
   await expect(thumb).toBeVisible({ timeout: 15_000 })
   await panel.locator('.att__thumb').click()
 
-  const dialog = page.getByRole('dialog')
+  const dialog = page.getByRole('dialog').filter({ has: page.locator('.viewer__scale') })
   await expect(dialog).toBeVisible()
   await expect(dialog.locator('.viewer__scale')).toHaveText('100%')
   await page.keyboard.press('+')

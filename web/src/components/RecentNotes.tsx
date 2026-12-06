@@ -162,7 +162,7 @@ export function NoteShortRow({ note: n }: { note: Note }) {
         </span>
       </div>
       <div className="recentrow__actions">
-        <NoteQuickActions id={n.id} title={title} tags={n.tags} />
+        <NoteQuickActions id={n.id} tags={n.tags} />
       </div>
     </li>
   )

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
-import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { api, errMessage, searchTasksByText, workspaceHeader } from '../api/client'
+import { openEntity, seedEntity } from '../lib/open'
 import { useChangeWatch, watermarkProbe } from '../lib/useChangeWatch'
 import { useSession } from '../auth/useSession'
 import { TagChip } from '../components/TagChip'
@@ -20,7 +21,6 @@ import { useLinkedClientProject } from '../lib/linkedClientProject'
 import {
   getFreeTextTokens,
   parseFilter,
-  TASKS_LASTSEARCH_KEY,
 } from '../lib/taskFilter'
 import { usePossessions } from '../lib/usePossessions'
 import type { Lease } from '../shared'
@@ -149,7 +149,6 @@ const taskWatermark = watermarkProbe('tasks')
 // its Low/Low default so the SPA never duplicates a default value.
 export function TasksRoute() {
   const { t } = useTranslation()
-  const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const session = useSession()
   const activeId = session?.workspaceId
@@ -296,19 +295,6 @@ export function TasksRoute() {
       /* ignore */
     }
   }, [dateFocus])
-  // Remember the current list URL (query string) for this tab so the
-  // detail view's "back to tasks" link returns to the same filtered
-  // list. sessionStorage (not localStorage) keeps it tab-scoped and
-  // ephemeral, which matches "where I just was", not a saved default.
-  useEffect(() => {
-    try {
-      const s = searchParams.toString()
-      sessionStorage.setItem(TASKS_LASTSEARCH_KEY, s ? `?${s}` : '')
-    } catch {
-      /* ignore */
-    }
-  }, [searchParams])
-
   // Server-side task search. The structured DSL stays client-side
   // (instant, no network); the free-text portion of the query goes to
   // /search?kinds=task, which uses the FTS + pgvector RRF pipeline so a
@@ -613,13 +599,14 @@ export function TasksRoute() {
       // Skip the loadTasks() round-trip: we're leaving /tasks and the
       // detail route doesn't depend on the list cache. Navigation lands
       // straight on the editable surface (description, tags, assignee).
-      // Pass the freshly-created TaskOut via router state so the detail
-      // route hydrates immediately and skips the GET /tasks/{id}: the
+      // Hand the freshly-created TaskOut over (seedEntity) so the dialog
+      // hydrates immediately and skips the GET /tasks/{id}: the
       // GET sometimes raced the create commit and surfaced "Task not
       // found" until the user refreshed. The other panels still load
       // their own data (states, tags, deps, reminders, notes,
       // relations) — only the task itself is hydrated from state.
-      navigate(`/tasks/${data.id}`, { state: { task: data } })
+      seedEntity(data.id, data)
+      openEntity({ kind: 'task', id: data.id })
       return
     }
     await loadTasks()
@@ -1481,7 +1468,7 @@ export function TasksRoute() {
                     <span className="muted">{tk.state}</span>
                   )}
                   <span className="taskrow__actions">
-                    <TaskQuickActions id={tk.id} title={tk.title} tags={tk.tags} />
+                    <TaskQuickActions id={tk.id} tags={tk.tags} />
                   </span>
                 </span>
               </li>

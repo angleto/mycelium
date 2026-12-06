@@ -161,10 +161,13 @@ export function Attachments({
   useEffect(() => {
     if (!preview) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') closePreview()
+      if (e.key !== 'Escape') return
+      // Handled here, before an enclosing dialog's Escape (ModalShell).
+      e.preventDefault()
+      closePreview()
     }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    document.addEventListener('keydown', onKey, true)
+    return () => document.removeEventListener('keydown', onKey, true)
   }, [preview, closePreview])
 
   // Drop a pending flash timer on unmount — the panel is remounted on

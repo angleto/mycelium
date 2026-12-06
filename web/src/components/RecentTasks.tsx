@@ -168,7 +168,7 @@ export function TaskShortRow({ task: tk }: { task: Task }) {
           one-line row has, and the title is what the row is read
           for. */}
       <div className="recentrow__actions">
-        <TaskQuickActions id={tk.id} title={tk.title} tags={tk.tags} />
+        <TaskQuickActions id={tk.id} tags={tk.tags} />
       </div>
     </li>
   )

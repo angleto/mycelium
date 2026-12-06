@@ -89,7 +89,7 @@ export function NoteListItem({
               id, read it where it is, focus on its client and project. Then
               the one done often, deriving a task; the rest, two of which
               destroy the note, behind the menu. */}
-          <NoteQuickActions id={note.id} title={note.title || note.kind} tags={note.tags} />
+          <NoteQuickActions id={note.id} tags={note.tags} />
           <button
             type="button"
             className="btn--ghost btn--sm"

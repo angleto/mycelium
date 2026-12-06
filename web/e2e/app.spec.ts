@@ -147,12 +147,13 @@ test('notes: create, client auto-assigned, convert to task', async ({
     .getByRole('button', { name: /create note|crea nota/i })
     .click()
 
-  // doCreate navigates to the full note page in edit mode: the reusable
-  // TagPicker is present in the Details rail and the note already carries
-  // its (Personal) client tag (every note belongs to a client).
-  await page.waitForURL(/\/notes\/[0-9a-f-]+/, { timeout: 15_000 })
-  await expect(page.locator('.tagpick')).toBeVisible()
-  await expect(page.locator('.tagpick__search')).toBeVisible()
+  // doCreate opens the note in its dialog, over the list (ADR-0099): the
+  // reusable TagPicker is present in the Details rail and the note already
+  // carries its (Personal) client tag (every note belongs to a client).
+  await page.waitForURL(/open=note%3A[0-9a-f-]+/, { timeout: 15_000 })
+  const opened = page.locator('.entity-dialog')
+  await expect(opened.locator('.tagpick')).toBeVisible()
+  await expect(opened.locator('.tagpick__search')).toBeVisible()
   // The client is STRUCTURAL since ADR-0050: a note has exactly one and it
   // cannot be detached, so it is a picker rather than a chip with an ✕.
   // ``.chip--rm`` now covers only the free-form tags, of which a freshly
@@ -163,7 +164,7 @@ test('notes: create, client auto-assigned, convert to task', async ({
   // customer once a payment connector is running, so the control cannot
   // enumerate them. It shows the attached client by NAME, which makes this
   // assertion stronger than the old one on a non-empty option value.
-  const clientPicker = page
+  const clientPicker = opened
     .locator('.tagpick label')
     .filter({ hasText: /client|cliente/i })
     .locator('input.csearch__input')
@@ -171,14 +172,15 @@ test('notes: create, client auto-assigned, convert to task', async ({
   await expect(clientPicker).not.toHaveValue('')
 
   // Derive a task (ADR-0029): the button is "Derive task" / "Genera task"
-  // and, on success, the app navigates straight to the freshly-derived
-  // task, whose title is inherited from the note.
-  await page
+  // and, on success, the freshly-derived task takes the note's dialog,
+  // its title inherited from the note. Scoped to the dialog: the list
+  // behind it carries a "Derive task" button per note.
+  await opened
     .getByRole('button', { name: /derive task|genera task/i })
     .click()
-  await page.waitForURL(/\/tasks\/[0-9a-f-]{8}/, { timeout: 15_000 })
+  await page.waitForURL(/open=task%3A[0-9a-f-]{8}/, { timeout: 15_000 })
   await expect(
-    page.getByRole('textbox', { name: /new task title|titolo nuovo task/i }),
+    opened.getByRole('textbox', { name: /new task title|titolo nuovo task/i }),
   ).toHaveValue(title)
   expect(errors, errors.join('\n')).toEqual([])
 })
@@ -341,19 +343,20 @@ test('task work note: open from task + billable timer in the note', async ({
   await dialog
     .getByRole('button', { name: /create note|crea nota/i })
     .click()
-  // Create navigates to the note page; derive the task from there. Scope
-  // to the detail pane (.notedetail): on the master-detail /notes layout the
-  // still-visible list item for this note also carries a "Derive task"
-  // button (notes.derive), so an unscoped role query is strict-mode-ambiguous.
-  await page.waitForURL(/\/notes\/[0-9a-f-]+/, { timeout: 15_000 })
+  // Create opens the note in its dialog; derive the task from there. Scope
+  // to the detail pane (.notedetail): the list behind the dialog carries a
+  // "Derive task" button per note (notes.derive), so an unscoped role query
+  // is strict-mode-ambiguous.
+  await page.waitForURL(/open=note%3A[0-9a-f-]+/, { timeout: 15_000 })
   await page
     .locator('.notedetail')
     .getByRole('button', { name: /derive task|genera task/i })
     .click()
-  // Deriving (ADR-0029) navigates straight to the new task; capture its
-  // path for the later re-visits.
-  await page.waitForURL(/\/tasks\/[0-9a-f-]+/, { timeout: 15_000 })
-  const href = new URL(page.url()).pathname
+  // Deriving (ADR-0029) puts the new task in the note's dialog; capture
+  // its address for the later re-visits.
+  await page.waitForURL(/open=task%3A[0-9a-f-]+/, { timeout: 15_000 })
+  const { pathname, search } = new URL(page.url())
+  const href = pathname + search
 
   // New work note (Proposal A: a note is the work log of the task) →
   // opens the linked note with the billable timer. The work-note actions
@@ -361,7 +364,7 @@ test('task work note: open from task + billable timer in the note', async ({
   await page
     .getByRole('button', { name: /new work note|nuova nota di lavoro/i })
     .click()
-  await expect(page).toHaveURL(/\/notes\/[0-9a-f-]+/)
+  await expect(page).toHaveURL(/open=note%3A[0-9a-f-]+/)
   const banner = page.locator('.notebanner')
   await expect(banner).toBeVisible()
   const timer = banner.locator('.tasktimer')

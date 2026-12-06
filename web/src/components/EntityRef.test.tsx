@@ -6,7 +6,7 @@ import i18n from '../i18n'
 import { _clearCacheForTest, _seedCacheForTest, RESOLVE_ID, type LookupMatch } from '../lib/prefixLookup'
 import { resetPinsForTest } from '../api/pins'
 import { useEntityLinks } from '../lib/useEntityLinks'
-import { _resetPeekForTest, usePeekStack } from '../lib/peek'
+import { setOpener } from '../lib/open'
 
 // The one chip of a written reference (task dd291bc6): what it shows, what
 // its bar does, and what it leaves alone. The network is the API client,
@@ -151,13 +151,17 @@ describe('a click on the chip', () => {
     return host.querySelector('a.eref__chip') as HTMLAnchorElement
   }
 
-  it('opens the entity in the app, in the same tab', async () => {
+  it('opens the entity as a dialog over the page, not as a navigation', async () => {
     const go = vi.fn()
+    const opened = vi.fn()
+    setOpener(opened)
     const a = await chip(go)
     const ev = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 })
     a.dispatchEvent(ev)
-    expect(go).toHaveBeenCalledWith(`/tasks/${TASK_ID}`)
+    expect(opened).toHaveBeenCalledWith({ kind: 'task', id: TASK_ID })
+    expect(go).not.toHaveBeenCalled()
     expect(ev.defaultPrevented).toBe(true)
+    setOpener(null)
   })
 
   it.each([['metaKey'], ['ctrlKey'], ['shiftKey']])(
@@ -183,18 +187,15 @@ describe('a click on the chip', () => {
 })
 
 describe('the bar', () => {
-  it('carries peek, open, pin and copy, reachable by keyboard after the chip', async () => {
+  it('carries the eye, pin and copy, reachable by keyboard after the chip', async () => {
     await render(<EntityRef code="91cf6aaa" written="@91cf6aaa" />)
     const bar = host.querySelector('[role="toolbar"]') as HTMLElement
     const controls = Array.from(bar.querySelectorAll('a, button'))
     expect(controls.map((b) => b.getAttribute('aria-label'))).toEqual([
       i18n.t('common.peek'),
-      i18n.t('eref.open'),
       i18n.t('tasks.pin'),
       'Copy the reference',
     ])
-    // The arrow is the same routed anchor as the chip.
-    expect(controls[1].getAttribute('data-entity-route')).toBe(`/tasks/${TASK_ID}`)
     // Document order is tab order: chip, then the bar's controls. The bar is
     // shown by :focus-within, so focusing the chip is what opens it.
     const focusables = Array.from(host.querySelectorAll('a, button'))
@@ -229,44 +230,35 @@ describe('the bar', () => {
     expect(host.querySelector('[role="status"]')?.textContent).toBe('Copied')
   })
 
-  it('the eye asks for the peek dialog the list rows open, with the title it knows', async () => {
-    _resetPeekForTest()
-    let seen: readonly { kind: string; id: string; title: string }[] = []
-    function Probe() {
-      seen = usePeekStack()
-      return null
-    }
-    await render(
-      <>
-        <Probe />
-        <EntityRef code="91cf6aaa" written="@91cf6aaa" />
-      </>,
-    )
+  it('the eye opens the dialog every task and note opens in', async () => {
+    const opened = vi.fn()
+    setOpener(opened)
+    await render(<EntityRef code="91cf6aaa" written="@91cf6aaa" />)
     const eye = host.querySelector(`button[aria-label="${i18n.t('common.peek')}"]`) as HTMLButtonElement
     await act(async () => {
       eye.click()
     })
-    expect(seen.map((e) => [e.kind, e.id, e.title])).toEqual([['task', TASK_ID, 'Roadmap']])
+    expect(opened).toHaveBeenCalledWith({ kind: 'task', id: TASK_ID })
     // No second rendering of the task next to the chip.
     expect(document.body.querySelector('.eref-preview')).toBeNull()
-    _resetPeekForTest()
+    setOpener(null)
   })
 })
 
 describe('in the editor', () => {
-  it('the chip is no link: no href, nothing to navigate to, and the bar still opens it', async () => {
+  it('the chip is no link: no href, nothing to navigate to', async () => {
     await render(<EntityRef code="91cf6aaa" written="@91cf6aaa" editing />)
     const chipEl = host.querySelector('.eref__chip') as HTMLElement
     expect(chipEl.tagName).toBe('SPAN')
     expect(chipEl.hasAttribute('href')).toBe(false)
     expect(chipEl.hasAttribute('data-entity-route')).toBe(false)
     expect(chipEl.getAttribute('data-entity-prefix')).toBe('91cf6aaa')
-    const open = host.querySelector('.eref__bar a') as HTMLAnchorElement
-    expect(open.getAttribute('data-entity-route')).toBe(`/tasks/${TASK_ID}`)
   })
 
-  it('a click on a reference inside an editor never navigates, the bar does', async () => {
+  it('a click on a reference inside an editor never opens it, the bar does', async () => {
     const go = vi.fn()
+    const opened = vi.fn()
+    setOpener(opened)
     function Links() {
       useEntityLinks(go)
       return null
@@ -276,7 +268,7 @@ describe('in the editor', () => {
     content.className = 'cm-content'
     content.innerHTML =
       '<span data-entity-prefix="91cf6aaa">@91cf6aaa</span>' +
-      '<span class="eref__bar"><a data-entity-route="/tasks/x" href="/tasks/x">↗</a></span>'
+      `<span class="eref__bar"><a data-entity-route="/tasks/${TASK_ID}" href="/tasks/${TASK_ID}">↗</a></span>`
     document.body.appendChild(content)
     const probe = document.createElement('div')
     document.body.appendChild(probe)
@@ -287,10 +279,12 @@ describe('in the editor', () => {
     mark.dispatchEvent(ev)
     expect(go).not.toHaveBeenCalled()
     expect(ev.defaultPrevented).toBe(false)
+    expect(opened).not.toHaveBeenCalled()
     ;(content.querySelector('.eref__bar a') as HTMLElement).dispatchEvent(
       new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }),
     )
-    expect(go).toHaveBeenCalledWith('/tasks/x')
+    expect(opened).toHaveBeenCalledWith({ kind: 'task', id: TASK_ID })
+    setOpener(null)
     act(() => r.unmount())
     probe.remove()
     content.remove()

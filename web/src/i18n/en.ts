@@ -9,7 +9,6 @@ export const en = {
     copy: 'Copy the reference',
     copied: 'Copied',
     copyFailed: 'Could not copy',
-    open: 'Open',
     person: 'person',
     agent: 'agent',
     tag: 'tag',

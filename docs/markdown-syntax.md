@@ -53,13 +53,15 @@ body cannot inject markup.
 | ` ```mermaid ` | live diagram, in the reader and in the editor |
 
 Every reference is drawn by one chip, the same in the reader, the visual
-editor, a table cell and a comment: a click opens the entity in the same tab
-(Cmd/Ctrl-click in a new one). Hovering it, or focusing it with the keyboard,
-shows a small bar over the text: the eye opens a preview in the same window
-(title, state, project, first paragraph; Esc closes it), the pin pins a task
-or a note, and copy puts the reference on the clipboard as it is written
-(`@91cf6aaa`, or `@task:91cf6aaa` when typed). In the visual editor the chip
-is one character to the caret and to Backspace; select it to edit its source.
+editor, a table cell and a comment. The chip stays in the line and wraps with
+the text like a word. In the reader and in a comment a click opens the task or
+the note the way every one opens (ADR-0099): a dialog over the page you are
+on, with its own address, that Back or Esc closes (Cmd/Ctrl-click opens it in
+a new tab). In the visual editor a click on the chip puts the caret in it and
+shows its source to edit; opening it is the eye. Hovering the chip, or
+focusing it with the keyboard, shows a small bar over the text: the eye opens
+the dialog, the pin pins a task or a note, and copy puts the reference on the
+clipboard as it is written (`@91cf6aaa`, or `@task:91cf6aaa` when typed).
 The markdown view always shows the source.
 
 Only the `@` form is a reference. A bare id (`7d101690`) is text and a

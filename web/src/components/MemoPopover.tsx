@@ -61,6 +61,8 @@ export function MemoPopover({
     if (!open) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        // Handled here, before an enclosing dialog's Escape (ModalShell).
+        e.preventDefault()
         e.stopPropagation()
         setOpenState(false)
       }
@@ -70,11 +72,11 @@ export function MemoPopover({
         setOpenState(false)
       }
     }
-    document.addEventListener('keydown', onKey)
+    document.addEventListener('keydown', onKey, true)
     document.addEventListener('mousedown', onDown)
     taRef.current?.focus()
     return () => {
-      document.removeEventListener('keydown', onKey)
+      document.removeEventListener('keydown', onKey, true)
       document.removeEventListener('mousedown', onDown)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

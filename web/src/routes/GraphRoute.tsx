@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react'
-import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { api, errMessage, workspaceHeader } from '../api/client'
+import { openEntity } from '../lib/open'
 import { useSession } from '../auth/useSession'
 import { kindGlyph } from '../lib/tagGlyph'
 import { readableOn } from '../lib/color'
@@ -51,7 +51,6 @@ function layout(ids: string[], edges: Graph['edges']): Map<string, { x: number; 
 
 export function GraphRoute() {
   const { t } = useTranslation()
-  const navigate = useNavigate()
   const session = useSession()
   const activeId = session?.workspaceId
   const { focusIds, active: focusActive, clientId, projectId } = useFocus()
@@ -496,7 +495,7 @@ export function GraphRoute() {
                   x={p.x + 9}
                   y={p.y + 19}
                   className="dag__title dag__title--link"
-                  onClick={() => navigate(`/tasks/${n.id}`)}
+                  onClick={() => openEntity({ kind: 'task', id: n.id })}
                 >
                   {n.title.slice(0, 20)}
                 </text>

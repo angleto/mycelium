@@ -84,7 +84,8 @@ test('Cmd+K quick-switcher: open/close, title filter, id branch, Recent', async 
   await expect(idRow).toBeVisible({ timeout: 10_000 })
   await expect(idRow.locator('.cmdk__code mark.cmdk__hl')).toHaveText(prefix)
   await page.keyboard.press('Enter')
-  await page.waitForURL(new RegExp(`/tasks/${id}`), { timeout: 10_000 })
+  await page.waitForURL(new RegExp(`open=task%3A${id}`), { timeout: 10_000 })
+  await expect(page.locator('.entity-dialog')).toBeVisible()
 
   // Recent: the palette navigation pushed the task to recents, so
   // reopening with an empty query lists it under the Recent section.

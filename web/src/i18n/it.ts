@@ -8,7 +8,6 @@ export const it: Catalog = {
     copy: 'Copia il riferimento',
     copied: 'Copiato',
     copyFailed: 'Copia non riuscita',
-    open: 'Apri',
     person: 'persona',
     agent: 'agente',
     tag: 'tag',

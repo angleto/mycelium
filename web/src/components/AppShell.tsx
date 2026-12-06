@@ -32,7 +32,7 @@ import { useFocus } from '../lib/focus'
 import { ClientSearch } from './ClientSearch'
 import { WorkspaceSwitcher } from './WorkspaceSwitcher'
 import { useMediaQuery, MOBILE_QUERY } from '../lib/useMediaQuery'
-import { PeekHost } from './PeekButton'
+import { EntityDialogs } from './EntityDialogs'
 import type { components } from '../shared'
 import i18n from '../i18n'
 
@@ -627,9 +627,9 @@ export function AppShell() {
         </aside>
         <main className="content">
           <Outlet />
-          {/* Peek dialogs a chip in the editor asks for: it has no router to
-              mount one under (lib/peek.ts). */}
-          <PeekHost />
+          {/* A task or a note is opened as a dialog over the page, with an
+              address (lib/open.ts). */}
+          <EntityDialogs />
         </main>
       </div>
     </div>

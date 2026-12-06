@@ -64,20 +64,36 @@ test('the same @ reference is the same chip in a paragraph, a table cell and a c
   await page.keyboard.press('Tab')
   await expect(bar.getByRole('button').first()).toBeFocused()
 
-  // The eye opens the task in the peek dialog, over this page.
+  // The address of a task is its dialog over the list (ADR-0099).
+  const self = new RegExp(`/tasks\\?open=task%3A${citing}$`)
+  await expect(page).toHaveURL(self)
+  const dialogs = page.locator('.entity-dialog')
+  await expect(dialogs).toHaveCount(1)
+
+  // The eye opens the cited task in a second dialog, over this one; Escape
+  // closes that one only, and the address follows.
   await page.mouse.move(0, 0)
   await inCell.hover()
   await page.locator('.cm-md-tcell .eref__bar button').first().click()
-  const dialog = page.locator('.peek__panel')
-  await expect(dialog).toBeVisible({ timeout: 10_000 })
-  await expect(page).toHaveURL(new RegExp(`/tasks/${citing}$`))
+  await expect(dialogs).toHaveCount(2, { timeout: 10_000 })
+  await expect(page).toHaveURL(new RegExp(`open=task%3A${citing}&open=task%3A${target}$`))
   await page.keyboard.press('Escape')
-  await expect(dialog).toHaveCount(0)
+  await expect(dialogs).toHaveCount(1)
+  await expect(page).toHaveURL(self)
 
-  // A press on the chip in the editor opens its source to edit, and stays
-  // on the page.
+  // A press on the chip in the editor opens its source to edit, and opens
+  // nothing.
   await inCell.click()
   await expect(page.locator('.cm-md-tcell .eref__chip')).toHaveCount(0)
   await expect(page.locator('.cm-md-tcell')).toContainText(`@${target.slice(0, 8)}`)
-  await expect(page).toHaveURL(new RegExp(`/tasks/${citing}$`))
+  await expect(dialogs).toHaveCount(1)
+  await expect(page).toHaveURL(self)
+
+  // A link in a comment opens like everything else: a dialog, and Back
+  // closes it.
+  await inComment.click()
+  await expect(dialogs).toHaveCount(2, { timeout: 10_000 })
+  await page.goBack()
+  await expect(dialogs).toHaveCount(1)
+  await expect(page).toHaveURL(self)
 })

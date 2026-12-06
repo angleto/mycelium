@@ -71,6 +71,10 @@ export function ModalShell({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return
+      // Something inside already closed on it: a popover, a menu, the
+      // editor's own completion. Those listen in the capture phase and mark
+      // the key as handled, so one Escape closes one thing.
+      if (e.defaultPrevented) return
       if (open[open.length - 1] !== self.current) return
       e.stopPropagation()
       onClose()

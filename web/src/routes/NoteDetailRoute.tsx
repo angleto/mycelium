@@ -5,7 +5,7 @@ import {
   useState,
   type FormEvent,
 } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { api, authFetch, errMessage, workspaceHeader } from '../api/client'
 import {
@@ -50,32 +50,18 @@ type Project = components['schemas']['ProjectOut']
 // Optimistic concurrency: every write sends expected_version; a 409
 // reloads the canonical note. Title autosaves (debounced) and the parts
 // body autosaves per-part; the header status reflects the saved state.
-// A ROUTE and a WIDGET: the id is a prop with the route param as its
-// fallback, so opening a note over a list mounts THIS screen in a dialog
-// rather than a read-only imitation of it. See TaskDetailRoute for the
-// argument. ``embedded`` drops the back link (the list is behind the modal)
-// and turns the gestures that leave the note into a dismissal.
+// The screen of a note, always a dialog over a page (ADR-0099,
+// components/EntityDialogs.tsx), as TaskDetailRoute. The gestures that
+// leave the note call ``leave(to)``: the host closes the dialog, or puts
+// the task or note `to` names in its place.
 export function NoteDetailRoute({
-  id: idProp,
-  embedded = false,
-  onLeave,
+  id,
+  onLeave: leave,
 }: {
-  id?: string
-  embedded?: boolean
-  onLeave?: () => void
-} = {}) {
+  id: string
+  onLeave: (to: string) => void
+}) {
   const { t } = useTranslation()
-  const navigate = useNavigate()
-  const { id: idParam = '' } = useParams<{ id: string }>()
-  const id = idProp ?? idParam
-  // Leaving the note: a navigation on the page, the dismissal in a dialog.
-  const leave = useCallback(
-    (to: string, opts?: { replace?: boolean }) => {
-      if (embedded) onLeave?.()
-      else navigate(to, opts)
-    },
-    [embedded, onLeave, navigate],
-  )
 
   const [note, setNote] = useState<Note | null>(null)
   const [tags, setTags] = useState<Tag[]>([])
@@ -177,8 +163,8 @@ export function NoteDetailRoute({
       ])
       if (!active) return
       if (n.error || !n.data) {
+        // Said in the dialog: closing it at once would hide why.
         setErr(errMessage(n.error))
-        leave('/notes', { replace: true })
         return
       }
       applyNote(n.data)
@@ -196,8 +182,7 @@ export function NoteDetailRoute({
     return () => {
       active = false
     }
-    // applyNote is stable; navigate identity is stable.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // applyNote is stable.
   }, [id])
 
   function applyNote(n: Note) {
@@ -594,11 +579,6 @@ export function NoteDetailRoute({
     return (
       <section className="card card--wide notedetail">
         <header className="notedetail__header">
-          {!embedded && (
-            <p className="hint notedetail__back">
-              <Link to="/notes">{t('notes.back')}</Link>
-            </p>
-          )}
         </header>
         <h1 className="notedetail__title-h">
           {note.title || t('notes.untitled')}
@@ -635,11 +615,6 @@ export function NoteDetailRoute({
         />
       )}
       <header className="notedetail__header">
-        {!embedded && (
-          <p className="hint notedetail__back">
-            <Link to="/notes">{t('notes.back')}</Link>
-          </p>
-        )}
         <div className="notedetail__headeractions">
           <span
             className="notedetail__savestate hint"

@@ -42,6 +42,7 @@ export function MoreMenu({ items, label }: { items: MoreMenuItem[]; label?: stri
       if (e.key !== 'Escape') return
       // Kept from the window listeners (the mobile drawer, an enclosing
       // dialog): Escape here closes this menu and nothing under it.
+      e.preventDefault()
       e.stopPropagation()
       setOpen(false)
       triggerRef.current?.focus()

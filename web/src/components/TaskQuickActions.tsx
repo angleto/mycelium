@@ -1,15 +1,14 @@
 import { useTranslation } from 'react-i18next'
 import { CopyIdButton } from './CopyIdButton'
 import { FocusHereButton } from './FocusHereButton'
-import { PeekButton } from './PeekButton'
 import { PinButton } from './PinButton'
 import { TaskTimer } from './TaskTimer'
 import type { components } from '../shared'
 
 type TagBrief = components['schemas']['TagBrief']
 
-// The controls that save a round trip through a task's detail page: pin it
-// above the recent ones, take its id, read it over the current view, narrow
+// The controls that save a round trip through a task's detail: pin it
+// above the recent ones, take its id, narrow
 // the app to its client and project, start (or start in parallel) its timer. Every surface that lists tasks shows the same controls in the same
 // order, so they live here once rather than being re-assembled per view,
 // where the copies drift (a label changed in one and not the other).
@@ -20,11 +19,9 @@ type TagBrief = components['schemas']['TagBrief']
 // recent row) and whether clicks must be kept from reaching a drag handler.
 export function TaskQuickActions({
   id,
-  title,
   tags,
 }: {
   id: string
-  title: string
   tags: TagBrief[] | undefined
 }) {
   const { t } = useTranslation()
@@ -37,7 +34,6 @@ export function TaskQuickActions({
         label={t('tasks.copyId')}
         copiedLabel={t('tasks.idCopied')}
       />
-      <PeekButton target={{ kind: 'task', id, title }} />
       <FocusHereButton tags={tags} variant="icon" />
       <TaskTimer taskId={id} />
     </>
