@@ -53,8 +53,12 @@ async def test_owner_acting_as_user_cannot_grant_credits() -> None:
         )
         assert r.status_code == 403, r.text
 
-        # Reading the balance is not privileged.
+        # Reading the balance is the owner's too (docs/adr/0100), and the
+        # owner acting as a user is refused it like a member would be.
         r = await c.get("/billing/balance", headers=base)
+        assert r.status_code == 403, r.text
+        assert r.json()["code"] == "economics.owner_only"
+        r = await c.get("/billing/balance", headers={**base, "X-Workspace-Role": "owner"})
         assert r.status_code == 200, r.text
         assert Decimal(r.json()["balance"]) == Decimal(0)
 

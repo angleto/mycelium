@@ -79,7 +79,7 @@ async def test_our_key_bills_via_fleet_default_idempotent() -> None:
             basis=CostBasis.our_key,
         )
         assert r1 is not None
-        bal1 = await billing.balance(s, org_id=org)
+        bal1 = await billing.balance(s, org_id=org, actor_id=user)
         # Re-run same op: idempotent, no second charge.
         r2 = await billing.meter_if_billable(
             s,
@@ -92,7 +92,7 @@ async def test_our_key_bills_via_fleet_default_idempotent() -> None:
             units_out=Decimal(4),
             basis=CostBasis.our_key,
         )
-        bal2 = await billing.balance(s, org_id=org)
+        bal2 = await billing.balance(s, org_id=org, actor_id=user)
     assert r1.credits == Decimal("11.0000")  # (3*1 + 4*2) * 1
     assert r2 is not None and r1.id == r2.id
     assert bal1 == Decimal("89.0000") and bal2 == bal1
@@ -114,7 +114,7 @@ async def test_our_key_without_any_card_stays_free() -> None:
             basis=CostBasis.our_key,
         )
         assert rec is None  # no default, no override -> free
-        assert await billing.balance(s, org_id=org) == Decimal(10)
+        assert await billing.balance(s, org_id=org, actor_id=user) == Decimal(10)
 
 
 async def test_per_org_override_beats_default() -> None:
@@ -218,4 +218,4 @@ async def test_local_without_default_is_free() -> None:
             basis=CostBasis.local,
         )
         assert rec is None
-        assert await billing.balance(s, org_id=org) == Decimal(10)
+        assert await billing.balance(s, org_id=org, actor_id=user) == Decimal(10)

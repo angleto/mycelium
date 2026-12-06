@@ -93,8 +93,10 @@ async def test_a_line_carries_no_blocks_by_default() -> None:
     org, user = await _org()
     async with tenant_session(str(org), str(user)) as s:
         d, line = await _draft_line(s, org, user)
-        assert await inv.list_line_altri_dati(s, org_id=org, line_id=line.id) == []
-        assert await inv.list_invoice_altri_dati(s, org_id=org, invoice_id=d.id) == {}
+        assert await inv.list_line_altri_dati(s, org_id=org, actor_id=user, line_id=line.id) == []
+        assert (
+            await inv.list_invoice_altri_dati(s, org_id=org, actor_id=user, invoice_id=d.id) == {}
+        )
 
 
 async def test_full_block_round_trips_with_every_field() -> None:
@@ -115,7 +117,7 @@ async def test_full_block_round_trips_with_every_field() -> None:
                 )
             ],
         )
-        rows = await inv.list_line_altri_dati(s, org_id=org, line_id=line.id)
+        rows = await inv.list_line_altri_dati(s, org_id=org, actor_id=user, line_id=line.id)
         assert len(rows) == 1
         r = rows[0]
         assert r.tipo_dato == "N.DOC.COMM"
@@ -126,7 +128,7 @@ async def test_full_block_round_trips_with_every_field() -> None:
         assert r.org_id == org
         # The invoice-wide accessor (what the XML/PDF builders use) sees
         # the same row under its line id.
-        by_line = await inv.list_invoice_altri_dati(s, org_id=org, invoice_id=d.id)
+        by_line = await inv.list_invoice_altri_dati(s, org_id=org, actor_id=user, invoice_id=d.id)
         assert [x.id for x in by_line[line.id]] == [r.id]
 
 
@@ -146,7 +148,7 @@ async def test_conventional_shapes_are_storable_as_is() -> None:
                 ),
             ],
         )
-        rows = await inv.list_line_altri_dati(s, org_id=org, line_id=line.id)
+        rows = await inv.list_line_altri_dati(s, org_id=org, actor_id=user, line_id=line.id)
         assert [(r.ord, r.tipo_dato) for r in rows] == [(1, "NB3"), (2, "INTENTO")]
         nb3 = rows[0]
         assert nb3.riferimento_testo is None
@@ -169,7 +171,10 @@ async def test_replace_swaps_the_whole_set_and_resequences_ord() -> None:
                 inv.AltriDatiBlock(tipo_dato="A3"),
             ],
         )
-        first_ids = {r.id for r in await inv.list_line_altri_dati(s, org_id=org, line_id=line.id)}
+        first_ids = {
+            r.id
+            for r in await inv.list_line_altri_dati(s, org_id=org, actor_id=user, line_id=line.id)
+        }
         rows = await inv.replace_line_altri_dati(
             s,
             org_id=org,
@@ -197,7 +202,7 @@ async def test_replace_swaps_the_whole_set_and_resequences_ord() -> None:
             )
             == []
         )
-        assert await inv.list_line_altri_dati(s, org_id=org, line_id=line.id) == []
+        assert await inv.list_line_altri_dati(s, org_id=org, actor_id=user, line_id=line.id) == []
 
 
 async def test_update_line_keeps_blocks_unless_told_otherwise() -> None:
@@ -220,7 +225,7 @@ async def test_update_line_keeps_blocks_unless_told_otherwise() -> None:
             unit_price=Decimal("120.00"),
             quantity=Decimal(1),
         )
-        kept = await inv.list_line_altri_dati(s, org_id=org, line_id=line.id)
+        kept = await inv.list_line_altri_dati(s, org_id=org, actor_id=user, line_id=line.id)
         assert [r.tipo_dato for r in kept] == ["INTENTO"]
         await inv.update_line(
             s,
@@ -234,7 +239,7 @@ async def test_update_line_keeps_blocks_unless_told_otherwise() -> None:
             quantity=Decimal(1),
             altri_dati=[],
         )
-        assert await inv.list_line_altri_dati(s, org_id=org, line_id=line.id) == []
+        assert await inv.list_line_altri_dati(s, org_id=org, actor_id=user, line_id=line.id) == []
 
 
 async def test_blocks_die_with_their_line() -> None:
@@ -251,8 +256,10 @@ async def test_blocks_die_with_their_line() -> None:
             expected_version=d.version,
             line_id=line.id,
         )
-        assert await inv.list_line_altri_dati(s, org_id=org, line_id=line.id) == []
-        assert await inv.list_invoice_altri_dati(s, org_id=org, invoice_id=d.id) == {}
+        assert await inv.list_line_altri_dati(s, org_id=org, actor_id=user, line_id=line.id) == []
+        assert (
+            await inv.list_invoice_altri_dati(s, org_id=org, actor_id=user, invoice_id=d.id) == {}
+        )
 
 
 # --- validation (the XSD facets, checked before anything is written) ---
@@ -314,7 +321,7 @@ async def test_invalid_block_is_refused_with_a_coded_error(block: inv.AltriDatiB
         # A coded DomainError (ADR-0017), never a bare ValueError.
         assert e.value.code is MessageCode.INVOICE_ALTRI_DATI_INVALID
         # Nothing was written: validation runs before the delete+insert.
-        assert await inv.list_line_altri_dati(s, org_id=org, line_id=line.id) == []
+        assert await inv.list_line_altri_dati(s, org_id=org, actor_id=user, line_id=line.id) == []
 
 
 async def test_too_many_blocks_on_one_line_is_refused() -> None:
@@ -352,7 +359,7 @@ async def test_invalid_block_does_not_leave_a_half_created_line() -> None:
                 unit_price=Decimal("100.00"),
                 altri_dati=[inv.AltriDatiBlock(tipo_dato="")],
             )
-        assert await inv.list_lines(s, org_id=org, invoice_id=d.id) == []
+        assert await inv.list_lines(s, org_id=org, actor_id=user, invoice_id=d.id) == []
 
 
 async def test_accepted_edges_are_not_over_rejected() -> None:
@@ -374,7 +381,7 @@ async def test_accepted_edges_are_not_over_rejected() -> None:
                 )
             ],
         )
-        r = (await inv.list_line_altri_dati(s, org_id=org, line_id=line.id))[0]
+        r = (await inv.list_line_altri_dati(s, org_id=org, actor_id=user, line_id=line.id))[0]
         assert r.tipo_dato == "ABCDEFGHIJ"
         assert len(r.riferimento_testo or "") == 60
         assert r.riferimento_numero == Decimal("-1.12345678")
@@ -395,16 +402,26 @@ async def test_another_tenant_cannot_see_or_write_the_blocks() -> None:
         _d, line_a = await _draft_line(
             sa, org_a, user_a, altri_dati=[inv.AltriDatiBlock(tipo_dato="INTENTO")]
         )
-        assert len(await inv.list_line_altri_dati(sa, org_id=org_a, line_id=line_a.id)) == 1
+        assert (
+            len(
+                await inv.list_line_altri_dati(sa, org_id=org_a, actor_id=user_a, line_id=line_a.id)
+            )
+            == 1
+        )
     async with tenant_session(str(org_b), str(user_b)) as sb:
-        assert await inv.list_line_altri_dati(sb, org_id=org_b, line_id=line_a.id) == []
+        assert (
+            await inv.list_line_altri_dati(sb, org_id=org_b, actor_id=user_b, line_id=line_a.id)
+            == []
+        )
         # And the write path is fenced too, not just the read: the other
         # tenant's line is simply not there.
         with pytest.raises(NotFoundError):
-            await inv.get_line(sb, org_id=org_b, invoice_id=_d.id, line_id=line_a.id)
+            await inv.get_line(
+                sb, org_id=org_b, actor_id=user_b, invoice_id=_d.id, line_id=line_a.id
+            )
     # Org A still sees its own row: the isolation is mutual, not a delete.
     async with tenant_session(str(org_a), str(user_a)) as sa2:
-        rows = await inv.list_line_altri_dati(sa2, org_id=org_a, line_id=line_a.id)
+        rows = await inv.list_line_altri_dati(sa2, org_id=org_a, actor_id=user_a, line_id=line_a.id)
         assert [r.tipo_dato for r in rows] == ["INTENTO"]
 
 
@@ -459,7 +476,9 @@ async def test_transmitted_invoice_refuses_the_edit() -> None:
             actor_id=user,
             invoice_id=d.id,
             expected_version=(
-                await inv.get_invoice(s, org_id=org, invoice_id=d.id, include_deleted=True)
+                await inv.get_invoice(
+                    s, org_id=org, actor_id=user, invoice_id=d.id, include_deleted=True
+                )
             ).version,
         )
         assert tx.number is not None
@@ -475,7 +494,7 @@ async def test_transmitted_invoice_refuses_the_edit() -> None:
             )
         assert e.value.code is MessageCode.INVOICE_NOT_DRAFT
         # The emitted set is unchanged and still readable.
-        rows = await inv.list_line_altri_dati(s, org_id=org, line_id=line.id)
+        rows = await inv.list_line_altri_dati(s, org_id=org, actor_id=user, line_id=line.id)
         assert [r.tipo_dato for r in rows] == ["INTENTO"]
 
 
@@ -507,7 +526,7 @@ async def test_blocks_reach_the_frozen_xml_the_preview_and_the_pdf() -> None:
             ],
         )
         # The live ANTEPRIMA of the still-draft document.
-        preview = await inv.get_xml_preview(s, org_id=org, invoice_id=d.id)
+        preview = await inv.get_xml_preview(s, org_id=org, actor_id=user, invoice_id=d.id)
         assert "<TipoDato>INTENTO</TipoDato>" in preview
         assert "<RiferimentoTesto>08060120347895-000001</RiferimentoTesto>" in preview
         # ord order survives the round trip through the DB.
@@ -517,7 +536,7 @@ async def test_blocks_reach_the_frozen_xml_the_preview_and_the_pdf() -> None:
 
         # The courtesy PDF: the blocks add ink no other difference can
         # explain (same document, same line, blocks cleared in between).
-        _number, with_blocks = await inv.render_pdf(s, org_id=org, invoice_id=d.id)
+        _number, with_blocks = await inv.render_pdf(s, org_id=org, actor_id=user, invoice_id=d.id)
         await inv.replace_line_altri_dati(
             s,
             org_id=org,
@@ -527,7 +546,7 @@ async def test_blocks_reach_the_frozen_xml_the_preview_and_the_pdf() -> None:
             line_id=line.id,
             blocks=[],
         )
-        _number, without = await inv.render_pdf(s, org_id=org, invoice_id=d.id)
+        _number, without = await inv.render_pdf(s, org_id=org, actor_id=user, invoice_id=d.id)
         assert len(with_blocks) > len(without)
 
         # And the frozen document: what SdI receives.
@@ -546,7 +565,9 @@ async def test_blocks_reach_the_frozen_xml_the_preview_and_the_pdf() -> None:
             actor_id=user,
             invoice_id=d.id,
             expected_version=(
-                await inv.get_invoice(s, org_id=org, invoice_id=d.id, include_deleted=True)
+                await inv.get_invoice(
+                    s, org_id=org, actor_id=user, invoice_id=d.id, include_deleted=True
+                )
             ).version,
         )
         assert tx.xml is not None
@@ -568,7 +589,9 @@ async def test_a_document_without_blocks_emits_no_element() -> None:
             actor_id=user,
             invoice_id=d.id,
             expected_version=(
-                await inv.get_invoice(s, org_id=org, invoice_id=d.id, include_deleted=True)
+                await inv.get_invoice(
+                    s, org_id=org, actor_id=user, invoice_id=d.id, include_deleted=True
+                )
             ).version,
         )
         assert tx.xml is not None

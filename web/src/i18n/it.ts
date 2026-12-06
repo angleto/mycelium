@@ -2410,6 +2410,11 @@ export const it: Catalog = {
       sent: 'Risposta inviata.',
     },
   },
+  economics: {
+    ownerOnlyTitle: "Riservato all'owner del workspace",
+    ownerOnlyBody:
+      "Fatture, emittenti, crediti e consumi li legge solo l'owner di questo workspace. Se sei l'owner, passa a Owner da «Agisci come» in alto.",
+  },
   billing: {
     nav: 'Fatturazione',
     title: 'Fatturazione e crediti',

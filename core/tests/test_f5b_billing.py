@@ -38,8 +38,8 @@ async def test_grant_and_append_only_ledger() -> None:
             s, org_id=org, actor_id=user, amount=Decimal(100), reason="seed"
         )
         assert bal == Decimal(100)
-        assert await billing.balance(s, org_id=org) == Decimal(100)
-        entries = await billing.list_ledger(s, org_id=org)
+        assert await billing.balance(s, org_id=org, actor_id=user) == Decimal(100)
+        entries = await billing.list_ledger(s, org_id=org, actor_id=user)
         assert len(entries) == 1 and entries[0].kind.value == "grant"
         # Append-only: UPDATE/DELETE rejected by the DB trigger.
         with pytest.raises(Exception):  # noqa: B017 (DBAPIError from trigger)
@@ -75,7 +75,7 @@ async def test_meter_is_idempotent() -> None:
             units_in=Decimal(3),
             units_out=Decimal(4),
         )
-        bal1 = await billing.balance(s, org_id=org)
+        bal1 = await billing.balance(s, org_id=org, actor_id=user)
         r2 = await billing.meter(
             s,
             org_id=org,
@@ -86,7 +86,7 @@ async def test_meter_is_idempotent() -> None:
             units_in=Decimal(3),
             units_out=Decimal(4),
         )
-        bal2 = await billing.balance(s, org_id=org)
+        bal2 = await billing.balance(s, org_id=org, actor_id=user)
     assert r1.credits == Decimal("11.0000")  # 3*1 + 4*2
     assert r1.id == r2.id  # same record, not charged twice
     assert bal1 == Decimal("89.0000") and bal2 == bal1
@@ -114,7 +114,7 @@ async def test_insufficient_credits_rejected() -> None:
                 model_id="m1",
                 units_in=Decimal(1),
             )
-        assert await billing.balance(s, org_id=org) == Decimal(5)
+        assert await billing.balance(s, org_id=org, actor_id=user) == Decimal(5)
 
 
 async def test_byok_platform_fee_basis() -> None:
@@ -167,7 +167,7 @@ async def test_atomic_check_and_debit_no_overdraft() -> None:
     results = await asyncio.gather(one("c-a"), one("c-b"))
     assert sorted(results) == [False, True]  # exactly one succeeded
     async with tenant_session(str(org), str(user)) as s:
-        assert await billing.balance(s, org_id=org) == Decimal(0)
+        assert await billing.balance(s, org_id=org, actor_id=user) == Decimal(0)
 
 
 async def test_wallet_is_org_isolated() -> None:
@@ -176,5 +176,5 @@ async def test_wallet_is_org_isolated() -> None:
     async with tenant_session(str(a_org), str(a_user)) as s:
         await billing.grant_credits(s, org_id=a_org, actor_id=a_user, amount=Decimal(50))
     async with tenant_session(str(b_org), str(b_user)) as s:
-        assert await billing.balance(s, org_id=b_org) == Decimal(0)
-        assert await billing.list_ledger(s, org_id=b_org) == []
+        assert await billing.balance(s, org_id=b_org, actor_id=b_user) == Decimal(0)
+        assert await billing.list_ledger(s, org_id=b_org, actor_id=b_user) == []

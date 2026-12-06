@@ -7,7 +7,9 @@ import {
   effectiveRole,
   fallbackWorkspaceId,
   initialWorkspaceId,
+  readsEconomics,
   switchableWorkspaces,
+  tracksTime,
   type WorkspaceChoice,
 } from './workspaceChoice'
 
@@ -159,5 +161,35 @@ describe('canManageWorkspace', () => {
     expect(canManageWorkspace(ws('m', 'Shared', { role: 'member' }))).toBe(false)
     // Legacy role the SQL guard still accepts.
     expect(canManageWorkspace(ws('a', 'Shared', { role: 'admin' }))).toBe(true)
+  })
+})
+
+// Who reads the money and every person's time (docs/adr/0100). The server
+// decides it from the effective role; these mirror it so the UI does not
+// offer pages and controls that would be refused.
+describe('readsEconomics', () => {
+  it('is the owner and the admin, as they act now', () => {
+    expect(readsEconomics('owner', 'owner', false)).toBe(true)
+    expect(readsEconomics('admin', 'admin', false)).toBe(true)
+    expect(readsEconomics('member', 'owner', false)).toBe(false)
+    expect(readsEconomics('guest', '', false)).toBe(false)
+  })
+
+  it('follows the act-as lever down: an owner acting as a user does not read it', () => {
+    expect(readsEconomics('owner', '', false)).toBe(false)
+    expect(readsEconomics('owner', 'member', false)).toBe(false)
+  })
+
+  it('admin mode acts as owner of any workspace', () => {
+    expect(readsEconomics('member', 'owner', true)).toBe(true)
+  })
+})
+
+describe('tracksTime', () => {
+  it('is a member and up; a guest only reads its own time', () => {
+    expect(tracksTime('member', '', false)).toBe(true)
+    expect(tracksTime('owner', '', false)).toBe(true)
+    expect(tracksTime('guest', '', false)).toBe(false)
+    expect(tracksTime('guest', 'owner', false)).toBe(false)
   })
 })

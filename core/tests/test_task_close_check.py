@@ -744,6 +744,7 @@ async def test_the_digest_marks_a_move_by_an_agent_token_over_rest_as_an_agent_s
         d = await work_digest.digest(
             s,
             org_id=o.org,
+            actor_id=o.user,
             start_from=now - dt.timedelta(hours=1),
             start_to=now + dt.timedelta(hours=1),
         )

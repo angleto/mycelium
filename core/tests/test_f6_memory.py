@@ -53,7 +53,7 @@ async def test_write_free_without_rate_card_metered_with() -> None:
         # No rate card: the bundled self-hosted embedder is FREE, so
         # the write succeeds out of the box and nothing is debited
         # (memory must work without any billing setup).
-        before0 = await billing.balance(s, org_id=org)
+        before0 = await billing.balance(s, org_id=org, actor_id=user)
         await mem.write_blob(
             s,
             org_id=org,
@@ -63,11 +63,11 @@ async def test_write_free_without_rate_card_metered_with() -> None:
             operation_id="w0",
             embedder=_FAKE,
         )
-        assert await billing.balance(s, org_id=org) == before0  # free
+        assert await billing.balance(s, org_id=org, actor_id=user) == before0  # free
 
         # With a rate card configured, the embedding IS metered.
         await _seed_billing(s, org, user)
-        before = await billing.balance(s, org_id=org)
+        before = await billing.balance(s, org_id=org, actor_id=user)
         await mem.write_blob(
             s,
             org_id=org,
@@ -77,7 +77,7 @@ async def test_write_free_without_rate_card_metered_with() -> None:
             operation_id="w1",
             embedder=_FAKE,
         )
-        after = await billing.balance(s, org_id=org)
+        after = await billing.balance(s, org_id=org, actor_id=user)
     assert after < before  # embedding debited when a rate card exists
 
 

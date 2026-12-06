@@ -38,6 +38,7 @@ from mycelium_core.models.billing import (
 )
 from mycelium_core.models.membership import Role
 from mycelium_core.services import audit
+from mycelium_core.services.economics import require_owner
 from mycelium_core.services.rbac import require_role
 
 # A resolved rate is either the org's own override (RateCard) or the
@@ -123,7 +124,14 @@ async def get_billing_config(session: AsyncSession, org_id: uuid.UUID) -> Billin
         ).scalar_one()
 
 
-async def balance(session: AsyncSession, *, org_id: uuid.UUID) -> Decimal:
+async def balance(session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID) -> Decimal:
+    """The credit balance, for the owner (``services.economics``)."""
+    await require_owner(session, org_id=org_id, actor_id=actor_id)
+    return await _balance(session, org_id=org_id)
+
+
+async def _balance(session: AsyncSession, *, org_id: uuid.UUID) -> Decimal:
+    """The balance with no check of who reads it, for the metering path."""
     return (await get_wallet(session, org_id)).balance
 
 
@@ -195,7 +203,7 @@ async def grant_credits(
 async def ensure_credits(session: AsyncSession, *, org_id: uuid.UUID, needed: Decimal) -> None:
     """Cheap pre-check (the authoritative guard is the atomic debit in
     :func:`meter`)."""
-    bal = await balance(session, org_id=org_id)
+    bal = await _balance(session, org_id=org_id)
     if bal < needed:
         raise DomainError(
             MessageCode.INSUFFICIENT_CREDITS,
@@ -469,7 +477,12 @@ async def upsert_rate_card(
     return result
 
 
-async def list_rate_cards(session: AsyncSession, *, org_id: uuid.UUID) -> list[RateCard]:
+async def list_rate_cards(
+    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID
+) -> list[RateCard]:
+    """The prices the workspace's LLM use is charged at, for the owner
+    (``services.economics``)."""
+    await require_owner(session, org_id=org_id, actor_id=actor_id)
     return list(
         (await session.execute(select(RateCard).order_by(RateCard.model_id))).scalars().all()
     )
@@ -539,9 +552,12 @@ async def list_ledger(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
+    actor_id: uuid.UUID,
     limit: int = 100,
     offset: int = 0,
 ) -> list[CreditLedger]:
+    """The credit ledger, for the owner (``services.economics``)."""
+    await require_owner(session, org_id=org_id, actor_id=actor_id)
     return list(
         (
             await session.execute(
@@ -557,8 +573,10 @@ async def list_ledger(
 
 
 async def list_usage(
-    session: AsyncSession, *, org_id: uuid.UUID, limit: int = 100
+    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, limit: int = 100
 ) -> list[UsageRecord]:
+    """The metered LLM usage, for the owner (``services.economics``)."""
+    await require_owner(session, org_id=org_id, actor_id=actor_id)
     return list(
         (
             await session.execute(

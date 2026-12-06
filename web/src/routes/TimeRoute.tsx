@@ -8,7 +8,9 @@ import {
 } from 'react'
 import { useTranslation } from 'react-i18next'
 import { api, authFetch, errMessage, workspaceHeader } from '../api/client'
-import { useSession } from '../auth/useSession'
+import { useAdminMode, useSession, useWorkspaceRole } from '../auth/useSession'
+import { useMyWorkspace } from '../auth/useMyWorkspace'
+import { readsEconomics, tracksTime } from '../lib/workspaceChoice'
 import {
   fmtDateTime,
   fmtClock as fmtClockTz,
@@ -96,6 +98,18 @@ export function TimeRoute() {
   const [entLoading, setEntLoading] = useState(false)
   const [report, setReport] = useState<Row[]>([])
   const [group, setGroup] = useState<Group>('project')
+  // What the person reads and may do here follows the role they act as
+  // (docs/adr/0100): the owner reads every person's time and can group it
+  // by person; anyone else reads only their own, where a per-person
+  // grouping would show one row, their own. A guest reads and does not
+  // write. The server filters the entries; this only stops the page from
+  // offering what would be refused or meaningless.
+  const { ws } = useMyWorkspace()
+  const requestedRole = useWorkspaceRole()
+  const adminOn = useAdminMode()
+  const readsAll = readsEconomics(ws?.my_role ?? 'member', requestedRole, adminOn)
+  const canTrack = tracksTime(ws?.my_role ?? 'member', requestedRole, adminOn)
+  const groups = readsAll ? GROUPS : GROUPS.filter((g) => g !== 'user')
   // The CHARTS (donut + per-day histogram) are grouped independently
   // from the report table — three buckets only: task / project / client.
   // One selector drives both, so they are always two views of the same
@@ -845,6 +859,7 @@ export function TimeRoute() {
             ))}
           </ul>
         )}
+        {canTrack && (
         <form onSubmit={(e) => void onStart(e, false)}>
           <label>
             {t('time.pick')}
@@ -871,6 +886,7 @@ export function TimeRoute() {
             </button>
           </div>
         </form>
+        )}
       </div>
 
       <h2>{t('time.entries')}</h2>
@@ -926,6 +942,9 @@ export function TimeRoute() {
                   </span>
                 )}
               </span>
+              {/* Correcting, deleting and timing are a member's; a guest
+                  reads its own time and would be refused every one. */}
+              {canTrack && (
               <span className="taskrow__meta">
                 <button
                   type="button"
@@ -992,6 +1011,7 @@ export function TimeRoute() {
                   </>
                 )}
               </span>
+              )}
               {/* The edit form is a FULL-WIDTH SIBLING of the title and
                   the row actions, never a child of .taskrow__title. That
                   span is deliberately single-line and clipped (nowrap +
@@ -1434,7 +1454,7 @@ export function TimeRoute() {
             value={group}
             onChange={(e) => setGroup(e.target.value as Group)}
           >
-            {GROUPS.map((g) => (
+            {groups.map((g) => (
               <option key={g} value={g}>
                 {t(`time.group.${g}`)}
               </option>

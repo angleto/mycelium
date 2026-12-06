@@ -61,7 +61,7 @@ class _World:
 
     async def entry(self, entry_id: uuid.UUID) -> TimeEntry:
         async with self.person() as s:
-            return await tt.get_entry(s, org_id=self.org, entry_id=entry_id)
+            return await tt.get_entry(s, org_id=self.org, actor_id=self.user, entry_id=entry_id)
 
     async def sql(self, stmt: str, **params: Any) -> None:
         async with self.person() as s:
@@ -104,7 +104,7 @@ async def test_an_agents_start_leaves_the_persons_timer_running() -> None:
     assert theirs.user_id == w.user  # billed for the person
     # And the person's own controls still find their own timer.
     async with w.person() as s:
-        running = await tt.running_entries(s, org_id=w.org, user_id=w.user)
+        running = await tt.running_entries(s, org_id=w.org, actor_id=w.user, user_id=w.user)
         assert [e.id for e in running] == [mine.id]
         stopped = await tt.stop_timer(s, org_id=w.org, actor_id=w.user, task_id=task)
     assert stopped.id == mine.id

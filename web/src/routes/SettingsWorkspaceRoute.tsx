@@ -10,6 +10,7 @@ import { WorkspaceIdentityCard } from '../components/WorkspaceIdentityCard'
 import { WorkspaceListCard } from '../components/WorkspaceListCard'
 import { WorkspaceMembersCard } from '../components/WorkspaceMembersCard'
 import { useMyWorkspace } from '../auth/useMyWorkspace'
+import { useReadsEconomics } from '../auth/useReadsEconomics'
 import { useWorkspaceRole } from '../auth/useSession'
 import { canWriteWorkspace } from '../lib/workspaceChoice'
 
@@ -31,6 +32,7 @@ export function SettingsWorkspaceRoute() {
   const { ws } = useMyWorkspace()
   const requested = useWorkspaceRole()
   const canWrite = canWriteWorkspace(ws?.my_role ?? 'member', requested)
+  const readsMoney = useReadsEconomics() === true
 
   return (
     <>
@@ -48,7 +50,9 @@ export function SettingsWorkspaceRoute() {
         <p className="hint">
           <Link to="/settings/connections">{t('connections.movedHere')}</Link>
         </p>
-        <IssuerProfiles />
+        {/* The issuers are the owner's (docs/adr/0100): the server refuses
+            their reads to anyone else, so the panel is not offered. */}
+        {readsMoney && <IssuerProfiles />}
         <EstimatePresets />
         <RetrievalSettings />
         <GardenDelegationSettings />

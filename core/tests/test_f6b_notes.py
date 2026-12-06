@@ -175,11 +175,11 @@ async def test_transcription_metered_feeds_memory_and_erases(
             audio_ref="s3://audio/a.webm",
             audio_seconds=120,
         )
-        before = await billing.balance(s, org_id=org)
+        before = await billing.balance(s, org_id=org, actor_id=user)
         done = await nt.transcribe(
             s, org_id=org, actor_id=user, note_id=note.id, operation_id="tr1"
         )
-        after = await billing.balance(s, org_id=org)
+        after = await billing.balance(s, org_id=org, actor_id=user)
         # Phase 6 final: the body is in note_part(ord=0); read via the
         # canonical helper.
         body = await nt.get_body(s, note_id=done.id)
@@ -234,7 +234,7 @@ async def test_failed_transcription_is_an_error_not_a_stuck_note(
             audio_ref="s3://audio/a.webm",
             audio_seconds=60,
         )
-        before = await billing.balance(s, org_id=org)
+        before = await billing.balance(s, org_id=org, actor_id=user)
         set_stt_override(lambda: _RaisingSTT())  # type: ignore[arg-type,return-value]
         failed = await nt.transcribe(
             s, org_id=org, actor_id=user, note_id=note.id, operation_id="tr-fail"
@@ -242,7 +242,7 @@ async def test_failed_transcription_is_an_error_not_a_stuck_note(
         assert failed.status is NoteStatus.error
         assert failed.last_error is not None
         assert failed.last_error.startswith("stt_failed: TypeError: open() got")
-        assert await billing.balance(s, org_id=org) == before
+        assert await billing.balance(s, org_id=org, actor_id=user) == before
         assert await nt.get_body(s, note_id=note.id) in (None, "")
         note_id = note.id
     # The outcome is committed, not just held in the session.
@@ -316,7 +316,7 @@ async def test_conversation_turn_is_metered(_providers: None) -> None:
     async with tenant_session(str(org), str(user)) as s:
         await _seed_billing(s, org, user)
         conv = await nt.create_note(s, org_id=org, actor_id=user, kind=NoteKind.conversation)
-        before = await billing.balance(s, org_id=org)
+        before = await billing.balance(s, org_id=org, actor_id=user)
         reply = await nt.append_message(
             s,
             org_id=org,
@@ -325,7 +325,7 @@ async def test_conversation_turn_is_metered(_providers: None) -> None:
             content="what can I do now?",
             operation_id="m1",
         )
-        after = await billing.balance(s, org_id=org)
+        after = await billing.balance(s, org_id=org, actor_id=user)
         turns = await nt.list_turns(s, org_id=org, note_id=conv.id)
     assert reply.role.value == "assistant" and reply.content.startswith("echo:")
     assert [t.role.value for t in turns] == ["user", "assistant"]
@@ -336,11 +336,11 @@ async def test_tts_is_metered(_providers: None) -> None:
     org, user = await _org()
     async with tenant_session(str(org), str(user)) as s:
         await _seed_billing(s, org, user)
-        before = await billing.balance(s, org_id=org)
+        before = await billing.balance(s, org_id=org, actor_id=user)
         res = await nt.synthesize(
             s, org_id=org, actor_id=user, text="hello world", operation_id="s1"
         )
-        after = await billing.balance(s, org_id=org)
+        after = await billing.balance(s, org_id=org, actor_id=user)
     assert res["audio_ref"] == "s3://tts/out.wav"
     assert after < before
 

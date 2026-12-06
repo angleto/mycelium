@@ -113,8 +113,10 @@ async def _read(
     org: uuid.UUID, user: uuid.UUID, iid: uuid.UUID
 ) -> tuple[Invoice, list[InvoiceLine]]:
     async with tenant_session(str(org), str(user)) as s:
-        row = await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
-        lines = await inv.list_lines(s, org_id=org, invoice_id=iid)
+        row = await inv.get_invoice(
+            s, org_id=org, actor_id=user, invoice_id=iid, include_deleted=True
+        )
+        lines = await inv.list_lines(s, org_id=org, actor_id=user, invoice_id=iid)
         return row, lines
 
 
@@ -237,7 +239,9 @@ async def test_a_write_to_a_sent_invoice_says_it_is_not_a_draft_whatever_the_ver
             actor_id=user,
             invoice_id=iid,
             expected_version=(
-                await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+                await inv.get_invoice(
+                    s, org_id=org, actor_id=user, invoice_id=iid, include_deleted=True
+                )
             ).version,
         )
     with pytest.raises(ConflictError) as caught:
@@ -308,7 +312,9 @@ async def test_a_line_write_racing_transmit_cannot_reach_the_sent_document(
             actor_id=user,
             invoice_id=iid,
             expected_version=(
-                await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+                await inv.get_invoice(
+                    s, org_id=org, actor_id=user, invoice_id=iid, include_deleted=True
+                )
             ).version,
         )
     result = await late["task"]
@@ -534,7 +540,7 @@ async def test_a_lock_does_not_revert_a_change_not_yet_flushed() -> None:
     org, user = await _org()
     iid, _lid = await _draft(org, user)
     async with tenant_session(str(org), str(user)) as s:
-        row = await inv.get_invoice(s, org_id=org, invoice_id=iid)
+        row = await inv.get_invoice(s, org_id=org, actor_id=user, invoice_id=iid)
         row.notes = "set, not flushed"
         await _archive(s, org, user, iid, row.version)
     after, _ = await _read(org, user, iid)

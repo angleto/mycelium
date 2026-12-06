@@ -18,6 +18,12 @@ from mycelium_cli.ui import emit_json, emit_table, info, json_mode, out
 
 app = typer.Typer(no_args_is_help=True, help="Invoices: draft, transmit (SdICoop), inspect.")
 
+# Invoices are read and written by the workspace owner only (docs/adr/0100),
+# and the CLI acts as a member unless it asks for more. It asks for owner;
+# the server clamps the request to the caller's membership, so a member
+# still gets the refusal with its code, never somebody else's invoices.
+_OWNER = "owner"
+
 
 def _resolve_client_tag(c: object, name_or_id: str) -> str:
     """Accept a client name or a (short) UUID, return its tag id.
@@ -69,7 +75,7 @@ def _show_invoice(inv: dict) -> None:
 @app.command("list")
 def invoice_list() -> None:
     """List invoices (draft + emitted)."""
-    with client() as c:
+    with client(role=_OWNER) as c:
         rows = get_json(c.get("/invoices"))
     if json_mode():
         emit_json(rows)
@@ -97,7 +103,7 @@ def invoice_list() -> None:
 @app.command()
 def show(invoice_id: str = typer.Argument(..., help="Invoice id (full or short prefix).")) -> None:
     """Show one invoice (state, totals, IdentificativoSdI, sdi_status)."""
-    with client() as c:
+    with client(role=_OWNER) as c:
         iid = resolve_id(c, invoice_id, endpoint="/invoices", kind="invoice")
         _show_invoice(get_json(c.get(f"/invoices/{iid}")))
 
@@ -109,7 +115,7 @@ def create(
     purpose: str | None = typer.Option(None, "--purpose", help="Document purpose."),
 ) -> None:
     """Create a draft invoice for a client."""
-    with client() as c:
+    with client(role=_OWNER) as c:
         tag = _resolve_client_tag(c, client_ref)
         body: dict[str, object] = {"client_tag_id": tag}
         if series:
@@ -139,7 +145,7 @@ def line(
 ) -> None:
     """Add a line to a draft invoice. A stale --expected-version is a 409
     (somebody changed the invoice: re-read it and retry)."""
-    with client() as c:
+    with client(role=_OWNER) as c:
         iid = resolve_id(c, invoice_id, endpoint="/invoices", kind="invoice")
         if expected_version is None:
             expected_version = int(get_json(c.get(f"/invoices/{iid}"))["version"])
@@ -178,7 +184,7 @@ def transmit(
     """Transmit a draft through the SdICoop channel; prints the IdentificativoSdI.
     A stale --expected-version is a 409 and nothing is sent (somebody changed
     the draft: review it again)."""
-    with client() as c:
+    with client(role=_OWNER) as c:
         iid = resolve_id(c, invoice_id, endpoint="/invoices", kind="invoice")
         if expected_version is None:
             expected_version = int(get_json(c.get(f"/invoices/{iid}"))["version"])
@@ -197,7 +203,7 @@ def transmit(
 @app.command()
 def xml(invoice_id: str = typer.Argument(..., help="Invoice id (full or short prefix).")) -> None:
     """Print the FatturaPA XML (transmitted = frozen, draft = live preview)."""
-    with client() as c:
+    with client(role=_OWNER) as c:
         iid = resolve_id(c, invoice_id, endpoint="/invoices", kind="invoice")
         row = get_json(c.get(f"/invoices/{iid}/xml"))
     if json_mode():
@@ -210,7 +216,7 @@ def xml(invoice_id: str = typer.Argument(..., help="Invoice id (full or short pr
 def purge_test() -> None:
     """Delete the SdI accreditation test invoices (series "TEST"). Owner only.
     One-off cleanup so the accreditation noise leaves the invoice list."""
-    with client() as c:
+    with client(role=_OWNER) as c:
         row = get_json(c.post("/invoices/purge-test", json={}))
     deleted = row.get("deleted", 0)
     if json_mode():

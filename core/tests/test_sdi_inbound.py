@@ -268,7 +268,9 @@ async def test_inbound_ingest_correlates_cross_org_and_marks_delivered(_coop: No
             actor_id=user,
             invoice_id=d.id,
             expected_version=(
-                await inv.get_invoice(s, org_id=org, invoice_id=d.id, include_deleted=True)
+                await inv.get_invoice(
+                    s, org_id=org, actor_id=user, invoice_id=d.id, include_deleted=True
+                )
             ).version,
         )
         identificativo = tx.identificativo_sdi
@@ -362,12 +364,12 @@ async def test_inbound_lost_ack_reconciles_by_nome_file(_coop: None) -> None:
                 channel=LostAckCoop(),
                 expected_version=(
                     await inv.get_invoice(
-                        s, org_id=org, invoice_id=invoice_id, include_deleted=True
+                        s, org_id=org, actor_id=user, invoice_id=invoice_id, include_deleted=True
                     )
                 ).version,
             )
     async with tenant_session(str(org), str(user)) as s:
-        parked = await inv.get_invoice(s, org_id=org, invoice_id=invoice_id)
+        parked = await inv.get_invoice(s, org_id=org, actor_id=user, invoice_id=invoice_id)
         nome_file = parked.nome_file
         assert parked.identificativo_sdi is None and nome_file is not None
 
@@ -433,7 +435,9 @@ async def _setup_transmitted_invoice(coop: None) -> str:
             actor_id=user,
             invoice_id=d.id,
             expected_version=(
-                await inv.get_invoice(s, org_id=org, invoice_id=d.id, include_deleted=True)
+                await inv.get_invoice(
+                    s, org_id=org, actor_id=user, invoice_id=d.id, include_deleted=True
+                )
             ).version,
         )
     assert tx.identificativo_sdi is not None

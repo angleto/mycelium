@@ -62,7 +62,9 @@ async def _xml_for(profile: ClientInput) -> str:
             vat_rate=Decimal(0),
             vat_nature="N2.1",
         )
-        return await inv_svc.get_xml_preview(s, org_id=r.org_id, invoice_id=inv.id)
+        return await inv_svc.get_xml_preview(
+            s, org_id=r.org_id, actor_id=r.user_id, invoice_id=inv.id
+        )
 
 
 def _sede(xml: str) -> str:

@@ -2415,6 +2415,11 @@ export const en = {
       sent: 'Reply sent.',
     },
   },
+  economics: {
+    ownerOnlyTitle: 'Reserved to the workspace owner',
+    ownerOnlyBody:
+      'Invoices, issuers, credits and usage are read by the owner of this workspace only. If you are the owner, switch to Owner from “Acting as” at the top.',
+  },
   billing: {
     nav: 'Billing',
     title: 'Billing & credits',

@@ -218,7 +218,9 @@ async def _load_invoice_for_key(ctx: IssuerKeyCtx, invoice_id: uuid.UUID) -> Inv
     """H2: the single guarded by-id loader. RLS already scopes to the org; this
     adds the issuer check and returns 404 (never 403) on a mismatch so a key
     cannot probe another issuer's invoice ids."""
-    inv = await invoice_svc.get_invoice(ctx.session, org_id=ctx.org_id, invoice_id=invoice_id)
+    inv = await invoice_svc.get_invoice(
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.key_id, invoice_id=invoice_id
+    )
     if inv.issuer_profile_id != ctx.issuer_profile_id:
         raise NotFoundError(MessageCode.INVOICE_NOT_FOUND)
     return inv
@@ -321,7 +323,9 @@ async def _compose_draft(ctx: IssuerKeyCtx, body: PublicComposeIn) -> Invoice:
             vat_rate=ln.vat_rate,
             vat_nature=ln.vat_nature,
         )
-    return await invoice_svc.get_invoice(ctx.session, org_id=ctx.org_id, invoice_id=inv.id)
+    return await invoice_svc.get_invoice(
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.key_id, invoice_id=inv.id
+    )
 
 
 # --- endpoints -------------------------------------------------------------
@@ -564,6 +568,7 @@ async def list_invoices(
     rows = await invoice_svc.list_invoices(
         ctx.session,
         org_id=ctx.org_id,
+        actor_id=ctx.key_id,
         issuer_profile_id=ctx.issuer_profile_id,  # hard issuer scope
         client_tag_id=client_tag_id,
         state=state,
@@ -586,6 +591,7 @@ async def events(
     rows = await invoice_svc.list_invoice_changes(
         ctx.session,
         org_id=ctx.org_id,
+        actor_id=ctx.key_id,
         issuer_profile_id=ctx.issuer_profile_id,
         since=since,
         limit=limit,
@@ -607,7 +613,7 @@ async def list_notifications(
     await _rate(ctx, "read")
     await _load_invoice_for_key(ctx, invoice_id)
     rows: list[InvoiceNotification] = await invoice_svc.list_invoice_notifications(
-        ctx.session, org_id=ctx.org_id, invoice_id=invoice_id
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.key_id, invoice_id=invoice_id
     )
     return [PublicNotificationOut.model_validate(r) for r in rows]
 
@@ -620,7 +626,9 @@ async def download_xml(
     require_perm(ctx, PERM_DOWNLOAD)
     await _rate(ctx, "read")
     await _load_invoice_for_key(ctx, invoice_id)
-    xml = await invoice_svc.get_xml_preview(ctx.session, org_id=ctx.org_id, invoice_id=invoice_id)
+    xml = await invoice_svc.get_xml_preview(
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.key_id, invoice_id=invoice_id
+    )
     return Response(content=xml, media_type="application/xml", headers=_NO_STORE)
 
 
@@ -633,7 +641,7 @@ async def download_pdf(
     await _rate(ctx, "read")
     await _load_invoice_for_key(ctx, invoice_id)
     _number, pdf = await invoice_svc.render_pdf(
-        ctx.session, org_id=ctx.org_id, invoice_id=invoice_id
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.key_id, invoice_id=invoice_id
     )
     return Response(content=pdf, media_type="application/pdf", headers=_NO_STORE)
 
@@ -648,6 +656,10 @@ async def download_receipt(
     await _rate(ctx, "read")
     await _load_invoice_for_key(ctx, invoice_id)
     xml, _fn = await invoice_svc.get_invoice_notification_xml(
-        ctx.session, org_id=ctx.org_id, invoice_id=invoice_id, notification_id=notification_id
+        ctx.session,
+        org_id=ctx.org_id,
+        actor_id=ctx.key_id,
+        invoice_id=invoice_id,
+        notification_id=notification_id,
     )
     return Response(content=xml, media_type="application/xml", headers=_NO_STORE)

@@ -51,6 +51,8 @@ class MessageCode(enum.StrEnum):
     OAUTH_REDIRECT_URI_INVALID = "oauth.redirect_uri_invalid"
     RBAC_NO_MEMBERSHIP = "rbac.no_membership"
     RBAC_ROLE_INSUFFICIENT = "rbac.role_insufficient"
+    ECONOMICS_OWNER_ONLY = "economics.owner_only"
+    TIME_ENTRY_OWN_ONLY = "time_entry.own_only"
     MEMBER_NOT_FOUND = "member.not_found"
     MEMBER_LAST_OWNER = "member.last_owner"
     MEMBER_ROLE_INVALID = "member.role_invalid"
@@ -459,6 +461,11 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.RBAC_ROLE_INSUFFICIENT: (
             "Role {current} is insufficient, requires >= {minimum}"
         ),
+        MessageCode.ECONOMICS_OWNER_ONLY: (
+            "Invoices, issuers, credits and usage are read by the workspace owner only"
+            " (you act as {role})"
+        ),
+        MessageCode.TIME_ENTRY_OWN_ONLY: "You can read only your own time entries",
         MessageCode.MEMBER_NOT_FOUND: "No user with that email",
         MessageCode.MEMBER_LAST_OWNER: ("Cannot remove or demote the only owner"),
         MessageCode.MEMBER_ROLE_INVALID: "Invalid role",
@@ -1289,6 +1296,11 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "proposte per questa coppia."
         ),
         MessageCode.CONNECTION_NOT_FOUND: "Questo collegamento non esiste più.",
+        MessageCode.ECONOMICS_OWNER_ONLY: (
+            "Fatture, emittenti, crediti e consumi sono riservati all'owner del workspace"
+            " (agisci come {role})"
+        ),
+        MessageCode.TIME_ENTRY_OWN_ONLY: "Puoi leggere solo le tue registrazioni di tempo",
     },
 }
 

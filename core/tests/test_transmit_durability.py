@@ -129,7 +129,7 @@ async def _expire_lease(org: uuid.UUID, user: uuid.UUID, invoice_id: uuid.UUID) 
 
 async def _fresh(org: uuid.UUID, user: uuid.UUID, invoice_id: uuid.UUID):
     async with tenant_session(str(org), str(user)) as s:
-        return await inv.get_invoice(s, org_id=org, invoice_id=invoice_id)
+        return await inv.get_invoice(s, org_id=org, actor_id=user, invoice_id=invoice_id)
 
 
 async def test_t17a_ambiguous_failure_parks_durable_identity_and_retry_resends_same_file() -> None:
@@ -149,7 +149,9 @@ async def test_t17a_ambiguous_failure_parks_durable_identity_and_retry_resends_s
                 invoice_id=iid,
                 channel=ch,
                 expected_version=(
-                    await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+                    await inv.get_invoice(
+                        s, org_id=org, actor_id=user, invoice_id=iid, include_deleted=True
+                    )
                 ).version,
             )
     assert exc.value.code is MessageCode.INVOICE_TRANSMIT_UNCONFIRMED
@@ -174,7 +176,9 @@ async def test_t17a_ambiguous_failure_parks_durable_identity_and_retry_resends_s
             invoice_id=iid,
             channel=ch,
             expected_version=(
-                await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+                await inv.get_invoice(
+                    s, org_id=org, actor_id=user, invoice_id=iid, include_deleted=True
+                )
             ).version,
         )
         assert done.identificativo_sdi is not None
@@ -202,7 +206,9 @@ async def test_t17b_definite_failure_reverts_to_draft_keeping_identity_for_reuse
                 invoice_id=iid,
                 channel=ch,
                 expected_version=(
-                    await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+                    await inv.get_invoice(
+                        s, org_id=org, actor_id=user, invoice_id=iid, include_deleted=True
+                    )
                 ).version,
             )
 
@@ -223,7 +229,9 @@ async def test_t17b_definite_failure_reverts_to_draft_keeping_identity_for_reuse
             invoice_id=iid,
             channel=ch,
             expected_version=(
-                await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+                await inv.get_invoice(
+                    s, org_id=org, actor_id=user, invoice_id=iid, include_deleted=True
+                )
             ).version,
         )
         assert done.nome_file == kept_name
@@ -251,7 +259,9 @@ async def test_t17b2_definite_failure_on_retry_leg_stays_parked() -> None:
                 invoice_id=iid,
                 channel=ch,
                 expected_version=(
-                    await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+                    await inv.get_invoice(
+                        s, org_id=org, actor_id=user, invoice_id=iid, include_deleted=True
+                    )
                 ).version,
             )
     await _expire_lease(org, user, iid)
@@ -264,7 +274,9 @@ async def test_t17b2_definite_failure_on_retry_leg_stays_parked() -> None:
                 invoice_id=iid,
                 channel=ch,
                 expected_version=(
-                    await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+                    await inv.get_invoice(
+                        s, org_id=org, actor_id=user, invoice_id=iid, include_deleted=True
+                    )
                 ).version,
             )
     assert exc.value.code is MessageCode.INVOICE_TRANSMIT_UNCONFIRMED
@@ -288,7 +300,9 @@ async def test_t17c_fresh_lease_blocks_concurrent_retry() -> None:
                 invoice_id=iid,
                 channel=ch,
                 expected_version=(
-                    await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+                    await inv.get_invoice(
+                        s, org_id=org, actor_id=user, invoice_id=iid, include_deleted=True
+                    )
                 ).version,
             )
     # The lease is fresh: a second transmit is refused as in-progress.
@@ -301,7 +315,9 @@ async def test_t17c_fresh_lease_blocks_concurrent_retry() -> None:
                 invoice_id=iid,
                 channel=ch,
                 expected_version=(
-                    await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+                    await inv.get_invoice(
+                        s, org_id=org, actor_id=user, invoice_id=iid, include_deleted=True
+                    )
                 ).version,
             )
     assert exc.value.code is MessageCode.INVOICE_TRANSMIT_IN_PROGRESS
@@ -326,12 +342,16 @@ async def test_t17c2_stale_identity_map_read_does_not_bypass_the_lease() -> None
                 invoice_id=iid,
                 channel=ch,
                 expected_version=(
-                    await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+                    await inv.get_invoice(
+                        s, org_id=org, actor_id=user, invoice_id=iid, include_deleted=True
+                    )
                 ).version,
             )
     with pytest.raises(ConflictError) as exc:
         async with tenant_session(str(org), str(user)) as s:
-            stale = await inv.get_invoice(s, org_id=org, invoice_id=iid)  # caches the row
+            stale = await inv.get_invoice(
+                s, org_id=org, actor_id=user, invoice_id=iid
+            )  # caches the row
             assert stale is not None
             await inv.transmit(
                 s,
@@ -340,7 +360,9 @@ async def test_t17c2_stale_identity_map_read_does_not_bypass_the_lease() -> None
                 invoice_id=iid,
                 channel=ch,
                 expected_version=(
-                    await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+                    await inv.get_invoice(
+                        s, org_id=org, actor_id=user, invoice_id=iid, include_deleted=True
+                    )
                 ).version,
             )
     assert exc.value.code is MessageCode.INVOICE_TRANSMIT_IN_PROGRESS
@@ -365,7 +387,9 @@ async def test_t17d_counters_stay_durable_no_identity_collision() -> None:
                 invoice_id=iid_a,
                 channel=ch,
                 expected_version=(
-                    await inv.get_invoice(s, org_id=org, invoice_id=iid_a, include_deleted=True)
+                    await inv.get_invoice(
+                        s, org_id=org, actor_id=user, invoice_id=iid_a, include_deleted=True
+                    )
                 ).version,
             )
     async with tenant_session(str(org), str(user)) as s:
@@ -376,7 +400,9 @@ async def test_t17d_counters_stay_durable_no_identity_collision() -> None:
             invoice_id=iid_b,
             channel=ch,
             expected_version=(
-                await inv.get_invoice(s, org_id=org, invoice_id=iid_b, include_deleted=True)
+                await inv.get_invoice(
+                    s, org_id=org, actor_id=user, invoice_id=iid_b, include_deleted=True
+                )
             ).version,
         )
     a = await _fresh(org, user, iid_a)
@@ -400,7 +426,9 @@ async def test_t17e_lost_ack_reconciled_from_inbound_rc_by_filename() -> None:
                 invoice_id=iid,
                 channel=ch,
                 expected_version=(
-                    await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+                    await inv.get_invoice(
+                        s, org_id=org, actor_id=user, invoice_id=iid, include_deleted=True
+                    )
                 ).version,
             )
     parked = await _fresh(org, user, iid)
@@ -436,7 +464,9 @@ async def test_t17f_duplicate_echo_ns_00002_does_not_reject_but_00404_does() -> 
             invoice_id=iid,
             channel=ch,
             expected_version=(
-                await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+                await inv.get_invoice(
+                    s, org_id=org, actor_id=user, invoice_id=iid, include_deleted=True
+                )
             ).version,
         )
         ident = sent.identificativo_sdi
@@ -499,7 +529,9 @@ async def test_t17h_env_flip_between_attempts_refuses_the_retry() -> None:
                 invoice_id=iid,
                 channel=ch,
                 expected_version=(
-                    await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+                    await inv.get_invoice(
+                        s, org_id=org, actor_id=user, invoice_id=iid, include_deleted=True
+                    )
                 ).version,
             )
     await _expire_lease(org, user, iid)
@@ -515,7 +547,9 @@ async def test_t17h_env_flip_between_attempts_refuses_the_retry() -> None:
                     invoice_id=iid,
                     channel=ch,
                     expected_version=(
-                        await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+                        await inv.get_invoice(
+                            s, org_id=org, actor_id=user, invoice_id=iid, include_deleted=True
+                        )
                     ).version,
                 )
         assert exc.value.code is MessageCode.INVOICE_TRANSMIT_ENV_CHANGED
@@ -538,7 +572,9 @@ async def test_t17i_manual_export_success_is_settled_not_retryable() -> None:
             actor_id=user,
             invoice_id=iid,
             expected_version=(
-                await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+                await inv.get_invoice(
+                    s, org_id=org, actor_id=user, invoice_id=iid, include_deleted=True
+                )
             ).version,
         )
         assert sent.identificativo_sdi is None  # manual export has no SdI id
@@ -551,7 +587,9 @@ async def test_t17i_manual_export_success_is_settled_not_retryable() -> None:
                 actor_id=user,
                 invoice_id=iid,
                 expected_version=(
-                    await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+                    await inv.get_invoice(
+                        s, org_id=org, actor_id=user, invoice_id=iid, include_deleted=True
+                    )
                 ).version,
             )
     assert exc.value.code is MessageCode.INVOICE_NOT_DRAFT
@@ -572,7 +610,9 @@ async def test_t17j_credit_note_refused_while_parent_unsettled() -> None:
                 invoice_id=iid,
                 channel=ch,
                 expected_version=(
-                    await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+                    await inv.get_invoice(
+                        s, org_id=org, actor_id=user, invoice_id=iid, include_deleted=True
+                    )
                 ).version,
             )
     with pytest.raises(ConflictError) as exc:
@@ -598,7 +638,9 @@ async def test_t17k_series_locked_once_number_allocated() -> None:
                 invoice_id=iid,
                 channel=ch,
                 expected_version=(
-                    await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+                    await inv.get_invoice(
+                        s, org_id=org, actor_id=user, invoice_id=iid, include_deleted=True
+                    )
                 ).version,
             )
     reverted = await _fresh(org, user, iid)
@@ -633,7 +675,9 @@ async def test_t17e2_reconcile_clears_the_dispatch_lease() -> None:
                 invoice_id=iid,
                 channel=ch,
                 expected_version=(
-                    await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+                    await inv.get_invoice(
+                        s, org_id=org, actor_id=user, invoice_id=iid, include_deleted=True
+                    )
                 ).version,
             )
     parked = await _fresh(org, user, iid)
@@ -669,7 +713,9 @@ async def test_t17f2_same_ident_00002_without_resend_is_a_genuine_scarto() -> No
             invoice_id=iid,
             channel=ch,
             expected_version=(
-                await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+                await inv.get_invoice(
+                    s, org_id=org, actor_id=user, invoice_id=iid, include_deleted=True
+                )
             ).version,
         )
         ident, nome = sent.identificativo_sdi, sent.nome_file
@@ -711,7 +757,9 @@ async def test_t17f3_same_ident_00002_after_a_real_resend_is_swallowed() -> None
                 invoice_id=iid,
                 channel=ch,
                 expected_version=(
-                    await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+                    await inv.get_invoice(
+                        s, org_id=org, actor_id=user, invoice_id=iid, include_deleted=True
+                    )
                 ).version,
             )
     await _expire_lease(org, user, iid)
@@ -723,7 +771,9 @@ async def test_t17f3_same_ident_00002_after_a_real_resend_is_swallowed() -> None
             invoice_id=iid,
             channel=ch,
             expected_version=(
-                await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+                await inv.get_invoice(
+                    s, org_id=org, actor_id=user, invoice_id=iid, include_deleted=True
+                )
             ).version,
         )
         ident, nome = done.identificativo_sdi, done.nome_file
@@ -763,7 +813,9 @@ async def test_t17l_trash_refused_while_dispatch_unsettled() -> None:
                 invoice_id=iid,
                 channel=ch,
                 expected_version=(
-                    await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+                    await inv.get_invoice(
+                        s, org_id=org, actor_id=user, invoice_id=iid, include_deleted=True
+                    )
                 ).version,
             )
     with pytest.raises(ConflictError) as exc:
@@ -774,7 +826,9 @@ async def test_t17l_trash_refused_while_dispatch_unsettled() -> None:
                 actor_id=user,
                 invoice_id=iid,
                 expected_version=(
-                    await inv.get_invoice(s, org_id=org, invoice_id=iid, include_deleted=True)
+                    await inv.get_invoice(
+                        s, org_id=org, actor_id=user, invoice_id=iid, include_deleted=True
+                    )
                 ).version,
             )
     assert exc.value.code is MessageCode.INVOICE_TRANSMIT_IN_PROGRESS

@@ -390,7 +390,9 @@ async def create_connector(
     await require_role(session, org_id, actor_id, Role.owner)
     # Fail early on an issuer that does not exist / is not ours: a connector
     # pointing at nothing would accept webhooks and quarantine every one.
-    await invoice_svc.get_issuer_profile(session, org_id=org_id, profile_id=issuer_profile_id)
+    await invoice_svc.get_issuer_profile(
+        session, org_id=org_id, actor_id=actor_id, profile_id=issuer_profile_id
+    )
 
     invoice_mode = str(fields.get("invoice_mode", "transmit"))
     credit_note_mode = str(fields.get("credit_note_mode", "transmit"))
@@ -1461,7 +1463,7 @@ async def _settle(
     Reading ``invoice_mode`` unconditionally would file, irreversibly, a storno
     the operator configured to hold as a draft -- and burn a fiscal number on it.
     """
-    inv = await invoice_svc.get_invoice(session, org_id=connector.org_id, invoice_id=invoice_id)
+    inv = await invoice_svc.load_invoice(session, org_id=connector.org_id, invoice_id=invoice_id)
     if mode != "transmit":
         return inv
     if inv.state is InvoiceState.draft or _retryable_dispatch(inv):
@@ -1527,13 +1529,13 @@ async def _validate_shadow(
     the document and validate it against the official XSD, so the reason a
     shadow run fails is the same reason a real one would have.
 
-    ``get_xml_preview`` allocates nothing -- the XML carries a would-be number
+    ``build_xml_preview`` allocates nothing -- the XML carries a would-be number
     and the ANTEPRIMA progressivo -- so shadowing can never consume a sequence
     a real document will need. It also builds from the CURRENT client record,
     which is what makes a retry after a data fix meaningful.
     """
     try:
-        event.dry_run_xml = await invoice_svc.get_xml_preview(
+        event.dry_run_xml = await invoice_svc.build_xml_preview(
             session, org_id=connector.org_id, invoice_id=invoice_id
         )
     except DomainError as exc:
@@ -1563,7 +1565,7 @@ async def _process_emission(
         event.invoice_id = existing
         if dry_run:
             if intent.paid:
-                shadow = await invoice_svc.get_invoice(
+                shadow = await invoice_svc.load_invoice(
                     session, org_id=connector.org_id, invoice_id=existing
                 )
                 await _mark_paid_if_needed(session, connector=connector, inv=shadow)
@@ -1743,7 +1745,7 @@ async def _apply_partial(
     line's aliquota -- the alternative, one flat "partial refund" line, would
     have to pick a single rate and would misstate the VAT on a mixed invoice.
     """
-    lines = await invoice_svc.list_lines(session, org_id=connector.org_id, invoice_id=note.id)
+    lines = await invoice_svc.load_lines(session, org_id=connector.org_id, invoice_id=note.id)
     if intent.lines:
         for existing in lines:
             await invoice_svc.delete_line(
@@ -1844,7 +1846,7 @@ async def _process_credit_note(
         # a genuinely orphan refund into a parked event on its own.
         raise RetryLaterError("parent_not_emitted")
 
-    parent = await invoice_svc.get_invoice(session, org_id=connector.org_id, invoice_id=parent_id)
+    parent = await invoice_svc.load_invoice(session, org_id=connector.org_id, invoice_id=parent_id)
     if parent.state is InvoiceState.draft:
         raise QuarantineError("parent_not_transmitted")
     if _retryable_dispatch(parent):
@@ -2001,7 +2003,7 @@ async def _process_payment_sync(
         # nobody will say what", when the answer is simply that no document of
         # ours matches this payment.
         return "ignored", "payment_without_invoice"
-    inv = await invoice_svc.get_invoice(session, org_id=connector.org_id, invoice_id=invoice_id)
+    inv = await invoice_svc.load_invoice(session, org_id=connector.org_id, invoice_id=invoice_id)
     await _mark_paid_if_needed(session, connector=connector, inv=inv)
     event.invoice_id = inv.id
     return "done", None
@@ -2233,7 +2235,7 @@ async def discard_dry_run(
         # the whole discard, and its claims come back with the rollback.
         try:
             async with session.begin_nested():
-                current = await invoice_svc.get_invoice(
+                current = await invoice_svc.load_invoice(
                     session, org_id=org_id, invoice_id=invoice_id, include_deleted=True
                 )
                 if current.composed_version != current.version:
@@ -2298,7 +2300,7 @@ async def promote_dry_run(
     filed and not a moment earlier.
     """
     await require_role(session, org_id, actor_id, Role.member)
-    inv = await invoice_svc.get_invoice(session, org_id=org_id, invoice_id=invoice_id)
+    inv = await invoice_svc.load_invoice(session, org_id=org_id, invoice_id=invoice_id)
     if not inv.dry_run:
         raise ConflictError(MessageCode.PAYMENT_CONNECTOR_NOT_DRY_RUN, detail=str(invoice_id))
 
@@ -2746,7 +2748,9 @@ async def reshoot_dry_run_xml(
     # artefact for a document that is no longer being compared.
     if inv is None or inv.state is not InvoiceState.draft or not inv.dry_run:
         raise ConflictError(MessageCode.PAYMENT_CONNECTOR_EVENT_NOT_RETRYABLE)
-    event.dry_run_xml = await invoice_svc.get_xml_preview(session, org_id=org_id, invoice_id=inv.id)
+    event.dry_run_xml = await invoice_svc.build_xml_preview(
+        session, org_id=org_id, invoice_id=inv.id
+    )
     await session.flush()
     await audit.log(
         session,

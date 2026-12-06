@@ -53,7 +53,7 @@ from mycelium_core.models.task_tag import TaskTag
 from mycelium_core.models.time_entry import TimeEntry, TimeSource
 from mycelium_core.models.user import User
 from mycelium_core.services import agent_workers as workers_svc
-from mycelium_core.services import audit
+from mycelium_core.services import audit, economics
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import note_links as note_links_svc
 from mycelium_core.services.rbac import require_role
@@ -185,7 +185,26 @@ async def _touch_actual_start(session: AsyncSession, task_id: uuid.UUID, ts: dt.
     )
 
 
-async def get_entry(session: AsyncSession, *, org_id: uuid.UUID, entry_id: uuid.UUID) -> TimeEntry:
+async def get_entry(
+    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, entry_id: uuid.UUID
+) -> TimeEntry:
+    """One entry, if the caller may read it (``services.economics``): an
+    owner reads anyone's, anyone else their own. Another person's entry is
+    answered as a missing one, so a guess at an id does not learn that it
+    exists."""
+    e = await _load_entry(session, org_id=org_id, entry_id=entry_id)
+    if e.user_id != actor_id and not await economics.reads_all(
+        session, org_id=org_id, actor_id=actor_id
+    ):
+        raise NotFoundError(MessageCode.TIME_ENTRY_NOT_FOUND)
+    return e
+
+
+async def _load_entry(
+    session: AsyncSession, *, org_id: uuid.UUID, entry_id: uuid.UUID
+) -> TimeEntry:
+    """The entry with no check of who reads it, for the timer operations
+    that have just written it; a surface reads through :func:`get_entry`."""
     e = (
         await session.execute(select(TimeEntry).where(TimeEntry.id == entry_id))
     ).scalar_one_or_none()
@@ -195,11 +214,16 @@ async def get_entry(session: AsyncSession, *, org_id: uuid.UUID, entry_id: uuid.
 
 
 async def running_entries(
-    session: AsyncSession, *, org_id: uuid.UUID, user_id: uuid.UUID
+    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, user_id: uuid.UUID
 ) -> list[TimeEntry]:
     """The user's own live timers (serial + any parallel ones). An agent's
     are its worker's, not the person's to pause or stop by task, and are
-    left out: every surface that reads this offers those controls."""
+    left out: every surface that reads this offers those controls.
+
+    Another person's timers are an owner's to read (``services.economics``)."""
+    # A check only: with a person named, the filter returns that person or
+    # refuses, so there is nothing to narrow.
+    await economics.time_owner_filter(session, org_id=org_id, actor_id=actor_id, user_id=user_id)
     return list(
         (
             await session.execute(
@@ -360,7 +384,7 @@ async def _stop_entry(
         entity_id=entry.id,
         action="stop",
     )
-    return await get_entry(session, org_id=org_id, entry_id=entry.id)
+    return await _load_entry(session, org_id=org_id, entry_id=entry.id)
 
 
 async def start_timer(
@@ -575,7 +599,7 @@ async def pause_timer(
         entity_id=entry.id,
         action="pause",
     )
-    return await get_entry(session, org_id=org_id, entry_id=entry.id)
+    return await _load_entry(session, org_id=org_id, entry_id=entry.id)
 
 
 async def resume_timer(
@@ -615,7 +639,7 @@ async def resume_timer(
         entity_id=entry.id,
         action="resume",
     )
-    return await get_entry(session, org_id=org_id, entry_id=entry.id)
+    return await _load_entry(session, org_id=org_id, entry_id=entry.id)
 
 
 async def add_manual_entry(
@@ -693,6 +717,42 @@ async def list_entries(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    task_id: uuid.UUID | None = None,
+    user_id: uuid.UUID | None = None,
+    start_from: dt.datetime | None = None,
+    start_to: dt.datetime | None = None,
+    billable: bool | None = None,
+    client_tag_id: uuid.UUID | None = None,
+    project_tag_id: uuid.UUID | None = None,
+    limit: int | None = None,
+    offset: int = 0,
+) -> list[TimeEntry]:
+    """The entries the caller may read (``services.economics``): an owner
+    every person's, narrowed by ``user_id`` if given; anyone else their
+    own, and a ``user_id`` naming somebody else is refused. The filters are
+    those of :func:`_select_entries`."""
+    return await _select_entries(
+        session,
+        org_id=org_id,
+        task_id=task_id,
+        user_id=await economics.time_owner_filter(
+            session, org_id=org_id, actor_id=actor_id, user_id=user_id
+        ),
+        start_from=start_from,
+        start_to=start_to,
+        billable=billable,
+        client_tag_id=client_tag_id,
+        project_tag_id=project_tag_id,
+        limit=limit,
+        offset=offset,
+    )
+
+
+async def _select_entries(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
     task_id: uuid.UUID | None = None,
     user_id: uuid.UUID | None = None,
     start_from: dt.datetime | None = None,
@@ -762,7 +822,9 @@ async def update_entry(
         raise DomainError(MessageCode.DOMAIN_ERROR)
     await require_role(session, org_id, actor_id, Role.member)
     await _person_only(session)
-    entry = await get_entry(session, org_id=org_id, entry_id=entry_id)
+    # Through the reader's check: what a member may not read, it may not
+    # correct either, and it is not found the same way.
+    entry = await get_entry(session, org_id=org_id, actor_id=actor_id, entry_id=entry_id)
 
     patch = dict(values)
     touches_interval = "started_at" in patch or "ended_at" in patch
@@ -855,7 +917,7 @@ async def delete_entry(
 ) -> None:
     await require_role(session, org_id, actor_id, Role.member)
     await _person_only(session)
-    e = await get_entry(session, org_id=org_id, entry_id=entry_id)
+    e = await get_entry(session, org_id=org_id, actor_id=actor_id, entry_id=entry_id)
     await session.delete(e)
     await session.flush()
     await audit.log(
@@ -1034,7 +1096,7 @@ async def _report_entries(
     contributes nothing and must not create an empty bucket).
 
     ``user_id``, ``billable`` and ``client_tag_id`` /
-    ``project_tag_id`` are pushed down to ``list_entries``, which
+    ``project_tag_id`` are pushed down to ``_select_entries``, which
     applies the tags as the same task-carries-the-tag subquery the
     report used to run in python after the fact — one filter
     implementation instead of two that must be kept in agreement.
@@ -1042,7 +1104,7 @@ async def _report_entries(
     at creation (the task's kind at that time), so filtering it needs no
     join and adding a column knob to the paginated ``list_entries`` for
     a reporting-only filter would widen that contract for nothing."""
-    entries = await list_entries(
+    entries = await _select_entries(
         session,
         org_id=org_id,
         user_id=user_id,
@@ -1231,7 +1293,8 @@ async def report(
     sums only billable entries that carry a rate snapshot. ``client_tag_id``
     / ``project_tag_id`` scope the report to entries whose task carries the
     given client / project tag."""
-    await require_role(session, org_id, actor_id, Role.member)
+    # Everyone's entries for an owner, the caller's own for anyone else
+    # (``services.economics``); a guest reads its own time like a member.
     entries = await _report_entries(
         session,
         org_id=org_id,
@@ -1241,6 +1304,7 @@ async def report(
         executor_kind=executor_kind,
         client_tag_id=client_tag_id,
         project_tag_id=project_tag_id,
+        user_id=await economics.time_owner_filter(session, org_id=org_id, actor_id=actor_id),
     )
     rate_for, currency_for = await _rate_resolvers(session, entries)
     seconds_for = await _seconds_resolver(session, entries, agent_mode)
@@ -1322,9 +1386,10 @@ async def daily_report(
     zero-fills the gaps over whatever range it drew, so the payload is
     proportional to the data and not to the window. Sorted by day asc,
     then seconds desc (the day's dominant bucket first), then label."""
-    await require_role(session, org_id, actor_id, Role.member)
     # Validate first: a bad zone must fail before any query runs.
     zone = resolve_tz(normalize_timezone(tz))
+    # Same population as ``report``: everyone's for an owner, the caller's
+    # own for anyone else (``services.economics``).
     entries = await _report_entries(
         session,
         org_id=org_id,
@@ -1334,6 +1399,7 @@ async def daily_report(
         executor_kind=executor_kind,
         client_tag_id=client_tag_id,
         project_tag_id=project_tag_id,
+        user_id=await economics.time_owner_filter(session, org_id=org_id, actor_id=actor_id),
     )
     rate_for, currency_for = await _rate_resolvers(session, entries)
     seconds_for = await _seconds_resolver(session, entries, agent_mode)
@@ -1544,8 +1610,12 @@ async def task_report(
     org-scoped, so in a workspace with more than one member the table
     silently contradicted the report drawn right above it (same period,
     smaller totals, no visible reason). Scoping is now the caller's
-    explicit choice, not a hidden asymmetry."""
-    await require_role(session, org_id, actor_id, Role.member)
+    explicit choice, not a hidden asymmetry. For anyone but an owner the
+    scope is the caller's own entries, and naming somebody else is refused
+    (``services.economics``)."""
+    user_id = await economics.time_owner_filter(
+        session, org_id=org_id, actor_id=actor_id, user_id=user_id
+    )
     entries = await _report_entries(
         session,
         org_id=org_id,

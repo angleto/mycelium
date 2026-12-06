@@ -132,7 +132,9 @@ async def test_transmit_via_intermediary_requires_mandate(_intermediary_channel:
                 actor_id=user,
                 invoice_id=d.id,
                 expected_version=(
-                    await inv.get_invoice(s, org_id=org, invoice_id=d.id, include_deleted=True)
+                    await inv.get_invoice(
+                        s, org_id=org, actor_id=user, invoice_id=d.id, include_deleted=True
+                    )
                 ).version,
             )
         assert d.number is None
@@ -147,7 +149,9 @@ async def test_transmit_via_intermediary_requires_mandate(_intermediary_channel:
             actor_id=user,
             invoice_id=d.id,
             expected_version=(
-                await inv.get_invoice(s, org_id=org, invoice_id=d.id, include_deleted=True)
+                await inv.get_invoice(
+                    s, org_id=org, actor_id=user, invoice_id=d.id, include_deleted=True
+                )
             ).version,
         )
         assert tx.identificativo_sdi == "SDIFAKE000001"

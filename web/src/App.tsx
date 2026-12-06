@@ -1,6 +1,7 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { FocusProvider } from './lib/focus'
 import { RequireAuth } from './components/RequireAuth'
+import { OwnerOnly } from './components/OwnerOnly'
 import { AppShell } from './components/AppShell'
 import { LoginRoute } from './routes/LoginRoute'
 import { RegisterRoute } from './routes/RegisterRoute'
@@ -80,7 +81,14 @@ function App() {
             <Route path="/advisory" element={<AdvisoryRoute />} />
             <Route path="/budgets" element={<BudgetsRoute />} />
             <Route path="/email" element={<EmailRoute />} />
-            <Route path="/billing" element={<BillingRoute />} />
+            <Route
+              path="/billing"
+              element={
+                <OwnerOnly>
+                  <BillingRoute />
+                </OwnerOnly>
+              }
+            />
             <Route path="/memory" element={<MemoryRoute />} />
             <Route path="/notes" element={<NotesRoute />} />
             <Route
@@ -97,7 +105,14 @@ function App() {
             <Route path="/garden/audit" element={<GardenAuditRoute />} />
             <Route path="/garden/review" element={<GardenReviewRoute />} />
             <Route path="/garden/review/:noteId" element={<GardenProposalRoute />} />
-            <Route path="/invoices" element={<InvoicesRoute />} />
+            <Route
+              path="/invoices"
+              element={
+                <OwnerOnly>
+                  <InvoicesRoute />
+                </OwnerOnly>
+              }
+            />
             <Route path="/notifications" element={<NotificationsRoute />} />
             <Route path="/tags" element={<TagManagerRoute />} />
             {/* Settings is a section, not a page: account / workspace /
