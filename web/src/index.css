@@ -3266,34 +3266,27 @@ button.btn--danger:hover {
   cursor: text;
 }
 .eref__bar {
-  position: absolute;
-  left: 0;
-  bottom: 100%;
-  z-index: 30;
-  display: inline-flex;
+  /* A popover in the top layer (EntityRef.tsx): fixed, placed in viewport
+     coordinates by the component. The resets undo the user agent's popover
+     box (centred, inset 0, a border, its own overflow), which would clip the
+     pin's refusal note hanging below the bar. */
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  overflow: visible;
+  color: inherit;
+  z-index: 1000;
+  display: none;
   gap: var(--sp-2);
   padding: var(--sp-2);
-  margin-bottom: var(--sp-2);
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-8);
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.15);
   white-space: nowrap;
-  visibility: hidden;
-  opacity: 0;
-  transition:
-    opacity 120ms ease,
-    visibility 0s linear 120ms;
 }
-.eref:hover > .eref__bar {
-  visibility: visible;
-  opacity: 1;
-  transition-delay: 350ms, 350ms;
-}
-.eref:focus-within > .eref__bar {
-  visibility: visible;
-  opacity: 1;
-  transition-delay: 0s, 0s;
+.eref__bar--open {
+  display: inline-flex;
 }
 .eref__bar .pinbtn__refused {
   position: absolute;

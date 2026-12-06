@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type FocusEvent, type PointerEvent, type RefObject } from 'react'
 import { useTranslation } from 'react-i18next'
 import { formatAtRef } from '../lib/prefixLookup'
 import { cachedTarget, resolveTarget, type RefKind, type Resolved, type Target } from '../lib/entityTargets'
@@ -28,12 +28,102 @@ import { PinButton } from './PinButton'
 // Outside the editor a click on the chip opens the task or the note the way
 // everything opens one (ADR-0099): a dialog over the page, with an address.
 //
-// The bar of actions sits OVER the text, absolutely positioned, so showing
-// it never moves a line: the eye opens that same dialog (the only way to
-// open it from the editor, where a press edits the chip), then pin and
-// copy. It shows on hover after a short delay and on
-// keyboard focus anywhere in the chip, both in CSS: there is no hover state
-// to get stuck when a pointer leaves faster than an event fires.
+// The bar of actions sits OVER the text, so showing it never moves a line:
+// the eye opens that same dialog (the only way to open it from the editor,
+// where a press edits the chip), then pin and copy. It shows on hover after
+// a short delay and at once on keyboard focus anywhere in the chip.
+//
+// It is a popover, in the browser's top layer, placed against the chip in
+// viewport coordinates. Positioned absolutely inside the chip it was laid
+// out in the chip's own containing blocks, and the editor's scroller clips
+// what overflows it: on a reference in the first line, or in a table cell,
+// the bar opened under the editor's edge and could not be clicked. The top
+// layer is above every clip and every z-index, dialogs included, and the bar
+// stays where it was in the DOM: inside the chip's root, so Tab still moves
+// from the chip into its buttons, focus and pointer boundaries still see one
+// element, and the editor still knows a press on the bar is the bar's
+// (widgets.ts, ignoreEvent).
+
+const SHOW_AFTER_MS = 350
+// Long enough to cross the gap between the chip and the bar.
+const HIDE_AFTER_MS = 150
+const GAP_PX = 6
+
+/** Places the bar above the chip's first line box (below it when there is
+ *  no room above), inside the viewport. */
+function place(chip: HTMLElement, bar: HTMLElement): void {
+  const line = chip.getClientRects()[0] ?? chip.getBoundingClientRect()
+  const b = bar.getBoundingClientRect()
+  const above = line.top - b.height - GAP_PX
+  const top = above >= GAP_PX ? above : line.bottom + GAP_PX
+  const left = Math.max(GAP_PX, Math.min(line.left, window.innerWidth - b.width - GAP_PX))
+  bar.style.top = `${Math.round(top)}px`
+  bar.style.left = `${Math.round(left)}px`
+}
+
+/** Whether the bar is open, and the handlers on the chip's root that open
+ *  and close it. A pointer leaving closes it only with no focus inside. */
+function useBar(
+  root: RefObject<HTMLElement | null>,
+  chip: RefObject<HTMLElement | null>,
+  bar: RefObject<HTMLElement | null>,
+) {
+  const [open, setOpen] = useState(false)
+  const timer = useRef<number | undefined>(undefined)
+  const after = (ms: number, fn: () => void) => {
+    window.clearTimeout(timer.current)
+    timer.current = window.setTimeout(fn, ms)
+  }
+  const focusInside = () => root.current?.contains(document.activeElement) ?? false
+
+  useEffect(() => () => window.clearTimeout(timer.current), [])
+
+  useLayoutEffect(() => {
+    const el = bar.current
+    const anchor = chip.current
+    if (!open || !el || !anchor) return
+    // Not in every DOM (jsdom has no popovers): there the class alone shows it.
+    const popover = typeof el.showPopover === 'function'
+    if (popover && !el.matches(':popover-open')) el.showPopover()
+    const follow = () => place(anchor, el)
+    follow()
+    window.addEventListener('scroll', follow, true)
+    window.addEventListener('resize', follow)
+    return () => {
+      window.removeEventListener('scroll', follow, true)
+      window.removeEventListener('resize', follow)
+      if (popover && el.matches(':popover-open')) el.hidePopover()
+    }
+  }, [open, bar, chip])
+
+  return {
+    open,
+    close: () => {
+      window.clearTimeout(timer.current)
+      setOpen(false)
+    },
+    handlers: {
+      onPointerEnter: (e: PointerEvent) => {
+        if (e.pointerType !== 'touch') after(SHOW_AFTER_MS, () => setOpen(true))
+      },
+      onPointerLeave: () => {
+        after(HIDE_AFTER_MS, () => {
+          if (!focusInside()) setOpen(false)
+        })
+      },
+      onFocus: () => {
+        window.clearTimeout(timer.current)
+        setOpen(true)
+      },
+      onBlur: (e: FocusEvent) => {
+        if (!root.current?.contains(e.relatedTarget as Node | null)) {
+          window.clearTimeout(timer.current)
+          setOpen(false)
+        }
+      },
+    },
+  }
+}
 
 const GLYPH: Record<RefKind, string> = { task: '✓', note: '◆', tag: '#', user: '@' }
 
@@ -126,6 +216,14 @@ function Chip({
   editing: boolean
 }) {
   const { t } = useTranslation()
+  const rootRef = useRef<HTMLSpanElement>(null)
+  const barRef = useRef<HTMLSpanElement>(null)
+  // The chip is a link or a span; the bar anchors on whichever is mounted.
+  const anchorRef = useRef<HTMLElement | null>(null)
+  const setAnchor = (el: HTMLElement | null) => {
+    anchorRef.current = el
+  }
+  const bar = useBar(rootRef, anchorRef, barRef)
 
   const cls =
     'chip md-prefix-chip eref__chip' +
@@ -171,24 +269,33 @@ function Chip({
   const route = target.kind === 'user' ? null : target.route
 
   return (
-    <span className="eref" data-entity-ref-root="">
+    <span className="eref" data-entity-ref-root="" ref={rootRef} {...bar.handlers}>
       {route && !editing ? (
-        <a className={cls} title={title} href={route} data-entity-route={route} {...markAttrs}>
+        <a ref={setAnchor} className={cls} title={title} href={route} data-entity-route={route} {...markAttrs}>
           {body}
         </a>
       ) : (
-        <span className={cls} title={title} tabIndex={target.kind === 'user' ? 0 : -1} {...markAttrs}>
+        <span ref={setAnchor} className={cls} title={title} tabIndex={target.kind === 'user' ? 0 : -1} {...markAttrs}>
           {body}
         </span>
       )}
-      <span className="eref__bar" role="toolbar" aria-label={t('eref.actions')}>
+      <span
+        ref={barRef}
+        popover="manual"
+        className={bar.open ? 'eref__bar eref__bar--open' : 'eref__bar'}
+        role="toolbar"
+        aria-label={t('eref.actions')}
+      >
         {(target.kind === 'task' || target.kind === 'note') && (
           <button
             type="button"
             className="btn--ghost btn--sm eref__btn"
             aria-label={t('common.peek')}
             title={t('common.peek')}
-            onClick={() => openEntity({ kind: target.kind, id: target.id })}
+            onClick={() => {
+              bar.close()
+              openEntity({ kind: target.kind, id: target.id })
+            }}
           >
             <span aria-hidden="true">👁</span>
           </button>

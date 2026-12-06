@@ -196,11 +196,67 @@ describe('the bar', () => {
       i18n.t('tasks.pin'),
       'Copy the reference',
     ])
-    // Document order is tab order: chip, then the bar's controls. The bar is
-    // shown by :focus-within, so focusing the chip is what opens it.
+    // Document order is tab order: chip, then the bar's controls. The bar
+    // opens on focus inside the chip, so focusing the chip is what opens it.
     const focusables = Array.from(host.querySelectorAll('a, button'))
     expect(focusables[0].classList.contains('eref__chip')).toBe(true)
     expect(controls.every((b) => (b as HTMLElement).tabIndex !== -1)).toBe(true)
+  })
+
+  it('opens on focus inside the chip and closes when focus leaves it', async () => {
+    await render(
+      <>
+        <EntityRef code="91cf6aaa" written="@91cf6aaa" />
+        <button type="button" id="elsewhere">
+          elsewhere
+        </button>
+      </>,
+    )
+    const bar = host.querySelector('[role="toolbar"]') as HTMLElement
+    expect(bar.getAttribute('popover')).toBe('manual')
+    expect(bar.classList.contains('eref__bar--open')).toBe(false)
+    act(() => (host.querySelector('.eref__chip') as HTMLElement).focus())
+    expect(bar.classList.contains('eref__bar--open')).toBe(true)
+    act(() => (bar.querySelector('button') as HTMLElement).focus())
+    expect(bar.classList.contains('eref__bar--open')).toBe(true)
+    act(() => (host.querySelector('#elsewhere') as HTMLElement).focus())
+    expect(bar.classList.contains('eref__bar--open')).toBe(false)
+  })
+
+  it('opens after a short hover and closes when the pointer leaves', async () => {
+    vi.useFakeTimers()
+    try {
+      await render(<EntityRef code="91cf6aaa" written="@91cf6aaa" />)
+      const root = host.querySelector('.eref') as HTMLElement
+      const bar = host.querySelector('[role="toolbar"]') as HTMLElement
+      act(() => {
+        root.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }))
+      })
+      expect(bar.classList.contains('eref__bar--open')).toBe(false)
+      act(() => vi.advanceTimersByTime(400))
+      expect(bar.classList.contains('eref__bar--open')).toBe(true)
+      act(() => {
+        root.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, pointerType: 'mouse' }))
+      })
+      act(() => vi.advanceTimersByTime(200))
+      expect(bar.classList.contains('eref__bar--open')).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('the eye closes the bar as it opens the dialog', async () => {
+    const opened: unknown[] = []
+    setOpener((t) => opened.push(t))
+    await render(<EntityRef code="91cf6aaa" written="@91cf6aaa" />)
+    const bar = host.querySelector('[role="toolbar"]') as HTMLElement
+    const eye = bar.querySelector(`button[aria-label="${i18n.t('common.peek')}"]`) as HTMLButtonElement
+    act(() => eye.focus())
+    expect(bar.classList.contains('eref__bar--open')).toBe(true)
+    act(() => eye.click())
+    expect(opened).toEqual([{ kind: 'task', id: TASK_ID }])
+    expect(bar.classList.contains('eref__bar--open')).toBe(false)
+    setOpener(null)
   })
 
   it('pins the task it names', async () => {
