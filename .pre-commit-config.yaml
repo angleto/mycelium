@@ -8,6 +8,15 @@
 # These are `local` / `language: system` hooks on purpose: they invoke
 # the project's uv-pinned ruff, so the version that formats here is byte
 # identical to the version CI checks with — no pre-commit-vs-uv skew.
+#
+# The commit-msg hook (activate it with `uv run pre-commit install`, which since this change installs
+# both types) refuses a message that does not say whether the change is a feature, an improvement
+# or a correction. The reason is measurement: how much of the work is rework, how old a defect was
+# when it was found and which stage let it through can be read from the history only if every
+# commit declared it. `scripts/commit_intent.py` says what it accepts.
+default_install_hook_types: [pre-commit, commit-msg]
+default_stages: [pre-commit]
+
 repos:
   - repo: local
     hooks:
@@ -23,3 +32,8 @@ repos:
         language: system
         types_or: [python, pyi]
         require_serial: true
+      - id: commit-intent
+        name: every commit says whether it is a feature, an improvement or a correction
+        entry: python3 scripts/commit_intent.py --message
+        language: system
+        stages: [commit-msg]
