@@ -166,8 +166,8 @@ visible *underneath* the source while you edit it, because writing either of
 them blind is not writing them.
 
 A GFM table is a grid you write in (ADR-0098). Its lines stay in the editor,
-drawn as columns with the header on top and the delimiter row folded away, and
-you click into a cell and type, with bold, links, formulas and `@` references
+drawn as aligned columns with the header on top and the delimiter row folded
+away, a long cell wrapping inside its column, and you click into a cell and type, with bold, links, formulas and `@` references
 drawn in the cell as in a paragraph. A keystroke changes the cell you are in
 and nothing else: the pipes, the line breaks between rows and the delimiter row
 cannot be deleted, a `|` you type becomes `\|` (the only way a cell holds
@@ -218,8 +218,8 @@ Honest limits, so you do not have to find them by trial:
   delimiter row included, for as long as it lasts: what you select is then
   what you delete or copy. With the caret in a cell, or a selection inside one
   cell, the table stays a grid.
-- **A table wider than the page wraps its rows** instead of scrolling sideways
-  in its own box. A table inside a blockquote or a list item is not drawn as a
+- **A table wider than the page does not scroll sideways**: its columns share
+  the width, and a long cell wraps inside its column. A table inside a blockquote or a list item is not drawn as a
   grid and stays markdown.
 - **An inline formula `$ … $` is typeset in place**, also when it wraps across
   a line break, and shows its TeX while the caret is in it.

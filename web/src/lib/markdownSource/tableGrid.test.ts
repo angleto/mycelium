@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { EditorSelection, EditorState } from '@codemirror/state'
 import { EditorView, runScopeHandlers } from '@codemirror/view'
 import { forceParsing } from '@codemirror/language'
@@ -15,6 +15,20 @@ import { cellText, gridsOf, rowOf } from './tableGrid'
 // trailing spaces included.
 
 const views: EditorView[] = []
+
+// jsdom has no layout and no `Range.getClientRects`, which CodeMirror's
+// `coordsAtPos` calls: Up and Down ask it whether the caret is on the first or
+// the last line of a wrapped cell. An empty list is what a browser returns for
+// a range with nothing laid out, and it makes every cell one line tall here.
+const hadRangeRects = 'getClientRects' in Range.prototype
+beforeAll(() => {
+  if (!hadRangeRects) {
+    Range.prototype.getClientRects = () => document.createElement('i').getClientRects()
+  }
+})
+afterAll(() => {
+  if (!hadRangeRects) delete (Range.prototype as { getClientRects?: unknown }).getClientRects
+})
 
 function open(src: string, mode: MarkdownMode = 'visual'): EditorView {
   const view = new EditorView({
@@ -277,6 +291,48 @@ describe('a link in a cell', () => {
     expect(view.state.sliceDoc()).toBe(src)
     expect(rowTexts(view)).toHaveLength(2)
     open_.mockRestore()
+  })
+})
+
+// The columns line up because every row of a table carries the same grid
+// template and each cell and rule is placed in its track by number. jsdom
+// lays nothing out, so these assert the template and the placement; the
+// geometry the browser draws is measured by e2e/table-grid.spec.ts.
+describe('every row of a table is laid out on one column template', () => {
+  const LONG = 'x'.repeat(300)
+  const SRC = `| a | bb |\n|---|---|\n| ${LONG} | c |\n| d |\n\nfine\n`
+
+  function trackOf(el: Element): string {
+    return (el as HTMLElement).style.gridColumn
+  }
+
+  it('writes the same template on every row, a share per column capped at 40', () => {
+    const view = open(SRC)
+    view.dispatch({ selection: { anchor: SRC.length } })
+    const rows = Array.from(view.contentDOM.querySelectorAll<HTMLElement>('.cm-md-trow'))
+    expect(rows).toHaveLength(3)
+    const templates = rows.map((r) => r.style.gridTemplateColumns)
+    expect(new Set(templates).size).toBe(1)
+    expect(templates[0]).toBe('1px minmax(0,40fr) 1px minmax(0,3fr) 1px')
+  })
+
+  it('puts each cell and each rule in its own track, a short row included', () => {
+    const view = open(SRC)
+    view.dispatch({ selection: { anchor: SRC.length } })
+    const rows = Array.from(view.contentDOM.querySelectorAll('.cm-md-trow'))
+    const cells = rows.map((r) => Array.from(r.querySelectorAll('.cm-md-tcell')).map(trackOf))
+    expect(cells).toEqual([['2', '4'], ['2', '4'], ['2']])
+    const rules = rows.map((r) => Array.from(r.querySelectorAll('.cm-md-tsep')).map(trackOf))
+    expect(rules).toEqual([['1', '3', '5'], ['1', '3', '5'], ['1', '3']])
+  })
+
+  it('keeps the column of a cell with no characters at all', () => {
+    const src = '| a | b | c |\n|---|---|---|\n| 1 || 3 |\n\nfine\n'
+    const view = open(src)
+    view.dispatch({ selection: { anchor: src.length } })
+    const row = view.contentDOM.querySelectorAll('.cm-md-trow')[1]
+    expect(Array.from(row.querySelectorAll('.cm-md-tcell')).map(trackOf)).toEqual(['2', '4', '6'])
+    expect(view.state.sliceDoc()).toBe(src)
   })
 })
 

@@ -25,9 +25,11 @@ import { rowAlignments } from './widgets'
 // formulas, chips) and every other consumer of the editor work in a cell as
 // they work in a paragraph. What this layer adds is presentation and a guard:
 //
-//   presentation  the pipes are drawn as column rules, the delimiter row is
-//                 folded away, the cells are laid out in columns as wide as
-//                 their widest cell, and the header row is a header;
+//   presentation  each row is a CSS grid on one column template computed
+//                 for the whole table (`rowTemplate`), so the columns line up
+//                 and a long cell wraps inside its column; the pipes are the
+//                 column rules, in tracks of their own, the delimiter row is
+//                 folded away, and the header row is a header;
 //
 //   guard         a transaction filter that lets a keystroke change ONE cell
 //                 and nothing else. A change that would delete a pipe, a
@@ -75,6 +77,8 @@ export type Grid = {
   delim: { from: number; to: number }
   body: Row[]
   align: ('left' | 'center' | 'right' | null)[]
+  /** Per column, the length of its widest cell in characters, at least 3
+   *  and at most MAX_WIDTH: the column's share of the table's width. */
   widths: number[]
 }
 
@@ -135,6 +139,57 @@ function inner(state: EditorState, c: Cell): Cell {
 
 const MAX_WIDTH = 40
 
+/**
+ * The column template every row of a table is laid out on.
+ *
+ * A row is its own line, so the rows cannot size their columns together the
+ * way a `<table>` does: each line would size its tracks from its own cells and
+ * no two rows would agree. The tracks are therefore computed once per table
+ * from the source and written identically on every row, which is what lines
+ * the columns up, whatever a cell holds or how it wraps.
+ *
+ * The tracks alternate: a 1px track for a pipe, drawn as the column rule, then
+ * a track for a cell, and so on, with a pipe track at each edge. The pipes are
+ * grid items like the cells, so each sits where it is drawn: CodeMirror maps a
+ * click to a position by scanning the line's children by their rectangles in
+ * document order, and a pipe anywhere else than between its two cells sends
+ * that scan to the wrong cell (measured: a pipe taken out of flow put a click
+ * on the middle of the third column into the fourth).
+ *
+ * A cell's share is its column's widest cell in characters, capped at
+ * MAX_WIDTH so one long column does not take the whole width; `minmax(0, …)`
+ * lets a track shrink below its text so a long cell wraps inside its column
+ * instead of widening it. The row is as wide as the sum of the shares, plus
+ * the cells' padding (`--md-tcell-pad` in theme.ts) and the rules, and never
+ * wider than the editor: a short table keeps its natural width, a long one
+ * fills the line and its cells wrap.
+ *
+ * Measured on note faa54adc: with the layout this replaces, an inline block
+ * per cell at least as wide as its column, a row whose columns summed past the
+ * editor's width wrapped between cells, and in its four-column table every
+ * cell landed on a line of its own at the same x.
+ */
+function rowTemplate(g: Grid): string {
+  const cols = g.widths.map((w) => `1px minmax(0,${w}fr)`).join(' ')
+  const sum = g.widths.reduce((a, b) => a + b, 0)
+  const n = g.widths.length
+  return (
+    `grid-template-columns:${cols} 1px;` +
+    `max-width:calc(${sum}ch + ${n} * var(--md-tcell-pad) + ${n + 1}px)`
+  )
+}
+
+/** The grid track of the Nth cell of a row, counted from 0. */
+function cellTrack(i: number): number {
+  return 2 * i + 2
+}
+
+/** The grid track of a pipe: the rule before the first cell that starts
+ *  after it. */
+function pipeTrack(row: Row, p: number): number {
+  return 2 * row.cells.filter((c) => c.to <= p).length + 1
+}
+
 /** Every table of the document, cut into rows and cells. */
 export function gridsOf(state: EditorState): Grid[] {
   const out: Grid[] = []
@@ -191,18 +246,22 @@ export function cellAt(
 
 // ----------------------------------------------------------- presentation
 
+/** What a pipe is replaced with: the column rule, in its own 1px track of
+ *  the row's grid (`rowTemplate`), as tall as the row however many lines its
+ *  cells wrap to. A widget, so the pipe is atomic for the caret. */
 class RuleWidget extends WidgetType {
-  readonly edge: boolean
-  constructor(edge: boolean) {
+  readonly track: number
+  constructor(track: number) {
     super()
-    this.edge = edge
+    this.track = track
   }
   eq(other: WidgetType): boolean {
-    return other instanceof RuleWidget && other.edge === this.edge
+    return other instanceof RuleWidget && other.track === this.track
   }
   toDOM(): HTMLElement {
     const span = document.createElement('span')
-    span.className = this.edge ? 'cm-md-tsep cm-md-tsep--edge' : 'cm-md-tsep'
+    span.className = 'cm-md-tsep'
+    span.style.gridColumn = String(this.track)
     span.setAttribute('aria-hidden', 'true')
     return span
   }
@@ -211,8 +270,29 @@ class RuleWidget extends WidgetType {
   }
 }
 
-const RULE = new RuleWidget(false)
-const EDGE = new RuleWidget(true)
+/** A cell with no characters between its pipes (`||`): nothing to mark, so a
+ *  widget holds its column. */
+class EmptyCell extends WidgetType {
+  readonly cls: string
+  readonly style: string
+  constructor(cls: string, style: string) {
+    super()
+    this.cls = cls
+    this.style = style
+  }
+  eq(other: WidgetType): boolean {
+    return other instanceof EmptyCell && other.cls === this.cls && other.style === this.style
+  }
+  toDOM(): HTMLElement {
+    const span = document.createElement('span')
+    span.className = this.cls
+    span.setAttribute('style', this.style)
+    return span
+  }
+  ignoreEvent(): boolean {
+    return false
+  }
+}
 
 /** `grids`: every table of the document. `drawn`: the ones shown as a grid
  *  now, which are the ones the guard keeps. */
@@ -239,19 +319,22 @@ function build(state: EditorState, previous?: Grid[]): Built {
   const hidden = Decoration.replace({})
   for (const g of drawn) {
     const rows = [g.header, ...g.body]
+    const template = rowTemplate(g)
     rows.forEach((row, r) => {
       const classes = ['cm-md-trow']
       if (r === 0) classes.push('cm-md-trow--head')
       if (r === rows.length - 1) classes.push('cm-md-trow--last')
-      deco.push(Decoration.line({ class: classes.join(' ') }).range(row.from))
+      deco.push(
+        Decoration.line({ class: classes.join(' '), attributes: { style: template } }).range(
+          row.from,
+        ),
+      )
       for (const o of row.outside) {
         deco.push(hidden.range(o.from, o.to))
         atomic.push(hidden.range(o.from, o.to))
       }
-      const first = row.pipes[0]
-      const last = row.pipes[row.pipes.length - 1]
       for (const p of row.pipes) {
-        const rule = Decoration.replace({ widget: p === first || p === last ? EDGE : RULE })
+        const rule = Decoration.replace({ widget: new RuleWidget(pipeTrack(row, p)) })
         deco.push(rule.range(p, p + 1))
         atomic.push(rule.range(p, p + 1))
       }
@@ -264,16 +347,19 @@ function build(state: EditorState, previous?: Grid[]): Built {
           if (!overlaps(revealed, at, at + 2)) deco.push(hidden.range(at, at + 1))
         }
       }
+      // Each cell, as each rule, is placed in its track by number, so a row
+      // with fewer cells than the table, or anything else the line holds,
+      // cannot shift it into another column.
       row.cells.forEach((c, i) => {
-        if (c.to <= c.from) return
         const a = g.align[i]
-        const style = `min-width:${(g.widths[i] ?? 3) + 1}ch${a ? `;text-align:${a}` : ''}`
-        deco.push(
-          Decoration.mark({
-            class: r === 0 ? 'cm-md-tcell cm-md-th' : 'cm-md-tcell',
-            attributes: { style },
-          }).range(c.from, c.to),
-        )
+        const style = `grid-column:${cellTrack(i)}${a ? `;text-align:${a}` : ''}`
+        const cls = r === 0 ? 'cm-md-tcell cm-md-th' : 'cm-md-tcell'
+        if (c.to <= c.from) {
+          // `||`: a cell with no characters at all still holds its column.
+          deco.push(Decoration.widget({ widget: new EmptyCell(cls, style), side: 1 }).range(c.from))
+          return
+        }
+        deco.push(Decoration.mark({ class: cls, attributes: { style } }).range(c.from, c.to))
       })
     })
     // The delimiter row says how the columns align; drawn, that is the
@@ -435,8 +521,16 @@ function verticalMove(dir: 1 | -1) {
     const where = cellAt(grids(view), sel.head)
     if (!where) return false
     const { grid, row, col } = where
+    const t = inner(view.state, where.cell)
+    // A cell that wraps is several lines tall: Up and Down go through its
+    // lines first, as in a paragraph, and leave the cell from its first or
+    // its last one.
+    const here = view.coordsAtPos(sel.head)
+    const edge = view.coordsAtPos(dir < 0 ? t.from : t.to)
+    const inside = here && edge && (dir < 0 ? here.top > edge.top + 1 : here.bottom < edge.bottom - 1)
+    if (inside) return false
     const rows = [grid.header, ...grid.body]
-    const offset = Math.max(0, sel.head - inner(view.state, where.cell).from)
+    const offset = Math.max(0, sel.head - t.from)
     const next = row + dir
     if (next >= 0 && next < rows.length) {
       caretIn(view, rows[next], col, offset)
