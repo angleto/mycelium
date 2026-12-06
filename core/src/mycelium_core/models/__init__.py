@@ -168,6 +168,7 @@ from mycelium_core.models.precomputed_suggestion import PrecomputedSuggestion
 from mycelium_core.models.project_profile import ProjectProfile
 from mycelium_core.models.proposal_check import ProposalCheck
 from mycelium_core.models.push_subscription import PushSubscription
+from mycelium_core.models.reference_migration_ledger import ReferenceMigrationLedger
 from mycelium_core.models.schedule import Schedule
 from mycelium_core.models.sdi_mandate import SdiMandate, SdiMandateStatus
 from mycelium_core.models.sdi_notification import InvoiceNotification, ReceivedInvoiceNotification
@@ -356,6 +357,7 @@ __all__ = [
     "ReceivedInvoice",
     "ReceivedInvoiceNotification",
     "RecurrenceFreq",
+    "ReferenceMigrationLedger",
     "RefreshToken",
     "RevokedToken",
     "Role",

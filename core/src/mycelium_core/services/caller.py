@@ -129,4 +129,14 @@ async def current(session: AsyncSession) -> Caller:
     return classify(row[0], row[1])
 
 
-__all__ = ["Caller", "CallerClass", "classify", "current"]
+async def actor_kind(session: AsyncSession) -> str:
+    """The actor kind this session was opened with, as written: what an act
+    that only the platform itself may do checks, since :func:`current`
+    puts ``human_direct`` in the system class too."""
+    raw = (
+        await session.execute(text("SELECT current_setting('app.current_actor_kind', true)"))
+    ).scalar_one()
+    return str(raw or "")
+
+
+__all__ = ["Caller", "CallerClass", "actor_kind", "classify", "current"]

@@ -202,8 +202,9 @@ async def _log_annotation_revision(
     changed_fields: list[str],
     channel: str = "api",
     restored_from: uuid.UUID | None = None,
-) -> None:
+) -> uuid.UUID:
     """Recovery-history entry for a comment mutation (migration 0090).
+    Returns the revision the entry went to.
 
     Reads the row back so the snapshot reflects the POST-update state --
     the Core UPDATE inside ``optimistic_update`` bypasses the ORM
@@ -222,7 +223,7 @@ async def _log_annotation_revision(
         include_deleted=True,
         include_ineffective_note=True,
     )
-    await _revisions.append(
+    appended = await _revisions.append(
         session,
         org_id=org_id,
         entity_kind=_revisions.ENTITY_KIND_ANNOTATION,
@@ -236,6 +237,7 @@ async def _log_annotation_revision(
         edit_session_id=None,
         restored_from=restored_from,
     )
+    return appended.revision_id
 
 
 async def _require_author_or_admin(
@@ -768,6 +770,67 @@ async def edit(
         changed_fields=["body"],
     )
     return new_version
+
+
+SYSTEM_REWRITABLE = frozenset(
+    {"body", "proposed_text", "anchor_quote", "anchor_prefix", "anchor_suffix", "original_text"}
+)
+
+
+async def rewrite_by_system(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    annotation_id: uuid.UUID,
+    expected_version: int,
+    values: dict[str, str | None],
+) -> tuple[int, uuid.UUID]:
+    """Rewrite the text of an annotation on the platform's own account: a
+    migration of the markdown every body carries (task 17013870), not an
+    edit of what its author said.
+
+    Unlike :func:`edit` it does not stamp ``edited_at`` (the comment did
+    not change in what it says, and the badge would mark every comment of
+    a workspace at once) and it has no author gate, because no person is
+    acting: the session must have been opened with ``actor_kind="system"``,
+    and any other caller is refused. The new version is a sealed revision
+    on the ``system`` channel. Returns the new version and that revision."""
+    if (await caller_svc.actor_kind(session)) != "system":
+        raise ForbiddenError(MessageCode.ANNOTATION_FORBIDDEN)
+    if not values or set(values) - SYSTEM_REWRITABLE:
+        raise DomainError(MessageCode.DOMAIN_ERROR)
+    await require_role(session, org_id, actor_id, Role.member)
+    await _get(
+        session,
+        org_id=org_id,
+        annotation_id=annotation_id,
+        include_deleted=True,
+        include_ineffective_note=True,
+    )
+    new_version = await optimistic_update(
+        session, Annotation, pk=annotation_id, expected_version=expected_version, values=values
+    )
+    await audit.log(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        entity="annotation",
+        entity_id=annotation_id,
+        action="rewrite",
+        diff={"fields": sorted(values)},
+    )
+    revision = await _log_annotation_revision(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        annotation_id=annotation_id,
+        version_from=expected_version,
+        version_to=new_version,
+        changed_fields=sorted(values),
+        channel="system",
+    )
+    return new_version, revision
 
 
 async def apply_patch_to_body(
