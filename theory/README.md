@@ -98,3 +98,37 @@ database before the fix: both edges committed. Now an addition takes a
 transaction-scoped lock on its workspace's graph before reading it, so the
 second one waits for the first to commit, sees its edge and is refused.
 Removal takes no lock, because `DEL_KEEPS` needs none.
+
+## Slice 3: readiness and progress (`Ready.sym`)
+
+The rule is `services/readiness.py:43-85`: an incoming dependency from p
+holds a task back when p is not soft-deleted and, for FS, p is not finished,
+or, for SS, p has not started (no `actual_start`, in its initial state, not
+finished). FF and SF never hold a start back.
+
+| claim | theorem |
+|---|---|
+| closing, starting or deleting a predecessor never holds a ready task back | `PROGRESS_KEEPS_READY` |
+| reopening a predecessor, or restoring a deleted one that is not finished, holds its FS successor back again, whatever the successor's own state | `REOPEN_HOLDS_BACK` |
+| in a finite acyclic graph every open task waits, directly or through others, on an open task that nothing holds back | `PROGRESS` |
+| so, with the graph of FS and SS dependencies, some work can always start: there is no deadlock | `NO_DEADLOCK` |
+
+`NO_DEADLOCK` rests on acyclicity, which `Deps.sym` proves for every
+reachable graph, and on finiteness, which a workspace has. It says that a
+task can start, not that it can finish: that needs every state of its
+workflow to reach a terminal one, which `create_workflow` and
+`update_workflow` do not check (`services/workflow.py:279`, `:466` check
+only that there is one initial state).
+
+What the model shows the rule does not look at:
+
+- an archived predecessor holds back like any other: archiving is not in
+  the rule;
+- the successor's own state: a task already started reads as blocked when a
+  predecessor is reopened, or when it was started while held back, since
+  `set_state` does not consult readiness.
+
+Measured in production on 2026-12-06, read-only, 2 workspaces, 243
+dependencies, 73 open tasks held back by an open FS predecessor: 0 workflow
+states without a path to a terminal state, 0 tasks held back by an archived
+predecessor, 3 tasks already past their initial state and held back.

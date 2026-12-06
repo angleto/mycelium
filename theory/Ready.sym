@@ -1,0 +1,324 @@
+-- Readiness: when a dependency holds a task back, and whether work can
+-- always go on.
+--
+-- The rule (services/readiness.py, holds_back and held_back): an incoming
+-- dependency from p holds a task back when p is not soft-deleted and
+--   FS: p is not in a terminal state;
+--   SS: p has not started: no actual_start, in its workflow's initial
+--       state, and not terminal;
+--   FF, SF: never (they constrain finishing, not starting).
+-- A task is ready when no incoming dependency holds it back.
+--
+-- The state of each predecessor is read through functions: dl p (soft
+-- deleted), tm p (in a terminal state), st p (has an actual_start), iq p
+-- (in its workflow's initial state). FS and SS are the dependencies of each
+-- type, as relations from predecessor to successor.
+
+import Deps
+
+-- A task's being held back, written out in each statement rather than
+-- defined (see Deps.sym on edee8027):
+--   ?p. ~dl p /\ ((FS p t /\ ~tm p) \/ (SS p t /\ ~st p /\ iq p /\ ~tm p))
+
+-- Nothing that makes no predecessor less finished can hold a ready task
+-- back: closing a predecessor (tm grows), starting one (st grows, or it
+-- leaves the initial state), deleting one (dl grows). The two hypotheses
+-- say exactly that, one per type.
+theorem PROGRESS_KEEPS_READY : !FS SS dl dl2 tm tm2 st st2 iq iq2. !t:num. (!p:num. (~dl2 p /\ ~tm2 p) ==> (~dl p /\ ~tm p)) ==> (!p. (~dl2 p /\ ~st2 p /\ iq2 p /\ ~tm2 p) ==> (~dl p /\ ~st p /\ iq p /\ ~tm p)) ==> ~(?p. ~dl p /\ ((FS p t /\ ~tm p) \/ (SS p t /\ ~st p /\ iq p /\ ~tm p))) ==> ~(?p. ~dl2 p /\ ((FS p t /\ ~tm2 p) \/ (SS p t /\ ~st2 p /\ iq2 p /\ ~tm2 p)))
+proof
+  fix FS SS dl dl2 tm tm2 st st2 iq iq2
+  fix t
+  assume h1 h2 hr
+  cases hc : (?p. ~dl2 p /\ ((FS p t /\ ~tm2 p) \/ (SS p t /\ ~st2 p /\ iq2 p /\ ~tm2 p)))
+  case neg:
+    by exact hc
+  case pos:
+    obtain p hp from hc
+    have i1 : (~dl2 p /\ ~tm2 p) ==> (~dl p /\ ~tm p) by apply h1
+    have i2 : (~dl2 p /\ ~st2 p /\ iq2 p /\ ~tm2 p) ==> (~dl p /\ ~st p /\ iq p /\ ~tm p) by apply h2
+    have hold : ?q. ~dl q /\ ((FS q t /\ ~tm q) \/ (SS q t /\ ~st q /\ iq q /\ ~tm q))
+    proof
+      witness p
+      by lra from hp, i1, i2
+    qed
+    by lra from hold, hr
+  end
+qed
+
+-- Reopening a finished predecessor holds its FS successor back again,
+-- whatever the successor's own state: the rule reads only the predecessor,
+-- so a successor already started or in a checking station reads as blocked
+-- once more. The same holds of restoring a deleted predecessor that is not
+-- finished (dl p becomes false).
+theorem REOPEN_HOLDS_BACK : !FS SS dl tm st iq. !p:num. !t:num. FS p t ==> ~dl p ==> ~tm p ==> (?q. ~dl q /\ ((FS q t /\ ~tm q) \/ (SS q t /\ ~st q /\ iq q /\ ~tm q)))
+proof
+  fix FS SS dl tm st iq
+  fix p t
+  assume hf hd ht
+  witness p
+  by lra from hf, hd, ht
+qed
+
+define MEM : num -> nlist -> bool
+  MEM x NNIL = F
+  MEM x (NCONS y ys) = (x = y \/ MEM x ys)
+end
+
+-- Progress. In an acyclic graph whose open predecessors are finitely many
+-- (all among ns), every open task t waits, directly or through others, on
+-- an open task r none of whose predecessors is open: r can be started now,
+-- and t is reached from r. opn is "open": not deleted and not finished.
+theorem PROGRESS : !ns E opn t. (!z zs x. ~WALK E (NCONS z zs) x x) ==> (!u v. E u v ==> opn u ==> MEM u ns) ==> opn t ==> ?r. opn r /\ (!p. E p r ==> ~opn p) /\ (?l. WALK E l r t)
+proof
+  fix ns
+  induction ns using NLIST_INDUCT
+  case 1:
+    fix E opn t
+    assume hA hM ht
+    witness t
+    split
+    case left:
+      by exact ht
+    case right:
+      split
+      case left:
+        fix p
+        assume hp
+        have hm : E p t ==> opn p ==> MEM p NNIL by apply hM
+        have hf : ~MEM p NNIL by simp [MEM]
+        by lra from hm, hp, hf
+      case right:
+        witness NNIL
+        by rewrite WALK
+      end
+    end
+  case 2 x xs ih:
+    fix E opn t
+    assume hA hM ht
+    have hex : ?K:num -> num -> bool. !u v. K u v = (E u v /\ ~(u = x))
+    proof
+      witness (\u:num. \v:num. E u v /\ ~(u = x))
+      fix u v
+      by simp
+    qed
+    obtain K hK from hex
+    have hsub : !u v. K u v ==> E u v
+    proof
+      fix u v
+      have e : K u v = (E u v /\ ~(u = x)) by apply hK
+      rewrite e
+      by auto
+    qed
+    have hAK : !z zs y. ~WALK K (NCONS z zs) y y
+    proof
+      have hk : (!u v. K u v ==> E u v) ==> (!z zs y. ~WALK E (NCONS z zs) y y) ==> (!z zs y. ~WALK K (NCONS z zs) y y) by apply DEL_KEEPS
+      by lra from hk, hsub, hA
+    qed
+    have hMK : !u v. K u v ==> opn u ==> MEM u xs
+    proof
+      fix u v
+      assume hk ho
+      have e : K u v = (E u v /\ ~(u = x)) by apply hK
+      have hki : K u v ==> (E u v /\ ~(u = x))
+      proof
+        rewrite e
+        by auto
+      qed
+      have hkv : E u v /\ ~(u = x) by auto from hki, hk
+      have hm : E u v ==> opn u ==> MEM u (NCONS x xs) by apply hM
+      have em : MEM u (NCONS x xs) = (u = x \/ MEM u xs) by rewrite MEM
+      have hmm : MEM u (NCONS x xs) by auto from hm, hkv, ho
+      have hoi : MEM u (NCONS x xs) ==> (u = x \/ MEM u xs)
+      proof
+        rewrite em
+        by auto
+      qed
+      have hor : u = x \/ MEM u xs by auto from hoi, hmm
+      by lra from hor, hkv
+    qed
+    -- Every walk in K is a walk in E.
+    have hlift : !l a b. WALK K l a b ==> WALK E l a b
+    proof
+      fix l a b
+      have hk : (!u v. K u v ==> E u v) ==> WALK K l a b ==> WALK E l a b by apply WALK_MONO
+      by auto from hk, hsub
+    qed
+    -- A task with no open K-predecessor whose only possible open
+    -- E-predecessor is x.
+    have hready : !r. (!p. K p r ==> ~opn p) ==> ~(E x r /\ opn x) ==> (!p. E p r ==> ~opn p)
+    proof
+      fix r
+      assume hk hx
+      fix p
+      assume hp
+      cases hpx : p = x
+      case pos:
+        have e : (E p r /\ opn p) = (E x r /\ opn x) by rewrite hpx
+        by lra from e, hx, hp
+      case neg:
+        have e : K p r = (E p r /\ ~(p = x)) by apply hK
+        have hkp : K p r ==> ~opn p by apply hk
+        by lra from e, hp, hpx, hkp
+      end
+    qed
+    have h1 : (!z zs y. ~WALK K (NCONS z zs) y y) ==> (!u v. K u v ==> opn u ==> MEM u xs) ==> opn t ==> ?r. opn r /\ (!p. K p r ==> ~opn p) /\ (?l. WALK K l r t) by apply ih
+    have hr1 : ?r. opn r /\ (!p. K p r ==> ~opn p) /\ (?l. WALK K l r t) by auto from h1, hAK, hMK, ht
+    obtain r hr from hr1
+    have hro : opn r by auto from hr
+    have hrk : !p. K p r ==> ~opn p by auto from hr
+    have hrw : ?l. WALK K l r t by auto from hr
+    obtain l hl from hrw
+    have hlk : WALK K l r t ==> WALK E l r t by apply hlift
+    have hlE : WALK E l r t by auto from hlk, hl
+    cases hxr : E x r /\ opn x
+    case neg:
+      witness r
+      have hre : !p. E p r ==> ~opn p
+      proof
+        have hk : (!p. K p r ==> ~opn p) ==> ~(E x r /\ opn x) ==> (!p. E p r ==> ~opn p) by apply hready
+        by lra from hk, hrk, hxr
+      qed
+      split
+      case left:
+        by exact hro
+      case right:
+        split
+        case left:
+          by exact hre
+        case right:
+          witness l
+          by exact hlE
+        end
+      end
+    case pos:
+      have hxo : opn x by auto from hxr
+      have hex2 : E x r by auto from hxr
+      have h2 : (!z zs y. ~WALK K (NCONS z zs) y y) ==> (!u v. K u v ==> opn u ==> MEM u xs) ==> opn x ==> ?r. opn r /\ (!p. K p r ==> ~opn p) /\ (?l. WALK K l r x) by apply ih
+      have hr2 : ?r. opn r /\ (!p. K p r ==> ~opn p) /\ (?l. WALK K l r x) by auto from h2, hAK, hMK, hxo
+      obtain r2 hr2b from hr2
+      have hr2o : opn r2 by auto from hr2b
+      have hr2k : !p. K p r2 ==> ~opn p by auto from hr2b
+      have hr2w : ?l. WALK K l r2 x by auto from hr2b
+      obtain l2 hl2 from hr2w
+      have hl2k : WALK K l2 r2 x ==> WALK E l2 r2 x by apply hlift
+      have hl2E : WALK E l2 r2 x by auto from hl2k, hl2
+      -- x is not an E-predecessor of r2: with the walk from r2 to x it
+      -- would close a cycle.
+      have hnx : ~(E x r2 /\ opn x)
+      proof
+        cases hc : E x r2
+        case neg:
+          by lra from hc
+        case pos:
+          have hcyc : WALK E (NCONS r2 l2) x x
+          proof
+            rewrite WALK
+            by auto from hc, hl2E
+          qed
+          have hn : ~WALK E (NCONS r2 l2) x x by apply hA
+          by lra from hn, hcyc
+        end
+      qed
+      have hre2 : !p. E p r2 ==> ~opn p
+      proof
+        have hk : (!p. K p r2 ==> ~opn p) ==> ~(E x r2 /\ opn x) ==> (!p. E p r2 ==> ~opn p) by apply hready
+        by lra from hk, hr2k, hnx
+      qed
+      have hxt : WALK E (NCONS r l) x t
+      proof
+        rewrite WALK
+        by auto from hex2, hlE
+      qed
+      have hj : WALK E l2 r2 x ==> WALK E (NCONS r l) x t ==> WALK E (NAPP l2 (NCONS r l)) r2 t by apply WALK_NAPP
+      witness r2
+      split
+      case left:
+        by exact hr2o
+      case right:
+        split
+        case left:
+          by exact hre2
+        case right:
+          witness NAPP l2 (NCONS r l)
+          by auto from hj, hl2E, hxt
+        end
+      end
+    end
+  end
+qed
+
+-- No deadlock. Take the dependency graph of FS and SS edges (FF and SF hold
+-- nothing back), acyclic in every reachable state (Deps.sym,
+-- EVERY_REACHABLE_ACYCLIC) and finite. Then every task that is not deleted
+-- and not finished waits on a task, possibly itself, that is not deleted,
+-- not finished and not held back by anything: some work can always start.
+theorem NO_DEADLOCK : !ns FS SS E dl tm st iq t. (!u v. E u v = (FS u v \/ SS u v)) ==> (!z zs x. ~WALK E (NCONS z zs) x x) ==> (!u v. E u v ==> ~dl u ==> ~tm u ==> MEM u ns) ==> ~dl t ==> ~tm t ==> ?r. ~dl r /\ ~tm r /\ ~(?p. ~dl p /\ ((FS p r /\ ~tm p) \/ (SS p r /\ ~st p /\ iq p /\ ~tm p))) /\ (?l. WALK E l r t)
+proof
+  fix ns FS SS E dl tm st iq t
+  assume hE hA hM hd ht
+  have hex : ?ok:num -> bool. !p. ok p = (~dl p /\ ~tm p)
+  proof
+    witness (\p:num. ~dl p /\ ~tm p)
+    fix p
+    by simp
+  qed
+  obtain ok hO from hex
+  have hMO : !u v. E u v ==> ok u ==> MEM u ns
+  proof
+    fix u v
+    assume he ho
+    have e : ok u = (~dl u /\ ~tm u) by apply hO
+    have hm : E u v ==> ~dl u ==> ~tm u ==> MEM u ns by apply hM
+    have hoi : ok u ==> (~dl u /\ ~tm u)
+    proof
+      rewrite e
+      by auto
+    qed
+    have hou : ~dl u /\ ~tm u by auto from hoi, ho
+    by auto from hm, he, hou
+  qed
+  have hot : ok t
+  proof
+    have e : ok t = (~dl t /\ ~tm t) by apply hO
+    rewrite e
+    by lra from hd, ht
+  qed
+  have hp : (!z zs x. ~WALK E (NCONS z zs) x x) ==> (!u v. E u v ==> ok u ==> MEM u ns) ==> ok t ==> ?r. ok r /\ (!p. E p r ==> ~ok p) /\ (?l. WALK E l r t) by apply PROGRESS
+  have hr : ?r. ok r /\ (!p. E p r ==> ~ok p) /\ (?l. WALK E l r t) by auto from hp, hA, hMO, hot
+  obtain r hrr from hr
+  have hro : ok r by auto from hrr
+  have hrp : !p. E p r ==> ~ok p by auto from hrr
+  have hrw : ?l. WALK E l r t by auto from hrr
+  have eo : ok r = (~dl r /\ ~tm r) by apply hO
+  have hri : ok r ==> (~dl r /\ ~tm r)
+  proof
+    rewrite eo
+    by auto
+  qed
+  have hrdt : ~dl r /\ ~tm r by auto from hri, hro
+  have hfree : ~(?p. ~dl p /\ ((FS p r /\ ~tm p) \/ (SS p r /\ ~st p /\ iq p /\ ~tm p)))
+  proof
+    cases hc : (?p. ~dl p /\ ((FS p r /\ ~tm p) \/ (SS p r /\ ~st p /\ iq p /\ ~tm p)))
+    case neg:
+      by exact hc
+    case pos:
+      obtain p hpp from hc
+      have ee : E p r = (FS p r \/ SS p r) by apply hE
+      have hep : E p r
+      proof
+        rewrite ee
+        by lra from hpp
+      qed
+      have hnp : E p r ==> ~ok p by apply hrp
+      have eop : ok p = (~dl p /\ ~tm p) by apply hO
+      have hop : ok p
+      proof
+        rewrite eop
+        by lra from hpp
+      qed
+      by lra from hnp, hep, hop
+    end
+  qed
+  witness r
+  by lra from hrdt, hfree, hrw
+qed
