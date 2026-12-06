@@ -110,7 +110,12 @@ async function assertAligned(page: Page) {
   const long = rows[1][1]
   expect(long.height).toBeGreaterThan(3 * rows[0][1].height)
   const editor = await page.locator('.rte__src .cm-content').boundingBox()
-  expect(rows[1][3].x + rows[1][3].width).toBeLessThanOrEqual(editor!.x + editor!.width + 1)
+  const right = rows[1][3].x + rows[1][3].width
+  expect(right).toBeLessThanOrEqual(editor!.x + editor!.width + 1)
+  // ...and reaches the editor's right edge, less the content padding: the
+  // reading measure caps flow text, never a table (in a note's part every
+  // table row is a line of the editor, and the cap once narrowed them all).
+  expect(right).toBeGreaterThanOrEqual(editor!.x + editor!.width - 14)
 }
 
 /** Click a cell (its middle, or its first line), press `keys`, type, and

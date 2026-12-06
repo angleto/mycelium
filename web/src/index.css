@@ -7060,9 +7060,11 @@ button.btn--danger:hover {
 .parts-editor__remove {
   margin-left: var(--sp-4);
 }
-.parts-editor__body .rte .cm-content > .cm-line {
+.parts-editor__body .rte .cm-content > .cm-line:not(.cm-md-trow):not(.cm-md-code) {
   /* Cap the reading measure on flow text only; the editor box, tables
-     and code fences stay full width. */
+     and code fences stay full width. Their rows are lines of the editor
+     too (a table row since ADR-0098), so they are named here to stay out
+     of the cap. */
   max-width: 72ch;
 }
 @media (max-width: 640px) {
