@@ -38,8 +38,8 @@ import { EntityRefWidget } from './widgets'
 // A press on the chip opens it: the source comes back with the caret at its
 // end, ready to edit, and stays open while the caret is anywhere in it or at
 // its edges; the caret leaving it closes it. The press never navigates: in
-// the editor a reference is something being written, and the chip's bar has
-// the eye (the peek dialog) and the arrow (its page) for opening it.
+// the editor a reference is something being written, and the eye in the
+// chip's bar opens it.
 
 type RefHit = { from: number; to: number; code: string; kind: RefKind | null; quiet: boolean }
 

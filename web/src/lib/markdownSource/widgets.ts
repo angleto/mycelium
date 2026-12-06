@@ -443,7 +443,7 @@ export class EntityRefWidget extends WidgetType {
     queueMicrotask(() => root.unmount())
   }
 
-  /** The bar's buttons (the eye, open, pin, copy) are the widget's own;
+  /** The bar's buttons (the eye, pin, copy) are the widget's own;
    *  every other event on the chip is the editor's, so a press on it opens
    *  its source (entityRefWidgets.ts) as a press on any construct does. */
   ignoreEvent(event: Event): boolean {

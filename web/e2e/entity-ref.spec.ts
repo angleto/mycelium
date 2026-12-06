@@ -70,6 +70,25 @@ test('the same @ reference is the same chip in a paragraph, a table cell and a c
   const dialogs = page.locator('.entity-dialog')
   await expect(dialogs).toHaveCount(1)
 
+  // On the editor's first line the bar opens over the editor's edge and
+  // its toolbar, and is still what is under the pointer: laid out inside
+  // the chip, the editor's scroller clipped it and the toolbar covered it.
+  await page.mouse.move(0, 0)
+  const firstLine = page.locator('.cm-md-entity-ref .eref').first()
+  await firstLine.locator('.eref__chip').hover()
+  const lineBar = firstLine.locator('[role="toolbar"]')
+  await expect(lineBar).toBeVisible({ timeout: 2_000 })
+  const onTop = await lineBar.evaluate((b) => {
+    const r = b.getBoundingClientRect()
+    const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+    return at !== null && b.contains(at)
+  })
+  expect(onTop).toBe(true)
+  await lineBar.getByRole('button').first().click({ timeout: 5_000 })
+  await expect(dialogs).toHaveCount(2, { timeout: 10_000 })
+  await page.keyboard.press('Escape')
+  await expect(dialogs).toHaveCount(1)
+
   // The eye opens the cited task in a second dialog, over this one; Escape
   // closes that one only, and the address follows.
   await page.mouse.move(0, 0)
