@@ -8,7 +8,9 @@ org-scoped entity. Memory is partitioned by `org_id`.
 
 - `organizations` (the tenant table; user-facing name "workspace",
   ADR-0024) `(id, name, fiscal_profile: { regime RF.., p_iva, cf,
-  structured address, rea, cassa })`
+  structured address, rea, cassa }, personal_owner_id -> users)`;
+  `personal_owner_id` set marks the owner's personal workspace: only they
+  are a member and no account-bound credential reaches it (ADR-0101)
 - `users(id, email, password_hash, ...)` (global)
 - `memberships(org_id, user_id, role[owner|admin|member|guest])`
 - `tags(id, org_id, kind[generic|client|project|memory_channel], name,

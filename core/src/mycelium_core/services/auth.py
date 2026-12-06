@@ -47,6 +47,7 @@ from mycelium_core.models.user import User
 from mycelium_core.security import create_access_token, hash_password, verify_password
 from mycelium_core.services import actors as actors_svc
 from mycelium_core.services.mailer import OutboundEmail, get_mailer
+from mycelium_core.services.memberships import list_members
 
 # Cosmetic discriminator on the raw refresh token. Lookup is by SHA-256
 # hash, so refresh tokens minted under the old "flow_rt_" brand keep
@@ -82,6 +83,9 @@ class OrgMembership:
     name: str
     role: str
     status: str
+    # The owner's personal workspace (docs/adr/0101): the switcher marks it,
+    # and an account-wide credential is not told it may act there.
+    personal: bool = False
 
 
 def _hash_token(raw: str) -> str:
@@ -228,7 +232,10 @@ async def list_user_orgs(session: AsyncSession, *, user_id: uuid.UUID) -> list[O
     Crosses the RLS boundary only via the SECURITY DEFINER
     ``list_user_organizations`` function (migration 0014)."""
     rows = await session.execute(
-        text("SELECT org_id, name, role, status FROM list_user_organizations(:u) ORDER BY name"),
+        text(
+            "SELECT org_id, name, role, status, personal "
+            "FROM list_user_organizations(:u) ORDER BY name"
+        ),
         {"u": str(user_id)},
     )
     return [
@@ -237,6 +244,7 @@ async def list_user_orgs(session: AsyncSession, *, user_id: uuid.UUID) -> list[O
             name=str(r.name),
             role=str(r.role),
             status=str(r.status),
+            personal=bool(r.personal),
         )
         for r in rows
     ]
@@ -322,6 +330,37 @@ async def set_workspace_status(
     await session.execute(
         text("SELECT set_organization_status(:o, :u, :s)"),
         {"o": str(org_id), "u": str(user_id), "s": status},
+    )
+
+
+async def set_workspace_personal(
+    session: AsyncSession, *, user_id: uuid.UUID, org_id: uuid.UUID, personal: bool
+) -> None:
+    """Mark or unmark a workspace as its owner's personal one (docs/adr/0101).
+
+    Pre-tenant like archiving: ``session`` is a no-tenant admin session and
+    the write crosses the boundary through the SECURITY DEFINER
+    ``set_organization_personal`` (migration 0059), whose triggers re-check
+    both preconditions atomically.
+
+    Owner only, and marking only while the owner is the sole member. Marking
+    does not remove anyone: who loses access to a workspace is a decision
+    the owner takes by removing them, knowingly, not a side effect of a
+    flag. Unmarking needs only the owner; it lets account-wide credentials
+    and new members in again, which is what the owner is asking for."""
+    orgs = await list_user_orgs(session, user_id=user_id)
+    target = next((o for o in orgs if o.id == org_id), None)
+    if target is None:
+        raise NotFoundError(MessageCode.ORG_NOT_FOUND)
+    if target.role != "owner":
+        raise ForbiddenError(MessageCode.WORKSPACE_NOT_OWNER)
+    if personal:
+        members = await list_members(session, org_id=org_id, actor_id=user_id)
+        if any(m.user_id != user_id for m in members):
+            raise DomainError(MessageCode.WORKSPACE_PERSONAL_NOT_SOLE)
+    await session.execute(
+        text("SELECT set_organization_personal(:o, :u, :p)"),
+        {"o": str(org_id), "u": str(user_id), "p": personal},
     )
 
 

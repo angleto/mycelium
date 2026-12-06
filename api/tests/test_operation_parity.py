@@ -854,6 +854,8 @@ UNBOUND_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("DELETE", "/workspaces/{workspace_id}"),
         ("POST", "/workspaces/{workspace_id}/archive"),
         ("POST", "/workspaces/{workspace_id}/unarchive"),
+        ("POST", "/workspaces/{workspace_id}/personal"),
+        ("DELETE", "/workspaces/{workspace_id}/personal"),
     }
 )
 

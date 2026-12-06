@@ -61,7 +61,7 @@ from mycelium_core.errors import DomainError, NotFoundError, QuotaExceededError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.agent_token import WorkspaceBinding
 from mycelium_core.models.device_authorization import DeviceAuthorization
-from mycelium_core.services import ai_assistants
+from mycelium_core.services import ai_assistants, personal_workspace
 
 # No character that can be read as another one: I/1, L, O/0, U/V are all
 # out. What is left is 30 symbols, and the code a person compares is 8 of
@@ -298,7 +298,13 @@ async def approve(
 
     The claim is a conditional UPDATE rather than a read followed by a
     write: two people cannot both be the approver of one request, and the
-    device must not be able to collect twice by racing the screen."""
+    device must not be able to collect twice by racing the screen.
+
+    The credential a device collects is always account-wide, and none is
+    minted from a personal workspace (docs/adr/0101). The mint refuses it
+    as well; asking here tells the person when they press the button,
+    not the device minutes later."""
+    await personal_workspace.refuse_account_credential(session, org_id=org_id)
     row = await find_open(session, user_code=user_code)
     claimed = (
         await session.execute(

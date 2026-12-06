@@ -379,9 +379,9 @@ async def test_an_agent_token_may_revoke_itself_and_nothing_else() -> None:
 
 
 async def test_gate_covers_route_that_bypasses_tenant_ctx() -> None:
-    """POST /notes/quick-create resolves the bearer itself and opens an
-    admin_session (set_config), bypassing the tenant_ctx dependency chain and
-    X-Workspace-Id. A gate hooked onto tenant_ctx would silently miss it. The
+    """POST /notes/quick-create resolves the bearer itself and opens its own
+    tenant session on the token's home workspace, bypassing the tenant_ctx
+    dependency chain and X-Workspace-Id. A gate hooked onto tenant_ctx would silently miss it. The
     APP-level dependency runs before any of that, so a scoped assistant is
     denied here exactly like on the ordinary routes -- this is the reason the
     gate is app-level rather than folded into current_claims/tenant_ctx."""

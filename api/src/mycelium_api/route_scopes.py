@@ -840,6 +840,8 @@ ROUTE_SCOPES: dict[tuple[str, str], object] = {
     ("DELETE", "/workspaces/{workspace_id}"): HUMAN_ONLY,
     ("POST", "/workspaces/{workspace_id}/archive"): HUMAN_ONLY,
     ("POST", "/workspaces/{workspace_id}/unarchive"): HUMAN_ONLY,
+    ("POST", "/workspaces/{workspace_id}/personal"): HUMAN_ONLY,
+    ("DELETE", "/workspaces/{workspace_id}/personal"): HUMAN_ONLY,
 }
 
 

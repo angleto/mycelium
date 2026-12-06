@@ -38,7 +38,7 @@ from mycelium_core.i18n import MessageCode
 from mycelium_core.models.agent_token import AgentToken, WorkspaceBinding
 from mycelium_core.models.ai_assistant import AiAssistant
 from mycelium_core.models.membership import Role
-from mycelium_core.services import audit
+from mycelium_core.services import audit, personal_workspace
 from mycelium_core.services.rbac import require_role
 
 # Discriminator prefix. The verifier checks this BEFORE attempting JWT
@@ -126,6 +126,13 @@ async def mint(
     computes it from the catalogue.
     """
     await require_role(session, org_id, actor_id, minimum_role)
+    if workspace_binding is WorkspaceBinding.account:
+        # Every mint passes here (an assistant's first secret, a rotation,
+        # a device login), so this is the one place that keeps an
+        # account-wide credential from being born in a personal workspace
+        # (docs/adr/0101). It would be refused at that workspace's door on
+        # every request anyway; this refuses it before the secret exists.
+        await personal_workspace.refuse_account_credential(session, org_id=org_id)
     raw = _generate_raw()
     token_hash = _hash(raw)
     expires_at: datetime.datetime | None = None
