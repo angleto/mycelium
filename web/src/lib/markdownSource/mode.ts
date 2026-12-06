@@ -4,6 +4,7 @@ import { blockPreview } from './blockPreview'
 import { inlineMathPreview } from './inlineMathPreview'
 import { entityRefWidgets } from './entityRefWidgets'
 import { livePreview } from './livePreview'
+import { tableGrid } from './tableGrid'
 import { sourceTheme, visualTheme } from './theme'
 import type { ImageUploadParent } from '../imageUpload'
 
@@ -27,8 +28,9 @@ import type { ImageUploadParent } from '../imageUpload'
 //
 //   visual  the rendered view. Markup recedes except on the construct the
 //           caret is in (reveal.ts), whole blocks are drawn as the diagram,
-//           table, formula or picture they describe, and the typography is
-//           the reader's.
+//           formula or picture they describe, a table is a grid written
+//           cell by cell (tableGrid.ts), and the typography is the
+//           reader's.
 
 export type MarkdownMode = 'source' | 'visual'
 
@@ -49,6 +51,7 @@ export function presentationFor(mode: MarkdownMode, opts: PresentationOptions = 
   return [
     livePreview({ getParent: opts.getParent }),
     blockPreview(),
+    tableGrid(),
     inlineMathPreview(),
     entityRefWidgets(),
     visualTheme,

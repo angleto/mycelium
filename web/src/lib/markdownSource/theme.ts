@@ -188,21 +188,32 @@ const visualFaces = EditorView.theme({
     color: 'var(--muted)',
     textAlign: 'left',
   },
-  // The table scrolls inside its own box rather than widening the editor:
-  // a wide table must never make the whole writing surface scroll sideways.
-  '.cm-md-table': { overflowX: 'auto' },
-  '.cm-md-table table': {
-    borderCollapse: 'collapse',
+  // The grid of tableGrid.ts: the table's own lines, laid out in columns.
+  // A row is a line with a rule under it; a cell is the stretch of source
+  // between two pipes, at least as wide as the widest cell of its column;
+  // a pipe is drawn as the column rule.
+  '.cm-md-trow': {
+    borderBottom: '1px solid var(--border)',
     fontSize: '0.95em',
   },
-  '.cm-md-table th, .cm-md-table td': {
-    border: '1px solid var(--border)',
-    padding: '0.25em 0.6em',
-    textAlign: 'left',
-  },
-  '.cm-md-table th': {
+  '.cm-md-trow--head': {
     fontWeight: '700',
+    borderBottom: '2px solid var(--border)',
     backgroundColor: 'color-mix(in srgb, var(--text) 5%, transparent)',
+  },
+  '.cm-md-tcell': {
+    display: 'inline-block',
+    maxWidth: '40ch',
+    padding: '0.15em 0.6em',
+    verticalAlign: 'top',
+    whiteSpace: 'pre-wrap',
+  },
+  '.cm-md-tsep': {
+    display: 'inline-block',
+    width: '1px',
+    height: '1.6em',
+    verticalAlign: 'top',
+    backgroundColor: 'var(--border)',
   },
 })
 

@@ -156,13 +156,25 @@ on it at once, and the text jumped. Per construct, only the two or three
 characters next to the caret ever appear.)
 
 Whole blocks get a real preview: a ` ```mermaid ` fence renders as its
-diagram, a `$$ … $$` block as the typeset formula, a GFM table as a table with
-its alignments, an `![alt](…)` embed as the picture, and a setext underline
-folds into the heading above it. **Click any of them to get its source back**,
-edit it, and click away. That is also how you edit a table with the table
-buttons, or an image's alt text. For a diagram and a formula the preview stays
+diagram, a `$$ … $$` block as the typeset formula, an `![alt](…)` embed as the
+picture, and a setext underline folds into the heading above it. **Click any
+of them to get its source back**, edit it, and click away. That is also how
+you edit an image's alt text. For a diagram and a formula the preview stays
 visible *underneath* the source while you edit it, because writing either of
 them blind is not writing them.
+
+A GFM table is a grid you write in (ADR-0098). Its lines stay in the editor,
+drawn as columns with the header on top and the delimiter row folded away, and
+you click into a cell and type, with bold, links, formulas and `@` references
+drawn in the cell as in a paragraph. A keystroke changes the cell you are in
+and nothing else: the pipes, the line breaks between rows and the delimiter row
+cannot be deleted, a `|` you type becomes `\|` (the only way a cell holds
+one), a line break you paste becomes a space, and no other row is touched, so
+its padding and its spacing stay as they were. Rows, columns, deleting the
+table and re-aligning it are the table buttons. Up and Down move along a
+column, Enter goes to the cell below and in the last row adds a row, and a
+link in a cell opens on a click. In the markdown view a table is plain text
+again, with no guard, for anything the grid will not do.
 
 A diagram or an image is often too dense to read at column width, so each one
 carries a corner button (⤢, shown on hover, always shown on a touch screen)
@@ -198,8 +210,15 @@ Honest limits, so you do not have to find them by trial:
   horizontal rule.
 - **Bullets, numbers and task boxes are never hidden**, and Enter behaves like
   Enter in a text editor. Type the next `- ` yourself.
-- **You cannot type inside a rendered table, diagram or formula.** Click it,
-  edit the markdown that appears, click away.
+- **You cannot type inside a rendered diagram or formula.** Click it, edit
+  the markdown that appears, click away. (A table is a grid you type in.)
+- **A selection across table cells shows the table's markdown**, pipes and
+  delimiter row included, for as long as it lasts: what you select is then
+  what you delete or copy. With the caret in a cell, or a selection inside one
+  cell, the table stays a grid.
+- **A table wider than the page wraps its rows** instead of scrolling sideways
+  in its own box. A table inside a blockquote or a list item is not drawn as a
+  grid and stays markdown.
 - **An inline formula `$ … $` is typeset in place**, also when it wraps across
   a line break, and shows its TeX while the caret is in it.
 - **A `$$` block inside a blockquote or a list item is not previewed** as a
@@ -293,9 +312,9 @@ instead. Migration 0099 converted every one it could; the rest stay listed in
 the panel, unpainted, rather than being drawn over a passage nobody chose.
 
 One limit, and its way out: in the rendered view an annotation whose passage
-sits inside a block drawn as a widget (a table, a diagram) or entirely inside
+sits inside a block drawn as a widget (a diagram, a formula) or entirely inside
 markup (a link's destination) is not highlighted, because there is no text on
 screen to highlight. It is still there and still accepts. The panel's "go to
 text" now moves the caret there, which brings the source back; and the markdown
-view paints every one of them, including the ones inside a table or a diagram
-that the rendered view cannot.
+view paints every one of them, including the ones inside a diagram that the
+rendered view cannot.

@@ -2,10 +2,10 @@ import { StateField, type EditorState, type Extension, type Range } from '@codem
 import { Decoration, type DecorationSet, EditorView } from '@codemirror/view'
 import { blocksOf, scannedBlocks } from './blockScan'
 import { overlaps, revealedRanges } from './reveal'
-import { MathWidget, MermaidWidget, TableWidget } from './widgets'
+import { MathWidget, MermaidWidget } from './widgets'
 
 // Block-level live preview: a mermaid fence as its diagram, a `$$` block as
-// the typeset formula, a GFM table as a table, a setext underline folded
+// the typeset formula, a setext underline folded
 // into its heading.
 //
 // A StateField rather than a ViewPlugin, for two independent reasons.
@@ -78,16 +78,8 @@ function build(state: EditorState): DecorationSet {
       continue
     }
 
-    if (b.kind === 'table') {
-      if (shown) continue
-      out.push(
-        Decoration.replace({
-          widget: new TableWidget(state.sliceDoc(b.from, b.to)),
-          block: true,
-        }).range(b.from, b.to),
-      )
-      continue
-    }
+    // A table is not replaced at all: it is a grid you write in, drawn over
+    // its own lines by tableGrid.ts.
 
     // setext: fold the underline INTO the heading by replacing the newline
     // before it as well, so the two source lines render as one heading line

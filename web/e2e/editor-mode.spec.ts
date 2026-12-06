@@ -71,7 +71,7 @@ test('switching views writes nothing and changes no byte', async ({ page }) => {
   // The rendered view is back: the table is drawn rather than spelled out.
   await page.locator('.cm-content').first().click()
   await page.keyboard.press('ControlOrMeta+ArrowDown')
-  await expect(page.locator('.cm-md-table table').first()).toBeVisible()
+  await expect(page.locator('.cm-md-trow--head').first()).toBeVisible()
   expect(await readSource(page)).toBe(VERBATIM)
 
   // Well past the autosave debounce.

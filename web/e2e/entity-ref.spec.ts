@@ -40,21 +40,22 @@ test('the same @ reference is the same chip in a paragraph, a table cell and a c
   await page.goto(`/tasks/${citing}`)
 
   const chips = page.locator('a.eref__chip')
-  // Paragraph (editor widget), cell (table widget), comment (read view).
+  // Paragraph and cell (the editor's chip widget: a cell is source drawn as
+  // a grid, ADR-0098), comment (read view).
   await expect(chips).toHaveCount(3, { timeout: 15_000 })
   for (const chip of await chips.all()) {
     await expect(chip).toContainText(title)
     await expect(chip).toHaveAttribute('href', `/tasks/${target}`)
   }
-  await expect(page.locator('.cm-md-entity-ref a.eref__chip')).toHaveCount(1)
-  const inCell = page.locator('.cm-md-table a.eref__chip')
+  await expect(page.locator('.cm-md-entity-ref a.eref__chip')).toHaveCount(2)
+  const inCell = page.locator('.cm-md-tcell a.eref__chip')
   await expect(inCell).toHaveCount(1)
   const inComment = page.locator('.anno__body a.eref__chip')
   await expect(inComment).toHaveCount(1)
 
   // The bar appears on hover, over the text.
   await inCell.hover()
-  await expect(page.locator('.cm-md-table [role="toolbar"]')).toBeVisible({ timeout: 2_000 })
+  await expect(page.locator('.cm-md-tcell [role="toolbar"]')).toBeVisible({ timeout: 2_000 })
 
   // The keyboard reaches the same bar: focus on the chip opens it, and Tab
   // moves into its actions.
