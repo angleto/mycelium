@@ -71,9 +71,16 @@ async function noteWithTable(page: Page): Promise<string> {
   return m![1]
 }
 
-/** Put the caret after the table, so it is drawn as a grid. */
+/** Put the caret after the table, so it is drawn as a grid.
+ *
+ *  By the keyboard, not by clicking the line after the table: CodeMirror
+ *  draws only the lines near the visible area, and when the table fills the
+ *  dialog that line is not in the DOM at all (CI run 47696000849, where the
+ *  part loaded whole from the server and the click waited 45s on nothing). */
 async function caretAfterTable(page: Page) {
-  await page.getByRole('dialog').locator('.cm-line', { hasText: /^fine$/ }).click()
+  await page.getByRole('dialog').locator('.cm-content').focus()
+  await page.keyboard.press('ControlOrMeta+End')
+  await expect(page.getByRole('dialog').locator('.cm-line', { hasText: /^fine$/ })).toBeVisible()
   await expect(page.locator('.cm-md-trow')).toHaveCount(4)
 }
 
