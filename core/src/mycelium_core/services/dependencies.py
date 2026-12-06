@@ -9,7 +9,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -75,6 +75,17 @@ async def add_dependency(
         raise DomainError(MessageCode.DEPENDENCY_CYCLE)
     await get_task(session, org_id=org_id, task_id=predecessor_id)
     await get_task(session, org_id=org_id, task_id=successor_id)
+    # The check below is exactly what keeps the graph acyclic, but only if
+    # nothing is added between reading the graph and inserting: two
+    # additions that read the same graph (0 -> 1 and 1 -> 0) would each find
+    # no walk back and together close a cycle (theory/Deps.sym,
+    # CONCURRENT_ADDS_BREAK). A transaction-scoped lock on this workspace's
+    # graph makes read-then-insert one step; it is released at commit.
+    # Removal takes no lock: removing an edge cannot close a cycle.
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+        {"k": f"task_dependencies:{org_id}"},
+    )
     adj = await _adjacency(session)
     if _reachable(adj, successor_id, predecessor_id):
         raise DomainError(MessageCode.DEPENDENCY_CYCLE)

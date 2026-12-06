@@ -122,7 +122,7 @@ proof
 qed
 
 -- Adding p -> s keeps the graph acyclic when no walk leads from s to p.
--- That is the check add_dependency makes (services/dependencies.py:74-80):
+-- That is the check add_dependency makes (services/dependencies.py:74-91):
 -- _reachable(adj, successor, predecessor) is true on the empty walk too, so
 -- it refuses p = s as well.
 theorem ADD_KEEPS : !E H p s. (!u v. H u v = (E u v \/ (u = p /\ v = s))) ==> (!z zs x. ~WALK E (NCONS z zs) x x) ==> (!m. ~WALK E m s p) ==> (!z zs x. ~WALK H (NCONS z zs) x x)
@@ -308,10 +308,11 @@ proof
   by lra from hr, h, hA
 qed
 
--- The check reads the graph without a lock (services/dependencies.py:78,
--- _adjacency is a plain SELECT). Two additions that run at the same time
--- each check the same graph, and each check passes, yet together they close
--- a cycle: from no dependencies, 0 -> 1 and 1 -> 0.
+-- Two additions that check the same graph each pass, yet together they
+-- close a cycle: from no dependencies, 0 -> 1 and 1 -> 0. Before task
+-- 10cad1bb the service read the graph with no lock, so this interleaving was
+-- reachable; it now locks the workspace's graph from the read to the commit
+-- (services/dependencies.py:78-88), which makes additions one at a time.
 theorem CONCURRENT_ADDS_BREAK : !E H. (!u v. ~E u v) ==> (!u v. H u v = (E u v \/ (u = (0:num) /\ v = 1) \/ (u = 1 /\ v = 0))) ==> (!m. ~WALK E m 1 0) /\ (!m. ~WALK E m 0 1) /\ WALK H (NCONS 1 (NCONS 0 NNIL)) 0 0
 proof
   fix E H

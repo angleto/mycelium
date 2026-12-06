@@ -74,18 +74,20 @@ The graph is the relation "some dependency has p as predecessor and s as
 successor", whatever its type, which is the graph the cycle check reads.
 Invariant: no walk of one or more edges comes back to where it started.
 
-| operation | code (2.6, 00fe7823) | the invariant |
+| operation | code (2.6, task 10cad1bb) | the invariant |
 |---|---|---|
-| add p -> s, refused when a walk leads from s to p (the empty one too, so p = s is refused) | `services/dependencies.py:74-80` | kept (`ADD_KEEPS`) |
-| remove a dependency | `services/dependencies.py:105-118` | kept (`DEL_KEEPS`) |
+| add p -> s, refused when a walk leads from s to p (the empty one too, so p = s is refused) | `services/dependencies.py:74-91` | kept (`ADD_KEEPS`) |
+| remove a dependency | `services/dependencies.py:116-129` | kept (`DEL_KEEPS`) |
 | any sequence of the two, one at a time, from no dependencies | | holds (`EVERY_REACHABLE_ACYCLIC`) |
-| two additions at the same time | `services/dependencies.py:78`, a plain read with no lock | **broken** (`CONCURRENT_ADDS_BREAK`) |
+| two additions at the same time, as the code ran before task 10cad1bb | a plain read of the graph with no lock | **broken** (`CONCURRENT_ADDS_BREAK`) |
+| the same, with the workspace's graph locked from the read to the commit | `services/dependencies.py:78-88` | one addition at a time, so `EVERY_REACHABLE_ACYCLIC` applies |
 
 The check is exactly the precondition the proof needs: `ADD_KEEPS` assumes
-nothing else. What breaks it is the interleaving. Each addition reads the
-graph, finds no walk back, and inserts; two of them that read the same graph
-each pass, and together they close a cycle (0 -> 1 and 1 -> 0 from no
-dependencies). The transactions run at the database's default isolation and
-nothing serialises the read and the insert, so the steps of the model are
-atomic and the code's are not. `EVERY_REACHABLE_ACYCLIC` holds of the code
-once additions in a workspace are serialised.
+nothing else. What broke it was the interleaving. Each addition read the
+graph, found no walk back, and inserted; two of them that read the same
+graph each passed, and together they closed a cycle (0 -> 1 and 1 -> 0 from
+no dependencies). `test_dependency_cycle_race.py` reproduced it against the
+database before the fix: both edges committed. Now an addition takes a
+transaction-scoped lock on its workspace's graph before reading it, so the
+second one waits for the first to commit, sees its edge and is refused.
+Removal takes no lock, because `DEL_KEEPS` needs none.
