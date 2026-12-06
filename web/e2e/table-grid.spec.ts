@@ -1,0 +1,189 @@
+import { test, expect, type Page } from '@playwright/test'
+import { E2E_EMAIL as EMAIL, E2E_PASSWORD as PASSWORD } from './global-setup'
+import { readSource, setEditorMode, setSource, sourceContent } from './source-editor'
+
+// A table with long cells, in the rendered view, wherever a note opens
+// (ADR-0098, ADR-0099). The defect this pins reached production: each row was
+// a line of inline blocks, one per cell, as wide as its column; a row whose
+// columns summed past the editor's width wrapped between cells, so in a
+// four-column table every cell sat on a line of its own and no column existed.
+// The rows are now one CSS grid template per table, and these tests measure
+// the geometry the browser actually laid out, not the classes on the DOM.
+//
+// Observed failing against the layout it replaces (2.6 at 00fe7823): the
+// alignment check found the cells of a row 24px apart vertically, stacked one
+// per line. The Down-in-a-wrapped-cell check was observed failing with the
+// first-or-last-line test removed from `verticalMove` (tableGrid.ts): the
+// caret left the cell for the row below.
+
+const LONG =
+  'circa 120 policy da riscrivere da uguaglianza su `org_id` a EXISTS su giunzione, ' +
+  'tag e grant; le tabelle figlie con un salto in più. **Le 29 funzioni SECURITY ' +
+  'DEFINER** del baseline da rivedere, e la GUC `app.current_project` porta un solo ' +
+  'UUID, mentre la tabella delle concessioni è letta da due organizzazioni: la sua ' +
+  'policy è multi-org, come `p_memberships_self_read`, e va riscritta di conseguenza ' +
+  'prima di qualunque migrazione che tocchi le righe condivise tra i workspace.'
+
+const TABLE = [
+  '| Area | A. Righe condivise | B. Vista federata | E. Concessione |',
+  '|---|---|---|---|',
+  `| RLS | ${LONG} | nessuna policy cambia | il termine di progetto richiede \`project_id\` denormalizzato su ogni tabella di contenuto |`,
+  '| Scrittura | in quale org si scrive una riga di un progetto condiviso? Il WITH CHECK va ridisegnato | ogni scrittura va all\'org proprietaria | in W, nella sessione dell\'accesso derivato |',
+  '| MCP | invariato | il token `account` deve scegliere il workspace per richiesta | come B, più l\'accesso derivato |',
+  '',
+  'fine',
+].join('\n')
+
+async function login(page: Page) {
+  await page.goto('/login')
+  await page.locator('input[type=email]').fill(EMAIL)
+  await page.locator('input[type=password]').fill(PASSWORD)
+  await page.locator('button[type=submit]').click()
+  await page.waitForURL('**/notes', { timeout: 15_000 })
+}
+
+/** A new note holding TABLE, saved; returns its id. It opens as a dialog
+ *  over the notes list, which is where a note opens from a click. */
+async function noteWithTable(page: Page): Promise<string> {
+  await page.getByRole('button', { name: 'New note' }).click()
+  await page.locator('.modal__panel input').first().fill(`e2e table grid ${Date.now()}`)
+  await page.locator('.modal__foot button:not(.btn--ghost)').first().click()
+  await expect(page.locator('.parts-editor')).toBeVisible({ timeout: 10_000 })
+  await page.getByRole('button', { name: 'Add part' }).click()
+  await expect(sourceContent(page)).toBeVisible({ timeout: 10_000 })
+  await page.waitForTimeout(1000)
+  await setEditorMode(page, 'visual')
+  const saved = page.waitForResponse(
+    (r) => /\/notes\/[^/]+\/parts\/[^/]+$/.test(r.url()) && r.request().method() === 'PATCH',
+    { timeout: 15_000 },
+  )
+  await setSource(page, TABLE)
+  await saved
+  const m = /open=note(?::|%3A)([0-9a-f-]{36})/.exec(page.url())
+  expect(m, `no open=note in ${page.url()}`).not.toBeNull()
+  return m![1]
+}
+
+/** Put the caret after the table, so it is drawn as a grid. */
+async function caretAfterTable(page: Page) {
+  await page.getByRole('dialog').locator('.cm-line', { hasText: /^fine$/ }).click()
+  await expect(page.locator('.cm-md-trow')).toHaveCount(4)
+}
+
+type Box = { x: number; y: number; width: number; height: number }
+
+async function cellBoxes(page: Page): Promise<Box[][]> {
+  const rows = page.locator('.cm-md-trow')
+  const out: Box[][] = []
+  for (let r = 0; r < (await rows.count()); r += 1) {
+    const cells = rows.nth(r).locator('.cm-md-tcell')
+    const boxes: Box[] = []
+    for (let c = 0; c < (await cells.count()); c += 1) {
+      const b = await cells.nth(c).boundingBox()
+      if (!b) throw new Error(`cell ${r}:${c} has no box`)
+      boxes.push(b)
+    }
+    out.push(boxes)
+  }
+  return out
+}
+
+async function assertAligned(page: Page) {
+  const rows = await cellBoxes(page)
+  expect(rows.map((r) => r.length)).toEqual([4, 4, 4, 4])
+  for (const row of rows) {
+    // One line of cells: every cell of a row starts at the row's top, and
+    // each starts where the previous one ends (a rule apart).
+    for (const cell of row) expect(Math.abs(cell.y - row[0].y)).toBeLessThanOrEqual(1)
+    for (let c = 1; c < row.length; c += 1) {
+      expect(row[c].x).toBeGreaterThanOrEqual(row[c - 1].x + row[c - 1].width - 1)
+    }
+  }
+  // A column is one column: the same left edge and width in every row.
+  for (let c = 0; c < 4; c += 1) {
+    for (const row of rows) {
+      expect(Math.abs(row[c].x - rows[0][c].x)).toBeLessThanOrEqual(1)
+      expect(Math.abs(row[c].width - rows[0][c].width)).toBeLessThanOrEqual(1)
+    }
+  }
+  // The long cell wraps inside its column rather than widening it.
+  const long = rows[1][1]
+  expect(long.height).toBeGreaterThan(3 * rows[0][1].height)
+  const editor = await page.locator('.rte__src .cm-content').boundingBox()
+  expect(rows[1][3].x + rows[1][3].width).toBeLessThanOrEqual(editor!.x + editor!.width + 1)
+}
+
+/** Click a cell (its middle, or its first line), press `keys`, type, and
+ *  check that the text landed in that cell's source and nowhere else: the
+ *  cell is the stretch of the source from `first` to `last`, both included.
+ *  Returns where it landed, counted from the cell's start. */
+async function clickAndType(
+  page: Page,
+  row: number,
+  col: number,
+  first: string,
+  last: string,
+  { keys = [] as string[], firstLine = false } = {},
+): Promise<number> {
+  const before = await readSource(page)
+  await caretAfterTable(page)
+  const cell = page.locator('.cm-md-trow').nth(row).locator('.cm-md-tcell').nth(col)
+  const b = (await cell.boundingBox())!
+  await page.mouse.click(b.x + b.width / 2, firstLine ? b.y + 8 : b.y + Math.min(b.height / 2, 40))
+  // A click in a cell keeps the grid: the caret is in the cell, the source
+  // does not come back.
+  await expect(page.locator('.cm-md-trow')).toHaveCount(4)
+  for (const k of keys) await page.keyboard.press(k)
+  await page.keyboard.type('QQ')
+  await expect.poll(() => readSource(page)).not.toBe(before)
+  const after = await readSource(page)
+  let i = 0
+  while (i < before.length && before[i] === after[i]) i += 1
+  expect(after).toBe(before.slice(0, i) + 'QQ' + before.slice(i))
+  const start = before.indexOf(first)
+  const end = before.indexOf(last, start) + last.length
+  expect(start).toBeGreaterThanOrEqual(0)
+  expect(end).toBeGreaterThan(start)
+  expect(i).toBeGreaterThanOrEqual(start)
+  expect(i).toBeLessThanOrEqual(end)
+  return i - start
+}
+
+test.beforeEach(async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+})
+
+test('a long-cell table is a grid of aligned columns, edited by a click, in the dialog', async ({
+  page,
+}) => {
+  await login(page)
+  await noteWithTable(page)
+  await caretAfterTable(page)
+  await assertAligned(page)
+  await clickAndType(page, 2, 2, 'ogni scrittura', 'proprietaria')
+  await clickAndType(page, 1, 1, 'circa 120', 'tra i workspace.')
+  // A cell that wraps is several lines: Down from its first line goes to its
+  // second line, further into the same cell, not to the row below.
+  const onFirst = await clickAndType(page, 1, 1, 'circa 120', 'tra i workspace.', {
+    firstLine: true,
+  })
+  const below = await clickAndType(page, 1, 1, 'circa 120', 'tra i workspace.', {
+    firstLine: true,
+    keys: ['ArrowDown'],
+  })
+  expect(below).toBeGreaterThan(onFirst + 10)
+})
+
+test('the same table opened from its address is the same grid, edited the same way', async ({
+  page,
+}) => {
+  await login(page)
+  const id = await noteWithTable(page)
+  // The old page address (ADR-0099 rule 4) lands on the same dialog.
+  await page.goto(`/notes/${id}`)
+  await expect(page.getByRole('dialog').locator('.cm-content')).toBeVisible({ timeout: 10_000 })
+  await setEditorMode(page, 'visual')
+  await caretAfterTable(page)
+  await assertAligned(page)
+  await clickAndType(page, 3, 3, 'come B', "l'accesso derivato")
+})

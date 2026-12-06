@@ -1,6 +1,9 @@
 # ADR-0098: In the rendered view a table is a grid written in place
 
-Status: Proposed (2026-12-05; task 93e55255, project mycelium).
+Status: Proposed (2026-12-05; task 93e55255, project mycelium). Amended
+2026-12-06 (decision 2 and the limits): a row is a CSS grid on one column
+template per table, after the layout first written here was measured to break
+on long cells.
 Revises: [ADR-0055](0055-two-views-of-one-document.md), for tables only: the
 rendered view no longer replaces a table with a widget that gives its source
 back on a click. The two views of one document, the byte-exactness guarantee
@@ -35,11 +38,17 @@ the table is stored.
    exactly as in a paragraph, because to them a cell is a paragraph's worth of
    source. No nested editor, no second document, no serializer.
 
-2. **The grid is decorations.** The pipes are drawn as column rules, the
-   whitespace outside the outer pipes and the delimiter row (with the line
-   break before it) are folded away, each cell is an inline block at least as
-   wide as the widest cell of its column (capped at 40 characters), aligned as
-   the delimiter row says, and the header row is a header. An escaped `\|` in
+2. **The grid is decorations.** The whitespace outside the outer pipes and
+   the delimiter row (with the line break before it) are folded away, and the
+   header row is a header. Each row is laid out as a CSS grid on one column
+   template computed for the whole table and written identically on every
+   row: a 1px track per pipe, drawn as the column rule, between tracks for the
+   cells. A cell's track is a share of the row (`minmax(0, Nfr)`, N its
+   column's widest cell in characters, capped at 40), so a long cell wraps
+   inside its column and the columns line up whatever the cells hold; the row
+   is no wider than the sum of its shares, so a short table keeps its natural
+   width. Each cell and each rule is placed in its track by number, and cells
+   are aligned as the delimiter row says. An escaped `\|` in
    a cell reads as `|` and shows its backslash when the caret is at it, by the
    reveal rule of ADR-0055. The cell's mark has the lowest decoration
    precedence, so a widget of another layer (a typeset formula) is drawn inside
@@ -107,10 +116,39 @@ Limits, stated where people will find them (`docs/markdown-syntax.md`):
 - dragging a selection out of a cell turns the table into its source while
   the drag goes on, and the lines move (the delimiter row comes back); it is
   the same reveal every other construct does, on a bigger construct;
-- a table wider than the column wraps its rows rather than scrolling inside its
-  own box, as the widget did;
+- a table wider than the editor does not scroll sideways: its columns share
+  the width and its cells wrap inside them;
 - a table inside a blockquote or a list item is not a grid (the block scanner
   does not find it) and stays source, as before.
+
+## Amendment (2026-12-06): why a row is a grid
+
+The first layout drew each cell as an inline block at least as wide as the
+widest cell of its column, and let a row wrap when it was wider than the
+editor. Measured in the browser on a note whose tables have cells of up to 566
+characters (four columns, a dialog 1440px wide, an editor about 970px wide):
+the columns of 40 characters summed past the line, the row wrapped between
+cells, and every cell of every row sat on a line of its own at the same x, at
+24px intervals. There were no columns left to read, and nothing visible
+changed on a click. The row could only line up when the whole table fitted on
+one line, which is the case long cells never are.
+
+A row is one CodeMirror line, so the rows cannot size their columns together
+as a `<table>` does. The amended decision gives every row the same template,
+computed from the source, which aligns the columns by construction. The pipes
+take tracks of their own rather than leaving the flow, because CodeMirror maps
+a click to a position by scanning the line's children by their rectangles in
+document order: with the pipes taken out of the flow, a click on the middle of
+the third column landed in the fourth. With pipes in their tracks, 20 clicks
+on the centres of the 20 cells on screen each landed in the cell clicked.
+
+Up and Down in a cell that wraps go through its lines first and leave it from
+its first or last line, as in a paragraph.
+
+Rejected while amending: sizing the tracks from the cells' rendered widths.
+It needs a measure pass after every layout and a second write of every row,
+and the rows would disagree for a frame on every keystroke; a share computed
+from the source is the same on every row before anything is drawn.
 
 ## Alternatives rejected
 

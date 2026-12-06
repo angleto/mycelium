@@ -189,12 +189,21 @@ const visualFaces = EditorView.theme({
     textAlign: 'left',
   },
   // The grid of tableGrid.ts: the table's own lines, laid out in columns.
-  // A row is a line with a rule under it; a cell is the stretch of source
-  // between two pipes, at least as wide as the widest cell of its column;
-  // a pipe is drawn as the column rule.
+  // A row is a line laid out as a CSS grid on the column template every row
+  // of the table shares (`rowTemplate` writes it on each row), with a rule
+  // under it. A cell is the stretch of source between two pipes, placed in
+  // its track by number, and wraps inside it; a pipe is the column rule, in a
+  // 1px track of its own, stretched to the row's height. Anything else the
+  // line holds (a hidden range, a buffer CodeMirror puts beside a widget) is
+  // taken out of the flow, or it would take a track of its own.
   '.cm-md-trow': {
+    '--md-tcell-pad': '1.2em',
+    display: 'grid',
     borderBottom: '1px solid var(--border)',
     fontSize: '0.95em',
+  },
+  '.cm-md-trow > :not(.cm-md-tcell):not(.cm-md-tsep)': {
+    position: 'absolute',
   },
   '.cm-md-trow--head': {
     fontWeight: '700',
@@ -202,17 +211,14 @@ const visualFaces = EditorView.theme({
     backgroundColor: 'color-mix(in srgb, var(--text) 5%, transparent)',
   },
   '.cm-md-tcell': {
-    display: 'inline-block',
-    maxWidth: '40ch',
-    padding: '0.15em 0.6em',
-    verticalAlign: 'top',
+    gridRow: '1',
+    minWidth: '0',
+    padding: '0.15em calc(var(--md-tcell-pad) / 2)',
     whiteSpace: 'pre-wrap',
+    overflowWrap: 'anywhere',
   },
   '.cm-md-tsep': {
-    display: 'inline-block',
-    width: '1px',
-    height: '1.6em',
-    verticalAlign: 'top',
+    gridRow: '1',
     backgroundColor: 'var(--border)',
   },
 })
