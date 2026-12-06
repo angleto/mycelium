@@ -3247,6 +3247,17 @@ button.btn--danger:hover {
 .eref__chip {
   text-decoration: none;
   cursor: pointer;
+  /* A reference sits in running text, so it wraps as the text does. As a
+     `.chip` (inline-flex, nowrap) a long title could not break: the whole
+     chip jumped to the next line and left `- ` alone on a list item's
+     first line. Inline, it breaks between words, and every line it covers
+     keeps its own rounded box. */
+  display: inline;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  line-height: 1.6;
 }
 .eref__chip:focus-visible {
   outline: 2px solid var(--accent);
@@ -3254,6 +3265,10 @@ button.btn--danger:hover {
 }
 .eref__chip--user {
   cursor: default;
+}
+/* In the editor a press on the chip opens its source to edit it. */
+.cm-md-entity-ref .eref__chip {
+  cursor: text;
 }
 .eref__bar {
   position: absolute;
@@ -3292,38 +3307,6 @@ button.btn--danger:hover {
 }
 .eref__btn {
   min-width: 1.75rem;
-}
-.eref-preview {
-  position: fixed;
-  z-index: 1100;
-  width: min(360px, calc(100vw - 16px));
-  box-sizing: border-box;
-  padding: var(--sp-12);
-  background: var(--surface);
-  color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-12);
-  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.25);
-  font-size: 0.9rem;
-}
-.eref-preview__head {
-  margin-bottom: var(--sp-4);
-}
-.eref-preview__title {
-  color: var(--text-h);
-}
-.eref-preview__state,
-.eref-preview__meta {
-  color: var(--muted);
-}
-.eref-preview__excerpt {
-  margin: var(--sp-8) 0;
-  line-height: 1.45;
-}
-.eref-preview__foot {
-  display: flex;
-  justify-content: flex-end;
-  gap: var(--sp-6);
 }
 /* The editor's widget around the chip: inline, and as tall as the text. */
 .cm-md-entity-ref {

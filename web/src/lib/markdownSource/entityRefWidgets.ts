@@ -1,4 +1,10 @@
-import { StateEffect, type EditorState, type Extension, type Range } from '@codemirror/state'
+import {
+  StateEffect,
+  StateField,
+  type EditorState,
+  type Extension,
+  type Range,
+} from '@codemirror/state'
 import {
   Decoration,
   type DecorationSet,
@@ -28,10 +34,33 @@ import { EntityRefWidget } from './widgets'
 // edge does not reveal it, unlike every other inline construct (reveal.ts):
 // that is what lets the caret step over a chip as one character, and it is
 // the only exception to the shared rule, written here where it applies.
+//
+// A press on the chip opens it: the source comes back with the caret at its
+// end, ready to edit, and stays open while the caret is anywhere in it or at
+// its edges; the caret leaving it closes it. The press never navigates: in
+// the editor a reference is something being written, and the chip's bar has
+// the eye (the peek dialog) and the arrow (its page) for opening it.
 
 type RefHit = { from: number; to: number; code: string; kind: RefKind | null; quiet: boolean }
 
 const directoriesReady = StateEffect.define<null>()
+
+/** The reference a press opened; null when none is. */
+type Span = { from: number; to: number }
+const openRef = StateEffect.define<Span>()
+const pressed = StateField.define<Span | null>({
+  create: () => null,
+  update(span, tr) {
+    for (const e of tr.effects) if (e.is(openRef)) return e.value
+    if (span === null) return null
+    // Typing at either edge extends the open reference, as it extends any
+    // word; it stays open while the caret is in it or touching it.
+    const from = tr.changes.mapPos(span.from, -1)
+    const to = tr.changes.mapPos(span.to, 1)
+    const head = tr.state.selection.main.head
+    return to > from && head >= from && head <= to ? { from, to } : null
+  },
+})
 
 function handleHits(state: EditorState): RefHit[] {
   const out: RefHit[] = []
@@ -66,6 +95,8 @@ function allHits(state: EditorState): RefHit[] {
 /** Whether the selection opens a reference's source: a selection across it,
  *  or a caret strictly inside it. */
 function opened(state: EditorState, from: number, to: number): boolean {
+  const open = state.field(pressed, false)
+  if (open && open.from <= from && open.to >= to) return true
   return state.selection.ranges.some((r) =>
     r.empty ? r.from > from && r.from < to : r.from < to && r.to > from,
   )
@@ -121,10 +152,16 @@ const refLayer = ViewPlugin.fromClass(
       const chipsMoved = chipVersionOf(u.state) !== chipVersionOf(u.startState)
       const listsArrived = u.transactions.some((tr) => tr.effects.some((e) => e.is(directoriesReady)))
       if (u.docChanged || chipsMoved) this.hits = allHits(u.state)
-      if (u.docChanged || chipsMoved || u.selectionSet || listsArrived) {
+      const press = u.state.field(pressed, false) !== u.startState.field(pressed, false)
+      if (u.docChanged || chipsMoved || u.selectionSet || listsArrived || press) {
         ;({ deco: this.deco, atomic: this.atomic } = build(u.state, this.hits))
       }
       if (u.docChanged) this.askDirectories()
+    }
+
+    /** The reference that starts at `at`, if one does. */
+    hitAt(at: number): RefHit | undefined {
+      return this.hits.find((h) => h.from === at)
     }
 
     /** People and tags resolve against the workspace's directories: fetch
@@ -148,7 +185,27 @@ const refLayer = ViewPlugin.fromClass(
  *  source mode every character stays where the author put it. */
 export function entityRefWidgets(): Extension {
   return [
+    pressed,
     refLayer,
+    EditorView.domEventHandlers({
+      mousedown(event, view) {
+        if (event.button !== 0) return false
+        const t = event.target instanceof Element ? event.target : null
+        const widget = t?.closest('.cm-md-entity-ref')
+        if (!widget || t?.closest('.eref__bar')) return false
+        const at = view.posAtDOM(widget)
+        const hit = view.plugin(refLayer)?.hitAt(at)
+        if (!hit) return false
+        event.preventDefault()
+        view.dispatch({
+          selection: { anchor: hit.to },
+          effects: openRef.of({ from: hit.from, to: hit.to }),
+          scrollIntoView: true,
+        })
+        view.focus()
+        return true
+      },
+    }),
     EditorView.atomicRanges.of((view) => view.plugin(refLayer)?.atomic ?? Decoration.none),
   ]
 }

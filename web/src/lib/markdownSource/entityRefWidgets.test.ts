@@ -131,3 +131,54 @@ describe('the visual editor draws a resolved reference as the chip', () => {
     expect(view.contentDOM.textContent).toContain('@91cf6aaa')
   })
 })
+
+describe('a press on the chip edits it, it never navigates', () => {
+  // Angelo, 6 Dec 2026: a click on a chip opened the task and left no way to
+  // edit the reference. In the editor the reference is something being
+  // written; opening it is the bar's eye and arrow.
+  function press(view: EditorView): MouseEvent {
+    const label = view.contentDOM.querySelector('.cm-md-entity-ref .chip__label') as HTMLElement
+    const ev = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 })
+    label.dispatchEvent(ev)
+    return ev
+  }
+
+  it('opens its source with the caret at its end, and the document stays', async () => {
+    const view = await open(SRC, 0)
+    expect(chipIn(view)).not.toBeNull()
+    const ev = press(view)
+    expect(ev.defaultPrevented).toBe(true)
+    expect(chipIn(view)).toBeNull()
+    expect(view.contentDOM.textContent).toContain('@91cf6aaa')
+    expect(view.state.selection.main.head).toBe(END)
+    expect(view.state.sliceDoc()).toBe(SRC)
+  })
+
+  it('stays open while it is edited, and closes when the caret leaves', async () => {
+    const view = await open(SRC, 0)
+    press(view)
+    // Backspace at its end edits the code rather than deleting the chip.
+    deleteCharBackward(view)
+    expect(view.state.sliceDoc()).toBe(SRC.replace('@91cf6aaa', '@91cf6aa'))
+    view.dispatch({ changes: { from: END - 1, insert: 'a' }, selection: { anchor: END } })
+    expect(view.state.sliceDoc()).toBe(SRC)
+    expect(chipIn(view)).toBeNull()
+    view.dispatch({ selection: { anchor: 0 } })
+    expect(chipIn(view)).not.toBeNull()
+  })
+
+  it('a press on the bar is the bar’s, not the editor’s', async () => {
+    const view = await open(SRC, 0)
+    const copy = view.contentDOM.querySelector('.cm-md-entity-ref .eref__bar button') as HTMLElement
+    copy.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }))
+    expect(chipIn(view)).not.toBeNull()
+    expect(view.state.selection.main.head).toBe(0)
+  })
+
+  it('in the editor the chip is no link', async () => {
+    const view = await open(SRC, 0)
+    const c = chipIn(view)?.querySelector('.eref__chip') as HTMLElement
+    expect(c.tagName).toBe('SPAN')
+    expect(c.hasAttribute('href')).toBe(false)
+  })
+})

@@ -10,8 +10,8 @@ import { getCachedLookup, lookupPrefix, RESOLVE_ID, type LookupOut } from './pre
 //   * `data-entity-route` -- a resolved chip: navigate in the app. A
 //     Cmd/Ctrl/Shift click (and a middle click, which is not a `click`) is
 //     left to the browser, which opens the anchor's `href` in a new tab.
-//   * `data-entity-prefix` without a route -- the editor's source-mode
-//     mark over a code that may not be resolved yet: resolve it (the cache
+//   * `data-entity-prefix` without a route -- a mark over a code that may
+//     not be resolved yet, outside an editor: resolve it (the cache
 //     is warmed by the editor's resolver loop, so this is usually
 //     synchronous) and route, falling back to the /t/:prefix resolver
 //     route (a friendly 404 / disambiguator) when nothing is cached.
@@ -28,6 +28,11 @@ export function useEntityLinks(navigate: NavigateFunction): void {
     const onClick = (e: MouseEvent) => {
       if (e.button !== 0 || e.defaultPrevented) return
       const target = e.target as HTMLElement | null
+      // Inside an editor's text a reference is something being written: a
+      // click there puts the caret in it, in both views, and never leaves
+      // the page. Opening it is the chip's own buttons, which sit in its bar
+      // (the eye, and the open arrow, which is routed here as any chip).
+      if (target?.closest('.cm-content') && !target.closest('.eref__bar')) return
       const routed = target?.closest('[data-entity-route]') as HTMLElement | null
       const route = routed?.getAttribute('data-entity-route') ?? ''
       if (route) {

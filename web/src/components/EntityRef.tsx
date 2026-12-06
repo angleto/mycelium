@@ -1,24 +1,8 @@
-import {
-  useCallback,
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type RefObject,
-} from 'react'
-import { createPortal } from 'react-dom'
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { formatAtRef } from '../lib/prefixLookup'
-import {
-  cachedTarget,
-  loadPreview,
-  resolveTarget,
-  type Preview,
-  type RefKind,
-  type Resolved,
-  type Target,
-} from '../lib/entityTargets'
+import { cachedTarget, resolveTarget, type RefKind, type Resolved, type Target } from '../lib/entityTargets'
+import { openPeek } from '../lib/peek'
 import { PinButton } from './PinButton'
 
 // The one chip a written reference shows as (task dd291bc6), wherever it is:
@@ -35,12 +19,19 @@ import { PinButton } from './PinButton'
 // Cmd/Ctrl/Shift click or a middle click reach the browser, which opens the
 // `href` in a new tab. One element, one behaviour, in every root.
 //
-// The bar of actions (preview, pin, copy) sits OVER the text, absolutely
-// positioned, so showing it never moves a line. It shows on hover after a
-// short delay and on keyboard focus anywhere in the chip, both in CSS: there
-// is no hover state to get stuck when a pointer leaves faster than an event
-// fires. The preview is a portal to the document body, so a table cell's
-// overflow or the editor's scroller cannot clip it.
+// In the visual editor (`editing`) the chip is NOT a link: it is a reference
+// being written, and a click on it opens its source to edit, as a click on
+// any other construct does (entityRefWidgets.ts). There it renders a span
+// with no href, so neither the browser nor the AppShell interceptor can
+// leave the page from it.
+//
+// The bar of actions sits OVER the text, absolutely positioned, so showing
+// it never moves a line: the eye opens the task or the note in the same
+// peek dialog a list row opens (PeekButton, through lib/peek.ts, since the
+// editor's widget has no router to mount it under), the arrow opens its
+// page, then pin and copy. It shows on hover after a short delay and on
+// keyboard focus anywhere in the chip, both in CSS: there is no hover state
+// to get stuck when a pointer leaves faster than an event fires.
 
 const GLYPH: Record<RefKind, string> = { task: '✓', note: '◆', tag: '#', user: '@' }
 
@@ -90,6 +81,8 @@ export type EntityRefProps = {
   /** An untyped `@handle` that names nobody is ordinary text (`@media`), not
    *  a broken reference: shown as written, unstyled. */
   quiet?: boolean
+  /** In the visual editor: the chip is no link, a click edits it. */
+  editing?: boolean
 }
 
 export function EntityRef({
@@ -98,6 +91,7 @@ export function EntityRef({
   written,
   fallback = 'text',
   quiet = false,
+  editing = false,
 }: EntityRefProps) {
   const { t } = useTranslation()
   const res = useTarget(code, kind)
@@ -113,7 +107,7 @@ export function EntityRef({
       </span>
     )
   }
-  return <Chip target={res} written={written} writtenKind={kind} code={code} />
+  return <Chip target={res} written={written} writtenKind={kind} code={code} editing={editing} />
 }
 
 function Chip({
@@ -121,17 +115,15 @@ function Chip({
   written,
   writtenKind,
   code,
+  editing,
 }: {
   target: Target
   written: string
   writtenKind: RefKind | null
   code: string
+  editing: boolean
 }) {
   const { t } = useTranslation()
-  const [open, setOpen] = useState(false)
-  const close = useCallback(() => setOpen(false), [])
-  const anchorRef = useRef<HTMLSpanElement>(null)
-  const previewId = useId()
 
   const cls =
     'chip md-prefix-chip eref__chip' +
@@ -167,56 +159,54 @@ function Chip({
 
   // The attributes the AppShell interceptor routes on. `data-entity-prefix`
   // stays for the tests and the editor's mark layer, which key on it.
-  const routeAttrs =
+  const markAttrs =
     target.kind === 'user'
       ? {}
       : {
-          href: target.route,
-          'data-entity-route': target.route,
           ...(target.kind !== 'tag' ? { 'data-entity-prefix': code } : {}),
           ...(writtenKind ? { 'data-entity-kind': writtenKind } : {}),
         }
+  const route = target.kind === 'user' ? null : target.route
 
   return (
-    <span className="eref" data-entity-ref-root="" ref={anchorRef}>
-      {target.kind === 'user' ? (
-        <span className={cls} title={title} tabIndex={0}>
-          {body}
-        </span>
-      ) : (
-        <a className={cls} title={title} {...routeAttrs}>
+    <span className="eref" data-entity-ref-root="">
+      {route && !editing ? (
+        <a className={cls} title={title} href={route} data-entity-route={route} {...markAttrs}>
           {body}
         </a>
+      ) : (
+        <span className={cls} title={title} tabIndex={target.kind === 'user' ? 0 : -1} {...markAttrs}>
+          {body}
+        </span>
       )}
       <span className="eref__bar" role="toolbar" aria-label={t('eref.actions')}>
         {(target.kind === 'task' || target.kind === 'note') && (
           <button
             type="button"
             className="btn--ghost btn--sm eref__btn"
-            aria-label={t('eref.preview')}
-            title={t('eref.preview')}
-            aria-expanded={open}
-            aria-controls={open ? previewId : undefined}
-            onClick={() => setOpen((o) => !o)}
+            aria-label={t('common.peek')}
+            title={t('common.peek')}
+            onClick={() => openPeek({ kind: target.kind, id: target.id, title: target.label })}
           >
             <span aria-hidden="true">👁</span>
           </button>
+        )}
+        {route && (
+          <a
+            className="btn--ghost btn--sm eref__btn"
+            href={route}
+            data-entity-route={route}
+            aria-label={t('eref.open')}
+            title={t('eref.open')}
+          >
+            <span aria-hidden="true">↗</span>
+          </a>
         )}
         {(target.kind === 'task' || target.kind === 'note') && (
           <PinButton kind={target.kind} id={target.id} />
         )}
         <CopyButton text={copyText(target, writtenKind)} />
       </span>
-      {open && (target.kind === 'task' || target.kind === 'note') && (
-        <PreviewPopover
-          id={previewId}
-          anchor={anchorRef}
-          kind={target.kind}
-          entityId={target.id}
-          route={target.route}
-          onClose={close}
-        />
-      )}
     </span>
   )
 }
@@ -248,108 +238,5 @@ function CopyButton({ text }: { text: string }) {
         {done ? label : ''}
       </span>
     </button>
-  )
-}
-
-function PreviewPopover({
-  id,
-  anchor,
-  kind,
-  entityId,
-  route,
-  onClose,
-}: {
-  id: string
-  anchor: RefObject<HTMLSpanElement | null>
-  kind: 'task' | 'note'
-  entityId: string
-  route: string
-  onClose: () => void
-}) {
-  const { t } = useTranslation()
-  const [data, setData] = useState<Preview | null | undefined>(undefined)
-  const boxRef = useRef<HTMLDivElement>(null)
-
-  useEffect(() => {
-    let alive = true
-    void loadPreview(kind, entityId)
-      .then((p) => alive && setData(p))
-      .catch(() => alive && setData(null))
-    return () => {
-      alive = false
-    }
-  }, [kind, entityId])
-
-  // Placed by writing the box's own style, not through state: it follows the
-  // chip on every scroll, and a re-render per scroll event would be waste.
-  // Esc, a press outside the chip and the preview close it: it is a glance,
-  // not a window. A layout effect, so the box is placed before it is painted.
-  useLayoutEffect(() => {
-    const place = () => {
-      const r = anchor.current?.getBoundingClientRect()
-      const box = boxRef.current
-      if (!r || !box) return
-      const width = box.offsetWidth || 360
-      box.style.top = `${r.bottom + 6}px`
-      box.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - width - 8))}px`
-    }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation()
-        onClose()
-      }
-    }
-    const onDown = (e: MouseEvent) => {
-      const n = e.target as Node | null
-      if (n && (boxRef.current?.contains(n) || anchor.current?.contains(n))) return
-      onClose()
-    }
-    place()
-    document.addEventListener('keydown', onKey, true)
-    document.addEventListener('mousedown', onDown, true)
-    window.addEventListener('scroll', place, true)
-    window.addEventListener('resize', place)
-    return () => {
-      document.removeEventListener('keydown', onKey, true)
-      document.removeEventListener('mousedown', onDown, true)
-      window.removeEventListener('scroll', place, true)
-      window.removeEventListener('resize', place)
-    }
-  }, [anchor, onClose])
-
-  return createPortal(
-    <div
-      id={id}
-      ref={boxRef}
-      className="eref-preview"
-      role="dialog"
-      aria-label={t('eref.preview')}
-    >
-      {data === undefined && <p className="hint">{t('eref.loading')}</p>}
-      {data === null && <p className="hint">{t('eref.broken')}</p>}
-      {data && (
-        <>
-          <div className="eref-preview__head">
-            <strong className="eref-preview__title">{data.title || entityId.slice(0, 8)}</strong>
-            {data.state && <span className="eref-preview__state"> ({data.state})</span>}
-          </div>
-          {data.projects.length > 0 && (
-            <div className="eref-preview__meta">
-              {t('eref.project')}: {data.projects.join(', ')}
-            </div>
-          )}
-          <p className="eref-preview__excerpt">{data.excerpt || t('eref.noText')}</p>
-        </>
-      )}
-      <div className="eref-preview__foot">
-        <a href={route} data-entity-route={route} className="btn--ghost btn--sm">
-          {t('eref.open')}
-        </a>
-        <button type="button" className="btn--ghost btn--sm" onClick={onClose}>
-          {t('eref.closePreview')}
-        </button>
-      </div>
-    </div>,
-    document.body,
   )
 }
