@@ -260,6 +260,16 @@ async def set_structural(
         from mycelium_core.services import note_search
 
         await note_search.rescope_note_blobs(session, org_id=org_id, note_id=entity_id)
+    if entity == "task" and _pick(current, TagKind.project) != structural.project_tag_id:
+        # Another project may mean another workflow, and a state of the old
+        # one would leave the task unable to move (task e052b320). A no-op
+        # when the state is already in the new project's workflow, as it is
+        # for a task just created there. Lazy import: tasks imports us.
+        from mycelium_core.services import tasks as tasks_svc
+
+        await tasks_svc.realign_state(
+            session, org_id=org_id, actor_id=actor_id, task_id=entity_id, cause="project_moved"
+        )
     if on_create:
         return
     await audit.log(

@@ -1,0 +1,358 @@
+-- Dependencies between tasks: the graph stays acyclic.
+--
+-- A dependency graph is a relation E on task ids: E p s says that some
+-- dependency has p as predecessor and s as successor, whatever its type
+-- (the cycle check ignores the type: services/dependencies.py, _adjacency).
+
+datatype nlist = NNIL | NCONS num nlist
+
+-- WALK E l x y: following the nodes of l one edge at a time leads from x to
+-- y. The empty list is the walk of length zero, from x to itself.
+define WALK : (num -> num -> bool) -> nlist -> num -> num -> bool
+  WALK E NNIL x y = (x = y)
+  WALK E (NCONS z zs) x y = (E x z /\ WALK E zs z y)
+end
+
+define NAPP : nlist -> nlist -> nlist
+  NAPP NNIL m = m
+  NAPP (NCONS z zs) m = NCONS z (NAPP zs m)
+end
+
+-- A graph is acyclic when no walk of length one or more comes back to
+-- where it started: !z zs x. ~WALK E (NCONS z zs) x x. It is written out in
+-- each statement rather than defined, because a non-recursive definition
+-- here would take NLIST_INDUCT away from the proofs below (Mycelium task
+-- edee8027, a Symbolum defect).
+
+theorem WALK_NAPP : !a m E x y w. WALK E a x y ==> WALK E m y w ==> WALK E (NAPP a m) x w
+proof
+  fix a
+  induction a using NLIST_INDUCT
+  case 1:
+    fix m E x y w
+    rewrite WALK, NAPP
+    assume h1 h2
+    have e : WALK E m x w = WALK E m y w by rewrite h1
+    rewrite e
+    by exact h2
+  case 2 z zs ih:
+    fix m E x y w
+    rewrite WALK, NAPP
+    assume h1 h2
+    have hk : WALK E zs z y ==> WALK E m y w ==> WALK E (NAPP zs m) z w by apply ih
+    by auto from h1, h2, hk
+  end
+qed
+
+-- A walk in E with one edge p -> s added either avoids the new edge, or
+-- reaches p and then continues from s.
+theorem SPLIT : !l E H p s x y. (!u v. H u v = (E u v \/ (u = p /\ v = s))) ==> WALK H l x y ==> (?m. WALK E m x y) \/ ((?m. WALK E m x p) /\ (?m. WALK E m s y))
+proof
+  fix l
+  induction l using NLIST_INDUCT
+  case 1:
+    fix E H p s x y
+    rewrite WALK
+    assume hF h
+    left
+    witness NNIL
+    rewrite WALK
+    by exact h
+  case 2 z zs ih:
+    fix E H p s x y
+    rewrite WALK
+    assume hF h
+    have hfz : H x z by auto from h
+    have hw : WALK H zs z y by auto from h
+    have hfx : H x z = (E x z \/ (x = p /\ z = s)) by apply hF
+    have hi : H x z ==> (E x z \/ (x = p /\ z = s))
+    proof
+      rewrite hfx
+      by auto
+    qed
+    have he : E x z \/ (x = p /\ z = s) by auto from hi, hfz
+    have hk : (!u v. H u v = (E u v \/ (u = p /\ v = s))) ==> WALK H zs z y ==> (?m. WALK E m z y) \/ ((?m. WALK E m z p) /\ (?m. WALK E m s y)) by apply ih
+    have hr : (?m. WALK E m z y) \/ ((?m. WALK E m z p) /\ (?m. WALK E m s y)) by auto from hk, hF, hw
+    cases hc from he
+    case left:
+      cases hd from hr
+      case left:
+        obtain m hm from hd
+        left
+        witness NCONS z m
+        rewrite WALK
+        by auto from hc, hm
+      case right:
+        have hd1 : ?m. WALK E m z p by auto from hd
+        have hd2 : ?m. WALK E m s y by auto from hd
+        obtain m1 hm1 from hd1
+        right
+        split
+        case left:
+          witness NCONS z m1
+          rewrite WALK
+          by auto from hc, hm1
+        case right:
+          by exact hd2
+        end
+      end
+    case right:
+      have hx : x = p by auto from hc
+      have hz : z = s by auto from hc
+      right
+      split
+      case left:
+        witness NNIL
+        rewrite WALK
+        by exact hx
+      case right:
+        cases hd from hr
+        case left:
+          obtain m hm from hd
+          witness m
+          have e : WALK E m s y = WALK E m z y by rewrite hz
+          rewrite e
+          by exact hm
+        case right:
+          by auto from hd
+        end
+      end
+    end
+  end
+qed
+
+-- Adding p -> s keeps the graph acyclic when no walk leads from s to p.
+-- That is the check add_dependency makes (services/dependencies.py:74-91):
+-- _reachable(adj, successor, predecessor) is true on the empty walk too, so
+-- it refuses p = s as well.
+theorem ADD_KEEPS : !E H p s. (!u v. H u v = (E u v \/ (u = p /\ v = s))) ==> (!z zs x. ~WALK E (NCONS z zs) x x) ==> (!m. ~WALK E m s p) ==> (!z zs x. ~WALK H (NCONS z zs) x x)
+proof
+  fix E H p s
+  assume hF hA hN
+  fix z zs x
+  rewrite WALK
+  cases hc : H x z /\ WALK H zs z x
+  case neg:
+    by exact hc
+  case pos:
+    have hfz : H x z by auto from hc
+    have hw : WALK H zs z x by auto from hc
+    have hfx : H x z = (E x z \/ (x = p /\ z = s)) by apply hF
+    have hi : H x z ==> (E x z \/ (x = p /\ z = s))
+    proof
+      rewrite hfx
+      by auto
+    qed
+    have he : E x z \/ (x = p /\ z = s) by auto from hi, hfz
+    have hk : (!u v. H u v = (E u v \/ (u = p /\ v = s))) ==> WALK H zs z x ==> (?m. WALK E m z x) \/ ((?m. WALK E m z p) /\ (?m. WALK E m s x)) by apply SPLIT
+    have hr : (?m. WALK E m z x) \/ ((?m. WALK E m z p) /\ (?m. WALK E m s x)) by auto from hk, hF, hw
+    cases hd from hr
+    case left:
+      obtain m hm from hd
+      cases hq from he
+      case left:
+        have hn : ~WALK E (NCONS z m) x x by apply hA
+        have hy : WALK E (NCONS z m) x x
+        proof
+          rewrite WALK
+          by auto from hq, hm
+        qed
+        by lra from hn, hy
+      case right:
+        have hx : x = p by auto from hq
+        have hz : z = s by auto from hq
+        have hn : ~WALK E m s p by apply hN
+        have e : WALK E m s p = WALK E m z x by rewrite hx, hz
+        have hy : WALK E m s p
+        proof
+          rewrite e
+          by exact hm
+        qed
+        by lra from hn, hy
+      end
+    case right:
+      have hd1 : ?m. WALK E m z p by auto from hd
+      have hd2 : ?m. WALK E m s x by auto from hd
+      obtain m1 hm1 from hd1
+      obtain m2 hm2 from hd2
+      cases hq from he
+      case left:
+        have hxp : WALK E (NCONS z m1) x p
+        proof
+          rewrite WALK
+          by auto from hq, hm1
+        qed
+        have hj : WALK E m2 s x ==> WALK E (NCONS z m1) x p ==> WALK E (NAPP m2 (NCONS z m1)) s p by apply WALK_NAPP
+        have hn : ~WALK E (NAPP m2 (NCONS z m1)) s p by apply hN
+        by lra from hj, hn, hm2, hxp
+      case right:
+        have hx : x = p by auto from hq
+        have hn : ~WALK E m2 s p by apply hN
+        have e : WALK E m2 s p = WALK E m2 s x by rewrite hx
+        have hy : WALK E m2 s p
+        proof
+          rewrite e
+          by exact hm2
+        qed
+        by lra from hn, hy
+      end
+    end
+  end
+qed
+
+theorem WALK_MONO : !l E H x y. (!u v. H u v ==> E u v) ==> WALK H l x y ==> WALK E l x y
+proof
+  fix l
+  induction l using NLIST_INDUCT
+  case 1:
+    fix E H x y
+    rewrite WALK
+    assume hs h
+    by exact h
+  case 2 z zs ih:
+    fix E H x y
+    rewrite WALK
+    assume hs h
+    have hk : (!u v. H u v ==> E u v) ==> WALK H zs z y ==> WALK E zs z y by apply ih
+    have he : H x z ==> E x z by apply hs
+    by auto from hk, hs, he, h
+  end
+qed
+
+-- Removing dependencies keeps the graph acyclic: a removal leaves a
+-- subgraph (remove_dependency deletes one row; another row may still join
+-- the same two tasks with another type, so the model asks only H within E).
+theorem DEL_KEEPS : !E H. (!u v. H u v ==> E u v) ==> (!z zs x. ~WALK E (NCONS z zs) x x) ==> (!z zs x. ~WALK H (NCONS z zs) x x)
+proof
+  fix E H
+  assume hs hA
+  fix z zs x
+  have hk : (!u v. H u v ==> E u v) ==> WALK H (NCONS z zs) x x ==> WALK E (NCONS z zs) x x by apply WALK_MONO
+  have hn : ~WALK E (NCONS z zs) x x by apply hA
+  by lra from hk, hs, hn
+qed
+
+-- The operations on the graph, each with the precondition the service
+-- checks. DADD p s is add_dependency(predecessor p, successor s); DDEL is
+-- remove_dependency.
+datatype dop = DADD num num | DDEL
+
+define DSTEP : dop -> (num -> num -> bool) -> (num -> num -> bool) -> bool
+  DSTEP (DADD p s) E H = ((!m. ~WALK E m s p) /\ (!u v. H u v = (E u v \/ (u = p /\ v = s))))
+  DSTEP DDEL E H = (!u v. H u v ==> E u v)
+end
+
+theorem DSTEP_KEEPS : !o E H. DSTEP o E H ==> (!z zs x. ~WALK E (NCONS z zs) x x) ==> (!z zs x. ~WALK H (NCONS z zs) x x)
+proof
+  fix o
+  induction o using DOP_INDUCT
+  case 1 p s:
+    fix E H
+    rewrite DSTEP
+    assume h hA
+    have hk : (!u v. H u v = (E u v \/ (u = p /\ v = s))) ==> (!z zs x. ~WALK E (NCONS z zs) x x) ==> (!m. ~WALK E m s p) ==> (!z zs x. ~WALK H (NCONS z zs) x x) by apply ADD_KEEPS
+    by lra from hk, h, hA
+  case 2:
+    fix E H
+    rewrite DSTEP
+    assume h hA
+    have hk : (!u v. H u v ==> E u v) ==> (!z zs x. ~WALK E (NCONS z zs) x x) ==> (!z zs x. ~WALK H (NCONS z zs) x x) by apply DEL_KEEPS
+    by lra from hk, h, hA
+  end
+qed
+
+datatype dops = DNIL | DCONS dop dops
+
+define DRUN : dops -> (num -> num -> bool) -> (num -> num -> bool) -> bool
+  DRUN DNIL E H = (E = H)
+  DRUN (DCONS o os) E H = (?K:num -> num -> bool. DSTEP o E K /\ DRUN os K H)
+end
+
+theorem DRUN_KEEPS : !os E H. DRUN os E H ==> (!z zs x. ~WALK E (NCONS z zs) x x) ==> (!z zs x. ~WALK H (NCONS z zs) x x)
+proof
+  fix os
+  induction os using DOPS_INDUCT
+  case 1:
+    fix E H
+    rewrite DRUN
+    assume h hA
+    have e : (!z zs x. ~WALK H (NCONS z zs) x x) = (!z zs x. ~WALK E (NCONS z zs) x x) by rewrite h
+    rewrite e
+    by exact hA
+  case 2 o os ih:
+    fix E H
+    rewrite DRUN
+    assume h hA
+    obtain K hG from h
+    have hs : DSTEP o E K ==> (!z zs x. ~WALK E (NCONS z zs) x x) ==> (!z zs x. ~WALK K (NCONS z zs) x x) by apply DSTEP_KEEPS
+    have hr : DRUN os K H ==> (!z zs x. ~WALK K (NCONS z zs) x x) ==> (!z zs x. ~WALK H (NCONS z zs) x x) by apply ih
+    by lra from hs, hr, hG, hA
+  end
+qed
+
+-- Every dependency graph a workspace can reach, from no dependencies and
+-- through any sequence of additions and removals made one at a time, is
+-- acyclic.
+theorem EVERY_REACHABLE_ACYCLIC : !os E H. (!u v. ~E u v) ==> DRUN os E H ==> (!z zs x. ~WALK H (NCONS z zs) x x)
+proof
+  fix os E H
+  assume h0 h
+  have hA : !z zs x. ~WALK E (NCONS z zs) x x
+  proof
+    fix z zs x
+    rewrite WALK
+    have hn : ~E x z by apply h0
+    by lra from hn
+  qed
+  have hr : DRUN os E H ==> (!z zs x. ~WALK E (NCONS z zs) x x) ==> (!z zs x. ~WALK H (NCONS z zs) x x) by apply DRUN_KEEPS
+  by lra from hr, h, hA
+qed
+
+-- Two additions that check the same graph each pass, yet together they
+-- close a cycle: from no dependencies, 0 -> 1 and 1 -> 0. Before task
+-- 10cad1bb the service read the graph with no lock, so this interleaving was
+-- reachable; it now locks the workspace's graph from the read to the commit
+-- (services/dependencies.py:78-88), which makes additions one at a time.
+theorem CONCURRENT_ADDS_BREAK : !E H. (!u v. ~E u v) ==> (!u v. H u v = (E u v \/ (u = (0:num) /\ v = 1) \/ (u = 1 /\ v = 0))) ==> (!m. ~WALK E m 1 0) /\ (!m. ~WALK E m 0 1) /\ WALK H (NCONS 1 (NCONS 0 NNIL)) 0 0
+proof
+  fix E H
+  assume h0 hF
+  split
+  case left:
+    fix m
+    have hcs : m = NNIL \/ (?z zs. m = NCONS z zs) by apply NLIST_CASES
+    cases hm from hcs
+    case left:
+      rewrite hm, WALK
+      by rewrite NUM_ONE_SUC then simp
+    case right:
+      obtain z hz0 from hm
+      obtain zs hz from hz0
+      rewrite hz, WALK
+      have hn : ~E 1 z by apply h0
+      by lra from hn
+    end
+  case right:
+    split
+    case left:
+      fix m
+      have hcs : m = NNIL \/ (?z zs. m = NCONS z zs) by apply NLIST_CASES
+      cases hm from hcs
+      case left:
+        rewrite hm, WALK
+        by rewrite NUM_ONE_SUC then simp
+      case right:
+        obtain z hz0 from hm
+        obtain zs hz from hz0
+        rewrite hz, WALK
+        have hn : ~E 0 z by apply h0
+        by lra from hn
+      end
+    case right:
+      have h01 : H 0 1 = (E 0 1 \/ ((0:num) = 0 /\ (1:num) = 1) \/ ((0:num) = 1 /\ (1:num) = 0)) by apply hF
+      have h10 : H 1 0 = (E 1 0 \/ ((1:num) = 0 /\ (0:num) = 1) \/ ((1:num) = 1 /\ (0:num) = 0)) by apply hF
+      rewrite WALK, WALK, WALK, h01, h10
+      by simp
+    end
+  end
+qed

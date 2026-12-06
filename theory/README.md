@@ -1,0 +1,100 @@
+# The core theory of Mycelium
+
+What a task, a note and the relations between them are, and how they evolve,
+written as definitions in [Symbolum](https://github.com/angleto/symbolum) and
+checked by it. The point is to know by theorem what the system can and cannot
+reach, rather than to find out by using it.
+
+## How it is built
+
+A theory is a transition system defined in the proof language, with no axiom
+of its own:
+
+- the state of the system is a datatype;
+- each operation is a relation between the state before and the state after,
+  whose precondition is the rule the code enforces;
+- a property is an invariant, proved for one step of each operation and then,
+  by induction over any sequence of operations from creation, for every
+  situation the system can reach.
+
+The configuration of a workspace (its workflows, their states and
+transitions) is never fixed: it is universally quantified in every claim, so
+a theorem holds for every configuration.
+
+Since nothing is asserted, a theorem's price is only Symbolum's three
+foundational axioms (`ETA`, `INFINITY`, `SELECT`) and the library facts it
+names. That is checked: `check.sh` prints the price of each theorem.
+
+A theorem holds of the model. That the code does what the model says is a
+separate claim, and the table under each slice gives the line of the code
+each operation was read from. The operations are atomic steps, so a theorem
+about every reachable state says nothing about two operations interleaved or
+one that fails halfway. Where an interleaving matters it is modelled on its
+own, as slice 2 does for two additions that check the same graph.
+
+## Checking
+
+```sh
+export SYMBOLUM_HOME=/path/to/symbolum-7.0.9    # an unpacked distribution
+theory/check.sh                                 # every theorem, with its price
+```
+
+For writing proofs, `theory/warm.py serve` keeps one checker alive and
+`theory/warm.py check FILE` answers in seconds; see its docstring.
+
+## Slice 1: a task's state and its workflow (`Workflow.sym`)
+
+Invariant: the state of a task belongs to the workflow of its project.
+
+| operation | code (2.6) | the invariant |
+|---|---|---|
+| create | `services/tasks.py:282-283`, `:374` | holds (`CREATE_OK`) |
+| set the state | `services/tasks.py:1392-1397` | kept (`SETSTATE_KEEPS`) |
+| move to another project, before task e052b320 | `services/tag_assignment.py`, `move_to_project` | **broken** (`MOVE_BREAKS`) |
+| give the project another workflow, before task e052b320 | `services/workflow.py`, `set_project_workflow` | **broken** (`SETPWF_BREAKS`) |
+| both, and a new default workflow, since task e052b320 | `services/tag_assignment.py:270`, `services/workflow.py:386`, `:603` | kept (`FSTEP_KEEPS`) |
+
+The two counterexamples are proved, not observed: a configuration, a task and
+one step from a coherent state to an incoherent one. A task left there could
+never move again, because `set_state` asks for a transition of the new
+workflow out of a state of the old one. In production on 2026-12-06,
+read-only: 0 of 1778 live tasks were outside their project's workflow, and
+no project had a workflow of its own yet.
+
+The corrected operations (`FSTEP`) are what the code now does
+(`services/tasks.py`, `realign_state`): a task whose workflow changes keeps
+its state when that state is in the new workflow, and otherwise goes to its
+counterpart there (`services/workflow.py`, `counterpart_state`: the station of
+the same name, a terminal state for finished work, else the initial state).
+The proof asks of the counterpart only that it lands in the workflow it is
+given (`REALIGN_IN`), so the choice among the states is free and the
+theorem covers it whatever it is. A new default workflow is the same step for
+every project without a workflow of its own. With these operations every step
+keeps the invariant (`FSTEP_KEEPS`), and so does every sequence of steps from
+creation (`EVERY_REACHABLE`), for every configuration.
+`test_task_workflow_realign.py` checks each operation against the database:
+against the code before the fix every test there failed on the state.
+
+## Slice 2: dependencies stay acyclic (`Deps.sym`)
+
+The graph is the relation "some dependency has p as predecessor and s as
+successor", whatever its type, which is the graph the cycle check reads.
+Invariant: no walk of one or more edges comes back to where it started.
+
+| operation | code (2.6, task 10cad1bb) | the invariant |
+|---|---|---|
+| add p -> s, refused when a walk leads from s to p (the empty one too, so p = s is refused) | `services/dependencies.py:74-91` | kept (`ADD_KEEPS`) |
+| remove a dependency | `services/dependencies.py:116-129` | kept (`DEL_KEEPS`) |
+| any sequence of the two, one at a time, from no dependencies | | holds (`EVERY_REACHABLE_ACYCLIC`) |
+| two additions at the same time, as the code ran before task 10cad1bb | a plain read of the graph with no lock | **broken** (`CONCURRENT_ADDS_BREAK`) |
+| the same, with the workspace's graph locked from the read to the commit | `services/dependencies.py:78-88` | one addition at a time, so `EVERY_REACHABLE_ACYCLIC` applies |
+
+The check is exactly the precondition the proof needs: `ADD_KEEPS` assumes
+nothing else. What broke it was the interleaving. Each addition read the
+graph, found no walk back, and inserted; two of them that read the same
+graph each passed, and together they closed a cycle (0 -> 1 and 1 -> 0 from
+no dependencies). `test_dependency_cycle_race.py` reproduced it against the
+database before the fix: both edges committed. Now an addition takes a
+transaction-scoped lock on its workspace's graph before reading it, so the
+second one waits for the first to commit, sees its edge and is refused.
+Removal takes no lock, because `DEL_KEEPS` needs none.

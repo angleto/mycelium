@@ -1516,6 +1516,103 @@ async def set_state(
     return new_version
 
 
+async def realign_state(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    task_id: uuid.UUID,
+    cause: str,
+) -> bool:
+    """Put a task whose state is not in its effective workflow into the
+    counterpart state of that workflow (``workflow.counterpart_state``).
+    Returns whether it moved; a task already in its workflow is left alone.
+
+    Called after every write that can change a task's effective workflow:
+    a move to another project (``tag_assignment.set_structural``), a
+    project given another workflow, another workflow made the default.
+    Before task e052b320 none of them touched the state, and a task left in
+    a state of its old workflow could never move again.
+
+    It is a consequence of the write that caused it, not a move somebody
+    chose, so it asks for no transition and no expected version, and
+    ``cause`` says in the audit row what caused it. Like any change of
+    state it ends a possession, since a lease is held for one state: the
+    holder did not hand anything on, so the release is ``preempted``.
+    """
+    task = await get_task(session, org_id=org_id, task_id=task_id, include_deleted=True)
+    # Read now: the writes below expire the ORM copy.
+    version, state_id = task.version, task.state_id
+    workflow = await wf.effective_workflow_for_task(session, org_id, task_id)
+    if await wf.state_in_workflow(session, workflow.id, state_id):
+        return False
+    old = await session.get(WorkflowState, state_id)
+    if old is None:
+        raise DomainError(MessageCode.WORKFLOW_INVALID)
+    target = await wf.counterpart_state(session, old, workflow.id)
+    from mycelium_core.services import task_leases as _leases
+
+    await _leases.release(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        task_id=task_id,
+        reason=LeaseRelease.preempted,
+        require_holder=False,
+    )
+    new_version = await optimistic_update(
+        session,
+        Task,
+        pk=task_id,
+        expected_version=version,
+        values={"state_id": target.id, "handed_over_by_worker_id": None},
+    )
+    _task_search.mark_task_dirty(session, task_id)
+    await audit.log(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        entity="task",
+        entity_id=task_id,
+        action="set_state",
+        diff={"from_state_id": str(old.id), "state_id": str(target.id), "cause": cause},
+    )
+    await _log_task_revision(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        task_id=task_id,
+        version_from=version,
+        version_to=new_version,
+        changed_fields=["state_id"],
+        channel="system",
+        edit_session_id=None,
+    )
+    await outbound_events.task_state_changed(
+        session, org_id=org_id, task_id=task_id, from_state_id=old.id, version=new_version
+    )
+    return True
+
+
+async def realign_states(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    cause: str,
+    project_tag_id: uuid.UUID | None = None,
+) -> list[uuid.UUID]:
+    """``realign_state`` for every task outside its effective workflow, or
+    every such task of one project. Returns the ids of the tasks moved."""
+    moved = []
+    for task_id in await wf.misaligned_task_ids(session, org_id, project_tag_id=project_tag_id):
+        if await realign_state(
+            session, org_id=org_id, actor_id=actor_id, task_id=task_id, cause=cause
+        ):
+            moved.append(task_id)
+    return moved
+
+
 async def _set(
     session: AsyncSession,
     *,
