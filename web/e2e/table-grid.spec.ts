@@ -53,8 +53,15 @@ async function noteWithTable(page: Page): Promise<string> {
   await expect(sourceContent(page)).toBeVisible({ timeout: 10_000 })
   await page.waitForTimeout(1000)
   await setEditorMode(page, 'visual')
+  // The save that carries the whole table, not any earlier save of the
+  // part: the address test reloads the page right after, and a reload that
+  // overtakes the table's autosave opens a part without it.
   const saved = page.waitForResponse(
-    (r) => /\/notes\/[^/]+\/parts\/[^/]+$/.test(r.url()) && r.request().method() === 'PATCH',
+    (r) =>
+      /\/notes\/[^/]+\/parts\/[^/]+$/.test(r.url()) &&
+      r.request().method() === 'PATCH' &&
+      (r.request().postData() ?? '').includes('\\nfine') &&
+      r.ok(),
     { timeout: 15_000 },
   )
   await setSource(page, TABLE)
