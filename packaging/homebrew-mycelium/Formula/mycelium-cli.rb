@@ -2,20 +2,23 @@ class MyceliumCli < Formula
   include Language::Python::Virtualenv
 
   desc "Keyboard-first CLI for Mycelium (tasks, notes, time, calendar)"
-  homepage "https://github.com/angleto/mycelium"
+  homepage "https://github.com/angleto/homebrew-mycelium"
   # NOTE: this file is a template. The url + sha256 below carry tag
   # and digest placeholders, resolved at release time by either:
-  #   - ``bin/render-formula <version>`` (local smoke test), or
+  #   - ``bin/render-formula <tag> <sdist>`` (local smoke test), or
   #   - the ``mirror-homebrew-mycelium`` GitHub Actions workflow on every
   #     release tag push (canonical publication path).
   # Do not commit a real url/sha256 here; the workflow rewrites them
   # against the tag being released.
-  url "https://github.com/angleto/mycelium/archive/refs/tags/__TAG__.tar.gz"
+  #
+  # The source is the CLI's sdist, published as an asset of the tap's own
+  # release for the tag: only the CLI, uploaded once, readable whatever the
+  # monorepo's visibility. bin/render-formula says why not the monorepo's
+  # GitHub archive. There is no ``head``: a HEAD build would have to clone the
+  # monorepo, which is exactly the dependency this source removes.
+  url "https://github.com/angleto/homebrew-mycelium/releases/download/__TAG__/mycelium_cli-__TAG__.tar.gz"
   sha256 "__SHA256__"
   license "AGPL-3.0-or-later"
-  # No branch: --HEAD builds the repository's default branch, so this line
-  # does not go stale when a new release line is cut. It named v2.0 until 2.5.
-  head "https://github.com/angleto/mycelium.git"
 
   depends_on "python@3.12"
   # ``pydantic-core`` is a Rust extension; brew installs python resources
@@ -141,13 +144,10 @@ class MyceliumCli < Formula
   end
 
   def install
-    # The monorepo nests the CLI under cli/. ``virtualenv_install_with_resources``
-    # does not have a ``subdir:`` option directly, so we cd in.
-    venv = virtualenv_create(libexec, "python3.12")
-    resources.each { |r| venv.pip_install r }
-    cd "cli" do
-      venv.pip_install_and_link buildpath/"cli"
-    end
+    # The sdist is the CLI project itself (pyproject.toml at its root), and its
+    # PKG-INFO carries the version hatch-vcs read from the tag, so the build
+    # needs no git metadata.
+    virtualenv_install_with_resources
     # `mycelium completion <shell>`, not Typer's --show-completion: on zsh the
     # latter writes a script that completes nothing when autoloaded from
     # site-functions, which is where this puts it.
@@ -163,7 +163,7 @@ class MyceliumCli < Formula
         mycelium auth login --base-url https://mycelium.xeno.garden
 
       Neovim integration:
-        https://github.com/angleto/mycelium/tree/main/nvim/mycelium-nvim
+        https://github.com/angleto/mycelium-nvim
     EOS
   end
 

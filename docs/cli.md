@@ -56,10 +56,12 @@ Mycelium `v2.0.6`, two mirror workflows fire on the tag push:
 
 - [`mirror-homebrew-mycelium`](../.github/workflows/mirror-homebrew-mycelium.yml)
   renders [`packaging/homebrew-mycelium/Formula/mycelium-cli.rb`](../packaging/homebrew-mycelium/Formula/mycelium-cli.rb)
-  for `v2.0.6` (downloads the tarball, computes the sha256, substitutes
-  the `__TAG__` / `__SHA256__` placeholders) and pushes the result into
+  for the tag: it builds the CLI's sdist, publishes it as an asset of the
+  tap's release for that tag, substitutes the `__TAG__` / `__SHA256__`
+  placeholders from that file, and pushes the result into
   `github.com/angleto/homebrew-mycelium`. Users `brew install
-  angleto/mycelium/mycelium-cli` and pick up the new version.
+  angleto/mycelium/mycelium-cli` and pick up the new version, downloading
+  the sdist from the tap and nothing from this repository.
 - [`mirror-mycelium-nvim`](../.github/workflows/mirror-mycelium-nvim.yml)
   copies [`nvim/mycelium-nvim/`](../nvim/mycelium-nvim/) into
   `github.com/angleto/mycelium-nvim` and re-tags it `v2.0.6` too, so

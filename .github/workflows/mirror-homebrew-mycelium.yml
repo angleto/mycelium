@@ -4,17 +4,21 @@
 # source of truth for the formula template.
 #
 # The committed `Formula/mycelium-cli.rb` is a TEMPLATE with `__TAG__` and
-# `__SHA256__` placeholders. This workflow resolves them against the
-# tarball produced by the tag, then pushes the rendered formula to the
-# tap repo so users see a versioned, ready-to-install formula.
+# `__SHA256__` placeholders. This workflow builds the CLI's sdist from the
+# tag, publishes it as an asset of the tap repo's release for that tag, and
+# resolves the placeholders against that file. Only then does it push the
+# rendered formula to the tap, so the formula never names an asset that is
+# not there yet. The formula downloads from the tap, never from this repo:
+# packaging/homebrew-mycelium/bin/render-formula says why.
 #
 # Setup (one-time):
 #   1. Create a fine-grained Personal Access Token with `Contents:
-#      read+write` on the `angleto/homebrew-mycelium` repository only.
+#      read+write` on the `angleto/homebrew-mycelium` repository only
+#      (that permission covers both the push and the release asset).
 #   2. Save it as a repository secret named `TAP_PUSH_TOKEN` in this
 #      repo.
 #
-# Without that secret the first step fails fast with a clear error.
+# Without that secret the publishing step fails fast with a clear error.
 
 name: mirror-homebrew-mycelium
 
@@ -44,6 +48,9 @@ jobs:
         id: tag
         env:
           INPUT_TAG: ${{ github.event.inputs.tag }}
+          # Authenticated, so the lookup does not depend on this repository
+          # being public.
+          GH_REPO_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
@@ -53,7 +60,7 @@ jobs:
           else
             # workflow_dispatch with no tag input: take the latest release
             # tag reachable from the default branch.
-            git ls-remote --tags --refs "https://github.com/${GITHUB_REPOSITORY}.git" \
+            git ls-remote --tags --refs "https://x-access-token:${GH_REPO_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
               | awk -F/ '/refs\/tags\/[0-9]+\.[0-9]+\.[0-9]+$/{print $NF}' \
               | sort -V | tail -1 > /tmp/latest-tag
             TAG=$(cat /tmp/latest-tag)
@@ -69,13 +76,82 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ steps.tag.outputs.tag }}
+          # hatch-vcs reads the version from `git describe`, which needs the
+          # tags and the history behind them.
+          fetch-depth: 0
+
+      - uses: astral-sh/setup-uv@v5
+
+      - name: Build the CLI sdist
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          uv build --sdist cli -o dist
+          # The name carries the version hatch-vcs read: anything but the tag
+          # means the build did not happen on the tag.
+          test -s "dist/mycelium_cli-${TAG}.tar.gz" || {
+            echo "::error::expected dist/mycelium_cli-${TAG}.tar.gz, got: $(ls dist)"
+            exit 1
+          }
+
+      - name: Install the sdist outside git and run it
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          NO_COLOR: "1"
+          TERM: dumb
+        run: |
+          set -euo pipefail
+          # What brew does: build and install from the sdist alone, with no
+          # git checkout around it to read a version from.
+          smoke="${RUNNER_TEMP}/sdist-smoke"
+          mkdir -p "${smoke}"
+          cp "dist/mycelium_cli-${TAG}.tar.gz" "${smoke}/"
+          cd "${smoke}"
+          uv venv --python 3.12 venv
+          VIRTUAL_ENV="${smoke}/venv" uv pip install "./mycelium_cli-${TAG}.tar.gz"
+          got=$(venv/bin/mycelium --version)
+          echo "${got}"
+          [[ "${got}" == *"mycelium-cli ${TAG}"* ]] || {
+            echo "::error::the installed CLI reports '${got}', expected mycelium-cli ${TAG}"
+            exit 1
+          }
+
+      - name: Publish the sdist on the tap release
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          GH_TOKEN: ${{ secrets.TAP_PUSH_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${GH_TOKEN}" ]]; then
+            echo "::error::TAP_PUSH_TOKEN secret is not set; cannot publish to the tap repo."
+            exit 1
+          fi
+          tap=angleto/homebrew-mycelium
+          asset="mycelium_cli-${TAG}.tar.gz"
+          # A published asset is never replaced: whoever installed the tag
+          # already checked its sha256. A re-run (workflow_dispatch on a tag
+          # already mirrored) takes the bytes that are published and renders
+          # against those, so the formula always matches what brew downloads.
+          if gh release view "${TAG}" --repo "${tap}" --json assets -q '.assets[].name' 2>/dev/null \
+              | grep -qx "${asset}"; then
+            echo "${asset} is already published on ${tap} ${TAG}: rendering against it."
+            rm -f "dist/${asset}"
+            gh release download "${TAG}" --repo "${tap}" --pattern "${asset}" --dir dist
+          elif gh release view "${TAG}" --repo "${tap}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "dist/${asset}" --repo "${tap}"
+          else
+            gh release create "${TAG}" "dist/${asset}" --repo "${tap}" \
+              --title "mycelium-cli ${TAG}" \
+              --notes "Source distribution of mycelium-cli ${TAG}, installed by Formula/mycelium-cli.rb."
+          fi
 
       - name: Render formula (resolve __TAG__ + __SHA256__)
         env:
           TAG: ${{ steps.tag.outputs.tag }}
         run: |
           set -euo pipefail
-          packaging/homebrew-mycelium/bin/render-formula "${TAG}" --in-place
+          packaging/homebrew-mycelium/bin/render-formula "${TAG}" "dist/mycelium_cli-${TAG}.tar.gz" --in-place
           # Sanity: placeholders must be gone now.
           if grep -qE '__TAG__|__SHA256__' packaging/homebrew-mycelium/Formula/mycelium-cli.rb; then
             echo "::error::render-formula left placeholders unresolved"

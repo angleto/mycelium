@@ -2,93 +2,91 @@
 # Render the templated Homebrew formula for a concrete tag.
 #
 # The committed ``Formula/mycelium-cli.rb`` carries ``__TAG__`` and
-# ``__SHA256__`` placeholders; this script downloads the release
-# tarball from GitHub, computes its sha256, and prints a fully
-# resolved formula to stdout.
+# ``__SHA256__`` placeholders; this script fills them in from the CLI's
+# source distribution (sdist) for that tag and prints a fully resolved
+# formula to stdout.
+#
+# The formula downloads that same sdist from a release of the PUBLIC tap
+# repository (github.com/angleto/homebrew-mycelium), never from the monorepo.
+# Two reasons, either of which would be enough:
+#   - the sdist is the CLI and nothing else (about 130 KB), where the
+#     monorepo's GitHub archive is the whole platform (about 23 MB);
+#   - its bytes are a file uploaded once and served as uploaded, where a
+#     GitHub archive is generated on demand: v2.3.31 got a 504 here on
+#     2026-09-14 while GitHub was still producing it, and nothing promises
+#     that a regenerated archive hashes the same.
+# It also keeps ``brew install`` working whatever the monorepo's visibility.
 #
 # Usage:
-#   bin/render-formula 2.4.0 > /tmp/mycelium-cli.rb         # local smoke
-#   bin/render-formula 2.4.0 --in-place                 # rewrite Formula/mycelium-cli.rb
+#   bin/render-formula 2.6.0 dist/mycelium_cli-2.6.0.tar.gz            # print
+#   bin/render-formula 2.6.0 dist/mycelium_cli-2.6.0.tar.gz --in-place # rewrite Formula/mycelium-cli.rb
 #
-# Source of truth: the ``mirror-homebrew-mycelium`` GitHub Actions workflow
-# runs the same logic at every release tag push.
+# Build the sdist with ``uv build --sdist cli -o dist`` on a checkout of the
+# tag. Source of truth: the ``mirror-homebrew-mycelium`` GitHub Actions
+# workflow, which builds it, publishes it and runs this script at every
+# release tag push.
 set -euo pipefail
 
-if [[ $# -lt 1 ]]; then
-  echo "usage: $0 <tag> [--in-place]" >&2
-  echo "       <tag> is the git tag, e.g. 2.4.0" >&2
+if [[ $# -lt 2 ]]; then
+  echo "usage: $0 <tag> <sdist> [--in-place]" >&2
+  echo "       <tag>   is the release tag, e.g. 2.6.0" >&2
+  echo "       <sdist> is mycelium_cli-<tag>.tar.gz built from that tag" >&2
   exit 2
 fi
 
 TAG="$1"
-IN_PLACE="${2:-}"
+SDIST="$2"
+IN_PLACE="${3:-}"
 
-# Release tags are three numbers with no prefix from the 2.4 line on; the
-# v-prefixed form is still accepted so an older tag (v2.3.51) can be
-# re-rendered by hand.
-if [[ ! "$TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  echo "error: tag '$TAG' is not a release tag (e.g. 2.4.0)" >&2
+# A release tag is three numbers with no prefix. The sdist route starts on the
+# 2.6 line, so the v-prefixed tags of 2.3 and earlier have no sdist to render.
+if [[ ! "$TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "error: tag '$TAG' is not a release tag (e.g. 2.6.0)" >&2
   exit 2
+fi
+
+# The file name is the version hatch-vcs read from git. A name that does not
+# carry the tag means the sdist was built off the tag (a dev version such as
+# 2.6.1.dev3+g1a2b3c4d) or from another tag, and the formula would download a
+# file that is not the release.
+expected="mycelium_cli-${TAG}.tar.gz"
+if [[ "$(basename "$SDIST")" != "$expected" ]]; then
+  echo "error: sdist is $(basename "$SDIST"), expected $expected" >&2
+  echo "       build it on a checkout of tag $TAG with tags fetched" >&2
+  exit 1
+fi
+if [[ ! -s "$SDIST" ]]; then
+  echo "error: no sdist at $SDIST" >&2
+  exit 1
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FORMULA="${SCRIPT_DIR%/bin}/Formula/mycelium-cli.rb"
-TARBALL_URL="https://github.com/angleto/mycelium/archive/refs/tags/${TAG}.tar.gz"
-
 if [[ ! -f "$FORMULA" ]]; then
   echo "error: cannot find formula at $FORMULA" >&2
   exit 1
 fi
 
-tmp=$(mktemp)
-trap 'rm -f "$tmp"' EXIT
-
-# GitHub builds a tag's tarball ON DEMAND, so the first request after a tag
-# push can time out while it is being produced: v2.3.31 failed here with a
-# 504 on 2026-09-14, and the same URL served 5.7 MB a minute later. The old
-# message blamed the tag ("may not be pushed yet"), which sends whoever reads
-# it to look at the one thing that was fine.
-#
-# So the two cases are told apart and only one of them is worth waiting for:
-# a 404 is an answer (the tag is not there) and fails immediately; a 5xx or a
-# transport error is GitHub not being ready and is retried, backing off, for
-# about a minute in total.
-echo "Fetching $TARBALL_URL ..." >&2
-attempt=0
-delay=2
-while :; do
-  attempt=$((attempt + 1))
-  code=$(curl -sSL -w '%{http_code}' "$TARBALL_URL" -o "$tmp" 2>/dev/null || echo 000)
-  if [[ "$code" == "200" ]]; then
-    break
-  fi
-  if [[ "$code" == "404" ]]; then
-    echo "error: no tarball at $TARBALL_URL (HTTP 404)" >&2
-    echo "       the tag does not exist on the remote -- push it first" >&2
-    exit 1
-  fi
-  if [[ $attempt -ge 5 ]]; then
-    echo "error: tarball still unavailable after $attempt attempts (last HTTP $code)" >&2
-    echo "       $TARBALL_URL" >&2
-    echo "       000 means the request never completed; a 5xx means GitHub is" >&2
-    echo "       still generating the archive. The tag itself is fine: re-run." >&2
-    exit 1
-  fi
-  echo "  HTTP $code, GitHub is not ready; retrying in ${delay}s (attempt $attempt/5)" >&2
-  sleep "$delay"
-  delay=$((delay * 2))
-done
-
-SHA=$(shasum -a 256 "$tmp" | awk '{print $1}')
+# shasum ships with macOS, sha256sum with Linux; either gives the same digest.
+if command -v sha256sum >/dev/null 2>&1; then
+  SHA=$(sha256sum "$SDIST" | awk '{print $1}')
+else
+  SHA=$(shasum -a 256 "$SDIST" | awk '{print $1}')
+fi
 
 rendered=$(sed \
   -e "s|__TAG__|${TAG}|g" \
   -e "s|__SHA256__|${SHA}|g" \
   "$FORMULA")
 
+if grep -qE '__TAG__|__SHA256__' <<<"$rendered"; then
+  echo "error: placeholders left unresolved in the rendered formula" >&2
+  exit 1
+fi
+
 if [[ "$IN_PLACE" == "--in-place" ]]; then
   printf '%s\n' "$rendered" > "$FORMULA"
-  echo "Patched $FORMULA in place." >&2
+  echo "Patched $FORMULA in place (sha256 $SHA)." >&2
 else
   printf '%s\n' "$rendered"
 fi
