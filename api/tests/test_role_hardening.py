@@ -193,8 +193,11 @@ async def test_member_added_later_clamped_even_forging_owner() -> None:
 
 _WF_BODY = {
     "name": "WF",
-    "states": [{"name": "open", "ord": 1, "is_initial": True}],
-    "transitions": [],
+    "states": [
+        {"name": "open", "ord": 1, "is_initial": True},
+        {"name": "done", "ord": 2, "is_terminal": True},
+    ],
+    "transitions": [{"from_state": "open", "to_state": "done"}],
 }
 _CLIENT_BODY = {"name": "Acme", "legal_name": "Acme SRL"}
 _IP_BODY = {"label": "Me", "legal_name": "Me SRL"}

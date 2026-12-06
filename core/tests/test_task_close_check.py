@@ -648,7 +648,8 @@ async def test_closes_work_follows_terminal_unless_stated_and_survives_an_edit_t
                 for r in rows.values()
             ]
             + [wf_svc.StateEdit(name="abandoned", ord=9, is_terminal=True)],
-            transitions=[("queued", "working")],
+            # Every state keeps a way to a terminal one, which an edit must.
+            transitions=[("queued", "working"), ("working", "checking"), ("checking", "closed")],
         )
         after = {
             r.name: r.closes_work
@@ -798,15 +799,18 @@ async def test_a_model_cannot_rewrite_the_workflow_that_guards_it(
             workflow_id=wf_id,
             name="weakened",
             states=edits,
-            transitions=[("queued", "working"), ("working", "closed")],
+            transitions=[("queued", "working"), ("working", "checking"), ("checking", "closed")],
         ),
         "create": lambda s: wf_svc.create_workflow(
             s,
             org_id=o.org,
             actor_id=o.user,
             name="mine",
-            states=[wf_svc.StateSpec(name="a", is_initial=True)],
-            transitions=[],
+            states=[
+                wf_svc.StateSpec(name="a", is_initial=True),
+                wf_svc.StateSpec(name="b", ord=1, is_terminal=True),
+            ],
+            transitions=[("a", "b")],
         ),
         "delete": lambda s: wf_svc.delete_workflow(
             s, org_id=o.org, actor_id=o.user, workflow_id=wf_id

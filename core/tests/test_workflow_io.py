@@ -209,7 +209,11 @@ async def test_import_keeps_the_id_of_every_state_it_names_again() -> None:
     # again keeps its row, so anything sitting in those states stays put.
     grown = _normalize(
         states=[*STATES, wf_io.DocState(name="in_review")],
-        transitions=[*EDGES, wf_io.DocTransition(from_state="in_progress", to_state="in_review")],
+        transitions=[
+            *EDGES,
+            wf_io.DocTransition(from_state="in_progress", to_state="in_review"),
+            wf_io.DocTransition(from_state="in_review", to_state="done"),
+        ],
     )
     async with tenant_session(str(org), str(user)) as s:
         await wf_io.import_into_workflow(s, org_id=org, actor_id=user, workflow_id=wf_id, doc=grown)

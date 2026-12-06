@@ -116,17 +116,20 @@ finished). FF and SF never hold a start back.
 `NO_DEADLOCK` rests on acyclicity, which `Deps.sym` proves for every
 reachable graph, and on finiteness, which a workspace has. It says that a
 task can start, not that it can finish: that needs every state of its
-workflow to reach a terminal one, which `create_workflow` and
-`update_workflow` do not check (`services/workflow.py:279`, `:466` check
-only that there is one initial state).
+workflow to reach a terminal one. `create_workflow` and `update_workflow`
+refuse a workflow where some state cannot (`workflow.dead_end`,
+`_assert_every_state_finishes` in `services/workflow.py`), so the two
+together give progress to completion.
 
-What the model shows the rule does not look at:
+Two things the model shows the rule does not look at, kept by decision:
 
-- an archived predecessor holds back like any other: archiving is not in
-  the rule;
-- the successor's own state: a task already started reads as blocked when a
+- an archived predecessor holds back like any other. Archiving puts a task
+  out of sight, it does not finish it, and a successor that needed the work
+  still needs it;
+- the successor's own state. A task already started reads as blocked when a
   predecessor is reopened, or when it was started while held back, since
-  `set_state` does not consult readiness.
+  `set_state` does not consult readiness. Reading it as blocked is true:
+  something it depends on is open again.
 
 Measured in production on 2026-12-06, read-only, 2 workspaces, 243
 dependencies, 73 open tasks held back by an open FS predecessor: 0 workflow

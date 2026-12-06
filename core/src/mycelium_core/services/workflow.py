@@ -264,6 +264,32 @@ async def _require_not_a_model(session: AsyncSession) -> None:
         raise ForbiddenError(MessageCode.WORKFLOW_PERSON_ONLY)
 
 
+def _assert_every_state_finishes(
+    states: Sequence[StateSpec | StateEdit], transitions: Sequence[tuple[str, str]]
+) -> None:
+    """Refuse a workflow with a state from which no sequence of its
+    transitions reaches a terminal state.
+
+    A task in such a state could never be finished, and no other rule would
+    notice: readiness guarantees only that some open task can START
+    (theory/Ready.sym, NO_DEADLOCK), and that is progress towards completion
+    only when every state leads to a terminal one. A workflow with no
+    terminal state is the extreme case and is refused the same way.
+    Transitions naming an unknown state are left to the caller's own check.
+    """
+    finishes = {s.name for s in states if s.is_terminal}
+    grew = True
+    while grew:
+        grew = False
+        for src, dst in transitions:
+            if dst in finishes and src not in finishes:
+                finishes.add(src)
+                grew = True
+    stuck = [s.name for s in states if s.name not in finishes]
+    if stuck:
+        raise DomainError(MessageCode.WORKFLOW_DEAD_END, states=", ".join(stuck))
+
+
 async def create_workflow(
     session: AsyncSession,
     *,
@@ -321,6 +347,9 @@ async def create_workflow(
                 to_state_id=by_name[dst],
             )
         )
+    # After the structural checks above, so a malformed state is reported as
+    # such rather than as the dead end it may also cause.
+    _assert_every_state_finishes(states, transitions)
     await session.flush()
     await audit.log(
         session,
@@ -543,6 +572,9 @@ async def update_workflow(
                 to_state_id=by_name[dst],
             )
         )
+    # After the structural checks above, so a malformed state is reported as
+    # such rather than as the dead end it may also cause.
+    _assert_every_state_finishes(states, transitions)
     await session.flush()
     await audit.log(
         session,

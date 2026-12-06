@@ -106,6 +106,7 @@ class MessageCode(enum.StrEnum):
     WORKFLOW_NOT_FOUND = "workflow.not_found"
     WORKFLOW_INVALID = "workflow.invalid"
     WORKFLOW_IN_USE = "workflow.in_use"
+    WORKFLOW_DEAD_END = "workflow.dead_end"
     TRANSITION_NOT_ALLOWED = "workflow.transition_not_allowed"
     # Interchange document (docs/adr/0052). One code per rule, each
     # naming the offending row: an import that fails has to tell the
@@ -551,6 +552,10 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.CHANNEL_NOT_FOUND: "Memory channel not found",
         MessageCode.WORKFLOW_NOT_FOUND: "Workflow not found",
         MessageCode.WORKFLOW_INVALID: ("Invalid workflow: exactly one initial state is required"),
+        MessageCode.WORKFLOW_DEAD_END: (
+            "No transition leads from {states} to a terminal state: a task there "
+            "could never be finished"
+        ),
         MessageCode.WORKFLOW_IN_USE: (
             "Workflow in use or default: reassign its tasks / pick another default first"
         ),
