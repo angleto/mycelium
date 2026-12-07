@@ -41,6 +41,17 @@ schema did not have.
     those four again, silently. NULL: any worker that is not an author checks
     it. A person: the person asked to check it, and a model does not close it.
 
+``task_moves``
+    One row per change of a task's state: the round it was made in, whether
+    the state it left was a checking station at that moment, and who made
+    it, by class (``services.caller``), worker and principal. A model can
+    move a task it does not hold (a dispatched run, a Telegram turn), and
+    the leases alone made nobody the author of that work (fifth
+    verification of task b871a510). The activity log has the caller's kind
+    and subject, not the principal, the round, nor the station flag as it
+    was then. Nothing is backfilled: the moves before this revision are not
+    known by principal, and the leases still cover the work done under one.
+
 ``workflow_states.close_evidence``
     What a model names, beyond the check, to enter a closing state
     (``CloseEvidence``): nothing (``check``), the task this one duplicates
@@ -76,6 +87,9 @@ from collections.abc import Sequence
 
 import sqlalchemy as sa
 from alembic import op
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
+
+from mycelium_core.migration_rls import create_owner_session_policy
 
 revision: str = "0060"
 down_revision: str | None = "0059"
@@ -201,6 +215,73 @@ def _describe() -> None:
         op.execute(sa.text(DESCRIBE).bindparams(**params))
 
 
+_MOVES = "task_moves"
+_ORG_PRED = "org_id = (NULLIF(current_setting('app.current_org'::text, true), ''::text))::uuid"
+
+
+def _create_moves() -> None:
+    t = _MOVES
+    op.create_table(
+        t,
+        sa.Column("id", PG_UUID(as_uuid=True), nullable=False),
+        sa.Column("org_id", PG_UUID(as_uuid=True), nullable=False),
+        sa.Column("task_id", PG_UUID(as_uuid=True), nullable=False),
+        sa.Column("work_round", sa.Integer(), nullable=False),
+        sa.Column("from_state_id", PG_UUID(as_uuid=True), nullable=True),
+        sa.Column("into_state_id", PG_UUID(as_uuid=True), nullable=True),
+        sa.Column("from_station", sa.Boolean(), nullable=False),
+        sa.Column("mover_class", sa.String(16), nullable=False),
+        sa.Column("worker_id", PG_UUID(as_uuid=True), nullable=True),
+        sa.Column("principal_identity_id", PG_UUID(as_uuid=True), nullable=True),
+        sa.Column("principal_named", sa.Boolean(), nullable=False),
+        sa.Column(
+            "moved_at", sa.DateTime(timezone=True), server_default=sa.text("now()"), nullable=False
+        ),
+        sa.PrimaryKeyConstraint("id", name=f"pk_{t}"),
+        sa.ForeignKeyConstraint(
+            ["org_id"],
+            ["organizations.id"],
+            name=f"fk_{t}_org_id_organizations",
+            ondelete="CASCADE",
+        ),
+        sa.ForeignKeyConstraint(
+            ["task_id"], ["tasks.id"], name=f"fk_{t}_task_id_tasks", ondelete="CASCADE"
+        ),
+        sa.ForeignKeyConstraint(
+            ["from_state_id"],
+            ["workflow_states.id"],
+            name=f"fk_{t}_from_state_id_workflow_states",
+            ondelete="SET NULL",
+        ),
+        sa.ForeignKeyConstraint(
+            ["into_state_id"],
+            ["workflow_states.id"],
+            name=f"fk_{t}_into_state_id_workflow_states",
+            ondelete="SET NULL",
+        ),
+        sa.ForeignKeyConstraint(
+            ["worker_id"],
+            ["agent_workers.id"],
+            name=f"fk_{t}_worker_id_agent_workers",
+            ondelete="SET NULL",
+        ),
+        sa.ForeignKeyConstraint(
+            ["principal_identity_id"],
+            ["identities.id"],
+            name=f"fk_{t}_principal_identity_id_identities",
+            ondelete="SET NULL",
+        ),
+    )
+    op.create_index(f"ix_{t}_org_id", t, ["org_id"])
+    op.create_index(f"ix_{t}_task_id_work_round", t, ["task_id", "work_round"])
+    op.execute(f"ALTER TABLE {t} ENABLE ROW LEVEL SECURITY")
+    op.execute(f"ALTER TABLE {t} FORCE ROW LEVEL SECURITY")
+    op.execute(f"CREATE POLICY p_{t} ON {t} USING ({_ORG_PRED}) WITH CHECK ({_ORG_PRED})")
+    create_owner_session_policy(op.get_bind(), t)
+    # A record: written once by the move, never rewritten.
+    op.execute(f"GRANT SELECT, INSERT, DELETE ON TABLE {t} TO mycelium_app")
+
+
 def upgrade() -> None:
     # Adding a column with a constant default is a catalog change, but it
     # queues behind any open reader of the table: same budget as 0029.
@@ -249,6 +330,7 @@ def upgrade() -> None:
     for stmt in SET_EVIDENCE:
         op.execute(stmt)
     _describe()
+    _create_moves()
 
 
 def downgrade() -> None:
@@ -261,6 +343,7 @@ def downgrade() -> None:
     op.drop_constraint(
         op.f("ck_workflow_states_close_evidence_known"), "workflow_states", type_="check"
     )
+    op.drop_table(_MOVES)
     op.drop_column("workflow_states", "close_evidence")
     op.drop_column("tasks", "verifier_id")
     op.drop_column("task_leases", "in_station")

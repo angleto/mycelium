@@ -178,12 +178,28 @@ only when its worker took it (`UNDER k j` has a step only for `j = k`,
 `UNDER_OWN_ONLY`), and never under a person's (`UNDERP` has no step,
 `NOT_UNDER_A_PERSON`), which is `Holder.holds` comparing the worker.
 
+The fifth verification found that a model's move changed no record and no
+work in the slice (`MSETC` was a bare move), so the claim held by
+definition for the one model that moves a task without holding it: a
+dispatched run or a Telegram turn moved the task into the station, and the
+code made nobody the author of that work. A move now records its maker
+(`task_moves`, `RECORD`): `MSET` under its worker, `MSETC` under the
+principal of its credential, `MSETU` under every principal when the server
+cannot name one, and a move out of a state that is not a station is work
+(`RECORDED_MOVE_KEEPS`). The same verification moved a task to a project
+whose workflow has a same-named state that closes work: `REALIGN` and
+`REALIGNP` put the task into a state that closes work only from one that
+does (`REALIGN_NEVER_CLOSES`, `REALIGNP_NEVER_CLOSES`), which is
+`workflow.counterpart_state` falling back to the initial state.
+
 | operation | code (2.6, task b871a510) | the invariant |
 |---|---|---|
-| a lease under a worker | `services/task_leases.py`, `_insert_lease` | kept (`TAKE_KEEPS`) |
-| a lease a model took with no worker, before 2.6 refused it, under the credential's principal | on record; `services/task_leases.py`, `_admit` now refuses it | kept (`TAKEC_KEEPS`) |
-| a move by a model, with the guard; it names its worker as the one that handed the task in only when it ends that worker's own lease (a handoff) into a station | `services/tasks.py`, `set_state` and `reopens`; `services/task_leases.py`, `assert_may_close`, `round_author`, `release_on_transition` | kept (`MOVED_KEEPS`) |
-| a move by a model naming no worker, which closes nothing | `services/task_leases.py`, `assert_may_close` (rule 1) | kept (`MOVED_KEEPS`, `NO_WORKER_NO_CLOSE`) |
+| a lease under a worker | `services/task_leases.py`, `_insert_lease` | kept (`RW_KEEPS`) |
+| a lease a model took with no worker, before 2.6 refused it, under the credential's principal | on record; `services/task_leases.py`, `_admit` now refuses it | kept (`RC_KEEPS`) |
+| a move by a model, with the guard, recorded under its worker; it names its worker as the one that handed the task in only when it ends that worker's own lease (a handoff) into a station | `services/tasks.py`, `set_state` and `reopens`; `services/task_leases.py`, `record_move`, `assert_may_close`, `round_author`, `release_on_transition` | kept (`RECORDED_MOVE_KEEPS`) |
+| a move by a model naming no worker, holding nothing (a dispatched run, a Telegram turn), which closes nothing and is recorded under its principal | `services/task_leases.py`, `record_move`, `mover_principal`, `assert_may_close` (rule 1) | kept (`RECORDED_MOVE_KEEPS`, `NO_WORKER_NO_CLOSE`) |
+| the same by a model whose principal the server cannot name, recorded under every principal | `services/task_leases.py`, `mover_principal` (`principal_named` false), `round_author` | kept (`RU_KEEPS`) |
+| a change of workflow, caused by a model or by a person, never into a state that closes work from one that does not | `services/tasks.py`, `realign_state`; `services/workflow.py`, `counterpart_state` | kept, and never closes (`REALIGN_NEVER_CLOSES`, `REALIGNP_NEVER_CLOSES`) |
 | a move by a person or the system, a realignment | `services/tasks.py`, `set_state`, `realign_state` | kept (`MOVED_KEEPS`) |
 | the verifier, by a person or by a model | `services/tasks.py`, `set_verifier` | kept (`SAMEBUT_KEEPS`) |
 | the station flags rewritten | `services/workflow.py`, `update_workflow` | kept (`SAMEBUT_KEEPS`) |

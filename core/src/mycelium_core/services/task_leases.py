@@ -69,6 +69,7 @@ from mycelium_core.models.identity import Identity, IdentityKind
 from mycelium_core.models.membership import Role
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_lease import LeaseRelease, TaskLease
+from mycelium_core.models.task_move import TaskMove
 from mycelium_core.models.user import User
 from mycelium_core.models.workflow import CloseEvidence, WorkflowState
 from mycelium_core.services import agent_workers as workers_svc
@@ -148,6 +149,26 @@ class Holder:
             self.worker_id is None
             and not self.caller.is_model
             and lease.holder_user_id == self.user_id
+        )
+
+    def took_without_a_worker(self, lease: TaskLease) -> bool:
+        """Is this a lease a model of my principal took with no worker,
+        before a model had to name one?
+
+        Such a lease is on record (``holder_token_id`` set, no worker), and
+        :meth:`holds` matches nobody to it any more. Its principal may still
+        give it back, and is told, when it renews it or moves the task under
+        it, that the work needs a worker (``task.lease.needs_worker``),
+        rather than that it holds nothing or that the person holds it
+        (fifth verification of task b871a510). The principal, not the token,
+        as ``round_author`` reads it: the token that took it may have been
+        rotated since."""
+        return (
+            self.caller.is_model
+            and lease.holder_worker_id is None
+            and lease.holder_token_id is not None
+            and self.identity_id is not None
+            and lease.holder_identity_id == self.identity_id
         )
 
 
@@ -665,6 +686,18 @@ async def acquire(
                 now=now,
                 ttl_seconds=ttl_seconds,
             )
+        elif holder.took_without_a_worker(existing):
+            # Taken by my principal with no worker, before a worker was
+            # asked for: given back, and taken again below under the worker
+            # ``_admit`` has just required.
+            await release(
+                session,
+                org_id=org_id,
+                actor_id=actor_id,
+                task_id=task_id,
+                reason=LeaseRelease.explicit,
+                require_holder=False,
+            )
         elif existing.is_live(now):
             if not preempt:
                 raise ConflictError(
@@ -970,6 +1003,8 @@ async def renew(
     now = _now()
     holder = await resolve_holder(session, org_id=org_id, actor_id=actor_id, worker_id=worker_id)
     lease = await live_lease(session, task_id=task_id)
+    if lease is not None and holder.took_without_a_worker(lease):
+        raise ForbiddenError(MessageCode.LEASE_NEEDS_WORKER)
     if lease is None or not holder.holds(lease):
         raise ConflictError(MessageCode.LEASE_NOT_HELD)
     if fence is not None and int(fence) != int(lease.fence):
@@ -1021,7 +1056,7 @@ async def release(
         holder = await resolve_holder(
             session, org_id=org_id, actor_id=actor_id, worker_id=worker_id
         )
-        if not holder.holds(lease):
+        if not holder.holds(lease) and not holder.took_without_a_worker(lease):
             raise ForbiddenError(MessageCode.LEASE_NOT_HELD)
     await session.flush()
     if lease.id not in await _end_leases(session, lease_ids=[lease.id], reason=reason, at=now):
@@ -1193,6 +1228,8 @@ async def assert_may_move(
     holder = await resolve_holder(session, org_id=org_id, actor_id=actor_id, worker_id=worker_id)
     if holder.holds(lease):
         return lease
+    if holder.took_without_a_worker(lease):
+        raise ForbiddenError(MessageCode.LEASE_NEEDS_WORKER)
     if not holder.caller.is_model:
         owner_id = (
             await session.execute(select(Task.owner_id).where(Task.id == task_id))
@@ -1204,6 +1241,83 @@ async def assert_may_move(
         holder=await held_by(session, lease),
         expires_at=lease.expires_at.isoformat(),
     )
+
+
+async def mover_principal(
+    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, caller: caller_svc.Caller
+) -> tuple[uuid.UUID | None, bool]:
+    """The identity a caller acts for, and whether the server could name
+    one. The principal of a token is the assistant's identity for an
+    assistant's token and the person's for any other
+    (``agent_workers.caller_identity``, what a worker records as who opened
+    it); of a Telegram turn, the person's; of a dispatched run, the
+    assistant the task is assigned to, the one the run executes as
+    (``agent_runtime.start_run``). A run of a task no assistant is assigned
+    to, and any other model with no token, acts for nobody the server can
+    name: (None, False). A person and the system are named by their user,
+    for the record only."""
+    if caller.kind == "agent_run":
+        from mycelium_core.models.agent_run import AgentRun
+
+        if caller.subject_id is None:
+            return None, False
+        assistant = (
+            await session.execute(
+                select(Identity.id)
+                .join(Task, Task.assignee_id == Identity.id)
+                .join(AgentRun, AgentRun.task_id == Task.id)
+                .where(
+                    AgentRun.id == caller.subject_id,
+                    Identity.kind == IdentityKind.ai_assistant,
+                )
+            )
+        ).scalar_one_or_none()
+        return assistant, assistant is not None
+    if caller.cls is caller_svc.CallerClass.agent and caller.token_id is None:
+        return None, False
+    identity = await workers_svc.caller_identity(
+        session, org_id=org_id, actor_id=actor_id, token_id=caller.token_id
+    )
+    return identity, identity is not None
+
+
+async def record_move(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    task_id: uuid.UUID,
+    work_round: int,
+    from_state_id: uuid.UUID,
+    into_state_id: uuid.UUID,
+    from_station: bool,
+    worker_id: uuid.UUID | None,
+) -> None:
+    """Write the record of a change of state (``TaskMove``), which
+    :func:`round_author` reads: every change of state writes one, the
+    moves a caller chose (``tasks.set_state``) and the ones a change of
+    workflow caused (``tasks.realign_state``). ``work_round`` is the round
+    the move was made in, ``from_station`` whether the state it left was a
+    checking station then."""
+    caller = await caller_svc.current(session)
+    principal, named = await mover_principal(
+        session, org_id=org_id, actor_id=actor_id, caller=caller
+    )
+    session.add(
+        TaskMove(
+            org_id=org_id,
+            task_id=task_id,
+            work_round=work_round,
+            from_state_id=from_state_id,
+            into_state_id=into_state_id,
+            from_station=from_station,
+            mover_class=caller.cls.value,
+            worker_id=worker_id,
+            principal_identity_id=principal,
+            principal_named=named,
+        )
+    )
+    await session.flush()
 
 
 def round_author(worker_id: uuid.UUID | SQLColumnExpression[uuid.UUID]) -> ColumnElement[bool]:
@@ -1239,10 +1353,20 @@ def round_author(worker_id: uuid.UUID | SQLColumnExpression[uuid.UUID]) -> Colum
     once it was done with none. A person's own lease, taken with no token,
     is a person's work and makes no worker an author.
 
-    What it cannot see: work done without ever taking the task. An agent
-    credential cannot move a task it does not hold, so such work reaches the
-    station through a person, and its author is invisible here. The same
-    model behind a second worker is not seen either (docs/adr/0102)."""
+    A model's move of the task out of a state that was not a checking
+    station is work too (``TaskMove``, :func:`record_move`): a dispatched
+    run and a Telegram turn move a task they do not hold, and the leases
+    alone made nobody the author of that work (fifth verification of task
+    b871a510). A move under a worker makes that worker an author; a move
+    with no worker makes an author of every worker of its principal, as a
+    lease with no worker does; a move by a model whose principal the server
+    could not name makes an author of every worker, since its work cannot
+    be told apart from anybody's. A person's move is the person's work, and
+    makes no worker an author.
+
+    What it cannot see: work done without taking the task and without
+    moving it. The same model behind a second worker is not seen either
+    (docs/adr/0102)."""
     # Whether the lease was held in a station is what was true when it was
     # taken (``TaskLease.in_station``), not what the state is now: a person
     # flagging a working state as a station later must not turn the work
@@ -1271,11 +1395,37 @@ def round_author(worker_id: uuid.UUID | SQLColumnExpression[uuid.UUID]) -> Colum
             ),
         )
     )
+    moved_in_this_round = exists().where(
+        and_(
+            TaskMove.task_id == Task.id,
+            TaskMove.work_round == Task.work_round,
+            TaskMove.from_station.is_(False),
+            TaskMove.mover_class.in_(_MODEL_CLASSES),
+            or_(
+                TaskMove.worker_id == worker_id,
+                and_(
+                    TaskMove.worker_id.is_(None),
+                    or_(
+                        TaskMove.principal_named.is_(False),
+                        TaskMove.principal_identity_id == closer_identity,
+                    ),
+                ),
+            ),
+        )
+    )
     # ``IS NOT DISTINCT FROM``, not ``=``: the column is NULL on most tasks,
     # and ``NULL = x`` is NULL, which ``NOT`` keeps NULL and a WHERE drops.
     # With ``=`` the queue of a station handed nobody any task a person had
     # moved there (test_concurrent_pull_without_a_transition_...).
-    return or_(Task.handed_over_by_worker_id.is_not_distinct_from(worker_id), held_in_this_round)
+    return or_(
+        Task.handed_over_by_worker_id.is_not_distinct_from(worker_id),
+        held_in_this_round,
+        moved_in_this_round,
+    )
+
+
+# The classes whose moves are work a worker may author (``caller.is_model``).
+_MODEL_CLASSES = (caller_svc.CallerClass.agent.value, caller_svc.CallerClass.mediated.value)
 
 
 def _refuse_evidence(reason: str) -> DomainError:
@@ -1394,26 +1544,25 @@ async def _names_task_with_at(session: AsyncSession, text: str, task_id: uuid.UU
 
 
 def _own_words(body: str) -> str:
-    """The text of a comment without its markdown quotes: the lines that
-    open with ``>`` (after at most three spaces, as CommonMark reads them),
-    and the lines that continue such a line's paragraph, which a reader
-    sees inside the same quote. A quote is somebody else's words, most
-    often the agent's question the person is answering, and an ``@`` in it
-    names what the agent asked about, not what the person decided (fourth
-    verification of task b871a510)."""
-    kept: list[str] = []
-    quoting = False
-    for line in body.splitlines():
-        indent = len(line) - len(line.lstrip(" "))
-        if indent <= 3 and line[indent:].startswith(">"):
-            quoting = True
-            continue
-        if not line.strip():
-            quoting = False
-        elif quoting:
-            continue
-        kept.append(line)
-    return "\n".join(kept)
+    """The text of a comment without its block quotes, as the editor's
+    markdown parser reads them (``md_anchor.parse``, CommonMark): a quote
+    at the top, inside a list item or nested in another, with the lines a
+    quoted paragraph continues onto. Every line a quote spans is left out;
+    a list or a heading right after a quote is not in it. A quote is
+    somebody else's words, most often the agent's question the person is
+    answering, and an ``@`` in it names what the agent asked about, not what
+    the person decided (fourth and fifth verifications of task b871a510:
+    reading it line by line missed a quote inside a list, and took a list
+    or a heading after a quote for part of it)."""
+    from mycelium_core.services.md_anchor import normalise_line_endings, parse
+
+    norm = normalise_line_endings(body)
+    lines = norm.split("\n")
+    quoted: set[int] = set()
+    for token in parse(norm):
+        if token.type == "blockquote_open" and token.map is not None:
+            quoted.update(range(token.map[0], token.map[1]))
+    return "\n".join(line for n, line in enumerate(lines) if n not in quoted)
 
 
 async def _decision_is_about(session: AsyncSession, *, dec: Annotation, task_id: uuid.UUID) -> bool:

@@ -71,6 +71,26 @@ rotated, revoked or reissued is the same principal, and every session of
 that assistant or person is an author of that round: the work cannot be
 told apart by session once it was done with none. A person's own lease
 carries no token and makes no worker an author.
+
+**A move is work as much as a lease.** A model can move a task it does not
+hold: a dispatched run and a Telegram turn present no token, so they are
+not asked for a lease, and the fifth verification of this decision had one
+of them move the task into the station and the same principal close it.
+Every change of state writes a record (`task_moves`, migration 0060,
+`task_leases.record_move`): the round it was made in, whether the state it
+left was a station then, the caller's class, its worker and its principal
+(`task_leases.mover_principal`: the assistant's identity for an
+assistant's token or for a run of a task assigned to an assistant, the
+person's for any other token and for a Telegram turn). A model's move out
+of a state that is not a station makes an author of its worker, or, with
+no worker, of every worker of its principal. A model whose principal the
+server cannot name (a run of a task no assistant is assigned to, a
+credential kind with no identity) is recorded as such, and its work makes
+every worker an author: no model checks that round, a person does. A
+person's move is the person's work and makes no worker an author. The
+activity log was not enough: it has the caller's kind and subject, not the
+principal, the round, nor the station flag as it was at the move.
+
 `task_leases.round_author` is that predicate, one SQL clause. The close and
 the station queue of `pull` both use it, so a worker is not offered work it
 could not close.
@@ -101,11 +121,12 @@ person's credential, the author a member, and about this task). A comment
 is about the task when it is written on the task, or names the task with
 `@` in its own text as it reads at the close (ADR-0096: a bare code or a
 chip is not naming it; the text is read by the extractor and resolver the
-projection of references uses). A markdown quote in the comment is not
-its own text: the lines that open with `>` and the lines continuing the
-quoted paragraph are left out before the `@` is looked for, because a
-person answering an agent quotes the agent's question, and an `@` there
-names what the agent asked about. Any other comment is refused
+projection of references uses). A block quote in the comment is not its
+own text: the lines a quote spans, as the editor's CommonMark parser reads
+it (inside a list item, nested, continued lazily), are left out before the
+`@` is looked for, because a person answering an agent quotes the agent's
+question, and an `@` there names what the agent asked about. A list or a
+heading right after a quote is not in it. Any other comment is refused
 (`decision_not_about_the_task`), a comment on a note that names the task
 included. The verification of this decision closed a task as `wontfix`
 citing "ok, thanks" on an unrelated one; the second and third closed one
@@ -123,6 +144,17 @@ and `verify→duplicated` where `verify` is a station. Naming evidence the
 target does not ask for, or naming it on a move that closes nothing, is
 refused (`task.close_evidence_invalid`): a silently ignored id would read
 as recorded. The close's activity row records what was named.
+
+**A change of workflow never closes work.** Moving a task to another
+project, or giving its project another workflow, puts it into the
+counterpart state of the new workflow without a transition
+(`tasks.realign_state`, `workflow.counterpart_state`). A state that does
+not close work never maps to one that does: the task goes to the initial
+state, or to the first state by order that does not close work when the
+initial one does, and a workflow with none refuses the write. For every
+caller, a person included. The fifth verification moved its own work to a
+project whose workflow has a same-named `working` state that closes work,
+and no close guard was asked. `theory/Close.sym` models it (`REALIGN`).
 
 **The verifier: `tasks.verifier_id`.** An identity, nullable, distinct
 from the assignee. Set through `tasks.set_verifier`, the operation
@@ -192,6 +224,14 @@ its own is left alone.
   person read when commenting.
 - Leases a model took with no worker before this release stay on record
   and are read by principal: a person whose CLI login and assistant both
-  hold such work cannot have either check that round.
+  hold such work cannot have either check that round. Nobody holds such a
+  lease now; a model of its principal gives it back with any of its
+  tokens, and renewing it or moving the task under it answers
+  `task.lease.needs_worker`, which says to take the task again with a
+  worker. Acquiring it again under a worker replaces it.
+- Moves made before this release were not recorded by principal: the
+  rounds in progress at the deploy are read from their leases only.
+- A dispatched run of a task no assistant is assigned to leaves the round
+  to a person, since its principal is nobody the server can name.
 - Migration 0060's downgrade keeps the arcs and the rewritten descriptions:
   removing an arc a task may have crossed would break its history.

@@ -953,9 +953,10 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         ),
         MessageCode.LEASE_NEEDS_WORKER: (
             "An agent takes a task under a working session of its own: open one with "
-            "worker_open (POST /tasks/workers) and pass its worker_id. Work done with no "
-            "worker cannot be told apart from the work of every other session of the "
-            "same credential"
+            "worker_open (POST /tasks/workers) and pass its worker_id. A task held with "
+            "no worker is not renewed nor moved: give it back, or acquire it again with "
+            "your worker_id. Work done with no worker cannot be told apart from the work "
+            "of every other session of the same credential"
         ),
         MessageCode.LEASE_QUEUE_EMPTY: ("No unheld task matches in that state"),
         MessageCode.LEASE_SELF_VERIFICATION: (

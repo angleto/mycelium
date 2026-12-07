@@ -4,7 +4,9 @@
 -- the closer did none of the work of the current round, neither under its
 -- worker nor under its credential with no worker, and the task has no
 -- person as its verifier, in every situation a task can reach and for every
--- configuration.
+-- configuration. Work is holding the task or moving it outside a station;
+-- a change of workflow never puts a task into a state that closes work
+-- from one that does not (REALIGN_NEVER_CLOSES).
 --
 -- One task at a time, as in slice 1: the guard reads and writes one task.
 --
@@ -36,20 +38,22 @@
 --   r   its round (tasks.work_round)
 --   hb  the worker that handed it into its station (handed_over_by)
 --   vp  its verifier is a person (tasks.verifier_id names a user)
---   l   the lease rows taken under a worker: l k q f, worker k took a lease
---       in round q, in a station when f (task_leases.work_round,
---       task_leases.in_station)
+--   l   the records under a worker: l k q f, worker k took a lease or
+--       moved the task in round q, from a station when f
+--       (task_leases.work_round and in_station, task_moves.work_round and
+--       from_station)
 --   w   NOT in the code: the workers that did work in the current round,
---       i.e. held the task outside a station since it last reopened. It is
+--       i.e. held or moved the task outside a station since it last
+--       reopened. It is
 --       the meaning the code's records have to implement, and nothing in
 --       the guard reads it.
 --   st  the station flags (workflow_states.checks_work)
---   lc  the lease rows a model's credential took with no worker, by the
---       principal of their credential: lc y q f, a credential of principal
---       y (task_leases.holder_identity_id) took one in round q, in a
---       station when f
---   wc  NOT in the code: the credentials (tokens) that did work in the
---       current round with no worker
+--   lc  the records of a model with no worker, by its principal: lc y q
+--       f, a model acting for principal y took a lease or moved the task
+--       in round q, from a station when f (task_leases.holder_identity_id,
+--       task_moves.principal_identity_id)
+--   wc  NOT in the code: the credentials that did work in the current
+--       round with no worker: a token, a dispatched run, a Telegram turn
 
 datatype sys = SYS num num (num -> bool) bool (num -> num -> bool -> bool) (num -> bool) (num -> bool) (num -> num -> bool -> bool) (num -> bool)
 
@@ -62,9 +66,25 @@ datatype sys = SYS num num (num -> bool) bool (num -> num -> bool -> bool) (num 
 --   MSET k t h  a move by a model, worker k, into t (tasks.set_state with
 --               task_leases.assert_may_close); h: the move ended a lease
 --               worker k held, which is a handoff when t does not end the
---               work (task_leases.release_on_transition)
---   MSETC t     a move by a model naming no worker: it closes nothing, the
---               guard asking for the worker's lease
+--               work (task_leases.release_on_transition). Recorded under k
+--               (task_leases.record_move): out of a state that is not a
+--               station, it is work k did
+--   MSETC c t   a move by a model naming no worker, credential c, holding
+--               nothing: a dispatched run, a Telegram turn. It closes
+--               nothing, the guard asking for the worker's lease, and it is
+--               work: recorded under the principal of c. Before the fifth
+--               verification of task b871a510 it changed no record and no
+--               work, which made the claim hold by definition while the code
+--               let such a move make nobody an author
+--   MSETU c t   the same, by a model whose principal the server cannot name
+--               (a run of a task no assistant is assigned to): recorded
+--               under every principal
+--   REALIGN c t a change of workflow caused by a model, credential c, puts
+--               the task into t without a transition
+--               (tasks.realign_state, workflow.counterpart_state): never
+--               into a state that closes work from one that does not, and
+--               recorded as a move with no worker
+--   REALIGNP t  the same, caused by a person or the system
 --   PSET t      a move by a person or the system into t
 --   PVER v      a person sets the verifier (v: it is a person)
 --   MVER v      a model sets it (tasks.set_verifier)
@@ -84,7 +104,11 @@ datatype sys = SYS num num (num -> bool) bool (num -> num -> bool -> bool) (num 
 --               (Holder.holds; fourth verification of task b871a510: an
 --               agent token of the person renewed the person's lease and
 --               worked under it, and no record named it)
-datatype op = TAKE num | TAKEC num | MSET num num bool | MSETC num | PSET num | PVER bool | MVER bool | FLAG (num -> bool) | PTAKE | UNDER num num | UNDERP num
+datatype op = TAKE num | TAKEC num | MSET num num bool | MSETC num num | PSET num | PVER bool | MVER bool | FLAG (num -> bool) | PTAKE | UNDER num num | UNDERP num | MSETU num num | REALIGN num num | REALIGNP num
+
+-- What a lease or a move records: under worker k (RW), under the principal
+-- of credential c (RC), under every principal (RU).
+datatype trace = RW num | RC num | RU num
 
 datatype ops = ONIL | OCONS op ops
 
@@ -145,14 +169,20 @@ define SAMEBUT : sys -> sys -> bool
   SAMEBUT (SYS s r hb vp l w st lc wc) b = (S b = s /\ RND b = r /\ LS b = l /\ WK b = w /\ LC b = lc /\ WC b = wc)
 end
 
--- A lease row records its holder, the task's round and the station flag of
--- the task's state, as the insert reads them; a lease taken outside a
--- station is work.
+-- A record names its maker, the task's round and the station flag of the
+-- task's state, as the write reads them; holding or moving the task outside
+-- a station is work.
+define RECORD : (num -> num) -> trace -> sys -> sys -> bool
+  RECORD ky (RW k) a b = (S b = S a /\ RND b = RND a /\ VP b = VP a /\ ST b = ST a /\ LC b = LC a /\ WC b = WC a /\ LS b = (\j:num. \q:num. \f:bool. LS a j q f \/ (j = k /\ q = RND a /\ (f ==> ST a (S a)) /\ (ST a (S a) ==> f))) /\ WK b = (\j:num. WK a j \/ (j = k /\ ~ST a (S a))))
+  RECORD ky (RC c) a b = (S b = S a /\ RND b = RND a /\ VP b = VP a /\ ST b = ST a /\ LS b = LS a /\ WK b = WK a /\ LC b = (\j:num. \q:num. \f:bool. LC a j q f \/ (j = ky c /\ q = RND a /\ (f ==> ST a (S a)) /\ (ST a (S a) ==> f))) /\ WC b = (\j:num. WC a j \/ (j = c /\ ~ST a (S a))))
+  RECORD ky (RU c) a b = (S b = S a /\ RND b = RND a /\ VP b = VP a /\ ST b = ST a /\ LS b = LS a /\ WK b = WK a /\ LC b = (\j:num. \q:num. \f:bool. LC a j q f \/ (q = RND a /\ (f ==> ST a (S a)) /\ (ST a (S a) ==> f))) /\ WC b = (\j:num. WC a j \/ (j = c /\ ~ST a (S a))))
+end
+
 define STEP : (num -> num -> bool) -> (num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> op -> sys -> sys -> bool
-  STEP tr cw en ky cr (TAKE k) a b = (S b = S a /\ RND b = RND a /\ VP b = VP a /\ ST b = ST a /\ LC b = LC a /\ WC b = WC a /\ LS b = (\j:num. \q:num. \f:bool. LS a j q f \/ (j = k /\ q = RND a /\ (f ==> ST a (S a)) /\ (ST a (S a) ==> f))) /\ WK b = (\j:num. WK a j \/ (j = k /\ ~ST a (S a))))
-  STEP tr cw en ky cr (TAKEC c) a b = (S b = S a /\ RND b = RND a /\ VP b = VP a /\ ST b = ST a /\ LS b = LS a /\ WK b = WK a /\ LC b = (\j:num. \q:num. \f:bool. LC a j q f \/ (j = ky c /\ q = RND a /\ (f ==> ST a (S a)) /\ (ST a (S a) ==> f))) /\ WC b = (\j:num. WC a j \/ (j = c /\ ~ST a (S a))))
-  STEP tr cw en ky cr (MSET k t h) a b = (tr (S a) t /\ (cw t ==> (ST a (S a) /\ ~VP a /\ ~AUTH ky cr a k)) /\ MOVED en a b t /\ HB b = (\j:num. h /\ j = k /\ ST a t /\ ~en t))
-  STEP tr cw en ky cr (MSETC t) a b = (tr (S a) t /\ ~cw t /\ MOVED en a b t /\ HB b = (\j:num. F))
+  STEP tr cw en ky cr (TAKE k) a b = RECORD ky (RW k) a b
+  STEP tr cw en ky cr (TAKEC c) a b = RECORD ky (RC c) a b
+  STEP tr cw en ky cr (MSET k t h) a b = (tr (S a) t /\ (cw t ==> (ST a (S a) /\ ~VP a /\ ~AUTH ky cr a k)) /\ HB b = (\j:num. h /\ j = k /\ ST a t /\ ~en t) /\ (?m:sys. RECORD ky (RW k) a m /\ MOVED en m b t))
+  STEP tr cw en ky cr (MSETC c t) a b = (tr (S a) t /\ ~cw t /\ HB b = (\j:num. F) /\ (?m:sys. RECORD ky (RC c) a m /\ MOVED en m b t))
   STEP tr cw en ky cr (PSET t) a b = (tr (S a) t /\ MOVED en a b t /\ HB b = (\j:num. F))
   STEP tr cw en ky cr (PVER v) a b = (SAMEBUT a b /\ VP b = v /\ ST b = ST a)
   STEP tr cw en ky cr (MVER v) a b = ((VP a ==> v) /\ SAMEBUT a b /\ VP b = v /\ ST b = ST a)
@@ -160,6 +190,9 @@ define STEP : (num -> num -> bool) -> (num -> bool) -> (num -> bool) -> (num -> 
   STEP tr cw en ky cr PTAKE a b = (SAMEBUT a b /\ VP b = VP a /\ ST b = ST a /\ HB b = HB a)
   STEP tr cw en ky cr (UNDER k j) a b = (j = k /\ S b = S a /\ RND b = RND a /\ HB b = HB a /\ VP b = VP a /\ ST b = ST a /\ LS b = LS a /\ LC b = LC a /\ WC b = WC a /\ WK b = (\i:num. WK a i \/ (i = k /\ LS a j (RND a) F)))
   STEP tr cw en ky cr (UNDERP c) a b = F
+  STEP tr cw en ky cr (MSETU c t) a b = (tr (S a) t /\ ~cw t /\ HB b = (\j:num. F) /\ (?m:sys. RECORD ky (RU c) a m /\ MOVED en m b t))
+  STEP tr cw en ky cr (REALIGN c t) a b = ((cw t ==> cw (S a)) /\ HB b = (\j:num. F) /\ (?m:sys. RECORD ky (RC c) a m /\ MOVED en m b t))
+  STEP tr cw en ky cr (REALIGNP t) a b = ((cw t ==> cw (S a)) /\ MOVED en a b t /\ HB b = (\j:num. F))
 end
 
 -- The records cover the work: whoever worked in this round, under a worker
@@ -260,11 +293,11 @@ proof
   by exact ha
 qed
 
--- A lease taken outside a station is recorded as such, in this round.
-theorem TAKE_KEEPS : !tr cw en ky cr k a b. INV ky a ==> STEP tr cw en ky cr (TAKE k) a b ==> INV ky b
+-- A record under a worker is the work it covers, in this round.
+theorem RW_KEEPS : !ky k a b. INV ky a ==> RECORD ky (RW k) a b ==> INV ky b
 proof
-  fix tr cw en ky cr k a b
-  rewrite STEP, INV_AT
+  fix ky k a b
+  rewrite RECORD, INV_AT
   assume ha h
   have h1 : RND b = RND a by auto from h
   have hl : LS b = (\j:num. \q:num. \f:bool. LS a j q f \/ (j = k /\ q = RND a /\ (f ==> ST a (S a)) /\ (ST a (S a) ==> f))) by auto from h
@@ -293,11 +326,11 @@ proof
   end
 qed
 
--- The same, for a lease with no worker, under its credential.
-theorem TAKEC_KEEPS : !tr cw en ky cr c a b. INV ky a ==> STEP tr cw en ky cr (TAKEC c) a b ==> INV ky b
+-- The same, for a record with no worker, under the credential's principal.
+theorem RC_KEEPS : !ky c a b. INV ky a ==> RECORD ky (RC c) a b ==> INV ky b
 proof
-  fix tr cw en ky cr c a b
-  rewrite STEP, INV_AT
+  fix ky c a b
+  rewrite RECORD, INV_AT
   assume ha h
   have h1 : RND b = RND a by auto from h
   have hl : LC b = (\j:num. \q:num. \f:bool. LC a j q f \/ (j = ky c /\ q = RND a /\ (f ==> ST a (S a)) /\ (ST a (S a) ==> f))) by auto from h
@@ -324,6 +357,107 @@ proof
       by simp [h]
     end
   end
+qed
+
+-- And under every principal, for a model whose principal is not known.
+theorem RU_KEEPS : !ky c a b. INV ky a ==> RECORD ky (RU c) a b ==> INV ky b
+proof
+  fix ky c a b
+  rewrite RECORD, INV_AT
+  assume ha h
+  have h1 : RND b = RND a by auto from h
+  have hl : LC b = (\j:num. \q:num. \f:bool. LC a j q f \/ (q = RND a /\ (f ==> ST a (S a)) /\ (ST a (S a) ==> f))) by auto from h
+  have hw : WC b = (\j:num. WC a j \/ (j = c /\ ~ST a (S a))) by auto from h
+  have hls : LS b = LS a by auto from h
+  have hwk : WK b = WK a by auto from h
+  have hac : !j. WC a j ==> LC a (ky j) (RND a) F by auto from ha
+  have hak : !k. WK a k ==> LS a k (RND a) F by auto from ha
+  rewrite h1, hl, hw, hls, hwk
+  simp
+  split
+  case left:
+    by exact hak
+  case right:
+    fix j
+    assume hj
+    cases h from hj
+    case left:
+      left
+      apply hac
+      by exact h
+    case right:
+      right
+      by simp [h]
+    end
+  end
+qed
+
+theorem RECORD_KEEPS : !x ky a b. INV ky a ==> RECORD ky x a b ==> INV ky b
+proof
+  fix x
+  induction x using TRACE_INDUCT
+  case 1 k:
+    fix ky a b
+    have hk : INV ky a ==> RECORD ky (RW k) a b ==> INV ky b by apply RW_KEEPS
+    by exact hk
+  case 2 c:
+    fix ky a b
+    have hk : INV ky a ==> RECORD ky (RC c) a b ==> INV ky b by apply RC_KEEPS
+    by exact hk
+  case 3 c:
+    fix ky a b
+    have hk : INV ky a ==> RECORD ky (RU c) a b ==> INV ky b by apply RU_KEEPS
+    by exact hk
+  end
+qed
+
+-- A move recorded, then made: the record covers the work, and the move
+-- keeps what it covers.
+theorem RECORDED_MOVE_KEEPS : !en ky x a b t. INV ky a ==> (?m:sys. RECORD ky x a m /\ MOVED en m b t) ==> INV ky b
+proof
+  fix en ky x a b t
+  assume ha he
+  obtain m hm from he
+  have hr : INV ky a ==> RECORD ky x a m ==> INV ky m by apply RECORD_KEEPS
+  have him : INV ky m by auto from hr, ha, hm
+  have hv : INV ky m ==> MOVED en m b t ==> INV ky b by apply MOVED_KEEPS
+  by auto from hv, him, hm
+qed
+
+-- A change of workflow never closes work: it puts the task into a state
+-- that closes work only from one that does.
+theorem MOVED_TO : !en a b t. MOVED en a b t ==> S b = t
+proof
+  fix en a b t
+  rewrite MOVED_AT
+  assume h
+  by auto from h
+qed
+
+theorem REALIGN_NEVER_CLOSES : !tr cw en ky cr c t a b. STEP tr cw en ky cr (REALIGN c t) a b ==> cw (S b) ==> cw (S a)
+proof
+  fix tr cw en ky cr c t a b
+  rewrite STEP
+  assume h hc
+  have he : ?m:sys. RECORD ky (RC c) a m /\ MOVED en m b t by auto from h
+  obtain m hm from he
+  have hmv : MOVED en m b t by auto from hm
+  have hto : MOVED en m b t ==> S b = t by apply MOVED_TO
+  have hs : S b = t by auto from hto, hmv
+  have hg : cw t ==> cw (S a) by auto from h
+  have ht : cw (S b) = cw t by rewrite hs
+  by lra from hg, ht, hc
+qed
+
+theorem REALIGNP_NEVER_CLOSES : !tr cw en ky cr t a b. STEP tr cw en ky cr (REALIGNP t) a b ==> cw (S b) ==> cw (S a)
+proof
+  fix tr cw en ky cr t a b
+  rewrite STEP, MOVED_AT
+  assume h hc
+  have hs : S b = t by auto from h
+  have hg : cw t ==> cw (S a) by auto from h
+  have ht : cw (S b) = cw t by rewrite hs
+  by lra from hg, ht, hc
 qed
 
 -- Work under a lease is the work of its holder's worker, and only its own.
@@ -384,28 +518,30 @@ proof
   induction o using OP_INDUCT
   case 1 k:
     fix tr cw en ky cr a b
+    rewrite STEP
     assume ha h
-    have hk : INV ky a ==> STEP tr cw en ky cr (TAKE k) a b ==> INV ky b by apply TAKE_KEEPS
+    have hk : INV ky a ==> RECORD ky (RW k) a b ==> INV ky b by apply RW_KEEPS
     by auto from hk, ha, h
   case 2 c:
     fix tr cw en ky cr a b
+    rewrite STEP
     assume ha h
-    have hk : INV ky a ==> STEP tr cw en ky cr (TAKEC c) a b ==> INV ky b by apply TAKEC_KEEPS
+    have hk : INV ky a ==> RECORD ky (RC c) a b ==> INV ky b by apply RC_KEEPS
     by auto from hk, ha, h
   case 3 k t hh:
     fix tr cw en ky cr a b
     rewrite STEP
     assume ha h
-    have hm : MOVED en a b t by auto from h
-    have hk : INV ky a ==> MOVED en a b t ==> INV ky b by apply MOVED_KEEPS
-    by auto from hk, ha, hm
-  case 4 t:
+    have he : ?m:sys. RECORD ky (RW k) a m /\ MOVED en m b t by auto from h
+    have hk : INV ky a ==> (?m:sys. RECORD ky (RW k) a m /\ MOVED en m b t) ==> INV ky b by apply RECORDED_MOVE_KEEPS
+    by auto from hk, ha, he
+  case 4 c t:
     fix tr cw en ky cr a b
     rewrite STEP
     assume ha h
-    have hm : MOVED en a b t by auto from h
-    have hk : INV ky a ==> MOVED en a b t ==> INV ky b by apply MOVED_KEEPS
-    by auto from hk, ha, hm
+    have he : ?m:sys. RECORD ky (RC c) a m /\ MOVED en m b t by auto from h
+    have hk : INV ky a ==> (?m:sys. RECORD ky (RC c) a m /\ MOVED en m b t) ==> INV ky b by apply RECORDED_MOVE_KEEPS
+    by auto from hk, ha, he
   case 5 t:
     fix tr cw en ky cr a b
     rewrite STEP
@@ -451,6 +587,27 @@ proof
     assume ha h
     have hn : ~STEP tr cw en ky cr (UNDERP c) a b by apply NOT_UNDER_A_PERSON
     by lra from hn, h
+  case 12 c t:
+    fix tr cw en ky cr a b
+    rewrite STEP
+    assume ha h
+    have he : ?m:sys. RECORD ky (RU c) a m /\ MOVED en m b t by auto from h
+    have hk : INV ky a ==> (?m:sys. RECORD ky (RU c) a m /\ MOVED en m b t) ==> INV ky b by apply RECORDED_MOVE_KEEPS
+    by auto from hk, ha, he
+  case 13 c t:
+    fix tr cw en ky cr a b
+    rewrite STEP
+    assume ha h
+    have he : ?m:sys. RECORD ky (RC c) a m /\ MOVED en m b t by auto from h
+    have hk : INV ky a ==> (?m:sys. RECORD ky (RC c) a m /\ MOVED en m b t) ==> INV ky b by apply RECORDED_MOVE_KEEPS
+    by auto from hk, ha, he
+  case 14 t:
+    fix tr cw en ky cr a b
+    rewrite STEP
+    assume ha h
+    have hm : MOVED en a b t by auto from h
+    have hk : INV ky a ==> MOVED en a b t ==> INV ky b by apply MOVED_KEEPS
+    by auto from hk, ha, hm
   end
 qed
 
@@ -499,9 +656,9 @@ proof
 qed
 
 -- A model naming no worker closes nothing.
-theorem NO_WORKER_NO_CLOSE : !tr cw en ky cr t a b. STEP tr cw en ky cr (MSETC t) a b ==> ~cw t
+theorem NO_WORKER_NO_CLOSE : !tr cw en ky cr c t a b. STEP tr cw en ky cr (MSETC c t) a b ==> ~cw t
 proof
-  fix tr cw en ky cr t a b
+  fix tr cw en ky cr c t a b
   rewrite STEP
   assume hs
   by auto from hs

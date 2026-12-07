@@ -1640,6 +1640,18 @@ async def set_state(
         values=values,
     )
     _task_search.mark_task_dirty(session, task_id)
+    if old_state_id != state_id:
+        await _leases.record_move(
+            session,
+            org_id=org_id,
+            actor_id=actor_id,
+            task_id=task_id,
+            work_round=round_before,
+            from_state_id=old_state_id,
+            into_state_id=state_id,
+            from_station=from_station,
+            worker_id=worker_id,
+        )
     verification = (
         await _verifications.record(
             session,
@@ -1830,6 +1842,19 @@ async def realign_state(
         },
     )
     _task_search.mark_task_dirty(session, task_id)
+    # A change of state like any other, whoever caused it: recorded with
+    # its mover for the authors of the round (``task_leases.round_author``).
+    await _leases.record_move(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        task_id=task_id,
+        work_round=round_before,
+        from_state_id=state_id,
+        into_state_id=target.id,
+        from_station=old.checks_work,
+        worker_id=None,
+    )
     # A reopen is a reopen whoever caused it: the work a check closed came
     # back, and the record of that check says so, or the rate of escaped
     # defects misses every reopen a change of workflow made (second
