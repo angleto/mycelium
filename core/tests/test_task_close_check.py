@@ -1682,6 +1682,30 @@ async def test_a_decision_elsewhere_counts_when_it_names_the_task_with_at(
     await _close(o, in_note, "wontfix", checker, decision_comment_id=naming)
 
 
+async def test_a_task_named_in_a_quote_is_not_the_persons_decision(_embedder: None) -> None:
+    """A quote in a comment is somebody else's words, most often the agent's
+    question the person answers: an ``@`` in it does not make the comment a
+    decision about that task, neither on a line that opens with ``>`` nor on
+    a line that continues the quoted paragraph, which a reader sees inside
+    the quote. The person's own ``@`` after the quote does (fourth
+    verification of b871a510)."""
+    o = await _org()
+    elsewhere = await o.task()
+    task_id = await o.task()
+    checker = await _in_station_checked_by(o, task_id)
+    code = task_id.hex[:8]
+    for body in (
+        f"> Shall I drop @{code}?\n\nNot yet.",
+        f"  > Shall I drop\n@{code} now?\n\nNot yet.",
+    ):
+        quoted = await _comment(o, PERSON, elsewhere, body)
+        with pytest.raises(DomainError) as exc:
+            await _close(o, task_id, "wontfix", checker, decision_comment_id=quoted)
+        assert exc.value.params == {"reason": "decision_not_about_the_task"}, body
+    own = await _comment(o, PERSON, elsewhere, f"> Shall I drop it?\n\nYes, drop @{code}.")
+    await _close(o, task_id, "wontfix", checker, decision_comment_id=own)
+
+
 async def _comment_on_a_note(o: _Org, text: str, body: str) -> uuid.UUID:
     from mycelium_core.models.note import NoteKind
     from mycelium_core.services import annotations as annotations_svc

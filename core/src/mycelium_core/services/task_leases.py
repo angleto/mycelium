@@ -1393,6 +1393,29 @@ async def _names_task_with_at(session: AsyncSession, text: str, task_id: uuid.UU
     return False
 
 
+def _own_words(body: str) -> str:
+    """The text of a comment without its markdown quotes: the lines that
+    open with ``>`` (after at most three spaces, as CommonMark reads them),
+    and the lines that continue such a line's paragraph, which a reader
+    sees inside the same quote. A quote is somebody else's words, most
+    often the agent's question the person is answering, and an ``@`` in it
+    names what the agent asked about, not what the person decided (fourth
+    verification of task b871a510)."""
+    kept: list[str] = []
+    quoting = False
+    for line in body.splitlines():
+        indent = len(line) - len(line.lstrip(" "))
+        if indent <= 3 and line[indent:].startswith(">"):
+            quoting = True
+            continue
+        if not line.strip():
+            quoting = False
+        elif quoting:
+            continue
+        kept.append(line)
+    return "\n".join(kept)
+
+
 async def _decision_is_about(session: AsyncSession, *, dec: Annotation, task_id: uuid.UUID) -> bool:
     """Whether a person's comment is a decision about this task: written on
     the task itself, or naming it with ``@`` in its own text, as that text
@@ -1406,10 +1429,16 @@ async def _decision_is_about(session: AsyncSession, *, dec: Annotation, task_id:
     writing it: an agent extended the note after the comment, or in a
     transaction the person's could not see (second and third
     verifications). Only the person's own words, about this task by their
-    place or by their text, say that the person decided about it."""
+    place or by their text, say that the person decided about it, and a
+    quote in the comment is not their words (``_own_words``).
+
+    What the decision says is not read: a comment that names the task with
+    ``@`` counts whether it says to drop the task or to keep it. The record
+    names the comment and its version (``_close_evidence``), so a reader can
+    see which it was; the server does not judge its polarity."""
     if dec.task_id == task_id:
         return True
-    return await _names_task_with_at(session, dec.body or "", task_id)
+    return await _names_task_with_at(session, _own_words(dec.body or ""), task_id)
 
 
 async def assert_may_close(

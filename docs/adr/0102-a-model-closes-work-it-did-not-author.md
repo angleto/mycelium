@@ -101,7 +101,11 @@ person's credential, the author a member, and about this task). A comment
 is about the task when it is written on the task, or names the task with
 `@` in its own text as it reads at the close (ADR-0096: a bare code or a
 chip is not naming it; the text is read by the extractor and resolver the
-projection of references uses). Any other comment is refused
+projection of references uses). A markdown quote in the comment is not
+its own text: the lines that open with `>` and the lines continuing the
+quoted paragraph are left out before the `@` is looked for, because a
+person answering an agent quotes the agent's question, and an `@` there
+names what the agent asked about. Any other comment is refused
 (`decision_not_about_the_task`), a comment on a note that names the task
 included. The verification of this decision closed a task as `wontfix`
 citing "ok, thanks" on an unrelated one; the second and third closed one
@@ -175,7 +179,13 @@ its own is left alone.
   ADR-0063 asks for the lease before the work; this rule inherits its
   coverage.
 - One written decision closes several tasks only by naming each of them
-  with `@` in the comment itself.
+  with `@` in the comment itself, outside a quote.
+- The server does not read what a decision says. A comment about the task
+  is accepted whether it says to drop the task or to keep it ("no, keep
+  @abcd1234" closes it as `wontfix` all the same): telling a decision from
+  its refusal is reading natural language, which this guard does not do.
+  The record names the comment and the version read, so whoever reads the
+  close can see which it was, and the person can reopen the task.
 - A note is not accepted as a person's decision, and neither is a comment
   for what the note it is on says: there is no proof that a note was
   written by a person in the sense ADR-0066 gives a comment, nor of what a
