@@ -46,6 +46,7 @@ from test_task_close_check import (  # type: ignore[import-not-found]
 from mycelium_core.errors import ConflictError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.escalation import EscalationReason, TaskEscalation
+from mycelium_core.models.task_lease import TaskLease
 from mycelium_core.models.task_move import TaskMove
 from mycelium_core.services import escalations as escalations_svc
 from mycelium_core.services import tasks as tasks_svc
@@ -299,10 +300,10 @@ async def test_a_lease_gone_or_rewritten_leaves_its_holder_an_author(
     _embedder: None, owner: sa.Engine, how: str
 ) -> None:
     """The authorship a possession gives is read from its take, not from the
-    lease: a lease deleted (by the owner: the application may not) or
-    rewritten (the application still updates leases) leaves its holder an
-    author. The work here is the take alone: a person moves the task in and
-    out, so no move and no handoff of the author's is on record."""
+    lease: a lease deleted or rewritten (by the owner: the application may
+    do neither) leaves its holder an author. The work here is the take
+    alone: a person moves the task in and out, so no move and no handoff of
+    the author's is on record."""
     o = await _org()
     task_id = await o.task()
     author = await o.worker("author")
@@ -313,16 +314,201 @@ async def test_a_lease_gone_or_rewritten_leaves_its_holder_an_author(
         with owner.begin() as c:
             c.execute(text("DELETE FROM task_leases WHERE task_id = :t"), {"t": task_id})
     else:
-        other = await o.worker("other")
-        async with o.session(PERSON) as s:  # type: ignore[attr-defined]
-            await s.execute(
-                text("UPDATE task_leases SET holder_worker_id = :w WHERE task_id = :t"),
-                {"w": other, "t": task_id},
+        # The one rewrite of a holder left to any session: the foreign key
+        # emptying a worker that is gone.
+        with owner.begin() as c:
+            c.execute(
+                text("UPDATE task_leases SET holder_worker_id = NULL WHERE task_id = :t"),
+                {"t": task_id},
             )
     await o.take(AGENT, task_id, author)
     with pytest.raises(ConflictError) as exc:
         await _close(o, task_id, "closed", author)
     assert exc.value.code == MessageCode.LEASE_SELF_VERIFICATION
+
+
+# ----- the spend of a task is never taken back ---------------------------------
+
+
+async def _held(o: _Org) -> tuple[uuid.UUID, uuid.UUID]:
+    """A task a model's worker holds; the task and the lease."""
+    task_id = await o.task()
+    await o.move(PERSON, task_id, "working")
+    await o.take(AGENT, task_id, await o.worker("w"))
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        lease_id = (
+            await s.execute(select(TaskLease.id).where(TaskLease.task_id == task_id))
+        ).scalar_one()
+    return task_id, lease_id
+
+
+@WHO
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "UPDATE task_leases SET acquired_at = now() WHERE id = :l",
+        "UPDATE task_leases SET task_id = gen_random_uuid() WHERE id = :l",
+        "UPDATE task_leases SET holder_worker_id = NULL WHERE id = :l",
+        "UPDATE task_leases SET holder_identity_id = NULL WHERE id = :l",
+        "UPDATE task_leases SET work_round = work_round + 1 WHERE id = :l",
+    ],
+    ids=["restart", "retask", "unhold", "unname", "reround"],
+)
+async def test_a_lease_s_holder_task_and_start_are_not_the_application_s_to_write(
+    _embedder: None, who: dict[str, str], sql: str
+) -> None:
+    """The application updates a lease's deadline, its release and its
+    costs, the columns the code writes (measured), and nothing else."""
+    o = await _org()
+    _, lease_id = await _held(o)
+    assert await _refused(o, who, sql, {"l": lease_id}) == PERMISSION_DENIED
+
+
+@WHO
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "UPDATE task_leases SET cost_tokens = 5 WHERE id = :l",
+        "UPDATE task_leases SET cost_tokens = NULL WHERE id = :l",
+        "UPDATE task_leases SET cost_credits = 0.5 WHERE id = :l",
+        "UPDATE task_leases SET cost_credits = NULL WHERE id = :l",
+        "UPDATE task_leases SET released_at = NULL, release_reason = NULL WHERE id = :l",
+        "UPDATE task_leases SET released_at = released_at + interval '1 hour' WHERE id = :l",
+        "UPDATE task_leases SET release_reason = 'handoff' WHERE id = :l",
+        "UPDATE task_leases SET expires_at = now() + interval '1 day' WHERE id = :l",
+    ],
+    ids=[
+        "lower-tokens",
+        "drop-tokens",
+        "lower-credits",
+        "drop-credits",
+        "revive",
+        "redate",
+        "reason",
+        "renew-released",
+    ],
+)
+async def test_a_spent_lease_is_not_taken_back(
+    _embedder: None, who: dict[str, str], sql: str
+) -> None:
+    """A released lease with its costs reported: no session lowers or drops a
+    cost, revives the lease, or rewrites, redates or renews its release."""
+    o = await _org()
+    _, lease_id = await _held(o)
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        await s.execute(
+            text(
+                "UPDATE task_leases SET released_at = now(), release_reason = 'explicit',"
+                " cost_tokens = 10, cost_credits = 1 WHERE id = :l"
+            ),
+            {"l": lease_id},
+        )
+    assert await _refused(o, who, sql, {"l": lease_id}) == PERMISSION_DENIED
+
+
+@WHO
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "UPDATE task_leases SET cost_tokens = -1 WHERE id = :l",
+        "UPDATE task_leases SET cost_credits = -1 WHERE id = :l",
+    ],
+    ids=["tokens", "credits"],
+)
+async def test_a_cost_is_not_negative(_embedder: None, who: dict[str, str], sql: str) -> None:
+    o = await _org()
+    _, lease_id = await _held(o)
+    assert await _refused(o, who, sql, {"l": lease_id}) == PERMISSION_DENIED
+
+
+async def test_a_cost_goes_up_and_a_release_is_dated_no_earlier_than_now(
+    _embedder: None,
+) -> None:
+    """What the application may still write moves the spend forward only: a
+    cost raised, and a release dated by the database when the caller names
+    an earlier time, so the seconds a possession held are not shortened."""
+    o = await _org()
+    _, lease_id = await _held(o)
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        await s.execute(
+            text("UPDATE task_leases SET cost_tokens = 10 WHERE id = :l"), {"l": lease_id}
+        )
+        await s.execute(
+            text("UPDATE task_leases SET cost_tokens = 20 WHERE id = :l"), {"l": lease_id}
+        )
+        await s.execute(
+            text(
+                "UPDATE task_leases SET released_at = acquired_at - interval '1 hour',"
+                " release_reason = 'explicit' WHERE id = :l"
+            ),
+            {"l": lease_id},
+        )
+        row = (
+            await s.execute(
+                text(
+                    "SELECT cost_tokens, released_at >= now(), released_at >= acquired_at"
+                    " FROM task_leases WHERE id = :l"
+                ),
+                {"l": lease_id},
+            )
+        ).one()
+    assert tuple(row) == (20, True, True)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "UPDATE task_leases SET acquired_at = acquired_at + interval '1 hour' WHERE id = :l",
+        "UPDATE task_leases SET task_id = :other WHERE id = :l",
+        "UPDATE task_leases SET holder_worker_id = :worker WHERE id = :l",
+    ],
+    ids=["restart", "retask", "rehold"],
+)
+async def test_the_trigger_holds_a_lease_where_the_privilege_does_not(
+    _embedder: None, owner: sa.Engine, sql: str
+) -> None:
+    """The privilege binds the application's role; the trigger binds every
+    session, the owner's maintenance included: a lease's start, task and
+    worker do not change, but for the foreign key emptying a worker that is
+    gone (``test_a_lease_gone_or_rewritten_leaves_its_holder_an_author``)."""
+    o = await _org()
+    _, lease_id = await _held(o)
+    params = {"l": lease_id, "other": await o.task(), "worker": await o.worker("other")}
+    with pytest.raises(DBAPIError) as refused, owner.begin() as c:
+        c.execute(text(sql), params)
+    assert _sqlstate(refused.value) == PERMISSION_DENIED
+
+
+@WHO
+async def test_a_lease_is_born_held_and_not_in_the_future(
+    _embedder: None, who: dict[str, str]
+) -> None:
+    """An insert writes a live lease whose start is no later than the
+    database's now: a lease inserted released, or starting tomorrow, would
+    count less than it held."""
+    o = await _org()
+    task_id = await o.task()
+    await o.move(PERSON, task_id, "working")
+    insert = (
+        "INSERT INTO task_leases (id, org_id, task_id, holder_user_id, state_id, acquired_at,"
+        " expires_at, released_at, release_reason)"
+        " VALUES (gen_random_uuid(), :o, :t, :u, :s, now() + interval '1 day',"
+        " now() + interval '2 days', {released})"
+    )
+    params = {"o": o.org, "t": task_id, "u": o.user, "s": o.states["working"]}
+    refused = await _refused(
+        o, who, insert.format(released="now() + interval '3 days', 'explicit'"), params
+    )
+    assert refused == PERMISSION_DENIED
+    assert await _refused(o, who, insert.format(released="NULL, NULL"), params) is None
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        future = (
+            await s.execute(
+                text("SELECT acquired_at > now() FROM task_leases WHERE task_id = :t"),
+                {"t": task_id},
+            )
+        ).scalar_one()
+    assert future is False
 
 
 # ----- the foreign keys still reach the records --------------------------------

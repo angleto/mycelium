@@ -42,6 +42,26 @@ from mycelium_core.services.verifications import CheckReport
 AGENT = {"actor_kind": "mcp_token", "actor_subject_id": str(uuid.uuid4())}
 
 
+def as_owner(stmt: Any, params: dict[str, Any] | None = None) -> None:
+    """Write as the tables' owner what the application's role may not: a
+    lease's holder or start (migration 0063 grants it only the columns a
+    renewal, a release and a reported cost write), with the tables'
+    triggers off as a migration restoring history would have them. For
+    planting the records from before 2.6 and the passing of time, never for
+    the code under test."""
+    import sqlalchemy as sa
+
+    from mycelium_core.config import get_settings
+
+    engine = sa.create_engine(get_settings().database_url_sync)
+    try:
+        with engine.begin() as c:
+            c.execute(text("SET LOCAL session_replication_role = replica"))
+            c.execute(stmt, params or {})
+    finally:
+        engine.dispose()
+
+
 def _takes_from_leases() -> str:
     """The statement migration 0063 records the leases on record with, as
     takes (``task_moves``): the planted legacy leases below are recorded the
@@ -132,12 +152,12 @@ class _Org:
             identity_id = await workers_svc.caller_identity(
                 s, org_id=self.org, actor_id=self.user, token_id=token_id
             )
+        as_owner(
+            update(TaskLease)
+            .where(TaskLease.task_id == task_id, TaskLease.released_at.is_(None))
+            .values(holder_token_id=token_id, holder_identity_id=identity_id)
+        )
         async with self.session(PERSON) as s:  # type: ignore[attr-defined]
-            await s.execute(
-                update(TaskLease)
-                .where(TaskLease.task_id == task_id, TaskLease.released_at.is_(None))
-                .values(holder_token_id=token_id, holder_identity_id=identity_id)
-            )
             await s.execute(text(_takes_from_leases()), {"t": task_id})
         with pytest.raises(ForbiddenError) as refused:
             await self.move(who, task_id, "checking", None)
@@ -2104,12 +2124,12 @@ async def _plant_workerless(o: _Org, who: dict[str, str], task_id: uuid.UUID) ->
         identity_id = await workers_svc.caller_identity(
             s, org_id=o.org, actor_id=o.user, token_id=token_id
         )
+    as_owner(
+        update(TaskLease)
+        .where(TaskLease.task_id == task_id, TaskLease.released_at.is_(None))
+        .values(holder_token_id=token_id, holder_identity_id=identity_id)
+    )
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
-        await s.execute(
-            update(TaskLease)
-            .where(TaskLease.task_id == task_id, TaskLease.released_at.is_(None))
-            .values(holder_token_id=token_id, holder_identity_id=identity_id)
-        )
         await s.execute(text(_takes_from_leases()), {"t": task_id})
 
 

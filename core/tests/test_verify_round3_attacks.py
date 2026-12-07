@@ -23,6 +23,7 @@ from test_task_close_check import (  # type: ignore[import-not-found]
     _embedder,
     _in_station_checked_by,
     _org,
+    as_owner,
 )
 from test_verification_record import AGENT as REC_AGENT  # type: ignore[import-not-found]
 from test_verification_record import PERSON as REC_PERSON
@@ -184,12 +185,12 @@ async def _spent_and_resolved(o: object) -> tuple[uuid.UUID, uuid.UUID]:
     await o.move(REC_PERSON, task_id, "working")  # type: ignore[attr-defined]
     w = await o.worker("first")  # type: ignore[attr-defined]
     await o.take(task_id, w)  # type: ignore[attr-defined]
-    async with o.session(REC_PERSON) as s:  # type: ignore[attr-defined]
-        await s.execute(
-            TaskLease.__table__.update()
-            .where(TaskLease.task_id == task_id)
-            .values(acquired_at=dt.datetime.now(dt.UTC) - dt.timedelta(hours=1))
-        )
+    # An hour held, planted: the application never moves a lease's start.
+    as_owner(
+        TaskLease.__table__.update()
+        .where(TaskLease.task_id == task_id)
+        .values(acquired_at=dt.datetime.now(dt.UTC) - dt.timedelta(hours=1))
+    )
     async with o.session(REC_AGENT) as s:  # type: ignore[attr-defined]
         from mycelium_core.models.task_lease import LeaseRelease
 

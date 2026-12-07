@@ -271,8 +271,9 @@ lines are kept apart:
 
 - by privilege and by invariants that read no setting, held against every
   session: `task_moves` is inserted and read, never updated nor deleted, by
-  the application (migration 0060); `task_leases` is never deleted by it
-  (migration 0063); `person_decisions` and `person_decision_tasks` are
+  the application (migration 0060); `task_leases` is never deleted by it, and
+  updated only in the columns a renewal, a release and a reported cost
+  write, forward only (migration 0063, below and ADR-0104); `person_decisions` and `person_decision_tasks` are
   inserted and read, with `revoked_at` the one column it may update, a
   revocation never undone, and a decision's round never rewritten
   (migration 0063); `task_escalations` as ADR-0104 says;

@@ -13,6 +13,7 @@ from decimal import Decimal
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.exc import DBAPIError
 from test_verification_record import (  # type: ignore[import-not-found]
     AGENT,
     PERSON,
@@ -598,12 +599,14 @@ async def test_the_sweep_counts_a_possession_nobody_renewed(_embedder: None) -> 
     w = await o.worker("gone")
     await o.take(task_id, w)
     await _budget_seconds(o, task_id, 1)
-    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
-        await s.execute(
-            TaskLease.__table__.update()
-            .where(TaskLease.task_id == task_id)
-            .values(acquired_at=dt.datetime.now(dt.UTC) - dt.timedelta(hours=1))
-        )
+    from test_task_close_check import as_owner  # type: ignore[import-not-found]
+
+    # An hour held, planted: the application never moves a lease's start.
+    as_owner(
+        TaskLease.__table__.update()
+        .where(TaskLease.task_id == task_id)
+        .values(acquired_at=dt.datetime.now(dt.UTC) - dt.timedelta(hours=1))
+    )
     # Held for an hour and still held: counted, though nothing ended it.
     assert (await _state(o, task_id)).spend.seconds >= 3600
     assert await _open(o, task_id) is None
@@ -620,9 +623,13 @@ async def test_a_waiting_task_is_not_extended_by_the_model_that_holds_it(
     it nor takes it again: ``task.escalated``, and the possession is left as
     it was, not ended as a renewal past the budget would end it. The rule is
     a trigger on ``task_leases`` too, so a write that skips the services is
-    refused: moving the deadline, changing the holder, reviving a released
-    row. The holder still gives the task back, and a person still writes the
-    lease (fourth verification of f17b0650; theory/Escalate.sym, MRENEW)."""
+    refused: moving the deadline. Changing the holder and reviving a released
+    row are refused to every session, a person's too, by privilege and by
+    ``task_leases_only_forward`` (migration 0063, tenth correction): before
+    the waiting guard is asked, so with permission denied rather than
+    ``task.escalated``. The holder still gives the task back, and a person
+    still moves the deadline (fourth verification of f17b0650;
+    theory/Escalate.sym, MRENEW)."""
     import datetime as dt
 
     from sqlalchemy import update
@@ -659,15 +666,19 @@ async def test_a_waiting_task_is_not_extended_by_the_model_that_holds_it(
         lease = await leases_svc.live_lease(s, task_id=task_id)
     assert lease is not None and lease.holder_worker_id == holder
     later = dt.datetime.now(dt.UTC) + dt.timedelta(hours=1)
-    writes = {
-        "deadline": {"expires_at": later},
-        "holder": {"holder_worker_id": other},
-    }
-    for name, values in writes.items():
-        with pytest.raises(ConflictError) as exc:
-            async with o.session(AGENT) as s:  # type: ignore[attr-defined]
-                await s.execute(update(TaskLease).where(TaskLease.id == lease.id).values(**values))
-        assert exc.value.code == MessageCode.TASK_ESCALATED, name
+    with pytest.raises(ConflictError) as exc:
+        async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+            await s.execute(
+                update(TaskLease).where(TaskLease.id == lease.id).values(expires_at=later)
+            )
+    assert exc.value.code == MessageCode.TASK_ESCALATED
+    for who in (AGENT, PERSON):
+        with pytest.raises(DBAPIError) as denied:
+            async with o.session(who) as s:  # type: ignore[attr-defined]
+                await s.execute(
+                    update(TaskLease).where(TaskLease.id == lease.id).values(holder_worker_id=other)
+                )
+        assert "permission denied" in str(denied.value), who
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
         await s.execute(update(TaskLease).where(TaskLease.id == lease.id).values(expires_at=later))
     async with o.session(AGENT) as s:  # type: ignore[attr-defined]
@@ -679,12 +690,13 @@ async def test_a_waiting_task_is_not_extended_by_the_model_that_holds_it(
             reason=LeaseRelease.explicit,
             worker_id=holder,
         )
-    with pytest.raises(ConflictError) as exc:
-        async with o.session(AGENT) as s:  # type: ignore[attr-defined]
-            await s.execute(
-                update(TaskLease).where(TaskLease.id == lease.id).values(released_at=None)
-            )
-    assert exc.value.code == MessageCode.TASK_ESCALATED
+    for who in (AGENT, PERSON):
+        with pytest.raises(DBAPIError) as denied:
+            async with o.session(who) as s:  # type: ignore[attr-defined]
+                await s.execute(
+                    update(TaskLease).where(TaskLease.id == lease.id).values(released_at=None)
+                )
+        assert "released lease stays released" in str(denied.value), who
 
 
 async def test_the_database_refuses_a_model_what_a_waiting_task_forbids(

@@ -195,7 +195,15 @@ privilege and by invariants that read no setting:
 - `task_moves`, from which a round only a person closes is read, is
   inserted and read only (ADR-0102);
 - `task_leases`, from which the budget is summed, is never deleted by the
-  application.
+  application, which updates only the columns the code writes, measured:
+  the deadline (a renewal), the release, the reported costs, the version
+  and the timestamp. A trigger (`task_leases_only_forward`, migration
+  0063) holds the rest against every session: a lease is born held and
+  never starts after the database's now; its task, its worker (but for the
+  foreign key emptying a worker that is gone) and its start never change;
+  a release is dated no earlier than now and is never undone, rewritten or
+  renewed; a cost is not negative and never goes down. So the spend a
+  task's budget is read from only grows.
 
 What the settings hold is a second line against a bug of the server: the
 waiting guard on `tasks`, `task_tags` and `task_leases`, and the refusal of

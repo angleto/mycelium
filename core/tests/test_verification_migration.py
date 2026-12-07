@@ -179,25 +179,28 @@ async def test_leases_on_record_are_stamped_from_the_station_flags() -> None:
     states, _ = await _read(org, user, wf)
     async with tenant_session(str(org), str(user)) as s:
         task = await tasks_svc.create_task(s, org_id=org, actor_id=user, title="t")
-    rows = {}
-    async with tenant_session(str(org), str(user)) as s:
-        for name in ("verify", "in_progress"):
-            lease = TaskLease(
-                org_id=org,
-                task_id=task.id,
-                holder_user_id=user,
-                state_id=states[name].id,
-                expires_at=sa.func.now(),
-                released_at=sa.func.now(),
-                release_reason="explicit",
-                in_station=False,
-            )
-            s.add(lease)
-            await s.flush()
-            rows[name] = lease.id
+    # Released leases on record, planted as the owner with the triggers off:
+    # the application's role inserts a lease only live (migration 0063).
+    rows = {name: uuid.uuid4() for name in ("verify", "in_progress")}
     mig = _migration()
     engine = sa.create_engine(get_settings().database_url_sync)
     try:
+        with engine.begin() as conn:
+            conn.execute(sa.text("SET LOCAL session_replication_role = replica"))
+            for name, lid in rows.items():
+                conn.execute(
+                    TaskLease.__table__.insert().values(
+                        id=lid,
+                        org_id=org,
+                        task_id=task.id,
+                        holder_user_id=user,
+                        state_id=states[name].id,
+                        expires_at=sa.func.now(),
+                        released_at=sa.func.now(),
+                        release_reason="explicit",
+                        in_station=False,
+                    )
+                )
         with engine.begin() as conn:
             conn.execute(sa.text(mig.BACKFILL_IN_STATION))
     finally:

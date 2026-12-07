@@ -46,9 +46,22 @@ to (migration 0060): one UPDATE of ``tasks.handed_over_by_worker_id`` and
 two DELETEs, of the leases and of the moves, erased an author, which then
 closed its own work (tenth verification of task b871a510). The column is
 dropped, its value backfilled as a handoff, and every lease on record as a
-take. The application keeps no DELETE on ``task_leases`` either: nothing
-deletes a lease but the delete of its task, and the budget of a task is
-summed from its leases.
+take.
+
+``task_leases_only_forward()`` and the privileges on ``task_leases``
+    The budget of a task is summed from its leases: the costs the holders
+    reported, and the seconds from ``acquired_at`` to ``released_at`` (or
+    to now). The application keeps no DELETE on the table, and UPDATE only
+    of the columns a renewal, a release and a reported cost write
+    (``_extend``, ``_end_leases``, ``release_on_transition``): the
+    deadline, the release, the costs, ``version`` and ``updated_at``. The
+    trigger holds the rest against every session, whatever settings it
+    armed: a lease is born live, and its ``acquired_at`` is never after the
+    database's now; a release is dated no earlier than now and is never
+    undone nor rewritten, nor is a released lease renewed; a cost is not
+    negative and never goes down; the task, the worker (but for the foreign
+    key emptying a worker that is gone) and ``acquired_at`` never change.
+    So no write takes spend away from a task.
 
 ``task_verifications.authors_known``, ``reopen_cause``
     A round a model whose principal nobody named worked in has no authors
@@ -197,6 +210,11 @@ def upgrade() -> None:
         "CREATE TRIGGER trg_task_leases_record_take AFTER INSERT ON task_leases "
         "FOR EACH ROW EXECUTE FUNCTION task_leases_record_take()"
     )
+    op.execute(_LEASE_ONLY_FORWARD)
+    op.execute(
+        "CREATE TRIGGER trg_task_leases_only_forward BEFORE INSERT OR UPDATE ON task_leases "
+        "FOR EACH ROW EXECUTE FUNCTION task_leases_only_forward()"
+    )
     _authors_from_the_moves()
     _create_person_decisions()
 
@@ -238,11 +256,32 @@ def _authors_from_the_moves() -> None:
         """
     )
     op.drop_column("tasks", "handed_over_by_worker_id")
-    op.execute("REVOKE DELETE ON TABLE task_leases FROM mycelium_app")
+    op.execute("REVOKE DELETE, UPDATE ON TABLE task_leases FROM mycelium_app")
+    op.execute(
+        f"GRANT UPDATE ({', '.join(LEASE_COLUMNS_WRITTEN)}) ON TABLE task_leases TO mycelium_app"
+    )
+
+
+# The columns of a lease the application writes, measured on the code: a
+# renewal (``task_leases._extend``: the deadline), a release
+# (``_end_leases``, by the holder, the owner, a move or the sweep), the cost
+# the holder reports (``release_on_transition``), and the version and the
+# timestamp every write bumps. Nothing else of a lease is the
+# application's to change.
+LEASE_COLUMNS_WRITTEN = (
+    "expires_at",
+    "renewed_at",
+    "released_at",
+    "release_reason",
+    "cost_tokens",
+    "cost_credits",
+    "version",
+    "updated_at",
+)
 
 
 def _authors_back_on_the_task() -> None:
-    op.execute("GRANT DELETE ON TABLE task_leases TO mycelium_app")
+    op.execute("GRANT DELETE, UPDATE ON TABLE task_leases TO mycelium_app")
     op.add_column(
         "tasks",
         sa.Column(
@@ -639,6 +678,52 @@ $fn$
 """
 
 
+# A refusal is insufficient_privilege, as a column the application is not
+# granted is: the lease is spent or not, whoever asks.
+_LEASE_ONLY_FORWARD = """
+CREATE FUNCTION task_leases_only_forward() RETURNS trigger
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
+BEGIN
+    IF NEW.cost_tokens < 0 OR NEW.cost_credits < 0 THEN
+        RAISE EXCEPTION 'a lease cost is not negative'
+            USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.released_at IS NOT NULL THEN
+            RAISE EXCEPTION 'a lease is born held'
+                USING ERRCODE = 'insufficient_privilege';
+        END IF;
+        NEW.acquired_at := least(NEW.acquired_at, now());
+        RETURN NEW;
+    END IF;
+    IF NEW.task_id IS DISTINCT FROM OLD.task_id
+       OR NEW.acquired_at IS DISTINCT FROM OLD.acquired_at
+       OR (NEW.holder_worker_id IS DISTINCT FROM OLD.holder_worker_id
+           AND NEW.holder_worker_id IS NOT NULL)
+       OR NEW.cost_tokens < OLD.cost_tokens
+       OR (NEW.cost_tokens IS NULL AND OLD.cost_tokens IS NOT NULL)
+       OR NEW.cost_credits < OLD.cost_credits
+       OR (NEW.cost_credits IS NULL AND OLD.cost_credits IS NOT NULL) THEN
+        RAISE EXCEPTION 'a lease keeps its task, its holder, its start and its costs'
+            USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    IF OLD.released_at IS NOT NULL THEN
+        IF NEW.released_at IS DISTINCT FROM OLD.released_at
+           OR NEW.release_reason IS DISTINCT FROM OLD.release_reason
+           OR NEW.expires_at IS DISTINCT FROM OLD.expires_at
+           OR NEW.renewed_at IS DISTINCT FROM OLD.renewed_at THEN
+            RAISE EXCEPTION 'a released lease stays released as it was'
+                USING ERRCODE = 'insufficient_privilege';
+        END IF;
+    ELSIF NEW.released_at IS NOT NULL THEN
+        NEW.released_at := greatest(NEW.released_at, now());
+    END IF;
+    RETURN NEW;
+END
+$fn$
+"""
+
+
 def downgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '10s'")
     op.drop_constraint(
@@ -653,6 +738,8 @@ def downgrade() -> None:
     op.execute("DROP FUNCTION person_decisions_revoked_by_a_person()")
     op.execute("DROP FUNCTION person_decisions_by_a_person()")
     op.execute("DROP FUNCTION caller_person_identity(uuid)")
+    op.execute("DROP TRIGGER trg_task_leases_only_forward ON task_leases")
+    op.execute("DROP FUNCTION task_leases_only_forward()")
     op.execute("DROP TRIGGER trg_task_leases_record_take ON task_leases")
     op.execute("DROP FUNCTION task_leases_record_take()")
     _authors_back_on_the_task()

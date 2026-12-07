@@ -21,6 +21,7 @@ from test_task_close_check import (  # type: ignore[import-not-found]
     _embedder,
     _org,
     _words_decide_nothing,
+    as_owner,
 )
 
 from mycelium_core.db import with_actor
@@ -223,12 +224,11 @@ async def test_a_client_holding_a_workerless_lease_at_the_deploy_is_told_why(
         identity_id = await workers_svc.caller_identity(
             s, org_id=o.org, actor_id=o.user, token_id=token_id
         )
-    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
-        await s.execute(
-            update(TaskLease)
-            .where(TaskLease.task_id == task_id, TaskLease.released_at.is_(None))
-            .values(holder_token_id=token_id, holder_identity_id=identity_id)
-        )
+    as_owner(
+        update(TaskLease)
+        .where(TaskLease.task_id == task_id, TaskLease.released_at.is_(None))
+        .values(holder_token_id=token_id, holder_identity_id=identity_id)
+    )
     with pytest.raises((ConflictError, ForbiddenError)) as exc:
         async with o.session(AGENT) as s:  # type: ignore[attr-defined]
             await leases_svc.renew(s, org_id=o.org, actor_id=o.user, task_id=task_id)
