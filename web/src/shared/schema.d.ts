@@ -15331,11 +15331,8 @@ export interface components {
              * Format: uuid
              */
             task_id: string;
-            /**
-             * State Id
-             * Format: uuid
-             */
-            state_id: string;
+            /** State Id */
+            state_id: string | null;
             /** Holder Worker Id */
             holder_worker_id: string | null;
             /** Holder Label */

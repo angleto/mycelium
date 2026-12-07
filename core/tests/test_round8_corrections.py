@@ -427,7 +427,11 @@ async def test_a_waiting_task_is_still_refused_to_a_model_after_the_view_change(
 async def test_a_decision_is_dated_by_the_server(_embedder: None) -> None:
     """A person writing a decision by SQL with a date of their own gets the
     transaction's: the date is what ties its tasks to the transaction that
-    wrote it, so a decision dated ahead could take tasks later."""
+    wrote it, so a decision dated ahead could take tasks later. Since the
+    twelfth correction the application may not name the date at all
+    (migration 0063 grants the insert of the columns the code writes), and
+    the trigger of the row's birth dates it for whoever may: the owner's
+    insert below."""
     o = await _org()
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
         me = (
@@ -437,16 +441,34 @@ async def test_a_decision_is_dated_by_the_server(_embedder: None) -> None:
                 )
             )
         ).scalar_one()
-        when, now = (
-            await s.execute(
+    dated = text(
+        "INSERT INTO person_decisions (id, org_id, decided_by_identity_id, kind, "
+        "reason, created_at) VALUES (gen_random_uuid(), :o, :p, 'wontfix', 'drop', "
+        "now() + interval '1 day') RETURNING created_at, now()"
+    )
+    with pytest.raises(DBAPIError, match="permission denied"):
+        async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+            await s.execute(dated, {"o": o.org, "p": me})
+    import os
+
+    import sqlalchemy as sa
+
+    engine = sa.create_engine(os.environ["MYCELIUM_DATABASE_URL_SYNC"])
+    try:
+        with engine.begin() as c:
+            # The owner, armed as the person, as the trigger on the decider asks.
+            c.execute(
                 text(
-                    "INSERT INTO person_decisions (id, org_id, decided_by_identity_id, kind, "
-                    "reason, created_at) VALUES (gen_random_uuid(), :o, :p, 'wontfix', 'drop', "
-                    "now() + interval '1 day') RETURNING created_at, now()"
+                    "SELECT set_config('app.current_actor_kind', 'human_api', true),"
+                    " set_config('app.current_actor_subject', '', true),"
+                    " set_config('app.current_user', :u, true),"
+                    " set_config('app.current_org', :o, true)"
                 ),
-                {"o": o.org, "p": me},
+                {"u": str(o.user), "o": str(o.org)},
             )
-        ).one()
+            when, now = c.execute(dated, {"o": o.org, "p": me}).one()
+    finally:
+        engine.dispose()
     assert when == now
 
 

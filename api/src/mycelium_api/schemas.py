@@ -1617,7 +1617,10 @@ class LeasePullIn(BaseModel):
 class LeaseOut(BaseModel):
     id: uuid.UUID
     task_id: uuid.UUID
-    state_id: uuid.UUID
+    # None when the state was deleted after the possession ended (a
+    # person's edit of the workflow): the lease stays on record as spend
+    # and as a take (migration 0063).
+    state_id: uuid.UUID | None
     holder_worker_id: uuid.UUID | None
     # The holder's NAME, resolved server-side: the worker's own label, or
     # its id when it gave none, or the user's handle for a lease nobody

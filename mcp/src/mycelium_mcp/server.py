@@ -3946,7 +3946,8 @@ def _lease(x: TaskLease, holder_label: str | None = None) -> dict[str, Any]:
         {
             "lease_id": str(x.id),
             "task_id": str(x.task_id),
-            "state_id": str(x.state_id),
+            # None for a state deleted since (migration 0063): dropped, not "None".
+            "state_id": str(x.state_id) if x.state_id else None,
             "worker_id": str(x.holder_worker_id) if x.holder_worker_id else None,
             # Who that is in words. An id is not an answer to "who holds
             # this": an agent reading it cannot resolve a uuid either, and

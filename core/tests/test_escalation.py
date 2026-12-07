@@ -161,10 +161,15 @@ async def test_a_round_only_a_person_closes_is_no_escalation(_embedder: None) ->
     await o.move(PERSON, task_id, "working")
     await _round(o, task_id, author, checker, report=SENT_BACK)
     assert (await _state(o, task_id)).failures == 1
+    # The columns the application may insert (migration 0063); an ORM add
+    # would name the resolution's too, which it may not.
+    from sqlalchemy import insert
+
     with pytest.raises(IntegrityError, match="reason_known"):
         async with o.session(PERSON) as s:  # type: ignore[attr-defined]
-            s.add(
-                TaskEscalation(
+            await s.execute(
+                insert(TaskEscalation).values(
+                    id=uuid.uuid4(),
                     org_id=o.org,
                     task_id=task_id,
                     reason="unattributed",

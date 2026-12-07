@@ -151,7 +151,8 @@ class Author:
 async def round_authors(session: AsyncSession, *, task_id: uuid.UUID) -> list[Author] | None:
     """The workers that authored the work of the task's current round, by
     the close guard's own statement of it (``task_leases.round_author``).
-    Read before the move that ends the check, which clears the handoff.
+    Read before the move that ends the check, which leaves the round's
+    station, and with it the handoff into it.
 
     None when the round cannot have its authors listed: a model whose
     principal nobody named worked in it (``task_leases.round_needs_person``).

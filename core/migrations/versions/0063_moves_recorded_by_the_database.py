@@ -102,6 +102,17 @@ take.
     round that changed since (a reopen committed in between) is refused,
     not overwritten (tenth verification).
 
+``<table>_born()`` and the insert of the tables of evidence
+    The application inserts only the columns its code names
+    (``INSERT_COLUMNS_WRITTEN``, measured), and a trigger before each
+    insert writes the row open and dated by the database, for every
+    session: an escalation unresolved, a check not reopened, a decision not
+    revoked, a move dated now; a lease is held, taken now, in the task's
+    round and flagged by its state, with nothing renewed or reported. An
+    escalation inserted already resolved in 2100 kept the count of
+    send-backs, read since the latest resolution, from ever reaching the
+    threshold (twelfth verification).
+
 Revision ID: 0063
 Revises: 0062
 Create Date: 2026-12-07
@@ -330,18 +341,149 @@ def _evidence_kept() -> None:
         "CREATE TRIGGER trg_task_verifications_reopened_once BEFORE UPDATE ON task_verifications "
         "FOR EACH ROW EXECUTE FUNCTION task_verifications_reopened_once()"
     )
+    for table, body in _BORN.items():
+        op.execute(
+            f"CREATE FUNCTION {table}_born() RETURNS trigger LANGUAGE plpgsql "
+            f"SET search_path = public, pg_temp AS $fn$ BEGIN {body} RETURN NEW; END $fn$"
+        )
+        op.execute(
+            f"CREATE TRIGGER trg_{table}_born BEFORE INSERT ON {table} "
+            f"FOR EACH ROW EXECUTE FUNCTION {table}_born()"
+        )
+    for table, columns in INSERT_COLUMNS_WRITTEN.items():
+        op.execute(f"REVOKE INSERT ON TABLE {table} FROM mycelium_app")
+        op.execute(f"GRANT INSERT ({', '.join(columns)}) ON TABLE {table} TO mycelium_app")
 
 
 def _evidence_kept_back() -> None:
     # The keys of a lease stay SET NULL and nullable: a lease whose state or
     # user is gone is spend and a take, and the revision below has no row to
     # hold it in otherwise (as migration 0060's downgrade keeps the arcs).
+    for table in INSERT_COLUMNS_WRITTEN:
+        op.execute(f"GRANT INSERT ON TABLE {table} TO mycelium_app")
+    for table in _BORN:
+        op.execute(f"DROP TRIGGER trg_{table}_born ON {table}")
+        op.execute(f"DROP FUNCTION {table}_born()")
     op.execute("DROP TRIGGER trg_task_verifications_reopened_once ON task_verifications")
     op.execute("DROP FUNCTION task_verifications_reopened_once()")
     op.execute("GRANT UPDATE, DELETE ON TABLE task_verifications TO mycelium_app")
     op.execute("DROP TRIGGER trg_tasks_round_only_on_reopen ON tasks")
     op.execute("DROP FUNCTION tasks_round_only_on_reopen()")
 
+
+# What a row of evidence is when it is written, whatever the insert names:
+# dated by the database, and open (nothing closed, resolved, reopened or
+# revoked yet). A row born closed and dated by its caller was the twelfth
+# verification's: an escalation inserted already resolved in 2100 kept the
+# count of send-backs from reaching the threshold. ``task_leases`` holds its own birth in
+# ``task_leases_only_forward``; a decision is dated by
+# ``person_decisions_by_a_person``; ``person_decision_tasks`` has no date and
+# its round is checked by ``person_decision_tasks_by_its_person``.
+_BORN = {
+    "task_moves": "NEW.moved_at := now();",
+    "task_escalations": (
+        "NEW.raised_at := now(); NEW.resolved_at := NULL; "
+        "NEW.resolved_by_identity_id := NULL; NEW.resolution := NULL;"
+    ),
+    "task_verifications": (
+        "NEW.recorded_at := now(); NEW.reopened_at := NULL; "
+        "NEW.reopened_by_identity_id := NULL; NEW.reopen_cause := NULL;"
+    ),
+    "person_decisions": ("NEW.revoked_at := NULL; NEW.revoked_by_identity_id := NULL;"),
+}
+
+# The columns of each table of evidence the application's inserts name,
+# measured on the code (the statements the server sends, logged over the
+# suites that write them, and the inserts of the triggers that record the
+# moves and the takes, which run as the application). An ORM insert names a
+# column it leaves empty too, so a column listed is not a column the caller
+# fills; what it may not fill, the trigger of the table's birth empties.
+INSERT_COLUMNS_WRITTEN = {
+    "task_leases": (
+        "id",
+        "org_id",
+        "task_id",
+        "holder_worker_id",
+        "holder_user_id",
+        "holder_identity_id",
+        "holder_token_id",
+        "state_id",
+        "acquired_at",
+        "expires_at",
+        "renewed_at",
+        "released_at",
+        "release_reason",
+        "fence",
+        "work_round",
+        "in_station",
+        "cost_tokens",
+        "cost_credits",
+        "version",
+    ),
+    "task_moves": (
+        "id",
+        "org_id",
+        "task_id",
+        "work_round",
+        "from_state_id",
+        "into_state_id",
+        "from_station",
+        "mover_class",
+        "worker_id",
+        "principal_identity_id",
+        "principal_named",
+        "moved_at",
+        "kind",
+    ),
+    "task_escalations": (
+        "id",
+        "org_id",
+        "task_id",
+        "reason",
+        "proposal",
+        "detail",
+        "work_round",
+        "raised_by_identity_id",
+        "worker_id",
+    ),
+    "task_verifications": (
+        "id",
+        "org_id",
+        "task_id",
+        "work_round",
+        "outcome",
+        "from_state_id",
+        "into_state_id",
+        "checker_class",
+        "checker_identity_id",
+        "worker_id",
+        "model",
+        "provider",
+        "author_worker_ids",
+        "author_models",
+        "authors_known",
+        "sha",
+        "commands",
+        "cause",
+        "decision_id",
+        "cost_tokens",
+        "cost_credits",
+        "held_seconds",
+        "reopened_at",
+        "reopened_by_identity_id",
+        "reopen_cause",
+    ),
+    "person_decisions": (
+        "id",
+        "org_id",
+        "decided_by_identity_id",
+        "kind",
+        "reason",
+        "revoked_at",
+        "revoked_by_identity_id",
+    ),
+    "person_decision_tasks": ("org_id", "decision_id", "task_id", "work_round"),
+}
 
 _ROUND_ONLY_ON_REOPEN = """
 CREATE FUNCTION tasks_round_only_on_reopen() RETURNS trigger
@@ -816,11 +958,21 @@ BEGIN
             USING ERRCODE = 'insufficient_privilege';
     END IF;
     IF TG_OP = 'INSERT' THEN
-        IF NEW.released_at IS NOT NULL THEN
+        IF NEW.released_at IS NOT NULL OR NEW.release_reason IS NOT NULL THEN
             RAISE EXCEPTION 'a lease is born held'
                 USING ERRCODE = 'insufficient_privilege';
         END IF;
-        NEW.acquired_at := least(NEW.acquired_at, now());
+        -- Born as the database sees it: now, in the task's round, flagged
+        -- by its state, never renewed, nothing reported yet.
+        NEW.acquired_at := now();
+        NEW.created_at := now();
+        NEW.updated_at := now();
+        NEW.renewed_at := NULL;
+        NEW.cost_tokens := NULL;
+        NEW.cost_credits := NULL;
+        NEW.work_round := (SELECT t.work_round FROM tasks t WHERE t.id = NEW.task_id);
+        NEW.in_station := coalesce(
+            (SELECT s.checks_work FROM workflow_states s WHERE s.id = NEW.state_id), false);
         RETURN NEW;
     END IF;
     IF NEW.task_id IS DISTINCT FROM OLD.task_id

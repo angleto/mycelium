@@ -216,9 +216,23 @@ privilege and by invariants that read no setting:
 
 The foreign keys of the tables of evidence, each weighed against the
 deletes a surface admits: the delete of a task and of a workspace take
-their evidence with them, as declared; every other key is SET NULL (a
-user, a state, a worker, an identity, a decision), so the row stays and
-names nobody. What a key emptied leaves: a take or a lease with no worker
+their evidence with them, as declared. One more key cascades:
+`person_decision_tasks.decision_id`, the tasks a decision is about, which
+go with the decision; no surface deletes a decision (the application
+inserts and revokes, migration 0063), so only the workspace's delete
+reaches it. Every other key is SET NULL (a user, a state, a worker, an
+identity, a decision named by a check), so the row stays and names nobody.
+
+What a row of evidence is when it is written is the database's too, for
+every session: the application's role inserts only the columns the code
+names (measured, `INSERT_COLUMNS_WRITTEN` in migration 0063), and a
+trigger before each insert dates the row by the database and writes it
+open: an escalation unresolved, a check not reopened, a decision not
+revoked, a move dated now, a lease held, taken now, in the task's round and
+flagged by its state, with nothing reported. The twelfth verification
+inserted an escalation already resolved in 2100, and the count of
+send-backs, read since the latest resolution, never reached the
+threshold. What a key emptied leaves: a take or a lease with no worker
 or principal makes no worker an author of a deleted worker's work, which
 that worker can no longer close; a decision whose person is gone is no
 person's decision, and closes nothing; a lease with no state or user is
