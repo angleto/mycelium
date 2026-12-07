@@ -72,7 +72,15 @@ attribute of the state, not of its name: `check` (nothing beyond the
 guard), `duplicate_of` (the task this one duplicates: another live task of
 the workspace), or `person_decision` (a comment written by a person, by the
 proof of ADR-0066: a user identity as author, every write of it from a
-person's credential, the author a member). Migration 0060 sets
+person's credential, the author a member, and about this task). A comment
+is about the task when it is written on the task, or names the task with
+`@` in its own text, or is written on a note whose body names the task with
+`@` (ADR-0096: a bare code or a chip is not naming it). Comments are not
+projected into `body_reference`, so the comment's text is read by the same
+extractor and resolver the projection uses; a note's body is read from its
+projection. Any other comment is refused (`decision_not_about_the_task`):
+the verification of this decision closed a task as `wontfix` citing "ok,
+thanks" on an unrelated one. Migration 0060 sets
 `duplicate_of` on `duplicated` and `person_decision` on `wontfix` in each
 default workflow where they close work, and adds the arcs `verify→wontfix`
 and `verify→duplicated` where `verify` is a station. Naming evidence the
@@ -134,9 +142,8 @@ its own is left alone.
 - Work done without a lease leaves no trace, so it makes nobody an author.
   ADR-0063 asks for the lease before the work; this rule inherits its
   coverage.
-- A decision comment is not required to be on, or to name, the task it
-  closes. One written decision can close a route of tasks; the activity row
-  records which comment was cited.
+- One written decision closes several tasks only by naming each of them
+  with `@`, in the comment or in the note it is written on.
 - A note is not accepted as a person's decision: there is no proof yet that
   a note was written by a person in the sense ADR-0066 gives a comment.
   A comment on a note is accepted.

@@ -64,8 +64,11 @@ from mycelium_core.config import get_settings
 from mycelium_core.errors import ConflictError, DomainError, ForbiddenError, NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.agent_worker import AgentWorker
+from mycelium_core.models.annotation import Annotation
+from mycelium_core.models.body_reference import BodyReference, BodyReferenceSource
 from mycelium_core.models.identity import Identity, IdentityKind
 from mycelium_core.models.membership import Role
+from mycelium_core.models.note_part import NotePart
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_lease import LeaseRelease, TaskLease
 from mycelium_core.models.user import User
@@ -73,8 +76,10 @@ from mycelium_core.models.workflow import CloseEvidence, WorkflowState
 from mycelium_core.services import agent_workers as workers_svc
 from mycelium_core.services import annotations as annotations_svc
 from mycelium_core.services import audit, readiness
+from mycelium_core.services import body_references as body_references_svc
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services.rbac import require_role
+from mycelium_core.services.reference_extract import extract_references
 
 # How many times ``pull`` re-picks after losing a candidate. It is small
 # and it is stated because SCL-07 asks a bound to say what happens when
@@ -1131,9 +1136,58 @@ async def _close_evidence(
         decided_by = await annotations_svc.person_who_wrote(
             session, org_id=org_id, dec=dec, refuse=_refuse_evidence
         )
+        if not await _decision_is_about(session, dec=dec, task_id=task_id):
+            raise _refuse_evidence("decision_not_about_the_task")
         record["decision_comment_id"] = str(decision_comment_id)
         record["decided_by_identity_id"] = str(decided_by)
     return record
+
+
+# Written with ``@``: the syntax a person and an agent write (ADR-0096), and
+# the link the typeahead inserts, which names its kind. A bare code or a chip
+# is not someone naming the task.
+_NAMED_WITH_AT = ("at", "mention")
+
+
+async def _decision_is_about(session: AsyncSession, *, dec: Annotation, task_id: uuid.UUID) -> bool:
+    """Whether a person's comment is a decision about this task: written on
+    the task itself, or naming it with ``@`` in its own text, or written on a
+    note whose body names it with ``@``.
+
+    Any comment by a person used to be accepted, so "ok, thanks" on another
+    task closed this one (found by the verification of task b871a510). The
+    comment's own text is read by the extractor and the resolver the
+    projection of references uses (``reference_extract``,
+    ``body_references.resolve_reference``), because comments are not
+    projected; a note's body is read from its projection
+    (``body_reference``)."""
+    if dec.task_id == task_id:
+        return True
+    for ref in extract_references(dec.body or ""):
+        if ref.syntax not in _NAMED_WITH_AT:
+            continue
+        resolved = await body_references_svc.resolve_reference(session, ref)
+        if resolved is not None and resolved.target == ("task", task_id):
+            return True
+    if dec.note_part_id is None:
+        return False
+    commented = select(NotePart.note_id).where(NotePart.id == dec.note_part_id).scalar_subquery()
+    named = (
+        await session.execute(
+            select(BodyReference.id)
+            .join(BodyReferenceSource, BodyReferenceSource.id == BodyReference.source_id)
+            .join(NotePart, NotePart.id == BodyReferenceSource.note_part_id)
+            .where(
+                NotePart.note_id == commented,
+                BodyReference.status == "resolved",
+                BodyReference.target_kind == "task",
+                BodyReference.target_id == task_id,
+                BodyReference.syntax.in_(_NAMED_WITH_AT),
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    return named is not None
 
 
 async def assert_may_close(

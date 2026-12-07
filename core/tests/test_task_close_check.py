@@ -1588,3 +1588,53 @@ async def test_work_without_a_worker_binds_only_its_own_credential(_embedder: No
     checker = await o.worker("checker")
     await o.take(AGENT, by_person, checker)
     await o.move(AGENT, by_person, "closed", checker)
+
+
+# ----- a decision is about the task it closes (verification of b871a510) --
+
+
+async def _comment_on_a_note(o: _Org, text: str, body: str) -> uuid.UUID:
+    from mycelium_core.models.note import NoteKind
+    from mycelium_core.services import annotations as annotations_svc
+    from mycelium_core.services import note_parts as note_parts_svc
+    from mycelium_core.services import notes as notes_svc
+
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        note = await notes_svc.create_note(
+            s, org_id=o.org, actor_id=o.user, kind=NoteKind.text, text=text
+        )
+        part = (await note_parts_svc.list_parts(s, org_id=o.org, note_id=note.id))[0]
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        return (
+            await annotations_svc.create_comment(
+                s, org_id=o.org, actor_id=o.user, doc_kind="note_part", doc_id=part.id, body=body
+            )
+        ).id
+
+
+async def test_a_decision_elsewhere_counts_when_it_names_the_task_with_at(
+    _embedder: None,
+) -> None:
+    """The three ways a person's comment is about the task: on the task
+    (test_wontfix_needs_a_decision_a_person_wrote), naming it with ``@`` on
+    another task, or on a note whose body names it with ``@``. Its code
+    written bare, here or in the note, is not naming it."""
+    o = await _org()
+    elsewhere = await o.task()
+
+    named = await o.task()
+    checker = await _in_station_checked_by(o, named)
+    bare = await _comment(o, PERSON, elsewhere, f"drop {named.hex[:8]}, not needed")
+    with pytest.raises(DomainError) as exc:
+        await _close(o, named, "wontfix", checker, decision_comment_id=bare)
+    assert exc.value.params == {"reason": "decision_not_about_the_task"}
+    at = await _comment(o, PERSON, elsewhere, f"drop @{named.hex[:8]}, not needed")
+    await _close(o, named, "wontfix", checker, decision_comment_id=at)
+
+    in_note = await o.task()
+    checker = await _in_station_checked_by(o, in_note)
+    plain = await _comment_on_a_note(o, f"plan: {in_note.hex[:8]} goes", "agreed, drop it")
+    with pytest.raises(DomainError):
+        await _close(o, in_note, "wontfix", checker, decision_comment_id=plain)
+    on_note = await _comment_on_a_note(o, f"plan: @{in_note.hex[:8]} goes", "agreed, drop it")
+    await _close(o, in_note, "wontfix", checker, decision_comment_id=on_note)
