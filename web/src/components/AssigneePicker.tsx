@@ -25,10 +25,14 @@ export function AssigneePicker({
   value,
   onChange,
   disabled,
+  labels,
 }: {
   value: string | null
   onChange: (next: string | null) => void
   disabled?: boolean
+  // What "nobody" and "remove" say, for a field that is not the assignee
+  // (the verifier, migration 0060). The search is the same actors list.
+  labels?: { none: string; clear: string }
 }) {
   const { t } = useTranslation()
   const [q, setQ] = useState('')
@@ -138,7 +142,7 @@ export function AssigneePicker({
               <button
                 type="button"
                 className="assignpick__clear"
-                title={t('assigneePicker.clear')}
+                title={labels?.clear ?? t('assigneePicker.clear')}
                 onClick={clear}
               >
                 ✕
@@ -146,7 +150,7 @@ export function AssigneePicker({
             )}
           </span>
         ) : (
-          <span className="hint">{t('assigneePicker.none')}</span>
+          <span className="hint">{labels?.none ?? t('assigneePicker.none')}</span>
         )}
       </div>
       <div className="assignpick__searchbox">

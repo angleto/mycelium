@@ -610,6 +610,12 @@ export const it: Catalog = {
     noMatch: 'Nessun match',
     clear: 'Rimuovi assegnazione',
   },
+  verifierPicker: {
+    label: 'Verificatore',
+    hint: "Chi controlla il lavoro quando arriva in verifica. Nessuno: lo controlla e lo chiude un agente che non ha fatto il lavoro. Una persona: ha chiesto di controllarlo lei, e nessun agente chiude il task finche' e' nominata.",
+    none: 'Un agente qualsiasi che non ha fatto il lavoro',
+    clear: 'Togli il verificatore',
+  },
   aiAssistants: {
     tokenExpires: 'il token scade il {{date}}',
     oauthProvenance: 'Collegato via OAuth da {{client}} ({{target}}), approvato il {{date}}',
@@ -2018,10 +2024,16 @@ export const it: Catalog = {
     terminal: 'Finale',
     closesWork: 'Lavoro fatto',
     closesWorkHint:
-      "Entrare in questo stato dichiara il lavoro fatto, quindi un agente ci arriva solo dopo una verifica di un altro worker. Spegnilo su uno stato finale che chiude il lavoro senza farlo (wontfix, duplicato).",
+      "Entrare in questo stato chiude il lavoro, quindi un agente ci arriva solo da una stazione di verifica, come worker che non ha fatto il lavoro, e nominando cio' che lo stato chiede qui sotto. Spegnilo solo su uno stato finale in cui un agente puo' entrare liberamente.",
     checksWork: 'Stazione di verifica',
     checksWorkHint:
-      "Il lavoro che un altro worker passa in questo stato e' da verificare: un agente chiude un task solo da una stazione di verifica, tenendolo, dopo che un altro worker ce l'ha passato. Non ammesso su uno stato finale o di lavoro fatto.",
+      "Il lavoro in questo stato e' da verificare: un agente chiude un task solo da una stazione di verifica, tenendolo, e solo se non e' autore del lavoro di questo giro. Non ammesso su uno stato finale o di lavoro fatto.",
+    closeEvidence: 'Un agente che chiude qui nomina',
+    closeEvidenceHint:
+      "Cosa deve nominare un agente, oltre a essere un verificatore che non ha fatto il lavoro, per entrare in questo stato quando chiude il lavoro. A una persona non si chiede niente.",
+    closeEvidenceCheck: "niente di piu'",
+    closeEvidenceDuplicateOf: 'il task che duplica',
+    closeEvidencePersonDecision: 'la decisione scritta di una persona',
     hidden: 'Nascosto',
     hiddenHint:
       'Salta la colonna di questo stato nella vista kanban di default. Attiva "Mostra nascosti" sulla board per rivelarla.',

@@ -611,6 +611,12 @@ export const en = {
     noMatch: 'No actor matches',
     clear: 'Unassign',
   },
+  verifierPicker: {
+    label: 'Verifier',
+    hint: 'Who checks the work when it reaches verification. Nobody: an agent that did not do the work checks and closes it. A person: they asked to check it themselves, and no agent closes the task while they are named.',
+    none: 'Any agent that did not do the work',
+    clear: 'Remove the verifier',
+  },
   aiAssistants: {
     tokenExpires: 'token expires {{date}}',
     oauthProvenance: 'Connected through OAuth by {{client}} ({{target}}), approved {{date}}',
@@ -2023,10 +2029,16 @@ export const en = {
     terminal: 'Terminal',
     closesWork: 'Work done',
     closesWorkHint:
-      'Entering this state says the work is done, so an agent gets here only after a check by another worker. Turn it off on a terminal state that ends the work without doing it (wontfix, duplicate).',
+      'Entering this state ends the work, so an agent gets here only from a checking station, as a worker that did not author the work, and naming what the state asks for below. Turn it off only on a final state an agent may enter freely.',
     checksWork: 'Checking station',
     checksWorkHint:
-      'Work another worker hands into this state is up for a check: an agent may close a task only from a checking station, holding it, after another worker handed it in. Not allowed on a terminal or work-done state.',
+      'Work in this state is up for a check: an agent closes a task only from a checking station, holding it, and only if it did not author the work of this round. Not allowed on a terminal or work-done state.',
+    closeEvidence: 'An agent closing here names',
+    closeEvidenceHint:
+      'What an agent must name, beyond being a checker that did not author the work, to enter this state when it closes the work. A person is asked for nothing.',
+    closeEvidenceCheck: 'nothing more',
+    closeEvidenceDuplicateOf: 'the task it duplicates',
+    closeEvidencePersonDecision: "a person's written decision",
     hidden: 'Hidden',
     hiddenHint:
       'Skip the column for this state in the kanban view by default. Toggle "Show hidden" on the board to reveal.',

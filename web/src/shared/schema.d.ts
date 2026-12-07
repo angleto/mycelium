@@ -1000,6 +1000,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/tasks/verifier": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Set Task Verifier
+         * @description Name who checks this task's work when it reaches the checking station
+         *     (verify), or nobody. Not the assignee, who does the work.
+         *
+         *     With nobody named, any worker that did not author the work of this round
+         *     checks it and closes it. A person named here asked to check it
+         *     themselves: an agent does not close the task while they are. Name a
+         *     person only when the person asks for it, and write on the task that they
+         *     did. Only a person removes or replaces a person named here
+         *     (task.verifier_person_only).
+         */
+        post: operations["set_task_verifier_tasks_verifier_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/tasks/digest": {
         parameters: {
             query?: never;
@@ -10840,6 +10868,23 @@ export interface components {
             /** Invoice Date Format */
             invoice_date_format?: string | null;
         };
+        /**
+         * CloseEvidence
+         * @description What a model names, beyond the check itself, to enter a state that
+         *     closes the work (migration 0060, ``task_leases.assert_may_close``).
+         *
+         *     ``check``: nothing more; the closer is a worker that did not author the
+         *     work of this round, and that is the evidence.
+         *     ``duplicate_of``: the task this one duplicates, which must exist in the
+         *     workspace and be another task.
+         *     ``person_decision``: a comment a person wrote with their own hand, the
+         *     decision that the work is not to be done. Abandoning the whole scope is
+         *     the person's to decide, so a model carries it out only on a written one.
+         *
+         *     A person entering the state is asked for none of them.
+         * @enum {string}
+         */
+        CloseEvidence: "check" | "duplicate_of" | "person_decision";
         /** CommandIn */
         CommandIn: {
             /** Text */
@@ -18445,6 +18490,8 @@ export interface components {
              * @default false
              */
             checks_work?: boolean;
+            /** @default check */
+            close_evidence?: components["schemas"]["CloseEvidence"];
             /**
              * Is Hidden
              * @default false
@@ -18976,6 +19023,12 @@ export interface components {
             assignee_handle?: string | null;
             /** Assignee Kind */
             assignee_kind?: string | null;
+            /** Verifier Id */
+            verifier_id?: string | null;
+            /** Verifier Handle */
+            verifier_handle?: string | null;
+            /** Verifier Kind */
+            verifier_kind?: string | null;
             /** Created By Identity Id */
             created_by_identity_id?: string | null;
             /** Created By Handle */
@@ -19173,6 +19226,10 @@ export interface components {
             state_id: string;
             /** Worker Id */
             worker_id?: string | null;
+            /** Duplicate Of */
+            duplicate_of?: string | null;
+            /** Decision Comment Id */
+            decision_comment_id?: string | null;
         };
         /** TaskTimeReportOut */
         TaskTimeReportOut: {
@@ -19199,6 +19256,46 @@ export interface components {
             billable_seconds: number;
             /** Entry Count */
             entry_count: number;
+        };
+        /** TaskVerifierIn */
+        TaskVerifierIn: {
+            /**
+             * Task Id
+             * Format: uuid
+             * @description The task whose verifier is set.
+             */
+            task_id: string;
+            /**
+             * Expected Version
+             * @description The task's version as last read.
+             */
+            expected_version: number;
+            /**
+             * Verifier Id
+             * @description An identity id, or a member's user id. Leave out, with verifier_handle, to name nobody.
+             */
+            verifier_id?: string | null;
+            /**
+             * Verifier Handle
+             * @description A handle (angelo, @angelo) or a member's login email, instead of verifier_id.
+             */
+            verifier_handle?: string | null;
+        };
+        /** TaskVerifierOut */
+        TaskVerifierOut: {
+            /**
+             * Task Id
+             * Format: uuid
+             */
+            task_id: string;
+            /** Version */
+            version: number;
+            /** Verifier Id */
+            verifier_id?: string | null;
+            /** Verifier Handle */
+            verifier_handle?: string | null;
+            /** Verifier Kind */
+            verifier_kind?: string | null;
         };
         /**
          * TelegramLinkRequestOut
@@ -19871,6 +19968,8 @@ export interface components {
             closes_work?: boolean | null;
             /** Checks Work */
             checks_work?: boolean | null;
+            /** Close Evidence */
+            close_evidence?: string | null;
         };
         /** WorkflowDocTransitionIn */
         WorkflowDocTransitionIn: {
@@ -19938,6 +20037,7 @@ export interface components {
             closes_work?: boolean | null;
             /** Checks Work */
             checks_work?: boolean | null;
+            close_evidence?: components["schemas"]["CloseEvidence"] | null;
         };
         /** WorkflowStateSpecIn */
         WorkflowStateSpecIn: {
@@ -19969,6 +20069,7 @@ export interface components {
             closes_work?: boolean | null;
             /** Checks Work */
             checks_work?: boolean | null;
+            close_evidence?: components["schemas"]["CloseEvidence"] | null;
         };
         /**
          * WorkspaceBinding
@@ -22037,6 +22138,44 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TaskPinOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_task_verifier_tasks_verifier_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskVerifierIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskVerifierOut"];
                 };
             };
             /** @description Validation Error */

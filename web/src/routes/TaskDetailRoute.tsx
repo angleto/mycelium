@@ -523,6 +523,30 @@ export function TaskDetailRoute({
     return run
   }
 
+  // The verifier is its own operation, not a field of the task's PATCH:
+  // only a person removes a person named there (``tasks.set_verifier``).
+  // Queued on the autosave chain so it is sent with the freshest version.
+  async function saveVerifier(handle: string | null) {
+    if (!task) return
+    const run = (autosaveChain.current ?? Promise.resolve()).then(async () => {
+      setErr(null)
+      const v = latestVersion.current ?? task.version
+      const { error, response } = await api.POST('/tasks/verifier', {
+        params: { header: workspaceHeader() },
+        body: {
+          task_id: id,
+          expected_version: v,
+          ...(handle ? { verifier_handle: handle } : {}),
+        },
+      })
+      if (response.status === 409) setErr(t('tasks.conflict'))
+      else if (error) setErr(errMessage(error))
+      await reload()
+    })
+    autosaveChain.current = run.catch(() => undefined)
+    return run
+  }
+
   // Title + description autosave: debounce 1s after the last change.
   // Skips the initial mount (no patch for unchanged values) and bails
   // if a sibling autosave already bumped the version while we were
@@ -1282,6 +1306,18 @@ export function TaskDetailRoute({
           <AssigneePicker
             value={task.assignee_handle ?? null}
             onChange={(next) => void autosave({ assignee_handle: next ?? '' })}
+          />
+        </fieldset>
+        <fieldset className="taskdetail__verifier">
+          <legend>{t('verifierPicker.label')}</legend>
+          <p className="hint">{t('verifierPicker.hint')}</p>
+          <AssigneePicker
+            value={task.verifier_handle ?? null}
+            onChange={(next) => void saveVerifier(next)}
+            labels={{
+              none: t('verifierPicker.none'),
+              clear: t('verifierPicker.clear'),
+            }}
           />
         </fieldset>
         <fieldset className="taskdetail__owner">

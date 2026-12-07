@@ -9,6 +9,13 @@ type Workflow = components['schemas']['WorkflowOut']
 type State = components['schemas']['StateOut']
 type Edge = components['schemas']['TransitionOut']
 type WfMeta = { states: State[]; edges: Edge[] }
+type CloseEvidence = components['schemas']['CloseEvidence']
+const CLOSE_EVIDENCE: readonly CloseEvidence[] = ['check', 'duplicate_of', 'person_decision']
+const evidenceKey = {
+  check: 'workflows.closeEvidenceCheck',
+  duplicate_of: 'workflows.closeEvidenceDuplicateOf',
+  person_decision: 'workflows.closeEvidencePersonDecision',
+} as const satisfies Record<CloseEvidence, string>
 type StateRow = {
   name: string
   is_initial: boolean
@@ -17,6 +24,9 @@ type StateRow = {
   closes_work?: boolean | null
   // null/absent: not a checking station (migration 0030).
   checks_work?: boolean | null
+  // null/absent: an existing state keeps its value, a new one asks for
+  // nothing beyond the check (migration 0060).
+  close_evidence?: CloseEvidence | null
   is_hidden: boolean
   description?: string | null
 }
@@ -234,6 +244,7 @@ export function WorkflowsRoute() {
           is_terminal: s.is_terminal,
           closes_work: s.closes_work ?? null,
           checks_work: s.checks_work ?? null,
+          close_evidence: s.close_evidence ?? null,
           is_hidden: s.is_hidden,
           description: s.description || null,
         })),
@@ -267,6 +278,7 @@ export function WorkflowsRoute() {
           is_terminal: s.is_terminal,
           closes_work: s.closes_work ?? null,
           checks_work: s.checks_work ?? null,
+          close_evidence: s.close_evidence ?? null,
           // ``is_hidden`` is optional in the OpenAPI schema (default
           // false at the DB level, defaulted to ?: in TS); coerce so
           // EditRow's strict bool stays consistent.
@@ -304,6 +316,7 @@ export function WorkflowsRoute() {
           is_terminal: s.is_terminal,
           closes_work: s.closes_work ?? null,
           checks_work: s.checks_work ?? null,
+          close_evidence: s.close_evidence ?? null,
           is_hidden: s.is_hidden,
           description: s.description || null,
         })),
@@ -372,6 +385,9 @@ export function WorkflowsRoute() {
                         {s.is_terminal ? ` · ${t('workflows.terminal')}` : ''}
                         {s.closes_work ? ` · ${t('workflows.closesWork')}` : ''}
                         {s.checks_work ? ` · ${t('workflows.checksWork')}` : ''}
+                        {s.closes_work && s.close_evidence && s.close_evidence !== 'check'
+                          ? ` · ${t(evidenceKey[s.close_evidence])}`
+                          : ''}
                         {s.is_hidden ? ` · ${t('workflows.hidden')}` : ''}
                       </span>
                     ))}
@@ -508,6 +524,30 @@ export function WorkflowsRoute() {
                             }
                           />{' '}
                           {t('workflows.checksWork')}
+                        </label>
+                        <label title={t('workflows.closeEvidenceHint')}>
+                          {t('workflows.closeEvidence')}{' '}
+                          <select
+                            value={s.close_evidence ?? 'check'}
+                            onChange={(e) =>
+                              patchE({
+                                states: editing.states.map((x, j) =>
+                                  j === i
+                                    ? {
+                                        ...x,
+                                        close_evidence: e.target.value as CloseEvidence,
+                                      }
+                                    : x,
+                                ),
+                              })
+                            }
+                          >
+                            {CLOSE_EVIDENCE.map((v) => (
+                              <option key={v} value={v}>
+                                {t(evidenceKey[v])}
+                              </option>
+                            ))}
+                          </select>
                         </label>
                         <label title={t('workflows.hiddenHint')}>
                           <input
@@ -830,6 +870,21 @@ export function WorkflowsRoute() {
                 onChange={(e) => setState(i, { checks_work: e.target.checked })}
               />{' '}
               {t('workflows.checksWork')}
+            </label>
+            <label title={t('workflows.closeEvidenceHint')}>
+              {t('workflows.closeEvidence')}{' '}
+              <select
+                value={s.close_evidence ?? 'check'}
+                onChange={(e) =>
+                  setState(i, { close_evidence: e.target.value as CloseEvidence })
+                }
+              >
+                {CLOSE_EVIDENCE.map((v) => (
+                  <option key={v} value={v}>
+                    {t(evidenceKey[v])}
+                  </option>
+                ))}
+              </select>
             </label>
             <label title={t('workflows.hiddenHint')}>
               <input
