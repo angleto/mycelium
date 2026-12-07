@@ -163,7 +163,7 @@ them at any step (`FLAG`), which is why a lease stamps them when taken.
 |---|---|---|
 | a lease under a worker | `services/task_leases.py`, `_insert_lease` | kept (`TAKE_KEEPS`) |
 | a lease with no worker, under the credential | `services/task_leases.py`, `resolve_holder`, `_insert_lease` | kept (`TAKEC_KEEPS`) |
-| a move by a model, with the guard | `services/tasks.py`, `set_state` and `reopens`; `services/task_leases.py`, `assert_may_close`, `round_author`, `release_on_transition` | kept (`MOVED_KEEPS`) |
+| a move by a model, with the guard; it names its worker as the one that handed the task in only when it ends that worker's own lease (a handoff) into a station | `services/tasks.py`, `set_state` and `reopens`; `services/task_leases.py`, `assert_may_close`, `round_author`, `release_on_transition` | kept (`MOVED_KEEPS`) |
 | a move by a model naming no worker, which closes nothing | `services/task_leases.py`, `assert_may_close` (rule 1) | kept (`MOVED_KEEPS`, `NO_WORKER_NO_CLOSE`) |
 | a move by a person or the system, a realignment | `services/tasks.py`, `set_state`, `realign_state` | kept (`MOVED_KEEPS`) |
 | the verifier, by a person or by a model | `services/tasks.py`, `set_verifier` | kept (`SAMEBUT_KEEPS`) |

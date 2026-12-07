@@ -44,15 +44,17 @@ datatype sys = SYS num num (num -> bool) bool (num -> num -> bool -> bool) (num 
 -- The operations (2.6, task b871a510):
 --   TAKE k      a lease by worker k (task_leases._insert_lease)
 --   TAKEC c     a lease by credential c with no worker (the same insert)
---   MSET k t    a move by a model, worker k, into t (tasks.set_state with
---               task_leases.assert_may_close)
+--   MSET k t h  a move by a model, worker k, into t (tasks.set_state with
+--               task_leases.assert_may_close); h: the move ended a lease
+--               worker k held, which is a handoff when t does not end the
+--               work (task_leases.release_on_transition)
 --   MSETC t     a move by a model naming no worker: it closes nothing, the
 --               guard asking for the worker's lease
 --   PSET t      a move by a person or the system into t
 --   PVER v      a person sets the verifier (v: it is a person)
 --   MVER v      a model sets it (tasks.set_verifier)
 --   FLAG g      a person rewrites the station flags (workflow editor)
-datatype op = TAKE num | TAKEC num | MSET num num | MSETC num | PSET num | PVER bool | MVER bool | FLAG (num -> bool)
+datatype op = TAKE num | TAKEC num | MSET num num bool | MSETC num | PSET num | PVER bool | MVER bool | FLAG (num -> bool)
 
 datatype ops = ONIL | OCONS op ops
 
@@ -117,7 +119,7 @@ end
 define STEP : (num -> num -> bool) -> (num -> bool) -> (num -> bool) -> (num -> num) -> op -> sys -> sys -> bool
   STEP tr cw en cr (TAKE k) a b = (S b = S a /\ RND b = RND a /\ VP b = VP a /\ ST b = ST a /\ LC b = LC a /\ WC b = WC a /\ LS b = (\j:num. \q:num. \f:bool. LS a j q f \/ (j = k /\ q = RND a /\ (f ==> ST a (S a)) /\ (ST a (S a) ==> f))) /\ WK b = (\j:num. WK a j \/ (j = k /\ ~ST a (S a))))
   STEP tr cw en cr (TAKEC c) a b = (S b = S a /\ RND b = RND a /\ VP b = VP a /\ ST b = ST a /\ LS b = LS a /\ WK b = WK a /\ LC b = (\j:num. \q:num. \f:bool. LC a j q f \/ (j = c /\ q = RND a /\ (f ==> ST a (S a)) /\ (ST a (S a) ==> f))) /\ WC b = (\j:num. WC a j \/ (j = c /\ ~ST a (S a))))
-  STEP tr cw en cr (MSET k t) a b = (tr (S a) t /\ (cw t ==> (ST a (S a) /\ ~VP a /\ ~AUTH cr a k)) /\ MOVED en a b t /\ HB b = (\j:num. j = k /\ ST a t /\ ~en t))
+  STEP tr cw en cr (MSET k t h) a b = (tr (S a) t /\ (cw t ==> (ST a (S a) /\ ~VP a /\ ~AUTH cr a k)) /\ MOVED en a b t /\ HB b = (\j:num. h /\ j = k /\ ST a t /\ ~en t))
   STEP tr cw en cr (MSETC t) a b = (tr (S a) t /\ ~cw t /\ MOVED en a b t /\ HB b = (\j:num. F))
   STEP tr cw en cr (PSET t) a b = (tr (S a) t /\ MOVED en a b t /\ HB b = (\j:num. F))
   STEP tr cw en cr (PVER v) a b = (SAMEBUT a b /\ VP b = v /\ ST b = ST a)
@@ -304,7 +306,7 @@ proof
     assume ha h
     have hk : INV a ==> STEP tr cw en cr (TAKEC c) a b ==> INV b by apply TAKEC_KEEPS
     by auto from hk, ha, h
-  case 3 k t:
+  case 3 k t hh:
     fix tr cw en cr a b
     rewrite STEP
     assume ha h
@@ -385,9 +387,9 @@ proof
 qed
 
 -- What the guard asks of a model's close, read through the accessors.
-theorem GUARD : !tr cw en cr k t a b. STEP tr cw en cr (MSET k t) a b ==> cw t ==> (ST a (S a) /\ ~VP a /\ ~(HB a k \/ LS a k (RND a) F \/ LC a (cr k) (RND a) F))
+theorem GUARD : !tr cw en cr k t h a b. STEP tr cw en cr (MSET k t h) a b ==> cw t ==> (ST a (S a) /\ ~VP a /\ ~(HB a k \/ LS a k (RND a) F \/ LC a (cr k) (RND a) F))
 proof
-  fix tr cw en cr k t a b
+  fix tr cw en cr k t h a b
   rewrite STEP, AUTH_AT
   assume hs hc
   by auto from hs, hc
@@ -407,14 +409,14 @@ qed
 -- by a worker that did none of the work of the current round, whose
 -- credential did none of it with no worker, and that did not hand the task
 -- in, and with no person as the task's verifier.
-theorem MODEL_CLOSES_ONLY_OTHERS_WORK : !os tr cw en cr s0 st0 a k t b. RUN tr cw en cr os (SYS s0 0 (\j:num. F) F (\j:num. \q:num. \f:bool. F) (\j:num. F) st0 (\j:num. \q:num. \f:bool. F) (\j:num. F)) a ==> STEP tr cw en cr (MSET k t) a b ==> cw t ==> (ST a (S a) /\ ~VP a /\ ~WK a k /\ ~WC a (cr k) /\ ~HB a k)
+theorem MODEL_CLOSES_ONLY_OTHERS_WORK : !os tr cw en cr s0 st0 a k t h b. RUN tr cw en cr os (SYS s0 0 (\j:num. F) F (\j:num. \q:num. \f:bool. F) (\j:num. F) st0 (\j:num. \q:num. \f:bool. F) (\j:num. F)) a ==> STEP tr cw en cr (MSET k t h) a b ==> cw t ==> (ST a (S a) /\ ~VP a /\ ~WK a k /\ ~WC a (cr k) /\ ~HB a k)
 proof
-  fix os tr cw en cr s0 st0 a k t b
+  fix os tr cw en cr s0 st0 a k t h b
   assume hr hs hc
   have hi0 : INV (SYS s0 0 (\j:num. F) F (\j:num. \q:num. \f:bool. F) (\j:num. F) st0 (\j:num. \q:num. \f:bool. F) (\j:num. F)) by apply CREATE_OK
   have hk : INV (SYS s0 0 (\j:num. F) F (\j:num. \q:num. \f:bool. F) (\j:num. F) st0 (\j:num. \q:num. \f:bool. F) (\j:num. F)) ==> RUN tr cw en cr os (SYS s0 0 (\j:num. F) F (\j:num. \q:num. \f:bool. F) (\j:num. F) st0 (\j:num. \q:num. \f:bool. F) (\j:num. F)) a ==> INV a by apply RUN_KEEPS
   have ha : INV a by auto from hk, hi0, hr
-  have hg0 : STEP tr cw en cr (MSET k t) a b ==> cw t ==> (ST a (S a) /\ ~VP a /\ ~(HB a k \/ LS a k (RND a) F \/ LC a (cr k) (RND a) F)) by apply GUARD
+  have hg0 : STEP tr cw en cr (MSET k t h) a b ==> cw t ==> (ST a (S a) /\ ~VP a /\ ~(HB a k \/ LS a k (RND a) F \/ LC a (cr k) (RND a) F)) by apply GUARD
   have hg : ST a (S a) /\ ~VP a /\ ~(HB a k \/ LS a k (RND a) F \/ LC a (cr k) (RND a) F) by auto from hg0, hs, hc
   have hia0 : INV a ==> ((!j. WK a j ==> LS a j (RND a) F) /\ (!c. WC a c ==> LC a c (RND a) F))
   proof

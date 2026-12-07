@@ -255,6 +255,9 @@ def downgrade() -> None:
     # The two arcs out of the station stay: the guard the downgrade restores
     # asks the same check of every state that closes the work, so they open
     # nothing to a model that ``verify -> done`` did not.
+    # Dropping a column takes the same exclusive lock adding one does, so it
+    # waits behind the same readers, on the same budget.
+    op.execute("SET LOCAL lock_timeout = '10s'")
     op.drop_constraint(
         op.f("ck_workflow_states_close_evidence_known"), "workflow_states", type_="check"
     )
