@@ -38,9 +38,17 @@ appended to the open one's detail.
 - `spec`: a send-back with cause `spec`, whatever the count.
 - `budget`: `tasks.budget_tokens`, `budget_credits`, `budget_seconds`
   (NULL: no limit, set by a person only) reached by the sum over the task's
-  ended possessions of the reported tokens and credits and the measured
-  seconds. Read after every move and explicit release that ends one, and
-  when a person sets a budget at or below the spend.
+  possessions of the reported tokens and credits and the measured seconds,
+  a possession still held counted up to now. Read after every move,
+  release and expiry that ends a possession (the sweep included), at every
+  take, and when a person sets a budget at or below the spend. A renewal,
+  or a holder taking again what it holds, that would hold the task past
+  its budget in seconds (the other possessions' seconds and this one's to
+  the new deadline) is not granted: the possession ends there and the task
+  escalates. The refusal is the lease returned released, not an error, so
+  the escalation is written in the same transaction; an error would roll it
+  back. The second verification found that a holder renewing forever never
+  ended a possession, and its seconds were never counted.
 - `scope`: `tasks.escalate`, the agent's own call with reason `scope` (cut,
   split or drop) or `spec`. It ends the caller's possession.
 
@@ -107,15 +115,15 @@ many send-backs as that leaves before an escalation stops it.
   sentence; the server's count it cannot.
 - **Counting send-backs per round.** A reopen starts a round, and a loop
   that reopens would never reach the threshold.
-- **Live possessions in the spend.** The time of a possession still held
-  grows with the clock, so the check would have to run on every read; it
-  runs when the possession ends instead.
 
 ## Limits
 
 - Tokens and credits are what the holders report (ADR-0103); an agent that
   reports nothing spends nothing in this count. Seconds are measured.
-- A possession is counted when it ends: a task held past its budget is
-  returned when it is moved or released, not while it is held.
+- A take is granted for one lease period without looking ahead: the
+  budget in seconds can be overrun by at most that period, after which the
+  renewal is refused. A take refused for a spent budget rolls back the
+  escalation with it; the sweep, ending the possession that spent it, writes
+  it.
 - An agent that splits a task by creating new ones, without dropping this
   one, is not detected; `scope` is the agent's to raise.

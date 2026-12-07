@@ -416,3 +416,85 @@ async def test_no_model_deletes_archives_or_rehomes_a_waiting_task(_embedder: No
             task_id=task_id,
             expected_version=await o.version(task_id),
         )
+
+
+async def _budget_seconds(o: _Org, task_id: uuid.UUID, seconds: int) -> None:
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        await esc_svc.set_budget(
+            s,
+            org_id=o.org,
+            actor_id=o.user,
+            task_id=task_id,
+            tokens=None,
+            credits=None,
+            seconds=seconds,
+        )
+
+
+async def test_a_renewal_past_the_seconds_budget_ends_the_possession(_embedder: None) -> None:
+    """The time of a possession still held is counted when it is renewed: a
+    renewal that would hold the task past its budget in seconds is not
+    granted, the possession ends, and the task returns to a person; one
+    within the budget is granted. Taking again what one holds is renewing.
+    Second verification of f17b0650."""
+    o = await _org()
+    task_id = await o.task()
+    await o.move(PERSON, task_id, "working")
+    await _budget_seconds(o, task_id, 10**7)
+    w = await o.worker("holder")
+    await o.take(task_id, w)
+    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        kept = await leases_svc.renew(
+            s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=w
+        )
+        assert kept.released_at is None
+    assert await _open(o, task_id) is None
+    await _budget_seconds(o, task_id, 60)
+    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        ended = await leases_svc.renew(
+            s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=w
+        )
+        assert ended.released_at is not None
+        assert ended.release_reason == "expired"
+    esc = await _open(o, task_id)
+    assert esc is not None and esc.reason == EscalationReason.budget.value
+    assert esc.detail["over"]["seconds"]["budget"] == 60
+
+    again = await o.task()
+    await o.move(PERSON, again, "working")
+    w2 = await o.worker("again")
+    await o.take(again, w2)
+    await _budget_seconds(o, again, 60)
+    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        lease = await leases_svc.acquire(
+            s, org_id=o.org, actor_id=o.user, task_id=again, worker_id=w2
+        )
+        assert lease.released_at is not None
+    assert await _open(o, again) is not None
+
+
+async def test_the_sweep_counts_a_possession_nobody_renewed(_embedder: None) -> None:
+    """A possession that ran out is counted against the budget when the
+    sweep ends it, not only when its holder gives it back."""
+    import datetime as dt
+
+    o = await _org()
+    task_id = await o.task()
+    await o.move(PERSON, task_id, "working")
+    await _budget_seconds(o, task_id, 10**7)
+    w = await o.worker("gone")
+    await o.take(task_id, w)
+    await _budget_seconds(o, task_id, 1)
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        await s.execute(
+            TaskLease.__table__.update()
+            .where(TaskLease.task_id == task_id)
+            .values(acquired_at=dt.datetime.now(dt.UTC) - dt.timedelta(hours=1))
+        )
+    # Held for an hour and still held: counted, though nothing ended it.
+    assert (await _state(o, task_id)).spend.seconds >= 3600
+    assert await _open(o, task_id) is None
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        await leases_svc.sweep_expired(s, now=dt.datetime.now(dt.UTC) + dt.timedelta(days=1))
+    esc = await _open(o, task_id)
+    assert esc is not None and esc.reason == EscalationReason.budget.value

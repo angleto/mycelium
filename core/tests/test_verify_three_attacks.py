@@ -212,9 +212,6 @@ async def test_a_model_cannot_move_a_waiting_task_by_moving_its_project(
     assert not (moved and after != before), "a model moved a waiting task's state"
 
 
-@pytest.mark.xfail(
-    strict=True, reason="limit declared in ADR-0104: a possession counts when it ends"
-)
 async def test_an_infinite_possession_escapes_the_seconds_budget(_embedder: None) -> None:
     """Budget (b): 'budget del task esaurito'. A worker that holds the task
     and renews forever never ends a possession, so the seconds are never

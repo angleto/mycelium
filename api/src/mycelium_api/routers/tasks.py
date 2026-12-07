@@ -896,7 +896,9 @@ async def renew_lease(
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
 ) -> LeaseOut:
     """Member: push the deadline out on a lease you hold, for work that
-    outlasts it."""
+    outlasts it. A renewal that would hold the task past its budget in
+    seconds is not granted: the lease comes back released and the task
+    waits for a person."""
     lease = await lease_svc.renew(
         ctx.session,
         org_id=ctx.org_id,

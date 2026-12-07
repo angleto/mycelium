@@ -100,7 +100,7 @@ async def _raise(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
-    actor_id: uuid.UUID,
+    actor_id: uuid.UUID | None,
     task_id: uuid.UUID,
     reason: EscalationReason,
     proposal: str | None,
@@ -128,8 +128,13 @@ async def _raise(
         proposal=proposal,
         detail=detail,
         work_round=work_round,
-        raised_by_identity_id=await workers_svc.caller_identity(
-            session, org_id=org_id, actor_id=actor_id, token_id=caller.token_id
+        # No actor: the sweep ending a possession nobody renewed.
+        raised_by_identity_id=(
+            await workers_svc.caller_identity(
+                session, org_id=org_id, actor_id=actor_id, token_id=caller.token_id
+            )
+            if actor_id is not None
+            else None
         ),
         worker_id=worker_id,
     )
@@ -231,22 +236,101 @@ class Spend:
 
 
 async def spent(session: AsyncSession, *, task_id: uuid.UUID) -> Spend:
-    """What every ended possession of the task cost: the tokens and credits
-    its holders reported, and the seconds the server measured. A possession
-    still held is counted when it ends."""
+    """What the task's possessions cost: the tokens and credits their
+    holders reported, and the seconds the server measured, a possession
+    still held counted up to now (second verification of task f17b0650: a
+    holder that renewed forever never ended one, and was never counted)."""
     tokens, credits, seconds = (
         await session.execute(
             select(
                 func.coalesce(func.sum(TaskLease.cost_tokens), 0),
                 func.coalesce(func.sum(TaskLease.cost_credits), 0),
                 func.coalesce(
-                    func.sum(func.extract("epoch", TaskLease.released_at - TaskLease.acquired_at)),
+                    func.sum(
+                        func.extract(
+                            "epoch",
+                            func.coalesce(TaskLease.released_at, func.now())
+                            - TaskLease.acquired_at,
+                        )
+                    ),
                     0,
                 ),
-            ).where(TaskLease.task_id == task_id, TaskLease.released_at.is_not(None))
+            ).where(TaskLease.task_id == task_id)
         )
     ).one()
     return Spend(tokens=int(tokens), credits=Decimal(credits), seconds=int(seconds))
+
+
+async def renewal_over_budget(
+    session: AsyncSession, *, lease: TaskLease, until: dt.datetime
+) -> dict[str, Any] | None:
+    """Whether holding ``lease`` until ``until`` would take the task past its
+    budget in seconds: the seconds of its other possessions and this one's
+    from its take to the new deadline. What a renewal, or a holder taking
+    again what it holds, is refused on (``task_leases.renew``,
+    ``task_leases.acquire``). The detail of the escalation, or None."""
+    budget = (
+        await session.execute(select(Task.budget_seconds).where(Task.id == lease.task_id))
+    ).scalar_one()
+    if budget is None:
+        return None
+    others = (
+        await session.execute(
+            select(
+                func.coalesce(
+                    func.sum(
+                        func.extract(
+                            "epoch",
+                            func.coalesce(TaskLease.released_at, func.now())
+                            - TaskLease.acquired_at,
+                        )
+                    ),
+                    0,
+                )
+            ).where(TaskLease.task_id == lease.task_id, TaskLease.id != lease.id)
+        )
+    ).scalar_one()
+    would = int(others) + int((until - lease.acquired_at).total_seconds())
+    if would <= budget:
+        return None
+    return {"over": {"seconds": {"would_hold": would, "budget": budget}}}
+
+
+async def refuse_renewal(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    lease: TaskLease,
+    detail: dict[str, Any],
+) -> TaskEscalation:
+    """Refuse a renewal that would take the task past its budget: the
+    possession ends now, its seconds counted to now, and the task returns
+    to a person. Returned rather than raised, so the escalation is written
+    with the refusal: an error would roll back the transaction that opens
+    it. The holder reads it on the lease it gets back, released."""
+    from mycelium_core.models.task_lease import LeaseRelease
+    from mycelium_core.services import task_leases as leases_svc
+
+    worker_id = lease.holder_worker_id
+    await leases_svc.release(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        task_id=lease.task_id,
+        reason=LeaseRelease.expired,
+        require_holder=False,
+    )
+    return await _raise(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        task_id=lease.task_id,
+        reason=EscalationReason.budget,
+        proposal=None,
+        detail=detail,
+        worker_id=worker_id,
+    )
 
 
 def _exhausted(task: Task, spend: Spend) -> dict[str, Any] | None:
@@ -264,7 +348,7 @@ async def after_spend(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
-    actor_id: uuid.UUID,
+    actor_id: uuid.UUID | None,
     task_id: uuid.UUID,
     worker_id: uuid.UUID | None,
     proposal: str | None = None,

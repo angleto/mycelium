@@ -516,7 +516,17 @@ async def acquire(
     if existing is not None:
         if holder.holds(existing):
             # Mine already: extend, do not fail. Same row, so the fence
-            # does not move -- nobody else ever held it.
+            # does not move -- nobody else ever held it. Extending is
+            # renewing, and is refused past the budget as a renewal is.
+            over = await escalations_svc.renewal_over_budget(
+                session, lease=existing, until=_deadline(now, ttl_seconds)
+            )
+            if over is not None:
+                await escalations_svc.refuse_renewal(
+                    session, org_id=org_id, actor_id=actor_id, lease=existing, detail=over
+                )
+                await session.refresh(existing)
+                return existing
             if await _extend(session, lease=existing, now=now, ttl_seconds=ttl_seconds):
                 return existing
             # The sweep ended it between the read and the write. The task
@@ -548,6 +558,16 @@ async def acquire(
                 holder=await held_by(session, existing),
                 expires_at=existing.expires_at.isoformat(),
             )
+
+    # The take counts what the task has spent, the possession a reclaim
+    # just ended included: spent past the budget, the task returns to a
+    # person and a model does not take it. The refusal rolls the escalation
+    # back with the reclaim; the sweep ends that possession again and
+    # writes it (``sweep_expired``).
+    await escalations_svc.after_spend(
+        session, org_id=org_id, actor_id=actor_id, task_id=task_id, worker_id=holder.worker_id
+    )
+    await escalations_svc.assert_not_waiting(session, task_id=task_id)
 
     lease = await _insert_lease(
         session,
@@ -809,6 +829,17 @@ async def renew(
         raise ConflictError(MessageCode.LEASE_NOT_HELD)
     if fence is not None and int(fence) != int(lease.fence):
         raise ConflictError(MessageCode.LEASE_FENCE_STALE)
+    # A renewal that would hold the task past its budget in seconds ends the
+    # possession and returns the task to a person instead.
+    over = await escalations_svc.renewal_over_budget(
+        session, lease=lease, until=_deadline(now, ttl_seconds)
+    )
+    if over is not None:
+        await escalations_svc.refuse_renewal(
+            session, org_id=org_id, actor_id=actor_id, lease=lease, detail=over
+        )
+        await session.refresh(lease)
+        return lease
     # Expired but not yet swept is still ours on the index, and renewing it
     # is safe because nobody could have taken it. Swept meanwhile is not:
     # the conditional write says which of the two it found.
@@ -1661,5 +1692,14 @@ async def sweep_expired(
             task_id=r.task_id,
             holder_worker_id=r.holder_worker_id,
             expires_at=r.expires_at,
+        )
+        # A possession that ended is counted against the task's budget,
+        # whoever ended it; nobody renewing it does not exempt it.
+        await escalations_svc.after_spend(
+            session,
+            org_id=r.org_id,
+            actor_id=None,
+            task_id=r.task_id,
+            worker_id=r.holder_worker_id,
         )
     return [r.task_id for r in rows if r.id in released]

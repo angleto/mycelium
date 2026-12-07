@@ -4067,7 +4067,10 @@ async def task_lease_renew(
     """Push the deadline out on a lease you hold, for work that outlasts
     it. Pass the ``fence`` you were given and a holder that was reclaimed
     meanwhile gets ``task.lease.fence_stale`` rather than silently
-    extending what is now somebody else's."""
+    extending what is now somebody else's. A renewal that would hold the
+    task past its budget in seconds is not granted: the lease comes back
+    released (``release_reason`` expired) and the task waits for a person
+    (``task_escalations``)."""
     async with _tenant(token, org_id) as (s, org, user):
         lease = await task_leases_svc.renew(
             s,
