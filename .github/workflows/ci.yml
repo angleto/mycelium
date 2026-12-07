@@ -45,6 +45,37 @@ jobs:
       - name: Scan history
         run: ./gitleaks git --no-banner --redact --config .gitleaks.toml .
 
+  # Every commit states its intent (Change, and for a correction Corrects
+  # and Found-by). The local commit-msg hook enforces it, but a hook can be
+  # bypassed (`git -c core.hooksPath=...`, an old copy of the hooks), and
+  # this run cannot. CI here is started on demand, so there is no `before`
+  # of a push: the range is everything this commit has that the last tag
+  # reachable from its parent does not, which is the work the next release
+  # delivers. The floor is 2.6.4, the first tag that contains every commit
+  # written before the hook existed (d957f7be and 33642115 among them), so
+  # no range reaches back to messages that could not carry a trailer.
+  # commit_intent.py exits 2 when it examines nothing; an empty range is
+  # reported by name here and never passed through as a success of the check.
+  commit-intent:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+      - name: every commit since the last release states its intent
+        run: |
+          floor=2.6.4
+          base=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "$floor")
+          if ! git merge-base --is-ancestor "$floor" "$base"; then
+            base=$floor
+          fi
+          if [ -z "$(git rev-list --no-merges "$base..HEAD")" ]; then
+            echo "no commit other than merges between $base and HEAD: nothing to read"
+            exit 0
+          fi
+          python3 scripts/commit_intent.py --range "$base..HEAD"
+
   quality:
     runs-on: ubuntu-latest
     steps:
