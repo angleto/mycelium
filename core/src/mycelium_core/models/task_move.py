@@ -67,3 +67,12 @@ class TaskMove(UUIDPKMixin, OrgScopedMixin, Base):
     moved_at: Mapped[dt.datetime] = mapped_column(
         DateTime(timezone=True), server_default=sql_text("now()"), nullable=False
     )
+    # ``move``, a change of state; ``take``, a possession taken: the insert
+    # of a lease writes one (trigger ``trg_task_leases_record_take``,
+    # migration 0063), from its holder and the round and station flag it
+    # was taken in; ``handoff``, the holder passing the work into the
+    # checking station the move entered, recorded with the round the task
+    # is in after the move (a move records the round it left). The authors
+    # of a round (``round_author``) are read from these rows alone, not from
+    # the leases nor from the task, which the application updates.
+    kind: Mapped[str] = mapped_column(String(8), nullable=False, server_default=sql_text("'move'"))

@@ -108,11 +108,18 @@ round, and the moves of a round are only ever added to. Measured with
 EXPLAIN ANALYZE on a workspace of 20,000 tasks and 100,000 moves, the
 function costs about 14 microseconds a call and is called for every task
 of the workspace, so a page of the list and its count take about 300 ms
-each (2,000 tasks: about 30 ms). `theory/Escalate.sym` proves that the
-view contains every such task not deleted, whatever was raised, resolved,
-moved, edited or restored (`ROUND_STAYS_IN_FRONT_OF_THE_PERSON`), and that
-no step a model can take, nor a restore, takes one out
-(`HIDDEN_ONLY_BY_A_PERSON`).
+each (2,000 tasks: about 30 ms). The view is a query, so that it lists
+every such task is the query's definition, tested
+(`core/tests/test_round9_corrections.py`), not a theorem.
+`theory/Escalate.sym` proves what the definition does not give: no step a
+model can take, nor a restore, takes a task in the view out of it
+(`HIDDEN_ONLY_BY_A_PERSON`), and no run of a model's steps, however long,
+does (`ROUND_STAYS_IN_FRONT_OF_THE_PERSON`, over `VRUN`; the ninth
+correction stated it as a tautology the run played no part in, and this
+paragraph cited it as the proof of the view, tenth verification). Two of
+its assumptions, that a model's move changes no recorded move and that
+only a person's resolution closes a reason, are the database's privileges
+(below), not the services' care.
 
 **An escalation is one reason.** Several may be open together, at most one
 per task and reason (`uq_task_escalations_open` on `task_id` and `reason`,
@@ -167,6 +174,34 @@ credential carrying a scope list, and refused by the service to any caller
 that is not a person. A person moving the task into a state that ends the
 work resolves it too, the move recorded as the decision; any other move by
 a person leaves it waiting.
+
+**The boundary: what holds against whom.** A model acts only through the
+server's surfaces (REST, MCP, the CLI, a Telegram turn, a dispatched run)
+and never holds a connection to the database. The settings the triggers
+above read are armed by the server; whoever runs SQL as the application's
+role arms any of them, a person's included, so no trigger that asks
+`caller_is_model` stops such a caller (tenth verification: from a model's
+session the application role deleted the moves and resolved and deleted an
+escalation). What the wait must withstand from every session is held by
+privilege and by invariants that read no setting:
+
+- `task_escalations` is inserted and read by the application, which may
+  update only the three columns of a resolution and deletes nothing; a
+  trigger refuses to undo, repeat, redate or reattribute a resolution and
+  dates it by the database. A resolution names who resolved it; once
+  resolved, only the foreign key emptying an identity that is gone changes
+  it (requiring the resolver in the CHECK refused the delete of any
+  identity that had resolved an escalation, measured in this correction);
+- `task_moves`, from which a round only a person closes is read, is
+  inserted and read only (ADR-0102);
+- `task_leases`, from which the budget is summed, is never deleted by the
+  application.
+
+What the settings hold is a second line against a bug of the server: the
+waiting guard on `tasks`, `task_tags` and `task_leases`, and the refusal of
+a resolution to a session armed as a model. The foreign keys' actions run
+as the owner of the table they write, so the delete of a task or a
+workspace still removes these rows.
 
 Every rule is in `services/escalations.py`, served by REST
 (`GET /tasks/escalations`, `POST /tasks/escalate`,

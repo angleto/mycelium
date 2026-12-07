@@ -20,7 +20,7 @@ from typing import Any
 
 import pytest
 from _fake_embedder import FakeEmbedder
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.embedder import set_embedder_override
@@ -40,6 +40,28 @@ from mycelium_core.services.auth import signup
 from mycelium_core.services.verifications import CheckReport
 
 AGENT = {"actor_kind": "mcp_token", "actor_subject_id": str(uuid.uuid4())}
+
+
+def _takes_from_leases() -> str:
+    """The statement migration 0063 records the leases on record with, as
+    takes (``task_moves``): the planted legacy leases below are recorded the
+    way the deploy records the real ones."""
+    import importlib.util
+    from pathlib import Path
+
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "migrations"
+        / "versions"
+        / "0063_moves_recorded_by_the_database.py"
+    )
+    spec = importlib.util.spec_from_file_location("m0063_takes", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return str(module.TAKES_FROM_LEASES).format(where="l.task_id = :t AND l.released_at IS NULL")
+
+
 REST_AGENT = {"actor_kind": "human_api", "actor_subject_id": str(uuid.uuid4())}
 PERSON = {"actor_kind": "human_api"}
 TELEGRAM = {"actor_kind": "human_telegram"}
@@ -96,7 +118,8 @@ class _Org:
         (``task_leases._admit``) nor hold one (``Holder.holds``), so the
         record is planted: a lease taken by the person, given the credential
         and the principal a model's take wrote (``holder_token_id``,
-        ``holder_identity_id``), and handed in. ``who`` cannot hand it in
+        ``holder_identity_id``), recorded as a take as migration 0063
+        records the leases on record, and handed in. ``who`` cannot hand it in
         itself any more, and is asserted refused, told that it needs a worker;
         the person's move ends the possession as a handoff, as the model's
         did."""
@@ -115,6 +138,7 @@ class _Org:
                 .where(TaskLease.task_id == task_id, TaskLease.released_at.is_(None))
                 .values(holder_token_id=token_id, holder_identity_id=identity_id)
             )
+            await s.execute(text(_takes_from_leases()), {"t": task_id})
         with pytest.raises(ForbiddenError) as refused:
             await self.move(who, task_id, "checking", None)
         assert refused.value.code == MessageCode.LEASE_NEEDS_WORKER
@@ -420,22 +444,34 @@ async def test_a_worker_pulling_its_work_into_checking_is_its_own_handover(
 async def test_the_task_records_who_handed_it_over_even_without_a_lease_row(
     _embedder: None,
 ) -> None:
-    """``tasks.handed_over_by_worker_id`` is read on its own, not only through
-    the worker's handoff leases. Every path that writes it today also writes
-    such a lease, so this state is built by hand: it is the one a lease row
-    lost to a race between the sweep and the move would leave, and the record
-    on the task must still refuse the author."""
-    from sqlalchemy import update
-
-    from mycelium_core.models.task import Task
-
+    """A handoff (``TaskMove``, kind ``handoff``) is read on its own, not
+    only through the worker's takes. Every path that writes one today also
+    writes a take, so this state is built by hand: a handoff into the
+    station and nothing else, recorded as a person's so that only the
+    handoff clause of ``round_author`` can refuse the author. (Until the tenth
+    correction the handoff was the column ``tasks.handed_over_by_worker_id``,
+    set here by an UPDATE; the record it is now is appended to.)"""
     o = await _org()
     task_id = await o.task()
     w = await o.worker("author")
     await o.move(PERSON, task_id, "working")
     await o.move(PERSON, task_id, "checking")
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
-        await s.execute(update(Task).where(Task.id == task_id).values(handed_over_by_worker_id=w))
+        s.add(
+            TaskMove(
+                org_id=o.org,
+                task_id=task_id,
+                work_round=0,
+                from_state_id=None,
+                into_state_id=o.states["checking"],
+                from_station=True,
+                mover_class="person",
+                worker_id=w,
+                principal_identity_id=None,
+                principal_named=True,
+                kind="handoff",
+            )
+        )
     await o.take(AGENT, task_id, w)
     with pytest.raises(ConflictError) as exc:
         await o.move(AGENT, task_id, "closed", w)
@@ -2057,7 +2093,8 @@ async def test_a_lease_a_model_took_with_no_worker_is_given_back_by_its_principa
 
 async def _plant_workerless(o: _Org, who: dict[str, str], task_id: uuid.UUID) -> None:
     """A lease ``who``'s credential holds with no worker, as on record from
-    before 2.6: taken by the person, given the credential and principal."""
+    before 2.6: taken by the person, given the credential and principal,
+    and recorded as a take as migration 0063 records it."""
     from sqlalchemy import update
 
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
@@ -2073,6 +2110,7 @@ async def _plant_workerless(o: _Org, who: dict[str, str], task_id: uuid.UUID) ->
             .where(TaskLease.task_id == task_id, TaskLease.released_at.is_(None))
             .values(holder_token_id=token_id, holder_identity_id=identity_id)
         )
+        await s.execute(text(_takes_from_leases()), {"t": task_id})
 
 
 async def _comment_on_a_note(o: _Org, text: str, body: str) -> uuid.UUID:

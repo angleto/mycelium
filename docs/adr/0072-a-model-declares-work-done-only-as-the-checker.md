@@ -4,7 +4,10 @@ Status: accepted (2026-11-17). Amended by
 [ADR-0102](0102-a-model-closes-work-it-did-not-author.md) (2026-12-07): rules 2
 and 3 of the guard are replaced by "not an author of the round", a person
 named as verifier stops a model's close, and a closing state can ask for
-evidence beyond the check.
+evidence beyond the check. Since migration 0063 the handoff is no column of
+the task: each is a row of `task_moves` (`handoff`), which the application
+appends to and never rewrites, read for the round and the state the task is
+in; `tasks.handed_over_by_worker_id` below is this decision's record.
 
 ## Context
 

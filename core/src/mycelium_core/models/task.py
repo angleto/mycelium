@@ -109,21 +109,11 @@ class Task(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base):
         nullable=False,
         index=True,
     )
-    # The worker that passed the task into the checking station it is in
-    # now: the worker held the task and moved it on, by set_state or by a
-    # pull, into a state flagged ``checks_work`` at the time of the move.
-    # Any other move clears it -- into a state that is not a station, a
-    # person's, the system's, a reopen. The close guard
-    # (``task_leases.assert_may_close``) reads it as one of the two ways a
-    # worker is an author of the round (``task_leases.round_author``,
-    # migration 0060): the worker that handed the work in does not close it.
-    # A position, not a history, so it needs no clock (migrations 0029 and
-    # 0030).
-    handed_over_by_worker_id: Mapped[uuid.UUID | None] = mapped_column(
-        PG_UUID(as_uuid=True),
-        ForeignKey("agent_workers.id", ondelete="SET NULL"),
-        nullable=True,
-    )
+    # Who handed the task into its checking station is not a column of the
+    # task any more: it is a ``handoff`` row of ``task_moves`` (migration
+    # 0063), a record the application may only append to. A column the
+    # application updates was erased by one UPDATE (tenth verification of
+    # task b871a510).
     # How many times the task has been reopened: left a state that ends the
     # work for one that does not (migration 0060). A lease records the round
     # it was taken in, and the close guard reads the authors of the work in

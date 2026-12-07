@@ -14,7 +14,16 @@ person, and what stops the agents meanwhile.
     reasons may be open together, at most one open per task and reason
     (partial unique index), and resolving one leaves the others open.
     Row-level security binds a row to its workspace, FORCE, like every
-    table of tenant data.
+    table of tenant data. The application inserts and reads the rows and
+    may update only the three columns of a resolution; it deletes none
+    (tenth verification: by SQL from a model's session the application
+    role resolved or deleted its own escalation and moved the waiting
+    task). A trigger keeps a resolution from being undone, repeated or
+    rewritten, and dates it by the database; that much holds whoever the
+    session says it is. It also refuses a resolution to a session armed as
+    a model, which is a second line against a bug of the server, not a
+    bound on whoever runs SQL as the application: such a caller arms the
+    settings it likes (docs/adr/0104).
 
 ``workflow_defs.escalate_after_failures``
     How many send-backs from a checking station since the task last came
@@ -151,9 +160,14 @@ def upgrade() -> None:
             "reason IN ('rounds', 'budget', 'spec', 'scope')",
             name=f"ck_{_T}_reason_known",
         ),
+        # Who resolved it is named at the resolution (the trigger below)
+        # and emptied by its foreign key when that identity is deleted: a
+        # resolution whose resolver is gone stays a resolution. Requiring
+        # the resolver here refused the delete of any identity that had
+        # resolved an escalation (measured in the tenth correction).
         sa.CheckConstraint(
-            "(resolved_at IS NULL) = (resolved_by_identity_id IS NULL) "
-            "AND (resolved_at IS NULL) = (resolution IS NULL)",
+            "(resolved_at IS NULL) = (resolution IS NULL) "
+            "AND (resolved_at IS NOT NULL OR resolved_by_identity_id IS NULL)",
             name=f"ck_{_T}_resolution_whole",
         ),
     )
@@ -170,12 +184,24 @@ def upgrade() -> None:
     op.execute(f"ALTER TABLE {_T} FORCE ROW LEVEL SECURITY")
     op.execute(f"CREATE POLICY p_{_T} ON {_T} USING ({_ORG_PRED}) WITH CHECK ({_ORG_PRED})")
     create_owner_session_policy(op.get_bind(), _T)
-    op.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE {_T} TO mycelium_app")
+    # The privilege is the guarantee: no DELETE, and UPDATE of the
+    # resolution's columns only. The foreign keys' actions run as the
+    # table's owner.
+    op.execute(f"GRANT SELECT, INSERT ON TABLE {_T} TO mycelium_app")
+    op.execute(
+        f"GRANT UPDATE (resolved_at, resolved_by_identity_id, resolution) ON TABLE {_T} "
+        "TO mycelium_app"
+    )
     op.execute(_CALLER_IS_MODEL)
     op.execute(_ROUND_NEEDS_PERSON)
     # Asked by the triggers, which run as the caller: the app role calls them.
     op.execute("GRANT EXECUTE ON FUNCTION caller_is_model() TO mycelium_app")
     op.execute("GRANT EXECUTE ON FUNCTION task_round_needs_person(uuid, integer) TO mycelium_app")
+    op.execute(_RESOLVED_ONCE)
+    op.execute(
+        f"CREATE TRIGGER trg_{_T}_resolved_once BEFORE UPDATE ON {_T} "
+        "FOR EACH ROW EXECUTE FUNCTION task_escalations_resolved_once()"
+    )
     op.execute(_GUARD_TASKS)
     op.execute(_GUARD_TASK_TAGS)
     op.execute(_GUARD_TASK_LEASES)
@@ -232,6 +258,44 @@ LANGUAGE sql STABLE SET search_path = public, pg_temp AS $fn$
            AND m.mover_class IN ('agent', 'mediated')
            AND m.worker_id IS NULL
            AND NOT m.principal_named)
+$fn$
+"""
+
+# A resolution is written once, dated by the database, and never undone nor
+# rewritten: an open escalation is what keeps the agents off the task, and
+# reopening it or resolving it again would rewrite what the person decided.
+# A resolution names who resolved it; once resolved, its columns change
+# only by the foreign key emptying an identity that is gone. Refused to a
+# session armed as a model as well: a second line behind the service, not
+# against a caller that arms the settings itself.
+_RESOLVED_ONCE = """
+CREATE FUNCTION task_escalations_resolved_once() RETURNS trigger
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
+BEGIN
+    IF OLD.resolved_at IS NOT NULL THEN
+        IF NEW.resolved_at IS DISTINCT FROM OLD.resolved_at
+           OR NEW.resolution IS DISTINCT FROM OLD.resolution
+           OR (NEW.resolved_by_identity_id IS DISTINCT FROM OLD.resolved_by_identity_id
+               AND NEW.resolved_by_identity_id IS NOT NULL) THEN
+            RAISE EXCEPTION 'an escalation is resolved once, and stays resolved'
+                USING ERRCODE = 'insufficient_privilege';
+        END IF;
+        RETURN NEW;
+    END IF;
+    IF NEW.resolved_at IS NULL THEN
+        RETURN NEW;
+    END IF;
+    IF caller_is_model() THEN
+        RAISE EXCEPTION 'an escalation is resolved by a person'
+            USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    IF NEW.resolved_by_identity_id IS NULL OR NEW.resolution IS NULL THEN
+        RAISE EXCEPTION 'a resolution names who resolved it and what they decided'
+            USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.resolved_at := now();
+    RETURN NEW;
+END
 $fn$
 """
 
@@ -365,8 +429,9 @@ def downgrade() -> None:
     op.execute("DROP FUNCTION task_tags_waiting_guard()")
     op.execute("DROP FUNCTION tasks_waiting_guard()")
     op.execute("DROP FUNCTION task_round_needs_person(uuid, integer)")
-    op.execute("DROP FUNCTION caller_is_model()")
     op.drop_table(_T)
+    op.execute("DROP FUNCTION task_escalations_resolved_once()")
+    op.execute("DROP FUNCTION caller_is_model()")
     op.drop_constraint(op.f("ck_tasks_budget_not_negative"), "tasks", type_="check")
     op.drop_column("tasks", "budget_seconds")
     op.drop_column("tasks", "budget_credits")

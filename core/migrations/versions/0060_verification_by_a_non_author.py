@@ -50,7 +50,10 @@ schema did not have.
     verification of task b871a510). The activity log has the caller's kind
     and subject, not the principal, the round, nor the station flag as it
     was then. Nothing is backfilled: the moves before this revision are not
-    known by principal, and the leases still cover the work done under one.
+    known by principal. The leases taken are recorded too (``kind``
+    ``take``, migration 0063), and so is a handoff (``handoff``): the
+    authors of a round are read from this table alone. The application may
+    insert and read it, never update or delete it.
 
 ``workflow_states.close_evidence``
     What a model names, beyond the check, to enter a closing state
@@ -237,6 +240,13 @@ def _create_moves() -> None:
         sa.Column(
             "moved_at", sa.DateTime(timezone=True), server_default=sa.text("now()"), nullable=False
         ),
+        # ``move``: a change of state. ``take``: a possession taken (a lease
+        # inserted). ``handoff``: the holder passing the work into a
+        # checking station, in the round the task enters. Recorded here so
+        # the authors of a round are read from one record no application
+        # session rewrites (tenth verification).
+        sa.Column("kind", sa.String(8), nullable=False, server_default=sa.text("'move'")),
+        sa.CheckConstraint("kind IN ('move', 'take', 'handoff')", name=f"ck_{t}_kind_known"),
         sa.PrimaryKeyConstraint("id", name=f"pk_{t}"),
         sa.ForeignKeyConstraint(
             ["org_id"],
@@ -278,8 +288,12 @@ def _create_moves() -> None:
     op.execute(f"ALTER TABLE {t} FORCE ROW LEVEL SECURITY")
     op.execute(f"CREATE POLICY p_{t} ON {t} USING ({_ORG_PRED}) WITH CHECK ({_ORG_PRED})")
     create_owner_session_policy(op.get_bind(), t)
-    # A record: written once by the move, never rewritten.
-    op.execute(f"GRANT SELECT, INSERT, DELETE ON TABLE {t} TO mycelium_app")
+    # A record, appended and never rewritten nor deleted by the application:
+    # the grant is the guarantee, whoever the session says it is. The
+    # foreign keys still empty or remove its rows (the delete of a task, of
+    # a worker, of a state, the purge of a workspace): their actions run as
+    # the table's owner.
+    op.execute(f"GRANT SELECT, INSERT ON TABLE {t} TO mycelium_app")
 
 
 def upgrade() -> None:

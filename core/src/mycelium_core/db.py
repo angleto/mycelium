@@ -277,16 +277,24 @@ _WAITING_PREFIX = "task_escalated:"
 # The reason ``tasks_waiting_guard`` gives for a task in a checking station
 # in a round only a person may close: no escalation, the close's refusal.
 _ROUND_NEEDS_PERSON = "round_needs_person"
+# What the trigger on ``person_decision_tasks`` raises when the task left
+# the round the service read before the decision was written (migration
+# 0063): a reopen committed in between.
+_DECISION_ROUND_SQLSTATE = "MW002"
 
 
 def _refusal_from_trigger(context: Any) -> None:
     """``handle_error`` hook: the database's refusal of a model's write on a
     waiting task becomes the refusal the services give for it
-    (``task.escalated``, 409), whatever door reached the database. Raising
+    (``task.escalated``, 409), whatever door reached the database, and its
+    refusal of a decision whose task was reopened meanwhile becomes
+    ``task.decision_round_changed`` (409). Raising
     from this hook replaces the driver error; any other error is left as it
     was."""
     seen: BaseException | None = context.original_exception
     while seen is not None:
+        if getattr(seen, "sqlstate", None) == _DECISION_ROUND_SQLSTATE:
+            raise ConflictError(MessageCode.PERSON_DECISION_ROUND_CHANGED)
         if getattr(seen, "sqlstate", None) == _WAITING_SQLSTATE:
             text_ = str(seen)
             reason = (

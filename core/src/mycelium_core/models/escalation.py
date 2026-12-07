@@ -55,10 +55,12 @@ class TaskEscalation(UUIDPKMixin, OrgScopedMixin, Base):
             "reason IN ('rounds', 'budget', 'spec', 'scope')",
             name="reason_known",
         ),
-        # Resolved means a person resolved it, with what they decided.
+        # Resolved means resolved with what was decided. Who resolved it is
+        # named at the resolution (trigger ``task_escalations_resolved_once``)
+        # and emptied by its foreign key when that identity is deleted.
         CheckConstraint(
-            "(resolved_at IS NULL) = (resolved_by_identity_id IS NULL) "
-            "AND (resolved_at IS NULL) = (resolution IS NULL)",
+            "(resolved_at IS NULL) = (resolution IS NULL) "
+            "AND (resolved_at IS NOT NULL OR resolved_by_identity_id IS NULL)",
             name="resolution_whole",
         ),
         # One open escalation per task and reason: several reasons wait

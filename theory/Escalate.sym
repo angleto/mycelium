@@ -1155,18 +1155,6 @@ proof
   by lra from hx, hj
 qed
 
--- The claim: whatever was raised, resolved, moved, edited, deleted,
--- archived or restored, a task not deleted, in a state that does not close
--- the work, in a round only a person closes, is in the view. The view is
--- read, not kept: there is no step that could leave it out of step, so the
--- claim holds of every state the run reaches, a restored task included.
-theorem ROUND_STAYS_IN_FRONT_OF_THE_PERSON : !xs o c p d e o2 c2 p2 d2 e2. VRUN xs o c p d e o2 c2 p2 d2 e2 ==> ~d2 ==> ~c2 ==> p2 ==> (~d2 /\ ((?k:num. o2 k) \/ (~c2 /\ p2)))
-proof
-  fix xs o c p d e o2 c2 p2 d2 e2
-  assume _ hd hc hp
-  by lra from hd, hc, hp
-qed
-
 -- Out of the view only by a person: no step a model can take, nor a
 -- restore, takes a task in the view out of it. A model's move keeps it, a
 -- model's delete or archive is refused while it is in the view, and a
@@ -1271,6 +1259,54 @@ proof
     have hdd : d by auto from h
     have hnd : ~d by auto from hs
     by lra from hdd, hnd
+  end
+qed
+
+-- Every step of a run is a model's.
+define MODELS : vops -> bool
+  MODELS VNIL = T
+  MODELS (VCONS x xs) = (MODEL x /\ MODELS xs)
+end
+
+-- The claim of the view, over a run: from a state in the view, no run of
+-- steps models take, however long, leaves it. HIDDEN_ONLY_BY_A_PERSON
+-- carried along the run. (The ninth correction stated this as a tautology,
+-- in which the run played no part: tenth verification.)
+theorem ROUND_STAYS_IN_FRONT_OF_THE_PERSON : !xs. MODELS xs ==> (!o c p d e o2 c2 p2 d2 e2. VRUN xs o c p d e o2 c2 p2 d2 e2 ==> (~d /\ ((?k:num. o k) \/ (~c /\ p))) ==> (~d2 /\ ((?k:num. o2 k) \/ (~c2 /\ p2))))
+proof
+  fix xs
+  induction xs using VOPS_INDUCT
+  case 1:
+    assume _
+    fix o c p d e o2 c2 p2 d2 e2
+    rewrite VRUN
+    assume h hs
+    have ho : o2 = o by auto from h
+    have hc : c2 = c by auto from h
+    have hp : p2 = p by auto from h
+    have hd : d2 = d by auto from h
+    rewrite ho, hc, hp, hd
+    by exact hs
+  case 2 x xs ih:
+    rewrite MODELS
+    assume hms
+    fix o c p d e o2 c2 p2 d2 e2
+    rewrite VRUN
+    assume h hs
+    obtain om h1 from h
+    obtain cm h2 from h1
+    obtain pm h3 from h2
+    obtain dm h4 from h3
+    obtain em h5 from h4
+    have hx : MODEL x by lra from hms
+    have hxs : MODELS xs by lra from hms
+    have hstep : VSTEP x o c p d e om cm pm dm em by lra from h5
+    have hrest : VRUN xs om cm pm dm em o2 c2 p2 d2 e2 by lra from h5
+    have hone : VSTEP x o c p d e om cm pm dm em ==> MODEL x ==> (~d /\ ((?k:num. o k) \/ (~c /\ p))) ==> (~dm /\ ((?k:num. om k) \/ (~cm /\ pm))) by apply HIDDEN_ONLY_BY_A_PERSON
+    have hm : ~dm /\ ((?k:num. om k) \/ (~cm /\ pm)) by auto from hone, hstep, hx, hs
+    have hall : !o c p d e o2 c2 p2 d2 e2. VRUN xs o c p d e o2 c2 p2 d2 e2 ==> (~d /\ ((?k:num. o k) \/ (~c /\ p))) ==> (~d2 /\ ((?k:num. o2 k) \/ (~c2 /\ p2))) by lra from ih, hxs
+    have hfin : VRUN xs om cm pm dm em o2 c2 p2 d2 e2 ==> (~dm /\ ((?k:num. om k) \/ (~cm /\ pm))) ==> (~d2 /\ ((?k:num. o2 k) \/ (~c2 /\ p2))) by apply hall
+    by auto from hfin, hrest, hm
   end
 qed
 

@@ -61,8 +61,23 @@ async def optimistic_update(
     # the ninth correction of task f17b0650; why the ORM does so was not
     # established). Reading the columns by name, with the synchronisation
     # off, does not depend on their order.
+    #
+    # "The columns this write sets" are more than ``values``: a column with
+    # an ``onupdate`` (``updated_at``, on every versioned model through
+    # ``TimestampMixin``) or a ``server_onupdate`` is set by the same
+    # statement without being named, and copying back only ``values`` left
+    # it stale on the held instance (tenth verification: the PATCH of an
+    # assistant answered with the old ``updated_at``).
     mapper = inspect(model)
-    written = [table.c.version, *(table.c[k] for k in values if k in table.c and k != "version")]
+    named = [table.c[k] for k in values if k in table.c and k != "version"]
+    set_by_the_write = [
+        c
+        for c in table.c
+        if (c.onupdate is not None or c.server_onupdate is not None)
+        and c.key not in values
+        and c.key != "version"
+    ]
+    written = [table.c.version, *named, *set_by_the_write]
     stmt = (
         update(model)
         .where(

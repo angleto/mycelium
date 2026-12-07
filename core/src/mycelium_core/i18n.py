@@ -297,6 +297,7 @@ class MessageCode(enum.StrEnum):
     TASK_ESCALATION_PERSON_ONLY = "task.escalation_person_only"
     PERSON_DECISION_PERSON_ONLY = "task.decision_person_only"
     PERSON_DECISION_INVALID = "task.decision_invalid"
+    PERSON_DECISION_ROUND_CHANGED = "task.decision_round_changed"
     WORKFLOW_PERSON_ONLY = "workflow.person_only"
     WORKER_NOT_FOUND = "worker.not_found"
     WORKER_NEEDS_CREDENTIAL = "worker.needs_credential"
@@ -1049,6 +1050,11 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "too_many_tasks: at most 200 per decision. task_not_found: every task is a "
             "live task of this workspace. decision_not_found: no such decision in this "
             "workspace. already_revoked: a decision is revoked once"
+        ),
+        MessageCode.PERSON_DECISION_ROUND_CHANGED: (
+            "A task of this decision was reopened while it was being recorded: the work "
+            "it is in now is not the work you decided on. Nothing was recorded; look at "
+            "the task again and decide anew"
         ),
         MessageCode.TASK_ESCALATION_PERSON_ONLY: (
             "Only a person resolves an escalation or sets a task's budget: the escalation "

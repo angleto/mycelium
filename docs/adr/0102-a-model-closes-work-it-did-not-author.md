@@ -40,7 +40,9 @@ of a terminal or `closes_work` state into one that is neither (`reopens()`
 in `services/tasks.py`, used by `set_state` and by `realign_state`). Every
 lease records the round it was taken in (`task_leases.work_round`) and
 whether its state was a station when taken (`task_leases.in_station`, read
-at the take for the reason ADR-0072 reads the station flag at entry).
+at the take for the reason ADR-0072 reads the station flag at entry), and
+its insert writes the same into `task_moves` as a `take` (trigger
+`trg_task_leases_record_take`, migration 0063).
 
 **A model holds a task only under its own worker.** Every write that gives
 a lease a deadline, a take or an extension, is admitted by one function
@@ -59,13 +61,23 @@ such work to a credential: by working with no worker and closing under a
 new one, by rotating an assistant's secret, by reissuing a person's CLI
 login.
 
-A worker is an **author** of the round if it handed the task into the
-station it is in, or if it held a lease on the task in this round outside a
-station, or if a lease a model's credential took in this round outside a
-station with no worker, before the refusal above, was taken for the same
-**principal** as the worker: the identity the lease recorded
+A worker is an **author** of the round if it handed the task, in this
+round, into the station it is in, or if it held a lease on the task in this
+round outside a station, or if a lease a model's credential took in this
+round outside a station with no worker, before the refusal above, was taken
+for the same **principal** as the worker: the identity the lease recorded
 (`task_leases.holder_identity_id`) is the one the worker was opened as
-(`agent_workers.opened_by_identity_id`). The principal is the assistant
+(`agent_workers.opened_by_identity_id`). Each of these facts is a row of
+`task_moves`, which the application may insert and read and never update
+nor delete (below, the boundary): a `take` for each lease, written by its
+insert; a `handoff` for each time a holder passed the task into a station,
+in the round the task enters; and the moves. The author predicate reads
+nothing else, and is monotone in those rows, so no write takes an author
+away. Until the tenth verification the handoff was a column of the task
+(`tasks.handed_over_by_worker_id`) and the leases were read where the
+application updates them: from a model's session, one UPDATE of the column
+and two DELETEs, of the leases and of the moves, erased an author, which
+then closed its own work. The principal is the assistant
 for an assistant's tokens and the person for any other token, so a token
 rotated, revoked or reissued is the same principal, and every session of
 that assistant or person is an author of that round: the work cannot be
@@ -122,10 +134,10 @@ nothing telling the person, and every worker recorded as an author of the
 check. Such a round (`task_leases.round_needs_person`) is refused to every
 model at the close with its own answer, `task.close_needs_person`; the
 queue skips it; the check's record lists no author and says the authors are
-not known (`task_verifications.authors_known`); while the task is in a
-checking station it is on the list of what waits for the person
-(ADR-0104, `tasks.waiting_for_person`), and no model deletes or archives
-it. A model may still check the work and send it back.
+not known (`task_verifications.authors_known`); in any state but one that
+closes the work it is on the list of what waits for the person (ADR-0104,
+`tasks.waiting_for_person`), and no model deletes, archives, closes or
+reopens it. A model may still check the work and send it back.
 
 `task_leases.round_author` is that predicate, one SQL clause. The close and
 the station queue of `pull` both use it, so a worker is not offered work it
@@ -174,8 +186,13 @@ column but the revocation. A model that writes a decision by SQL is refused
 as one that asks the operation.
 
 A decision is about the round each task was in when the person decided:
-`person_decision_tasks.work_round` is read by the database from the task
-when the row is written, whatever the insert names. A reopen starts a new
+`person_decision_tasks.work_round` is the round the service read, and the
+database refuses the row if the task has left that round since
+(`task.decision_round_changed`, 409): a reopen committed between the read
+and the insert starts work the person had not seen, and the ninth
+correction, which had the database write the task's current round over
+the one named, moved the decision onto it (tenth verification). A reopen
+starts a new
 round (`tasks.work_round`), and a decision of an earlier round closes
 nothing in it: the ninth verification of this decision found a `wontfix`
 decision outliving the person's reopen of the task, so the work the person
@@ -243,6 +260,35 @@ default workflow are rewritten by the migration to say this, only where
 they still open with the text the migration knows: a workspace that wrote
 its own is left alone.
 
+**The boundary: who acts, and what the database holds against whom.** A
+model acts only through the server's surfaces: REST, MCP, the CLI, a
+Telegram turn, a dispatched run. It never holds a connection to the
+database. The session settings the server arms (`app.current_actor_kind`,
+`app.current_actor_subject`, `app.current_user`, the move's worker and
+principal) say who the server takes the caller to be; whoever runs SQL as
+the application's role can arm any of them, a person's included. So two
+lines are kept apart:
+
+- by privilege and by invariants that read no setting, held against every
+  session: `task_moves` is inserted and read, never updated nor deleted, by
+  the application (migration 0060); `task_leases` is never deleted by it
+  (migration 0063); `person_decisions` and `person_decision_tasks` are
+  inserted and read, with `revoked_at` the one column it may update, a
+  revocation never undone, and a decision's round never rewritten
+  (migration 0063); `task_escalations` as ADR-0104 says;
+- by the settings, a second line against a bug of the server and not a
+  bound on whoever runs SQL: that the decider of a decision or its
+  revoker is the session's person (`caller_person_identity`), that a model
+  neither moves nor hides a task waiting for a person nor resolves an
+  escalation (`caller_is_model`), that the runtime is deleted only with its
+  workspace, and who made a move.
+
+The foreign keys' actions run as the owner of the table they write, so
+the delete of a task, a worker, a state or a workspace still empties or
+removes these rows (measured in `core/tests/test_round10_corrections.py`).
+The tenth verification's erasures are refused with permission denied from
+a model's settings and from a person's.
+
 ## Consequences
 
 - A task a person put into `verify` is closable by an agent that did not
@@ -259,7 +305,9 @@ its own is left alone.
   situation, that a model's close is taken only from a station, with no
   person as verifier, by a worker that did none of the round's work and
   whose principal did none of it with no worker (work read as holding the
-  task outside a station since the last reopen).
+  task outside a station since the last reopen), and that the records it
+  reads only grow (`STEP_GROWS`, `RUN_GROWS`), which the privilege on
+  `task_moves` imposes.
 
 ## Alternatives rejected
 
@@ -307,7 +355,15 @@ its own is left alone.
   `task.lease.needs_worker`, which says to take the task again with a
   worker. Acquiring it again under a worker replaces it.
 - Moves made before this release were not recorded by principal: the
-  rounds in progress at the deploy are read from their leases only.
+  rounds in progress at the deploy are read from the takes migration 0063
+  writes for every lease on record, and from the handoff the task's column
+  held, written as a `handoff` of the task's round.
+- A handoff is read for every time, in the round, a worker passed the task
+  into the station it is in, not only the last: a predicate that read "the
+  last move" would let an appended row take an author away. A worker that
+  handed the task into a station, saw it moved out and back by others in
+  the same round, is still its author; it held the task in the round
+  anyway, unless its own possession was in a station.
 - Runs started before migration 0063 are given the principal they would
   have had: the task's assistant, or the workspace's runtime. A workspace
   with no owner gets no runtime, and its unassigned runs, if any, act for

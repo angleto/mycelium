@@ -160,7 +160,10 @@ async def test_a_revocation_is_not_undone_nor_rewritten(_embedder: None) -> None
 
 async def test_a_decision_is_about_the_round_the_database_reads(_embedder: None) -> None:
     """The round a decision records for a task is the task's own when the
-    person decided, whatever an insert names."""
+    person decided: an insert that names another round is refused, not
+    rewritten. (The ninth correction rewrote it to the task's round, and a
+    reopen committed between the service's read and the insert moved the
+    decision onto work the person had not seen: tenth verification.)"""
     o = await _org()
     task_id = await o.task()
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
@@ -179,20 +182,22 @@ async def test_a_decision_is_about_the_round_the_database_reads(_embedder: None)
             ),
             {"i": d, "o": o.org, "p": me},
         )
-        await s.execute(
-            text(
-                "INSERT INTO person_decision_tasks (org_id, decision_id, task_id, work_round) "
-                "VALUES (:o, :d, :t, 99)"
-            ),
-            {"o": o.org, "d": d, "t": task_id},
+        current = (await s.execute(select(Task.work_round).where(Task.id == task_id))).scalar_one()
+        link = text(
+            "INSERT INTO person_decision_tasks (org_id, decision_id, task_id, work_round) "
+            "VALUES (:o, :d, :t, :r)"
         )
+        with pytest.raises(ConflictError) as exc:
+            async with s.begin_nested():
+                await s.execute(link, {"o": o.org, "d": d, "t": task_id, "r": current + 99})
+        assert exc.value.code == MessageCode.PERSON_DECISION_ROUND_CHANGED
+        await s.execute(link, {"o": o.org, "d": d, "t": task_id, "r": current})
         recorded = (
             await s.execute(
                 select(PersonDecisionTask.work_round).where(PersonDecisionTask.decision_id == d)
             )
         ).scalar_one()
-        current = (await s.execute(select(Task.work_round).where(Task.id == task_id))).scalar_one()
-    assert recorded == current != 99
+    assert recorded == current
 
 
 # ----- the view, a page at a time ---------------------------------------------

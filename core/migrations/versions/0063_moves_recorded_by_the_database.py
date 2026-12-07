@@ -37,6 +37,19 @@ check can say about its authors (sixth verification of tasks b871a510 and
     not arm them, a path written later included, is recorded with no
     worker and a principal nobody named.
 
+``tasks_record_move()`` also records a handoff, a ``handoff`` row in the
+round the task enters (the setting ``app.move_handed_over``), and
+``task_leases_record_take()`` a possession: the insert of a lease writes a
+``take`` with its holder, round and station flag. The authors of a round
+are read from ``task_moves`` alone, which the application may only append
+to (migration 0060): one UPDATE of ``tasks.handed_over_by_worker_id`` and
+two DELETEs, of the leases and of the moves, erased an author, which then
+closed its own work (tenth verification of task b871a510). The column is
+dropped, its value backfilled as a handoff, and every lease on record as a
+take. The application keeps no DELETE on ``task_leases`` either: nothing
+deletes a lease but the delete of its task, and the budget of a task is
+summed from its leases.
+
 ``task_verifications.authors_known``, ``reopen_cause``
     A round a model whose principal nobody named worked in has no authors
     the server can list: the record says so instead of listing every
@@ -51,7 +64,10 @@ check can say about its authors (sixth verification of tasks b871a510 and
     text named the task (eighth verification of task b871a510). A trigger
     on each table admits a row only from a session acting as a person, for
     that person's own identity in the workspace; the application role may
-    insert and read them, never update or delete them.
+    insert and read them, never update or delete them. A task joins a
+    decision at the round the service read when the person decided: a
+    round that changed since (a reopen committed in between) is refused,
+    not overwritten (tenth verification).
 
 Revision ID: 0063
 Revises: 0062
@@ -176,7 +192,85 @@ def upgrade() -> None:
         "FOR EACH ROW WHEN (NEW.state_id IS DISTINCT FROM OLD.state_id) "
         "EXECUTE FUNCTION tasks_record_move()"
     )
+    op.execute(_RECORD_TAKE)
+    op.execute(
+        "CREATE TRIGGER trg_task_leases_record_take AFTER INSERT ON task_leases "
+        "FOR EACH ROW EXECUTE FUNCTION task_leases_record_take()"
+    )
+    _authors_from_the_moves()
     _create_person_decisions()
+
+
+# The takes of the leases on record, written as the trigger writes one: the
+# principal only for a lease taken with a token. ``where`` filters the
+# leases (the tests record one planted lease the same way).
+TAKES_FROM_LEASES = """
+INSERT INTO task_moves (id, org_id, task_id, work_round, from_state_id, into_state_id,
+                        from_station, mover_class, worker_id, principal_identity_id,
+                        principal_named, moved_at, kind)
+SELECT gen_random_uuid(), l.org_id, l.task_id, l.work_round, l.state_id, l.state_id,
+       l.in_station,
+       CASE WHEN l.holder_token_id IS NULL AND l.holder_worker_id IS NULL
+            THEN 'person' ELSE 'agent' END,
+       l.holder_worker_id,
+       CASE WHEN l.holder_token_id IS NOT NULL THEN l.holder_identity_id END,
+       true, l.acquired_at, 'take'
+  FROM task_leases l
+ WHERE {where}
+"""
+
+
+def _authors_from_the_moves() -> None:
+    # Every lease on record is a take: the authors the leases made, the
+    # moves now make.
+    op.execute(TAKES_FROM_LEASES.format(where="true"))
+    # The handoff the column held is a move into the task's station, in its
+    # round, by that worker.
+    op.execute(
+        """
+        INSERT INTO task_moves (id, org_id, task_id, work_round, from_state_id, into_state_id,
+                                from_station, mover_class, worker_id, principal_identity_id,
+                                principal_named, moved_at, kind)
+        SELECT gen_random_uuid(), t.org_id, t.id, t.work_round, NULL, t.state_id,
+               true, 'agent', t.handed_over_by_worker_id, NULL, true, now(), 'handoff'
+          FROM tasks t
+         WHERE t.handed_over_by_worker_id IS NOT NULL
+        """
+    )
+    op.drop_column("tasks", "handed_over_by_worker_id")
+    op.execute("REVOKE DELETE ON TABLE task_leases FROM mycelium_app")
+
+
+def _authors_back_on_the_task() -> None:
+    op.execute("GRANT DELETE ON TABLE task_leases TO mycelium_app")
+    op.add_column(
+        "tasks",
+        sa.Column(
+            "handed_over_by_worker_id",
+            PG_UUID(as_uuid=True),
+            sa.ForeignKey(
+                "agent_workers.id",
+                ondelete="SET NULL",
+                name="fk_tasks_handed_over_by_worker_id_agent_workers",
+            ),
+            nullable=True,
+        ),
+    )
+    # The takes and the handoffs are this revision's: the revision below
+    # reads the leases and the column.
+    # The last handoff into the task's station in its round, as the column
+    # held it.
+    op.execute(
+        """
+        UPDATE tasks t
+           SET handed_over_by_worker_id = (
+                 SELECT m.worker_id FROM task_moves m
+                  WHERE m.task_id = t.id AND m.kind = 'handoff'
+                    AND m.work_round = t.work_round AND m.into_state_id = t.state_id
+                  ORDER BY m.moved_at DESC, m.id LIMIT 1)
+        """
+    )
+    op.execute("DELETE FROM task_moves WHERE kind IN ('take', 'handoff')")
 
 
 _ORG_PRED = "org_id = (NULLIF(current_setting('app.current_org'::text, true), ''::text))::uuid"
@@ -331,8 +425,11 @@ $fn$
 # A task joins a decision only from the session of the person who decided,
 # in the transaction that wrote the decision, and from the decision's own
 # workspace: nobody adds a task to a decision a person already made. The
-# round recorded is the task's own at that moment, whatever the insert
-# names: the decision is about the work of that round.
+# round the insert names is the one the service read when the person
+# decided, and the task must still be in it: a reopen committed in between
+# starts work the person had not seen, and the decision is refused rather
+# than moved onto it (tenth verification). The refusal is the application's
+# (``db._refusal_from_trigger``, SQLSTATE MW002).
 _DECISION_TASK_BY_ITS_PERSON = """
 CREATE FUNCTION person_decision_tasks_by_its_person() RETURNS trigger
 LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
@@ -349,7 +446,10 @@ BEGIN
         RAISE EXCEPTION 'a decision''s tasks are written with it, by the person who decides'
             USING ERRCODE = 'insufficient_privilege';
     END IF;
-    NEW.work_round := rnd;
+    IF NEW.work_round IS DISTINCT FROM rnd THEN
+        RAISE EXCEPTION 'decision_round_changed: the task left the round the person decided on'
+            USING ERRCODE = 'MW002';
+    END IF;
     RETURN NEW;
 END
 $fn$
@@ -463,14 +563,17 @@ DECLARE
     armed boolean := coalesce(current_setting('app.move_task', true), '') = NEW.id::text;
     w text := '';
     p text := '';
+    h boolean := false;
     cls text;
 BEGIN
     IF armed THEN
         w := coalesce(current_setting('app.move_worker', true), '');
         p := coalesce(current_setting('app.move_principal', true), '');
+        h := coalesce(current_setting('app.move_handed_over', true), '') = 'true' AND w <> '';
         PERFORM set_config('app.move_task', '', true),
                 set_config('app.move_worker', '', true),
-                set_config('app.move_principal', '', true);
+                set_config('app.move_principal', '', true),
+                set_config('app.move_handed_over', '', true);
     END IF;
     cls := CASE
         WHEN k = '' THEN 'system'
@@ -481,11 +584,55 @@ BEGIN
     END;
     INSERT INTO task_moves (id, org_id, task_id, work_round, from_state_id, into_state_id,
                             from_station, mover_class, worker_id, principal_identity_id,
-                            principal_named, moved_at)
+                            principal_named, moved_at, kind)
     SELECT gen_random_uuid(), NEW.org_id, NEW.id, OLD.work_round, OLD.state_id, NEW.state_id,
            coalesce((SELECT ws.checks_work FROM workflow_states ws WHERE ws.id = OLD.state_id),
                     false),
-           cls, NULLIF(w, '')::uuid, NULLIF(p, '')::uuid, p <> '', now();
+           cls, NULLIF(w, '')::uuid, NULLIF(p, '')::uuid, p <> '', now(), 'move';
+    -- The handoff is of the round the task enters (a move records the one
+    -- it leaves, which a reopen moves on).
+    IF h THEN
+        INSERT INTO task_moves (id, org_id, task_id, work_round, from_state_id, into_state_id,
+                                from_station, mover_class, worker_id, principal_identity_id,
+                                principal_named, moved_at, kind)
+        VALUES (gen_random_uuid(), NEW.org_id, NEW.id, NEW.work_round, OLD.state_id,
+                NEW.state_id, true, cls, w::uuid, NULLIF(p, '')::uuid, p <> '', now(),
+                'handoff');
+    END IF;
+    RETURN NULL;
+END
+$fn$
+"""
+
+# A possession taken is recorded as a take, from the lease the insert
+# wrote: its holder's worker, the round and the station flag the insert
+# read, and the principal of a lease taken with a token (an assistant's or
+# a person's credential, which makes every worker of that principal an
+# author of the round when no worker took it). A person's own lease, with
+# no token, names no principal: it is the person's work. The caller's class
+# is recorded as the moves record it, for the reader of the log only.
+_RECORD_TAKE = """
+CREATE FUNCTION task_leases_record_take() RETURNS trigger
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
+DECLARE
+    k text := coalesce(current_setting('app.current_actor_kind', true), '');
+    s text := coalesce(current_setting('app.current_actor_subject', true), '');
+BEGIN
+    INSERT INTO task_moves (id, org_id, task_id, work_round, from_state_id, into_state_id,
+                            from_station, mover_class, worker_id, principal_identity_id,
+                            principal_named, moved_at, kind)
+    VALUES (gen_random_uuid(), NEW.org_id, NEW.task_id, NEW.work_round, NEW.state_id,
+            NEW.state_id, NEW.in_station,
+            CASE
+                WHEN k = '' THEN 'system'
+                WHEN k = 'human_api' AND s = '' THEN 'person'
+                WHEN k = 'human_telegram' THEN 'mediated'
+                WHEN k IN ('system', 'human_direct') AND s = '' THEN 'system'
+                ELSE 'agent'
+            END,
+            NEW.holder_worker_id,
+            CASE WHEN NEW.holder_token_id IS NOT NULL THEN NEW.holder_identity_id END,
+            true, now(), 'take');
     RETURN NULL;
 END
 $fn$
@@ -506,6 +653,9 @@ def downgrade() -> None:
     op.execute("DROP FUNCTION person_decisions_revoked_by_a_person()")
     op.execute("DROP FUNCTION person_decisions_by_a_person()")
     op.execute("DROP FUNCTION caller_person_identity(uuid)")
+    op.execute("DROP TRIGGER trg_task_leases_record_take ON task_leases")
+    op.execute("DROP FUNCTION task_leases_record_take()")
+    _authors_back_on_the_task()
     op.execute("DROP TRIGGER trg_tasks_record_move ON tasks")
     op.execute("DROP FUNCTION tasks_record_move()")
     op.drop_constraint(

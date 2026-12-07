@@ -1566,7 +1566,7 @@ async def set_state(
         if outcome is not None
         else None
     )
-    # Whose work it was, read before the move clears the handoff.
+    # Whose work it was, read before the move leaves the station.
     authors = (
         await _verifications.round_authors(session, task_id=task_id) if outcome is not None else []
     )
@@ -1613,16 +1613,14 @@ async def set_state(
         was_ending=was_terminal or was_closing, now_ending=now_terminal or closes_work
     )
     values: dict[str, Any] = {"state_id": state_id}
-    if old_state_id != state_id:
-        # Who passed the task into this checking station: the holder's
-        # worker on a handoff into a state that is one at the time of the
-        # move, nobody on any other move (``Task.handed_over_by_worker_id``).
-        # Read now rather than at the close: a state flagged later would
-        # otherwise turn an old pull into it into work passed on for a check.
-        handed_over = released is LeaseRelease.handoff and into_station
-        values["handed_over_by_worker_id"] = worker_id if handed_over else None
-        if reopening:
-            values["work_round"] = Task.work_round + 1
+    # Whether the move passes the task into a checking station: the holder's
+    # worker on a handoff into a state that is one at the time of the move
+    # (a ``handoff`` the database records with the move, ``TaskMove``).
+    # Read now rather than at the close: a state flagged later would
+    # otherwise turn an old pull into it into work passed on for a check.
+    handed_over = released is LeaseRelease.handoff and into_station and worker_id is not None
+    if old_state_id != state_id and reopening:
+        values["work_round"] = Task.work_round + 1
     # Read before the write: the round the check was of, or the round the
     # reopen leaves.
     round_before = task.work_round
@@ -1636,7 +1634,12 @@ async def set_state(
     if old_state_id != state_id:
         # Who is moving it, for the record the database writes of the move.
         await _leases.arm_move(
-            session, org_id=org_id, actor_id=actor_id, task_id=task_id, worker_id=worker_id
+            session,
+            org_id=org_id,
+            actor_id=actor_id,
+            task_id=task_id,
+            worker_id=worker_id,
+            handed_over=handed_over,
         )
     new_version = await optimistic_update(
         session,
@@ -1847,7 +1850,7 @@ async def realign_state(
     # counterpart of a state that does not close work does not either
     # (``workflow.counterpart_state``).
     leaves_station = old.checks_work and not target.checks_work
-    # Whose work it was, read before the move clears the handoff.
+    # Whose work it was, read before the move leaves the station.
     authors = (
         await _verifications.round_authors(session, task_id=task_id) if leaves_station else None
     )
@@ -1864,7 +1867,6 @@ async def realign_state(
         expected_version=version,
         values={
             "state_id": target.id,
-            "handed_over_by_worker_id": None,
             **({"work_round": Task.work_round + 1} if reopening else {}),
         },
     )

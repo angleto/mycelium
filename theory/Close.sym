@@ -40,12 +40,17 @@
 -- The task: SYS s r hb vp l w st lc wc, where
 --   s   its state
 --   r   its round (tasks.work_round)
---   hb  the worker that handed it into its station (handed_over_by)
+--   hb  the handoffs: hb k q t, worker k handed the task into state t, a
+--       station at the time, entering round q (task_moves, kind
+--       handoff, in the round the move enters). A record appended to,
+--       never cleared: until the tenth verification it was one column of
+--       the task (tasks.handed_over_by_worker_id) that every other move
+--       cleared, and one UPDATE from the application's role cleared it
 --   vp  its verifier is a person (tasks.verifier_id names a user)
 --   l   the records under a worker: l k q f, worker k took a lease or
 --       moved the task in round q, from a station when f
---       (task_leases.work_round and in_station, task_moves.work_round and
---       from_station)
+--       (task_moves, kinds take and move: work_round and from_station; a
+--       take is written by the insert of the lease, migration 0063)
 --   w   NOT in the code: the workers that did work in the current round,
 --       i.e. held or moved the task outside a station since it last
 --       reopened. It is
@@ -54,12 +59,12 @@
 --   st  the station flags (workflow_states.checks_work)
 --   lc  the records of a model with no worker, by its principal: lc y q
 --       f, a model acting for principal y took a lease or moved the task
---       in round q, from a station when f (task_leases.holder_identity_id,
---       task_moves.principal_identity_id)
+--       in round q, from a station when f (task_moves.principal_identity_id
+--       of a take or a move with no worker)
 --   wc  NOT in the code: the credentials that did work in the current
 --       round with no worker: a token, a dispatched run, a Telegram turn
 
-datatype sys = SYS num num (num -> bool) bool (num -> num -> bool -> bool) (num -> bool) (num -> bool) (num -> num -> bool -> bool) (num -> bool)
+datatype sys = SYS num num (num -> num -> num -> bool) bool (num -> num -> bool -> bool) (num -> bool) (num -> bool) (num -> num -> bool -> bool) (num -> bool)
 
 -- The operations (2.6, task b871a510):
 --   TAKE k      a lease by worker k (task_leases._insert_lease)
@@ -131,7 +136,7 @@ define RND : sys -> num
   RND (SYS s r hb vp l w st lc wc) = r
 end
 
-define HB : sys -> num -> bool
+define HB : sys -> num -> num -> num -> bool
   HB (SYS s r hb vp l w st lc wc) = hb
 end
 
@@ -159,14 +164,14 @@ define WC : sys -> num -> bool
   WC (SYS s r hb vp l w st lc wc) = wc
 end
 
--- The guard's author predicate (task_leases.round_author): handed the task
--- into its station, or held it in this round in a state that was not a
+-- The guard's author predicate (task_leases.round_author): handed the task,
+-- in this round, into the station it is in, or held it in this round in a state that was not a
 -- station when the lease was taken, under the worker or, with no worker,
 -- under a credential with the principal of the worker's: work with no
 -- worker makes an author of every worker of that assistant or person,
 -- whichever of its tokens opened it.
 define AUTH : (num -> num) -> (num -> num) -> sys -> num -> bool
-  AUTH ky cr (SYS s r hb vp l w st lc wc) k = (hb k \/ l k r F \/ lc (ky (cr k)) r F)
+  AUTH ky cr (SYS s r hb vp l w st lc wc) k = (hb k r s \/ l k r F \/ lc (ky (cr k)) r F)
 end
 
 -- A move into t: the round advances on a reopen, and only then does the
@@ -190,21 +195,21 @@ define RECORD : (num -> num) -> trace -> sys -> sys -> bool
 end
 
 define STEP : (num -> num -> bool) -> (num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> op -> sys -> sys -> bool
-  STEP tr cw en ky cr (TAKE k) a b = RECORD ky (RW k) a b
-  STEP tr cw en ky cr (TAKEC c) a b = RECORD ky (RC c) a b
-  STEP tr cw en ky cr (MSET k t h) a b = (tr (S a) t /\ (cw t ==> (ST a (S a) /\ ~VP a /\ ~AUTH ky cr a k)) /\ HB b = (\j:num. h /\ j = k /\ ST a t /\ ~en t) /\ (?m:sys. RECORD ky (RW k) a m /\ MOVED en m b t))
-  STEP tr cw en ky cr (MSETC c t) a b = (tr (S a) t /\ ~cw t /\ HB b = (\j:num. F) /\ (?m:sys. RECORD ky (RC c) a m /\ MOVED en m b t))
-  STEP tr cw en ky cr (PSET t) a b = (tr (S a) t /\ MOVED en a b t /\ HB b = (\j:num. F))
-  STEP tr cw en ky cr (PVER v) a b = (SAMEBUT a b /\ VP b = v /\ ST b = ST a)
-  STEP tr cw en ky cr (MVER v) a b = ((VP a ==> v) /\ SAMEBUT a b /\ VP b = v /\ ST b = ST a)
-  STEP tr cw en ky cr (FLAG g) a b = (SAMEBUT a b /\ VP b = VP a /\ ST b = g)
+  STEP tr cw en ky cr (TAKE k) a b = (RECORD ky (RW k) a b /\ HB b = HB a)
+  STEP tr cw en ky cr (TAKEC c) a b = (RECORD ky (RC c) a b /\ HB b = HB a)
+  STEP tr cw en ky cr (MSET k t h) a b = (tr (S a) t /\ (cw t ==> (ST a (S a) /\ ~VP a /\ ~AUTH ky cr a k)) /\ (?m:sys. RECORD ky (RW k) a m /\ MOVED en m b t) /\ HB b = (\j:num. \q:num. \u:num. HB a j q u \/ (h /\ j = k /\ q = RND b /\ u = t /\ ST a t /\ ~en t)))
+  STEP tr cw en ky cr (MSETC c t) a b = (tr (S a) t /\ ~cw t /\ HB b = HB a /\ (?m:sys. RECORD ky (RC c) a m /\ MOVED en m b t))
+  STEP tr cw en ky cr (PSET t) a b = (tr (S a) t /\ MOVED en a b t /\ HB b = HB a)
+  STEP tr cw en ky cr (PVER v) a b = (SAMEBUT a b /\ VP b = v /\ ST b = ST a /\ HB b = HB a)
+  STEP tr cw en ky cr (MVER v) a b = ((VP a ==> v) /\ SAMEBUT a b /\ VP b = v /\ ST b = ST a /\ HB b = HB a)
+  STEP tr cw en ky cr (FLAG g) a b = (SAMEBUT a b /\ VP b = VP a /\ ST b = g /\ HB b = HB a)
   STEP tr cw en ky cr PTAKE a b = (SAMEBUT a b /\ VP b = VP a /\ ST b = ST a /\ HB b = HB a)
   STEP tr cw en ky cr (UNDER k j) a b = (j = k /\ S b = S a /\ RND b = RND a /\ HB b = HB a /\ VP b = VP a /\ ST b = ST a /\ LS b = LS a /\ LC b = LC a /\ WC b = WC a /\ WK b = (\i:num. WK a i \/ (i = k /\ LS a j (RND a) F)))
   STEP tr cw en ky cr (UNDERP c) a b = F
-  STEP tr cw en ky cr (MSETU c t) a b = (tr (S a) t /\ ~cw t /\ HB b = (\j:num. F) /\ (?m:sys. RECORD ky (RU c) a m /\ MOVED en m b t))
-  STEP tr cw en ky cr (REALIGN c t) a b = ((cw t ==> cw (S a)) /\ HB b = (\j:num. F) /\ (?m:sys. RECORD ky (RC c) a m /\ MOVED en m b t))
-  STEP tr cw en ky cr (REALIGNP t) a b = ((cw t ==> cw (S a)) /\ MOVED en a b t /\ HB b = (\j:num. F))
-  STEP tr cw en ky cr (REALIGNU c t) a b = ((cw t ==> cw (S a)) /\ HB b = (\j:num. F) /\ (?m:sys. RECORD ky (RU c) a m /\ MOVED en m b t))
+  STEP tr cw en ky cr (MSETU c t) a b = (tr (S a) t /\ ~cw t /\ HB b = HB a /\ (?m:sys. RECORD ky (RU c) a m /\ MOVED en m b t))
+  STEP tr cw en ky cr (REALIGN c t) a b = ((cw t ==> cw (S a)) /\ HB b = HB a /\ (?m:sys. RECORD ky (RC c) a m /\ MOVED en m b t))
+  STEP tr cw en ky cr (REALIGNP t) a b = ((cw t ==> cw (S a)) /\ MOVED en a b t /\ HB b = HB a)
+  STEP tr cw en ky cr (REALIGNU c t) a b = ((cw t ==> cw (S a)) /\ HB b = HB a /\ (?m:sys. RECORD ky (RU c) a m /\ MOVED en m b t))
   STEP tr cw en ky cr WFSET a b = (b = a)
 end
 
@@ -217,13 +222,13 @@ end
 
 -- The definitions above read through the accessors, for a state not
 -- written as SYS.
-theorem AUTH_AT : !ky cr a k. AUTH ky cr a k = (HB a k \/ LS a k (RND a) F \/ LC a (ky (cr k)) (RND a) F)
+theorem AUTH_AT : !ky cr a k. AUTH ky cr a k = (HB a k (RND a) (S a) \/ LS a k (RND a) F \/ LC a (ky (cr k)) (RND a) F)
 proof
   fix ky cr a
   induction a using SYS_INDUCT
   case 1 s r hb vp l w st lc wc:
     fix k
-    simp [AUTH, HB, LS, LC, RND]
+    simp [AUTH, HB, LS, LC, RND, S]
   end
 qed
 
@@ -687,14 +692,14 @@ qed
 
 -- A task is created with no lease, no work, no handoff and no verifier, in
 -- round 0, in whatever state and under whatever flags.
-theorem CREATE_OK : !ky s st. INV ky (SYS s 0 (\j:num. F) F (\j:num. \q:num. \f:bool. F) (\j:num. F) st (\j:num. \q:num. \f:bool. F) (\j:num. F))
+theorem CREATE_OK : !ky s st. INV ky (SYS s 0 (\j:num. \q:num. \u:num. F) F (\j:num. \q:num. \f:bool. F) (\j:num. F) st (\j:num. \q:num. \f:bool. F) (\j:num. F))
 proof
   fix ky s st
   simp [INV]
 qed
 
 -- What the guard asks of a model's close, read through the accessors.
-theorem GUARD : !tr cw en ky cr k t h a b. STEP tr cw en ky cr (MSET k t h) a b ==> cw t ==> (ST a (S a) /\ ~VP a /\ ~(HB a k \/ LS a k (RND a) F \/ LC a (ky (cr k)) (RND a) F))
+theorem GUARD : !tr cw en ky cr k t h a b. STEP tr cw en ky cr (MSET k t h) a b ==> cw t ==> (ST a (S a) /\ ~VP a /\ ~(HB a k (RND a) (S a) \/ LS a k (RND a) F \/ LC a (ky (cr k)) (RND a) F))
 proof
   fix tr cw en ky cr k t h a b
   rewrite STEP, AUTH_AT
@@ -718,15 +723,15 @@ qed
 -- key of the one the worker was opened with: an assistant's tokens before
 -- and after a rotation), and that did not hand the task in, and with no
 -- person as the task's verifier.
-theorem MODEL_CLOSES_ONLY_OTHERS_WORK : !os tr cw en ky cr s0 st0 a k t h b. RUN ky cr os (SYS s0 0 (\j:num. F) F (\j:num. \q:num. \f:bool. F) (\j:num. F) st0 (\j:num. \q:num. \f:bool. F) (\j:num. F)) a ==> STEP tr cw en ky cr (MSET k t h) a b ==> cw t ==> (ST a (S a) /\ ~VP a /\ ~WK a k /\ (!c. ky c = ky (cr k) ==> ~WC a c) /\ ~HB a k)
+theorem MODEL_CLOSES_ONLY_OTHERS_WORK : !os tr cw en ky cr s0 st0 a k t h b. RUN ky cr os (SYS s0 0 (\j:num. \q:num. \u:num. F) F (\j:num. \q:num. \f:bool. F) (\j:num. F) st0 (\j:num. \q:num. \f:bool. F) (\j:num. F)) a ==> STEP tr cw en ky cr (MSET k t h) a b ==> cw t ==> (ST a (S a) /\ ~VP a /\ ~WK a k /\ (!c. ky c = ky (cr k) ==> ~WC a c) /\ ~HB a k (RND a) (S a))
 proof
   fix os tr cw en ky cr s0 st0 a k t h b
   assume hr hs hc
-  have hi0 : INV ky (SYS s0 0 (\j:num. F) F (\j:num. \q:num. \f:bool. F) (\j:num. F) st0 (\j:num. \q:num. \f:bool. F) (\j:num. F)) by apply CREATE_OK
-  have hk : INV ky (SYS s0 0 (\j:num. F) F (\j:num. \q:num. \f:bool. F) (\j:num. F) st0 (\j:num. \q:num. \f:bool. F) (\j:num. F)) ==> RUN ky cr os (SYS s0 0 (\j:num. F) F (\j:num. \q:num. \f:bool. F) (\j:num. F) st0 (\j:num. \q:num. \f:bool. F) (\j:num. F)) a ==> INV ky a by apply RUN_KEEPS
+  have hi0 : INV ky (SYS s0 0 (\j:num. \q:num. \u:num. F) F (\j:num. \q:num. \f:bool. F) (\j:num. F) st0 (\j:num. \q:num. \f:bool. F) (\j:num. F)) by apply CREATE_OK
+  have hk : INV ky (SYS s0 0 (\j:num. \q:num. \u:num. F) F (\j:num. \q:num. \f:bool. F) (\j:num. F) st0 (\j:num. \q:num. \f:bool. F) (\j:num. F)) ==> RUN ky cr os (SYS s0 0 (\j:num. \q:num. \u:num. F) F (\j:num. \q:num. \f:bool. F) (\j:num. F) st0 (\j:num. \q:num. \f:bool. F) (\j:num. F)) a ==> INV ky a by apply RUN_KEEPS
   have ha : INV ky a by auto from hk, hi0, hr
-  have hg0 : STEP tr cw en ky cr (MSET k t h) a b ==> cw t ==> (ST a (S a) /\ ~VP a /\ ~(HB a k \/ LS a k (RND a) F \/ LC a (ky (cr k)) (RND a) F)) by apply GUARD
-  have hg : ST a (S a) /\ ~VP a /\ ~(HB a k \/ LS a k (RND a) F \/ LC a (ky (cr k)) (RND a) F) by auto from hg0, hs, hc
+  have hg0 : STEP tr cw en ky cr (MSET k t h) a b ==> cw t ==> (ST a (S a) /\ ~VP a /\ ~(HB a k (RND a) (S a) \/ LS a k (RND a) F \/ LC a (ky (cr k)) (RND a) F)) by apply GUARD
+  have hg : ST a (S a) /\ ~VP a /\ ~(HB a k (RND a) (S a) \/ LS a k (RND a) F \/ LC a (ky (cr k)) (RND a) F) by auto from hg0, hs, hc
   have hia0 : INV ky a ==> ((!j. WK a j ==> LS a j (RND a) F) /\ (!c. WC a c ==> LC a (ky c) (RND a) F))
   proof
     rewrite INV_AT
@@ -755,11 +760,11 @@ proof
       by lra from hu, hl
     end
   qed
-  have hm : ST a (S a) /\ ~VP a /\ ~WK a k /\ ~HB a k by lra from hg, hw
+  have hm : ST a (S a) /\ ~VP a /\ ~WK a k /\ ~HB a k (RND a) (S a) by lra from hg, hw
   have h1 : ST a (S a) by lra from hm
   have h2 : ~VP a by lra from hm
   have h3 : ~WK a k by lra from hm
-  have h4 : ~HB a k by lra from hm
+  have h4 : ~HB a k (RND a) (S a) by lra from hm
   split
   case left:
     by exact h1
@@ -783,6 +788,524 @@ proof
   end
 qed
 
+
+-- The records the author predicate reads only grow: no step takes a row
+-- away from the leases (LS, LC) nor a handoff (HB). In the code they are
+-- one table the application's role may insert into and never update nor
+-- delete (task_moves, migration 0060: the takes, the moves and the
+-- handoffs), so this holds of every caller, whatever it says it is. Before
+-- the tenth verification a handoff was a column of the task that the next
+-- move cleared, and the model said so: HB was replaced at each move.
+theorem MOVED_KEEPS_RECORDS : !en a b t. MOVED en a b t ==> (LS b = LS a /\ LC b = LC a)
+proof
+  fix en a b t
+  rewrite MOVED_AT
+  assume h
+  have hl : LS b = LS a by auto from h
+  have hlc : LC b = LC a by auto from h
+  by lra from hl, hlc
+qed
+
+theorem RECORD_GROWS : !ky x a b. RECORD ky x a b ==> ((!j q f. LS a j q f ==> LS b j q f) /\ (!j q f. LC a j q f ==> LC b j q f))
+proof
+  fix ky x
+  induction x using TRACE_INDUCT
+  case 1 k:
+    fix a b
+    rewrite RECORD
+    assume h
+    have hl : LS b = (\j:num. \q:num. \f:bool. LS a j q f \/ (j = k /\ q = RND a /\ (f ==> ST a (S a)) /\ (ST a (S a) ==> f))) by auto from h
+    have hlc : LC b = LC a by auto from h
+    rewrite hl, hlc
+    simp
+    fix j q f
+    assume hj
+    left
+    by exact hj
+  case 2 c:
+    fix a b
+    rewrite RECORD
+    assume h
+    have hl : LS b = LS a by auto from h
+    have hlc : LC b = (\j:num. \q:num. \f:bool. LC a j q f \/ (j = ky c /\ q = RND a /\ (f ==> ST a (S a)) /\ (ST a (S a) ==> f))) by auto from h
+    rewrite hl, hlc
+    simp
+    fix j q f
+    assume hj
+    left
+    by exact hj
+  case 3 c:
+    fix a b
+    rewrite RECORD
+    assume h
+    have hl : LS b = LS a by auto from h
+    have hlc : LC b = (\j:num. \q:num. \f:bool. LC a j q f \/ (q = RND a /\ (f ==> ST a (S a)) /\ (ST a (S a) ==> f))) by auto from h
+    rewrite hl, hlc
+    simp
+    fix j q f
+    assume hj
+    left
+    by exact hj
+  end
+qed
+
+theorem RECORDED_MOVE_GROWS : !en ky x a b t. (?m:sys. RECORD ky x a m /\ MOVED en m b t) ==> ((!j q f. LS a j q f ==> LS b j q f) /\ (!j q f. LC a j q f ==> LC b j q f))
+proof
+  fix en ky x a b t
+  assume he
+  obtain m hm from he
+  have hr : RECORD ky x a m by auto from hm
+  have hmv : MOVED en m b t by auto from hm
+  have hg0 : RECORD ky x a m ==> ((!j q f. LS a j q f ==> LS m j q f) /\ (!j q f. LC a j q f ==> LC m j q f)) by apply RECORD_GROWS
+  have hg : (!j q f. LS a j q f ==> LS m j q f) /\ (!j q f. LC a j q f ==> LC m j q f) by auto from hg0, hr
+  have hk0 : MOVED en m b t ==> (LS b = LS m /\ LC b = LC m) by apply MOVED_KEEPS_RECORDS
+  have hk : LS b = LS m /\ LC b = LC m by auto from hk0, hmv
+  have hl : LS b = LS m by lra from hk
+  have hlc : LC b = LC m by lra from hk
+  rewrite hl, hlc
+  by exact hg
+qed
+
+theorem STEP_GROWS : !o tr cw en ky cr a b. STEP tr cw en ky cr o a b ==> ((!j q f. LS a j q f ==> LS b j q f) /\ (!j q f. LC a j q f ==> LC b j q f) /\ (!j q u. HB a j q u ==> HB b j q u))
+proof
+  fix o
+  induction o using OP_INDUCT
+  case 1 k:
+    fix tr cw en ky cr a b
+    rewrite STEP
+    assume h
+    have hr : RECORD ky (RW k) a b by auto from h
+    have hg0 : RECORD ky (RW k) a b ==> ((!j q f. LS a j q f ==> LS b j q f) /\ (!j q f. LC a j q f ==> LC b j q f)) by apply RECORD_GROWS
+    have hg : (!j q f. LS a j q f ==> LS b j q f) /\ (!j q f. LC a j q f ==> LC b j q f) by auto from hg0, hr
+    have hh : HB b = HB a by auto from h
+    rewrite hh
+    split
+    case left:
+      by lra from hg
+    case right:
+      split
+      case left:
+        by lra from hg
+      case right:
+        fix j q u
+        assume hj
+        by exact hj
+      end
+    end
+  case 2 c:
+    fix tr cw en ky cr a b
+    rewrite STEP
+    assume h
+    have hr : RECORD ky (RC c) a b by auto from h
+    have hg0 : RECORD ky (RC c) a b ==> ((!j q f. LS a j q f ==> LS b j q f) /\ (!j q f. LC a j q f ==> LC b j q f)) by apply RECORD_GROWS
+    have hg : (!j q f. LS a j q f ==> LS b j q f) /\ (!j q f. LC a j q f ==> LC b j q f) by auto from hg0, hr
+    have hh : HB b = HB a by auto from h
+    rewrite hh
+    split
+    case left:
+      by lra from hg
+    case right:
+      split
+      case left:
+        by lra from hg
+      case right:
+        fix j q u
+        assume hj
+        by exact hj
+      end
+    end
+  case 3 k t hh0:
+    fix tr cw en ky cr a b
+    rewrite STEP
+    assume h
+    have he : ?m:sys. RECORD ky (RW k) a m /\ MOVED en m b t by auto from h
+    have hg0 : (?m:sys. RECORD ky (RW k) a m /\ MOVED en m b t) ==> ((!j q f. LS a j q f ==> LS b j q f) /\ (!j q f. LC a j q f ==> LC b j q f)) by apply RECORDED_MOVE_GROWS
+    have hg : (!j q f. LS a j q f ==> LS b j q f) /\ (!j q f. LC a j q f ==> LC b j q f) by auto from hg0, he
+    have hh : HB b = (\j:num. \q:num. \u:num. HB a j q u \/ (hh0 /\ j = k /\ q = RND b /\ u = t /\ ST a t /\ ~en t)) by auto from h
+    rewrite hh
+    split
+    case left:
+      by lra from hg
+    case right:
+      split
+      case left:
+        by lra from hg
+      case right:
+        fix j q u
+        assume hj
+        left
+        by exact hj
+      end
+    end
+  case 4 c t:
+    fix tr cw en ky cr a b
+    rewrite STEP
+    assume h
+    have he : ?m:sys. RECORD ky (RC c) a m /\ MOVED en m b t by auto from h
+    have hg0 : (?m:sys. RECORD ky (RC c) a m /\ MOVED en m b t) ==> ((!j q f. LS a j q f ==> LS b j q f) /\ (!j q f. LC a j q f ==> LC b j q f)) by apply RECORDED_MOVE_GROWS
+    have hg : (!j q f. LS a j q f ==> LS b j q f) /\ (!j q f. LC a j q f ==> LC b j q f) by auto from hg0, he
+    have hh : HB b = HB a by auto from h
+    rewrite hh
+    split
+    case left:
+      by lra from hg
+    case right:
+      split
+      case left:
+        by lra from hg
+      case right:
+        fix j q u
+        assume hj
+        by exact hj
+      end
+    end
+  case 5 t:
+    fix tr cw en ky cr a b
+    rewrite STEP
+    assume h
+    have hm : MOVED en a b t by auto from h
+    have hk0 : MOVED en a b t ==> (LS b = LS a /\ LC b = LC a) by apply MOVED_KEEPS_RECORDS
+    have hk : LS b = LS a /\ LC b = LC a by auto from hk0, hm
+    have hl : LS b = LS a by lra from hk
+    have hlc : LC b = LC a by lra from hk
+    have hh : HB b = HB a by auto from h
+    rewrite hl, hlc, hh
+    split
+    case left:
+      fix j q f
+      assume hj
+      by exact hj
+    case right:
+      split
+      case left:
+        fix j q f
+        assume hj
+        by exact hj
+      case right:
+        fix j q u
+        assume hj
+        by exact hj
+      end
+    end
+  case 6 v:
+    fix tr cw en ky cr a b
+    rewrite STEP, SAMEBUT_AT
+    assume h
+    have hl : LS b = LS a by auto from h
+    have hlc : LC b = LC a by auto from h
+    have hh : HB b = HB a by auto from h
+    rewrite hl, hlc, hh
+    split
+    case left:
+      fix j q f
+      assume hj
+      by exact hj
+    case right:
+      split
+      case left:
+        fix j q f
+        assume hj
+        by exact hj
+      case right:
+        fix j q u
+        assume hj
+        by exact hj
+      end
+    end
+  case 7 v:
+    fix tr cw en ky cr a b
+    rewrite STEP, SAMEBUT_AT
+    assume h
+    have hl : LS b = LS a by auto from h
+    have hlc : LC b = LC a by auto from h
+    have hh : HB b = HB a by auto from h
+    rewrite hl, hlc, hh
+    split
+    case left:
+      fix j q f
+      assume hj
+      by exact hj
+    case right:
+      split
+      case left:
+        fix j q f
+        assume hj
+        by exact hj
+      case right:
+        fix j q u
+        assume hj
+        by exact hj
+      end
+    end
+  case 8 g:
+    fix tr cw en ky cr a b
+    rewrite STEP, SAMEBUT_AT
+    assume h
+    have hl : LS b = LS a by auto from h
+    have hlc : LC b = LC a by auto from h
+    have hh : HB b = HB a by auto from h
+    rewrite hl, hlc, hh
+    split
+    case left:
+      fix j q f
+      assume hj
+      by exact hj
+    case right:
+      split
+      case left:
+        fix j q f
+        assume hj
+        by exact hj
+      case right:
+        fix j q u
+        assume hj
+        by exact hj
+      end
+    end
+  case 9:
+    fix tr cw en ky cr a b
+    rewrite STEP, SAMEBUT_AT
+    assume h
+    have hl : LS b = LS a by auto from h
+    have hlc : LC b = LC a by auto from h
+    have hh : HB b = HB a by auto from h
+    rewrite hl, hlc, hh
+    split
+    case left:
+      fix j q f
+      assume hj
+      by exact hj
+    case right:
+      split
+      case left:
+        fix j q f
+        assume hj
+        by exact hj
+      case right:
+        fix j q u
+        assume hj
+        by exact hj
+      end
+    end
+  case 10 k i0:
+    fix tr cw en ky cr a b
+    rewrite STEP
+    assume h
+    have hl : LS b = LS a by auto from h
+    have hlc : LC b = LC a by auto from h
+    have hh : HB b = HB a by auto from h
+    rewrite hl, hlc, hh
+    split
+    case left:
+      fix j q f
+      assume hj
+      by exact hj
+    case right:
+      split
+      case left:
+        fix j q f
+        assume hj
+        by exact hj
+      case right:
+        fix j q u
+        assume hj
+        by exact hj
+      end
+    end
+  case 11 c:
+    fix tr cw en ky cr a b
+    assume h
+    have hn : ~STEP tr cw en ky cr (UNDERP c) a b by apply NOT_UNDER_A_PERSON
+    by lra from hn, h
+  case 12 c t:
+    fix tr cw en ky cr a b
+    rewrite STEP
+    assume h
+    have he : ?m:sys. RECORD ky (RU c) a m /\ MOVED en m b t by auto from h
+    have hg0 : (?m:sys. RECORD ky (RU c) a m /\ MOVED en m b t) ==> ((!j q f. LS a j q f ==> LS b j q f) /\ (!j q f. LC a j q f ==> LC b j q f)) by apply RECORDED_MOVE_GROWS
+    have hg : (!j q f. LS a j q f ==> LS b j q f) /\ (!j q f. LC a j q f ==> LC b j q f) by auto from hg0, he
+    have hh : HB b = HB a by auto from h
+    rewrite hh
+    split
+    case left:
+      by lra from hg
+    case right:
+      split
+      case left:
+        by lra from hg
+      case right:
+        fix j q u
+        assume hj
+        by exact hj
+      end
+    end
+  case 13 c t:
+    fix tr cw en ky cr a b
+    rewrite STEP
+    assume h
+    have he : ?m:sys. RECORD ky (RC c) a m /\ MOVED en m b t by auto from h
+    have hg0 : (?m:sys. RECORD ky (RC c) a m /\ MOVED en m b t) ==> ((!j q f. LS a j q f ==> LS b j q f) /\ (!j q f. LC a j q f ==> LC b j q f)) by apply RECORDED_MOVE_GROWS
+    have hg : (!j q f. LS a j q f ==> LS b j q f) /\ (!j q f. LC a j q f ==> LC b j q f) by auto from hg0, he
+    have hh : HB b = HB a by auto from h
+    rewrite hh
+    split
+    case left:
+      by lra from hg
+    case right:
+      split
+      case left:
+        by lra from hg
+      case right:
+        fix j q u
+        assume hj
+        by exact hj
+      end
+    end
+  case 14 t:
+    fix tr cw en ky cr a b
+    rewrite STEP
+    assume h
+    have hm : MOVED en a b t by auto from h
+    have hk0 : MOVED en a b t ==> (LS b = LS a /\ LC b = LC a) by apply MOVED_KEEPS_RECORDS
+    have hk : LS b = LS a /\ LC b = LC a by auto from hk0, hm
+    have hl : LS b = LS a by lra from hk
+    have hlc : LC b = LC a by lra from hk
+    have hh : HB b = HB a by auto from h
+    rewrite hl, hlc, hh
+    split
+    case left:
+      fix j q f
+      assume hj
+      by exact hj
+    case right:
+      split
+      case left:
+        fix j q f
+        assume hj
+        by exact hj
+      case right:
+        fix j q u
+        assume hj
+        by exact hj
+      end
+    end
+  case 15 c t:
+    fix tr cw en ky cr a b
+    rewrite STEP
+    assume h
+    have he : ?m:sys. RECORD ky (RU c) a m /\ MOVED en m b t by auto from h
+    have hg0 : (?m:sys. RECORD ky (RU c) a m /\ MOVED en m b t) ==> ((!j q f. LS a j q f ==> LS b j q f) /\ (!j q f. LC a j q f ==> LC b j q f)) by apply RECORDED_MOVE_GROWS
+    have hg : (!j q f. LS a j q f ==> LS b j q f) /\ (!j q f. LC a j q f ==> LC b j q f) by auto from hg0, he
+    have hh : HB b = HB a by auto from h
+    rewrite hh
+    split
+    case left:
+      by lra from hg
+    case right:
+      split
+      case left:
+        by lra from hg
+      case right:
+        fix j q u
+        assume hj
+        by exact hj
+      end
+    end
+  case 16:
+    fix tr cw en ky cr a b
+    rewrite STEP
+    assume h
+    rewrite h
+    split
+    case left:
+      fix j q f
+      assume hj
+      by exact hj
+    case right:
+      split
+      case left:
+        fix j q f
+        assume hj
+        by exact hj
+      case right:
+        fix j q u
+        assume hj
+        by exact hj
+      end
+    end
+  end
+qed
+
+-- Over a run: every record a task's history wrote is still there.
+theorem RUN_GROWS : !os ky cr a b. RUN ky cr os a b ==> ((!j q f. LS a j q f ==> LS b j q f) /\ (!j q f. LC a j q f ==> LC b j q f) /\ (!j q u. HB a j q u ==> HB b j q u))
+proof
+  fix os
+  induction os using OPS_INDUCT
+  case 1:
+    fix ky cr a b
+    rewrite RUN
+    assume h
+    rewrite h
+    split
+    case left:
+      fix j q f
+      assume hj
+      by exact hj
+    case right:
+      split
+      case left:
+        fix j q f
+        assume hj
+        by exact hj
+      case right:
+        fix j q u
+        assume hj
+        by exact hj
+      end
+    end
+  case 2 o os ih:
+    fix ky cr a b
+    rewrite RUN
+    assume h
+    obtain tr h1 from h
+    obtain cw h2 from h1
+    obtain en h3 from h2
+    obtain m hm from h3
+    have hs0 : STEP tr cw en ky cr o a m ==> ((!j q f. LS a j q f ==> LS m j q f) /\ (!j q f. LC a j q f ==> LC m j q f) /\ (!j q u. HB a j q u ==> HB m j q u)) by apply STEP_GROWS
+    have hr0 : RUN ky cr os m b ==> ((!j q f. LS m j q f ==> LS b j q f) /\ (!j q f. LC m j q f ==> LC b j q f) /\ (!j q u. HB m j q u ==> HB b j q u)) by apply ih
+    have hs : (!j q f. LS a j q f ==> LS m j q f) /\ (!j q f. LC a j q f ==> LC m j q f) /\ (!j q u. HB a j q u ==> HB m j q u) by auto from hs0, hm
+    have hr : (!j q f. LS m j q f ==> LS b j q f) /\ (!j q f. LC m j q f ==> LC b j q f) /\ (!j q u. HB m j q u ==> HB b j q u) by auto from hr0, hm
+    split
+    case left:
+      fix j q f
+      assume hj
+      have h1a : !j q f. LS a j q f ==> LS m j q f by lra from hs
+      have h2a : !j q f. LS m j q f ==> LS b j q f by lra from hr
+      have h1 : LS a j q f ==> LS m j q f by exact h1a
+      have h2 : LS m j q f ==> LS b j q f by exact h2a
+      by lra from h1, h2, hj
+    case right:
+      split
+      case left:
+        fix j q f
+        assume hj
+        have h1a : !j q f. LC a j q f ==> LC m j q f by lra from hs
+        have h2a : !j q f. LC m j q f ==> LC b j q f by lra from hr
+        have h1 : LC a j q f ==> LC m j q f by exact h1a
+        have h2 : LC m j q f ==> LC b j q f by exact h2a
+        by lra from h1, h2, hj
+      case right:
+        fix j q u
+        assume hj
+        have h1a : !j q u. HB a j q u ==> HB m j q u by lra from hs
+        have h2a : !j q u. HB m j q u ==> HB b j q u by lra from hr
+        have h1 : HB a j q u ==> HB m j q u by exact h1a
+        have h2 : HB m j q u ==> HB b j q u by exact h2a
+        by lra from h1, h2, hj
+      end
+    end
+  end
+qed
 
 -- ----- A person's decision as evidence (ninth verification of b871a510) -----
 --

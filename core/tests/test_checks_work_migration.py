@@ -18,7 +18,6 @@ from sqlalchemy import select
 
 from mycelium_core.config import get_settings
 from mycelium_core.db import admin_session, tenant_session
-from mycelium_core.models.task import Task
 from mycelium_core.models.workflow import WorkflowState
 from mycelium_core.services import agent_workers as workers_svc
 from mycelium_core.services import tasks as tasks_svc
@@ -152,10 +151,20 @@ async def test_a_handoff_recorded_outside_a_station_is_cleared() -> None:
         stale = (await tasks_svc.create_task(s, org_id=org, actor_id=user, title="stale")).id
         kept = (await tasks_svc.create_task(s, org_id=org, actor_id=user, title="kept")).id
 
+    # The column this revision cleared is gone since migration 0063 (a
+    # handoff is a move now): it is put back for the statements of 0030, in
+    # one transaction, as the owner, and rolled back with them.
     engine = sa.create_engine(get_settings().database_url_sync)
     mig = _migration()
     try:
-        with engine.begin() as conn:
+        with engine.connect() as conn, conn.begin() as tx:
+            conn.execute(sa.text("SET LOCAL lock_timeout = '10s'"))
+            conn.execute(
+                sa.text(
+                    "ALTER TABLE tasks ADD COLUMN handed_over_by_worker_id uuid "
+                    "REFERENCES agent_workers(id) ON DELETE SET NULL"
+                )
+            )
             for task_id, state in ((stale, "in_progress"), (kept, "verify")):
                 conn.execute(
                     sa.text(
@@ -164,15 +173,14 @@ async def test_a_handoff_recorded_outside_a_station_is_cleared() -> None:
                     ),
                     {"s": states[state], "w": worker, "t": task_id},
                 )
-        with engine.begin() as conn:
             conn.execute(sa.text(mig.BACKFILL))
             conn.execute(sa.text(mig.CLEAR_STALE_HANDOFFS))
+            rows = conn.execute(
+                sa.text("SELECT id, handed_over_by_worker_id FROM tasks WHERE id IN (:a, :b)"),
+                {"a": stale, "b": kept},
+            ).all()
+            got = {r[0]: r[1] for r in rows}
+            tx.rollback()
     finally:
         engine.dispose()
-
-    async with tenant_session(str(org), str(user)) as s:
-        got = {
-            t.id: t.handed_over_by_worker_id
-            for t in (await s.execute(select(Task).where(Task.id.in_([stale, kept])))).scalars()
-        }
     assert got == {stale: None, kept: worker}

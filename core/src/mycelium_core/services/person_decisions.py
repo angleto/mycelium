@@ -92,8 +92,9 @@ async def decide(
     row = PersonDecision(org_id=org_id, decided_by_identity_id=me, kind=kind.value, reason=text)
     session.add(row)
     await session.flush()
-    # The round each task is in now; the database sets the same, whatever
-    # an insert names.
+    # The round each task was in when read above: the database refuses the
+    # link if the task has left it since (``task.decision_round_changed``),
+    # rather than recording a round the person did not decide on.
     session.add_all(
         PersonDecisionTask(org_id=org_id, decision_id=row.id, task_id=t, work_round=found[t])
         for t in wanted

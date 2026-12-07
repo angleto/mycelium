@@ -919,8 +919,8 @@ async def pull(
                 else:
                     # Taken where it was found, then moved: the same two acts
                     # as take and set_state, so the move is recorded as this
-                    # worker passing the task on, a handoff lease and
-                    # ``handed_over_by_worker_id``, like any other. Moving it
+                    # worker passing the task on, a handoff lease and a
+                    # handoff move, like any other. Moving it
                     # before any lease existed recorded nobody, and a task
                     # pulled into a checking station could then be closed by
                     # no agent at all.
@@ -1290,11 +1290,13 @@ async def arm_move(
     actor_id: uuid.UUID,
     task_id: uuid.UUID,
     worker_id: uuid.UUID | None,
+    handed_over: bool = False,
 ) -> None:
     """Say who is about to move ``task_id``: the worker and the principal
     the database records the move under (``TaskMove``, which
-    :func:`round_author` reads). Call it right before the write of
-    ``tasks.state_id``.
+    :func:`round_author` reads), and whether the move is that worker
+    handing the task into a checking station. Call it right before the
+    write of ``tasks.state_id``.
 
     The record itself is written by the database (trigger
     ``trg_tasks_record_move``, migration 0063), on every change of state:
@@ -1312,12 +1314,14 @@ async def arm_move(
         text(
             "SELECT set_config('app.move_task', :t, true),"
             "       set_config('app.move_worker', :w, true),"
-            "       set_config('app.move_principal', :p, true)"
+            "       set_config('app.move_principal', :p, true),"
+            "       set_config('app.move_handed_over', :h, true)"
         ),
         {
             "t": str(task_id),
             "w": str(worker_id) if worker_id is not None else "",
             "p": str(principal) if principal is not None else "",
+            "h": "true" if handed_over and worker_id is not None else "",
         },
     )
 
@@ -1330,10 +1334,20 @@ def round_author(worker_id: uuid.UUID | SQLColumnExpression[uuid.UUID]) -> Colum
     passes a column to list the authors (``verifications.round_authors``),
     so the three cannot disagree about it.
 
+    Every fact it reads is a row of ``task_moves``, which the application
+    may insert and read but never update or delete (migration 0060): a
+    possession taken (``kind`` ``take``, written by the insert of the
+    lease), a change of state (``move``) and a handoff (``handoff``). The
+    clause is monotone in those rows, so no write the
+    application can make takes an author away: a lease deleted or rewritten
+    leaves its take, and nothing clears a handoff (tenth verification of
+    task b871a510, where one UPDATE of the handoff column and two DELETEs
+    erased an author and it closed its own work).
+
     An author is a worker that held the task in a state that is not a
     checking station during the current round (``Task.work_round``, which a
-    reopen moves on), or that handed it into the station it is in now
-    (``Task.handed_over_by_worker_id``). Holding it in a station is checking,
+    reopen moves on), or that handed it, in this round, into the station it
+    is in now. Holding it in a station is checking,
     not authoring: a checker that sent the work back is not its author, and
     may check the rework. Holding it anywhere else is: a worker that took a
     task from the queue, did it and saw a person move it into the station
@@ -1373,10 +1387,11 @@ def round_author(worker_id: uuid.UUID | SQLColumnExpression[uuid.UUID]) -> Colum
     What it cannot see: work done without taking the task and without
     moving it. The same model behind a second worker is not seen either
     (docs/adr/0102)."""
-    # Whether the lease was held in a station is what was true when it was
-    # taken (``TaskLease.in_station``), not what the state is now: a person
-    # flagging a working state as a station later must not turn the work
-    # done in it into checking.
+    # Whether the task was held in a station is what was true when it was
+    # taken (``TaskLease.in_station``, copied to the take's
+    # ``from_station``), not what the state is now: a person flagging a
+    # working state as a station later must not turn the work done in it
+    # into checking.
     closer = aliased(AgentWorker, name="closer")
     # Correlated on everything but the alias: given a column (the list of
     # authors), the worker it names is the outer query's row.
@@ -1386,17 +1401,19 @@ def round_author(worker_id: uuid.UUID | SQLColumnExpression[uuid.UUID]) -> Colum
         .correlate_except(closer)
         .scalar_subquery()
     )
+    # A take names a principal only for a lease taken with a token (the
+    # trigger that writes it): a person's own lease is the person's work.
     held_in_this_round = exists().where(
         and_(
-            TaskLease.task_id == Task.id,
-            TaskLease.work_round == Task.work_round,
-            TaskLease.in_station.is_(False),
+            TaskMove.task_id == Task.id,
+            TaskMove.kind == "take",
+            TaskMove.work_round == Task.work_round,
+            TaskMove.from_station.is_(False),
             or_(
-                TaskLease.holder_worker_id == worker_id,
+                TaskMove.worker_id == worker_id,
                 and_(
-                    TaskLease.holder_worker_id.is_(None),
-                    TaskLease.holder_token_id.is_not(None),
-                    TaskLease.holder_identity_id == closer_identity,
+                    TaskMove.worker_id.is_(None),
+                    TaskMove.principal_identity_id == closer_identity,
                 ),
             ),
         )
@@ -1404,6 +1421,7 @@ def round_author(worker_id: uuid.UUID | SQLColumnExpression[uuid.UUID]) -> Colum
     moved_in_this_round = exists().where(
         and_(
             TaskMove.task_id == Task.id,
+            TaskMove.kind == "move",
             TaskMove.work_round == Task.work_round,
             TaskMove.from_station.is_(False),
             TaskMove.mover_class.in_(_MODEL_CLASSES),
@@ -1416,14 +1434,27 @@ def round_author(worker_id: uuid.UUID | SQLColumnExpression[uuid.UUID]) -> Colum
             ),
         )
     )
-    # ``IS NOT DISTINCT FROM``, not ``=``: the column is NULL on most tasks,
-    # and ``NULL = x`` is NULL, which ``NOT`` keeps NULL and a WHERE drops.
-    # With ``=`` the queue of a station handed nobody any task a person had
-    # moved there (test_concurrent_pull_without_a_transition_...).
+    # Every handoff into the station the task is in, in this round, not
+    # only the last move: a predicate that read "the last move" would let
+    # an appended row take an author away.
+    handed_over_in_this_round = handed_over_into_station().where(TaskMove.worker_id == worker_id)
     return or_(
-        Task.handed_over_by_worker_id.is_not_distinct_from(worker_id),
+        handed_over_in_this_round.exists(),
         held_in_this_round,
         moved_in_this_round,
+    )
+
+
+def handed_over_into_station() -> Select[tuple[uuid.UUID | None]]:
+    """The workers that handed the task, in its current round, into the
+    checking station it is in now, as a query correlated on ``Task``
+    (``TaskMove.kind`` ``handoff``). Read by :func:`round_author` and by the
+    close, which names one in its record."""
+    return select(TaskMove.worker_id).where(
+        TaskMove.task_id == Task.id,
+        TaskMove.kind == "handoff",
+        TaskMove.work_round == Task.work_round,
+        TaskMove.into_state_id == Task.state_id,
     )
 
 
@@ -1617,7 +1648,10 @@ async def assert_may_close(
             select(
                 WorkflowState.checks_work,
                 Identity.kind,
-                Task.handed_over_by_worker_id,
+                handed_over_into_station()
+                .order_by(TaskMove.moved_at.desc(), TaskMove.id)
+                .limit(1)
+                .scalar_subquery(),
                 Task.work_round,
                 round_author(worker_id),
                 round_needs_person(),

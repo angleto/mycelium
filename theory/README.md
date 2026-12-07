@@ -206,7 +206,7 @@ code's trigger records it.
 
 | operation | code (2.6, task b871a510) | the invariant |
 |---|---|---|
-| a lease under a worker | `services/task_leases.py`, `_insert_lease` | kept (`RW_KEEPS`) |
+| a lease under a worker, recorded as a take by its insert | `services/task_leases.py`, `_insert_lease`; trigger `trg_task_leases_record_take` | kept (`RW_KEEPS`) |
 | a lease a model took with no worker, before 2.6 refused it, under the credential's principal | on record; `services/task_leases.py`, `_admit` now refuses it | kept (`RC_KEEPS`) |
 | a move by a model, with the guard, recorded under its worker; it names its worker as the one that handed the task in only when it ends that worker's own lease (a handoff) into a station | `services/tasks.py`, `set_state` and `reopens`; `services/task_leases.py`, `arm_move` and the trigger `trg_tasks_record_move`, `assert_may_close`, `round_author`, `release_on_transition` | kept (`RECORDED_MOVE_KEEPS`) |
 | a move by a model naming no worker, holding nothing (a dispatched run, a Telegram turn), which closes nothing and is recorded under its principal | `services/task_leases.py`, `arm_move` and the trigger `trg_tasks_record_move`, `mover_principal`, `assert_may_close` (rule 1) | kept (`RECORDED_MOVE_KEEPS`, `NO_WORKER_NO_CLOSE`) |
@@ -221,6 +221,21 @@ code's trigger records it.
 | a model's work under the lease of its own worker: a renewal, a take again, a move as holder | `services/task_leases.py`, `Holder.holds`, `renew`, `acquire`, `assert_may_move` | kept (`UNDER_KEEPS`) |
 | a model's work under another worker's lease or a person's | `services/task_leases.py`, `Holder.holds` | refused (`UNDER_OWN_ONLY`, `NOT_UNDER_A_PERSON`) |
 | any sequence of them from creation | | holds (`RUN_KEEPS`, `CREATE_OK`) |
+| any step, and any sequence of steps, on the records the guard reads | `task_moves`: the takes (trigger `trg_task_leases_record_take`), the moves (`trg_tasks_record_move`) and the handoffs, which the application's role may insert and never update nor delete (migrations 0060, 0063) | only grow (`STEP_GROWS`, `RUN_GROWS`) |
+
+The records the guard reads (`LS`, `LC`, `HB`) only grow: no step removes a
+row (`STEP_GROWS`, `RUN_GROWS`). This is an assumption the database imposes
+by privilege, not by asking who calls: `task_moves`, the one table the
+author predicate reads, is granted to the application's role for insert and
+read only, so no session takes a row away, whatever settings it arms (a
+model never holds a connection; whoever runs SQL as the application can arm
+a person's settings, docs/adr/0102). The tenth verification of task
+b871a510 erased an author from a model's session: one UPDATE of the
+handoff, then a column of the task (`tasks.handed_over_by_worker_id`) that
+the next move cleared, and two DELETEs, of the leases and of the moves. The
+handoff is now a row (`HB k q t`: worker `k` handed the task into station
+`t` entering round `q`), appended and read for the round and the state the
+task is in, and the leases are read through the take their insert wrote.
 
 What the model leaves out, each a limit of the claim rather than of the
 proof: a worker is a number, so the same model behind two workers is two
@@ -236,7 +251,8 @@ satisfy it; `test_a_reopen_starts_a_round_the_earlier_author_may_check` is
 what covers that direction. Three changes to the model each stop the proof:
 the guard reading only the handoff and not the leases, the round advancing
 on every move instead of on a reopen, and a lease recording no station
-stamp (every lease read as taken in a station).
+stamp (every lease read as taken in a station). A move that replaces the
+handoffs instead of adding to them stops `STEP_GROWS`.
 
 A second part of the slice models the evidence a closing state that asks
 for a person's decision needs (`EV`, `ESTEP`): a model closes such a task
@@ -255,7 +271,7 @@ outliving the person's reopen of the task: the decision recorded no round.
 
 | operation | code (2.6, task b871a510) | the model |
 |---|---|---|
-| a person decides | `services/person_decisions.py`, `decide`; trigger on `person_decision_tasks` reads the round from the task (migration 0063) | `EDECIDE` |
+| a person decides | `services/person_decisions.py`, `decide`, which reads each task's round; the trigger on `person_decision_tasks` refuses a link whose task has left that round (a reopen committed in between, tenth verification) instead of rewriting it (migration 0063) | `EDECIDE` |
 | a person revokes, once | `services/person_decisions.py`, `revoke`; trigger `person_decisions_revoked_by_a_person` | `EREVOKE` |
 | a reopen | `services/tasks.py`, `set_state`, `reopens` | `EREOPEN` |
 | a model closes on a decision | `services/task_leases.py`, `assert_may_close`; `services/person_decisions.py`, `check_for_close` | `EWONTFIX` |
@@ -343,8 +359,12 @@ f17b0650 looped a task four times through a project whose workflow has no
 station, and nothing was counted; the ninth found the slice counting
 nothing for a person's move, which the code counts.
 
-A third claim is about what waits for a person
-(`ROUND_STAYS_IN_FRONT_OF_THE_PERSON`). An escalation is one reason,
+A third claim is about what waits for a person: from a state in the list,
+no run of steps a model takes, however long, leaves it
+(`ROUND_STAYS_IN_FRONT_OF_THE_PERSON`, over `VRUN` and `MODELS`). The ninth
+correction stated it as a tautology in which the run played no part, and
+ADR-0104 cited it as the proof of the view (tenth verification). An
+escalation is one reason,
 several may be open together, one per reason, and resolving one leaves the
 others as they were (`RES_LEAVES_THE_OTHERS`). A round only a person may
 close is no escalation: the list of tasks waiting for a person is computed
@@ -374,4 +394,27 @@ list, the theorem having looked at the delete alone.
 
 Letting a model delete such a task (dropping `~(~c /\ p)` from `VMDEL`),
 or letting a model's move close the work or start a new round (dropping
-`~x /\ q` from `VMSET`), stops `HIDDEN_ONLY_BY_A_PERSON`.
+`~x /\ q` from `VMSET`), stops `HIDDEN_ONLY_BY_A_PERSON`, and with it
+`ROUND_STAYS_IN_FRONT_OF_THE_PERSON`; so does counting a person's
+resolution (`VRES`) among a model's steps.
+
+Two assumptions of the view are not the services' to keep, and the database
+imposes them by privilege, whoever the session says it is:
+
+- `VMSET` changes neither the open reasons nor the moves already recorded:
+  `task_moves`, from which a round only a person closes is read
+  (`task_round_needs_person`), is granted to the application's role for
+  insert and read only, so no session deletes or rewrites a move
+  (migration 0060);
+- only `VRES`, a person's step, closes a reason: `task_escalations` is
+  granted for insert, read and an update of the three columns of a
+  resolution only, with no delete, and a trigger refuses to undo, repeat,
+  redate or reattribute a resolution (migration 0062).
+
+That the resolution is a person's (the `MODEL` of `VRES` is false) is held
+by the service and, as a second line against a bug of the server, by the
+same trigger refusing a session armed as a model; it is not held against
+whoever runs SQL as the application, who can arm a person's settings
+(docs/adr/0104). The tenth verification deleted the moves and resolved and
+deleted an escalation by SQL from a model's session; each is now refused
+with permission denied, from a person's settings too.

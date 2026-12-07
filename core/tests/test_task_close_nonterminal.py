@@ -18,8 +18,8 @@ from sqlalchemy import select
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.embedder import set_embedder_override
-from mycelium_core.models.task import Task
 from mycelium_core.models.task_lease import LeaseRelease, TaskLease
+from mycelium_core.models.task_move import TaskMove
 from mycelium_core.models.workflow import WorkflowState
 from mycelium_core.services import agent_workers as workers_svc
 from mycelium_core.services import task_leases as leases_svc
@@ -122,8 +122,17 @@ async def test_entering_a_nonterminal_closing_state_is_not_a_handoff(_embedder: 
             )
         ).scalar_one()
         handed = (
-            await s.execute(select(Task.handed_over_by_worker_id).where(Task.id == task_id))
-        ).scalar_one()
-    # The checker declared the work done. It did not pass the work on.
+            (
+                await s.execute(
+                    select(TaskMove.worker_id).where(
+                        TaskMove.task_id == task_id, TaskMove.kind == "handoff"
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+    # The checker declared the work done. It did not pass the work on: the
+    # only handoff of the round is the author's, into the station.
     assert reason != LeaseRelease.handoff.value
-    assert handed is None
+    assert handed == [author]
