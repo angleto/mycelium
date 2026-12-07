@@ -46,10 +46,10 @@ async def test_work_done_without_a_worker_makes_its_credential_an_author(
     o = await _org()
     task_id = await o.task()
     await o.move(PERSON, task_id, "working")
-    # A model no longer takes a task with no worker (task_leases._admit): the
-    # workerless possession is one on record, planted as such.
-    await o.held_without_a_worker(AGENT, task_id)
-    await o.move(AGENT, task_id, "checking", None)
+    # A model no longer takes nor holds a task with no worker
+    # (task_leases._admit, Holder.holds): the workerless possession and its
+    # hand-in are on record, planted as such.
+    await o.handed_in_without_a_worker(AGENT, task_id)
     late = await o.worker("late")
     await o.take(AGENT, task_id, late)
     with pytest.raises(ConflictError):

@@ -42,11 +42,18 @@ lease records the round it was taken in (`task_leases.work_round`) and
 whether its state was a station when taken (`task_leases.in_station`, read
 at the take for the reason ADR-0072 reads the station flag at entry).
 
-**A model takes a task only under a worker.** Every take goes through one
-function (`task_leases._admit`, asked by `acquire` and by `pull`, with or
-without a transition), and it refuses a model that names no worker
-(`task.lease.needs_worker`). A person's own session still takes without
-one. Work done with no worker belongs to no session, and the three
+**A model holds a task only under its own worker.** Every write that gives
+a lease a deadline, a take or an extension, is admitted by one function
+(`task_leases._admit`, asked by `acquire`, `pull` and `renew`; the insert
+and the extension take their deadline from what it grants), and it refuses
+a model that names no worker (`task.lease.needs_worker`). A model holds a
+lease only when it names the worker that took it (`Holder.holds` compares
+the worker, never the user alone), so an agent token of a person does not
+renew, take again or move under the person's lease: the fourth
+verification of this decision renewed a person's lease with the person's
+agent token and worked under it, and no record named that work. A
+person's own session still takes without a worker, and holds what it took
+so. Work done with no worker belongs to no session, and the three
 verifications of this decision each escaped the rule that tried to bind
 such work to a credential: by working with no worker and closing under a
 new one, by rotating an assistant's secret, by reissuing a person's CLI

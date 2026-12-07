@@ -63,32 +63,34 @@ async def test_work_a_model_did_under_a_persons_lease_makes_it_an_author(
     The person takes the task (no token, no worker); the agent token, with no
     worker, renews the person's lease as its own, does the work and hands it
     into the station; then it opens a worker and closes it. The lease carries
-    no token, so ``round_author`` sees nobody."""
+    no token, so ``round_author`` sees nobody.
+
+    Adapted by the implementer (fourth correction): the attack is refused at
+    its first step, so it can no longer reach the close. A model holds only
+    what it took under its own worker (``Holder.holds``): the renewal of the
+    person's lease is refused, and so is the hand-in it would have done
+    under it, with no worker and with one. Nothing the model did is under
+    the person's lease, so there is no work of its for ``round_author`` to
+    miss."""
     o = await _org()
     task_id = await o.task()
     await o.move(PERSON, task_id, "working")
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
         await leases_svc.acquire(s, org_id=o.org, actor_id=o.user, task_id=task_id)
-    async with o.session(REST_AGENT) as s:  # type: ignore[attr-defined]
-        await leases_svc.renew(s, org_id=o.org, actor_id=o.user, task_id=task_id)
-    await o.move(REST_AGENT, task_id, "checking", None)
-    late = await o.worker("late", REST_AGENT)
-    await o.take(REST_AGENT, task_id, late)
-    version = await o.version(task_id)
-    from mycelium_core.services import tasks as tasks_svc
-
-    with pytest.raises(ConflictError) as exc:
+    with pytest.raises(ConflictError) as ren:
         async with o.session(REST_AGENT) as s:  # type: ignore[attr-defined]
-            await tasks_svc.set_state(
-                s,
-                org_id=o.org,
-                actor_id=o.user,
-                task_id=task_id,
-                expected_version=version,
-                state_id=o.states["closed"],
-                worker_id=late,
-            )
-    assert exc.value.code == MessageCode.LEASE_SELF_VERIFICATION
+            await leases_svc.renew(s, org_id=o.org, actor_id=o.user, task_id=task_id)
+    assert ren.value.code == MessageCode.LEASE_NOT_HELD
+    with pytest.raises(ConflictError) as bare:
+        await o.move(REST_AGENT, task_id, "checking", None)
+    assert bare.value.code == MessageCode.LEASE_HELD_BY_OTHER
+    late = await o.worker("late", REST_AGENT)
+    with pytest.raises(ConflictError) as under:
+        await o.move(REST_AGENT, task_id, "checking", late)
+    assert under.value.code == MessageCode.LEASE_HELD_BY_OTHER
+    with pytest.raises(ConflictError) as take:
+        await o.take(REST_AGENT, task_id, late)
+    assert take.value.code == MessageCode.LEASE_HELD_BY_OTHER
 
 
 # ----- b871a510: the decision with @ ----------------------------------------

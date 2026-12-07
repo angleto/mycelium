@@ -56,10 +56,10 @@ async def test_an_assistant_that_worked_without_a_worker_is_an_author_after_rota
     task_id = await o.task()
     bot, bot_id = await _assistant_session(o, "bot")
     await o.move(PERSON, task_id, "working")
-    # A model no longer takes a task with no worker (task_leases._admit): the
-    # workerless possession is one on record, planted as such.
-    await o.held_without_a_worker(bot, task_id)
-    await o.move(bot, task_id, "checking", None)
+    # A model no longer takes nor holds a task with no worker
+    # (task_leases._admit, Holder.holds): the workerless possession and its
+    # hand-in are on record, planted as such.
+    await o.handed_in_without_a_worker(bot, task_id)
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
         await ai_assistants.rotate_secret(s, org_id=o.org, actor_id=o.user, assistant_id=bot_id)
     rotated = await _live_token_session(o, bot_id)

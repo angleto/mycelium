@@ -43,13 +43,15 @@ appended to the open one's detail.
   release and expiry that ends a possession (the sweep included), at every
   take, and when a person sets a budget at or below the spend.
 
-  **The budget in seconds is never overrun by a model.** Every take, by
-  `acquire` or by `pull`, goes through one function
-  (`task_leases._admit`): it counts the spend, escalates a spent budget,
-  refuses a model a waiting task, and grants a model no more than
-  min(requested, what the budget leaves) (`escalations.seconds_left`). A
-  renewal by a model, or its taking again what it holds, that would hold
-  the task past the budget (the other possessions' seconds and this one's
+  **The budget in seconds is never overrun by a model.** Every write that
+  gives a lease a deadline goes through one function
+  (`task_leases._admit`), a take by `acquire` or by `pull` and an extension
+  by `renew` or by `acquire` on a lease already held; the insert and the
+  extension take their deadline only from what it grants. At a take it
+  counts the spend, escalates a spent budget, and grants a model no more
+  than min(requested, what the budget leaves) (`escalations.seconds_left`);
+  at both it refuses a model a waiting task. A renewal by a model, or its
+  taking again what it holds, that would hold the task past the budget (the other possessions' seconds and this one's
   to the new deadline) is refused: the possession ends there, the task
   escalates, and the caller gets a 409 `task.lease.budget_spent` with the
   `escalation_id`, on REST, MCP and the CLI. The end and the escalation
@@ -59,7 +61,8 @@ appended to the open one's detail.
   verification found that a holder renewing forever was never counted; the
   third, that the renewal was answered 200 with a deadline in the future,
   that `pull` handed out a task `acquire` refused, and that a pull asking
-  for a day was granted a day over a budget of minutes.
+  for a day was granted a day over a budget of minutes; the fourth, that
+  `renew` extended a waiting task that `acquire` refused to extend.
   `theory/Escalate.sym` proves the overrun zero (`NO_OVERRUN`). A person is
   not bound by the budget, which bounds the agents.
 - `scope`: `tasks.escalate`, the agent's own call with reason `scope` (cut,
@@ -71,18 +74,22 @@ other move (`task.escalation_invalid`), so a proposal is never silently
 dropped. `tasks.escalate` requires one. A threshold crossed by a person's
 move or an expiry carries none; its detail says what was measured.
 
-**While a task waits, no model moves it, takes it, is handed it, deletes,
-archives or restores it, purges it, or moves it to another project.** The
-rule is in the database: triggers on `tasks` (a change of `state_id`,
-`deleted_at` or `is_archived`, and any delete) and on `task_tags` (adding
-or removing a project), migration 0062, refuse the write when the task has
+**While a task waits, no model moves it, takes it, extends a possession of
+it, is handed it, deletes, archives or restores it, purges it, or moves it
+to another project.** The rule is in the database: triggers on `tasks` (a
+change of `state_id`, `deleted_at` or `is_archived`, and any delete), on
+`task_tags` (adding, removing or re-pointing a project row) and on
+`task_leases` (an insert, or an update that moves the deadline, changes the
+holder or the task, or revives a released row; ending a possession is not
+judged), migration 0062, refuse the write when the task has
 an open escalation and the session's caller is a model, read from the
 settings every app session arms (`app.current_actor_kind`,
 `app.current_actor_subject`) as `services.caller` reads them. A row
 trigger fires on the rows a cascade touches, so the purge of a project or
 a client is refused like a direct delete. Each verification found a door
 the services' checks had missed (a soft delete and a change of project in
-the second, the purge in the third); the trigger is where every door ends.
+the second, the purge in the third, a renewal and a project row re-pointed
+by an update in the fourth); the trigger is where every door ends.
 Its refusal is mapped to `task.escalated` (409) for every caller
 (`db._refusal_from_trigger`), and `escalations.assert_not_waiting` gives
 the same answer earlier, before a take writes its lease or a move does its

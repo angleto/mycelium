@@ -133,15 +133,22 @@ class Holder:
         share one credential, and that is the exact failure the worker
         exists to prevent.
 
-        A lease taken with NO worker -- the UI, anything that predates
-        this -- is matched by its user, because that is the only
-        identity such a caller has. A caller holding a worker never
-        matches one of those: it has a worker, so it is asked the first
-        question.
+        A lease taken with NO worker is a person's, taken from their own
+        session (the board, the REST API under their own name), and is
+        matched by its user, the only identity such a caller has. A model
+        never matches one: it holds only what it took under its own worker.
+        Matching it by its user made an agent token of the person the
+        holder of the person's lease, and the work it did under it
+        belonged to no session (fourth verification of task b871a510).
+        A person holding a worker is asked the first question.
         """
         if lease.holder_worker_id is not None:
             return self.worker_id is not None and lease.holder_worker_id == self.worker_id
-        return self.worker_id is None and lease.holder_user_id == self.user_id
+        return (
+            self.worker_id is None
+            and not self.caller.is_model
+            and lease.holder_user_id == self.user_id
+        )
 
 
 async def resolve_holder(
@@ -372,11 +379,28 @@ async def _log_expiry(
     )
 
 
+class _Admission:
+    """What :func:`_admit` grants: a task and the deadline a lease on it may
+    carry. The two writes that give a lease a deadline, inserting one
+    (:func:`_insert_lease`) and extending one (:func:`_extend`), take their
+    deadline from here and from nowhere else, so neither can be reached by
+    a door that did not ask (fourth verification of tasks b871a510 and
+    f17b0650: renewing and taking again what one holds extended the lease
+    without asking, for a model with no worker and on a waiting task)."""
+
+    __slots__ = ("expires_at", "task_id")
+
+    def __init__(self, *, task_id: uuid.UUID, expires_at: dt.datetime) -> None:
+        self.task_id = task_id
+        self.expires_at = expires_at
+
+
 async def _extend(
-    session: AsyncSession, *, lease: TaskLease, now: dt.datetime, ttl_seconds: int | None
+    session: AsyncSession, *, lease: TaskLease, now: dt.datetime, admission: _Admission
 ) -> bool:
-    """Push the deadline of a lease that is still unreleased. False when it
-    was ended between the caller's read and this write.
+    """Push the deadline of a lease that is still unreleased to what
+    ``admission`` granted. False when it was ended between the caller's
+    read and this write.
 
     The mirror of :func:`_end_leases`, and conditional for the same reason:
     renewing and the idempotent re-acquire wrote by primary key, so a lease
@@ -384,13 +408,15 @@ async def _extend(
     caller was told it held a task nobody held (third verification of task
     9d4088e9).
     """
+    if admission.task_id != lease.task_id:
+        raise ValueError("an admission is for the task it was asked on")
     await session.flush()
     extended = (
         await session.execute(
             update(TaskLease)
             .where(TaskLease.id == lease.id, TaskLease.released_at.is_(None))
             .values(
-                expires_at=_deadline(now, ttl_seconds),
+                expires_at=admission.expires_at,
                 renewed_at=now,
                 version=TaskLease.version + 1,
             )
@@ -443,9 +469,10 @@ async def _insert_lease(
     state_id: uuid.UUID,
     holder: Holder,
     now: dt.datetime,
-    expires_at: dt.datetime,
-    fence: int,
+    admission: _Admission,
 ) -> TaskLease:
+    if admission.task_id != task_id:
+        raise ValueError("an admission is for the task it was asked on")
     lease = TaskLease(
         org_id=org_id,
         task_id=task_id,
@@ -461,8 +488,9 @@ async def _insert_lease(
         in_station=select(WorkflowState.checks_work)
         .where(WorkflowState.id == state_id)
         .scalar_subquery(),
-        expires_at=expires_at,
-        fence=fence,
+        expires_at=admission.expires_at,
+        # Monotone per task and never reset (``_next_fence``).
+        fence=await _next_fence(session, task_id),
     )
     session.add(lease)
     await session.flush()
@@ -478,37 +506,54 @@ async def _admit(
     holder: Holder,
     now: dt.datetime,
     ttl_seconds: int | None,
-) -> dt.datetime:
-    """Whether ``holder`` may take a task whose row the caller has locked
-    and that nobody holds, and until when: the deadline, or a refusal.
-    Asked by every take (``_take``) and by the take-and-close of ``pull``,
-    which writes no lease, so what a take must satisfy is said once and
-    cannot be skipped by a door that forgot it (third verification of tasks
-    b871a510 and f17b0650: pull handed out a task acquire refused).
+    extending: TaskLease | None = None,
+) -> _Admission:
+    """Whether ``holder`` may hold the task, and until when: the admission,
+    or a refusal. ``extending`` is the lease the holder already has, when it
+    renews or takes again what it holds; None is a take. Asked before every
+    write that gives a lease a deadline, which takes its deadline from the
+    admission (``_insert_lease``, ``_extend``), and by the take-and-close of
+    ``pull``, which writes no lease, so what holding a task requires is said
+    once and cannot be skipped by a door that forgot it (third and fourth
+    verification of tasks b871a510 and f17b0650: pull handed out a task
+    acquire refused, then renew extended what acquire refused).
 
     - A model takes under a worker. A lease with no worker is held by the
       credential, and the work done under it belongs to no session; the
       round's authors then had to be every session of that principal
       (``round_author``). A person's own session still takes without one.
-    - What the task has spent is counted, and a spent budget escalates; a
-      task waiting for a person is not taken by a model.
-    - A model is granted no more than the budget in seconds leaves
+    - At a take, what the task has spent is counted, and a spent budget
+      escalates. A task waiting for a person is neither taken nor extended
+      by a model (theory/Escalate.sym, MRENEW).
+    - A model taking is granted no more than the budget in seconds leaves
       (``escalations.seconds_left``): a deadline past it would be spent
-      before anything could refuse it. A person is not stopped by the
+      before anything could refuse it. A model extending past the budget
+      is refused, its possession ended and the task returned to a person
+      (``escalations.refuse_renewal``). A person is not stopped by the
       budget, which bounds the agents.
     """
     if holder.caller.is_model and holder.worker_id is None:
         raise ForbiddenError(MessageCode.LEASE_NEEDS_WORKER)
-    await escalations_svc.after_spend(
-        session, org_id=org_id, actor_id=actor_id, task_id=task_id, worker_id=holder.worker_id
-    )
+    if extending is None:
+        await escalations_svc.after_spend(
+            session, org_id=org_id, actor_id=actor_id, task_id=task_id, worker_id=holder.worker_id
+        )
     await escalations_svc.assert_not_waiting(session, task_id=task_id)
     expires_at = _deadline(now, ttl_seconds)
     if holder.caller.is_model:
-        left = await escalations_svc.seconds_left(session, task_id=task_id)
-        if left is not None:
-            expires_at = min(expires_at, now + dt.timedelta(seconds=left))
-    return expires_at
+        if extending is None:
+            left = await escalations_svc.seconds_left(session, task_id=task_id)
+            if left is not None:
+                expires_at = min(expires_at, now + dt.timedelta(seconds=left))
+        else:
+            over = await escalations_svc.renewal_over_budget(
+                session, lease=extending, until=expires_at
+            )
+            if over is not None:
+                await escalations_svc.refuse_renewal(
+                    session, org_id=org_id, actor_id=actor_id, lease=extending, detail=over
+                )
+    return _Admission(task_id=task_id, expires_at=expires_at)
 
 
 async def _take(
@@ -522,9 +567,8 @@ async def _take(
     now: dt.datetime,
     ttl_seconds: int | None,
 ) -> TaskLease:
-    """Take possession, as :func:`_admit` allows: the one place a lease is
-    written (``acquire``, ``pull``)."""
-    expires_at = await _admit(
+    """Take possession, as :func:`_admit` allows (``pull``)."""
+    admission = await _admit(
         session,
         org_id=org_id,
         actor_id=actor_id,
@@ -540,8 +584,7 @@ async def _take(
         state_id=state_id,
         holder=holder,
         now=now,
-        expires_at=expires_at,
-        fence=await _next_fence(session, task_id),
+        admission=admission,
     )
 
 
@@ -587,30 +630,41 @@ async def acquire(
     task = await _lock_task(session, task_id)
     if task is None:
         raise NotFoundError(MessageCode.TASK_NOT_FOUND)
-    # A task waiting for a person's decision is not taken by a model, nor
-    # extended by one that holds it.
-    await escalations_svc.assert_not_waiting(session, task_id=task_id)
 
     existing = await live_lease(session, task_id=task_id)
+    mine = existing if existing is not None and holder.holds(existing) else None
+    # Asked before anything else, whatever is found on the task: a caller
+    # that may not hold it is told so rather than who else holds it.
+    admission = await _admit(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        task_id=task_id,
+        holder=holder,
+        now=now,
+        ttl_seconds=ttl_seconds,
+        extending=mine,
+    )
     if existing is not None:
-        if holder.holds(existing):
+        if mine is not None:
             # Mine already: extend, do not fail. Same row, so the fence
             # does not move -- nobody else ever held it. Extending is
-            # renewing, and is refused past the budget as a renewal is.
-            await _refuse_past_budget(
+            # renewing, admitted as a renewal is.
+            if await _extend(session, lease=mine, now=now, admission=admission):
+                return mine
+            # The sweep ended it between the read and the write. The task
+            # row is locked here, so nobody else can have taken it since:
+            # take it again as a new possession, admitted as one, with a new
+            # fence and its own acquire row, below.
+            admission = await _admit(
                 session,
                 org_id=org_id,
                 actor_id=actor_id,
+                task_id=task_id,
                 holder=holder,
-                lease=existing,
-                until=_deadline(now, ttl_seconds),
+                now=now,
+                ttl_seconds=ttl_seconds,
             )
-            if await _extend(session, lease=existing, now=now, ttl_seconds=ttl_seconds):
-                return existing
-            # The sweep ended it between the read and the write. The task
-            # row is locked here, so nobody else can have taken it since:
-            # take it again as a new possession, with a new fence and its
-            # own acquire row, below.
         elif existing.is_live(now):
             if not preempt:
                 raise ConflictError(
@@ -637,15 +691,14 @@ async def acquire(
                 expires_at=existing.expires_at.isoformat(),
             )
 
-    lease = await _take(
+    lease = await _insert_lease(
         session,
         org_id=org_id,
-        actor_id=actor_id,
         task_id=task_id,
         state_id=task.state_id,
         holder=holder,
         now=now,
-        ttl_seconds=ttl_seconds,
+        admission=admission,
     )
     await audit.log(
         session,
@@ -921,42 +974,25 @@ async def renew(
         raise ConflictError(MessageCode.LEASE_NOT_HELD)
     if fence is not None and int(fence) != int(lease.fence):
         raise ConflictError(MessageCode.LEASE_FENCE_STALE)
-    await _refuse_past_budget(
+    # Admitted as taking again what one holds is (``acquire``): a model
+    # under its worker, not on a task waiting for a person, not past the
+    # budget.
+    admission = await _admit(
         session,
         org_id=org_id,
         actor_id=actor_id,
+        task_id=task_id,
         holder=holder,
-        lease=lease,
-        until=_deadline(now, ttl_seconds),
+        now=now,
+        ttl_seconds=ttl_seconds,
+        extending=lease,
     )
     # Expired but not yet swept is still ours on the index, and renewing it
     # is safe because nobody could have taken it. Swept meanwhile is not:
     # the conditional write says which of the two it found.
-    if not await _extend(session, lease=lease, now=now, ttl_seconds=ttl_seconds):
+    if not await _extend(session, lease=lease, now=now, admission=admission):
         raise ConflictError(MessageCode.LEASE_NOT_HELD)
     return lease
-
-
-async def _refuse_past_budget(
-    session: AsyncSession,
-    *,
-    org_id: uuid.UUID,
-    actor_id: uuid.UUID,
-    holder: Holder,
-    lease: TaskLease,
-    until: dt.datetime,
-) -> None:
-    """A model's renewal that would hold the task past its budget in seconds
-    is refused, the possession ended and the task returned to a person
-    (``escalations.refuse_renewal``). A person is not stopped by the budget,
-    as at the take."""
-    if not holder.caller.is_model:
-        return
-    over = await escalations_svc.renewal_over_budget(session, lease=lease, until=until)
-    if over is not None:
-        await escalations_svc.refuse_renewal(
-            session, org_id=org_id, actor_id=actor_id, lease=lease, detail=over
-        )
 
 
 async def release(

@@ -24,7 +24,7 @@ from test_verification_record import (  # type: ignore[import-not-found]
 from mycelium_core.errors import ConflictError, DomainError, ForbiddenError, NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.escalation import EscalationReason, TaskEscalation
-from mycelium_core.models.task_lease import TaskLease
+from mycelium_core.models.task_lease import LeaseRelease, TaskLease
 from mycelium_core.models.verification import FailureCause
 from mycelium_core.models.workflow import WorkflowState
 from mycelium_core.services import escalations as esc_svc
@@ -566,6 +566,80 @@ async def test_the_sweep_counts_a_possession_nobody_renewed(_embedder: None) -> 
         await leases_svc.sweep_expired(s, now=dt.datetime.now(dt.UTC) + dt.timedelta(days=1))
     esc = await _open(o, task_id)
     assert esc is not None and esc.reason == EscalationReason.budget.value
+
+
+async def test_a_waiting_task_is_not_extended_by_the_model_that_holds_it(
+    _embedder: None,
+) -> None:
+    """A model holding a task that another session escalated neither renews
+    it nor takes it again: ``task.escalated``, and the possession is left as
+    it was, not ended as a renewal past the budget would end it. The rule is
+    a trigger on ``task_leases`` too, so a write that skips the services is
+    refused: moving the deadline, changing the holder, reviving a released
+    row. The holder still gives the task back, and a person still writes the
+    lease (fourth verification of f17b0650; theory/Escalate.sym, MRENEW)."""
+    import datetime as dt
+
+    from sqlalchemy import update
+
+    o = await _org()
+    task_id = await o.task()
+    await o.move(PERSON, task_id, "working")
+    holder, other = await o.worker("holder"), await o.worker("other")
+    await o.take(task_id, holder)
+    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        await esc_svc.escalate(
+            s,
+            org_id=o.org,
+            actor_id=o.user,
+            task_id=task_id,
+            reason=EscalationReason.scope,
+            proposal="split it",
+            worker_id=other,
+        )
+    await _budget_seconds(o, task_id, 60)
+    for door in ("renew", "acquire"):
+        with pytest.raises(ConflictError) as exc:
+            async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+                await getattr(leases_svc, door)(
+                    s,
+                    org_id=o.org,
+                    actor_id=o.user,
+                    task_id=task_id,
+                    worker_id=holder,
+                    ttl_seconds=3600,
+                )
+        assert exc.value.code == MessageCode.TASK_ESCALATED, door
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        lease = await leases_svc.live_lease(s, task_id=task_id)
+    assert lease is not None and lease.holder_worker_id == holder
+    later = dt.datetime.now(dt.UTC) + dt.timedelta(hours=1)
+    writes = {
+        "deadline": {"expires_at": later},
+        "holder": {"holder_worker_id": other},
+    }
+    for name, values in writes.items():
+        with pytest.raises(ConflictError) as exc:
+            async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+                await s.execute(update(TaskLease).where(TaskLease.id == lease.id).values(**values))
+        assert exc.value.code == MessageCode.TASK_ESCALATED, name
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        await s.execute(update(TaskLease).where(TaskLease.id == lease.id).values(expires_at=later))
+    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        await leases_svc.release(
+            s,
+            org_id=o.org,
+            actor_id=o.user,
+            task_id=task_id,
+            reason=LeaseRelease.explicit,
+            worker_id=holder,
+        )
+    with pytest.raises(ConflictError) as exc:
+        async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+            await s.execute(
+                update(TaskLease).where(TaskLease.id == lease.id).values(released_at=None)
+            )
+    assert exc.value.code == MessageCode.TASK_ESCALATED
 
 
 async def test_the_database_refuses_a_model_what_a_waiting_task_forbids(

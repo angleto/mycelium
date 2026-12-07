@@ -23,15 +23,18 @@
 datatype esc = ESC num bool num
 
 -- An agent's moves (2.6, task f17b0650). Each is refused while the task
--- waits: by the triggers on tasks and task_tags (migration 0062), which
--- every door and every cascade reaches, and before them, for a readable
--- refusal, by escalations.assert_not_waiting:
+-- waits: by the triggers on tasks, task_tags and task_leases (migration
+-- 0062), which every door and every cascade reaches, and before them, for a
+-- readable refusal, by escalations.assert_not_waiting:
 --   MBACK s  a send-back from the station; s: its cause is spec
 --            (escalations.after_check, in tasks.set_state)
---   MMOVE b  any other move, a take or a renewal; b: the possession it
---            ends, or the time a take or a renewal would hold it, reaches
---            the budget (escalations.after_spend, task_leases.acquire,
---            task_leases.renew)
+--   MMOVE b  any other move, a take or a renewal, the holder's own
+--            included; b: the possession it ends, or the time a take or a
+--            renewal would hold it, reaches the budget
+--            (escalations.after_spend, task_leases._admit, which every
+--            take and every renewal asks: acquire, pull, renew). The code
+--            refused a holder taking again what it held and let renew
+--            extend it; the fourth verification of task f17b0650 found it
 --   MESC     the agent's own escalation, for scope or spec
 --            (escalations.escalate)
 --   MHIDE    deleting, archiving or restoring the task (tasks._set)
@@ -755,7 +758,9 @@ datatype hold = HOLD num bool bool num
 --   PTAKE g     a person's take: the budget bounds the agents only
 --   MRENEW x e  a model's renewal to x seconds from its take, e of them
 --               elapsed: granted within the budget, or the possession ends
---               there (escalations.refuse_renewal)
+--               there (escalations.refuse_renewal). While the task waits
+--               there is no renewal at all (MMOVE above): what is proved
+--               here is the bound on the renewals that are let through
 --   PRENEW x    a person's renewal
 --   END e       the possession ends after e seconds, given back, moved on
 --               or swept

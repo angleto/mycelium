@@ -169,6 +169,15 @@ wrote stay on record, and the claim covers every task that went through
 one. The station flags are not fixed: a person may change them at any step
 (`FLAG`), which is why a lease stamps them when taken.
 
+The fourth verification found that the slice modelled no person's take and
+no model working under a lease it did not take, and that the code let an
+agent token of a person renew the person's lease and work under it: a lease
+with no worker was held by its user. A person's take (`PTAKE`) writes no
+row the guard reads, because it is no model's; a model works under a lease
+only when its worker took it (`UNDER k j` has a step only for `j = k`,
+`UNDER_OWN_ONLY`), and never under a person's (`UNDERP` has no step,
+`NOT_UNDER_A_PERSON`), which is `Holder.holds` comparing the worker.
+
 | operation | code (2.6, task b871a510) | the invariant |
 |---|---|---|
 | a lease under a worker | `services/task_leases.py`, `_insert_lease` | kept (`TAKE_KEEPS`) |
@@ -178,6 +187,9 @@ one. The station flags are not fixed: a person may change them at any step
 | a move by a person or the system, a realignment | `services/tasks.py`, `set_state`, `realign_state` | kept (`MOVED_KEEPS`) |
 | the verifier, by a person or by a model | `services/tasks.py`, `set_verifier` | kept (`SAMEBUT_KEEPS`) |
 | the station flags rewritten | `services/workflow.py`, `update_workflow` | kept (`SAMEBUT_KEEPS`) |
+| a person's take from their own session, no worker and no token | `services/task_leases.py`, `acquire`, `_insert_lease` | kept (`SAMEBUT_KEEPS`) |
+| a model's work under the lease of its own worker: a renewal, a take again, a move as holder | `services/task_leases.py`, `Holder.holds`, `renew`, `acquire`, `assert_may_move` | kept (`UNDER_KEEPS`) |
+| a model's work under another worker's lease or a person's | `services/task_leases.py`, `Holder.holds` | refused (`UNDER_OWN_ONLY`, `NOT_UNDER_A_PERSON`) |
 | any sequence of them from creation | | holds (`RUN_KEEPS`, `CREATE_OK`) |
 
 What the model leaves out, each a limit of the claim rather than of the
@@ -211,9 +223,10 @@ reaches the budget all leave the task waiting, and no agent's move is
 enabled on a waiting task (`WAITING_STOPS_AGENTS`), deleting, archiving,
 purging it with its project or client and moving it to another project
 included. In the code that guard is the triggers of migration 0062 on
-`tasks` and `task_tags`, which every door and every cascade reaches; the
-second and third verifications each found a door that the services' own
-check did not cover.
+`tasks`, `task_tags` and `task_leases`, which every door and every cascade
+reaches; the second, third and fourth verifications each found a door that
+the services' own check did not cover, the fourth a renewal of a waiting
+task, which `MMOVE` had always refused and `renew` had not.
 
 A second claim bounds the budget in seconds (`NO_OVERRUN`): whatever the
 task's possessions did, what a model holds is granted no further than the
@@ -224,12 +237,12 @@ and a renewal past it ends the possession. The third verification measured
 | operation | code (2.6, task f17b0650) | the invariant |
 |---|---|---|
 | a send-back by an agent, or by a person on a task that does not wait | `services/escalations.py`, `after_check`, `failures_since_last`; `services/tasks.py`, `set_state` | kept (`BACK_KEEPS`) |
-| any other move, a take, a renewal, or a budget set, that may reach the budget | `services/escalations.py`, `after_spend`, `set_budget`; `services/task_leases.py`, `acquire`, `renew`, `release` | kept (`SPEND_KEEPS`) |
+| any other move, a take, a renewal, or a budget set, that may reach the budget | `services/escalations.py`, `after_spend`, `set_budget`; `services/task_leases.py`, `_admit` (for `acquire`, `pull`, `renew`), `release` | kept (`SPEND_KEEPS`) |
 | an agent's own escalation, for scope or spec | `services/escalations.py`, `escalate` | kept (`WAIT_KEEPS`) |
 | an agent deleting, archiving or restoring the task | `services/tasks.py`, `_set`; trigger `tasks_waiting_guard` | kept (`STEP_KEEPS`) |
 | an agent purging the task with its project or client | `services/taxonomy.py`, `purge_project`, `purge_client`; triggers `tasks_waiting_guard`, `task_tags_waiting_guard` | kept (`STEP_KEEPS`) |
 | an agent moving the task to another project, whose workflow has another threshold | `services/tag_assignment.py`, `set_structural`; trigger `task_tags_waiting_guard` | kept (`HOME_KEEPS`) |
-| any of the agent's moves on a waiting task | migration 0062, the triggers; `services/escalations.py`, `assert_not_waiting` for the readable refusal; `pull` skips the task | refused (`MSTEP_IDLE`) |
+| any of the agent's moves on a waiting task, a take or a renewal included | migration 0062, the triggers; `services/escalations.py`, `assert_not_waiting` for the readable refusal, asked by `task_leases._admit` for every take and renewal; `pull` skips the task | refused (`MSTEP_IDLE`) |
 | a person's send-back or move on a waiting task | `services/tasks.py`, `set_state` | kept (`WAIT_KEEPS`) |
 | a person moving the task to another project, giving a project another workflow, or changing a threshold | `services/workflow.py`, `set_project_workflow`; `services/escalations.py`, `set_threshold` | kept (`HOME_KEEPS`) |
 | the resolution, or a person's move into a state that ends the work | `services/escalations.py`, `resolve`, `resolve_by_move` | kept, and the count starts again (`RES_KEEPS`) |
@@ -251,8 +264,8 @@ started under.
 | operation on a possession | code (2.6, task f17b0650) | `HINV` |
 |---|---|---|
 | a model's take, granted at most what the budget leaves | `services/task_leases.py`, `_admit`; `services/escalations.py`, `seconds_left` | kept (`HSTEP_KEEPS`) |
-| a person's take or renewal, which the budget does not bound | `services/task_leases.py`, `_admit`, `_refuse_past_budget` | kept |
-| a model's renewal, granted within the budget or refused, the possession ended | `services/task_leases.py`, `_refuse_past_budget`; `services/escalations.py`, `renewal_over_budget`, `refuse_renewal` | kept |
+| a person's take or renewal, which the budget does not bound | `services/task_leases.py`, `_admit` | kept |
+| a model's renewal, granted within the budget or refused, the possession ended; none while the task waits (`MMOVE`) | `services/task_leases.py`, `_admit`; `services/escalations.py`, `renewal_over_budget`, `refuse_renewal` | kept |
 | the end of a possession | `release`, `release_on_transition`, `sweep_expired` | kept |
 | any sequence of them | | holds (`HRUN_KEEPS`, `NO_OVERRUN`) |
 

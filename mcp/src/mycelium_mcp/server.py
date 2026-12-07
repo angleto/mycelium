@@ -4070,7 +4070,9 @@ async def task_lease_renew(
     extending what is now somebody else's. A renewal that would hold the
     task past its budget in seconds is refused with
     ``task.lease.budget_spent`` and the ``escalation_id``: your possession
-    has ended and the task waits for a person (``task_escalations``)."""
+    has ended and the task waits for a person (``task_escalations``). On a
+    task already waiting for a person the renewal is refused with
+    ``task.escalated`` and the possession is left as it is: give it back."""
     async with _tenant(token, org_id) as (s, org, user):
         lease = await task_leases_svc.renew(
             s,

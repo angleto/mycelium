@@ -87,12 +87,16 @@ class _Org:
                 s, org_id=self.org, actor_id=self.user, task_id=task_id, worker_id=worker
             )
 
-    async def held_without_a_worker(self, who: dict[str, str], task_id: uuid.UUID) -> None:
-        """A lease ``who``'s credential holds with no worker, as the leases a
-        model took before it had to name one are on record. A model can no
-        longer take one (``task_leases._admit``), so the row is planted: taken
-        by the person, then given the credential and the principal a model's
-        take wrote (``holder_token_id``, ``holder_identity_id``)."""
+    async def handed_in_without_a_worker(self, who: dict[str, str], task_id: uuid.UUID) -> None:
+        """Work ``who``'s credential did with no worker and handed into the
+        checking station, as the possessions a model took before it had to
+        name a worker are on record. A model can no longer take one
+        (``task_leases._admit``) nor hold one (``Holder.holds``), so the
+        record is planted: a lease taken by the person, given the credential
+        and the principal a model's take wrote (``holder_token_id``,
+        ``holder_identity_id``), and handed in. ``who`` cannot hand it in
+        itself any more, and is asserted refused; the person's move ends the
+        possession as a handoff, as the model's did."""
         from sqlalchemy import update
 
         async with self.session(PERSON) as s:  # type: ignore[attr-defined]
@@ -108,6 +112,10 @@ class _Org:
                 .where(TaskLease.task_id == task_id, TaskLease.released_at.is_(None))
                 .values(holder_token_id=token_id, holder_identity_id=identity_id)
             )
+        with pytest.raises(ConflictError) as refused:
+            await self.move(who, task_id, "checking", None)
+        assert refused.value.code == MessageCode.LEASE_HELD_BY_OTHER
+        await self.move(PERSON, task_id, "checking")
 
     async def move(
         self,
@@ -1619,8 +1627,7 @@ async def test_work_without_a_worker_binds_its_principal(_embedder: None) -> Non
     o = await _org()
     task_id = await o.task()
     await o.move(PERSON, task_id, "working")
-    await o.held_without_a_worker(AGENT, task_id)
-    await o.move(AGENT, task_id, "checking", None)
+    await o.handed_in_without_a_worker(AGENT, task_id)
     same_person = await o.worker("same person", REST_AGENT)
     await o.take(REST_AGENT, task_id, same_person)
     with pytest.raises(ConflictError) as exc:

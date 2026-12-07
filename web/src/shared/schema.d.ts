@@ -1453,7 +1453,8 @@ export interface paths {
          *     outlasts it. A renewal that would hold the task past its budget in
          *     seconds is refused, 409 ``task.lease.budget_spent`` with the
          *     ``escalation_id``: the possession has ended and the task waits for a
-         *     person.
+         *     person. On a task already waiting for a person a model's renewal is
+         *     refused, 409 ``task.escalated``, and the possession is left as it is.
          */
         post: operations["renew_lease_tasks__task_id__leases_renew_post"];
         delete?: never;

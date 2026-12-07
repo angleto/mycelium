@@ -69,7 +69,22 @@ datatype sys = SYS num num (num -> bool) bool (num -> num -> bool -> bool) (num 
 --   PVER v      a person sets the verifier (v: it is a person)
 --   MVER v      a model sets it (tasks.set_verifier)
 --   FLAG g      a person rewrites the station flags (workflow editor)
-datatype op = TAKE num | TAKEC num | MSET num num bool | MSETC num | PSET num | PVER bool | MVER bool | FLAG (num -> bool)
+--   PTAKE       a person takes the task from their own session, with no
+--               worker and no token: a lease row neither l nor lc records,
+--               because no model holds it, and the person's work is no
+--               model's (round_author does not read it)
+--   UNDER k j   a model, worker k, works under the lease worker j took:
+--               renews it, takes it again, moves the task as its holder.
+--               Admitted only when j is k (task_leases.Holder.holds
+--               compares the worker), and then it is work of k's own lease
+--               of this round when that lease was taken outside a station
+--   UNDERP c    a model, credential c, works under a person's lease, with a
+--               worker or without one: refused, there is no step. A model
+--               holds only what it took under its own worker
+--               (Holder.holds; fourth verification of task b871a510: an
+--               agent token of the person renewed the person's lease and
+--               worked under it, and no record named it)
+datatype op = TAKE num | TAKEC num | MSET num num bool | MSETC num | PSET num | PVER bool | MVER bool | FLAG (num -> bool) | PTAKE | UNDER num num | UNDERP num
 
 datatype ops = ONIL | OCONS op ops
 
@@ -142,6 +157,9 @@ define STEP : (num -> num -> bool) -> (num -> bool) -> (num -> bool) -> (num -> 
   STEP tr cw en ky cr (PVER v) a b = (SAMEBUT a b /\ VP b = v /\ ST b = ST a)
   STEP tr cw en ky cr (MVER v) a b = ((VP a ==> v) /\ SAMEBUT a b /\ VP b = v /\ ST b = ST a)
   STEP tr cw en ky cr (FLAG g) a b = (SAMEBUT a b /\ VP b = VP a /\ ST b = g)
+  STEP tr cw en ky cr PTAKE a b = (SAMEBUT a b /\ VP b = VP a /\ ST b = ST a /\ HB b = HB a)
+  STEP tr cw en ky cr (UNDER k j) a b = (j = k /\ S b = S a /\ RND b = RND a /\ HB b = HB a /\ VP b = VP a /\ ST b = ST a /\ LS b = LS a /\ LC b = LC a /\ WC b = WC a /\ WK b = (\i:num. WK a i \/ (i = k /\ LS a j (RND a) F)))
+  STEP tr cw en ky cr (UNDERP c) a b = F
 end
 
 -- The records cover the work: whoever worked in this round, under a worker
@@ -308,6 +326,57 @@ proof
   end
 qed
 
+-- Work under a lease is the work of its holder's worker, and only its own.
+theorem UNDER_KEEPS : !tr cw en ky cr k j a b. INV ky a ==> STEP tr cw en ky cr (UNDER k j) a b ==> INV ky b
+proof
+  fix tr cw en ky cr k j a b
+  rewrite STEP, INV_AT
+  assume ha h
+  have hj : j = k by auto from h
+  have h1 : RND b = RND a by auto from h
+  have hl : LS b = LS a by auto from h
+  have hlc : LC b = LC a by auto from h
+  have hwc : WC b = WC a by auto from h
+  have hw : WK b = (\i:num. WK a i \/ (i = k /\ LS a j (RND a) F)) by auto from h
+  have hac : !c. WC a c ==> LC a (ky c) (RND a) F by auto from ha
+  have hak : !i. WK a i ==> LS a i (RND a) F by auto from ha
+  rewrite h1, hl, hw, hlc, hwc, hj
+  split
+  case left:
+    fix i
+    assume hi
+    cases hx from hi
+    case left:
+      apply hak
+      by exact hx
+    case right:
+      have hik : i = k by lra from hx
+      have hk : LS a k (RND a) F by lra from hx
+      rewrite hik
+      by exact hk
+    end
+  case right:
+    by exact hac
+  end
+qed
+
+-- A model works under no lease but its own worker's, and under no
+-- person's.
+theorem UNDER_OWN_ONLY : !tr cw en ky cr k j a b. STEP tr cw en ky cr (UNDER k j) a b ==> j = k
+proof
+  fix tr cw en ky cr k j a b
+  rewrite STEP
+  assume h
+  by auto from h
+qed
+
+theorem NOT_UNDER_A_PERSON : !tr cw en ky cr c a b. ~STEP tr cw en ky cr (UNDERP c) a b
+proof
+  fix tr cw en ky cr c a b
+  rewrite STEP
+  by simp
+qed
+
 -- Every step keeps it, for every configuration.
 theorem STEP_KEEPS : !o tr cw en ky cr a b. INV ky a ==> STEP tr cw en ky cr o a b ==> INV ky b
 proof
@@ -365,6 +434,23 @@ proof
     have hm : SAMEBUT a b by auto from h
     have hk : INV ky a ==> SAMEBUT a b ==> INV ky b by apply SAMEBUT_KEEPS
     by auto from hk, ha, hm
+  case 9:
+    fix tr cw en ky cr a b
+    rewrite STEP
+    assume ha h
+    have hm : SAMEBUT a b by auto from h
+    have hk : INV ky a ==> SAMEBUT a b ==> INV ky b by apply SAMEBUT_KEEPS
+    by auto from hk, ha, hm
+  case 10 k j:
+    fix tr cw en ky cr a b
+    assume ha h
+    have hk : INV ky a ==> STEP tr cw en ky cr (UNDER k j) a b ==> INV ky b by apply UNDER_KEEPS
+    by auto from hk, ha, h
+  case 11 c:
+    fix tr cw en ky cr a b
+    assume ha h
+    have hn : ~STEP tr cw en ky cr (UNDERP c) a b by apply NOT_UNDER_A_PERSON
+    by lra from hn, h
   end
 qed
 

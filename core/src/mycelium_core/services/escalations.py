@@ -80,13 +80,14 @@ async def open_for(session: AsyncSession, *, task_id: uuid.UUID) -> TaskEscalati
 
 async def assert_not_waiting(session: AsyncSession, *, task_id: uuid.UUID) -> None:
     """Refuse a model anything that would take a waiting task out of the
-    person's hands, before it reaches the database: moving it or taking it
-    (``tasks.set_state``, ``task_leases._admit``; ``task_leases.pull`` skips
-    it), deleting, archiving or restoring it (``tasks._set``), or moving it
-    to another project (``tag_assignment.set_structural``).
+    person's hands, before it reaches the database: moving it, taking it or
+    extending a possession of it (``tasks.set_state``,
+    ``task_leases._admit``; ``task_leases.pull`` skips it), deleting,
+    archiving or restoring it (``tasks._set``), or moving it to another
+    project (``tag_assignment.set_structural``).
 
     The rule itself is not here. It is the triggers of migration 0062 on
-    ``tasks`` and ``task_tags``, which refuse every such write whatever door
+    ``tasks``, ``task_tags`` and ``task_leases``, which refuse every such write whatever door
     reached them, cascades included (a purge of the task's project went
     through no door that asked: third verification of task f17b0650), and
     whose refusal is mapped to this same one (``db._refusal_from_trigger``).
