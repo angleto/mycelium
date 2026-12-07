@@ -165,6 +165,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # Dropping the columns waits behind the same readers adding them did.
+    op.execute("SET LOCAL lock_timeout = '10s'")
     op.drop_table(_T)
     op.drop_column("task_leases", "cost_credits")
     op.drop_column("task_leases", "cost_tokens")
