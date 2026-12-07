@@ -131,9 +131,16 @@ async def test_a_task_no_model_may_close_does_not_vanish_from_every_queue_unseen
     except NotFoundError as exc:
         assert exc.code == MessageCode.LEASE_QUEUE_EMPTY
         pulled = False
+    # Adapted in the eighth correction: the person is told by the list of
+    # tasks waiting for them, derived from the moves, not by a row.
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
-        waiting = await escalations_svc.open_for(s, task_id=task_id)
-    assert pulled or waiting is not None, (
+        waiting = task_id in {
+            t.id
+            for t, _, _ in await escalations_svc.waiting_for_a_person(
+                s, org_id=o.org, actor_id=o.user
+            )
+        }
+    assert pulled or waiting, (
         "the task sits in the station, handed to no checker, and the person is not told"
     )
 

@@ -9,7 +9,7 @@ person, and what stops the agents meanwhile.
 
 ``task_escalations``
     One row per time the task came back for a reason (rounds, budget,
-    spec, scope, unattributed): the proposal the agent wrote, what the
+    spec, scope): the proposal the agent wrote, what the
     server measured, who raised it, and the person's resolution. Several
     reasons may be open together, at most one open per task and reason
     (partial unique index), and resolving one leaves the others open.
@@ -38,6 +38,14 @@ person, and what stops the agents meanwhile.
     not a request and is not judged. The services still ask first
     (``escalations.assert_not_waiting``) for the readable refusal; the
     trigger's is mapped to the same one (``db._refusal_from_trigger``).
+
+``task_round_needs_person(task, round)``
+    Whether a model whose principal nobody named worked in the round, so
+    only a person may close it: the one definition the services read
+    (``task_leases.round_needs_person``) and the trigger on ``tasks`` reads.
+    A task in a checking station in such a round is not deleted, archived
+    or soft-deleted by a model: the round would be gone from the person's
+    view without anyone deciding it (eighth verification of task f17b0650).
 
 Revision ID: 0062
 Revises: 0061
@@ -136,7 +144,7 @@ def upgrade() -> None:
             ondelete="SET NULL",
         ),
         sa.CheckConstraint(
-            "reason IN ('rounds', 'budget', 'spec', 'scope', 'unattributed')",
+            "reason IN ('rounds', 'budget', 'spec', 'scope')",
             name=f"ck_{_T}_reason_known",
         ),
         sa.CheckConstraint(
@@ -160,8 +168,10 @@ def upgrade() -> None:
     create_owner_session_policy(op.get_bind(), _T)
     op.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE {_T} TO mycelium_app")
     op.execute(_CALLER_IS_MODEL)
-    # Asked by the triggers, which run as the caller: the app role calls it.
+    op.execute(_ROUND_NEEDS_PERSON)
+    # Asked by the triggers, which run as the caller: the app role calls them.
     op.execute("GRANT EXECUTE ON FUNCTION caller_is_model() TO mycelium_app")
+    op.execute("GRANT EXECUTE ON FUNCTION task_round_needs_person(uuid, integer) TO mycelium_app")
     op.execute(_GUARD_TASKS)
     op.execute(_GUARD_TASK_TAGS)
     op.execute(_GUARD_TASK_LEASES)
@@ -199,11 +209,29 @@ LANGUAGE sql STABLE SET search_path = public, pg_temp AS $fn$
 $fn$
 """
 
+# A round only a person may close: a model's move, not out of a checking
+# station, holding nothing, for a principal nobody named, in this round of
+# the task (``task_leases.round_needs_person`` reads this function). SQL and
+# STABLE, so the planner inlines it where a query asks it per row.
+_ROUND_NEEDS_PERSON = """
+CREATE FUNCTION task_round_needs_person(task uuid, round integer) RETURNS boolean
+LANGUAGE sql STABLE SET search_path = public, pg_temp AS $fn$
+    SELECT EXISTS (
+        SELECT 1 FROM task_moves m
+         WHERE m.task_id = task AND m.work_round = round
+           AND NOT m.from_station
+           AND m.mover_class IN ('agent', 'mediated')
+           AND m.worker_id IS NULL
+           AND NOT m.principal_named)
+$fn$
+"""
+
 # The message carries the escalation's reason after a fixed prefix, which
 # the application reads back into its refusal (``db._refusal_from_trigger``).
-# An ``unattributed`` escalation stops nothing: it tells the person that only
-# they can close the round, and the models may still check the work and send
-# it back (``models.escalation.EscalationReason.stops_models``).
+# A task in a checking station in a round only a person may close is not
+# deleted or archived by a model, though it may move it: the round would
+# leave the person's view (``escalations.waiting_for_a_person``) with nobody
+# having decided it.
 _GUARD_TASKS = """
 CREATE FUNCTION tasks_waiting_guard() RETURNS trigger
 LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
@@ -221,8 +249,16 @@ BEGIN
     END IF;
     SELECT e.reason INTO why
       FROM task_escalations e
-     WHERE e.task_id = OLD.id AND e.resolved_at IS NULL
-       AND e.reason <> 'unattributed';
+     WHERE e.task_id = OLD.id AND e.resolved_at IS NULL;
+    IF why IS NULL
+       AND (TG_OP = 'DELETE'
+            OR (NEW.deleted_at IS NOT NULL AND OLD.deleted_at IS NULL)
+            OR (NEW.is_archived AND NOT OLD.is_archived))
+       AND EXISTS (SELECT 1 FROM workflow_states s
+                    WHERE s.id = OLD.state_id AND s.checks_work)
+       AND task_round_needs_person(OLD.id, OLD.work_round) THEN
+        why := 'round_needs_person';
+    END IF;
     IF why IS NOT NULL THEN
         RAISE EXCEPTION 'task_escalated:%', why USING ERRCODE = 'MW001';
     END IF;
@@ -251,14 +287,12 @@ BEGIN
     IF TG_OP IN ('UPDATE', 'DELETE') THEN
         SELECT e.reason INTO why
           FROM task_escalations e JOIN tags t ON t.id = OLD.tag_id AND t.kind = 'project'
-         WHERE e.task_id = OLD.task_id AND e.resolved_at IS NULL
-       AND e.reason <> 'unattributed';
+         WHERE e.task_id = OLD.task_id AND e.resolved_at IS NULL;
     END IF;
     IF why IS NULL AND TG_OP IN ('INSERT', 'UPDATE') THEN
         SELECT e.reason INTO why
           FROM task_escalations e JOIN tags t ON t.id = NEW.tag_id AND t.kind = 'project'
-         WHERE e.task_id = NEW.task_id AND e.resolved_at IS NULL
-       AND e.reason <> 'unattributed';
+         WHERE e.task_id = NEW.task_id AND e.resolved_at IS NULL;
     END IF;
     IF why IS NOT NULL THEN
         RAISE EXCEPTION 'task_escalated:%', why USING ERRCODE = 'MW001';
@@ -295,8 +329,7 @@ BEGIN
     END IF;
     SELECT e.reason INTO why
       FROM task_escalations e
-     WHERE e.task_id = NEW.task_id AND e.resolved_at IS NULL
-       AND e.reason <> 'unattributed';
+     WHERE e.task_id = NEW.task_id AND e.resolved_at IS NULL;
     IF why IS NOT NULL THEN
         RAISE EXCEPTION 'task_escalated:%', why USING ERRCODE = 'MW001';
     END IF;
@@ -315,6 +348,7 @@ def downgrade() -> None:
     op.execute("DROP FUNCTION task_leases_waiting_guard()")
     op.execute("DROP FUNCTION task_tags_waiting_guard()")
     op.execute("DROP FUNCTION tasks_waiting_guard()")
+    op.execute("DROP FUNCTION task_round_needs_person(uuid, integer)")
     op.execute("DROP FUNCTION caller_is_model()")
     op.drop_table(_T)
     op.drop_constraint(op.f("ck_tasks_budget_not_negative"), "tasks", type_="check")

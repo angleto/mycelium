@@ -146,12 +146,13 @@ async def test_the_count_starts_again_after_the_task_came_back(_embedder: None) 
     assert all(e.resolved_at is not None for e in st.escalations)
 
 
-async def test_a_round_only_a_person_closes_does_not_start_the_count_again(
-    _embedder: None,
-) -> None:
-    """``unattributed`` stops nobody and nobody decides it: raised after a
-    send-back, it leaves the send-back counted (the count starts again at a
-    person's decision on a reason that stops the models)."""
+async def test_a_round_only_a_person_closes_is_no_escalation(_embedder: None) -> None:
+    """A round only a person may close is read from the moves, never stored
+    as an escalation (eighth verification of task f17b0650): the database
+    knows no such reason, so no row can stand for it out of step with the
+    moves, and none restarts the count of send-backs."""
+    from sqlalchemy.exc import IntegrityError
+
     o = await _org()
     await _threshold(o, 3)
     task_id = await o.task()
@@ -159,16 +160,17 @@ async def test_a_round_only_a_person_closes_does_not_start_the_count_again(
     await o.move(PERSON, task_id, "working")
     await _round(o, task_id, author, checker, report=SENT_BACK)
     assert (await _state(o, task_id)).failures == 1
-    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
-        s.add(
-            TaskEscalation(
-                org_id=o.org,
-                task_id=task_id,
-                reason=EscalationReason.unattributed.value,
-                detail={},
-                work_round=0,
+    with pytest.raises(IntegrityError, match="reason_known"):
+        async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+            s.add(
+                TaskEscalation(
+                    org_id=o.org,
+                    task_id=task_id,
+                    reason="unattributed",
+                    detail={},
+                    work_round=0,
+                )
             )
-        )
     assert (await _state(o, task_id)).failures == 1
 
 

@@ -12,7 +12,11 @@ check can say about its authors (sixth verification of tasks b871a510 and
     server acts as it: a CHECK keeps its scope empty and a trigger on
     ``agent_tokens`` refuses it a token, the same line
     ``identities.refuse_workspace_runtime`` holds for every door (seventh
-    verification of task b871a510).
+    verification of task b871a510). Which assistant is the runtime is fixed
+    when the row is written: a trigger refuses any change of the flag, and
+    an insert that sets it for an assistant a token already names (eighth
+    verification: an assistant holding a live token was made the runtime
+    by one UPDATE).
 
 ``agent_runs.principal_identity_id``
     Who a run acts for, fixed when it starts (``agent_runtime.start_run``):
@@ -36,6 +40,16 @@ check can say about its authors (sixth verification of tasks b871a510 and
     changing the workflow (``reconfiguration``), which the rate of escaped
     defects leaves out.
 
+``person_decisions`` and ``person_decision_tasks``
+    A person's decision not to do a set of tasks (``wontfix``), written as
+    an act: who decided, why, which tasks. A model closing one of them as
+    ``wontfix`` cites the decision, where it used to cite a comment whose
+    text named the task (eighth verification of task b871a510). A trigger
+    on each table admits a row only from a session acting as a person, for
+    that person's own identity in the workspace; the application role may
+    insert and read them, never update or delete them.
+
+Revision ID: 0063
 Revision ID: 0063
 Revises: 0062
 Create Date: 2026-12-07
@@ -48,6 +62,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
+
+from mycelium_core.migration_rls import create_owner_session_policy
 
 revision: str = "0063"
 down_revision: str | None = "0062"
@@ -106,6 +122,12 @@ def upgrade() -> None:
         "NOT is_workspace_runtime OR scope = '[]'::jsonb",
     )
     op.execute(_REFUSE_RUNTIME_KEY)
+    op.execute(_RUNTIME_FIXED)
+    op.execute(
+        "CREATE TRIGGER trg_ai_assistants_workspace_runtime_fixed "
+        "BEFORE INSERT OR UPDATE OF is_workspace_runtime ON ai_assistants "
+        "FOR EACH ROW EXECUTE FUNCTION ai_assistants_workspace_runtime_fixed()"
+    )
     op.execute(
         "CREATE TRIGGER trg_agent_tokens_refuse_workspace_runtime "
         "BEFORE INSERT OR UPDATE OF assistant_id ON agent_tokens "
@@ -146,6 +168,160 @@ def upgrade() -> None:
         "FOR EACH ROW WHEN (NEW.state_id IS DISTINCT FROM OLD.state_id) "
         "EXECUTE FUNCTION tasks_record_move()"
     )
+    _create_person_decisions()
+
+
+_ORG_PRED = "org_id = (NULLIF(current_setting('app.current_org'::text, true), ''::text))::uuid"
+_PD = "person_decisions"
+_PDT = "person_decision_tasks"
+
+
+def _create_person_decisions() -> None:
+    op.create_table(
+        _PD,
+        sa.Column("id", PG_UUID(as_uuid=True), nullable=False),
+        sa.Column("org_id", PG_UUID(as_uuid=True), nullable=False),
+        sa.Column("decided_by_identity_id", PG_UUID(as_uuid=True), nullable=True),
+        sa.Column("kind", sa.String(16), nullable=False),
+        sa.Column("reason", sa.Text(), nullable=False),
+        sa.Column(
+            "created_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.text("now()"),
+            nullable=False,
+        ),
+        sa.PrimaryKeyConstraint("id", name=op.f(f"pk_{_PD}")),
+        sa.ForeignKeyConstraint(
+            ["org_id"],
+            ["organizations.id"],
+            name=op.f(f"fk_{_PD}_org_id_organizations"),
+            ondelete="CASCADE",
+        ),
+        sa.ForeignKeyConstraint(
+            ["decided_by_identity_id"],
+            ["identities.id"],
+            name=op.f(f"fk_{_PD}_decided_by_identity_id_identities"),
+            ondelete="SET NULL",
+        ),
+        sa.CheckConstraint("kind IN ('wontfix')", name=op.f(f"ck_{_PD}_kind_known")),
+        sa.CheckConstraint("length(btrim(reason)) > 0", name=op.f(f"ck_{_PD}_reason_given")),
+    )
+    op.create_index(op.f(f"ix_{_PD}_org_id"), _PD, ["org_id"])
+    op.create_table(
+        _PDT,
+        sa.Column("org_id", PG_UUID(as_uuid=True), nullable=False),
+        sa.Column("decision_id", PG_UUID(as_uuid=True), nullable=False),
+        sa.Column("task_id", PG_UUID(as_uuid=True), nullable=False),
+        sa.PrimaryKeyConstraint("decision_id", "task_id", name=op.f(f"pk_{_PDT}")),
+        sa.ForeignKeyConstraint(
+            ["org_id"],
+            ["organizations.id"],
+            name=op.f(f"fk_{_PDT}_org_id_organizations"),
+            ondelete="CASCADE",
+        ),
+        sa.ForeignKeyConstraint(
+            ["decision_id"],
+            ["person_decisions.id"],
+            name=op.f(f"fk_{_PDT}_decision_id_person_decisions"),
+            ondelete="CASCADE",
+        ),
+        sa.ForeignKeyConstraint(
+            ["task_id"], ["tasks.id"], name=op.f(f"fk_{_PDT}_task_id_tasks"), ondelete="CASCADE"
+        ),
+    )
+    op.create_index(op.f(f"ix_{_PDT}_org_id"), _PDT, ["org_id"])
+    op.create_index(op.f(f"ix_{_PDT}_task_id"), _PDT, ["task_id"])
+    # The decision a ``wontfix`` close carried out, kept by its record.
+    op.add_column(
+        "task_verifications",
+        sa.Column("decision_id", PG_UUID(as_uuid=True), nullable=True),
+    )
+    op.create_foreign_key(
+        op.f("fk_task_verifications_decision_id_person_decisions"),
+        "task_verifications",
+        _PD,
+        ["decision_id"],
+        ["id"],
+        ondelete="SET NULL",
+    )
+    for t in (_PD, _PDT):
+        op.execute(f"ALTER TABLE {t} ENABLE ROW LEVEL SECURITY")
+        op.execute(f"ALTER TABLE {t} FORCE ROW LEVEL SECURITY")
+        op.execute(f"CREATE POLICY p_{t} ON {t} USING ({_ORG_PRED}) WITH CHECK ({_ORG_PRED})")
+        create_owner_session_policy(op.get_bind(), t)
+        # Written once and kept: no update, no delete by the application.
+        op.execute(f"GRANT SELECT, INSERT ON TABLE {t} TO mycelium_app")
+    op.execute(_CALLER_IS_PERSON)
+    op.execute("GRANT EXECUTE ON FUNCTION caller_person_identity(uuid) TO mycelium_app")
+    op.execute(_DECISION_BY_A_PERSON)
+    op.execute(_DECISION_TASK_BY_ITS_PERSON)
+    op.execute(
+        f"CREATE TRIGGER trg_{_PD}_by_a_person BEFORE INSERT ON {_PD} "
+        "FOR EACH ROW EXECUTE FUNCTION person_decisions_by_a_person()"
+    )
+    op.execute(
+        f"CREATE TRIGGER trg_{_PDT}_by_its_person BEFORE INSERT ON {_PDT} "
+        "FOR EACH ROW EXECUTE FUNCTION person_decision_tasks_by_its_person()"
+    )
+
+
+# The person a session acts as, in a workspace: their identity there, when
+# the session is a person's own (``human_api`` with no subject, as
+# ``services.caller.classify`` reads it: not the system, not a model, not a
+# person's words turned into calls by one); NULL otherwise.
+_CALLER_IS_PERSON = """
+CREATE FUNCTION caller_person_identity(org uuid) RETURNS uuid
+LANGUAGE sql STABLE SET search_path = public, pg_temp AS $fn$
+    SELECT i.id
+      FROM identities i
+     WHERE i.org_id = org
+       AND i.kind = 'user'
+       AND i.user_id = NULLIF(current_setting('app.current_user', true), '')::uuid
+       AND coalesce(current_setting('app.current_actor_kind', true), '') = 'human_api'
+       AND coalesce(current_setting('app.current_actor_subject', true), '') = ''
+$fn$
+"""
+
+# A decision is the person's who writes it, written now: who decided is the
+# session's own person, whatever the insert names, and when is the
+# transaction's time, so the tasks of the decision can only be added in the
+# transaction that wrote it.
+_DECISION_BY_A_PERSON = """
+CREATE FUNCTION person_decisions_by_a_person() RETURNS trigger
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
+DECLARE
+    me uuid := caller_person_identity(NEW.org_id);
+BEGIN
+    IF me IS NULL OR NEW.decided_by_identity_id IS DISTINCT FROM me THEN
+        RAISE EXCEPTION 'a decision is written by the person who decides'
+            USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    NEW.created_at := now();
+    RETURN NEW;
+END
+$fn$
+"""
+
+# A task joins a decision only from the session of the person who decided,
+# in the transaction that wrote the decision, and from the decision's own
+# workspace: nobody adds a task to a decision a person already made.
+_DECISION_TASK_BY_ITS_PERSON = """
+CREATE FUNCTION person_decision_tasks_by_its_person() RETURNS trigger
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM person_decisions d JOIN tasks t ON t.id = NEW.task_id
+         WHERE d.id = NEW.decision_id
+           AND d.org_id = NEW.org_id AND t.org_id = NEW.org_id
+           AND d.created_at = now()
+           AND d.decided_by_identity_id = caller_person_identity(NEW.org_id)) THEN
+        RAISE EXCEPTION 'a decision''s tasks are written with it, by the person who decides'
+            USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    RETURN NEW;
+END
+$fn$
+"""
 
 
 # A token bound to the workspace runtime would let its bearer act as the
@@ -158,6 +334,33 @@ LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
 BEGIN
     IF EXISTS (SELECT 1 FROM ai_assistants a
                 WHERE a.id = NEW.assistant_id AND a.is_workspace_runtime) THEN
+        RAISE EXCEPTION 'the workspace runtime takes no token'
+            USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+END
+$fn$
+"""
+
+
+# Being the runtime is decided once, at the insert, for an assistant no
+# token names: turning an assistant that holds a credential into the
+# runtime would hand that credential every run of a task bound to no
+# assistant, and turning the runtime into an ordinary assistant would let
+# it be given one. The foreign key of ``agent_tokens`` keeps a token from
+# naming an assistant before its row exists; the insert asks anyway, so the
+# rule does not rest on that key staying immediate.
+_RUNTIME_FIXED = """
+CREATE FUNCTION ai_assistants_workspace_runtime_fixed() RETURNS trigger
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
+BEGIN
+    IF TG_OP = 'UPDATE' THEN
+        IF NEW.is_workspace_runtime IS DISTINCT FROM OLD.is_workspace_runtime THEN
+            RAISE EXCEPTION 'which assistant is the workspace runtime is fixed at its insert'
+                USING ERRCODE = 'check_violation';
+        END IF;
+    ELSIF NEW.is_workspace_runtime
+          AND EXISTS (SELECT 1 FROM agent_tokens t WHERE t.assistant_id = NEW.id) THEN
         RAISE EXCEPTION 'the workspace runtime takes no token'
             USING ERRCODE = 'check_violation';
     END IF;
@@ -212,6 +415,17 @@ $fn$
 
 def downgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '10s'")
+    op.drop_constraint(
+        op.f("fk_task_verifications_decision_id_person_decisions"),
+        "task_verifications",
+        type_="foreignkey",
+    )
+    op.drop_column("task_verifications", "decision_id")
+    op.drop_table(_PDT)
+    op.drop_table(_PD)
+    op.execute("DROP FUNCTION person_decision_tasks_by_its_person()")
+    op.execute("DROP FUNCTION person_decisions_by_a_person()")
+    op.execute("DROP FUNCTION caller_person_identity(uuid)")
     op.execute("DROP TRIGGER trg_tasks_record_move ON tasks")
     op.execute("DROP FUNCTION tasks_record_move()")
     op.drop_constraint(
@@ -228,6 +442,8 @@ def downgrade() -> None:
     op.drop_column("agent_runs", "principal_identity_id")
     op.execute("DROP TRIGGER trg_agent_tokens_refuse_workspace_runtime ON agent_tokens")
     op.execute("DROP FUNCTION agent_tokens_refuse_workspace_runtime()")
+    op.execute("DROP TRIGGER trg_ai_assistants_workspace_runtime_fixed ON ai_assistants")
+    op.execute("DROP FUNCTION ai_assistants_workspace_runtime_fixed()")
     op.drop_constraint(
         op.f("ck_ai_assistants_workspace_runtime_unscoped"), "ai_assistants", type_="check"
     )

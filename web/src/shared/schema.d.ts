@@ -1098,6 +1098,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/tasks/waiting-for-person": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Tasks Waiting For Person
+         * @description Every task of the workspace that waits for a person: those with an
+         *     escalation open, and those in a checking station in a round only a
+         *     person may close. The second is read from the task's moves at every
+         *     call, so it is listed for as long as it is true, whoever moved, edited
+         *     the workflow, or restored the task.
+         */
+        get: operations["tasks_waiting_for_person_tasks_waiting_for_person_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/tasks/decisions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Task Decisions
+         * @description The decisions a person recorded about the task, newest first: the
+         *     id an agent cites to close it as wontfix (decision_id).
+         */
+        get: operations["task_decisions_tasks_decisions_get"];
+        put?: never;
+        /**
+         * Task Decide
+         * @description A person decides about a set of tasks, with the reason: wontfix, they
+         *     are not to be done. An agent checking one of them may then close it as
+         *     wontfix citing this decision's id. A person's act: no agent credential
+         *     reaches it.
+         */
+        post: operations["task_decide_tasks_decisions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/tasks/escalate": {
         parameters: {
             query?: never;
@@ -1134,9 +1186,9 @@ export interface paths {
         put?: never;
         /**
          * Resolve Escalation
-         * @description A person's decision on one reason a task waits for; once no reason
-         *     that stops the agents is open, they may take it again. A person's act:
-         *     no agent credential reaches it.
+         * @description A person's decision on one reason a task waits for; once none is
+         *     open, agents may take it again. A person's act: no agent credential
+         *     reaches it.
          */
         post: operations["resolve_escalation_tasks_escalation_resolve_post"];
         delete?: never;
@@ -10893,8 +10945,16 @@ export interface components {
             commands: {
                 [key: string]: unknown;
             }[];
-            /** Cause */
+            /**
+             * Cause
+             * @description spec, implementation, gate or tool, as the checker classified it; realigned: a change of the task's workflow took it out of the station.
+             */
             cause: string | null;
+            /**
+             * Decision Id
+             * @description The person's decision a wontfix close carried out.
+             */
+            decision_id?: string | null;
             /** Cost Tokens */
             cost_tokens: number | null;
             /** Cost Credits */
@@ -11384,11 +11444,62 @@ export interface components {
              */
             day: string;
         };
+        /** DecideIn */
+        DecideIn: {
+            /**
+             * Kind
+             * @description wontfix: the tasks are not to be done.
+             * @constant
+             */
+            kind: "wontfix";
+            /** Task Ids */
+            task_ids: string[];
+            /**
+             * Reason
+             * @description Why.
+             */
+            reason: string;
+        };
         /**
          * DecisionKind
          * @enum {string}
          */
         DecisionKind: "synthesis_decline" | "synthesis_approve_checked" | "link_proposal_accept" | "link_proposal_reject" | "fact_approve";
+        /** DecisionOut */
+        DecisionOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Kind
+             * @description wontfix: the tasks are not to be done.
+             */
+            kind: string;
+            /**
+             * Reason
+             * @description Why, in the person's words.
+             */
+            reason: string;
+            /** Decided By Identity Id */
+            decided_by_identity_id: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Task Ids */
+            task_ids: string[];
+        };
+        /** DecisionsOut */
+        DecisionsOut: {
+            /**
+             * Decisions
+             * @description Newest first.
+             */
+            decisions: components["schemas"]["DecisionOut"][];
+        };
         /** DependencyCreateIn */
         DependencyCreateIn: {
             /**
@@ -12082,7 +12193,7 @@ export interface components {
             task_id: string;
             /**
              * Reason
-             * @description rounds, budget, spec, scope or unattributed. One escalation per reason; several may be open together. unattributed stops no agent and nobody resolves it: only a person can close the round, and it ends when the task is closed or leaves the checking station.
+             * @description rounds, budget, spec or scope. One escalation per reason; several may be open together, and a person resolves each.
              */
             reason: string;
             /**
@@ -12124,9 +12235,14 @@ export interface components {
             task_id: string;
             /**
              * Waiting
-             * @description An escalation that stops the agents is open (any reason but unattributed): no agent moves or takes the task.
+             * @description An escalation is open: no agent moves or takes the task.
              */
             waiting: boolean;
+            /**
+             * Round Is A Persons
+             * @description The task is in a checking station in a round only a person may close: an agent whose principal nobody named worked in it. Agents may check the work and send it back, not close, delete or archive it. Read from the moves every time, never stored.
+             */
+            round_is_a_persons: boolean;
             /**
              * Escalations
              * @description Newest first.
@@ -12358,9 +12474,14 @@ export interface components {
          *     ``gate``: a gate the work has to pass (tests, types, lint) fails.
          *     ``tool``: the check could not run (an instrument, a service, the
          *     environment), which says nothing about the work.
+         *     ``realigned``: not a checker's: the server's, when a change of the
+         *     task's workflow took it out of a checking station without closing it
+         *     (``tasks.realign_state``). It counts as a send-back, so leaving a
+         *     station that way does not escape the threshold (eighth verification of
+         *     task f17b0650). No checker reports it.
          * @enum {string}
          */
-        FailureCause: "spec" | "implementation" | "gate" | "tool";
+        FailureCause: "spec" | "implementation" | "gate" | "tool" | "realigned";
         /** FeasibleTaskOut */
         FeasibleTaskOut: {
             /**
@@ -19715,8 +19836,8 @@ export interface components {
             worker_id?: string | null;
             /** Duplicate Of */
             duplicate_of?: string | null;
-            /** Decision Comment Id */
-            decision_comment_id?: string | null;
+            /** Decision Id */
+            decision_id?: string | null;
             report?: components["schemas"]["CheckReport"] | null;
             cost?: components["schemas"]["PossessionCost"] | null;
         };
@@ -20174,6 +20295,36 @@ export interface components {
             id: string;
             /** Version */
             version: number;
+        };
+        /** WaitingOut */
+        WaitingOut: {
+            /**
+             * Tasks
+             * @description Most recently changed first.
+             */
+            tasks: components["schemas"]["WaitingTaskOut"][];
+        };
+        /** WaitingTaskOut */
+        WaitingTaskOut: {
+            /**
+             * Task Id
+             * Format: uuid
+             */
+            task_id: string;
+            /** Title */
+            title: string;
+            /**
+             * Reasons
+             * @description The escalations open on it, newest first.
+             */
+            reasons: string[];
+            /**
+             * Round Is A Persons
+             * @description In a checking station in a round only a person may close.
+             */
+            round_is_a_persons: boolean;
+            /** Is Archived */
+            is_archived: boolean;
         };
         /**
          * WatchScope
@@ -22813,6 +22964,116 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EscalationStateOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    tasks_waiting_for_person_tasks_waiting_for_person_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WaitingOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    task_decisions_tasks_decisions_get: {
+        parameters: {
+            query: {
+                task_id: string;
+            };
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DecisionsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    task_decide_tasks_decisions_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DecideIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DecisionOut"];
                 };
             };
             /** @description Validation Error */

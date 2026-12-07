@@ -61,12 +61,18 @@ class FailureCause(enum.StrEnum):
     ``implementation``: the work does not do what the acceptance asks.
     ``gate``: a gate the work has to pass (tests, types, lint) fails.
     ``tool``: the check could not run (an instrument, a service, the
-    environment), which says nothing about the work."""
+    environment), which says nothing about the work.
+    ``realigned``: not a checker's: the server's, when a change of the
+    task's workflow took it out of a checking station without closing it
+    (``tasks.realign_state``). It counts as a send-back, so leaving a
+    station that way does not escape the threshold (eighth verification of
+    task f17b0650). No checker reports it."""
 
     spec = "spec"
     implementation = "implementation"
     gate = "gate"
     tool = "tool"
+    realigned = "realigned"
 
 
 class Verification(UUIDPKMixin, OrgScopedMixin, Base):
@@ -77,7 +83,7 @@ class Verification(UUIDPKMixin, OrgScopedMixin, Base):
             name="outcome_known",
         ),
         CheckConstraint(
-            "cause IS NULL OR cause IN ('spec', 'implementation', 'gate', 'tool')",
+            "cause IS NULL OR cause IN ('spec', 'implementation', 'gate', 'tool', 'realigned')",
             name="cause_known",
         ),
         # A cause is the reason a check failed; a close has none.
@@ -146,6 +152,12 @@ class Verification(UUIDPKMixin, OrgScopedMixin, Base):
         JSONB, nullable=False, server_default=sql_text("'[]'::jsonb")
     )
     cause: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # The person's decision a ``wontfix`` close carried out
+    # (``person_decisions``): the decision is the evidence, so the record
+    # keeps which one (eighth verification of task b871a510).
+    decision_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("person_decisions.id", ondelete="SET NULL"), nullable=True
+    )
 
     # The cost of the check: what the checker reported on its possession of
     # the task, and how long the server saw it held. NULL where there was no

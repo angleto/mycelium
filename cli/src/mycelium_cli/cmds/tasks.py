@@ -481,8 +481,8 @@ def to(
     decision: str | None = typer.Option(
         None,
         "--decision",
-        help="The id of the comment in which a person decided the work will not be "
-        "done, when the state asks for it (wontfix).",
+        help="The id of the decision a person recorded that the work will not be "
+        "done (mycelium task decide wontfix), when the state asks for it (wontfix).",
     ),
     sha: str | None = _SHA_OPTION,
     ran: list[str] | None = _RAN_OPTION,
@@ -500,7 +500,7 @@ def to(
 
     Closing from the checking station as its checker, a state may ask for
     more than the check: ``--duplicate-of`` names the task this one
-    duplicates, ``--decision`` the comment of a person's decision.
+    duplicates, ``--decision`` the decision a person recorded.
 
     Leaving the checking station ends a check, which is recorded: ``--sha``
     the commit checked, ``--ran`` each acceptance command with its exit
@@ -1055,7 +1055,7 @@ def _transition(
         if duplicate_of is not None:
             evidence["duplicate_of"] = _resolve_task(c, duplicate_of)
         if decision is not None:
-            evidence["decision_comment_id"] = decision
+            evidence["decision_id"] = decision
         if target is None:
             available = ", ".join(str(s.get("name")) for s in states)
             raise CLIError(f"no reachable state '{target_name}'. Available: {available}")
@@ -1191,6 +1191,8 @@ def escalation(task_id: str = typer.Argument(..., autocompletion=complete_task_i
         f"{'waiting for a person' if st['waiting'] else 'not waiting'}; "
         f"send-backs {st['failures']} of {st['threshold']}"
     )
+    if st.get("round_is_a_persons"):
+        out().print("  in a checking station in a round only a person may close")
     budget, spent = st["budget"], st["spent"]
     for key in ("tokens", "credits", "seconds"):
         if budget.get(key) is not None:
@@ -1200,6 +1202,68 @@ def escalation(task_id: str = typer.Argument(..., autocompletion=complete_task_i
         out().print(f"{e['raised_at'][:16]}  {e['reason']:<7} {state}")
         if e.get("proposal"):
             out().print(f"    proposal: {e['proposal']}")
+
+
+@app.command()
+def waiting(
+    limit: int = typer.Option(100, "--limit", min=1, max=500, help="At most this many."),
+) -> None:
+    """Every task waiting for a person: an escalation open on it, or a round
+    in a checking station only a person may close."""
+    with client() as c:
+        got = get_json(c.get("/tasks/waiting-for-person", params={"limit": limit}))
+    if json_mode():
+        emit_json(got)
+        return
+    if not got["tasks"]:
+        info("nothing waits for a person.")
+        return
+    for t in got["tasks"]:
+        why = list(t["reasons"])
+        if t["round_is_a_persons"]:
+            why.append("round is a person's to close")
+        archived = " (archived)" if t["is_archived"] else ""
+        out().print(f"{short_id(t['task_id'])}  {_truncate(t['title'], 60)}{archived}")
+        out().print(f"    {', '.join(why)}")
+
+
+@app.command()
+def decide(
+    kind: str = typer.Argument(..., help="wontfix: the tasks are not to be done."),
+    task_ids: list[str] = typer.Argument(..., autocompletion=complete_task_id),
+    message: str = typer.Option(..., "-m", "--message", help="Why: the reason recorded."),
+) -> None:
+    """Record your decision about these tasks, with the reason: wontfix, they
+    are not to be done. An agent checking one of them may then close it as
+    wontfix, citing the decision. A person's act: from an unlocked terminal
+    (mycelium auth unlock), not with an agent token."""
+    with client() as c:
+        full = [_resolve_task(c, t) for t in task_ids]
+        got = get_json(
+            c.post("/tasks/decisions", json={"kind": kind, "task_ids": full, "reason": message})
+        )
+    if json_mode():
+        emit_json(got)
+        return
+    success(f"decision {got['id']} ({kind}) on {len(full)} task(s).")
+
+
+@app.command()
+def decisions(task_id: str = typer.Argument(..., autocompletion=complete_task_id)) -> None:
+    """The decisions a person recorded about the task, newest first: the id
+    an agent cites (``--decision``) to close it as wontfix."""
+    with client() as c:
+        full = _resolve_task(c, task_id)
+        got = get_json(c.get("/tasks/decisions", params={"task_id": full}))
+    if json_mode():
+        emit_json(got)
+        return
+    if not got["decisions"]:
+        info("no decision recorded about this task.")
+        return
+    for d in got["decisions"]:
+        out().print(f"{d['created_at'][:16]}  {d['kind']:<8} {d['id']}")
+        out().print(f"    {d['reason']}")
 
 
 @app.command()

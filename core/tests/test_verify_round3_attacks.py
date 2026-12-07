@@ -19,6 +19,7 @@ from test_task_close_check import (  # type: ignore[import-not-found]
     AGENT,
     PERSON,
     _close,
+    _decide,
     _embedder,
     _in_station_checked_by,
     _org,
@@ -126,7 +127,14 @@ async def test_an_edit_the_person_could_not_see_does_not_make_a_decision(
 
     _, agreed = await asyncio.gather(agent(), person())
     with pytest.raises(DomainError):
-        await _close(o, victim, "wontfix", checker, decision_comment_id=agreed)
+        await _close(o, victim, "wontfix", checker, decision_id=agreed)
+    # Rewritten for the decision as an act (eighth verification): what the
+    # person agreed to, recorded as a decision, lists the tasks the person
+    # chose; the agent's concurrent text adds none to it.
+    other = await o.task()
+    decided = await _decide(o, PERSON, [other], "ok")
+    with pytest.raises(DomainError):
+        await _close(o, victim, "wontfix", checker, decision_id=decided)
 
 
 # ----- f17b0650: every door that deletes a waiting task ---------------------

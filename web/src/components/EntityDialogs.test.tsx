@@ -76,6 +76,7 @@ const OBJECT_ENDPOINTS = new Set([
   '/workspaces/me',
   `/garden/classify/${TASK.id}`,
   '/tasks/escalations',
+  '/tasks/decisions',
 ])
 /** What ``GET /tasks/escalations`` returns for a task that never came back. */
 const NO_ESCALATION = {
@@ -112,7 +113,9 @@ function answerAll(task: unknown = TASK): void {
           ? { id: 'w', name: 'W', settings: {} }
           : url === '/tasks/escalations'
             ? NO_ESCALATION
-            : { tags: [], links: [], maturity: null, signals_used: [] }
+            : url === '/tasks/decisions'
+              ? { decisions: [] }
+              : { tags: [], links: [], maturity: null, signals_used: [] }
       : url === `/tasks/${TASK.id}/states`
         ? [{ id: STATE_ID, name: 'todo', ord: 0, is_terminal: false }]
         : []

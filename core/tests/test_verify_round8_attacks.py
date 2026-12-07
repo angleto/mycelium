@@ -20,10 +20,12 @@ from test_task_close_check import (  # type: ignore[import-not-found]
     _assistant_session,
     _embedder,
     _org,
+    _words_decide_nothing,
 )
 from test_verify_round6_attacks import _run_moves_into_station  # type: ignore[import-not-found]
 
 from mycelium_core.errors import ConflictError, DomainError
+from mycelium_core.i18n import MessageCode
 from mycelium_core.models.escalation import EscalationReason, TaskEscalation
 from mycelium_core.models.project_profile import ProjectProfile
 from mycelium_core.services import escalations as escalations_svc
@@ -43,23 +45,24 @@ __all__ = ["_embedder"]
     [
         # A footnote definition on the continuation of an ordered list item
         # whose content starts at column 4 ("10. "): indented four spaces.
-        "10. we keep it[^n]\n\n    [^n]: drop it @6d9f2128\n",
+        "10. we keep it[^n]\n\n    [^n]: drop it @{code}\n",
         # The same under a nested bullet item (content at column 4).
-        "- a\n  - we keep it[^n]\n\n    [^n]: drop it @6d9f2128\n",
+        "- a\n  - we keep it[^n]\n\n    [^n]: drop it @{code}\n",
     ],
     ids=["ordered-item-10", "nested-bullet"],
 )
-def test_a_footnote_inside_a_list_item_is_never_the_persons_decision(body: str) -> None:
+async def test_a_footnote_inside_a_list_item_is_never_the_persons_decision(
+    _embedder: None, body: str
+) -> None:
     """The seventh correction: "every footnote definition is left out of the
-    decision check, quoted or not: the server fails closed even where the web
-    is more permissive". Measured on d09b5985: remark-gfm (web/node_modules,
-    react-markdown as components/Markdown.tsx uses it) renders both bodies
-    with ``drop it @6d9f2128`` in the Footnotes section, and the server's own
-    parser (``md_anchor.parse_rendered``) yields footnote tokens for them too.
-    ``footnote_definition_lines`` misses a definition indented four spaces
-    as a list item's continuation, so ``_own_words`` keeps the ``@``."""
-    own = leases_svc._own_words(body)
-    assert "@6d9f2128" not in own, own
+    decision check, quoted or not". Measured on d09b5985: remark-gfm renders
+    both bodies with ``drop it @code`` in the Footnotes section, and the
+    server's reading of the comment kept the ``@``. Rewritten for the
+    decision as an act (eighth correction, comment 30edb764): no text is
+    read; a comment with this body, or a person's decision about another
+    task with it as its reason, closes nothing, and no model decides."""
+    o = await _org()
+    await _words_decide_nothing(o, body)
 
 
 # ----- one escalation per reason under concurrency ---------------------------
@@ -200,15 +203,19 @@ async def test_an_agent_loop_through_another_project_still_comes_back_to_the_per
             refused = True
             break
         # The author brings it home (initial state of the default workflow).
-        async with o.session(AGENT) as s:  # type: ignore[attr-defined]
-            await tasks_svc.attach_tag(
-                s, org_id=o.org, actor_id=o.user, task_id=task_id, tag_id=home.id
-            )
+        # Adapted in the eighth correction: once the task waits for the
+        # person, no model moves it, so the loop ends here too.
+        try:
+            async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+                await tasks_svc.attach_tag(
+                    s, org_id=o.org, actor_id=o.user, task_id=task_id, tag_id=home.id
+                )
+        except ConflictError as exc:
+            assert exc.code == MessageCode.TASK_ESCALATED
+            break
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
         state = await escalations_svc.state_of(s, org_id=o.org, actor_id=o.user, task_id=task_id)
-    waiting = any(
-        e.resolved_at is None and EscalationReason(e.reason).stops_models for e in state.escalations
-    )
+    waiting = any(e.resolved_at is None for e in state.escalations)
     assert refused or waiting, (
         f"four rounds out of the station by a model, none counted "
         f"(failures={state.failures} of {state.threshold}), and the person was asked nothing"
@@ -231,9 +238,10 @@ async def test_a_model_does_not_hide_a_round_only_a_person_closes(
     o = await _org()
     task_id = await o.task()
     await _run_moves_into_station(o, task_id, None)
+    # Adapted in the eighth correction: the round is shown by the derived
+    # view, not by an ``unattributed`` row.
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
-        esc = await escalations_svc.open_for(s, task_id=task_id)
-    assert esc is not None and esc.reason == EscalationReason.unattributed.value
+        assert await escalations_svc.round_is_a_persons(s, task_id=task_id)
     bot, _ = await _assistant_session(o, "bot")
     hidden = True
     try:
@@ -344,10 +352,17 @@ async def test_a_restored_task_in_a_round_only_a_person_closes_is_in_front_of_th
         needs_person = (
             await s.execute(select(leases_svc.round_needs_person()).where(Task.id == task_id))
         ).scalar_one()
-        esc = await escalations_svc.open_for(s, task_id=task_id)
+        # Adapted in the eighth correction: what is in front of the person is
+        # the list of tasks waiting for them, derived from the moves.
+        shown = task_id in {
+            t.id
+            for t, _, _ in await escalations_svc.waiting_for_a_person(
+                s, org_id=o.org, actor_id=o.user
+            )
+        }
     assert needs_person, "precondition: the round still needs a person"
-    assert esc is not None and esc.reason == EscalationReason.unattributed.value, (
-        "a restored task sits in a station in a round only a person closes, and nothing is open"
+    assert shown, (
+        "a restored task sits in a station in a round only a person closes, and nothing shows it"
     )
 
 

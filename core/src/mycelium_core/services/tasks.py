@@ -31,6 +31,7 @@ from mycelium_core.models.task_collaborator import TaskCollaborator
 from mycelium_core.models.task_lease import LeaseRelease
 from mycelium_core.models.task_tag import TaskTag
 from mycelium_core.models.user import User
+from mycelium_core.models.verification import FailureCause, VerificationOutcome
 from mycelium_core.models.workflow import CloseEvidence, WorkflowState
 from mycelium_core.services import agent_workers as workers_svc
 from mycelium_core.services import annotations as _annotations
@@ -1456,7 +1457,7 @@ async def set_state(
     state_id: uuid.UUID,
     worker_id: uuid.UUID | None = None,
     duplicate_of: uuid.UUID | None = None,
-    decision_comment_id: uuid.UUID | None = None,
+    decision_id: uuid.UUID | None = None,
     report: _verifications.CheckReport | None = None,
     cost: _verifications.PossessionCost | None = None,
     _lease_checked: bool = False,
@@ -1486,7 +1487,7 @@ async def set_state(
     that point, so checking for one would be checking the state of the
     world before the call the caller is inside.
 
-    ``duplicate_of`` and ``decision_comment_id`` are what a move into a
+    ``duplicate_of`` and ``decision_id`` are what a move into a
     closing state names beyond the check, when the state asks for it
     (``workflow_states.close_evidence``, checked by
     ``task_leases.assert_may_close``). Named on any other move they are
@@ -1539,7 +1540,7 @@ async def set_state(
     was_terminal, was_closing, from_station, _ = flags.get(old_state_id, none)
     now_terminal, closes_work, into_station, evidence = flags.get(state_id, none)
     closing = closes_work and old_state_id != state_id
-    if not closing and (duplicate_of is not None or decision_comment_id is not None):
+    if not closing and (duplicate_of is not None or decision_id is not None):
         raise DomainError(MessageCode.TASK_CLOSE_EVIDENCE_INVALID, reason="not_a_close")
     # A check ends when the task leaves a station for a state that is not
     # one, closing the work or sending it back; a move into a final state
@@ -1580,7 +1581,7 @@ async def set_state(
             into_state_id=state_id,
             worker_id=worker_id,
             duplicate_of=duplicate_of,
-            decision_comment_id=decision_comment_id,
+            decision_id=decision_id,
         )
         if closing
         else None
@@ -1662,6 +1663,13 @@ async def set_state(
             # this move took away is not what the check cost.
             lease=ended_lease if released in (LeaseRelease.done, LeaseRelease.handoff) else None,
             report=checked,
+            # The decision the close cited, as ``assert_may_close`` checked
+            # it: what a person's move names is checked too.
+            decision_id=(
+                uuid.UUID(check["decision_id"])
+                if check is not None and check.get("decision_id")
+                else None
+            ),
         )
         if outcome is not None and checked is not None
         else None
@@ -1679,13 +1687,6 @@ async def set_state(
         if verification is not None
         else None
     )
-    if old_state_id != state_id:
-        # Open while the task sits in a station in a round only a person
-        # closes, ended when it leaves (``escalations.sync_unattributed``).
-        unattributed = await _escalations.sync_unattributed(
-            session, org_id=org_id, actor_id=actor_id, task_id=task_id
-        )
-        escalation = escalation or unattributed
     if old_state_id != state_id and (now_terminal or closes_work):
         await _escalations.resolve_by_move(
             session,
@@ -1809,6 +1810,13 @@ async def realign_state(
     ``cause`` says in the audit row what caused it. Like any change of
     state it ends a possession, since a lease is held for one state: the
     holder did not hand anything on, so the release is ``preempted``.
+
+    Taking the task out of a checking station without closing it is a
+    send-back, whoever caused it: it is recorded as a check with outcome
+    ``todo`` and cause ``realigned`` and counted toward the workflow's
+    threshold (``escalations.after_check``). A model moving a task to a
+    project whose workflow has no station and back sent the work round
+    without any check counting it (eighth verification of task f17b0650).
     """
     task = await get_task(session, org_id=org_id, task_id=task_id, include_deleted=True)
     # Read now: the writes below expire the ORM copy.
@@ -1834,6 +1842,15 @@ async def realign_state(
         was_ending=old.is_terminal or old.closes_work,
         now_ending=target.is_terminal or target.closes_work,
     )
+    caller = await caller_svc.current(session)
+    # Out of a station is never into a state that closes work: the
+    # counterpart of a state that does not close work does not either
+    # (``workflow.counterpart_state``).
+    leaves_station = old.checks_work and not target.checks_work
+    # Whose work it was, read before the move clears the handoff.
+    authors = (
+        await _verifications.round_authors(session, task_id=task_id) if leaves_station else None
+    )
     # A change of state like any other, whoever caused it: recorded with its
     # mover by the database, for the authors of the round
     # (``task_leases.round_author``).
@@ -1852,6 +1869,34 @@ async def realign_state(
         },
     )
     _task_search.mark_task_dirty(session, task_id)
+    if leaves_station:
+        sent_back = await _verifications.record(
+            session,
+            org_id=org_id,
+            task_id=task_id,
+            work_round=round_before,
+            outcome=VerificationOutcome.todo,
+            from_state_id=old.id,
+            into_state_id=target.id,
+            caller=caller,
+            checker_identity_id=await workers_svc.caller_identity(
+                session, org_id=org_id, actor_id=actor_id, token_id=caller.token_id
+            ),
+            worker_id=None,
+            authors=authors,
+            lease=None,
+            report=_verifications.CheckReport(cause=FailureCause.realigned),
+        )
+        await _escalations.after_check(
+            session,
+            org_id=org_id,
+            actor_id=actor_id,
+            task_id=task_id,
+            verification=sent_back,
+            proposal=None,
+            worker_id=None,
+            workflow_id=old.workflow_id,
+        )
     # A reopen is recorded whoever caused it: the work a check closed came
     # back, and the record of that check says so (second verification of
     # task 17559804). Caused by a person or the system changing the
@@ -1860,7 +1905,6 @@ async def realign_state(
     # model, it is a reopen like any other (sixth verification).
     reopened = None
     if reopening:
-        caller = await caller_svc.current(session)
         reopened = await _verifications.mark_reopened(
             session,
             task_id=task_id,
@@ -1874,7 +1918,6 @@ async def realign_state(
                 else _verifications.ReopenCause.reconfiguration
             ),
         )
-    await _escalations.sync_unattributed(session, org_id=org_id, actor_id=actor_id, task_id=task_id)
     await audit.log(
         session,
         org_id=org_id,

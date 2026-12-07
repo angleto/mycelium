@@ -2069,7 +2069,7 @@ async def set_task_state(
     state_id: str,
     worker_id: str | None = None,
     duplicate_of: str | None = None,
-    decision_comment_id: str | None = None,
+    decision_id: str | None = None,
     report: dict[str, Any] | None = None,
     cost: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -2093,8 +2093,9 @@ async def set_task_state(
     work goes to the checking station instead; ``task.close_requires_check``
     says what is missing. The state may ask for more (``close_evidence`` on
     ``workflow_states``): ``duplicate_of`` names the task this one
-    duplicates; ``decision_comment_id`` cites the comment in which a person
-    decided the work will not be done. The person closes directly.
+    duplicates; ``decision_id`` cites the decision a person recorded that the
+    work will not be done (``task_decisions`` lists those about a task; only a
+    person records one). The person closes directly.
 
     Moving a task OUT of the checking station ends your check, and it is
     recorded. Pass ``report``: {sha: the commit you checked, commands:
@@ -2126,7 +2127,7 @@ async def set_task_state(
             # that ran, so no MCP caller could move a task at all.
             worker_id=(uuid.UUID(worker_id) if worker_id else None),
             duplicate_of=(uuid.UUID(duplicate_of) if duplicate_of else None),
-            decision_comment_id=(uuid.UUID(decision_comment_id) if decision_comment_id else None),
+            decision_id=(uuid.UUID(decision_id) if decision_id else None),
             report=verifications_svc.parse(verifications_svc.CheckReport, report),
             cost=verifications_svc.parse(verifications_svc.PossessionCost, cost),
         )

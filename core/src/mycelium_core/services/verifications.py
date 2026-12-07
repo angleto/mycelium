@@ -186,6 +186,8 @@ def check_report(
     naming one is refused, and an agent sending work back names one: the
     failures it classifies are what the measure and the escalation read."""
     got = report if report is not None else CheckReport()
+    if got.cause is FailureCause.realigned:
+        raise _refuse("cause_is_the_servers")
     if got.cause is not None and outcome in CLOSING_OUTCOMES:
         raise _refuse("cause_on_close")
     if got.cause is None and outcome is VerificationOutcome.todo and caller.is_model:
@@ -208,6 +210,7 @@ async def record(
     authors: list[Author] | None,
     lease: TaskLease | None,
     report: CheckReport,
+    decision_id: uuid.UUID | None = None,
 ) -> Verification:
     """Write the record of one check. ``lease`` is the checker's own
     possession the move ended, where there was one: its reported cost and
@@ -240,6 +243,7 @@ async def record(
         sha=report.sha,
         commands=[c.model_dump() for c in report.commands],
         cause=report.cause.value if report.cause is not None else None,
+        decision_id=decision_id,
         cost_tokens=lease.cost_tokens if lease is not None else None,
         cost_credits=lease.cost_credits if lease is not None else None,
         held_seconds=held,

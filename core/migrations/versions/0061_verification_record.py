@@ -145,7 +145,7 @@ def upgrade() -> None:
             name=f"ck_{_T}_outcome_known",
         ),
         sa.CheckConstraint(
-            "cause IS NULL OR cause IN ('spec', 'implementation', 'gate', 'tool')",
+            "cause IS NULL OR cause IN ('spec', 'implementation', 'gate', 'tool', 'realigned')",
             name=f"ck_{_T}_cause_known",
         ),
         sa.CheckConstraint(

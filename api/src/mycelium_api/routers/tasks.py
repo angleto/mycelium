@@ -126,6 +126,16 @@ bind_route(router, "GET", "/escape-rates", "tasks.escape_rates", name="check_esc
 # agent's escalation, a person's resolution and budget, and a workflow's
 # threshold of send-backs. MCP tools of the same names.
 bind_route(router, "GET", "/escalations", "tasks.escalations", name="task_escalations")
+bind_route(
+    router,
+    "GET",
+    "/waiting-for-person",
+    "tasks.waiting_for_person",
+    name="tasks_waiting_for_person",
+)
+# A person's decision about tasks (migration 0063, docs/adr/0102).
+bind_route(router, "POST", "/decisions", "tasks.decide", name="task_decide")
+bind_route(router, "GET", "/decisions", "tasks.decisions", name="task_decisions")
 bind_route(router, "POST", "/escalate", "tasks.escalate", name="escalate_task")
 bind_route(
     router, "POST", "/escalation/resolve", "tasks.resolve_escalation", name="resolve_escalation"
@@ -1264,7 +1274,7 @@ async def set_state(
         state_id=body.state_id,
         worker_id=body.worker_id,
         duplicate_of=body.duplicate_of,
-        decision_comment_id=body.decision_comment_id,
+        decision_id=body.decision_id,
         report=body.report,
         cost=body.cost,
     )

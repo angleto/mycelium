@@ -69,7 +69,9 @@ function answerAll(): void {
                       budget: { tokens: null, credits: null, seconds: null },
                       spent: { tokens: null, credits: null, seconds: null },
                     }
-                  : []
+                  : path === '/tasks/decisions'
+                    ? { decisions: [] }
+                    : []
     return new Response(JSON.stringify(body), {
       status: 200,
       headers: { 'content-type': 'application/json' },

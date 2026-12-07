@@ -46,7 +46,13 @@ class CheckOut(BaseModel):
     )
     sha: str | None
     commands: list[dict[str, Any]]
-    cause: str | None
+    cause: str | None = Field(
+        description="spec, implementation, gate or tool, as the checker classified it; "
+        "realigned: a change of the task's workflow took it out of the station."
+    )
+    decision_id: uuid.UUID | None = Field(
+        default=None, description="The person's decision a wontfix close carried out."
+    )
     cost_tokens: int | None
     cost_credits: Decimal | None
     held_seconds: int | None

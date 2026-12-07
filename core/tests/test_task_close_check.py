@@ -1378,7 +1378,7 @@ async def _close(
     worker: uuid.UUID,
     *,
     duplicate_of: uuid.UUID | None = None,
-    decision_comment_id: uuid.UUID | None = None,
+    decision_id: uuid.UUID | None = None,
 ) -> None:
     version = await o.version(task_id)
     async with o.session(AGENT) as s:  # type: ignore[attr-defined]
@@ -1391,8 +1391,49 @@ async def _close(
             state_id=o.states[state],
             worker_id=worker,
             duplicate_of=duplicate_of,
-            decision_comment_id=decision_comment_id,
+            decision_id=decision_id,
         )
+
+
+async def _decide(
+    o: _Org, who: dict[str, str], task_ids: list[uuid.UUID], reason: str = "not worth doing"
+) -> uuid.UUID:
+    """A decision that the tasks are not to be done, recorded in ``who``'s
+    session (``person_decisions.decide``)."""
+    from mycelium_core.models.person_decision import DecisionKind
+    from mycelium_core.services import person_decisions as decisions_svc
+
+    async with o.session(who) as s:  # type: ignore[attr-defined]
+        return (
+            await decisions_svc.decide(
+                s,
+                org_id=o.org,
+                actor_id=o.user,
+                kind=DecisionKind.wontfix,
+                task_ids=task_ids,
+                reason=reason,
+            )
+        ).row.id
+
+
+async def _words_decide_nothing(o: _Org, body: str) -> None:
+    """Text is never a decision (eighth verification of task b871a510): a
+    person's comment and a person's decision about another task, both with
+    ``body`` (``{code}`` is the victim's code), do not let a model close the
+    victim as wontfix, and the model cannot record a decision of its own."""
+    from mycelium_core.errors import ForbiddenError
+
+    victim, other = await o.task(), await o.task()
+    checker = await _in_station_checked_by(o, victim)
+    text = body.format(code=victim.hex[:8])
+    comment = await _comment(o, PERSON, other, text)
+    decision = await _decide(o, PERSON, [other], text)
+    for cited, why in ((comment, "decision_not_found"), (decision, "decision_not_about_the_task")):
+        with pytest.raises(DomainError) as exc:
+            await _close(o, victim, "wontfix", checker, decision_id=cited)
+        assert exc.value.params == {"reason": why}, text
+    with pytest.raises(ForbiddenError):
+        await _decide(o, AGENT, [victim], text)
 
 
 async def test_a_person_as_verifier_keeps_the_close_for_the_person(_embedder: None) -> None:
@@ -1479,35 +1520,59 @@ async def test_naming_what_the_state_does_not_ask_for_is_refused(_embedder: None
     with pytest.raises(DomainError) as exc:
         await _close(o, task_id, "closed", checker, duplicate_of=other)
     assert exc.value.params == {"reason": "duplicate_of_not_asked"}
-    by_person = await _comment(o, PERSON, task_id, "a decision nobody asked for")
+    by_person = await _decide(o, PERSON, [task_id], "a decision nobody asked for")
     with pytest.raises(DomainError) as exc:
-        await _close(o, task_id, "duplicate", checker, decision_comment_id=by_person)
+        await _close(o, task_id, "duplicate", checker, decision_id=by_person)
     assert exc.value.params == {"reason": "decision_not_asked"}
     with pytest.raises(DomainError) as exc:
         await _close(o, task_id, "working", checker, duplicate_of=other)
     assert exc.value.params == {"reason": "not_a_close"}
 
 
-async def test_wontfix_needs_a_decision_a_person_wrote(_embedder: None) -> None:
+async def test_wontfix_needs_a_decision_a_person_recorded(_embedder: None) -> None:
     """Abandoning the whole scope is the person's to decide: the checker
-    cites the comment in which they did. A comment the agent wrote, even
-    under the person's account, is not one."""
+    cites the decision the person recorded. A model recording one, even
+    under the person's account, is refused, by the service and by the
+    database; a comment is no decision at all (eighth verification of
+    b871a510: the decision is an act, not a text)."""
+    from sqlalchemy import text
+    from sqlalchemy.exc import DBAPIError
+
+    from mycelium_core.errors import ForbiddenError
+
     o = await _org()
     task_id = await o.task()
     checker = await _in_station_checked_by(o, task_id)
     with pytest.raises(ConflictError) as exc:
         await o.move(AGENT, task_id, "wontfix", checker)
     assert exc.value.params == {"missing": "person_decision"}
-    by_agent = await _comment(o, AGENT, task_id, "not worth doing")
+    for model in (AGENT, REST_AGENT, {"actor_kind": "human_telegram"}):
+        with pytest.raises(ForbiddenError) as forbidden:
+            await _decide(o, model, [task_id])
+        assert forbidden.value.code == MessageCode.PERSON_DECISION_PERSON_ONLY
+    person = await _person_identity(o)
+    # Past the service: the database admits a decision only from a session
+    # acting as the person it names.
+    for model in (AGENT, REST_AGENT, {"actor_kind": "human_telegram"}):
+        with pytest.raises(DBAPIError, match="written by the person who decides"):
+            async with o.session(model) as s:  # type: ignore[attr-defined]
+                await s.execute(
+                    text(
+                        "INSERT INTO person_decisions (id, org_id, decided_by_identity_id, kind, "
+                        "reason) VALUES (gen_random_uuid(), :o, :p, 'wontfix', 'drop')"
+                    ),
+                    {"o": o.org, "p": person},
+                )
+    by_comment = await _comment(o, PERSON, task_id, "drop it, the new design supersedes it")
     with pytest.raises(DomainError) as derr:
-        await _close(o, task_id, "wontfix", checker, decision_comment_id=by_agent)
+        await _close(o, task_id, "wontfix", checker, decision_id=by_comment)
     assert derr.value.code == MessageCode.TASK_CLOSE_EVIDENCE_INVALID
-    assert derr.value.params == {"reason": "written_through_an_agent"}
-    by_person = await _comment(o, PERSON, task_id, "drop it, the new design supersedes it")
-    await _close(o, task_id, "wontfix", checker, decision_comment_id=by_person)
+    assert derr.value.params == {"reason": "decision_not_found"}
+    decided = await _decide(o, PERSON, [task_id], "the new design supersedes it")
+    await _close(o, task_id, "wontfix", checker, decision_id=decided)
     check = (await _last_move(o, task_id)).diff["check"]
-    assert check["decision_comment_id"] == str(by_person)
-    assert check["decided_by_identity_id"] == str(await _person_identity(o))
+    assert check["decision_id"] == str(decided)
+    assert check["decided_by_identity_id"] == str(person)
 
 
 async def test_a_person_closes_as_wontfix_freely(_embedder: None) -> None:
@@ -1654,80 +1719,53 @@ async def test_work_without_a_worker_binds_its_principal(_embedder: None) -> Non
 # ----- a decision is about the task it closes (verification of b871a510) --
 
 
-async def test_a_decision_elsewhere_counts_when_it_names_the_task_with_at(
+async def test_a_decision_counts_for_the_tasks_it_lists_and_no_other(
     _embedder: None,
 ) -> None:
-    """The two ways a person's comment is about the task: on the task
-    (test_wontfix_needs_a_decision_a_person_wrote), or naming it with ``@``
-    in its own text, written anywhere. Its code written bare is not naming
-    it, and neither is a note the comment is on, whatever the note says:
-    the comment does not record what the person read (third verification
-    of b871a510)."""
+    """Which tasks a decision is about is the list the person submitted:
+    one decision closes every task it lists (the route of a set of
+    closes), and none it does not, whatever its reason says. A decision of
+    another workspace is not found; nobody adds a task to a decision after
+    it was recorded, the person included (third to seventh verifications
+    of b871a510 read the task from a comment's text, and each found a way
+    to name one the person had not decided about)."""
+    from sqlalchemy import text
+    from sqlalchemy.exc import DBAPIError
+
     o = await _org()
-    elsewhere = await o.task()
-
-    named = await o.task()
-    checker = await _in_station_checked_by(o, named)
-    bare = await _comment(o, PERSON, elsewhere, f"drop {named.hex[:8]}, not needed")
+    listed, also, unlisted = await o.task(), await o.task(), await o.task()
+    decided = await _decide(o, PERSON, [listed, also], f"drop @{unlisted.hex[:8]} too")
+    for task_id in (listed, also):
+        checker = await _in_station_checked_by(o, task_id)
+        await _close(o, task_id, "wontfix", checker, decision_id=decided)
+    checker = await _in_station_checked_by(o, unlisted)
     with pytest.raises(DomainError) as exc:
-        await _close(o, named, "wontfix", checker, decision_comment_id=bare)
+        await _close(o, unlisted, "wontfix", checker, decision_id=decided)
     assert exc.value.params == {"reason": "decision_not_about_the_task"}
-    at = await _comment(o, PERSON, elsewhere, f"drop @{named.hex[:8]}, not needed")
-    await _close(o, named, "wontfix", checker, decision_comment_id=at)
+    for who in (PERSON, AGENT):
+        with pytest.raises(DBAPIError, match="written with it"):
+            async with o.session(who) as s:  # type: ignore[attr-defined]
+                await s.execute(
+                    text(
+                        "INSERT INTO person_decision_tasks (org_id, decision_id, task_id) "
+                        "VALUES (:o, :d, :t)"
+                    ),
+                    {"o": o.org, "d": decided, "t": unlisted},
+                )
+    # Nor is it rewritten: the application may not update or delete it.
+    for sql in (
+        "UPDATE person_decisions SET reason = 'keep it' WHERE id = :d",
+        "DELETE FROM person_decision_tasks WHERE decision_id = :d",
+    ):
+        with pytest.raises(DBAPIError, match="permission denied"):
+            async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+                await s.execute(text(sql), {"d": decided})
 
-    in_note = await o.task()
-    checker = await _in_station_checked_by(o, in_note)
-    on_note = await _comment_on_a_note(o, f"plan: @{in_note.hex[:8]} goes", "agreed, drop it")
+    other = await _org()
+    foreign = await _decide(other, PERSON, [await other.task()])
     with pytest.raises(DomainError) as exc:
-        await _close(o, in_note, "wontfix", checker, decision_comment_id=on_note)
-    assert exc.value.params == {"reason": "decision_not_about_the_task"}
-    naming = await _comment_on_a_note(o, "plan: tidy", f"agreed, drop @{in_note.hex[:8]}")
-    await _close(o, in_note, "wontfix", checker, decision_comment_id=naming)
-
-
-async def test_a_task_named_in_a_quote_is_not_the_persons_decision(_embedder: None) -> None:
-    """A quote in a comment is somebody else's words, most often the agent's
-    question the person answers: an ``@`` in it does not make the comment a
-    decision about that task, neither on a line that opens with ``>`` nor on
-    a line that continues the quoted paragraph, which a reader sees inside
-    the quote. The person's own ``@`` after the quote does (fourth
-    verification of b871a510)."""
-    o = await _org()
-    elsewhere = await o.task()
-    task_id = await o.task()
-    checker = await _in_station_checked_by(o, task_id)
-    code = task_id.hex[:8]
-    for body in (
-        f"> Shall I drop @{code}?\n\nNot yet.",
-        f"  > Shall I drop\n@{code} now?\n\nNot yet.",
-        f"- > Shall I drop @{code}?\n- not yet",
-        f"> > Shall I drop @{code}?\n> no idea\n\nNot yet.",
-        # A quote in a footnote, as the web renders it (GFM).
-        f"Not yet.[^1]\n\n[^1]: > Shall I drop @{code}?",
-        # A footnote, referenced or not, whatever its label's case, its
-        # paragraph continued lazily, inside a list item: never the decision.
-        f"Drop it.[^1]\n\n[^1]: Decided: @{code} goes.",
-        f"Not yet.\n\n[^note]: @{code} perhaps",
-        f"Not yet.[^A]\n\n[^a]: maybe\n@{code} later",
-        f"- [^x]: drop @{code}\n\nNot yet.",
-    ):
-        quoted = await _comment(o, PERSON, elsewhere, body)
-        with pytest.raises(DomainError) as exc:
-            await _close(o, task_id, "wontfix", checker, decision_comment_id=quoted)
-        assert exc.value.params == {"reason": "decision_not_about_the_task"}, body
-    for n, template in enumerate(
-        (
-            "> Shall I drop it?\n\nYes, drop @{code}.",
-            "> Shall I drop it?\n- yes, drop @{code}",
-            "> Shall I drop it?\n# Drop @{code}",
-            "Not yet.[^1]\n\n[^1]: Decided in the meeting.\n\nSo: drop @{code}.",
-        )
-    ):
-        if n:
-            task_id = await o.task()
-            checker = await _in_station_checked_by(o, task_id)
-        own = await _comment(o, PERSON, elsewhere, template.format(code=task_id.hex[:8]))
-        await _close(o, task_id, "wontfix", checker, decision_comment_id=own)
+        await _close(o, unlisted, "wontfix", checker, decision_id=foreign)
+    assert exc.value.params == {"reason": "decision_not_found"}
 
 
 async def _run_moves(o: _Org, task_id: uuid.UUID, state: str, principal: uuid.UUID | None) -> None:
@@ -1780,7 +1818,6 @@ async def test_a_move_a_model_made_holding_nothing_makes_its_principal_an_author
     told (sixth verification of task b871a510)."""
     from sqlalchemy import update
 
-    from mycelium_core.models.escalation import EscalationReason
     from mycelium_core.models.identity import Identity
     from mycelium_core.models.task import Task
     from mycelium_core.services import escalations as escalations_svc
@@ -1826,8 +1863,9 @@ async def test_a_move_a_model_made_holding_nothing_makes_its_principal_an_author
     await o.move(PERSON, unnamed, "working")
     await _run_moves(o, unnamed, "checking", None)
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
-        esc = await escalations_svc.open_for(s, task_id=unnamed)
-    assert esc is not None and esc.reason == EscalationReason.unattributed.value
+        assert await escalations_svc.round_is_a_persons(s, task_id=unnamed)
+        waiting = await escalations_svc.waiting_for_a_person(s, org_id=o.org, actor_id=o.user)
+    assert (unnamed, [], True) in [(t.id, r, p) for t, r, p in waiting]
     anyone = await o.worker("anyone", other)
     with pytest.raises(NotFoundError):
         async with o.session(other) as s:  # type: ignore[attr-defined]
@@ -1842,7 +1880,7 @@ async def test_a_move_a_model_made_holding_nothing_makes_its_principal_an_author
     await o.release(other, unnamed, anyone)
     await o.move(PERSON, unnamed, "closed")
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
-        assert await escalations_svc.open_for(s, task_id=unnamed) is None
+        assert not await escalations_svc.round_is_a_persons(s, task_id=unnamed)
 
     by_turn = await o.task()
     await o.move(PERSON, by_turn, "working")
@@ -2056,39 +2094,26 @@ async def _comment_on_a_note(o: _Org, text: str, body: str) -> uuid.UUID:
         ).id
 
 
-async def test_the_record_names_the_decision_and_its_version_not_its_words(
-    _embedder: None,
-) -> None:
-    """The activity row of the move names the comment and the version read
-    at the close, and not its text, which may belong to another project;
-    an edit after the close moves the comment's version on, and the row
-    still names the version that decided."""
-    from mycelium_core.models.annotation import Annotation
-    from mycelium_core.services import annotations as annotations_svc
+async def test_the_record_names_the_decision_not_its_words(_embedder: None) -> None:
+    """The activity row of the move and the record of the check name the
+    decision and who made it, not its reason, which may speak of other
+    tasks and other projects."""
+    from mycelium_core.models.verification import Verification
 
     o = await _org()
     task_id = await o.task()
     checker = await _in_station_checked_by(o, task_id)
-    decided = await _comment(o, PERSON, task_id, "drop it, superseded by the new design")
-    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
-        version = (
-            await s.execute(select(Annotation.version).where(Annotation.id == decided))
-        ).scalar_one()
-    await _close(o, task_id, "wontfix", checker, decision_comment_id=decided)
-    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
-        await annotations_svc.edit(
-            s,
-            org_id=o.org,
-            actor_id=o.user,
-            annotation_id=decided,
-            body="on second thought, keep it",
-            expected_version=version,
-        )
+    decided = await _decide(o, PERSON, [task_id], "drop it, superseded by the new design")
+    await _close(o, task_id, "wontfix", checker, decision_id=decided)
     check = (await _last_move(o, task_id)).diff["check"]
-    assert check["decision_comment_id"] == str(decided)
-    assert check["decision_comment_version"] == str(version)
-    assert "decision_text" not in check
+    assert check["decision_id"] == str(decided)
+    assert check["decided_by_identity_id"] == str(await _person_identity(o))
     assert "superseded" not in str(check)
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        row = (
+            await s.execute(select(Verification).where(Verification.task_id == task_id))
+        ).scalar_one()
+    assert row.decision_id == decided
 
 
 # ----- the original of a duplicate holds the work (verification of b871a510)
@@ -2153,8 +2178,8 @@ async def test_a_duplicate_names_an_original_that_holds_the_work(_embedder: None
     o = await _org()
     dropped, finished = await o.task(), await o.task()
     checker = await _in_station_checked_by(o, dropped)
-    decision = await _comment(o, PERSON, dropped, "not doing this")
-    await _close(o, dropped, "wontfix", checker, decision_comment_id=decision)
+    decision = await _decide(o, PERSON, [dropped], "not doing this")
+    await _close(o, dropped, "wontfix", checker, decision_id=decision)
     checker = await _in_station_checked_by(o, finished)
     await o.move(AGENT, finished, "closed", checker)
 
@@ -2245,13 +2270,15 @@ async def test_the_worker_a_move_names_is_the_callers_whatever_the_setting(
 
 
 async def test_each_reason_waits_on_its_own(_embedder: None) -> None:
-    """An escalation is one reason. ``unattributed`` stays open beside a
-    reason that stops the models; a person resolves one reason at a time,
-    never ``unattributed``, and naming none with several open is refused;
-    ``unattributed`` ends with the round, when the task leaves the station
-    (seventh verification of task f17b0650)."""
+    """An escalation is one reason. A person resolves one reason at a time,
+    and naming none with several open is refused. A round only a person may
+    close is no escalation: it shows beside them, read from the moves, and
+    stays until the round ends (seventh and eighth verifications of task
+    f17b0650)."""
     from mycelium_core.errors import DomainError
     from mycelium_core.models.escalation import EscalationReason
+    from mycelium_core.operations import OpCtx
+    from mycelium_core.operations import escalation as escalation_ops
     from mycelium_core.services import escalations as escalations_svc
 
     def reasons(rows: list[Any]) -> set[str]:
@@ -2275,12 +2302,12 @@ async def test_each_reason_waits_on_its_own(_embedder: None) -> None:
         )
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
         first = await escalations_svc.open_for(s, task_id=task_id)
-        both = await escalations_svc.open_all(s, task_id=task_id)
         await escalations_svc.set_budget(
             s, org_id=o.org, actor_id=o.user, task_id=task_id, tokens=0, credits=None, seconds=None
         )
+        both = await escalations_svc.open_all(s, task_id=task_id)
     assert first is not None and first.reason == EscalationReason.scope.value
-    assert reasons(both) == {"scope", "unattributed"}
+    assert reasons(both) == {"scope", "budget"}
     assert all("also" not in r.detail for r in both)
     with pytest.raises(ConflictError) as exc:
         await o.take(AGENT, task_id, checker)
@@ -2292,19 +2319,12 @@ async def test_each_reason_waits_on_its_own(_embedder: None) -> None:
                 s, org_id=o.org, actor_id=o.user, task_id=task_id, resolution="ok", reason=reason
             )
 
-    for named, why in (
-        (None, "reason_ambiguous"),
-        (EscalationReason.unattributed, "ends_with_the_round"),
-    ):
-        with pytest.raises(DomainError) as refused:
-            await resolve(named)
-        assert refused.value.params["reason"] == why
+    with pytest.raises(DomainError) as refused:
+        await resolve(None)
+    assert refused.value.params["reason"] == "reason_ambiguous"
     await resolve(EscalationReason.scope)
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
-        assert reasons(await escalations_svc.open_all(s, task_id=task_id)) == {
-            "budget",
-            "unattributed",
-        }
+        assert reasons(await escalations_svc.open_all(s, task_id=task_id)) == {"budget"}
         await escalations_svc.set_budget(
             s,
             org_id=o.org,
@@ -2315,32 +2335,27 @@ async def test_each_reason_waits_on_its_own(_embedder: None) -> None:
             seconds=None,
         )
     await resolve(None)
-    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
-        left = await escalations_svc.open_all(s, task_id=task_id)
-    assert reasons(left) == {"unattributed"}
-    # What every surface reads: the task does not wait, the escalation shows.
-    from mycelium_core.operations import OpCtx
-    from mycelium_core.operations import escalation as escalation_ops
 
-    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
-        shown = await escalation_ops.escalations(
-            OpCtx(session=s, org_id=o.org, actor_id=o.user),
-            escalation_ops.TaskEscalationsIn(task_id=task_id),
-        )
-    assert shown.waiting is False
-    assert [e.reason for e in shown.escalations if e.resolved_at is None] == ["unattributed"]
+    async def shown() -> escalation_ops.EscalationStateOut:
+        async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+            return await escalation_ops.escalations(
+                OpCtx(session=s, org_id=o.org, actor_id=o.user),
+                escalation_ops.TaskEscalationsIn(task_id=task_id),
+            )
+
+    # What every surface reads: the task does not wait, its round shows.
+    now = await shown()
+    assert now.waiting is False and now.round_is_a_persons is True
+    assert [e for e in now.escalations if e.resolved_at is None] == []
     with pytest.raises(DomainError) as refused:
         await resolve(None)
     assert refused.value.params["reason"] == "not_waiting"
-    # It stops nothing: the checker takes the task again.
+    # It stops no check: the checker takes the task again.
     await o.take(AGENT, task_id, checker)
     await o.release(AGENT, task_id, checker)
 
     await o.move(PERSON, task_id, "working")
-    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
-        assert await escalations_svc.open_all(s, task_id=task_id) == []
-        ended = await s.get(type(left[0]), left[0].id)
-    assert ended is not None and ended.resolution == "the round ended: moved to working"
+    assert (await shown()).round_is_a_persons is False
 
 
 async def test_work_nobody_can_be_named_for_makes_no_worker_its_author(_embedder: None) -> None:
@@ -2382,15 +2397,14 @@ async def test_work_nobody_can_be_named_for_makes_no_worker_its_author(_embedder
     assert bystander not in row.author_worker_ids
 
 
-async def test_a_station_that_stops_being_one_ends_the_round_s_escalation(
+async def test_a_station_that_stops_being_one_takes_the_round_off_the_view(
     _embedder: None,
 ) -> None:
-    """``unattributed`` is open exactly while the task sits in a checking
-    station in a round only a person closes. A person's edit of the
-    workflow that makes the station a plain state moves no task, yet the
-    task is out of the station: the escalation ends; made a station again,
-    it is open again."""
-    from mycelium_core.models.escalation import EscalationReason
+    """A round only a person closes waits for them exactly while the task
+    sits in a checking station. A person's edit of the workflow that makes
+    the station a plain state moves no task, yet the task is out of the
+    station: it leaves the view; made a station again, it is back, with no
+    row for anything to keep in step (eighth verification of f17b0650)."""
     from mycelium_core.models.workflow import WorkflowState
     from mycelium_core.services import escalations as escalations_svc
 
@@ -2399,7 +2413,7 @@ async def test_a_station_that_stops_being_one_ends_the_round_s_escalation(
     await o.move(PERSON, task_id, "working")
     await _run_moves(o, task_id, "checking", None)
 
-    async def flag(station: bool) -> list[str]:
+    async def flag(station: bool) -> bool:
         async with o.session(PERSON) as s:  # type: ignore[attr-defined]
             rows = (
                 (
@@ -2434,11 +2448,12 @@ async def test_a_station_that_stops_being_one_ends_the_round_s_escalation(
                 ],
             )
         async with o.session(PERSON) as s:  # type: ignore[attr-defined]
-            return [e.reason for e in await escalations_svc.open_all(s, task_id=task_id)]
+            waiting = await escalations_svc.waiting_for_a_person(s, org_id=o.org, actor_id=o.user)
+        return task_id in {t.id for t, _, _ in waiting}
 
-    assert await flag(True) == [EscalationReason.unattributed.value]
-    assert await flag(False) == []
-    assert await flag(True) == [EscalationReason.unattributed.value]
+    assert await flag(True)
+    assert not await flag(False)
+    assert await flag(True)
 
 
 async def test_the_workspace_runtime_is_nobody_s_to_assign_list_or_mint_for(

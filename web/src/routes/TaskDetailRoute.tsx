@@ -25,7 +25,7 @@ import { WrittenBacklinksPanel } from '../components/WrittenBacklinksPanel'
 import { RevisionsPanel } from '../components/RevisionsPanel'
 import { TaskTimer } from '../components/TaskTimer'
 import { TaskChecks } from '../components/TaskChecks'
-import { TaskEscalation } from '../components/TaskEscalation'
+import { TaskDecisions, TaskEscalation } from '../components/TaskEscalation'
 import { CopyIdButton } from '../components/CopyIdButton'
 import { FocusHereButton } from '../components/FocusHereButton'
 import { PinButton } from '../components/PinButton'
@@ -1521,6 +1521,7 @@ export function TaskDetailRoute({
       </section>
 
       <TaskEscalation taskId={id} version={task.version} onChanged={() => void reload()} />
+      <TaskDecisions taskId={id} onChanged={() => void reload()} />
 
       <TaskChecks taskId={id} version={task.version} />
 

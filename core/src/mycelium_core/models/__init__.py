@@ -165,6 +165,11 @@ from mycelium_core.models.payment_connector import (
     PaymentWebhookDelivery,
 )
 from mycelium_core.models.payment_connector_refusal import PaymentConnectorRefusalBucket
+from mycelium_core.models.person_decision import (
+    DecisionKind,
+    PersonDecision,
+    PersonDecisionTask,
+)
 from mycelium_core.models.precomputed_suggestion import PrecomputedSuggestion
 from mycelium_core.models.project_profile import ProjectProfile
 from mycelium_core.models.proposal_check import ProposalCheck
@@ -264,6 +269,7 @@ __all__ = [
     "ConstraintKind",
     "CostBasis",
     "CreditLedger",
+    "DecisionKind",
     "DefaultRateCard",
     "DelegatedDecision",
     "DependencyType",
@@ -357,6 +363,8 @@ __all__ = [
     "PaymentObjectLink",
     "PaymentStatus",
     "PaymentWebhookDelivery",
+    "PersonDecision",
+    "PersonDecisionTask",
     "PrecomputedSuggestion",
     "ProjectProfile",
     "ProposalCheck",

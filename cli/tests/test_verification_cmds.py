@@ -102,7 +102,7 @@ def test_a_close_names_the_duplicate_and_the_decision(monkeypatch) -> None:
             "expected_version": 7,
             "worker_id": _ME,
             "duplicate_of": _ORIGINAL,
-            "decision_comment_id": _COMMENT,
+            "decision_id": _COMMENT,
         },
     )
 

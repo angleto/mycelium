@@ -65,22 +65,20 @@ from mycelium_core.config import get_settings
 from mycelium_core.errors import ConflictError, DomainError, ForbiddenError, NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.agent_worker import AgentWorker
-from mycelium_core.models.annotation import Annotation
 from mycelium_core.models.identity import Identity, IdentityKind
 from mycelium_core.models.membership import Role
+from mycelium_core.models.person_decision import DecisionKind
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_lease import LeaseRelease, TaskLease
 from mycelium_core.models.task_move import TaskMove
 from mycelium_core.models.user import User
 from mycelium_core.models.workflow import CloseEvidence, WorkflowState
 from mycelium_core.services import agent_workers as workers_svc
-from mycelium_core.services import annotations as annotations_svc
 from mycelium_core.services import audit, readiness
-from mycelium_core.services import body_references as body_references_svc
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import escalations as escalations_svc
+from mycelium_core.services import person_decisions as decisions_svc
 from mycelium_core.services.rbac import require_role
-from mycelium_core.services.reference_extract import extract_references
 
 # How many times ``pull`` re-picks after losing a candidate. It is small
 # and it is stated because SCL-07 asks a bound to say what happens when
@@ -774,8 +772,8 @@ def _not_my_round(holder: Holder) -> Any:
     """
     if holder.worker_id is None:
         return true()
-    # Nor a round no model may close: the person is told instead
-    # (``escalations.sync_unattributed``).
+    # Nor a round no model may close: it waits for the person instead
+    # (``escalations.waiting_for_a_person``).
     return and_(~round_author(holder.worker_id), ~round_needs_person())
 
 
@@ -1441,18 +1439,14 @@ def round_needs_person() -> ColumnElement[bool]:
     be shown not to be its author. Read by the close
     (:func:`assert_may_close`, ``task.close_needs_person``), by the queue
     (:func:`pull`), by the escalation that tells the person
-    (``escalations.sync_unattributed``) and by the record of a check
+    (``escalations.waiting_for_a_person``), by the trigger that keeps a
+    model from deleting or archiving such a task (migration 0062) and by
+    the record of a check
     (``verifications.round_authors``)."""
-    return exists().where(
-        and_(
-            TaskMove.task_id == Task.id,
-            TaskMove.work_round == Task.work_round,
-            TaskMove.from_station.is_(False),
-            TaskMove.mover_class.in_(_MODEL_CLASSES),
-            TaskMove.worker_id.is_(None),
-            TaskMove.principal_named.is_(False),
-        )
-    )
+    # One definition, in the database: the trigger on ``tasks`` reads the
+    # same function (migration 0062), so the queue, the close and the
+    # refusal to hide such a round cannot disagree about which round it is.
+    return func.task_round_needs_person(Task.id, Task.work_round).is_(True)
 
 
 def _refuse_evidence(reason: str) -> DomainError:
@@ -1467,7 +1461,7 @@ async def _close_evidence(
     asked: CloseEvidence,
     is_model: bool,
     duplicate_of: uuid.UUID | None,
-    decision_comment_id: uuid.UUID | None,
+    decision_id: uuid.UUID | None,
 ) -> dict[str, str]:
     """Check what the closer names beyond the check, and return it for the
     record of the move.
@@ -1479,7 +1473,7 @@ async def _close_evidence(
     it did when nothing was written."""
     if duplicate_of is not None and asked is not CloseEvidence.duplicate_of:
         raise _refuse_evidence("duplicate_of_not_asked")
-    if decision_comment_id is not None and asked is not CloseEvidence.person_decision:
+    if decision_id is not None and asked is not CloseEvidence.person_decision:
         raise _refuse_evidence("decision_not_asked")
     record: dict[str, str] = {}
     if asked is CloseEvidence.duplicate_of:
@@ -1523,111 +1517,27 @@ async def _close_evidence(
             raise _refuse_evidence("duplicate_of_closed")
         record["duplicate_of"] = str(duplicate_of)
     elif asked is CloseEvidence.person_decision:
-        if decision_comment_id is None:
+        if decision_id is None:
             if is_model:
                 raise ConflictError(
                     MessageCode.TASK_CLOSE_REQUIRES_CHECK, missing="person_decision"
                 )
             return record
-        # The proof of a person's own hand every decision in the product
-        # shares (ADR-0066): a person is the author, and every write to the
-        # comment was made with a person's own credential.
-        dec = await annotations_svc.load_decision_comment(
-            session, org_id=org_id, comment_id=decision_comment_id, refuse=_refuse_evidence
+        # The person's act, not a text naming the task: a decision a person
+        # recorded (``person_decisions.decide``), of this workspace, listing
+        # this task. Nothing a model can write passes for one (eighth
+        # verification of task b871a510).
+        dec = await decisions_svc.check_for_close(
+            session,
+            org_id=org_id,
+            task_id=task_id,
+            decision_id=decision_id,
+            kind=DecisionKind.wontfix,
+            refuse=_refuse_evidence,
         )
-        decided_by = await annotations_svc.person_who_wrote(
-            session, org_id=org_id, dec=dec, refuse=_refuse_evidence
-        )
-        if not await _decision_is_about(session, dec=dec, task_id=task_id):
-            raise _refuse_evidence("decision_not_about_the_task")
-        record["decision_comment_id"] = str(decision_comment_id)
-        # Which version of the comment decided: a later edit moves the
-        # comment's version on, and the record still says which one was read
-        # at the close. The id and the version, not the text: the comment may
-        # live in another project, and its words must not travel into this
-        # task's record, readable by whoever reads this task.
-        record["decision_comment_version"] = str(dec.version)
-        record["decided_by_identity_id"] = str(decided_by)
+        record["decision_id"] = str(dec.id)
+        record["decided_by_identity_id"] = str(dec.decided_by_identity_id)
     return record
-
-
-# Written with ``@``: the syntax a person and an agent write (ADR-0096), and
-# the link the typeahead inserts, which names its kind. A bare code or a chip
-# is not someone naming the task.
-_NAMED_WITH_AT = ("at", "mention")
-
-
-async def _names_task_with_at(session: AsyncSession, text: str, task_id: uuid.UUID) -> bool:
-    """Whether ``text`` names the task with ``@``, read by the extractor and
-    the resolver the projection of references uses (``reference_extract``,
-    ``body_references.resolve_reference``)."""
-    for ref in extract_references(text):
-        if ref.syntax not in _NAMED_WITH_AT:
-            continue
-        resolved = await body_references_svc.resolve_reference(session, ref)
-        if resolved is not None and resolved.target == ("task", task_id):
-            return True
-    return False
-
-
-def _own_words(body: str) -> str:
-    """The text of a comment without its block quotes, as the web renders
-    them (``md_anchor.parse_rendered``: CommonMark with GFM footnotes), and
-    without its footnote definitions. A quote at the top, inside a list
-    item or nested in another, with the lines a quoted paragraph continues
-    onto: every line a quote spans is left out; a list or a heading right
-    after a quote is not in it. A quote is somebody else's words, most
-    often the agent's question the person is answering, and an ``@`` in it
-    names what the agent asked about, not what the person decided (fourth
-    and fifth verifications of task b871a510: reading it line by line
-    missed a quote inside a list, and took a list or a heading after a
-    quote for part of it).
-
-    A footnote definition is left out whole, referenced or not, whatever
-    its label (``md_anchor.footnote_definition_lines``): the renderers do
-    not agree on which definitions they show, nor on what is in them (the
-    sixth verification found a quote in a footnote, the seventh a footnote
-    the web pairs with its reference without regard to case and the
-    server's parser drops). Failing closed, a decision is written in the
-    body, never in a footnote."""
-    from mycelium_core.services.md_anchor import (
-        footnote_definition_lines,
-        normalise_line_endings,
-        parse_rendered,
-    )
-
-    norm = normalise_line_endings(body)
-    lines = norm.split("\n")
-    quoted = footnote_definition_lines(norm)
-    for token in parse_rendered(norm):
-        if token.type == "blockquote_open" and token.map is not None:
-            quoted.update(range(token.map[0], token.map[1]))
-    return "\n".join(line for n, line in enumerate(lines) if n not in quoted)
-
-
-async def _decision_is_about(session: AsyncSession, *, dec: Annotation, task_id: uuid.UUID) -> bool:
-    """Whether a person's comment is a decision about this task: written on
-    the task itself, or naming it with ``@`` in its own text, as that text
-    reads at the close. Nothing else the person did not write counts.
-
-    Any comment by a person used to be accepted, so "ok, thanks" on another
-    task closed this one (found by the verification of task b871a510). A
-    comment on a note that named the task was then accepted too, the note
-    read as it is now and later as its history said it was; both were
-    defeated, because a comment does not record what the person read when
-    writing it: an agent extended the note after the comment, or in a
-    transaction the person's could not see (second and third
-    verifications). Only the person's own words, about this task by their
-    place or by their text, say that the person decided about it, and a
-    quote in the comment is not their words (``_own_words``).
-
-    What the decision says is not read: a comment that names the task with
-    ``@`` counts whether it says to drop the task or to keep it. The record
-    names the comment and its version (``_close_evidence``), so a reader can
-    see which it was; the server does not judge its polarity."""
-    if dec.task_id == task_id:
-        return True
-    return await _names_task_with_at(session, _own_words(dec.body or ""), task_id)
 
 
 async def assert_may_close(
@@ -1638,7 +1548,7 @@ async def assert_may_close(
     into_state_id: uuid.UUID,
     worker_id: uuid.UUID | None,
     duplicate_of: uuid.UUID | None = None,
-    decision_comment_id: uuid.UUID | None = None,
+    decision_id: uuid.UUID | None = None,
 ) -> dict[str, str | None] | None:
     """Refuse a model declaring done work it authored, or work a person asked
     to check. Returns what the activity row records about the close, or None
@@ -1691,7 +1601,7 @@ async def assert_may_close(
             asked=asked,
             is_model=False,
             duplicate_of=duplicate_of,
-            decision_comment_id=decision_comment_id,
+            decision_id=decision_id,
         )
         return dict(named) if named else None
     lease = await live_lease(session, task_id=task_id)
@@ -1737,7 +1647,7 @@ async def assert_may_close(
         asked=asked,
         is_model=True,
         duplicate_of=duplicate_of,
-        decision_comment_id=decision_comment_id,
+        decision_id=decision_id,
     )
     return {
         "checked_by_worker": str(worker_id),

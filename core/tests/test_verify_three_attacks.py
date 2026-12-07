@@ -17,6 +17,7 @@ from test_task_close_check import (  # type: ignore[import-not-found]
     PERSON,
     _assistant_session,
     _close,
+    _decide,
     _embedder,
     _in_station_checked_by,
     _live_token_session,
@@ -95,7 +96,26 @@ async def test_a_note_edited_after_the_persons_comment_does_not_make_a_decision(
             s, org_id=o.org, actor_id=o.user, note_id=note.id, body=f"also drop @{victim.hex[:8]}"
         )
     with pytest.raises(DomainError):
-        await _close(o, victim, "wontfix", checker, decision_comment_id=agreed)
+        await _close(o, victim, "wontfix", checker, decision_id=agreed)
+    # Rewritten for the decision as an act (eighth verification): the person
+    # agrees to a set of tasks; the agent can add none to it afterwards,
+    # through the service or straight into the table.
+    from sqlalchemy import text
+    from sqlalchemy.exc import DBAPIError
+
+    other = await o.task()
+    decided = await _decide(o, PERSON, [other], "ok")
+    with pytest.raises(DBAPIError, match="written with it"):
+        async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+            await s.execute(
+                text(
+                    "INSERT INTO person_decision_tasks (org_id, decision_id, task_id) "
+                    "VALUES (:o, :d, :t)"
+                ),
+                {"o": o.org, "d": decided, "t": victim},
+            )
+    with pytest.raises(DomainError):
+        await _close(o, victim, "wontfix", checker, decision_id=decided)
 
 
 async def test_two_concurrent_checkers_cannot_close_two_tasks_as_each_others_duplicate(

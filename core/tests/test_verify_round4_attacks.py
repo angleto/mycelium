@@ -16,17 +16,18 @@ from test_task_close_check import (  # type: ignore[import-not-found]
     PERSON,
     REST_AGENT,
     _close,
-    _comment,
+    _decide,
     _embedder,
     _in_station_checked_by,
     _last_move,
     _org,
+    _words_decide_nothing,
 )
 from test_verification_record import AGENT as REC_AGENT  # type: ignore[import-not-found]
 from test_verification_record import PERSON as REC_PERSON
 from test_verification_record import _org as _rec_org
 
-from mycelium_core.errors import ConflictError, DomainError, ForbiddenError
+from mycelium_core.errors import ConflictError, ForbiddenError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.escalation import EscalationReason
 from mycelium_core.services import escalations as esc_svc
@@ -101,40 +102,33 @@ async def test_a_task_named_only_inside_a_quote_is_not_the_persons_decision(
 ) -> None:
     """ADR-0102: a comment is about the task when it "names the task with @
     in its own text". A person replying to an agent's question quotes it; the
-    @ is in the quote, the agent's words, not the person's."""
+    @ is in the quote, the agent's words, not the person's. Rewritten for
+    the decision as an act (eighth verification): neither that comment nor
+    a decision about another task with those words closes the task."""
     o = await _org()
-    task_id = await o.task()
-    other = await o.task()
-    checker = await _in_station_checked_by(o, task_id)
-    code = str(task_id)[:8]
-    cid = await _comment(o, PERSON, other, f"> Shall I drop @{code}?\n\nNot yet, let me think.")
-    with pytest.raises(DomainError):
-        await _close(o, task_id, "wontfix", checker, decision_comment_id=cid)
+    await _words_decide_nothing(o, "> Shall I drop @{code}?\n\nNot yet, let me think.")
 
 
 async def test_the_recorded_version_is_the_version_read_at_the_close(_embedder: None) -> None:
-    """The person edits the decision after the close: the record keeps the
-    version that was read, not the later one."""
-    from mycelium_core.services import annotations as annotations_svc
+    """The person edits the decision after the close: the record keeps what
+    was read, not the later one. Rewritten for the decision as an act
+    (eighth verification): a decision has no later version, the application
+    may not rewrite it, and the record names it."""
+    from sqlalchemy import text
+    from sqlalchemy.exc import DBAPIError
 
     o = await _org()
     task_id = await o.task()
     checker = await _in_station_checked_by(o, task_id)
-    cid = await _comment(o, PERSON, task_id, "drop it")
-    await _close(o, task_id, "wontfix", checker, decision_comment_id=cid)
-    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
-        ann = await annotations_svc.get_annotation(s, org_id=o.org, annotation_id=cid)
-        read_version = ann.version
-        await annotations_svc.edit(
-            s,
-            org_id=o.org,
-            actor_id=o.user,
-            annotation_id=cid,
-            body="keep it",
-            expected_version=read_version,
-        )
+    dec = await _decide(o, PERSON, [task_id], "drop it")
+    await _close(o, task_id, "wontfix", checker, decision_id=dec)
+    with pytest.raises(DBAPIError, match="permission denied"):
+        async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+            await s.execute(
+                text("UPDATE person_decisions SET reason = 'keep it' WHERE id = :d"), {"d": dec}
+            )
     row = await _last_move(o, task_id)
-    assert row.diff["check"]["decision_comment_version"] == str(read_version)
+    assert row.diff["check"]["decision_id"] == str(dec)
 
 
 # ----- f17b0650: a waiting task, renewed by the model that holds it ----------

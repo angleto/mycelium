@@ -9,12 +9,12 @@ from __future__ import annotations
 import uuid
 
 import pytest
-from sqlalchemy import select
 from test_task_close_check import (  # type: ignore[import-not-found]
     AGENT,
     PERSON,
     _close,
     _comment,
+    _decide,
     _embedder,
     _in_station_checked_by,
     _Org,
@@ -23,8 +23,6 @@ from test_task_close_check import (  # type: ignore[import-not-found]
 )
 
 from mycelium_core.errors import ConflictError, DomainError, NotFoundError
-from mycelium_core.models.annotation import Annotation
-from mycelium_core.services import annotations as annotations_svc
 from mycelium_core.services import tasks as tasks_svc
 
 __all__ = ["_embedder"]
@@ -56,16 +54,21 @@ async def test_work_done_without_a_worker_makes_its_credential_an_author(
         await o.move(AGENT, task_id, "closed", late)
 
 
-async def test_a_decision_comment_must_be_about_the_task_it_closes(_embedder: None) -> None:
+async def test_a_decision_must_be_about_the_task_it_closes(_embedder: None) -> None:
     """wontfix by a model needs 'a written decision of a person' (comment
     99308daa). A person's unrelated comment on another task is not a
-    decision about this one."""
+    decision about this one, and neither is the person's decision about
+    another task (rewritten for the decision as an act, eighth verification:
+    the same attacker, citing what the person wrote about something else)."""
     o = await _org()
     task_id, unrelated = await o.task(), await o.task()
     checker = await _in_station_checked_by(o, task_id)
     chatter = await _comment(o, PERSON, unrelated, "ok, thanks")
     with pytest.raises(DomainError):
-        await _close(o, task_id, "wontfix", checker, decision_comment_id=chatter)
+        await _close(o, task_id, "wontfix", checker, decision_id=chatter)
+    about_other = await _decide(o, PERSON, [unrelated], "ok, thanks")
+    with pytest.raises(DomainError):
+        await _close(o, task_id, "wontfix", checker, decision_id=about_other)
 
 
 async def test_two_tasks_cannot_each_be_the_duplicate_of_the_other(_embedder: None) -> None:
@@ -106,26 +109,31 @@ async def test_duplicate_of_a_deleted_task_is_refused(_embedder: None) -> None:
 async def test_a_decision_from_another_workspace_is_refused(_embedder: None) -> None:
     o, other = await _org(), await _org()
     task_id, foreign_task = await o.task(), await other.task()
-    foreign = await _comment(other, PERSON, foreign_task, "drop it")
+    foreign = await _decide(other, PERSON, [foreign_task], "drop it")
     checker = await _in_station_checked_by(o, task_id)
     with pytest.raises(DomainError) as exc:
-        await _close(o, task_id, "wontfix", checker, decision_comment_id=foreign)
-    assert exc.value.params == {"reason": "not_a_comment"}
+        await _close(o, task_id, "wontfix", checker, decision_id=foreign)
+    assert exc.value.params == {"reason": "decision_not_found"}
 
 
 async def test_a_deleted_decision_is_refused(_embedder: None) -> None:
+    """A decision withdrawn does not close. A decision is an act the
+    application never deletes (rewritten for the eighth verification: the
+    comment that could be deleted is no decision any more): deleting it is
+    refused, and a decision that is not there is refused at the close."""
+    from sqlalchemy import text
+    from sqlalchemy.exc import DBAPIError
+
     o = await _org()
     task_id = await o.task()
-    dec = await _comment(o, PERSON, task_id, "drop it")
-    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
-        v = (await s.execute(select(Annotation.version).where(Annotation.id == dec))).scalar_one()
-        await annotations_svc.soft_delete(
-            s, org_id=o.org, actor_id=o.user, annotation_id=dec, expected_version=v
-        )
+    dec = await _decide(o, PERSON, [task_id], "drop it")
+    with pytest.raises(DBAPIError, match="permission denied"):
+        async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+            await s.execute(text("DELETE FROM person_decisions WHERE id = :d"), {"d": dec})
     checker = await _in_station_checked_by(o, task_id)
     with pytest.raises(DomainError) as exc:
-        await _close(o, task_id, "wontfix", checker, decision_comment_id=dec)
-    assert exc.value.params == {"reason": "deleted"}
+        await _close(o, task_id, "wontfix", checker, decision_id=uuid.uuid4())
+    assert exc.value.params == {"reason": "decision_not_found"}
     assert await _closed_as(o, task_id) == "checking"
 
 

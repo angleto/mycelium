@@ -839,10 +839,11 @@ class TaskStateIn(BaseModel):
     worker_id: uuid.UUID | None = None
     # What a move into a closing state names beyond the check, when the
     # state asks for it (``workflow_states.close_evidence``, migration
-    # 0060): the task this one duplicates, or the comment in which a person
-    # decided the work will not be done. Refused on any other move.
+    # 0060): the task this one duplicates, or the decision a person recorded
+    # that the work will not be done (``person_decisions``, migration 0063).
+    # Refused on any other move.
     duplicate_of: uuid.UUID | None = None
-    decision_comment_id: uuid.UUID | None = None
+    decision_id: uuid.UUID | None = None
     # A move out of a checking station ends a check and is recorded
     # (migration 0061): what the checker checked and ran, and why it sent
     # the work back. Refused on any other move.

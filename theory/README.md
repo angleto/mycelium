@@ -271,7 +271,7 @@ and a renewal past it ends the possession. The third verification measured
 | an agent's own escalation, for scope or spec | `services/escalations.py`, `escalate` | kept (`WAIT_KEEPS`) |
 | an agent deleting, archiving or restoring the task | `services/tasks.py`, `_set`; trigger `tasks_waiting_guard` | kept (`STEP_KEEPS`) |
 | an agent purging the task with its project or client | `services/taxonomy.py`, `purge_project`, `purge_client`; triggers `tasks_waiting_guard`, `task_tags_waiting_guard` | kept (`STEP_KEEPS`) |
-| an agent moving the task to another project, whose workflow has another threshold | `services/tag_assignment.py`, `set_structural`; trigger `task_tags_waiting_guard` | kept (`HOME_KEEPS`) |
+| an agent moving the task to another project, whose workflow has another threshold; out of a checking station unclosed, a send-back counted against the threshold it leaves | `services/tag_assignment.py`, `set_structural`; `services/tasks.py`, `realign_state` (cause `realigned`); trigger `task_tags_waiting_guard` | kept (`HOME_KEEPS`, `STEP_KEEPS`), counted (`BK`) |
 | any of the agent's moves on a waiting task, a take or a renewal included | migration 0062, the triggers; `services/escalations.py`, `assert_not_waiting` for the readable refusal, asked by `task_leases._admit` for every take and renewal; `pull` skips the task | refused (`MSTEP_IDLE`) |
 | a person's send-back or move on a waiting task | `services/tasks.py`, `set_state` | kept (`WAIT_KEEPS`) |
 | a person moving the task to another project, giving a project another workflow, or changing a threshold | `services/workflow.py`, `set_project_workflow`; `services/escalations.py`, `set_threshold` | kept (`HOME_KEEPS`) |
@@ -310,27 +310,34 @@ stops the proof (`MSTEP_IDLE` and everything after it), and so does
 removing it from an agent's send-back or from its purge; granting a
 model's take without the budget's bound stops `NO_OVERRUN`.
 
-A third claim is about the reasons (`ROUND_STAYS_IN_FRONT_OF_THE_PERSON`).
-An escalation is one reason, several may be open together, one per reason,
-and resolving one leaves the others as they were (`RES_LEAVES_THE_OTHERS`).
-Whatever was raised, resolved, moved or edited since the task was created,
-a task in a checking station in a round only a person may close has
-`unattributed` open, so the person sees it; a person resolving another
-reason does not take it away (`RES_HIDES_NO_ROUND`), and it ends only when
-the task leaves the station or the round ends (`UNATTRIBUTED_ENDS_WITH_THE_ROUND`).
-`unattributed` stops no model (`UNATTRIBUTED_STOPS_NOTHING`). The seventh
-verification of task f17b0650 found the escalation one per task: a reason
-that stops the models took the place of `unattributed`, and once the person
-resolved it nothing open said the round was theirs.
+An agent's move to another project that takes the task out of a checking
+station without closing it is a send-back (`MHOME x t` with `x`, `BK` 1):
+the eighth verification of task f17b0650 looped a task four times through
+a project whose workflow has no station, and nothing was counted.
 
-| operation on the reasons | code (2.6, task f17b0650) | the person is told |
+A third claim is about what waits for a person
+(`ROUND_STAYS_IN_FRONT_OF_THE_PERSON`). An escalation is one reason,
+several may be open together, one per reason, and resolving one leaves the
+others as they were (`RES_LEAVES_THE_OTHERS`). A round only a person may
+close is no escalation: the list of tasks waiting for a person is computed
+from the open escalations and the moves whenever it is read, so a task not
+deleted, in a checking station, in such a round is in it whatever was
+raised, resolved, moved, edited or restored. What can still take it out is
+a delete, and from such a task only a person's delete does
+(`HIDDEN_ONLY_BY_A_PERSON`); a model's archive is refused too
+(`MODEL_ARCHIVES_NO_ROUND`), and a restored task is listed at once
+(`RESTORED_IS_SHOWN`). The seventh correction kept the round as an
+`unattributed` escalation in step with every write, and the eighth
+verification found writes that left it out of step (a restore, an edit of
+the workflow while the task was deleted, a model's archive).
+
+| operation | code (2.6, task f17b0650) | the view |
 |---|---|---|
-| a reason that stops the models, raised | `services/escalations.py`, `_raise` | kept (`RSTEP_SHOWN`) |
-| a person resolving one reason; `unattributed` refused | `services/escalations.py`, `resolve` | kept (`RES_HIDES_NO_ROUND`) |
-| a move into a station, a move out of one | `services/escalations.py`, `sync_unattributed`, after every change of state in `services/tasks.py`, `set_state`, `realign_state` | kept |
-| a person's move into a state that ends the work | `services/escalations.py`, `resolve_by_move` | kept |
-| a person's edit making the task's state a station or not | `services/workflow.py`, `update_workflow`, then `sync_unattributed` | kept |
-| any sequence of them from creation | | holds (`RRUN_SHOWN`) |
+| a reason raised, a reason resolved | `services/escalations.py`, `_raise`, `resolve` | read (`RES_LEAVES_THE_OTHERS`) |
+| a move, an edit of the workflow, a reopen, a change of project | `services/tasks.py`, `set_state`, `realign_state`; `services/workflow.py`, `update_workflow` | read, nothing to keep |
+| a model's delete, soft delete or archive of a task in a station in a round only a person closes | trigger `tasks_waiting_guard` (migration 0062), `task_round_needs_person` | refused (`HIDDEN_ONLY_BY_A_PERSON`, `MODEL_ARCHIVES_NO_ROUND`) |
+| a person's delete or archive | `services/tasks.py`, `_set` | the person's decision; archived tasks stay listed |
+| a restore | `services/tasks.py`, `restore_task` | listed at once (`RESTORED_IS_SHOWN`) |
 
-Removing `sync_unattributed` after an edit of the workflow, or letting a
-resolution close `unattributed`, stops `RSTEP_SHOWN`.
+Letting a model delete such a task (dropping `~(s /\ p)` from `VMDEL`)
+stops `HIDDEN_ONLY_BY_A_PERSON`.

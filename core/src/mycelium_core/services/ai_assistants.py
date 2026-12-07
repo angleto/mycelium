@@ -353,7 +353,13 @@ async def delete_assistant(
 
     Same threshold as minting, deliberately: a person who may create a
     credential must be able to destroy it. The opposite pairing -- mint
-    without revoke -- is how a lost browser stays connected."""
+    without revoke -- is how a lost browser stays connected.
+
+    The workspace's runtime is refused: it is the server's, the principal of
+    every run of a task bound to no assistant, and deleting it would leave
+    those runs' moves pointing at nobody (eighth verification of task
+    b871a510)."""
+    await identities.refuse_workspace_runtime(session, assistant_id=assistant_id)
     row = await get_assistant(session, org_id=org_id, user_id=actor_id, assistant_id=assistant_id)
     await _require_mint_role(session, org_id, actor_id, row.scope_list())
     await session.delete(row)

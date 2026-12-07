@@ -7,7 +7,10 @@ credential acts for; ``list_tasks(pinned=true)`` reads them back.
 ``task_checks`` and ``check_escape_rates`` read the record of verification
 (docs/adr/0103). ``task_escalations``, ``escalate_task``,
 ``resolve_escalation``, ``set_task_budget`` and ``set_escalation_threshold``
-return a task to a person as a decision (docs/adr/0104). And ``work_digest``:
+return a task to a person as a decision, and ``tasks_waiting_for_person``
+lists every task waiting for one (docs/adr/0104). ``task_decide`` is a
+person's decision that a set of tasks is not to be done, which
+``task_decisions`` reads back and an agent cites to close one (docs/adr/0102). And ``work_digest``:
 what happened on a client's or project's tasks in a window.
 """
 
@@ -26,6 +29,11 @@ TOOLS: dict[str, Any] = {
     "task_checks": bind_tool(mcp, op_ctx, "tasks.checks", name="task_checks"),
     "check_escape_rates": bind_tool(mcp, op_ctx, "tasks.escape_rates", name="check_escape_rates"),
     "task_escalations": bind_tool(mcp, op_ctx, "tasks.escalations", name="task_escalations"),
+    "tasks_waiting_for_person": bind_tool(
+        mcp, op_ctx, "tasks.waiting_for_person", name="tasks_waiting_for_person"
+    ),
+    "task_decide": bind_tool(mcp, op_ctx, "tasks.decide", name="task_decide"),
+    "task_decisions": bind_tool(mcp, op_ctx, "tasks.decisions", name="task_decisions"),
     "escalate_task": bind_tool(mcp, op_ctx, "tasks.escalate", name="escalate_task"),
     "resolve_escalation": bind_tool(
         mcp, op_ctx, "tasks.resolve_escalation", name="resolve_escalation"

@@ -29,10 +29,8 @@ class EscalationOut(BaseModel):
     task_id: uuid.UUID
     reason: str = Field(
         description=(
-            "rounds, budget, spec, scope or unattributed. One escalation per reason; "
-            "several may be open together. unattributed stops no agent and nobody "
-            "resolves it: only a person can close the round, and it ends when the "
-            "task is closed or leaves the checking station."
+            "rounds, budget, spec or scope. One escalation per reason; several may "
+            "be open together, and a person resolves each."
         )
     )
     proposal: str | None = Field(description="What the agent proposes the person decide.")
@@ -64,9 +62,12 @@ class TaskBudgetOut(BaseModel):
 
 class EscalationStateOut(BaseModel):
     task_id: uuid.UUID
-    waiting: bool = Field(
-        description="An escalation that stops the agents is open (any reason but "
-        "unattributed): no agent moves or takes the task."
+    waiting: bool = Field(description="An escalation is open: no agent moves or takes the task.")
+    round_is_a_persons: bool = Field(
+        description="The task is in a checking station in a round only a person may "
+        "close: an agent whose principal nobody named worked in it. Agents may check the "
+        "work and send it back, not close, delete or archive it. Read from the moves "
+        "every time, never stored."
     )
     escalations: list[EscalationOut] = Field(description="Newest first.")
     failures: int = Field(description="Send-backs from a checking station since it last came back.")
@@ -93,10 +94,8 @@ async def escalations(ctx: OpCtx, p: TaskEscalationsIn) -> EscalationStateOut:
     )
     return EscalationStateOut(
         task_id=p.task_id,
-        waiting=any(
-            e.resolved_at is None and EscalationReason(e.reason).stops_models
-            for e in st.escalations
-        ),
+        waiting=any(e.resolved_at is None for e in st.escalations),
+        round_is_a_persons=await svc.round_is_a_persons(ctx.session, task_id=p.task_id),
         escalations=[_out(e) for e in st.escalations],
         failures=st.failures,
         threshold=st.threshold,
@@ -106,6 +105,55 @@ async def escalations(ctx: OpCtx, p: TaskEscalationsIn) -> EscalationStateOut:
         spent=TaskBudgetOut(
             tokens=st.spend.tokens, credits=st.spend.credits, seconds=st.spend.seconds
         ),
+    )
+
+
+class WaitingIn(BaseModel):
+    limit: int = Field(default=100, ge=1, le=500)
+
+
+class WaitingTaskOut(BaseModel):
+    task_id: uuid.UUID
+    title: str
+    reasons: list[str] = Field(description="The escalations open on it, newest first.")
+    round_is_a_persons: bool = Field(
+        description="In a checking station in a round only a person may close."
+    )
+    is_archived: bool
+
+
+class WaitingOut(BaseModel):
+    tasks: list[WaitingTaskOut] = Field(description="Most recently changed first.")
+
+
+@operation(
+    "tasks.waiting_for_person",
+    domain=TASKS,
+    kind=Kind.READ,
+    access="tasks:read",
+    params=WaitingIn,
+    result=WaitingOut,
+)
+async def waiting_for_person(ctx: OpCtx, p: WaitingIn) -> WaitingOut:
+    """Every task of the workspace that waits for a person: those with an
+    escalation open, and those in a checking station in a round only a
+    person may close. The second is read from the task's moves at every
+    call, so it is listed for as long as it is true, whoever moved, edited
+    the workflow, or restored the task."""
+    rows = await svc.waiting_for_a_person(
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.actor_id, limit=p.limit
+    )
+    return WaitingOut(
+        tasks=[
+            WaitingTaskOut(
+                task_id=t.id,
+                title=t.title,
+                reasons=reasons,
+                round_is_a_persons=person,
+                is_archived=t.is_archived,
+            )
+            for t, reasons, person in rows
+        ]
     )
 
 
@@ -174,9 +222,9 @@ class ResolveIn(BaseModel):
     result=EscalationOut,
 )
 async def resolve_escalation(ctx: OpCtx, p: ResolveIn) -> EscalationOut:
-    """A person's decision on one reason a task waits for; once no reason
-    that stops the agents is open, they may take it again. A person's act:
-    no agent credential reaches it."""
+    """A person's decision on one reason a task waits for; once none is
+    open, agents may take it again. A person's act: no agent credential
+    reaches it."""
     esc = await svc.resolve(
         ctx.session,
         org_id=ctx.org_id,

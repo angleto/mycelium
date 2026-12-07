@@ -117,10 +117,10 @@ nothing telling the person, and every worker recorded as an author of the
 check. Such a round (`task_leases.round_needs_person`) is refused to every
 model at the close with its own answer, `task.close_needs_person`; the
 queue skips it; the check's record lists no author and says the authors are
-not known (`task_verifications.authors_known`); and when the task reaches a
-checking station the person is told by an escalation with reason
-`unattributed` (ADR-0104), which stops no model: one may still check the
-work and send it back.
+not known (`task_verifications.authors_known`); while the task is in a
+checking station it is on the list of what waits for the person
+(ADR-0104, `tasks.waiting_for_person`), and no model deletes or archives
+it. A model may still check the work and send it back.
 
 `task_leases.round_author` is that predicate, one SQL clause. The close and
 the station queue of `pull` both use it, so a worker is not offered work it
@@ -146,35 +146,41 @@ work asking for anything but the check; two tasks closed as each other's
 duplicate left the work in neither, found by the verification of this
 decision; the original's state is read with both rows locked in the order
 of their ids, since two concurrent closes each read the other still open),
-or `person_decision` (a comment written by a person, by the
-proof of ADR-0066: a user identity as author, every write of it from a
-person's credential, the author a member, and about this task). A comment
-is about the task when it is written on the task, or names the task with
-`@` in its own text as it reads at the close (ADR-0096: a bare code or a
-chip is not naming it; the text is read by the extractor and resolver the
-projection of references uses). A block quote in the comment is not its
-own text: the lines a quote spans, as the web renders the comment
-(CommonMark with GFM footnotes, `md_anchor.parse_rendered`: inside a list
-item, nested, continued lazily), are left out before the `@` is looked
-for, because a person answering an agent quotes the agent's question, and
-an `@` there names what the agent asked about. A list or a heading right
-after a quote is not in it. Nor is a footnote: every definition is left
-out whole, referenced or not, whatever its label
-(`md_anchor.footnote_definition_lines`), because the renderers do not agree
-on which they show (the web pairs `[^A]` with `[^a]`, the server's parser
-does not, seventh verification) and a decision has to be read the same
-everywhere; it is written in the body. Any other comment is refused
-(`decision_not_about_the_task`), a comment on a note that names the task
-included. The verification of this decision closed a task as `wontfix`
-citing "ok, thanks" on an unrelated one; the second and third closed one
-citing a person's "ok" on a note an agent named the task in, after the
-comment or in a transaction the person's could not see. A comment does not
-record what its author read, so nothing outside the person's own words
-says the person decided about the task. The activity row of the move
-names the comment and the version read at the close
-(`decision_comment_id`, `decision_comment_version`), not its text: the
-comment may live in another project, and its words would reach whoever
-reads this task. Migration 0060 sets
+or `person_decision` (a decision a person recorded about this task). A
+person's decision is an act, not a text: `person_decisions` holds who
+decided (the person's identity), the kind (`wontfix`), a reason the person
+writes, and when; `person_decision_tasks` lists the tasks it is about, one
+act for as many tasks as the person selects (at most 200). A person records
+it through the operation `tasks.decide`: REST `POST /tasks/decisions`, the
+MCP tool `task_decide` (reserved to a person: a model calling it is
+refused, `task.decision_person_only`), the CLI (`mycelium task decide
+wontfix <id...> -m <reason>`) and the web (on the task's page, and on a
+selection of tasks). The service refuses anyone but a person speaking for
+themselves (`human_api` with no subject: not a model, not a person relayed
+through Telegram), and the database refuses it too: a trigger on each table
+admits a row only when the decider is the identity of the person the
+session acts for (`caller_person_identity`, read from
+`app.current_actor_kind` and `app.current_user`), the tasks only together
+with their decision in the same transaction and workspace, and the
+application role may insert but neither update nor delete either table. A
+model that writes a decision by SQL is refused as one that asks the
+operation. A model closing a task as `wontfix` names the decision
+(`decision_id`); the server checks that it exists in the workspace, is of
+kind `wontfix`, was decided by a person, and lists this task
+(`decision_not_found`, `decision_of_another_kind`,
+`decision_not_a_persons`, `decision_not_about_the_task`).
+
+Until the eighth verification the decision was a person's comment, read
+for the `@` naming the task in the person's own words, outside quotes and
+footnotes. Each verification found another way the same words were read
+otherwise: a quote, a list after a quote, a nested quote, a footnote whose
+label the renderers paired differently. Reading what a person meant from
+markdown cannot be made exact; recording that the person decided can. The
+comment parsing, the quote and footnote readers and the `mdit-py-plugins`
+dependency they needed are gone. The verification row and the activity
+row of the move record `decision_id` and the identity of the person who
+decided, not the reason: the decision may cover tasks of another project,
+and its words would reach whoever reads this task. Migration 0060 sets
 `duplicate_of` on `duplicated` and `person_decision` on `wontfix` in each
 default workflow where they close work, and adds the arcs `verify→wontfix`
 and `verify→duplicated` where `verify` is a station. Naming evidence the
@@ -247,18 +253,12 @@ its own is left alone.
 - Work done without a lease leaves no trace, so it makes nobody an author.
   ADR-0063 asks for the lease before the work; this rule inherits its
   coverage.
-- One written decision closes several tasks only by naming each of them
-  with `@` in the comment itself, outside a quote.
-- The server does not read what a decision says. A comment about the task
-  is accepted whether it says to drop the task or to keep it ("no, keep
-  @abcd1234" closes it as `wontfix` all the same): telling a decision from
-  its refusal is reading natural language, which this guard does not do.
-  The record names the comment and the version read, so whoever reads the
-  close can see which it was, and the person can reopen the task.
-- A note is not accepted as a person's decision, and neither is a comment
-  for what the note it is on says: there is no proof that a note was
-  written by a person in the sense ADR-0066 gives a comment, nor of what a
-  person read when commenting.
+- A decision is final as recorded: there is no edit and no withdrawal. A
+  person who changes their mind reopens the task an agent closed under it;
+  a decision nobody cited stays on record and closes nothing by itself.
+- A comment or a note is not a person's decision, whatever it says. A
+  person who wrote "drop @abcd1234" in a comment has to record the
+  decision as well.
 - Leases a model took with no worker before this release stay on record
   and are read by principal: a person whose CLI login and assistant both
   hold such work cannot have either check that round. Nobody holds such a
@@ -272,7 +272,5 @@ its own is left alone.
   have had: the task's assistant, or the workspace's runtime. A workspace
   with no owner gets no runtime, and its unassigned runs, if any, act for
   nobody: their rounds are a person's to close.
-- A decision written only in a footnote is not read as one: the server
-  leaves every footnote out, also where the web would show it.
 - Migration 0060's downgrade keeps the arcs and the rewritten descriptions:
   removing an arc a task may have crossed would break its history.

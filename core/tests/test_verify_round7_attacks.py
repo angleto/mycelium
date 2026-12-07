@@ -17,6 +17,7 @@ from test_task_close_check import (  # type: ignore[import-not-found]
     _assistant_session,
     _embedder,
     _org,
+    _words_decide_nothing,
 )
 from test_verify_round6_attacks import _run_moves_into_station  # type: ignore[import-not-found]
 
@@ -54,9 +55,11 @@ async def test_a_round_only_a_person_closes_stays_in_front_of_the_person(
     o = await _org()
     task_id = await o.task()
     await _run_moves_into_station(o, task_id, None)
+    # Rewritten for the derived view (eighth verification): what is in front
+    # of the person is the list of tasks waiting for them, read from the
+    # moves, not an escalation row.
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
-        first = await escalations_svc.open_for(s, task_id=task_id)
-    assert first is not None and first.reason == EscalationReason.unattributed.value
+        assert await escalations_svc.round_is_a_persons(s, task_id=task_id)
 
     checker_session, _ = await _assistant_session(o, "stranger")
     checker = await o.worker("stranger", checker_session)
@@ -84,7 +87,12 @@ async def test_a_round_only_a_person_closes_stays_in_front_of_the_person(
         needs_person = (
             await s.execute(select(leases_svc.round_needs_person()).where(Task.id == task_id))
         ).scalar_one()
-        still_open = await escalations_svc.open_for(s, task_id=task_id)
+        still_open = task_id in {
+            t.id
+            for t, _, _ in await escalations_svc.waiting_for_a_person(
+                s, org_id=o.org, actor_id=o.user
+            )
+        }
     assert needs_person, "precondition: the round still needs a person"
     pulled = True
     try:
@@ -99,7 +107,7 @@ async def test_a_round_only_a_person_closes_stays_in_front_of_the_person(
     except NotFoundError as exc:
         assert exc.code == MessageCode.LEASE_QUEUE_EMPTY
         pulled = False
-    assert pulled or still_open is not None, (
+    assert pulled or still_open, (
         "after the person resolved the spec question the task sits in the station, "
         "closable by no model, handed to no checker, and nothing open tells the person"
     )
@@ -234,16 +242,16 @@ async def test_settings_armed_for_a_move_do_not_outlive_the_transaction(
 # ----- point 5: footnotes, server against web ---------------------------------
 
 
-def test_a_quote_in_a_footnote_the_web_shows_is_not_the_persons_own_words() -> None:
+async def test_a_quote_in_a_footnote_the_web_shows_is_not_the_persons_own_words(
+    _embedder: None,
+) -> None:
     """GFM matches a footnote's reference to its definition without regard to
     case, as it does link labels: remark-gfm renders ``See[^A]`` with
-    ``[^a]: > @6d9f2128`` as a footnote whose body is a quote (measured with
-    web/node_modules remark-gfm: the ``@`` is inside a blockquote). The
-    server's parser (mdit-py-plugins) matches the label by exact string, drops
-    the definition as unreferenced, and reads the quoted ``@`` as the
-    person's own words: a decision the person did not write."""
-    own = leases_svc._own_words("See[^A]\n\n[^a]: > @6d9f2128 ok")
-    assert "@6d9f2128" not in own, own
+    ``[^a]: > @code`` as a footnote whose body is a quote. The server read
+    the quoted ``@`` as the person's own words. Rewritten for the decision
+    as an act (eighth verification): no text is read at all."""
+    o = await _org()
+    await _words_decide_nothing(o, "See[^A]\n\n[^a]: > @{code} ok")
 
 
 # ----- point 7: a round-6 attack that now passes for another reason ----------

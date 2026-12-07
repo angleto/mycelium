@@ -43,7 +43,13 @@ The row holds what the server sees and what the checker says, kept apart:
 - said: the commit checked, the acceptance commands with their exit codes,
   the cause of a failure in a closed set (`spec`, `implementation`, `gate`,
   `tool`), and the cost in tokens and credits, reported on the possession the
-  move ends (`task_leases.cost_tokens`, `.cost_credits`, new).
+  move ends (`task_leases.cost_tokens`, `.cost_credits`, new). A sixth
+  cause, `realigned`, is the server's alone: a change of project or of
+  workflow that takes the task out of a checking station without closing
+  it is recorded as a send-back with that cause (ADR-0104), and a checker
+  naming it is refused (`cause_is_the_servers`);
+- the decision a close cited: `decision_id`, a person's recorded decision
+  (ADR-0102), with who decided.
 
 Copies, not references, of the models: the record reads the same after a
 worker is gone.

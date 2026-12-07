@@ -1,6 +1,8 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
+import { Link } from 'react-router-dom'
 import { api, errMessage, workspaceHeader } from '../api/client'
+import { decideWontfix } from '../lib/decisions'
 import { fmtDateTime } from '../lib/tz'
 import type { components } from '../shared'
 
@@ -10,13 +12,15 @@ import type { components } from '../shared'
 // task's budget. The resolution and the budget are a person's: the server
 // refuses both to an agent, so the page offers them and the server decides.
 // An escalation is one reason and several may be open: each is decided on
-// its own, and ``unattributed`` is not decided at all, it ends with the
-// round (the person closes the task, or it leaves the checking station).
+// its own. A round only the person may close is no escalation: the server
+// reads it from the moves (``round_is_a_persons``) and the page says so.
 
 type State = components['schemas']['EscalationStateOut']
 type Budget = components['schemas']['TaskBudgetOut']
 type Escalation = components['schemas']['EscalationOut']
 type Decided = 'rounds' | 'budget' | 'spec' | 'scope'
+type Decision = components['schemas']['DecisionOut']
+type Waiting = components['schemas']['WaitingTaskOut']
 
 function OpenEscalation({
   taskId,
@@ -31,7 +35,6 @@ function OpenEscalation({
   const [resolution, setResolution] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
-  const endsWithRound = esc.reason === 'unattributed'
 
   async function onResolve(e: FormEvent) {
     e.preventDefault()
@@ -53,9 +56,7 @@ function OpenEscalation({
     <div className="card" data-testid="escalation-open" data-reason={esc.reason}>
       {err && <p className="error">{err}</p>}
       <p>
-        <span className="badge badge--warn">
-          {t(endsWithRound ? 'escalation.yoursToClose' : 'escalation.waiting')}
-        </span>{' '}
+        <span className="badge badge--warn">{t('escalation.waiting')}</span>{' '}
         {t(`escalation.reasons.${esc.reason}`, { defaultValue: esc.reason })}
       </p>
       <p className="hint">{fmtDateTime(esc.raised_at)}</p>
@@ -65,24 +66,20 @@ function OpenEscalation({
           <p data-testid="escalation-proposal">{esc.proposal}</p>
         </>
       )}
-      {endsWithRound ? (
-        <p className="hint">{t('escalation.endsWithRound')}</p>
-      ) : (
-        <form onSubmit={(e) => void onResolve(e)}>
-          <label>
-            {t('escalation.resolution')}
-            <textarea
-              rows={2}
-              value={resolution}
-              placeholder={t('escalation.resolutionHint')}
-              onChange={(e) => setResolution(e.target.value)}
-            />
-          </label>
-          <button type="submit" disabled={busy || resolution.trim() === ''}>
-            {t('escalation.resolve')}
-          </button>
-        </form>
-      )}
+      <form onSubmit={(e) => void onResolve(e)}>
+        <label>
+          {t('escalation.resolution')}
+          <textarea
+            rows={2}
+            value={resolution}
+            placeholder={t('escalation.resolutionHint')}
+            onChange={(e) => setResolution(e.target.value)}
+          />
+        </label>
+        <button type="submit" disabled={busy || resolution.trim() === ''}>
+          {t('escalation.resolve')}
+        </button>
+      </form>
     </div>
   )
 }
@@ -181,6 +178,14 @@ export function TaskEscalation({
     <section className="taskescalation">
       <h2>{t('escalation.title')}</h2>
       {err && <p className="error">{err}</p>}
+      {st.round_is_a_persons && (
+        <div className="card" data-testid="escalation-round">
+          <p>
+            <span className="badge badge--warn">{t('escalation.yoursToClose')}</span>
+          </p>
+          <p className="hint">{t('escalation.roundIsYours')}</p>
+        </div>
+      )}
       {open.map((x) => (
         <OpenEscalation key={x.id} taskId={taskId} esc={x} onResolved={onResolved} />
       ))}
@@ -285,5 +290,118 @@ export function EscalationThreshold({
       </button>
       {err && <span className="error">{err}</span>}
     </form>
+  )
+}
+
+// A person's decision that tasks are not to be done (docs/adr/0102): the
+// page offers it and lists those taken; the server refuses it to an agent.
+export function TaskDecisions({ taskId, onChanged }: { taskId: string; onChanged: () => void }) {
+  const { t } = useTranslation()
+  const [rows, setRows] = useState<Decision[]>([])
+  const [reason, setReason] = useState('')
+  const [err, setErr] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [tick, setTick] = useState(0)
+
+  useEffect(() => {
+    let live = true
+    void api
+      .GET('/tasks/decisions', {
+        params: { header: workspaceHeader(), query: { task_id: taskId } },
+      })
+      .then(({ data, error }) => {
+        if (!live) return
+        if (error) setErr(errMessage(error))
+        else if (data) setRows(data.decisions)
+      })
+    return () => {
+      live = false
+    }
+  }, [taskId, tick])
+
+  async function onDecide(e: FormEvent) {
+    e.preventDefault()
+    setBusy(true)
+    const got = await decideWontfix([taskId], reason)
+    setBusy(false)
+    if (got.error) {
+      setErr(got.error)
+      return
+    }
+    setErr(null)
+    setReason('')
+    setTick((n) => n + 1)
+    onChanged()
+  }
+
+  return (
+    <section className="taskdecisions">
+      <h2>{t('decision.title')}</h2>
+      {err && <p className="error">{err}</p>}
+      {rows.length > 0 && (
+        <ul>
+          {rows.map((d) => (
+            <li key={d.id} data-testid="decision-row">
+              {fmtDateTime(d.created_at)} · {t('decision.wontfix')} · {d.reason}
+            </li>
+          ))}
+        </ul>
+      )}
+      <form onSubmit={(e) => void onDecide(e)}>
+        <label>
+          {t('decision.reason')}
+          <textarea
+            rows={2}
+            value={reason}
+            placeholder={t('decision.reasonHint')}
+            onChange={(e) => setReason(e.target.value)}
+          />
+        </label>
+        <button type="submit" className="btn--sm" disabled={busy || reason.trim() === ''}>
+          {t('decision.decide')}
+        </button>
+      </form>
+      <p className="hint">{t('decision.hint')}</p>
+    </section>
+  )
+}
+
+// Every task waiting for the person: an escalation open on it, or a round
+// in a checking station only the person may close. Read from the server
+// each time, never kept here.
+export function WaitingForPerson({ refresh }: { refresh: number }) {
+  const { t } = useTranslation()
+  const [rows, setRows] = useState<Waiting[]>([])
+
+  useEffect(() => {
+    let live = true
+    void api
+      .GET('/tasks/waiting-for-person', { params: { header: workspaceHeader() } })
+      .then(({ data }) => {
+        if (live && data) setRows(data.tasks)
+      })
+    return () => {
+      live = false
+    }
+  }, [refresh])
+
+  if (rows.length === 0) return null
+  return (
+    <section className="waitingforperson card" data-testid="waiting-for-person">
+      <h2>{t('escalation.waitingList')}</h2>
+      <ul>
+        {rows.map((w) => (
+          <li key={w.task_id} data-testid="waiting-row">
+            <Link to={`/tasks/${w.task_id}`}>{w.title}</Link>
+            {w.is_archived && <span className="hint"> · {t('escalation.archived')}</span>}
+            {' · '}
+            {[
+              ...w.reasons.map((r) => t(`escalation.reasons.${r}`, { defaultValue: r })),
+              ...(w.round_is_a_persons ? [t('escalation.waitingRound')] : []),
+            ].join(' · ')}
+          </li>
+        ))}
+      </ul>
+    </section>
   )
 }

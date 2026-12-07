@@ -22,12 +22,9 @@ in the description of the Default workflow, which an agent reads or not.
 `task_escalations`). The workflow is configuration: a state the server
 moved tasks into would have to exist, under one name, in every workflow.
 The mark carries the reason, the agent's proposal, what the server measured
-(`detail`), who raised it, and the person's resolution. At most one is open
-per task (a partial unique index); a second reason found meanwhile is
-appended to the open one's detail.
+(`detail`), who raised it, and the person's resolution.
 
-**Five reasons, typed in the server.** The first four stop the models;
-the fifth only tells the person.
+**Four reasons, typed in the server.** Each stops the models.
 
 - `rounds`: the send-backs from a checking station (rows of
   `task_verifications` with outcome `todo`) since the task last came back
@@ -35,7 +32,14 @@ the fifth only tells the person.
   set by a person who administers the workflow, exported and imported with
   it). Counted from the latest resolution of an escalation of any reason
   (or, while one is open, from its raising), so a resolved task starts
-  again.
+  again. Every exit from a checking station that closes nothing is a
+  send-back, whoever makes it: a move back, and a change of project or
+  of workflow that realigns the task out of the station
+  (`tasks.realign_state`), recorded as a row with outcome `todo` and
+  cause `realigned`, counted against the threshold of the workflow it
+  leaves. No checker reports that cause (`cause_is_the_servers`). The
+  eighth verification of task f17b0650 looped a task through a project
+  whose workflow has no station: each lap left the station uncounted.
 - `spec`: a send-back with cause `spec`, whatever the count.
 - `budget`: `tasks.budget_tokens`, `budget_credits`, `budget_seconds`
   (NULL: no limit, set by a person only) reached by the sum over the task's
@@ -68,18 +72,32 @@ the fifth only tells the person.
   not bound by the budget, which bounds the agents.
 - `scope`: `tasks.escalate`, the agent's own call with reason `scope` (cut,
   split or drop) or `spec`. It ends the caller's possession.
-- `unattributed`: the task sits in a checking station in a round a model
-  worked in whose principal nobody could name, so no model may close it
-  (ADR-0102, `escalations.sync_unattributed`). It stops no move: the
-  models may still check the work and send it back, and the triggers and
-  `escalations.waiting` leave it out. Nobody resolves it: it is open
-  exactly while the task is in such a station in such a round, and ends
-  with the round, when a person closes the task or the task leaves the
-  station, whoever moves it, a person's edit making the state a plain one
-  included (`workflow.update_workflow`). A person asking to resolve it is
-  refused (`ends_with_the_round`). Found by the sixth verification of
-  tasks b871a510 and f17b0650: such a task sat in the station, handed to
-  no checker, and nothing told the person.
+
+**What waits for a person is read, not kept.** A task in a checking
+station in a round a model worked in whose principal nobody could name
+(ADR-0102, `task_leases.round_needs_person`) is closed by no model; the
+person has to see it. That is not an escalation and nothing stores it:
+`escalations.waiting_for_a_person` lists every live task of the workspace
+with an escalation open or in such a station in such a round, archived
+tasks included, computed from the escalations and the moves each time it
+is read (`tasks.waiting_for_person`: REST `GET /tasks/waiting-for-person`,
+MCP `tasks_waiting_for_person`, the CLI `task waiting`, and the tasks page
+of the web). The task's own escalation state says it too
+(`round_is_a_persons`). The sixth correction stored it as an escalation
+with reason `unattributed`, kept in step with every move, edit of the
+workflow, delete and restore; the seventh and eighth verifications each
+found a write that left the row out of step (a restore, an edit of the
+workflow while the task was deleted). A view has nothing to keep in step.
+What can still take such a task from in front of the person is a delete
+or an archive, and the trigger `tasks_waiting_guard` refuses both to a
+model while the task is in such a station in such a round
+(`task_round_needs_person`, a SQL function over the moves: an index scan
+on `task_moves(task_id, work_round)`, measured at about 11 microseconds
+per call over a million moves); its refusal is `task.close_needs_person`.
+`theory/Escalate.sym` proves that the view contains every such task not
+deleted, whatever was raised, resolved, moved, edited or restored
+(`ROUND_STAYS_IN_FRONT_OF_THE_PERSON`), and that only a person's delete
+takes one out (`HIDDEN_ONLY_BY_A_PERSON`).
 
 **An escalation is one reason.** Several may be open together, at most one
 per task and reason (`uq_task_escalations_open` on `task_id` and `reason`,
@@ -87,13 +105,14 @@ migration 0062), and resolving one leaves the others open: the person
 answers one question at a time, naming the reason (`tasks.resolve_escalation`
 takes `reason`, which may be left out when only one is open; with several
 open and none named the call is refused, `reason_ambiguous`). A reason
-raised again while open is the same escalation. A task waits while any
-reason that stops the models is open. The seventh verification of task
-f17b0650 found one escalation per task, replaced by the next reason: a
-reason that stops the models took the place of `unattributed`, and once
-the person resolved it nothing open told them the round was theirs to
-close. `theory/Escalate.sym` proves that no resolution of another reason
-hides such a round (`ROUND_STAYS_IN_FRONT_OF_THE_PERSON`).
+raised again while open is the same escalation: the insert does nothing
+on conflict with the open one and the open one is read back, so two
+concurrent raises of one reason answer the same escalation and neither
+fails (the eighth verification of task f17b0650 measured a 500 from the
+unique index). A task waits while any reason is open. The seventh
+verification of task f17b0650 found one escalation per task, replaced by
+the next reason. `theory/Escalate.sym` proves that resolving one reason
+leaves the others as they were (`RES_LEAVES_THE_OTHERS`).
 
 **An agent that escalates writes a proposal.** On the send-back that
 escalates, `report.proposal` is required of a model and refused on any
@@ -109,7 +128,7 @@ change of `state_id`, `deleted_at` or `is_archived`, and any delete), on
 `task_leases` (an insert, or an update that moves the deadline, changes the
 holder or the task, or revives a released row; ending a possession is not
 judged), migration 0062, refuse the write when the task has
-an open escalation of a reason that stops the models and the session's
+an open escalation and the session's
 caller is a model, read from the
 settings every app session arms (`app.current_actor_kind`,
 `app.current_actor_subject`) as `services.caller` reads them. A row

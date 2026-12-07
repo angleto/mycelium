@@ -3,7 +3,10 @@
 // the resolve endpoint with what the person wrote; the count against the
 // threshold and the spend against the budget are shown; an empty budget
 // field is sent as no limit; the workflow's threshold is saved through its
-// own endpoint.
+// own endpoint. A round only the person may close shows as such, with no
+// decision to take on it. A person's decision that a task is not to be done
+// goes to its own endpoint (docs/adr/0102), and the list of tasks waiting
+// for the person shows both kinds.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act } from 'react'
@@ -33,7 +36,18 @@ const resolved = {
   resolution: 'Keep the acceptance, fix the parser.',
 }
 let state: Record<string, unknown> = {}
-const GET = vi.fn(() => Promise.resolve({ data: state }))
+let decisions: Record<string, unknown> = { decisions: [] }
+let waiting: Record<string, unknown> = { tasks: [] }
+const GET = vi.fn((path: string) =>
+  Promise.resolve({
+    data:
+      path === '/tasks/decisions'
+        ? decisions
+        : path === '/tasks/waiting-for-person'
+          ? waiting
+          : state,
+  }),
+)
 const POST = vi.fn((path: string, opts: unknown) => Promise.resolve({ data: { path, opts } }))
 
 vi.mock('../api/client', async (orig) => {
@@ -45,7 +59,10 @@ vi.mock('../api/client', async (orig) => {
   }
 })
 
-const { TaskEscalation, EscalationThreshold } = await import('./TaskEscalation')
+const { TaskEscalation, EscalationThreshold, TaskDecisions, WaitingForPerson } = await import(
+  './TaskEscalation'
+)
+const { MemoryRouter } = await import('react-router-dom')
 
 let host: HTMLDivElement
 let root: Root
@@ -118,18 +135,13 @@ describe('TaskEscalation', () => {
     expect(changed).toHaveBeenCalled()
   })
 
-  it('shows each open reason on its own, and offers no decision on unattributed', async () => {
-    const unattributed = {
-      ...open,
-      id: 'e-2',
-      reason: 'unattributed',
-      proposal: null,
-      worker_id: null,
-    }
+  it('shows each open reason on its own, and a round that is the person\'s apart', async () => {
+    const budget = { ...open, id: 'e-2', reason: 'budget', proposal: null, worker_id: null }
     state = {
       task_id: 't-1',
       waiting: true,
-      escalations: [open, unattributed],
+      round_is_a_persons: true,
+      escalations: [open, budget],
       failures: 0,
       threshold: 3,
       budget: { tokens: null, credits: null, seconds: null },
@@ -138,9 +150,10 @@ describe('TaskEscalation', () => {
     act(() => root.render(<TaskEscalation taskId="t-1" version={1} onChanged={() => {}} />))
     await flush()
     const cards = Array.from(host.querySelectorAll('[data-testid="escalation-open"]'))
-    expect(cards.map((c) => c.getAttribute('data-reason'))).toEqual(['scope', 'unattributed'])
-    expect(cards[1].querySelector('form')).toBeNull()
-    expect(cards[1].textContent).toContain('it ends when you close the task')
+    expect(cards.map((c) => c.getAttribute('data-reason'))).toEqual(['scope', 'budget'])
+    const round = host.querySelector('[data-testid="escalation-round"]')
+    expect(round?.textContent).toContain('no agent can close, delete or archive it')
+    expect(round?.querySelector('form')).toBeNull()
     type(cards[0].querySelector('textarea')!, 'Split it.')
     await act(async () => {
       cards[0].querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true }))
@@ -150,6 +163,22 @@ describe('TaskEscalation', () => {
       params: { header: { 'X-Workspace-Id': 'ws-1' } },
       body: { task_id: 't-1', resolution: 'Split it.', reason: 'scope' },
     })
+  })
+
+  it('shows no round card when the round is not the person\'s', async () => {
+    state = {
+      task_id: 't-1',
+      waiting: false,
+      round_is_a_persons: false,
+      escalations: [],
+      failures: 0,
+      threshold: 3,
+      budget: { tokens: null, credits: null, seconds: null },
+      spent: { tokens: null, credits: null, seconds: null },
+    }
+    act(() => root.render(<TaskEscalation taskId="t-1" version={1} onChanged={() => {}} />))
+    await flush()
+    expect(host.querySelector('[data-testid="escalation-round"]')).toBeNull()
   })
 
   it('sends an empty budget field as no limit', async () => {
@@ -193,5 +222,90 @@ describe('EscalationThreshold', () => {
       body: { workflow_id: 'wf-1', failures: 5 },
     })
     expect(saved).toHaveBeenCalled()
+  })
+})
+
+describe('TaskDecisions', () => {
+  it('lists the decisions on the task and records the person\'s with its reason', async () => {
+    decisions = {
+      decisions: [
+        {
+          id: 'd-1',
+          kind: 'wontfix',
+          reason: 'Superseded by the new importer.',
+          decided_by_identity_id: 'i-1',
+          created_at: '2026-12-07T10:00:00Z',
+          task_ids: ['t-1', 't-2'],
+        },
+      ],
+    }
+    const changed = vi.fn()
+    act(() => root.render(<TaskDecisions taskId="t-1" onChanged={changed} />))
+    await flush()
+    const rows = host.querySelectorAll('[data-testid="decision-row"]')
+    expect(rows).toHaveLength(1)
+    expect(rows[0].textContent).toContain('Superseded by the new importer.')
+    const button = host.querySelector('button')!
+    expect(button.disabled).toBe(true)
+    type(host.querySelector('textarea')!, ' Not needed any more. ')
+    await act(async () => {
+      host.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true }))
+    })
+    await flush()
+    expect(POST).toHaveBeenCalledWith('/tasks/decisions', {
+      params: { header: { 'X-Workspace-Id': 'ws-1' } },
+      body: { kind: 'wontfix', task_ids: ['t-1'], reason: 'Not needed any more.' },
+    })
+    expect(changed).toHaveBeenCalled()
+  })
+})
+
+describe('WaitingForPerson', () => {
+  it('lists every task waiting for the person, escalated or a round that is theirs', async () => {
+    waiting = {
+      tasks: [
+        {
+          task_id: 't-1',
+          title: 'The importer',
+          reasons: [],
+          round_is_a_persons: true,
+          is_archived: true,
+        },
+        {
+          task_id: 't-2',
+          title: 'The exporter',
+          reasons: ['budget'],
+          round_is_a_persons: false,
+          is_archived: false,
+        },
+      ],
+    }
+    act(() =>
+      root.render(
+        <MemoryRouter>
+          <WaitingForPerson refresh={0} />
+        </MemoryRouter>,
+      ),
+    )
+    await flush()
+    const rows = Array.from(host.querySelectorAll('[data-testid="waiting-row"]'))
+    expect(rows).toHaveLength(2)
+    expect(rows[0].textContent).toContain('yours to close')
+    expect(rows[0].textContent).toContain('archived')
+    expect(rows[1].textContent).toContain('spent its budget')
+    expect(rows[0].querySelector('a')?.getAttribute('href')).toBe('/tasks/t-1')
+  })
+
+  it('shows nothing when nothing waits', async () => {
+    waiting = { tasks: [] }
+    act(() =>
+      root.render(
+        <MemoryRouter>
+          <WaitingForPerson refresh={0} />
+        </MemoryRouter>,
+      ),
+    )
+    await flush()
+    expect(host.querySelector('[data-testid="waiting-for-person"]')).toBeNull()
   })
 })

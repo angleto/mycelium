@@ -295,6 +295,8 @@ class MessageCode(enum.StrEnum):
     TASK_ESCALATED = "task.escalated"
     TASK_ESCALATION_INVALID = "task.escalation_invalid"
     TASK_ESCALATION_PERSON_ONLY = "task.escalation_person_only"
+    PERSON_DECISION_PERSON_ONLY = "task.decision_person_only"
+    PERSON_DECISION_INVALID = "task.decision_invalid"
     WORKFLOW_PERSON_ONLY = "workflow.person_only"
     WORKER_NOT_FOUND = "worker.not_found"
     WORKER_NEEDS_CREDENTIAL = "worker.needs_credential"
@@ -989,14 +991,14 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "naming your worker_id. check_station: move it to the checking station (a "
             "state marked checks_work) instead; a worker that did not author it closes it "
             "from there. duplicate_of: name the task this one duplicates. "
-            "person_decision: cite the comment in which a person decided it will not be "
-            "done (decision_comment_id). The person can close it directly"
+            "person_decision: cite the decision a person recorded that it will not be "
+            "done (decision_id; task_decisions lists them). The person can close it directly"
         ),
         MessageCode.TASK_CLOSE_NEEDS_PERSON: (
-            "Only a person can close this task: a model the server could not attribute "
-            "to anyone worked on it in this round, so no model can be shown not to be "
-            "its author. Write what you measured on the task and leave it in the "
-            "checking station; the person has been asked to decide"
+            "Only a person can close, delete or archive this task: a model the server could "
+            "not attribute to anyone worked on it in this round, so no model can be shown "
+            "not to be its author. Write what you measured on the task and leave it in the "
+            "checking station; it is on the person's list of tasks waiting for them"
         ),
         MessageCode.TASK_CLOSE_VERIFIER_IS_PERSON: (
             "A person is this task's verifier: they asked to check it themselves, so an "
@@ -1006,17 +1008,18 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.TASK_CLOSE_EVIDENCE_INVALID: (
             "What this close names could not be verified ({reason}). A duplicate is "
             "another live task of this workspace, not itself closed as anything but "
-            "done; a decision is a live comment a person "
-            "wrote with their own credential, on this task, or naming it with @, or on "
-            "a note whose body names it with @; and each is named only where the state "
-            "asks for it"
+            "done; a decision is one a person recorded in this workspace (task_decide), "
+            "of the kind the state asks, listing this task; and each is named only where "
+            "the state asks for it"
         ),
         MessageCode.TASK_CHECK_REPORT_INVALID: (
             "This move cannot carry what it reports ({reason}). not_a_check: a check "
             "report (sha, commands, cause) goes only on the move that takes a task out of "
             "a checking station. cause_missing: an agent sending work back from the "
             "station names why, as spec, implementation, gate or tool. cause_on_close: a "
-            "close has no cause. cost_without_possession: a cost is reported only by the "
+            "close has no cause. cause_is_the_servers: realigned is recorded by the server "
+            "when a change of workflow takes a task out of a station; no checker reports it. "
+            "cost_without_possession: a cost is reported only by the "
             "worker whose possession the move or the release ends"
         ),
         MessageCode.TASK_ESCALATED: (
@@ -1032,9 +1035,18 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "an agent escalates for scope or spec. not_waiting: the task has no open "
             "escalation. resolution_missing: a resolution says what the person decided. "
             "reason_ambiguous: several reasons are open; name the one decided. "
-            "ends_with_the_round: unattributed is not decided, it ends when a person "
-            "closes the task or the task leaves the checking station. "
             "budget_negative: a budget is zero or more"
+        ),
+        MessageCode.PERSON_DECISION_PERSON_ONLY: (
+            "Only a person records a decision about tasks, with their own credential: it "
+            "is what lets an agent close them as not to be done, which an agent does not "
+            "decide. Ask the person"
+        ),
+        MessageCode.PERSON_DECISION_INVALID: (
+            "This decision cannot be recorded as asked ({reason}). reason_missing: say why. "
+            "reason_too_long: at most 8000 characters. no_tasks: name at least one task. "
+            "too_many_tasks: at most 200 per decision. task_not_found: every task is a "
+            "live task of this workspace"
         ),
         MessageCode.TASK_ESCALATION_PERSON_ONLY: (
             "Only a person resolves an escalation or sets a task's budget: the escalation "

@@ -345,13 +345,22 @@ async def test_each_closing_state_has_its_outcome(_embedder: None) -> None:
 
     drop = await o.task()
     await o.author_hands_in(drop, author)
+    from mycelium_core.models.person_decision import DecisionKind
+    from mycelium_core.services import person_decisions as decisions_svc
+
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
-        comment = await tasks_svc.add_comment(
-            s, org_id=o.org, actor_id=o.user, task_id=drop, body="drop it"
+        decided = await decisions_svc.decide(
+            s,
+            org_id=o.org,
+            actor_id=o.user,
+            kind=DecisionKind.wontfix,
+            task_ids=[drop],
+            reason="drop it",
         )
     await o.take(drop, checker)
-    await o.move(AGENT, drop, "wontfix", checker, decision_comment_id=comment.id)
-    assert [r.outcome for r in await o.checks(drop)] == ["wontfix"]
+    await o.move(AGENT, drop, "wontfix", checker, decision_id=decided.row.id)
+    [row] = await o.checks(drop)
+    assert (row.outcome, row.decision_id) == ("wontfix", decided.row.id)
 
 
 async def test_a_person_check_is_recorded_as_a_person(_embedder: None) -> None:

@@ -501,58 +501,6 @@ def parse(norm_body: str) -> list[Token]:
     return _MD.parse(norm_body)
 
 
-def _build_rendered_md() -> MarkdownIt:
-    from mdit_py_plugins.footnote import footnote_plugin
-
-    return _build_md().use(footnote_plugin)
-
-
-_MD_RENDERED = _build_rendered_md()
-
-
-def parse_rendered(norm_body: str) -> list[Token]:
-    """The token stream of an LF-normalised body as the web renders it for a
-    reader (remark-gfm): the editor's configuration with GFM footnotes,
-    whose body is block content. For a reader that has to agree with what a
-    person saw, not with the editor's source offsets: a quote inside a
-    footnote is a quote (sixth verification of task b871a510). Kept apart
-    from :func:`parse`, whose token stream the anchors of suggestions are
-    resolved against."""
-    return _MD_RENDERED.parse(norm_body)
-
-
-# The opening line of a footnote definition, ``[^label]:``, at the start of
-# a line or after the markers of the containers it may sit in (a quote, a
-# list item), whatever the label: GFM compares labels without regard to
-# case, so a definition the server's parser drops as unreferenced is one
-# the web may render.
-_FOOTNOTE_DEFINITION = re.compile(
-    r"^(?:[ \t]*(?:>|[-+*]|\d{1,9}[.)])[ \t]*)*[ \t]{0,3}\[\^[^\]\n]+\]:"
-)
-
-
-def footnote_definition_lines(norm_body: str) -> set[int]:
-    """The lines of an LF-normalised body that any footnote definition may
-    span, referenced or not: its opening line, every line up to the next
-    blank one (a paragraph continues lazily), and after a blank line the
-    lines indented as its continuation. Wider than any renderer's reading,
-    never narrower, for a reader that must not take a footnote's text for
-    the body's (seventh verification of task b871a510: the web pairs
-    ``[^A]`` with ``[^a]``, the server's parser does not)."""
-    spans: set[int] = set()
-    inside = after_blank = False
-    for n, line in enumerate(norm_body.split("\n")):
-        blank = not line.strip()
-        if _FOOTNOTE_DEFINITION.match(line):
-            inside = True
-        elif inside and after_blank and not blank and not line.startswith(("    ", "\t")):
-            inside = False
-        if inside:
-            spans.add(n)
-        after_blank = blank
-    return spans
-
-
 def normalise_line_endings(body: str) -> str:
     """``body`` with CRLF and CR turned into LF: the coordinate system every
     source offset in this module is expressed in."""

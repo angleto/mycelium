@@ -208,7 +208,15 @@ async def test_rest_carries_the_evidence_the_verifier_and_the_close_rule(
             return "ok"
 
         assert "person_decision" in await asyncio.to_thread(move)
+        # A comment is not a decision (docs/adr/0102): the person records one.
         r = await c.post(f"/tasks/{tid}/comments", headers=owner, json={"body": "drop it"})
+        assert r.status_code in (200, 201), r.text
+        assert "decision_not_found" in await asyncio.to_thread(move, decision=r.json()["id"])
+        r = await c.post(
+            "/tasks/decisions",
+            headers=owner,
+            json={"kind": "wontfix", "task_ids": [tid], "reason": "drop it"},
+        )
         assert r.status_code in (200, 201), r.text
         assert await asyncio.to_thread(move, decision=r.json()["id"]) == "ok"
 

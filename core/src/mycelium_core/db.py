@@ -274,6 +274,9 @@ def get_engine() -> AsyncEngine:
 # (migration 0062: ``tasks_waiting_guard``, ``task_tags_waiting_guard``).
 _WAITING_SQLSTATE = "MW001"
 _WAITING_PREFIX = "task_escalated:"
+# The reason ``tasks_waiting_guard`` gives for a task in a checking station
+# in a round only a person may close: no escalation, the close's refusal.
+_ROUND_NEEDS_PERSON = "round_needs_person"
 
 
 def _refusal_from_trigger(context: Any) -> None:
@@ -289,6 +292,8 @@ def _refusal_from_trigger(context: Any) -> None:
             reason = (
                 text_.split(_WAITING_PREFIX, 1)[1].split()[0] if _WAITING_PREFIX in text_ else ""
             )
+            if reason == _ROUND_NEEDS_PERSON:
+                raise ConflictError(MessageCode.TASK_CLOSE_NEEDS_PERSON)
             raise ConflictError(MessageCode.TASK_ESCALATED, reason=reason)
         seen = seen.__cause__
 

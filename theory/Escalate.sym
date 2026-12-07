@@ -16,12 +16,11 @@
 -- The task: ESC f w t, where
 --   f  the send-backs from a checking station since the task last came
 --      back or was last resolved (escalations.failures_since_last)
---   w  a reason that stops the models is open (escalations.waiting, the
---      triggers of migration 0062): an escalation is one reason, several
---      may be open together, and w is whether any of them is (WAITS, at
---      the end). The reason unattributed only tells the person that the
---      close is theirs (task b871a510): it stops no move and leaves w as
---      it is, and it is open beside the others, never in their place
+--   w  an escalation is open (escalations.waiting, the triggers of
+--      migration 0062): an escalation is one reason, several may be open
+--      together, and w is whether any of them is. A round only a person may
+--      close is no escalation: it is read from the moves (the view, at the
+--      end)
 --   t  the threshold of the task's effective workflow, which a move to
 --      another project may change (wf.effective_workflow_for_task)
 
@@ -45,9 +44,15 @@ datatype esc = ESC num bool num
 --   MHIDE    deleting, archiving or restoring the task (tasks._set)
 --   MPURGE   deleting it for good with its project or client
 --            (taxonomy.purge_project, purge_client), the escalation with it
---   MHOME t  moving it to another project, whose workflow's threshold is t
---            (tag_assignment.set_structural)
-datatype mop = MBACK bool | MMOVE bool | MESC | MHIDE | MPURGE | MHOME num
+--   MHOME x t  moving it to another project, whose workflow's threshold is
+--            t (tag_assignment.set_structural); x: the move takes the task
+--            out of a checking station without closing it, which is a
+--            send-back (cause realigned, tasks.realign_state), counted
+--            against the threshold of the workflow it leaves. The code let
+--            the move count nothing; the eighth verification of task
+--            f17b0650 looped a task through another project past the
+--            threshold
+datatype mop = MBACK bool | MMOVE bool | MESC | MHIDE | MPURGE | MHOME bool num
 
 -- A person's moves, never refused for the wait:
 --   PBACK s  a send-back; while the task waits it is counted, and the
@@ -99,7 +104,7 @@ define MSTEP : num -> mop -> esc -> esc -> bool
   MSTEP n MESC a b = (~WT a /\ CT b = 0 /\ WT b /\ TH b = TH a)
   MSTEP n MHIDE a b = (~WT a /\ b = a)
   MSTEP n MPURGE a b = (~WT a /\ b = a)
-  MSTEP n (MHOME t) a b = (~WT a /\ t <= n /\ CT b = CT a /\ ~WT b /\ TH b = t)
+  MSTEP n (MHOME x t) a b = (~WT a /\ t <= n /\ (x ==> (((TH a <= SUC (CT a)) ==> (CT b = 0 /\ WT b /\ TH b = t)) /\ (~(TH a <= SUC (CT a)) ==> (CT b = SUC (CT a) /\ ~WT b /\ TH b = t)))) /\ (~x ==> (CT b = CT a /\ ~WT b /\ TH b = t)))
 end
 
 define PSTEP : num -> pop -> esc -> esc -> bool
@@ -131,7 +136,7 @@ define BK : mop -> num
   BK MESC = 0
   BK MHIDE = 0
   BK MPURGE = 0
-  BK (MHOME t) = 0
+  BK (MHOME x t) = COND x 1 0
 end
 
 define CNT : mops -> num
@@ -382,16 +387,44 @@ proof
       have he : b = a by lra from hs
       rewrite he
       by exact ha
-    case 6 t:
+    case 6 x t:
       fix a b
       rewrite STEP, MSTEP
       assume hn ha hs
       have ht : t <= n by lra from hs
-      have hc : CT b = CT a by lra from hs
-      have hw : WT b = WT a by lra from hs
-      have he : TH b = t by lra from hs
-      have hk : INV n a ==> t <= n ==> CT b = CT a ==> WT b = WT a ==> TH b = t ==> INV n b by apply HOME_KEEPS
-      by lra from hk, ha, ht, hc, hw, he
+      have hwa : ~WT a by lra from hs
+      cases hx : x
+      case pos:
+        cases hr : TH a <= SUC (CT a)
+        case pos:
+          have hwb : WT b by lra from hs, hx, hr
+          have he : TH b = t by lra from hs, hx, hr
+          have htb : TH b <= n by arith from he, ht
+          have hk : TH b <= n ==> WT b ==> INV n b by apply INV_WAIT
+          by lra from hk, htb, hwb
+        case neg:
+          have hcb : CT b = SUC (CT a) by lra from hs, hx, hr
+          have he : TH b = t by lra from hs, hx, hr
+          have htb : TH b <= n by arith from he, ht
+          have hth : INV n a ==> TH a <= n by apply INV_TH
+          have hta : TH a <= n by lra from hth, ha
+          have hl : ~(TH a <= SUC (CT a)) ==> SUC (CT a) < TH a by apply NOT_LE_LT
+          have hlt : SUC (CT a) < TH a by lra from hl, hr
+          have hcn : ~WT b ==> CT b < n
+          proof
+            assume _
+            by arith from hcb, hlt, hta
+          qed
+          have hk : TH b <= n ==> (~WT b ==> CT b < n) ==> INV n b by apply INV_MK
+          by lra from hk, htb, hcn
+        end
+      case neg:
+        have hc : CT b = CT a by lra from hs, hx
+        have hw : WT b = WT a by lra from hs, hx, hwa
+        have he : TH b = t by lra from hs, hx
+        have hk : INV n a ==> t <= n ==> CT b = CT a ==> WT b = WT a ==> TH b = t ==> INV n b by apply HOME_KEEPS
+        by lra from hk, ha, ht, hc, hw, he
+      end
     end
   case 2 p:
     induction p using POP_INDUCT
@@ -508,7 +541,7 @@ proof
     rewrite MSTEP
     assume h
     by lra from h
-  case 6 t:
+  case 6 x t:
     fix a b
     rewrite MSTEP
     assume h
@@ -653,22 +686,52 @@ proof
       by exact ha
     qed
     by lra from hwm, hsum, him
-  case 6 t:
+  case 6 x t:
     fix a m
     assume hn ha hw hs
-    right
-    have hx : MSTEP n (MHOME t) a m = (~WT a /\ t <= n /\ CT m = CT a /\ ~WT m /\ TH m = t) by rewrite MSTEP
-    have hy : ~WT a /\ t <= n /\ CT m = CT a /\ ~WT m /\ TH m = t by lra from hx, hs
+    have hx : MSTEP n (MHOME x t) a m = (~WT a /\ t <= n /\ (x ==> (((TH a <= SUC (CT a)) ==> (CT m = 0 /\ WT m /\ TH m = t)) /\ (~(TH a <= SUC (CT a)) ==> (CT m = SUC (CT a) /\ ~WT m /\ TH m = t)))) /\ (~x ==> (CT m = CT a /\ ~WT m /\ TH m = t))) by rewrite MSTEP
+    have hy : ~WT a /\ t <= n /\ (x ==> (((TH a <= SUC (CT a)) ==> (CT m = 0 /\ WT m /\ TH m = t)) /\ (~(TH a <= SUC (CT a)) ==> (CT m = SUC (CT a) /\ ~WT m /\ TH m = t)))) /\ (~x ==> (CT m = CT a /\ ~WT m /\ TH m = t)) by lra from hx, hs
     have ht : t <= n by lra from hy
-    have hce : CT m = CT a by lra from hy
-    have hwm : ~WT m by lra from hy
-    have he : TH m = t by lra from hy
-    have hww : WT m = WT a by lra from hwm, hw
-    have hbk : BK (MHOME t) = 0 by rewrite BK
-    have hsum : BK (MHOME t) + CT a = CT m by arith from hbk, hce
-    have hk : INV n a ==> t <= n ==> CT m = CT a ==> WT m = WT a ==> TH m = t ==> INV n m by apply HOME_KEEPS
-    have him : INV n m by lra from hk, ha, ht, hce, hww, he
-    by lra from hwm, hsum, him
+    have hbk0 : BK (MHOME x t) = COND x 1 0 by rewrite BK
+    have hi : INV n a ==> ~WT a ==> CT a < n by apply INV_IMP
+    have hf : CT a < n by lra from hi, ha, hw
+    have hkeep : 1 <= n ==> INV n a ==> STEP n (M (MHOME x t)) a m ==> INV n m by apply STEP_KEEPS
+    have hst : STEP n (M (MHOME x t)) a m = MSTEP n (MHOME x t) a m by rewrite STEP
+    have him : INV n m by lra from hkeep, hst, hn, ha, hs
+    cases hc : x
+    case pos:
+      have h1 : COND x (1:num) 0 = 1
+      proof
+        apply COND_TRUE
+        by exact hc
+      qed
+      have hbk : BK (MHOME x t) = 1 by arith from hbk0, h1
+      cases hr : TH a <= SUC (CT a)
+      case pos:
+        left
+        have hwm : WT m by lra from hy, hc, hr
+        have hle : BK (MHOME x t) + CT a <= n by arith from hf, hbk
+        by lra from hwm, hle
+      case neg:
+        right
+        have hwm : ~WT m by lra from hy, hc, hr
+        have hcm : CT m = SUC (CT a) by lra from hy, hc, hr
+        have he : BK (MHOME x t) + CT a = CT m by arith from hbk, hcm
+        by lra from hwm, he, him
+      end
+    case neg:
+      right
+      have h0 : COND x (1:num) 0 = 0
+      proof
+        apply COND_FALSE
+        by exact hc
+      qed
+      have hbk : BK (MHOME x t) = 0 by arith from hbk0, h0
+      have hce : CT m = CT a by lra from hy, hc
+      have hwm : ~WT m by lra from hy, hc
+      have hsum : BK (MHOME x t) + CT a = CT m by arith from hbk, hce
+      by lra from hwm, hsum, him
+    end
   end
 qed
 
@@ -956,60 +1019,70 @@ proof
 qed
 
 
--- The reasons (seventh verification of task f17b0650). An escalation is one
--- reason, and several may be open together, one per reason
--- (uq_task_escalations_open on task and reason): w above is whether any
--- reason that stops the models is open. Resolving one leaves the others as
--- they are, so a person answering one question neither ends the wait for
--- another nor hides a round only a person may close.
+-- The reasons and the view (seventh and eighth verifications of task
+-- f17b0650). An escalation is one reason, and several may be open
+-- together, one per reason (uq_task_escalations_open on task and reason):
+-- w above is whether any is open. Resolving one leaves the others as they
+-- are, so a person answering one question does not end the wait for
+-- another.
 --
--- The reasons open: o, a set of numbers. 0 is unattributed (task b871a510),
--- which stops no model; every other number is a reason that does (rounds,
--- budget, spec, scope), and w is ?k. ~(k = 0) /\ o k. The task: s, it sits
--- in a checking station; p, the work of its round was done by a model
--- whose principal nobody named, so only a person may close it
--- (task_leases.round_needs_person). The person is told when
--- (s /\ p) ==> o 0: a task in a station in such a round has unattributed
--- open.
+-- A round only a person may close (task_leases.round_needs_person: a model
+-- whose principal nobody named worked in it) is not a reason and nothing
+-- stores it: the list of tasks waiting for a person
+-- (escalations.waiting_for_a_person) is computed from the escalations open
+-- and from the moves every time it is read. The seventh correction kept it
+-- as an escalation row in step with every move, edit of the workflow,
+-- delete and restore; each verification found a write that left the row
+-- out of step. A view has no step to keep.
 --
--- What changes the reasons open:
---   RRAISE k  a reason that stops the models raised, by the server or an
---             agent (escalations._raise): one already open stays as it is
---   RRES k    a person resolves the open reason k (escalations.resolve);
---             unattributed is refused (ends_with_the_round)
---   RIN q     a move into a checking station, whose round needs a person
---             when q (escalations.sync_unattributed, after every move)
---   ROUT      a move to a state that is not a station, which ends the round
---             the station checks (sync_unattributed)
---   RPEND     a person's move into a state that ends the work: every reason
+-- The task: o, the reasons open (a set of numbers); s, it sits in a
+-- checking station; p, its round needs a person; d, it is deleted; e, a
+-- person deleted it. The view lists it when
+--   ~d /\ ((?k. o k) \/ (s /\ p))
+-- (archived tasks are listed: archiving hides nothing from it).
+--
+-- What changes the task:
+--   VRAISE k  a reason raised, by the server or an agent (escalations._raise)
+--   VRES k    a person resolves the open reason k (escalations.resolve)
+--   VSET c q  anything that changes whether the task is in a station or its
+--             round needs a person, deleted or not: a move by anyone, an edit
+--             of the workflow (workflow.update_workflow), a reopen, a change
+--             of project (tasks.realign_state). The view reads both again
+--   VEND      a person's move into a state that ends the work: every reason
 --             is resolved (escalations.resolve_by_move)
---   RFLIP c   a person's edit of the workflow makes the task's state a
---             station or not, as c says, and moves no task
---             (workflow.update_workflow, sync_unattributed)
-datatype rop = RRAISE num | RRES num | RIN bool | ROUT | RPEND | RFLIP bool
+--   VMDEL     a model deletes or soft-deletes the task. Refused while a
+--             reason is open, and while it is in a station in a round only a
+--             person may close (tasks_waiting_guard, migration 0062)
+--   VPDEL     a person deletes it: the person's decision
+--   VMARCH    a model archives it, refused as VMDEL is
+--   VPARCH    a person archives it
+--   VRESTORE  the task is restored (tasks.restore_task)
+datatype vop = VRAISE num | VRES num | VSET bool bool | VEND | VMDEL | VPDEL | VMARCH | VPARCH | VRESTORE
 
-datatype rops = RNIL | RCONS rop rops
+datatype vops = VNIL | VCONS vop vops
 
-define RSTEP : rop -> (num -> bool) -> bool -> bool -> (num -> bool) -> bool -> bool -> bool
-  RSTEP (RRAISE k) o s p o2 s2 p2 = (~(0 = k) /\ (!j:num. o2 j = (j = k \/ o j)) /\ s2 = s /\ p2 = p)
-  RSTEP (RRES k) o s p o2 s2 p2 = (~(0 = k) /\ o k /\ (!j:num. o2 j = (~(j = k) /\ o j)) /\ s2 = s /\ p2 = p)
-  RSTEP (RIN q) o s p o2 s2 p2 = (s2 /\ p2 = q /\ o2 0 = q /\ (!j:num. ~(j = 0) ==> o2 j = o j))
-  RSTEP ROUT o s p o2 s2 p2 = (~s2 /\ ~o2 0 /\ (!j:num. ~(j = 0) ==> o2 j = o j))
-  RSTEP RPEND o s p o2 s2 p2 = (~s2 /\ (!j:num. ~o2 j))
-  RSTEP (RFLIP c) o s p o2 s2 p2 = (s2 = c /\ p2 = p /\ o2 0 = (c /\ p) /\ (!j:num. ~(j = 0) ==> o2 j = o j))
+define VSTEP : vop -> (num -> bool) -> bool -> bool -> bool -> bool -> (num -> bool) -> bool -> bool -> bool -> bool -> bool
+  VSTEP (VRAISE k) o s p d e o2 s2 p2 d2 e2 = ((!j:num. o2 j = (j = k \/ o j)) /\ s2 = s /\ p2 = p /\ d2 = d /\ e2 = e)
+  VSTEP (VRES k) o s p d e o2 s2 p2 d2 e2 = (o k /\ (!j:num. o2 j = (~(j = k) /\ o j)) /\ s2 = s /\ p2 = p /\ d2 = d /\ e2 = e)
+  VSTEP (VSET c q) o s p d e o2 s2 p2 d2 e2 = (o2 = o /\ s2 = c /\ p2 = q /\ d2 = d /\ e2 = e)
+  VSTEP VEND o s p d e o2 s2 p2 d2 e2 = (~d /\ ~s2 /\ (!j:num. ~o2 j) /\ d2 = d /\ e2 = e)
+  VSTEP VMDEL o s p d e o2 s2 p2 d2 e2 = (~d /\ (!j:num. ~o j) /\ ~(s /\ p) /\ o2 = o /\ s2 = s /\ p2 = p /\ d2 /\ ~e2)
+  VSTEP VPDEL o s p d e o2 s2 p2 d2 e2 = (~d /\ o2 = o /\ s2 = s /\ p2 = p /\ d2 /\ e2)
+  VSTEP VMARCH o s p d e o2 s2 p2 d2 e2 = ((!j:num. ~o j) /\ ~(s /\ p) /\ o2 = o /\ s2 = s /\ p2 = p /\ d2 = d /\ e2 = e)
+  VSTEP VPARCH o s p d e o2 s2 p2 d2 e2 = (o2 = o /\ s2 = s /\ p2 = p /\ d2 = d /\ e2 = e)
+  VSTEP VRESTORE o s p d e o2 s2 p2 d2 e2 = (d /\ o2 = o /\ s2 = s /\ p2 = p /\ ~d2 /\ ~e2)
 end
 
-define RRUN : rops -> (num -> bool) -> bool -> bool -> (num -> bool) -> bool -> bool -> bool
-  RRUN RNIL o s p o2 s2 p2 = (o2 = o /\ s2 = s /\ p2 = p)
-  RRUN (RCONS x xs) o s p o2 s2 p2 = (?om:num -> bool. ?sm:bool. ?pm:bool. RSTEP x o s p om sm pm /\ RRUN xs om sm pm o2 s2 p2)
+define VRUN : vops -> (num -> bool) -> bool -> bool -> bool -> bool -> (num -> bool) -> bool -> bool -> bool -> bool -> bool
+  VRUN VNIL o s p d e o2 s2 p2 d2 e2 = (o2 = o /\ s2 = s /\ p2 = p /\ d2 = d /\ e2 = e)
+  VRUN (VCONS x xs) o s p d e o2 s2 p2 d2 e2 = (?om:num -> bool. ?sm:bool. ?pm:bool. ?dm:bool. ?em:bool. VSTEP x o s p d e om sm pm dm em /\ VRUN xs om sm pm dm em o2 s2 p2 d2 e2)
 end
 
--- Resolving a reason leaves every other reason as it was, unattributed
--- included.
-theorem RES_LEAVES_THE_OTHERS : !k o s p o2 s2 p2. RSTEP (RRES k) o s p o2 s2 p2 ==> (!j:num. ~(j = k) ==> o2 j = o j)
+-- Resolving a reason leaves every other reason as it was.
+theorem RES_LEAVES_THE_OTHERS : !k o s p d e o2 s2 p2 d2 e2. VSTEP (VRES k) o s p d e o2 s2 p2 d2 e2 ==> (!j:num. ~(j = k) ==> o2 j = o j)
 proof
-  fix k o s p o2 s2 p2
-  rewrite RSTEP
+  fix k o s p d e o2 s2 p2 d2 e2
+  rewrite VSTEP
   assume h
   have hall : !j:num. o2 j = (~(j = k) /\ o j) by auto from h
   fix j
@@ -1018,167 +1091,99 @@ proof
   by lra from hx, hj
 qed
 
--- The claim of the seventh verification: once the person resolved a
--- reason, a task in a station in a round only a person closes is still in
--- front of the person.
-theorem RES_HIDES_NO_ROUND : !k o s p o2 s2 p2. ((s /\ p) ==> o 0) ==> RSTEP (RRES k) o s p o2 s2 p2 ==> s2 ==> p2 ==> o2 0
+-- The claim: whatever was raised, resolved, moved, edited, deleted,
+-- archived or restored, a task not deleted that sits in a station in a
+-- round only a person closes is in the view. The view is read, not kept:
+-- there is no step that could leave it out of step, so the claim holds of
+-- every state the run reaches, a restored task included.
+theorem ROUND_STAYS_IN_FRONT_OF_THE_PERSON : !xs o s p d e o2 s2 p2 d2 e2. VRUN xs o s p d e o2 s2 p2 d2 e2 ==> ~d2 ==> s2 ==> p2 ==> (~d2 /\ ((?k:num. o2 k) \/ (s2 /\ p2)))
 proof
-  fix k o s p o2 s2 p2
-  rewrite RSTEP
-  assume ha h hs hp
-  have hk : ~(0 = k) by auto from h
-  have hall : !j:num. o2 j = (~(j = k) /\ o j) by auto from h
-  have hj : o2 0 = (~(0 = k) /\ o 0) by exact hall
-  have hss : s2 = s by auto from h
-  have hpp : p2 = p by auto from h
-  by lra from ha, hj, hk, hss, hpp, hs, hp
+  fix xs o s p d e o2 s2 p2 d2 e2
+  assume _ hd hs hp
+  by lra from hd, hs, hp
 qed
 
--- unattributed ends only with the round: when the task is no longer in a
--- station, or its round no longer needs a person.
-theorem UNATTRIBUTED_ENDS_WITH_THE_ROUND : !x o s p o2 s2 p2. RSTEP x o s p o2 s2 p2 ==> o 0 ==> ~o2 0 ==> (~s2 \/ ~p2)
+-- Out of the view only by a person: from a task in the view for its round,
+-- one step that deletes it is a person's delete. No model deletes it,
+-- soft-deletes it, or takes it out by any other step.
+theorem HIDDEN_ONLY_BY_A_PERSON : !x o s p d e o2 s2 p2 d2 e2. VSTEP x o s p d e o2 s2 p2 d2 e2 ==> ~d ==> s ==> p ==> d2 ==> e2
 proof
   fix x
-  induction x using ROP_INDUCT
+  induction x using VOP_INDUCT
   case 1 k:
-    fix o s p o2 s2 p2
-    rewrite RSTEP
-    assume h h0 hn
-    have hall : !j:num. o2 j = (j = k \/ o j) by auto from h
-    have hj : o2 0 = (0 = k \/ o 0) by exact hall
-    by lra from hj, h0, hn
+    fix o s p d e o2 s2 p2 d2 e2
+    rewrite VSTEP
+    assume h hd hs hp hd2
+    have he : d2 = d by auto from h
+    by lra from he, hd, hd2
   case 2 k:
-    fix o s p o2 s2 p2
-    rewrite RSTEP
-    assume h h0 hn
-    have hk : ~(0 = k) by auto from h
-    have hall : !j:num. o2 j = (~(j = k) /\ o j) by auto from h
-    have hj : o2 0 = (~(0 = k) /\ o 0) by exact hall
-    by lra from hj, hk, h0, hn
-  case 3 q:
-    fix o s p o2 s2 p2
-    rewrite RSTEP
-    assume h h0 hn
-    have hq : p2 = q by auto from h
-    have h0q : o2 0 = q by auto from h
-    by lra from hq, h0q, hn
+    fix o s p d e o2 s2 p2 d2 e2
+    rewrite VSTEP
+    assume h hd hs hp hd2
+    have he : d2 = d by auto from h
+    by lra from he, hd, hd2
+  case 3 c q:
+    fix o s p d e o2 s2 p2 d2 e2
+    rewrite VSTEP
+    assume h hd hs hp hd2
+    have he : d2 = d by auto from h
+    by lra from he, hd, hd2
   case 4:
-    fix o s p o2 s2 p2
-    rewrite RSTEP
-    assume h h0 hn
-    have hs : ~s2 by auto from h
-    by lra from hs
+    fix o s p d e o2 s2 p2 d2 e2
+    rewrite VSTEP
+    assume h hd hs hp hd2
+    have he : d2 = d by auto from h
+    by lra from he, hd, hd2
   case 5:
-    fix o s p o2 s2 p2
-    rewrite RSTEP
-    assume h h0 hn
-    have hs : ~s2 by auto from h
-    by lra from hs
-  case 6 c:
-    fix o s p o2 s2 p2
-    rewrite RSTEP
-    assume h h0 hn
-    have hs2 : s2 = c by auto from h
-    have hp2 : p2 = p by auto from h
-    have h0c : o2 0 = (c /\ p) by auto from h
-    by lra from hs2, hp2, h0c, hn
+    fix o s p d e o2 s2 p2 d2 e2
+    rewrite VSTEP
+    assume h hd hs hp hd2
+    have hn : ~(s /\ p) by auto from h
+    by lra from hn, hs, hp
+  case 6:
+    fix o s p d e o2 s2 p2 d2 e2
+    rewrite VSTEP
+    assume h hd hs hp hd2
+    by auto from h
+  case 7:
+    fix o s p d e o2 s2 p2 d2 e2
+    rewrite VSTEP
+    assume h hd hs hp hd2
+    have he : d2 = d by auto from h
+    by lra from he, hd, hd2
+  case 8:
+    fix o s p d e o2 s2 p2 d2 e2
+    rewrite VSTEP
+    assume h hd hs hp hd2
+    have he : d2 = d by auto from h
+    by lra from he, hd, hd2
+  case 9:
+    fix o s p d e o2 s2 p2 d2 e2
+    rewrite VSTEP
+    assume h hd hs hp hd2
+    have hdd : d by auto from h
+    by lra from hdd, hd
   end
 qed
 
-theorem RSTEP_SHOWN : !x o s p o2 s2 p2. ((s /\ p) ==> o 0) ==> RSTEP x o s p o2 s2 p2 ==> ((s2 /\ p2) ==> o2 0)
+-- No model archives a task in a station in a round only a person closes.
+-- Archiving hides nothing from the view; refused all the same, as the
+-- delete is, so the person finds it where it was.
+theorem MODEL_ARCHIVES_NO_ROUND : !o s p d e o2 s2 p2 d2 e2. VSTEP VMARCH o s p d e o2 s2 p2 d2 e2 ==> ~(s /\ p)
 proof
-  fix x
-  induction x using ROP_INDUCT
-  case 1 k:
-    fix o s p o2 s2 p2
-    rewrite RSTEP
-    assume ha h
-    have hall : !j:num. o2 j = (j = k \/ o j) by auto from h
-    have hj : o2 0 = (0 = k \/ o 0) by exact hall
-    have hss : s2 = s by auto from h
-    have hpp : p2 = p by auto from h
-    by lra from ha, hj, hss, hpp
-  case 2 k:
-    fix o s p o2 s2 p2
-    assume ha h
-    have hk : ((s /\ p) ==> o 0) ==> RSTEP (RRES k) o s p o2 s2 p2 ==> s2 ==> p2 ==> o2 0 by apply RES_HIDES_NO_ROUND
-    by lra from hk, ha, h
-  case 3 q:
-    fix o s p o2 s2 p2
-    rewrite RSTEP
-    assume ha h
-    have hq : p2 = q by auto from h
-    have h0q : o2 0 = q by auto from h
-    by lra from hq, h0q
-  case 4:
-    fix o s p o2 s2 p2
-    rewrite RSTEP
-    assume ha h
-    have hs : ~s2 by auto from h
-    by lra from hs
-  case 5:
-    fix o s p o2 s2 p2
-    rewrite RSTEP
-    assume ha h
-    have hs : ~s2 by auto from h
-    by lra from hs
-  case 6 c:
-    fix o s p o2 s2 p2
-    rewrite RSTEP
-    assume ha h
-    have hs2 : s2 = c by auto from h
-    have hp2 : p2 = p by auto from h
-    have h0c : o2 0 = (c /\ p) by auto from h
-    by lra from hs2, hp2, h0c
-  end
+  fix o s p d e o2 s2 p2 d2 e2
+  rewrite VSTEP
+  assume h
+  by auto from h
 qed
 
-theorem RRUN_SHOWN : !xs o s p o2 s2 p2. ((s /\ p) ==> o 0) ==> RRUN xs o s p o2 s2 p2 ==> ((s2 /\ p2) ==> o2 0)
+-- A restored task is in the view as soon as it is restored, whatever was
+-- edited while it was deleted: nothing has to be raised for it.
+theorem RESTORED_IS_SHOWN : !o s p d e o2 s2 p2 d2 e2. VSTEP VRESTORE o s p d e o2 s2 p2 d2 e2 ==> s2 ==> p2 ==> (~d2 /\ ((?k:num. o2 k) \/ (s2 /\ p2)))
 proof
-  fix xs
-  induction xs using ROPS_INDUCT
-  case 1:
-    fix o s p o2 s2 p2
-    rewrite RRUN
-    assume ha h
-    have ho : o2 = o by auto from h
-    have hs : s2 = s by auto from h
-    have hp : p2 = p by auto from h
-    rewrite ho, hs, hp
-    by exact ha
-  case 2 x xs ih:
-    fix o s p o2 s2 p2
-    rewrite RRUN
-    assume ha h
-    obtain om h1 from h
-    obtain sm h2 from h1
-    obtain pm hm from h2
-    have hs : ((s /\ p) ==> o 0) ==> RSTEP x o s p om sm pm ==> ((sm /\ pm) ==> om 0) by apply RSTEP_SHOWN
-    have hr : ((sm /\ pm) ==> om 0) ==> RRUN xs om sm pm o2 s2 p2 ==> ((s2 /\ p2) ==> o2 0) by apply ih
-    by lra from hs, hr, hm, ha
-  end
-qed
-
--- The claim: whatever was raised, resolved, moved or edited since the task
--- was created with nothing open outside a station, a task in a station in
--- a round only a person closes has unattributed open, so the person sees
--- it, and no resolution of another reason took it away.
-theorem ROUND_STAYS_IN_FRONT_OF_THE_PERSON : !xs p o2 s2 p2. RRUN xs (\j:num. F) F p o2 s2 p2 ==> s2 ==> p2 ==> o2 0
-proof
-  fix xs p o2 s2 p2
+  fix o s p d e o2 s2 p2 d2 e2
+  rewrite VSTEP
   assume h hs hp
-  have hk : ((F /\ p) ==> (\j:num. F) 0) ==> RRUN xs (\j:num. F) F p o2 s2 p2 ==> ((s2 /\ p2) ==> o2 0) by exact RRUN_SHOWN
-  have h0 : (F /\ p) ==> (\j:num. F) 0 by simp
-  by lra from hk, h0, h, hs, hp
-qed
-
--- unattributed stops no model: with it alone open, no reason that stops
--- the models is.
-theorem UNATTRIBUTED_STOPS_NOTHING : !o. (!k:num. ~(k = 0) ==> ~o k) ==> (?k:num. ~(k = 0) /\ o k) ==> F
-proof
-  fix o
-  assume h he
-  obtain k hk from he
-  have hn : ~(k = 0) ==> ~o k by exact h
-  by lra from hn, hk
+  have hd : ~d2 by auto from h
+  by lra from hd, hs, hp
 qed

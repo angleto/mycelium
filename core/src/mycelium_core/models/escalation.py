@@ -38,40 +38,24 @@ class EscalationReason(enum.StrEnum):
     (a send-back with cause ``spec``).
     ``scope``: an agent would cut, split or drop the task, which is a
     person's decision (``tasks.escalate``).
-    ``unattributed``: a model whose principal nobody could name worked in
-    the round and the task reached a checking station, so no model can
-    close it: only a person does. It stops nothing (``stops_models``): the
-    models may still check the work and send it back, and the person is
-    told that the close is theirs. Nobody resolves it: it ends with the
-    round, when a person closes the task or the task leaves the checking
-    station (``escalations.end_unattributed``)."""
+
+    A round only a person may close is not a reason: it is read from the
+    moves when asked (``escalations.waiting_for_a_person``)."""
 
     rounds = "rounds"
     budget = "budget"
     spec = "spec"
     scope = "scope"
-    unattributed = "unattributed"
-
-    @property
-    def stops_models(self) -> bool:
-        """Whether a task waiting with this reason is out of the models'
-        hands (the triggers of migration 0062, ``escalations.waiting``)."""
-        return self is not EscalationReason.unattributed
-
-
-#: The reasons that stop the models, as SQL reads them.
-STOPPING_REASONS = tuple(r.value for r in EscalationReason if r.stops_models)
 
 
 class TaskEscalation(UUIDPKMixin, OrgScopedMixin, Base):
     __tablename__ = "task_escalations"
     __table_args__ = (
         CheckConstraint(
-            "reason IN ('rounds', 'budget', 'spec', 'scope', 'unattributed')",
+            "reason IN ('rounds', 'budget', 'spec', 'scope')",
             name="reason_known",
         ),
-        # Resolved means someone ended it, with what was decided: the
-        # person, or for ``unattributed`` whoever's move ended the round.
+        # Resolved means a person resolved it, with what they decided.
         CheckConstraint(
             "(resolved_at IS NULL) = (resolved_by_identity_id IS NULL) "
             "AND (resolved_at IS NULL) = (resolution IS NULL)",

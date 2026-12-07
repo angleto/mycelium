@@ -18,10 +18,9 @@ from test_task_close_check import (  # type: ignore[import-not-found]
     TELEGRAM,
     _assistant_session,
     _close,
-    _comment,
     _embedder,
-    _in_station_checked_by,
     _org,
+    _words_decide_nothing,
 )
 
 from mycelium_core.db import with_actor
@@ -196,16 +195,10 @@ async def test_a_task_named_inside_a_quote_in_a_list_is_not_the_persons_decision
 ) -> None:
     """Correction (d) of the fourth verification: "Le citazioni sono escluse
     dal controllo della decisione". In CommonMark ``- > text`` is a block
-    quote inside a list item, rendered as a quote; ``_own_words`` strips only
-    the lines that open with ``>``."""
+    quote inside a list item, rendered as a quote. Rewritten for the
+    decision as an act (eighth verification): no text is read at all."""
     o = await _org()
-    task_id = await o.task()
-    other = await o.task()
-    checker = await _in_station_checked_by(o, task_id)
-    code = str(task_id)[:8]
-    cid = await _comment(o, PERSON, other, f"- > Shall I drop @{code}?\n- not yet")
-    with pytest.raises(DomainError):
-        await _close(o, task_id, "wontfix", checker, decision_comment_id=cid)
+    await _words_decide_nothing(o, "- > Shall I drop @{code}?\n- not yet")
 
 
 # ----- deploy: a model's workerless lease taken before 2.6.4 ------------------
