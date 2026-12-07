@@ -10,7 +10,7 @@ import uuid
 
 import pytest
 from sqlalchemy import select
-from test_task_close_check import (
+from test_task_close_check import (  # type: ignore[import-not-found]
     AGENT,
     PERSON,
     _close,
