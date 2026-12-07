@@ -22,12 +22,13 @@ person, and what stops the agents meanwhile.
     What the task's possessions may cost; NULL is no limit. Nothing is
     backfilled: no task had a budget.
 
-``caller_is_model()`` and the triggers on ``tasks`` and ``task_tags``
+``caller_is_model()`` and the triggers on ``tasks``, ``task_tags`` and ``task_leases``
     While a task waits for a person, a model does not delete it, move its
-    state, archive, restore or soft-delete it, or change its project. The
-    services refused it door by door, and each verification found a door
-    that did not ask (soft delete, a change of project, the purge of the
-    project). The rule now lives where every door ends: a row trigger,
+    state, archive, restore or soft-delete it, change its project, take it
+    or extend a possession of it. The services refused it door by door, and
+    each verification found a door that did not ask (soft delete, a change
+    of project, the purge of the project, a renewal, a project re-pointed
+    by an update). The rule now lives where every door ends: a row trigger,
     which also fires on the rows a cascade touches. Who is calling is read
     from the session settings every app session arms (``tenant_session``,
     ``admin_session``), as ``services.caller.classify`` reads them; a
@@ -160,13 +161,22 @@ def upgrade() -> None:
     op.execute("GRANT EXECUTE ON FUNCTION caller_is_model() TO mycelium_app")
     op.execute(_GUARD_TASKS)
     op.execute(_GUARD_TASK_TAGS)
+    op.execute(_GUARD_TASK_LEASES)
     op.execute(
         "CREATE TRIGGER trg_tasks_waiting_guard BEFORE UPDATE OR DELETE ON tasks "
         "FOR EACH ROW EXECUTE FUNCTION tasks_waiting_guard()"
     )
     op.execute(
-        "CREATE TRIGGER trg_task_tags_waiting_guard BEFORE INSERT OR DELETE ON task_tags "
+        "CREATE TRIGGER trg_task_tags_waiting_guard "
+        "BEFORE INSERT OR UPDATE OR DELETE ON task_tags "
         "FOR EACH ROW EXECUTE FUNCTION task_tags_waiting_guard()"
+    )
+    # Ending a possession (``released_at``, ``release_reason``) is not
+    # judged: a model gives back what it holds, and the refusal of a renewal
+    # past the budget ends the possession on purpose.
+    op.execute(
+        "CREATE TRIGGER trg_task_leases_waiting_guard BEFORE INSERT OR UPDATE ON task_leases "
+        "FOR EACH ROW EXECUTE FUNCTION task_leases_waiting_guard()"
     )
 
 
@@ -214,30 +224,33 @@ END
 $fn$
 """
 
+# An UPDATE is the delete of the old row and the insert of the new one:
+# re-pointing ``tag_id`` changes the project as much as the two would, and
+# both rows are judged (fourth verification of task f17b0650).
 _GUARD_TASK_TAGS = """
 CREATE FUNCTION task_tags_waiting_guard() RETURNS trigger
 LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
 DECLARE
-    row_task uuid;
-    row_tag uuid;
     why text;
 BEGIN
     IF NOT caller_is_model() THEN
         RETURN coalesce(NEW, OLD);
     END IF;
-    IF TG_OP = 'DELETE' THEN
-        row_task := OLD.task_id;
-        row_tag := OLD.tag_id;
-    ELSE
-        row_task := NEW.task_id;
-        row_tag := NEW.tag_id;
+    IF TG_OP = 'UPDATE'
+       AND NEW.task_id IS NOT DISTINCT FROM OLD.task_id
+       AND NEW.tag_id IS NOT DISTINCT FROM OLD.tag_id THEN
+        RETURN NEW;
     END IF;
-    IF NOT EXISTS (SELECT 1 FROM tags t WHERE t.id = row_tag AND t.kind = 'project') THEN
-        RETURN coalesce(NEW, OLD);
+    IF TG_OP IN ('UPDATE', 'DELETE') THEN
+        SELECT e.reason INTO why
+          FROM task_escalations e JOIN tags t ON t.id = OLD.tag_id AND t.kind = 'project'
+         WHERE e.task_id = OLD.task_id AND e.resolved_at IS NULL;
     END IF;
-    SELECT e.reason INTO why
-      FROM task_escalations e
-     WHERE e.task_id = row_task AND e.resolved_at IS NULL;
+    IF why IS NULL AND TG_OP IN ('INSERT', 'UPDATE') THEN
+        SELECT e.reason INTO why
+          FROM task_escalations e JOIN tags t ON t.id = NEW.tag_id AND t.kind = 'project'
+         WHERE e.task_id = NEW.task_id AND e.resolved_at IS NULL;
+    END IF;
     IF why IS NOT NULL THEN
         RAISE EXCEPTION 'task_escalated:%', why USING ERRCODE = 'MW001';
     END IF;
@@ -246,12 +259,50 @@ END
 $fn$
 """
 
+# A model does not take a waiting task nor extend a possession of it: an
+# insert, or an update that moves the deadline, changes the holder or the
+# task, or revives a released row. What ends a possession passes. The
+# services admit every such write in one place (``task_leases._admit``);
+# this is the same rule for a write that does not go through it (fourth
+# verification of task f17b0650: a renewal extended a waiting task).
+_GUARD_TASK_LEASES = """
+CREATE FUNCTION task_leases_waiting_guard() RETURNS trigger
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
+DECLARE
+    why text;
+BEGIN
+    IF NOT caller_is_model() THEN
+        RETURN NEW;
+    END IF;
+    IF TG_OP = 'UPDATE'
+       AND NEW.task_id IS NOT DISTINCT FROM OLD.task_id
+       AND NEW.expires_at IS NOT DISTINCT FROM OLD.expires_at
+       AND NEW.holder_worker_id IS NOT DISTINCT FROM OLD.holder_worker_id
+       AND NEW.holder_user_id IS NOT DISTINCT FROM OLD.holder_user_id
+       AND NEW.holder_identity_id IS NOT DISTINCT FROM OLD.holder_identity_id
+       AND NEW.holder_token_id IS NOT DISTINCT FROM OLD.holder_token_id
+       AND NOT (OLD.released_at IS NOT NULL AND NEW.released_at IS NULL) THEN
+        RETURN NEW;
+    END IF;
+    SELECT e.reason INTO why
+      FROM task_escalations e
+     WHERE e.task_id = NEW.task_id AND e.resolved_at IS NULL;
+    IF why IS NOT NULL THEN
+        RAISE EXCEPTION 'task_escalated:%', why USING ERRCODE = 'MW001';
+    END IF;
+    RETURN NEW;
+END
+$fn$
+"""
+
 
 def downgrade() -> None:
     # Dropping the columns waits behind the same readers adding them did.
     op.execute("SET LOCAL lock_timeout = '10s'")
+    op.execute("DROP TRIGGER trg_task_leases_waiting_guard ON task_leases")
     op.execute("DROP TRIGGER trg_task_tags_waiting_guard ON task_tags")
     op.execute("DROP TRIGGER trg_tasks_waiting_guard ON tasks")
+    op.execute("DROP FUNCTION task_leases_waiting_guard()")
     op.execute("DROP FUNCTION task_tags_waiting_guard()")
     op.execute("DROP FUNCTION tasks_waiting_guard()")
     op.execute("DROP FUNCTION caller_is_model()")
