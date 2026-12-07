@@ -4,6 +4,7 @@ import { api, authFetch, errMessage, workspaceHeader } from '../api/client'
 import { useSession } from '../auth/useSession'
 import type { components } from '../shared'
 import { EscapeRates } from '../components/EscapeRates'
+import { EscalationThreshold } from '../components/TaskEscalation'
 import { downloadResponse, sanitizeFilename } from '../lib/downloadFile'
 
 type Workflow = components['schemas']['WorkflowOut']
@@ -412,6 +413,11 @@ export function WorkflowsRoute() {
                   >
                     {t('workflows.edit')}
                   </button>
+                  <EscalationThreshold
+                    workflowId={w.id}
+                    failures={w.escalate_after_failures ?? 3}
+                    onSaved={() => void load()}
+                  />
                   {!w.is_default && (
                     <button
                       type="button"

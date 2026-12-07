@@ -1075,6 +1075,120 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/tasks/escalations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Task Escalations
+         * @description Whether the task is waiting for a person's decision, and why: its
+         *     escalations newest first, with the proposal and the person's resolution;
+         *     the send-backs counted against the workflow's threshold; its budget
+         *     against what it spent. A task waiting is not moved or taken by an agent.
+         */
+        get: operations["task_escalations_tasks_escalations_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/tasks/escalate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Escalate Task
+         * @description Send a task back to a person as a decision, with your proposal. Use it
+         *     instead of cutting, splitting or dropping a task yourself (scope), or
+         *     when its acceptance is ambiguous or contradictory (spec). Your hold on
+         *     it ends; no agent moves or takes it until a person resolves it. Sending
+         *     work back too many times and running out of budget escalate on their
+         *     own.
+         */
+        post: operations["escalate_task_tasks_escalate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/tasks/escalation/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resolve Escalation
+         * @description A person's decision on a task waiting for one; the agents may take it
+         *     again afterwards. A person's act: no agent credential reaches it.
+         */
+        post: operations["resolve_escalation_tasks_escalation_resolve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/tasks/budget": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Set Task Budget
+         * @description What a task's possessions may cost before it comes back to a person:
+         *     tokens and credits as their holders report them, seconds held as the
+         *     server measures them. Every limit is replaced; null clears it. A person's
+         *     act.
+         */
+        post: operations["set_task_budget_tasks_budget_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/tasks/escalation-threshold": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Set Escalation Threshold
+         * @description How many times a workflow's tasks may be sent back from a checking
+         *     station before one comes back to a person (3 by default). Part of the
+         *     workflow, so a person's act, by an admin.
+         */
+        post: operations["set_escalation_threshold_tasks_escalation_threshold_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/tasks/digest": {
         parameters: {
             query?: never;
@@ -10803,6 +10917,11 @@ export interface components {
             commands?: components["schemas"]["AcceptanceCommand"][];
             /** @description Why the check failed, sending the work back: spec (the acceptance is ambiguous or contradictory), implementation, gate (tests, types, lint), or tool (the check could not run). Required of an agent that sends work back; refused on a close. */
             cause?: components["schemas"]["FailureCause"] | null;
+            /**
+             * Proposal
+             * @description What the checker proposes a person decide, when this send-back returns the task to a person: the one that reaches the workflow's threshold of send-backs, or one with cause spec. Required of an agent then; refused on any other move.
+             */
+            proposal?: string | null;
         };
         /**
          * CheckVerdict
@@ -11909,6 +12028,109 @@ export interface components {
             location?: string | null;
             /** Context */
             context?: string | null;
+        };
+        /** EscalateIn */
+        EscalateIn: {
+            /**
+             * Task Id
+             * Format: uuid
+             */
+            task_id: string;
+            /**
+             * Reason
+             * @description scope: the task would be cut, split or dropped, which is a person's decision. spec: its acceptance is ambiguous or contradictory.
+             * @enum {string}
+             */
+            reason: "scope" | "spec";
+            /**
+             * Proposal
+             * @description What you propose the person decide, worked out: the cut, the split, the reading of the acceptance.
+             */
+            proposal: string;
+            /**
+             * Worker Id
+             * @description Your worker (worker_open); its hold on the task ends.
+             */
+            worker_id?: string | null;
+        };
+        /** EscalationOut */
+        EscalationOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Task Id
+             * Format: uuid
+             */
+            task_id: string;
+            /**
+             * Reason
+             * @description rounds, budget, spec or scope.
+             */
+            reason: string;
+            /**
+             * Proposal
+             * @description What the agent proposes the person decide.
+             */
+            proposal: string | null;
+            /**
+             * Detail
+             * @description What the server measured: send-backs and threshold, or spend and budget.
+             */
+            detail: {
+                [key: string]: unknown;
+            };
+            /** Work Round */
+            work_round: number;
+            /** Raised By Identity Id */
+            raised_by_identity_id: string | null;
+            /** Worker Id */
+            worker_id: string | null;
+            /**
+             * Raised At
+             * Format: date-time
+             */
+            raised_at: string;
+            /** Resolved At */
+            resolved_at: string | null;
+            /** Resolved By Identity Id */
+            resolved_by_identity_id: string | null;
+            /** Resolution */
+            resolution: string | null;
+        };
+        /** EscalationStateOut */
+        EscalationStateOut: {
+            /**
+             * Task Id
+             * Format: uuid
+             */
+            task_id: string;
+            /**
+             * Waiting
+             * @description An escalation is open: no agent moves or takes the task.
+             */
+            waiting: boolean;
+            /**
+             * Escalations
+             * @description Newest first.
+             */
+            escalations: components["schemas"]["EscalationOut"][];
+            /**
+             * Failures
+             * @description Send-backs from a checking station since it last came back.
+             */
+            failures: number;
+            /**
+             * Threshold
+             * @description Send-backs that bring it back (the workflow's).
+             */
+            threshold: number;
+            /** @description What it may cost; null is no limit. */
+            budget: components["schemas"]["TaskBudgetOut"];
+            /** @description What its ended possessions cost. */
+            spent: components["schemas"]["TaskBudgetOut"];
         };
         /** EscapeRateOut */
         EscapeRateOut: {
@@ -17773,6 +17995,19 @@ export interface components {
             /** New Password */
             new_password: string;
         };
+        /** ResolveIn */
+        ResolveIn: {
+            /**
+             * Task Id
+             * Format: uuid
+             */
+            task_id: string;
+            /**
+             * Resolution
+             * @description What the person decided.
+             */
+            resolution: string;
+        };
         /**
          * RevisionOut
          * @description One entry of the recovery-history timeline for a task or note.
@@ -18625,6 +18860,29 @@ export interface components {
              */
             now: string;
         };
+        /** SetBudgetIn */
+        SetBudgetIn: {
+            /**
+             * Task Id
+             * Format: uuid
+             */
+            task_id: string;
+            /**
+             * Tokens
+             * @description Model tokens; null: no limit.
+             */
+            tokens?: number | null;
+            /**
+             * Credits
+             * @description Credits; null: no limit.
+             */
+            credits?: number | string | null;
+            /**
+             * Seconds
+             * @description Seconds held; null: no limit.
+             */
+            seconds?: number | null;
+        };
         /** SignupIn */
         SignupIn: {
             /** Email */
@@ -18884,6 +19142,15 @@ export interface components {
          * @enum {string}
          */
         TargetKind: "synthesis" | "link_proposal" | "fact";
+        /** TaskBudgetOut */
+        TaskBudgetOut: {
+            /** Tokens */
+            tokens: number | null;
+            /** Credits */
+            credits: string | null;
+            /** Seconds */
+            seconds: number | null;
+        };
         /** TaskChecklistClearDoneOut */
         TaskChecklistClearDoneOut: {
             /** Removed */
@@ -19569,6 +19836,29 @@ export interface components {
             /** Verb */
             verb: string;
         };
+        /** ThresholdIn */
+        ThresholdIn: {
+            /**
+             * Workflow Id
+             * Format: uuid
+             */
+            workflow_id: string;
+            /**
+             * Failures
+             * @description Send-backs from a checking station that bring a task back.
+             */
+            failures: number;
+        };
+        /** ThresholdOut */
+        ThresholdOut: {
+            /**
+             * Workflow Id
+             * Format: uuid
+             */
+            workflow_id: string;
+            /** Failures */
+            failures: number;
+        };
         /** TierCountsOut */
         TierCountsOut: {
             /** Hot */
@@ -20138,6 +20428,8 @@ export interface components {
             name: string;
             /** Description */
             description?: string | null;
+            /** Escalate After Failures */
+            escalate_after_failures?: number | null;
             /** States */
             states?: components["schemas"]["WorkflowDocStateIn"][];
             /** Transitions */
@@ -20201,6 +20493,11 @@ export interface components {
             description?: string | null;
             /** Is Default */
             is_default: boolean;
+            /**
+             * Escalate After Failures
+             * @default 3
+             */
+            escalate_after_failures?: number;
             /** Version */
             version: number;
         };
@@ -22460,6 +22757,194 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EscapeRateOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    task_escalations_tasks_escalations_get: {
+        parameters: {
+            query: {
+                task_id: string;
+            };
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EscalationStateOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    escalate_task_tasks_escalate_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EscalateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EscalationOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    resolve_escalation_tasks_escalation_resolve_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResolveIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EscalationOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_task_budget_tasks_budget_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetBudgetIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskBudgetOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_escalation_threshold_tasks_escalation_threshold_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ThresholdIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ThresholdOut"];
                 };
             };
             /** @description Validation Error */

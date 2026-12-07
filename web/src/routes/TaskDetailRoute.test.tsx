@@ -59,7 +59,17 @@ function answerAll(): void {
               ? [{ id: STATE_ID, name: 'verify', ord: 0, is_terminal: false }]
               : path === '/tasks/verifier'
                 ? { task_id: ID, version: 5, verifier_id: null }
-                : []
+                : path === '/tasks/escalations'
+                  ? {
+                      task_id: ID,
+                      waiting: false,
+                      escalations: [],
+                      failures: 0,
+                      threshold: 3,
+                      budget: { tokens: null, credits: null, seconds: null },
+                      spent: { tokens: null, credits: null, seconds: null },
+                    }
+                  : []
     return new Response(JSON.stringify(body), {
       status: 200,
       headers: { 'content-type': 'application/json' },
