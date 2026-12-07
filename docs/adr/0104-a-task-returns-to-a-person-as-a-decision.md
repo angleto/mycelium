@@ -41,14 +41,27 @@ appended to the open one's detail.
   possessions of the reported tokens and credits and the measured seconds,
   a possession still held counted up to now. Read after every move,
   release and expiry that ends a possession (the sweep included), at every
-  take, and when a person sets a budget at or below the spend. A renewal,
-  or a holder taking again what it holds, that would hold the task past
-  its budget in seconds (the other possessions' seconds and this one's to
-  the new deadline) is not granted: the possession ends there and the task
-  escalates. The refusal is the lease returned released, not an error, so
-  the escalation is written in the same transaction; an error would roll it
-  back. The second verification found that a holder renewing forever never
-  ended a possession, and its seconds were never counted.
+  take, and when a person sets a budget at or below the spend.
+
+  **The budget in seconds is never overrun by a model.** Every take, by
+  `acquire` or by `pull`, goes through one function
+  (`task_leases._admit`): it counts the spend, escalates a spent budget,
+  refuses a model a waiting task, and grants a model no more than
+  min(requested, what the budget leaves) (`escalations.seconds_left`). A
+  renewal by a model, or its taking again what it holds, that would hold
+  the task past the budget (the other possessions' seconds and this one's
+  to the new deadline) is refused: the possession ends there, the task
+  escalates, and the caller gets a 409 `task.lease.budget_spent` with the
+  `escalation_id`, on REST, MCP and the CLI. The end and the escalation
+  are committed before the refusal is raised (`db.tenant_checkpoint`),
+  because a refusal rolls back its transaction and these must outlive it;
+  a savepoint nests in that same transaction and would not. The second
+  verification found that a holder renewing forever was never counted; the
+  third, that the renewal was answered 200 with a deadline in the future,
+  that `pull` handed out a task `acquire` refused, and that a pull asking
+  for a day was granted a day over a budget of minutes.
+  `theory/Escalate.sym` proves the overrun zero (`NO_OVERRUN`). A person is
+  not bound by the budget, which bounds the agents.
 - `scope`: `tasks.escalate`, the agent's own call with reason `scope` (cut,
   split or drop) or `spec`. It ends the caller's possession.
 
@@ -59,18 +72,25 @@ dropped. `tasks.escalate` requires one. A threshold crossed by a person's
 move or an expiry carries none; its detail says what was measured.
 
 **While a task waits, no model moves it, takes it, is handed it, deletes,
-archives or restores it, or moves it to another project.** One rule,
-`escalations.assert_not_waiting`, asked by every door that does one of
-those: `tasks.set_state`, `task_leases.acquire`, `tasks._set` (delete,
-archive, restore) and `tag_assignment.set_structural` (a change of project,
-which may bring another workflow, another state and another threshold); it
-refuses a model with `task.escalated`, and `task_leases.pull` skips the
-task for everyone. Giving a project another workflow, or making another
-workflow the default, was already a person's act. The second verification
-found that a model could delete a waiting task, taking it and its
-escalation out of the person's sight, or move it to a project whose
-workflow moved its state. A person and the system are not stopped: the
-person is who it waits for.
+archives or restores it, purges it, or moves it to another project.** The
+rule is in the database: triggers on `tasks` (a change of `state_id`,
+`deleted_at` or `is_archived`, and any delete) and on `task_tags` (adding
+or removing a project), migration 0062, refuse the write when the task has
+an open escalation and the session's caller is a model, read from the
+settings every app session arms (`app.current_actor_kind`,
+`app.current_actor_subject`) as `services.caller` reads them. A row
+trigger fires on the rows a cascade touches, so the purge of a project or
+a client is refused like a direct delete. Each verification found a door
+the services' checks had missed (a soft delete and a change of project in
+the second, the purge in the third); the trigger is where every door ends.
+Its refusal is mapped to `task.escalated` (409) for every caller
+(`db._refusal_from_trigger`), and `escalations.assert_not_waiting` gives
+the same answer earlier, before a take writes its lease or a move does its
+work. `task_leases.pull` skips a waiting task for everyone. Giving a
+project another workflow, or making another workflow the default, was
+already a person's act. A person and the system are not stopped: the
+person is who it waits for. A connection that arms no caller (a migration,
+the owner's maintenance) is not judged.
 
 **Only a person ends the wait.** `tasks.resolve_escalation` (a resolution
 text) and `tasks.set_budget` are person-only operations: refused to any
@@ -91,7 +111,7 @@ is raised: a send-back a person makes while the task waits is theirs to
 weigh before deciding. `theory/Escalate.sym` proves that in every reachable
 situation a task that does not wait has counted fewer send-backs than the
 highest threshold a person set, and that a run of agent moves alone, its
-deleting, archiving and rehoming the task included, contains at most as
+deleting, archiving, purging and rehoming the task included, contains at most as
 many send-backs as that leaves before an escalation stops it.
 
 ## Consequences
@@ -120,10 +140,16 @@ many send-backs as that leaves before an escalation stops it.
 
 - Tokens and credits are what the holders report (ADR-0103); an agent that
   reports nothing spends nothing in this count. Seconds are measured.
-- A take is granted for one lease period without looking ahead: the
-  budget in seconds can be overrun by at most that period, after which the
-  renewal is refused. A take refused for a spent budget rolls back the
-  escalation with it; the sweep, ending the possession that spent it, writes
-  it.
+- The overrun is zero against the budget a take or a renewal was granted
+  under: a person lowering the budget does not shorten a possession already
+  granted; its next renewal is refused.
+- A take refused for a spent budget rolls back the escalation with it,
+  like any refusal; the sweep, ending the possession that spent it, writes
+  it. A possession the sweep ends is counted to the sweep, not to its
+  deadline, so the spend it records can exceed what was held.
+- The rule is as good as the caller's class. The MCP stdio transport opens
+  its sessions as a person (`human_api` with no subject), though a model
+  chooses every call made through it, and so does a terminal unlocked with
+  a person's session (ADR-0084): writes through either are not refused.
 - An agent that splits a task by creating new ones, without dropping this
   one, is not detected; `scope` is the agent's to raise.

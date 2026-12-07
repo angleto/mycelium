@@ -140,7 +140,7 @@ predecessor, 3 tasks already past their initial state and held back.
 
 Claim: in every situation a task can reach, a move by a model into a state
 that closes work is taken only from a checking station, by a worker that did
-none of the work of the current round, whose credential did none of it with
+none of the work of the current round, whose principal did none of it with
 no worker, and that did not hand the task in, and with no person as the
 task's verifier (`MODEL_CLOSES_ONLY_OTHERS_WORK`).
 
@@ -156,18 +156,23 @@ found that the first version of this slice gave every lease a worker, and so
 proved nothing about an agent that worked with none, handed the task in, then
 opened a worker on the same credential and closed it, which the code
 accepted. Each worker's credential is fixed when it opens (`cr`, universally
-quantified), and the rows and the guard read the credential's key (`ky`:
-an assistant's identity, any other token itself), while the ghost records
-the token that did the work: the second verification found the slice keyed
-by the token, so a rotated assistant secret was a new credential to the
-claim as to the code. The claim now covers every credential with the
-closer's key. The station flags are not fixed: a person may change
-them at any step (`FLAG`), which is why a lease stamps them when taken.
+quantified), and the rows and the guard read the credential's principal
+(`ky`: the assistant for an assistant's tokens, the person for any other),
+while the ghost records the token that did the work. The second and third
+verifications found the slice, and the code, keyed by something finer than
+the principal (the token, then the token for everything but an assistant),
+so a rotated secret and a reissued CLI login were new credentials to both.
+The claim now covers every credential with the closer's principal. Since
+the third verification a model takes no lease without a worker
+(`task_leases._admit`); `TAKEC` stays an operation because the rows it
+wrote stay on record, and the claim covers every task that went through
+one. The station flags are not fixed: a person may change them at any step
+(`FLAG`), which is why a lease stamps them when taken.
 
 | operation | code (2.6, task b871a510) | the invariant |
 |---|---|---|
 | a lease under a worker | `services/task_leases.py`, `_insert_lease` | kept (`TAKE_KEEPS`) |
-| a lease with no worker, under the credential | `services/task_leases.py`, `resolve_holder`, `_insert_lease` | kept (`TAKEC_KEEPS`) |
+| a lease a model took with no worker, before 2.6 refused it, under the credential's principal | on record; `services/task_leases.py`, `_admit` now refuses it | kept (`TAKEC_KEEPS`) |
 | a move by a model, with the guard; it names its worker as the one that handed the task in only when it ends that worker's own lease (a handoff) into a station | `services/tasks.py`, `set_state` and `reopens`; `services/task_leases.py`, `assert_may_close`, `round_author`, `release_on_transition` | kept (`MOVED_KEEPS`) |
 | a move by a model naming no worker, which closes nothing | `services/task_leases.py`, `assert_may_close` (rule 1) | kept (`MOVED_KEEPS`, `NO_WORKER_NO_CLOSE`) |
 | a move by a person or the system, a realignment | `services/tasks.py`, `set_state`, `realign_state` | kept (`MOVED_KEEPS`) |
@@ -203,17 +208,28 @@ person set and that a task that does not wait has counted fewer than n
 (`INV`). The send-back that reaches the threshold of the task's workflow,
 one with a spec cause, an agent's own escalation and a possession that
 reaches the budget all leave the task waiting, and no agent's move is
-enabled on a waiting task (`WAITING_STOPS_AGENTS`), deleting, archiving and
-moving it to another project included.
+enabled on a waiting task (`WAITING_STOPS_AGENTS`), deleting, archiving,
+purging it with its project or client and moving it to another project
+included. In the code that guard is the triggers of migration 0062 on
+`tasks` and `task_tags`, which every door and every cascade reaches; the
+second and third verifications each found a door that the services' own
+check did not cover.
+
+A second claim bounds the budget in seconds (`NO_OVERRUN`): whatever the
+task's possessions did, what a model holds is granted no further than the
+budget, because a model's take is granted at most what the budget leaves
+and a renewal past it ends the possession. The third verification measured
+86400 seconds over a budget through a pull, which granted what was asked.
 
 | operation | code (2.6, task f17b0650) | the invariant |
 |---|---|---|
 | a send-back by an agent, or by a person on a task that does not wait | `services/escalations.py`, `after_check`, `failures_since_last`; `services/tasks.py`, `set_state` | kept (`BACK_KEEPS`) |
 | any other move, a take, a renewal, or a budget set, that may reach the budget | `services/escalations.py`, `after_spend`, `set_budget`; `services/task_leases.py`, `acquire`, `renew`, `release` | kept (`SPEND_KEEPS`) |
 | an agent's own escalation, for scope or spec | `services/escalations.py`, `escalate` | kept (`WAIT_KEEPS`) |
-| an agent deleting, archiving or restoring the task | `services/tasks.py`, `_set` | kept (`STEP_KEEPS`) |
-| an agent moving the task to another project, whose workflow has another threshold | `services/tag_assignment.py`, `set_structural` | kept (`HOME_KEEPS`) |
-| any of the agent's moves on a waiting task | `services/escalations.py`, `assert_not_waiting`; `pull` skips the task | refused (`MSTEP_IDLE`) |
+| an agent deleting, archiving or restoring the task | `services/tasks.py`, `_set`; trigger `tasks_waiting_guard` | kept (`STEP_KEEPS`) |
+| an agent purging the task with its project or client | `services/taxonomy.py`, `purge_project`, `purge_client`; triggers `tasks_waiting_guard`, `task_tags_waiting_guard` | kept (`STEP_KEEPS`) |
+| an agent moving the task to another project, whose workflow has another threshold | `services/tag_assignment.py`, `set_structural`; trigger `task_tags_waiting_guard` | kept (`HOME_KEEPS`) |
+| any of the agent's moves on a waiting task | migration 0062, the triggers; `services/escalations.py`, `assert_not_waiting` for the readable refusal; `pull` skips the task | refused (`MSTEP_IDLE`) |
 | a person's send-back or move on a waiting task | `services/tasks.py`, `set_state` | kept (`WAIT_KEEPS`) |
 | a person moving the task to another project, giving a project another workflow, or changing a threshold | `services/workflow.py`, `set_project_workflow`; `services/escalations.py`, `set_threshold` | kept (`HOME_KEEPS`) |
 | the resolution, or a person's move into a state that ends the work | `services/escalations.py`, `resolve`, `resolve_by_move` | kept, and the count starts again (`RES_KEEPS`) |
@@ -232,9 +248,20 @@ task does not wait. With that move modelled, the run is bounded by the
 highest threshold a person set (from 1 to 100) and not by the one the task
 started under.
 
-What the model leaves out: the budget is a boolean per move, not the sums
-the code adds, and the proposal the code requires of an agent is not
-modelled, because the bound does not depend on it. Removing the wait guard
+| operation on a possession | code (2.6, task f17b0650) | `HINV` |
+|---|---|---|
+| a model's take, granted at most what the budget leaves | `services/task_leases.py`, `_admit`; `services/escalations.py`, `seconds_left` | kept (`HSTEP_KEEPS`) |
+| a person's take or renewal, which the budget does not bound | `services/task_leases.py`, `_admit`, `_refuse_past_budget` | kept |
+| a model's renewal, granted within the budget or refused, the possession ended | `services/task_leases.py`, `_refuse_past_budget`; `services/escalations.py`, `renewal_over_budget`, `refuse_renewal` | kept |
+| the end of a possession | `release`, `release_on_transition`, `sweep_expired` | kept |
+| any sequence of them | | holds (`HRUN_KEEPS`, `NO_OVERRUN`) |
+
+What the model leaves out: in the loop bound the budget is a boolean per
+move, not the sums the code adds; in the possession bound the budget is
+fixed for the run, so a person lowering it does not shorten a possession
+already granted (ADR-0104, Limits). The proposal the code requires of an
+agent is not modelled, because the bound does not depend on it. Removing the wait guard
 from an agent's move to another project, or from its deleting the task,
 stops the proof (`MSTEP_IDLE` and everything after it), and so does
-removing it from an agent's send-back.
+removing it from an agent's send-back or from its purge; granting a
+model's take without the budget's bound stops `NO_OVERRUN`.

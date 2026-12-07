@@ -23,7 +23,9 @@
 datatype esc = ESC num bool num
 
 -- An agent's moves (2.6, task f17b0650). Each is refused while the task
--- waits (escalations.assert_not_waiting):
+-- waits: by the triggers on tasks and task_tags (migration 0062), which
+-- every door and every cascade reaches, and before them, for a readable
+-- refusal, by escalations.assert_not_waiting:
 --   MBACK s  a send-back from the station; s: its cause is spec
 --            (escalations.after_check, in tasks.set_state)
 --   MMOVE b  any other move, a take or a renewal; b: the possession it
@@ -33,9 +35,11 @@ datatype esc = ESC num bool num
 --   MESC     the agent's own escalation, for scope or spec
 --            (escalations.escalate)
 --   MHIDE    deleting, archiving or restoring the task (tasks._set)
+--   MPURGE   deleting it for good with its project or client
+--            (taxonomy.purge_project, purge_client), the escalation with it
 --   MHOME t  moving it to another project, whose workflow's threshold is t
 --            (tag_assignment.set_structural)
-datatype mop = MBACK bool | MMOVE bool | MESC | MHIDE | MHOME num
+datatype mop = MBACK bool | MMOVE bool | MESC | MHIDE | MPURGE | MHOME num
 
 -- A person's moves, never refused for the wait:
 --   PBACK s  a send-back; while the task waits it is counted, and the
@@ -84,6 +88,7 @@ define MSTEP : num -> mop -> esc -> esc -> bool
   MSTEP n (MMOVE x) a b = (~WT a /\ SPEND x a b)
   MSTEP n MESC a b = (~WT a /\ CT b = 0 /\ WT b /\ TH b = TH a)
   MSTEP n MHIDE a b = (~WT a /\ b = a)
+  MSTEP n MPURGE a b = (~WT a /\ b = a)
   MSTEP n (MHOME t) a b = (~WT a /\ t <= n /\ CT b = CT a /\ ~WT b /\ TH b = t)
 end
 
@@ -115,6 +120,7 @@ define BK : mop -> num
   BK (MMOVE x) = 0
   BK MESC = 0
   BK MHIDE = 0
+  BK MPURGE = 0
   BK (MHOME t) = 0
 end
 
@@ -359,7 +365,14 @@ proof
       have he : b = a by lra from hs
       rewrite he
       by exact ha
-    case 5 t:
+    case 5:
+      fix a b
+      rewrite STEP, MSTEP
+      assume hn ha hs
+      have he : b = a by lra from hs
+      rewrite he
+      by exact ha
+    case 6 t:
       fix a b
       rewrite STEP, MSTEP
       assume hn ha hs
@@ -480,7 +493,12 @@ proof
     rewrite MSTEP
     assume h
     by lra from h
-  case 5 t:
+  case 5:
+    fix a b
+    rewrite MSTEP
+    assume h
+    by lra from h
+  case 6 t:
     fix a b
     rewrite MSTEP
     assume h
@@ -605,7 +623,27 @@ proof
       by exact ha
     qed
     by lra from hwm, hsum, him
-  case 5 t:
+  case 5:
+    fix a m
+    assume hn ha hw hs
+    right
+    have hx : MSTEP n MPURGE a m = (~WT a /\ m = a) by rewrite MSTEP
+    have he : m = a by lra from hx, hs
+    have hbk : BK MPURGE = 0 by rewrite BK
+    have hwm : ~WT m
+    proof
+      rewrite he
+      by exact hw
+    qed
+    have hce : CT m = CT a by rewrite he
+    have hsum : BK MPURGE + CT a = CT m by arith from hbk, hce
+    have him : INV n m
+    proof
+      rewrite he
+      by exact ha
+    qed
+    by lra from hwm, hsum, him
+  case 6 t:
     fix a m
     assume hn ha hw hs
     right
@@ -692,4 +730,215 @@ proof
     have hc : CNT ms + CT a <= n by lra from hb, hn, hm, hw, ha
     by lra from hw, hc
   end
+qed
+
+-- The budget in seconds (third verification of task f17b0650). A model's
+-- possession is granted no further than the budget leaves
+-- (task_leases._admit, escalations.seconds_left), and renewed no further
+-- (escalations.renewal_over_budget): the seconds the task's possessions
+-- would reach under what a model holds never exceed the budget. The budget
+-- B is fixed for the run: a person lowering it does not shorten a
+-- possession already granted (ADR-0104, Limits).
+--
+-- The possession: HOLD sp h m g, where
+--   sp  the seconds of the task's ended possessions
+--   h   a possession is live
+--   m   a model holds it
+--   g   how long it is granted, from its take to its deadline
+--       (task_leases.expires_at - acquired_at)
+
+datatype hold = HOLD num bool bool num
+
+-- The moves on it:
+--   MTAKE g     a model's take, granted g, which is at most what the budget
+--               leaves; refused when nothing is left (after_spend)
+--   PTAKE g     a person's take: the budget bounds the agents only
+--   MRENEW x e  a model's renewal to x seconds from its take, e of them
+--               elapsed: granted within the budget, or the possession ends
+--               there (escalations.refuse_renewal)
+--   PRENEW x    a person's renewal
+--   END e       the possession ends after e seconds, given back, moved on
+--               or swept
+datatype hop = MTAKE num | PTAKE num | MRENEW num num | PRENEW num | END num
+
+datatype hops = HNIL | HCONS hop hops
+
+define SP : hold -> num
+  SP (HOLD sp h m g) = sp
+end
+
+define HL : hold -> bool
+  HL (HOLD sp h m g) = h
+end
+
+define HM : hold -> bool
+  HM (HOLD sp h m g) = m
+end
+
+define GR : hold -> num
+  GR (HOLD sp h m g) = g
+end
+
+define HSTEP : num -> hop -> hold -> hold -> bool
+  HSTEP bud (MTAKE g) a b = (~HL a /\ SP a < bud /\ SP a + g <= bud /\ b = HOLD (SP a) T T g)
+  HSTEP bud (PTAKE g) a b = (~HL a /\ b = HOLD (SP a) T F g)
+  HSTEP bud (MRENEW x e) a b = (HL a /\ HM a /\ (SP a + x <= bud ==> b = HOLD (SP a) T T x) /\ (~(SP a + x <= bud) ==> b = HOLD (SP a + e) F F 0))
+  HSTEP bud (PRENEW x) a b = (HL a /\ ~HM a /\ b = HOLD (SP a) T F x)
+  HSTEP bud (END e) a b = (HL a /\ b = HOLD (SP a + e) F F 0)
+end
+
+define HRUN : num -> hops -> hold -> hold -> bool
+  HRUN bud HNIL a b = (a = b)
+  HRUN bud (HCONS o os) a b = (?m:hold. HSTEP bud o a m /\ HRUN bud os m b)
+end
+
+-- What a model holds stays within the budget.
+define HINV : num -> hold -> bool
+  HINV bud (HOLD sp h m g) = ((h /\ m) ==> sp + g <= bud)
+end
+
+theorem HOLD_ACC : !sp h m g. SP (HOLD sp h m g) = sp /\ HL (HOLD sp h m g) = h /\ HM (HOLD sp h m g) = m /\ GR (HOLD sp h m g) = g
+proof
+  fix sp h m g
+  simp [SP, HL, HM, GR]
+qed
+
+theorem HINV_AT : !bud a. HINV bud a = ((HL a /\ HM a) ==> SP a + GR a <= bud)
+proof
+  fix bud a
+  induction a using HOLD_INDUCT
+  case 1 sp h m g:
+    simp [HINV, SP, HL, HM, GR]
+  end
+qed
+
+-- A possession no model holds satisfies it.
+theorem HINV_FREE : !bud a. ~(HL a /\ HM a) ==> HINV bud a
+proof
+  fix bud a
+  assume h
+  rewrite HINV_AT
+  by lra from h
+qed
+
+-- A model holding a grant within the budget satisfies it.
+theorem HINV_HELD : !bud sp g. sp + g <= bud ==> HINV bud (HOLD sp T T g)
+proof
+  fix bud sp g
+  assume h
+  rewrite HINV_AT
+  have hs : SP (HOLD sp T T g) = sp /\ HL (HOLD sp T T g) = T /\ HM (HOLD sp T T g) = T /\ GR (HOLD sp T T g) = g by apply HOLD_ACC
+  have h1 : SP (HOLD sp T T g) = sp by lra from hs
+  have h2 : GR (HOLD sp T T g) = g by lra from hs
+  have h3 : SP (HOLD sp T T g) + GR (HOLD sp T T g) <= bud by arith from h1, h2, h
+  by lra from h3
+qed
+
+theorem HINV_PERSON : !bud sp g. HINV bud (HOLD sp T F g)
+proof
+  fix bud sp g
+  have hs : SP (HOLD sp T F g) = sp /\ HL (HOLD sp T F g) = T /\ HM (HOLD sp T F g) = F /\ GR (HOLD sp T F g) = g by apply HOLD_ACC
+  have hm : ~HM (HOLD sp T F g) by lra from hs
+  have hk : ~(HL (HOLD sp T F g) /\ HM (HOLD sp T F g)) ==> HINV bud (HOLD sp T F g) by apply HINV_FREE
+  by lra from hk, hm
+qed
+
+theorem HINV_ENDED : !bud sp. HINV bud (HOLD sp F F 0)
+proof
+  fix bud sp
+  have hs : SP (HOLD sp F F 0) = sp /\ HL (HOLD sp F F 0) = F /\ HM (HOLD sp F F 0) = F /\ GR (HOLD sp F F 0) = 0 by apply HOLD_ACC
+  have hl : ~HL (HOLD sp F F 0) by lra from hs
+  have hk : ~(HL (HOLD sp F F 0) /\ HM (HOLD sp F F 0)) ==> HINV bud (HOLD sp F F 0) by apply HINV_FREE
+  by lra from hk, hl
+qed
+
+theorem HSTEP_KEEPS : !bud o a b. HSTEP bud o a b ==> HINV bud b
+proof
+  fix bud o
+  induction o using HOP_INDUCT
+  case 1 g:
+    fix a b
+    rewrite HSTEP
+    assume h
+    have hb : b = HOLD (SP a) T T g by lra from h
+    have hg : SP a + g <= bud by lra from h
+    have hk : SP a + g <= bud ==> HINV bud (HOLD (SP a) T T g) by apply HINV_HELD
+    rewrite hb
+    by lra from hk, hg
+  case 2 g:
+    fix a b
+    rewrite HSTEP
+    assume h
+    have hb : b = HOLD (SP a) T F g by lra from h
+    have hk : HINV bud (HOLD (SP a) T F g) by apply HINV_PERSON
+    rewrite hb
+    by exact hk
+  case 3 x e:
+    fix a b
+    rewrite HSTEP
+    assume h
+    cases hc : SP a + x <= bud
+    case pos:
+      have hb : b = HOLD (SP a) T T x by lra from h, hc
+      have hk : SP a + x <= bud ==> HINV bud (HOLD (SP a) T T x) by apply HINV_HELD
+      rewrite hb
+      by lra from hk, hc
+    case neg:
+      have hb : b = HOLD (SP a + e) F F 0 by lra from h, hc
+      have hk : HINV bud (HOLD (SP a + e) F F 0) by apply HINV_ENDED
+      rewrite hb
+      by exact hk
+    end
+  case 4 x:
+    fix a b
+    rewrite HSTEP
+    assume h
+    have hb : b = HOLD (SP a) T F x by lra from h
+    have hk : HINV bud (HOLD (SP a) T F x) by apply HINV_PERSON
+    rewrite hb
+    by exact hk
+  case 5 e:
+    fix a b
+    rewrite HSTEP
+    assume h
+    have hb : b = HOLD (SP a + e) F F 0 by lra from h
+    have hk : HINV bud (HOLD (SP a + e) F F 0) by apply HINV_ENDED
+    rewrite hb
+    by exact hk
+  end
+qed
+
+theorem HRUN_KEEPS : !bud os a b. HINV bud a ==> HRUN bud os a b ==> HINV bud b
+proof
+  fix bud os
+  induction os using HOPS_INDUCT
+  case 1:
+    fix a b
+    rewrite HRUN
+    assume ha h
+    have e : HINV bud b = HINV bud a by rewrite h
+    rewrite e
+    by exact ha
+  case 2 o os ih:
+    fix a b
+    rewrite HRUN
+    assume ha h
+    obtain m hm from h
+    have hs : HSTEP bud o a m ==> HINV bud m by apply HSTEP_KEEPS
+    have hr : HINV bud m ==> HRUN bud os m b ==> HINV bud b by apply ih
+    by auto from hs, hr, hm
+  end
+qed
+
+-- The claim: whatever a task's possessions did since it was created, what
+-- a model holds is granted no further than the budget. The overrun is zero.
+theorem NO_OVERRUN : !bud os b. HRUN bud os (HOLD 0 F F 0) b ==> HL b ==> HM b ==> SP b + GR b <= bud
+proof
+  fix bud os b
+  assume hr hl hm
+  have h0 : HINV bud (HOLD 0 F F 0) by apply HINV_ENDED
+  have hk : HINV bud (HOLD 0 F F 0) ==> HRUN bud os (HOLD 0 F F 0) b ==> HINV bud b by apply HRUN_KEEPS
+  have hb : HINV bud b by lra from hk, h0, hr
+  have hx : HINV bud b = ((HL b /\ HM b) ==> SP b + GR b <= bud) by apply HINV_AT
+  by lra from hx, hb, hl, hm
 qed

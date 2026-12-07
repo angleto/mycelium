@@ -22,6 +22,20 @@ person, and what stops the agents meanwhile.
     What the task's possessions may cost; NULL is no limit. Nothing is
     backfilled: no task had a budget.
 
+``caller_is_model()`` and the triggers on ``tasks`` and ``task_tags``
+    While a task waits for a person, a model does not delete it, move its
+    state, archive, restore or soft-delete it, or change its project. The
+    services refused it door by door, and each verification found a door
+    that did not ask (soft delete, a change of project, the purge of the
+    project). The rule now lives where every door ends: a row trigger,
+    which also fires on the rows a cascade touches. Who is calling is read
+    from the session settings every app session arms (``tenant_session``,
+    ``admin_session``), as ``services.caller.classify`` reads them; a
+    connection that armed none (a migration, the owner's maintenance) is
+    not a request and is not judged. The services still ask first
+    (``escalations.assert_not_waiting``) for the readable refusal; the
+    trigger's is mapped to the same one (``db._refusal_from_trigger``).
+
 Revision ID: 0062
 Revises: 0061
 Create Date: 2026-12-07
@@ -141,11 +155,106 @@ def upgrade() -> None:
     op.execute(f"CREATE POLICY p_{_T} ON {_T} USING ({_ORG_PRED}) WITH CHECK ({_ORG_PRED})")
     create_owner_session_policy(op.get_bind(), _T)
     op.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE {_T} TO mycelium_app")
+    op.execute(_CALLER_IS_MODEL)
+    # Asked by the triggers, which run as the caller: the app role calls it.
+    op.execute("GRANT EXECUTE ON FUNCTION caller_is_model() TO mycelium_app")
+    op.execute(_GUARD_TASKS)
+    op.execute(_GUARD_TASK_TAGS)
+    op.execute(
+        "CREATE TRIGGER trg_tasks_waiting_guard BEFORE UPDATE OR DELETE ON tasks "
+        "FOR EACH ROW EXECUTE FUNCTION tasks_waiting_guard()"
+    )
+    op.execute(
+        "CREATE TRIGGER trg_task_tags_waiting_guard BEFORE INSERT OR DELETE ON task_tags "
+        "FOR EACH ROW EXECUTE FUNCTION task_tags_waiting_guard()"
+    )
+
+
+# The class of the caller, as ``services.caller.classify`` computes it: a
+# person is ``human_api`` with no subject, the system is ``system`` or
+# ``human_direct`` with none, anything else is a model (an agent, a person's
+# words turned into calls by one). Unlike ``classify``, a session with no
+# kind at all is not judged: every app session arms one, so none means a
+# connection that is not a request.
+_CALLER_IS_MODEL = """
+CREATE FUNCTION caller_is_model() RETURNS boolean
+LANGUAGE sql STABLE SET search_path = public, pg_temp AS $fn$
+    SELECT k <> ''
+       AND NOT (s = '' AND k IN ('human_api', 'system', 'human_direct'))
+      FROM (SELECT coalesce(current_setting('app.current_actor_kind', true), '') AS k,
+                   coalesce(current_setting('app.current_actor_subject', true), '') AS s) AS c
+$fn$
+"""
+
+# The message carries the escalation's reason after a fixed prefix, which
+# the application reads back into its refusal (``db._refusal_from_trigger``).
+_GUARD_TASKS = """
+CREATE FUNCTION tasks_waiting_guard() RETURNS trigger
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
+DECLARE
+    why text;
+BEGIN
+    IF NOT caller_is_model() THEN
+        RETURN coalesce(NEW, OLD);
+    END IF;
+    IF TG_OP = 'UPDATE'
+       AND NEW.state_id IS NOT DISTINCT FROM OLD.state_id
+       AND NEW.deleted_at IS NOT DISTINCT FROM OLD.deleted_at
+       AND NEW.is_archived IS NOT DISTINCT FROM OLD.is_archived THEN
+        RETURN NEW;
+    END IF;
+    SELECT e.reason INTO why
+      FROM task_escalations e
+     WHERE e.task_id = OLD.id AND e.resolved_at IS NULL;
+    IF why IS NOT NULL THEN
+        RAISE EXCEPTION 'task_escalated:%', why USING ERRCODE = 'MW001';
+    END IF;
+    RETURN coalesce(NEW, OLD);
+END
+$fn$
+"""
+
+_GUARD_TASK_TAGS = """
+CREATE FUNCTION task_tags_waiting_guard() RETURNS trigger
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
+DECLARE
+    row_task uuid;
+    row_tag uuid;
+    why text;
+BEGIN
+    IF NOT caller_is_model() THEN
+        RETURN coalesce(NEW, OLD);
+    END IF;
+    IF TG_OP = 'DELETE' THEN
+        row_task := OLD.task_id;
+        row_tag := OLD.tag_id;
+    ELSE
+        row_task := NEW.task_id;
+        row_tag := NEW.tag_id;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM tags t WHERE t.id = row_tag AND t.kind = 'project') THEN
+        RETURN coalesce(NEW, OLD);
+    END IF;
+    SELECT e.reason INTO why
+      FROM task_escalations e
+     WHERE e.task_id = row_task AND e.resolved_at IS NULL;
+    IF why IS NOT NULL THEN
+        RAISE EXCEPTION 'task_escalated:%', why USING ERRCODE = 'MW001';
+    END IF;
+    RETURN coalesce(NEW, OLD);
+END
+$fn$
+"""
 
 
 def downgrade() -> None:
     # Dropping the columns waits behind the same readers adding them did.
     op.execute("SET LOCAL lock_timeout = '10s'")
+    op.execute("DROP TRIGGER trg_task_tags_waiting_guard ON task_tags")
+    op.execute("DROP TRIGGER trg_tasks_waiting_guard ON tasks")
+    op.execute("DROP FUNCTION task_tags_waiting_guard()")
+    op.execute("DROP FUNCTION tasks_waiting_guard()")
+    op.execute("DROP FUNCTION caller_is_model()")
     op.drop_table(_T)
     op.drop_constraint(op.f("ck_tasks_budget_not_negative"), "tasks", type_="check")
     op.drop_column("tasks", "budget_seconds")

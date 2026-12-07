@@ -566,3 +566,61 @@ async def test_the_sweep_counts_a_possession_nobody_renewed(_embedder: None) -> 
         await leases_svc.sweep_expired(s, now=dt.datetime.now(dt.UTC) + dt.timedelta(days=1))
     esc = await _open(o, task_id)
     assert esc is not None and esc.reason == EscalationReason.budget.value
+
+
+async def test_the_database_refuses_a_model_what_a_waiting_task_forbids(
+    _embedder: None,
+) -> None:
+    """The rule is a trigger on ``tasks`` and ``task_tags`` (migration 0062),
+    so a write that skips every service is refused all the same: a model
+    does not move the state of a waiting task, archive it, soft-delete it,
+    delete it or change its project, and is told ``task.escalated``. It
+    still edits the rest of the task; a person and the system do all of it
+    (third verification of f17b0650)."""
+    import datetime as dt
+
+    from sqlalchemy import delete, update
+
+    from mycelium_core.models.task import Task
+    from mycelium_core.models.task_tag import TaskTag
+    from mycelium_core.services import taxonomy as taxonomy_svc
+
+    o = await _org()
+    task_id, _, _ = await _waiting(o)
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        project = await taxonomy_svc.create_project(
+            s, org_id=o.org, actor_id=o.user, name=uuid.uuid4().hex[:8]
+        )
+    writes = {
+        "state": update(Task).where(Task.id == task_id).values(state_id=o.states["queued"]),
+        "archive": update(Task).where(Task.id == task_id).values(is_archived=True),
+        "soft delete": update(Task)
+        .where(Task.id == task_id)
+        .values(deleted_at=dt.datetime.now(dt.UTC)),
+        "delete": delete(Task).where(Task.id == task_id),
+        "project": TaskTag.__table__.insert().values(
+            task_id=task_id, tag_id=project.id, org_id=o.org
+        ),
+    }
+    for name, stmt in writes.items():
+        with pytest.raises(ConflictError) as exc:
+            async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+                await s.execute(stmt)
+        assert exc.value.code == MessageCode.TASK_ESCALATED, name
+    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        await s.execute(update(Task).where(Task.id == task_id).values(title="renamed"))
+    from mycelium_core.services import tasks as tasks_svc
+
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        await tasks_svc.attach_tag(
+            s, org_id=o.org, actor_id=o.user, task_id=task_id, tag_id=project.id
+        )
+    with pytest.raises(ConflictError):
+        async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+            await s.execute(
+                delete(TaskTag).where(TaskTag.task_id == task_id, TaskTag.tag_id == project.id)
+            )
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        await s.execute(writes["archive"])
+    async with o.session({"actor_kind": "system"}) as s:  # type: ignore[attr-defined]
+        await s.execute(update(Task).where(Task.id == task_id).values(is_archived=False))

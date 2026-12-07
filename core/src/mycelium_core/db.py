@@ -33,7 +33,7 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.util import await_only
 
 from mycelium_core.config import get_settings
-from mycelium_core.errors import ForbiddenError
+from mycelium_core.errors import ConflictError, ForbiddenError
 from mycelium_core.i18n import MessageCode
 
 if TYPE_CHECKING:  # import-time cost + no runtime need: typing only
@@ -266,7 +266,31 @@ def get_engine() -> AsyncEngine:
         # Registered on ``sync_engine``: ``do_connect`` is a DialectEvents hook
         # and AsyncEngine deliberately refuses sync-level event registration.
         event.listen(_engine.sync_engine, "do_connect", _connect_with_retry)
+        event.listen(_engine.sync_engine, "handle_error", _refusal_from_trigger)
     return _engine
+
+
+# What the triggers guarding a task that waits for a person raise
+# (migration 0062: ``tasks_waiting_guard``, ``task_tags_waiting_guard``).
+_WAITING_SQLSTATE = "MW001"
+_WAITING_PREFIX = "task_escalated:"
+
+
+def _refusal_from_trigger(context: Any) -> None:
+    """``handle_error`` hook: the database's refusal of a model's write on a
+    waiting task becomes the refusal the services give for it
+    (``task.escalated``, 409), whatever door reached the database. Raising
+    from this hook replaces the driver error; any other error is left as it
+    was."""
+    seen: BaseException | None = context.original_exception
+    while seen is not None:
+        if getattr(seen, "sqlstate", None) == _WAITING_SQLSTATE:
+            text_ = str(seen)
+            reason = (
+                text_.split(_WAITING_PREFIX, 1)[1].split()[0] if _WAITING_PREFIX in text_ else ""
+            )
+            raise ConflictError(MessageCode.TASK_ESCALATED, reason=reason)
+        seen = seen.__cause__
 
 
 def get_sessionmaker() -> async_sessionmaker[AsyncSession]:
