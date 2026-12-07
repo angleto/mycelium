@@ -54,7 +54,7 @@ handles (see the generated `tasks` section below). An agent never needs to
 over-fetch the org table and filter in its head.
 
 <!-- BEGIN GENERATED: mcp tool inventory (scripts/gen_mcp_coverage.py) -->
-**336 tools across 19 domains.** This inventory is generated from the live registry by `scripts/gen_mcp_coverage.py` — do not edit by hand; run `make mcp-coverage` to refresh. The one-line summary is each tool's first docstring line, so it cannot drift from the code.
+**338 tools across 19 domains.** This inventory is generated from the live registry by `scripts/gen_mcp_coverage.py` — do not edit by hand; run `make mcp-coverage` to refresh. The one-line summary is each tool's first docstring line, so it cannot drift from the code.
 
 ### search (3)
 
@@ -399,7 +399,7 @@ over-fetch the org table and filter in its head.
 | `update_project` | Edit a project. Only the given fields are changed; a project can |
 | `update_tag` | Rename / recolor / set status of a tag (status: active\|archived). |
 
-### tasks (56)
+### tasks (58)
 
 | Tool | Summary |
 |---|---|
@@ -410,6 +410,7 @@ over-fetch the org table and filter in its head.
 | `append_to_task_description` | Append ``text`` to ``task.description`` without first reading the |
 | `archive_task` | Archive (or unarchive with ``archived=False``) a task. |
 | `assign_task` | Assign a user to a task (idempotent). |
+| `check_escape_rates` | How many defects escape the check, per configuration of the check: of |
 | `check_item` | Mark a checklist item as done. Stamps ``done_at`` / ``done_by``. |
 | `count_tasks` | Count tasks matching the SAME filters as ``list_tasks`` with one |
 | `create_task` | Create a task. ``importance``/``urgency`` 1..5 Eisenhower |
@@ -443,6 +444,7 @@ over-fetch the org table and filter in its head.
 | `set_task_assignee` | Set or clear who should work on the task (docs/adr/0028 D2). |
 | `set_task_owner` | Reassign accountability for a task (docs/adr/0028 D2). The owner |
 | `set_task_verifier` | Name who checks this task's work when it reaches the checking station |
+| `task_checks` | The checks of one task, oldest first: who checked it, with which model, |
 | `task_decline` | Member: decline an offered task (lightweight: notify the offerer |
 | `task_lease_acquire` | Take possession of one named task. |
 | `task_lease_preempt` | Owner: take a held task back, freeing it for anybody to pick up. |

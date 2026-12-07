@@ -156,8 +156,16 @@ async def open_worker(
     operation_id: str | None = None,
     token_id: uuid.UUID | None = None,
     join_key: str | None = None,
+    model: str | None = None,
+    provider: str | None = None,
 ) -> AgentWorker:
     """Mint a worker for the calling session and return it.
+
+    ``model`` and ``provider`` are what the session says it runs on
+    (migration 0061), recorded so that the checks it makes can be counted
+    per model (``services.verifications``). Declared, not proven, and kept
+    as written; a retry that names them where the first attempt did not
+    fills them in, and never changes one already written.
 
     ``join_key`` is the key an agent host's session was opened with
     (docs/adr/0078); presented, the worker joins that session, which is how
@@ -222,8 +230,14 @@ async def open_worker(
         if existing is not None:
             # A retry that now carries the key its first attempt lacked
             # joins; one that carries none leaves the membership as it was.
+            changed = False
             if session_id is not None and existing.session_id != session_id:
                 existing.session_id = session_id
+                changed = True
+            if existing.model is None and _declared(model, 128) is not None:
+                existing.model, existing.provider = _declared(model, 128), _declared(provider, 64)
+                changed = True
+            if changed:
                 existing.version += 1
                 await session.flush()
             return existing
@@ -235,6 +249,8 @@ async def open_worker(
         label=(label[:128] if label else None),
         operation_id=(operation_id[:128] if operation_id else None),
         session_id=session_id,
+        model=_declared(model, 128),
+        provider=_declared(provider, 64),
         opened_at=_now(),
         last_seen_at=_now(),
     )
@@ -247,9 +263,23 @@ async def open_worker(
         entity="agent_worker",
         entity_id=worker.id,
         action="open",
-        diff={"label": worker.label or "", "session": str(session_id or "")},
+        diff={
+            "label": worker.label or "",
+            "session": str(session_id or ""),
+            "model": worker.model or "",
+            "provider": worker.provider or "",
+        },
     )
     return worker
+
+
+def _declared(value: str | None, limit: int) -> str | None:
+    """A declared model or provider name as stored: trimmed, cut to the
+    column, and None when there is nothing left."""
+    if value is None:
+        return None
+    value = value.strip()[:limit]
+    return value or None
 
 
 async def get_worker(

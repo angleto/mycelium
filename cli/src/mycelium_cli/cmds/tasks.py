@@ -384,6 +384,48 @@ _WORKER_OPTION = typer.Option(
     "-w",
     help=f"The worker to move it as. Default: ${worker_cmd.ENV_VAR} (mycelium worker open).",
 )
+# What a checker reports with the move that ends its check (docs/adr/0103),
+# and what its possession of the task cost it.
+_SHA_OPTION = typer.Option(None, "--sha", help="The commit checked.")
+_RAN_OPTION = typer.Option(
+    None,
+    "--ran",
+    help="An acceptance command run, as EXIT:COMMAND (0:make test). Repeat it, in order.",
+)
+_CAUSE_OPTION = typer.Option(
+    None,
+    "--cause",
+    help="Why the check failed, sending the work back: spec, implementation, gate or tool. "
+    "Required of an agent sending work back from the checking station.",
+)
+_TOKENS_OPTION = typer.Option(None, "--tokens", min=0, help="Tokens this possession cost.")
+_CREDITS_OPTION = typer.Option(None, "--credits", min=0.0, help="Credits it cost.")
+
+
+def _check_report(
+    sha: str | None, ran: list[str] | None, cause: str | None
+) -> dict[str, Any] | None:
+    """The report of a check from the options, or None when none was given.
+    The shape is the server's to check; only EXIT:COMMAND is parsed here."""
+    commands: list[dict[str, Any]] = []
+    for item in ran or []:
+        code, sep, command = item.partition(":")
+        try:
+            exit_code = int(code)
+        except ValueError:
+            exit_code = None
+        if not sep or exit_code is None or not command.strip():
+            raise CLIError(f"--ran takes EXIT:COMMAND, as 0:make test; got {item!r}.")
+        commands.append({"command": command.strip(), "exit_code": exit_code})
+    report: dict[str, Any] = {k: v for k, v in (("sha", sha), ("cause", cause)) if v is not None}
+    if commands:
+        report["commands"] = commands
+    return report or None
+
+
+def _cost(tokens: int | None, credits: float | None) -> dict[str, Any] | None:
+    cost = {k: v for k, v in (("tokens", tokens), ("credits", credits)) if v is not None}
+    return cost or None
 
 
 @app.command()
@@ -392,13 +434,24 @@ def done(
         ..., autocompletion=complete_task_id, help="Task to mark as done."
     ),
     worker: str | None = _WORKER_OPTION,
+    sha: str | None = _SHA_OPTION,
+    ran: list[str] | None = _RAN_OPTION,
+    tokens: int | None = _TOKENS_OPTION,
+    credits: float | None = _CREDITS_OPTION,
 ) -> None:
     """Transition the task to the 'done' state.
 
     The CLI moves as an agent, so it closes only from a checking station,
     work it did not author in this round, on a task with no person as
-    verifier; its own work goes to 'verify'."""
-    _transition(task_id, target_name="done", worker=worker)
+    verifier; its own work goes to 'verify'. The close is recorded as a
+    check, with ``--sha`` and each ``--ran``."""
+    _transition(
+        task_id,
+        target_name="done",
+        worker=worker,
+        report=_check_report(sha, ran, None),
+        cost=_cost(tokens, credits),
+    )
 
 
 @app.command()
@@ -429,18 +482,30 @@ def to(
         help="The id of the comment in which a person decided the work will not be "
         "done, when the state asks for it (wontfix).",
     ),
+    sha: str | None = _SHA_OPTION,
+    ran: list[str] | None = _RAN_OPTION,
+    cause: str | None = _CAUSE_OPTION,
+    tokens: int | None = _TOKENS_OPTION,
+    credits: float | None = _CREDITS_OPTION,
 ) -> None:
     """Generic transition: ``mycelium task to <id> in_progress``.
 
     Closing from the checking station as its checker, a state may ask for
     more than the check: ``--duplicate-of`` names the task this one
-    duplicates, ``--decision`` the comment of a person's decision."""
+    duplicates, ``--decision`` the comment of a person's decision.
+
+    Leaving the checking station ends a check, which is recorded: ``--sha``
+    the commit checked, ``--ran`` each acceptance command with its exit
+    code, and, sending the work back, ``--cause``. ``--tokens`` and
+    ``--credits`` are what holding the task cost."""
     _transition(
         task_id,
         target_name=state,
         worker=worker,
         duplicate_of=duplicate_of,
         decision=decision,
+        report=_check_report(sha, ran, cause),
+        cost=_cost(tokens, credits),
     )
 
 
@@ -472,6 +537,61 @@ def verifier(
         return
     name = got.get("verifier_handle")
     success(f"task {short_id(full)} verifier: [bold]{name or '-'}[/bold]")
+
+
+@app.command()
+def checks(task_id: str = typer.Argument(..., autocompletion=complete_task_id)) -> None:
+    """The checks of a task, oldest first: who checked it and with which
+    model, the outcome, the commit, the commands with their exit codes, why
+    a failed one failed, and whether the work it closed was reopened."""
+    with client() as c:
+        full = _resolve_task(c, task_id)
+        rows = get_json(c.get("/tasks/checks", params={"task_id": full}))
+    if json_mode():
+        emit_json(rows)
+        return
+    if not rows:
+        info("no checks recorded.")
+        return
+    for r in rows:
+        who = r.get("model") or r["checker_class"]
+        line = f"{r['recorded_at'][:16]}  round {r['work_round']}  {r['outcome']:<10}  {who}"
+        if r.get("cause"):
+            line += f"  cause: {r['cause']}"
+        if r.get("sha"):
+            line += f"  sha: {r['sha'][:12]}"
+        if r.get("reopened_at"):
+            line += f"  reopened {r['reopened_at'][:16]}"
+        out().print(line)
+        for cmd in r.get("commands") or []:
+            out().print(f"    [{cmd['exit_code']}] {cmd['command']}")
+
+
+@app.command()
+def escapes(
+    since: str | None = typer.Option(
+        None, "--since", help="Count checks recorded from this instant on (ISO-8601 with offset)."
+    ),
+) -> None:
+    """How many defects escape the check, per configuration: of the work each
+    configuration closed, the share reopened afterwards."""
+    with client() as c:
+        rows = get_json(
+            c.get("/tasks/escape-rates", params={"since": since} if since is not None else None)
+        )
+    if json_mode():
+        emit_json(rows)
+        return
+    if not rows:
+        info("no closed checks recorded.")
+        return
+    for r in rows:
+        same = {True: "same model", False: "other model", None: "undeclared"}[r.get("same_model")]
+        rate = f"{r['rate']:.1%}" if r.get("rate") is not None else "-"
+        out().print(
+            f"{r['checker_class']:<7} {r.get('model') or '-':<24} {same:<12} "
+            f"closed {r['closed']:>4}  reopened {r['reopened']:>4}  rate {rate}"
+        )
 
 
 @app.command()
@@ -897,6 +1017,8 @@ def _transition(
     worker: str | None,
     duplicate_of: str | None = None,
     decision: str | None = None,
+    report: dict[str, Any] | None = None,
+    cost: dict[str, Any] | None = None,
 ) -> None:
     """Move a task as this shell's worker, taking it first if needed.
 
@@ -958,6 +1080,8 @@ def _transition(
                         "expected_version": task["version"],
                         "worker_id": worker_id,
                         **evidence,
+                        **({"report": report} if report is not None else {}),
+                        **({"cost": cost} if cost is not None else {}),
                     },
                 )
             )

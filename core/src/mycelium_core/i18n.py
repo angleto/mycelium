@@ -288,6 +288,7 @@ class MessageCode(enum.StrEnum):
     TASK_CLOSE_VERIFIER_IS_PERSON = "task.close_verifier_is_person"
     TASK_CLOSE_EVIDENCE_INVALID = "task.close_evidence_invalid"
     TASK_VERIFIER_PERSON_ONLY = "task.verifier_person_only"
+    TASK_CHECK_REPORT_INVALID = "task.check_report_invalid"
     WORKFLOW_PERSON_ONLY = "workflow.person_only"
     WORKER_NOT_FOUND = "worker.not_found"
     WORKER_NEEDS_CREDENTIAL = "worker.needs_credential"
@@ -982,6 +983,14 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "another live task of this workspace; a decision is a live comment a person "
             "wrote with their own credential; and each is named only where the state "
             "asks for it"
+        ),
+        MessageCode.TASK_CHECK_REPORT_INVALID: (
+            "This move cannot carry what it reports ({reason}). not_a_check: a check "
+            "report (sha, commands, cause) goes only on the move that takes a task out of "
+            "a checking station. cause_missing: an agent sending work back from the "
+            "station names why, as spec, implementation, gate or tool. cause_on_close: a "
+            "close has no cause. cost_without_possession: a cost is reported only by the "
+            "worker whose possession the move or the release ends"
         ),
         MessageCode.TASK_VERIFIER_PERSON_ONLY: (
             "A person is this task's verifier, and only a person removes or replaces "

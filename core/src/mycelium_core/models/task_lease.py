@@ -30,8 +30,9 @@ from __future__ import annotations
 import datetime as dt
 import enum
 import uuid
+from decimal import Decimal
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, Integer, Text, text
+from sqlalchemy import BigInteger, DateTime, ForeignKey, Integer, Numeric, Text, text
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -142,6 +143,14 @@ class TaskLease(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base)
     # its work, holding it in one is checking it; read as it was, so a state
     # flagged as a station later does not turn work into a check.
     in_station: Mapped[bool] = mapped_column(nullable=False, server_default=text("false"))
+
+    # What the holder says the possession cost it, reported on the move or
+    # the release that ends it (migration 0061): tokens, and credits where
+    # its provider bills in them. NULL: not reported. The time is not here
+    # because the server has it (``acquired_at`` to ``released_at``). Read
+    # by the record of a verification and by the task's budget.
+    cost_tokens: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    cost_credits: Mapped[Decimal | None] = mapped_column(Numeric(14, 4), nullable=True)
 
     def is_live(self, now: dt.datetime) -> bool:
         """Live to a CALLER: unreleased and not past its deadline.

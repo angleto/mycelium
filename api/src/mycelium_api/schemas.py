@@ -67,6 +67,7 @@ from mycelium_core.operations.notes_views import (
 from mycelium_core.operations.notes_views import (
     TagBrief as TagBrief,
 )
+from mycelium_core.services.verifications import CheckReport, PossessionCost
 
 
 class SignupIn(BaseModel):
@@ -842,6 +843,12 @@ class TaskStateIn(BaseModel):
     # decided the work will not be done. Refused on any other move.
     duplicate_of: uuid.UUID | None = None
     decision_comment_id: uuid.UUID | None = None
+    # A move out of a checking station ends a check and is recorded
+    # (migration 0061): what the checker checked and ran, and why it sent
+    # the work back. Refused on any other move.
+    report: CheckReport | None = None
+    # What the caller's own possession, which this move ends, cost it.
+    cost: PossessionCost | None = None
 
 
 class StateOut(BaseModel):
@@ -1548,6 +1555,10 @@ class WorkerOpenIn(BaseModel):
     # The key an agent host's session was opened with (docs/adr/0078): the
     # worker joins that session. Membership only, never authority.
     join_key: str | None = Field(default=None, max_length=128)
+    # The model the session runs on and its provider, as it declares them
+    # (migration 0061): recorded with each check it makes.
+    model: str | None = Field(default=None, max_length=128)
+    provider: str | None = Field(default=None, max_length=64)
 
 
 class WorkerOut(BaseModel):
@@ -1557,6 +1568,8 @@ class WorkerOut(BaseModel):
     last_seen_at: datetime.datetime | None
     closed_at: datetime.datetime | None
     session_id: uuid.UUID | None = None
+    model: str | None = None
+    provider: str | None = None
 
 
 class WorkerClosedOut(BaseModel):

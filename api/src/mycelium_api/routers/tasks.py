@@ -117,6 +117,11 @@ bind_route(router, "POST", "/unpin", "tasks.unpin", name="unpin_task")
 # Who checks a task's work in the checking station (docs/adr/0102); the MCP
 # tool ``set_task_verifier`` is the same operation.
 bind_route(router, "POST", "/verifier", "tasks.set_verifier", name="set_task_verifier")
+# The record of verification (docs/adr/0103): one task's checks, and the rate
+# of escaped defects per configuration of the check. MCP: ``task_checks``,
+# ``check_escape_rates``.
+bind_route(router, "GET", "/checks", "tasks.checks", name="task_checks")
+bind_route(router, "GET", "/escape-rates", "tasks.escape_rates", name="check_escape_rates")
 # What happened on a client's or project's tasks in a window, the MCP tool
 # ``work_digest`` on the other side. Declared here, at import, so it is
 # registered before ``GET /{task_id}`` and is never read as a task id.
@@ -656,6 +661,8 @@ def _worker_out(w: AgentWorker) -> WorkerOut:
         last_seen_at=w.last_seen_at,
         closed_at=w.closed_at,
         session_id=w.session_id,
+        model=w.model,
+        provider=w.provider,
     )
 
 
@@ -679,6 +686,8 @@ async def open_worker(
         label=body.label,
         operation_id=body.operation_id,
         join_key=body.join_key,
+        model=body.model,
+        provider=body.provider,
     )
     return _worker_out(worker)
 
@@ -1236,6 +1245,8 @@ async def set_state(
         worker_id=body.worker_id,
         duplicate_of=body.duplicate_of,
         decision_comment_id=body.decision_comment_id,
+        report=body.report,
+        cost=body.cost,
     )
     return VersionOut(id=task_id, version=version)
 

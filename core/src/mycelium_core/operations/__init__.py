@@ -86,6 +86,7 @@ OPERATION_MODULES: tuple[str, ...] = (
     "mycelium_core.operations.proposals",
     "mycelium_core.operations.sessions",
     "mycelium_core.operations.tasks",
+    "mycelium_core.operations.verification",
 )
 
 

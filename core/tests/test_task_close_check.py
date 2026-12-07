@@ -27,6 +27,7 @@ from mycelium_core.errors import ConflictError, DomainError, ForbiddenError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.activity_log import ActivityLog
 from mycelium_core.models.task_lease import LeaseRelease, TaskLease
+from mycelium_core.models.verification import FailureCause
 from mycelium_core.models.workflow import CloseEvidence, WorkflowState
 from mycelium_core.services import agent_workers as workers_svc
 from mycelium_core.services import caller as caller_svc
@@ -34,11 +35,14 @@ from mycelium_core.services import task_leases as leases_svc
 from mycelium_core.services import tasks as tasks_svc
 from mycelium_core.services import workflow as wf_svc
 from mycelium_core.services.auth import signup
+from mycelium_core.services.verifications import CheckReport
 
 AGENT = {"actor_kind": "mcp_token", "actor_subject_id": str(uuid.uuid4())}
 REST_AGENT = {"actor_kind": "human_api", "actor_subject_id": str(uuid.uuid4())}
 PERSON = {"actor_kind": "human_api"}
 TELEGRAM = {"actor_kind": "human_telegram"}
+# An agent sending work back from the station names why (docs/adr/0103).
+SENT_BACK = CheckReport(cause=FailureCause.implementation)
 
 
 @pytest.fixture
@@ -89,6 +93,7 @@ class _Org:
         task_id: uuid.UUID,
         state: str,
         worker: uuid.UUID | None = None,
+        report: CheckReport | None = None,
     ) -> int:
         version = await self.version(task_id)
         async with self.session(who) as s:  # type: ignore[attr-defined]
@@ -100,6 +105,7 @@ class _Org:
                 expected_version=version,
                 state_id=self.states[state],
                 worker_id=worker,
+                report=report,
             )
 
     async def release(self, who: dict[str, str], task_id: uuid.UUID, worker: uuid.UUID) -> None:
@@ -281,7 +287,7 @@ async def test_a_worker_that_handed_off_earlier_is_still_an_author(_embedder: No
     first, second = await o.worker("first"), await o.worker("second")
     await o.work_and_hand_off(task_id, first)
     await o.take(AGENT, task_id, second)
-    await o.move(AGENT, task_id, "working", second)
+    await o.move(AGENT, task_id, "working", second, report=SENT_BACK)
     await o.take(AGENT, task_id, second)
     await o.move(AGENT, task_id, "checking", second)
     await o.take(AGENT, task_id, first)
@@ -1514,7 +1520,7 @@ async def test_a_rejection_does_not_make_the_checker_an_author(_embedder: None) 
     author, checker = await o.worker("author"), await o.worker("checker")
     await o.work_and_hand_off(task_id, author)
     await o.take(AGENT, task_id, checker)
-    await o.move(AGENT, task_id, "working", checker)
+    await o.move(AGENT, task_id, "working", checker, report=SENT_BACK)
     await o.take(AGENT, task_id, author)
     await o.move(AGENT, task_id, "checking", author)
     await o.take(AGENT, task_id, checker)

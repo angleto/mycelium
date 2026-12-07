@@ -42,9 +42,21 @@ from __future__ import annotations
 import datetime as dt
 import uuid
 from collections.abc import Sequence
+from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import ColumnElement, Select, and_, exists, func, or_, select, true, update
+from sqlalchemy import (
+    ColumnElement,
+    Select,
+    SQLColumnExpression,
+    and_,
+    exists,
+    func,
+    or_,
+    select,
+    true,
+    update,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.config import get_settings
@@ -999,11 +1011,13 @@ async def assert_may_move(
     )
 
 
-def round_author(worker_id: uuid.UUID) -> ColumnElement[bool]:
+def round_author(worker_id: uuid.UUID | SQLColumnExpression[uuid.UUID]) -> ColumnElement[bool]:
     """Whether ``worker_id`` is an author of the work of the task's current
     round, as a clause correlated on ``Task``. The one statement of who may
-    not check the work, read by the close (:func:`assert_may_close`) and by
-    the queue (:func:`pull`), so the two cannot disagree about it.
+    not check the work, read by the close (:func:`assert_may_close`), by
+    the queue (:func:`pull`) and by the record of a verification, which
+    passes a column to list the authors (``verifications.round_authors``),
+    so the three cannot disagree about it.
 
     An author is a worker that held the task in a state that is not a
     checking station during the current round (``Task.work_round``, which a
@@ -1226,9 +1240,12 @@ async def release_on_transition(
     new_state_id: uuid.UUID,
     ends_work: bool,
     worker_id: uuid.UUID | None = None,
-) -> LeaseRelease | None:
+    cost_tokens: int | None = None,
+    cost_credits: Decimal | None = None,
+) -> tuple[LeaseRelease, TaskLease] | None:
     """A lease is held for the duration of ONE state; leaving it ends the
-    possession. Returns why it ended, or None when nothing was held.
+    possession. Returns why it ended and the lease, or None when nothing was
+    held.
 
     This is where "moved it on and kept working" stops being a matter of
     discipline. The rule is stated without naming a state, which is not
@@ -1250,13 +1267,25 @@ async def release_on_transition(
     holder's handoff put words in its mouth, and ``assert_may_close`` reads
     those words: the holder could never check that task again, and any
     other worker could close it as if the dead session had passed it on.
+
+    ``cost_tokens`` and ``cost_credits`` are what the holder reports the
+    possession cost it (migration 0061), written on the lease only when the
+    holder is the one moving: a cost reported on somebody else's possession,
+    or on none, is refused rather than written on theirs or dropped.
     """
+    reported = cost_tokens is not None or cost_credits is not None
     lease = await live_lease(session, task_id=task_id)
     if lease is None or lease.state_id == new_state_id:
+        if reported:
+            raise DomainError(
+                MessageCode.TASK_CHECK_REPORT_INVALID, reason="cost_without_possession"
+            )
         return None
     holder = await resolve_holder(session, org_id=org_id, actor_id=actor_id, worker_id=worker_id)
     if holder.holds(lease):
         reason = LeaseRelease.done if ends_work else LeaseRelease.handoff
+    elif reported:
+        raise DomainError(MessageCode.TASK_CHECK_REPORT_INVALID, reason="cost_without_possession")
     elif lease.is_live(_now()):
         reason = LeaseRelease.preempted
     else:
@@ -1269,7 +1298,14 @@ async def release_on_transition(
         reason=reason,
         require_holder=False,
     )
-    return reason
+    if reported:
+        lease.cost_tokens = cost_tokens
+        lease.cost_credits = cost_credits
+        await session.flush()
+    # The release wrote ``released_at`` with a statement, not through this
+    # object, and the caller reads it.
+    await session.refresh(lease)
+    return reason, lease
 
 
 async def labels_for(session: AsyncSession, leases: Sequence[TaskLease]) -> dict[uuid.UUID, str]:

@@ -3,8 +3,10 @@
 Imported at the end of ``server.py``, like the garden's and the note's. The
 pins: ``pin_task`` / ``unpin_task`` keep a task at hand for the person the
 credential acts for; ``list_tasks(pinned=true)`` reads them back.
-``set_task_verifier`` names who checks a task's work (docs/adr/0102). And
-``work_digest``: what happened on a client's or project's tasks in a window.
+``set_task_verifier`` names who checks a task's work (docs/adr/0102).
+``task_checks`` and ``check_escape_rates`` read the record of verification
+(docs/adr/0103). And ``work_digest``: what happened on a client's or
+project's tasks in a window.
 """
 
 from __future__ import annotations
@@ -19,6 +21,8 @@ TOOLS: dict[str, Any] = {
     "pin_task": bind_tool(mcp, op_ctx, "tasks.pin", name="pin_task"),
     "unpin_task": bind_tool(mcp, op_ctx, "tasks.unpin", name="unpin_task"),
     "set_task_verifier": bind_tool(mcp, op_ctx, "tasks.set_verifier", name="set_task_verifier"),
+    "task_checks": bind_tool(mcp, op_ctx, "tasks.checks", name="task_checks"),
+    "check_escape_rates": bind_tool(mcp, op_ctx, "tasks.escape_rates", name="check_escape_rates"),
     # Lean: an event carries a dozen optional fields and most are empty on
     # any one kind (a comment has no duration, a time entry no reply_to).
     "work_digest": bind_tool(

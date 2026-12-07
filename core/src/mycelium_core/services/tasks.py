@@ -31,13 +31,15 @@ from mycelium_core.models.task_collaborator import TaskCollaborator
 from mycelium_core.models.task_lease import LeaseRelease
 from mycelium_core.models.task_tag import TaskTag
 from mycelium_core.models.user import User
-from mycelium_core.models.workflow import WorkflowState
+from mycelium_core.models.workflow import CloseEvidence, WorkflowState
+from mycelium_core.services import agent_workers as workers_svc
 from mycelium_core.services import annotations as _annotations
 from mycelium_core.services import audit, lifecycle, outbound_events, tag_assignment, text_patch
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import entity_revisions as _revisions
 from mycelium_core.services import identities as identities_svc
 from mycelium_core.services import task_search as _task_search
+from mycelium_core.services import verifications as _verifications
 from mycelium_core.services import workflow as wf
 from mycelium_core.services.rbac import require_role
 from mycelium_core.timewindow import end_of_day, resolve_tz
@@ -1454,6 +1456,8 @@ async def set_state(
     worker_id: uuid.UUID | None = None,
     duplicate_of: uuid.UUID | None = None,
     decision_comment_id: uuid.UUID | None = None,
+    report: _verifications.CheckReport | None = None,
+    cost: _verifications.PossessionCost | None = None,
     _lease_checked: bool = False,
 ) -> int:
     """Move a task between workflow states, and end any possession of it.
@@ -1489,7 +1493,16 @@ async def set_state(
 
     Moving out of a state that ends the work into one that does not reopens
     the task, and starts a new round of its work (``Task.work_round``): who
-    authored the work before is not who authored the work being redone.
+    authored the work before is not who authored the work being redone. The
+    reopen is written onto the verification that closed the round, if one
+    did (``verifications.mark_reopened``).
+
+    A move out of a checking station into a state that is not one ends a
+    check, closing the work or sending it back, and is recorded
+    (``verifications.record``) with ``report``: the commit checked, the
+    acceptance commands and, sending it back, the cause, which an agent
+    must give. ``report`` on any other move is refused. ``cost`` is what
+    the caller's own possession, which the move ends, cost it.
     """
     await require_role(session, org_id, actor_id, Role.member)
     from mycelium_core.services import task_leases as _leases
@@ -1507,24 +1520,52 @@ async def set_state(
         await wf.assert_transition(session, workflow.id, old_state_id, state_id)
     # Terminal detection reuses the SAME notion the scheduler uses
     # (``WorkflowState.is_terminal``), never a hardcoded state name.
-    flags: dict[uuid.UUID, tuple[bool, bool, bool]] = {
-        sid: (is_term, closes, checks)
-        for sid, is_term, closes, checks in (
+    flags: dict[uuid.UUID, tuple[bool, bool, bool, str]] = {
+        sid: (is_term, closes, checks, evidence)
+        for sid, is_term, closes, checks, evidence in (
             await session.execute(
                 select(
                     WorkflowState.id,
                     WorkflowState.is_terminal,
                     WorkflowState.closes_work,
                     WorkflowState.checks_work,
+                    WorkflowState.close_evidence,
                 ).where(WorkflowState.id.in_({old_state_id, state_id}))
             )
         ).all()
     }
-    was_terminal, was_closing, _ = flags.get(old_state_id, (False, False, False))
-    now_terminal, closes_work, into_station = flags.get(state_id, (False, False, False))
+    none = (False, False, False, CloseEvidence.check.value)
+    was_terminal, was_closing, from_station, _ = flags.get(old_state_id, none)
+    now_terminal, closes_work, into_station, evidence = flags.get(state_id, none)
     closing = closes_work and old_state_id != state_id
     if not closing and (duplicate_of is not None or decision_comment_id is not None):
         raise DomainError(MessageCode.TASK_CLOSE_EVIDENCE_INVALID, reason="not_a_close")
+    # A check ends when the task leaves a station for a state that is not
+    # one, closing the work or sending it back; a move into a final state
+    # that closes nothing is neither, and is not a check's outcome.
+    ends_check = (
+        old_state_id != state_id
+        and from_station
+        and not into_station
+        and (closes_work or not now_terminal)
+    )
+    caller = await caller_svc.current(session)
+    outcome = (
+        _verifications.outcome_of(closes_work=closes_work, close_evidence=evidence)
+        if ends_check
+        else None
+    )
+    if outcome is None and report is not None:
+        raise DomainError(MessageCode.TASK_CHECK_REPORT_INVALID, reason="not_a_check")
+    checked = (
+        _verifications.check_report(report, outcome=outcome, caller=caller)
+        if outcome is not None
+        else None
+    )
+    # Whose work it was, read before the move clears the handoff.
+    authors = (
+        await _verifications.round_authors(session, task_id=task_id) if outcome is not None else []
+    )
     # Declaring the work done is checked even on the pull path
     # (``_lease_checked``): that is the path that let an agent take a task
     # and close it in one call.
@@ -1545,7 +1586,7 @@ async def set_state(
     # whether it was the holder passing the work on. Before the completion
     # fan-out below too, so a handoff notification never describes a task
     # that still reads as held by the worker who just passed it on.
-    released = (
+    ended = (
         await _leases.release_on_transition(
             session,
             org_id=org_id,
@@ -1554,9 +1595,18 @@ async def set_state(
             new_state_id=state_id,
             ends_work=now_terminal or closes_work,
             worker_id=worker_id,
+            cost_tokens=cost.tokens if cost is not None else None,
+            cost_credits=cost.credits if cost is not None else None,
         )
         if old_state_id != state_id
         else None
+    )
+    if ended is None and cost is not None:
+        # A move that keeps the state ends no possession to charge.
+        raise DomainError(MessageCode.TASK_CHECK_REPORT_INVALID, reason="cost_without_possession")
+    released, ended_lease = ended if ended is not None else (None, None)
+    reopening = old_state_id != state_id and reopens(
+        was_ending=was_terminal or was_closing, now_ending=now_terminal or closes_work
     )
     values: dict[str, Any] = {"state_id": state_id}
     if old_state_id != state_id:
@@ -1567,8 +1617,18 @@ async def set_state(
         # otherwise turn an old pull into it into work passed on for a check.
         handed_over = released is LeaseRelease.handoff and into_station
         values["handed_over_by_worker_id"] = worker_id if handed_over else None
-        if reopens(was_ending=was_terminal or was_closing, now_ending=now_terminal or closes_work):
+        if reopening:
             values["work_round"] = Task.work_round + 1
+    # Read before the write: the round the check was of, or the round the
+    # reopen leaves.
+    round_before = task.work_round
+    checker_identity_id = (
+        await workers_svc.caller_identity(
+            session, org_id=org_id, actor_id=actor_id, token_id=caller.token_id
+        )
+        if outcome is not None or reopening
+        else None
+    )
     new_version = await optimistic_update(
         session,
         Task,
@@ -1577,6 +1637,34 @@ async def set_state(
         values=values,
     )
     _task_search.mark_task_dirty(session, task_id)
+    verification = (
+        await _verifications.record(
+            session,
+            org_id=org_id,
+            task_id=task_id,
+            work_round=round_before,
+            outcome=outcome,
+            from_state_id=old_state_id,
+            into_state_id=state_id,
+            caller=caller,
+            checker_identity_id=checker_identity_id,
+            worker_id=worker_id,
+            authors=authors,
+            # The checker's own possession only: one somebody else held and
+            # this move took away is not what the check cost.
+            lease=ended_lease if released in (LeaseRelease.done, LeaseRelease.handoff) else None,
+            report=checked,
+        )
+        if outcome is not None and checked is not None
+        else None
+    )
+    reopened = (
+        await _verifications.mark_reopened(
+            session, task_id=task_id, closed_round=round_before, by_identity_id=checker_identity_id
+        )
+        if reopening
+        else None
+    )
     await audit.log(
         session,
         org_id=org_id,
@@ -1594,6 +1682,8 @@ async def set_state(
             # records: several sessions share one credential.
             **({"worker_id": str(worker_id)} if worker_id is not None else {}),
             **({"check": check} if check is not None else {}),
+            **({"verification_id": str(verification.id)} if verification is not None else {}),
+            **({"reopens_verification_id": str(reopened)} if reopened is not None else {}),
         },
     )
     await _log_task_revision(

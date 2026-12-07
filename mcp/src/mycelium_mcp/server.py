@@ -106,6 +106,7 @@ from mycelium_core.services import task_leases as task_leases_svc
 from mycelium_core.services import task_relations as task_relations_svc
 from mycelium_core.services import task_search as task_search_svc
 from mycelium_core.services import time_tracking as time_svc
+from mycelium_core.services import verifications as verifications_svc
 from mycelium_core.services import workflow as workflow_svc
 from mycelium_core.services.rbac import get_role
 from mycelium_core.services.taxonomy import ClientInput
@@ -156,7 +157,10 @@ _INSTRUCTIONS_BODY = (
     "it measured and moves it to done, to duplicated naming the task it duplicates, to "
     "wontfix citing a comment in which a person decided it, or back to todo. A person "
     "checks only when they are the task's verifier (set_task_verifier, set at their "
-    "request): then you leave the close to them. "
+    "request): then you leave the close to them. The move out of the station records "
+    "your check: pass report (sha, the acceptance commands with exit codes, and a cause "
+    "when you send it back: spec, implementation, gate or tool) and cost, and open your "
+    "worker with model and provider. "
     "Your DURABLE, shareable memory lives here: write "
     "facts/decisions/an index with memory_write on channel 'agent'; durable PROCEDURES "
     "live as protected notes. Your EPHEMERAL working memory stays with you, the caller "
@@ -2061,6 +2065,8 @@ async def set_task_state(
     worker_id: str | None = None,
     duplicate_of: str | None = None,
     decision_comment_id: str | None = None,
+    report: dict[str, Any] | None = None,
+    cost: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Transition a task to a workflow state (validated).
 
@@ -2084,6 +2090,15 @@ async def set_task_state(
     ``workflow_states``): ``duplicate_of`` names the task this one
     duplicates; ``decision_comment_id`` cites the comment in which a person
     decided the work will not be done. The person closes directly.
+
+    Moving a task OUT of the checking station ends your check, and it is
+    recorded. Pass ``report``: {sha: the commit you checked, commands:
+    [{command, exit_code}] the acceptance commands you ran, cause: why it
+    failed when you send it back, one of spec (the acceptance is ambiguous
+    or contradictory), implementation, gate (tests, types, lint), tool (the
+    check could not run)}. Sending work back, ``cause`` is required.
+    ``cost``: {tokens, credits} that your possession of the task, which
+    this move ends, cost you; the time the server measures itself.
     """
     async with _tenant(token, org_id) as (s, org, user):
         version = await tasks.set_state(
@@ -2102,6 +2117,8 @@ async def set_task_state(
             worker_id=(uuid.UUID(worker_id) if worker_id else None),
             duplicate_of=(uuid.UUID(duplicate_of) if duplicate_of else None),
             decision_comment_id=(uuid.UUID(decision_comment_id) if decision_comment_id else None),
+            report=verifications_svc.parse(verifications_svc.CheckReport, report),
+            cost=verifications_svc.parse(verifications_svc.PossessionCost, cost),
         )
         return {"task_id": task_id, "version": version}
 
@@ -3794,6 +3811,8 @@ def _worker(w: AgentWorker) -> dict[str, Any]:
             "last_seen_at": w.last_seen_at.isoformat() if w.last_seen_at else None,
             "closed_at": w.closed_at.isoformat() if w.closed_at else None,
             "session_id": str(w.session_id) if w.session_id else None,
+            "model": w.model,
+            "provider": w.provider,
         }
     )
 
@@ -3805,6 +3824,8 @@ async def worker_open(
     label: str | None = None,
     operation_id: str | None = None,
     join_key: str | None = None,
+    model: str | None = None,
+    provider: str | None = None,
 ) -> dict[str, Any]:
     """Open a working session and get the id that identifies YOU.
 
@@ -3832,6 +3853,10 @@ async def worker_open(
     is refused as unknown is stale: open the worker without it and tell the
     person.
 
+    ``model`` and ``provider``: the model you run on and who serves it
+    ("claude-opus-5-5", "anthropic"). Pass them: each check you make is
+    recorded with them, which is how escaped defects are counted per model.
+
     Resuming after losing your context? Call ``workers_list`` to find
     what you opened, then ``task_leases_list(worker_id=...)`` for what it
     still holds."""
@@ -3845,6 +3870,8 @@ async def worker_open(
             operation_id=operation_id,
             token_id=(principal[2] if principal is not None else None),
             join_key=join_key,
+            model=model,
+            provider=provider,
         )
         return _worker(worker)
 
