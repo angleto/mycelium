@@ -79,8 +79,16 @@ async def open_for(session: AsyncSession, *, task_id: uuid.UUID) -> TaskEscalati
 
 
 async def assert_not_waiting(session: AsyncSession, *, task_id: uuid.UUID) -> None:
-    """Refuse a model's move or take of a task waiting for a person. A
-    person and the system are not stopped: the person is who it waits for."""
+    """Refuse a model anything that would take a waiting task out of the
+    person's hands: moving it or taking it (``tasks.set_state``,
+    ``task_leases.acquire``; ``task_leases.pull`` skips it), deleting,
+    archiving or restoring it (``tasks._set``), or moving it to another
+    project, which may give it another workflow, another state and another
+    threshold (``tag_assignment.set_structural``). The one rule every such
+    door asks; a project's or the default workflow is a person's to change
+    already (``workflow._require_not_a_model``). A person and the system are
+    not stopped: the person is who it waits for (theory/Escalate.sym,
+    MHIDE and MHOME)."""
     if not (await caller_svc.current(session)).is_model:
         return
     esc = await open_for(session, task_id=task_id)

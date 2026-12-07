@@ -1892,6 +1892,10 @@ async def _set(
     # soft-deleted row). The actual flag flip + audit is shared with
     # notes via lifecycle.transition.
     await get_task(session, org_id=org_id, task_id=task_id, include_deleted=True)
+    # A model does not delete, archive or restore a task waiting for a
+    # person: deleting it took the task and its escalation out of the
+    # person's sight (second verification of task f17b0650).
+    await _escalations.assert_not_waiting(session, task_id=task_id)
     new_version = await lifecycle.transition(
         session,
         model_cls=Task,

@@ -32,8 +32,9 @@ appended to the open one's detail.
   `task_verifications` with outcome `todo`) since the task last came back
   reach `workflow_defs.escalate_after_failures` (3 by default, at least 1,
   set by a person who administers the workflow, exported and imported with
-  it). Counted from the last escalation of any reason, so a resolved task
-  starts again.
+  it). Counted from the latest resolution of an escalation of any reason
+  (or, while one is open, from its raising), so a resolved task starts
+  again.
 - `spec`: a send-back with cause `spec`, whatever the count.
 - `budget`: `tasks.budget_tokens`, `budget_credits`, `budget_seconds`
   (NULL: no limit, set by a person only) reached by the sum over the task's
@@ -49,10 +50,19 @@ other move (`task.escalation_invalid`), so a proposal is never silently
 dropped. `tasks.escalate` requires one. A threshold crossed by a person's
 move or an expiry carries none; its detail says what was measured.
 
-**While a task waits, no model moves it, takes it or is handed it.**
-`tasks.set_state` and `task_leases.acquire` refuse a model
-(`task.escalated`); `task_leases.pull` skips the task for everyone. A
-person and the system are not stopped: the person is who it waits for.
+**While a task waits, no model moves it, takes it, is handed it, deletes,
+archives or restores it, or moves it to another project.** One rule,
+`escalations.assert_not_waiting`, asked by every door that does one of
+those: `tasks.set_state`, `task_leases.acquire`, `tasks._set` (delete,
+archive, restore) and `tag_assignment.set_structural` (a change of project,
+which may bring another workflow, another state and another threshold); it
+refuses a model with `task.escalated`, and `task_leases.pull` skips the
+task for everyone. Giving a project another workflow, or making another
+workflow the default, was already a person's act. The second verification
+found that a model could delete a waiting task, taking it and its
+escalation out of the person's sight, or move it to a project whose
+workflow moved its state. A person and the system are not stopped: the
+person is who it waits for.
 
 **Only a person ends the wait.** `tasks.resolve_escalation` (a resolution
 text) and `tasks.set_budget` are person-only operations: refused to any
@@ -72,13 +82,18 @@ The count starts again when a person resolves the escalation, not when it
 is raised: a send-back a person makes while the task waits is theirs to
 weigh before deciding. `theory/Escalate.sym` proves that in every reachable
 situation a task that does not wait has counted fewer send-backs than the
-threshold, and that a run of agent moves alone contains at most as many
-send-backs as the threshold leaves before an escalation stops it.
+highest threshold a person set, and that a run of agent moves alone, its
+deleting, archiving and rehoming the task included, contains at most as
+many send-backs as that leaves before an escalation stops it.
 
 ## Consequences
 
-- An agent loop on one task is bounded by the workflow's threshold, by the
-  task's budget, and by the first check that blames the specification.
+- An agent loop on one task is bounded by the task's budget, by the first
+  check that blames the specification, and by the threshold of its
+  workflow; an agent that moves a task that does not wait to a project
+  whose workflow has a higher threshold runs under that one, so the bound
+  that holds whatever agents do is the highest threshold a person set
+  (at most 100).
 - Dropping or cutting a task is an agent's proposal, never its act.
 - A resolution does not change the budget: a person who wants the agents
   to carry on past a spent budget raises it, or the next possession that

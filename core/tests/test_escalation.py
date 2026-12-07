@@ -372,3 +372,47 @@ async def test_a_person_closing_a_waiting_task_has_decided(_embedder: None) -> N
     await o.move(PERSON, task_id, "closed")
     st = await _state(o, task_id)
     assert st.escalations[0].resolution == "moved to closed"
+
+
+async def test_no_model_deletes_archives_or_rehomes_a_waiting_task(_embedder: None) -> None:
+    """While the task waits, a model neither takes it out of the person's
+    sight (deleting, archiving) nor moves it to another project, even one
+    on the same workflow; the person still may. Second verification of
+    f17b0650."""
+    from mycelium_core.services import tasks as tasks_svc
+    from mycelium_core.services.taxonomy import create_project
+
+    o = await _org()
+    task_id, _, _ = await _waiting(o)
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        project = await create_project(s, org_id=o.org, actor_id=o.user, name=uuid.uuid4().hex[:8])
+    version = await o.version(task_id)
+    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        with pytest.raises(ConflictError) as exc:
+            await tasks_svc.archive_task(
+                s, org_id=o.org, actor_id=o.user, task_id=task_id, expected_version=version
+            )
+        assert exc.value.code == MessageCode.TASK_ESCALATED
+    for act in ("delete", "rehome"):
+        async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+            with pytest.raises(ConflictError):
+                if act == "delete":
+                    await tasks_svc.soft_delete_task(
+                        s, org_id=o.org, actor_id=o.user, task_id=task_id, expected_version=version
+                    )
+                else:
+                    await tasks_svc.attach_tag(
+                        s, org_id=o.org, actor_id=o.user, task_id=task_id, tag_id=project.id
+                    )
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        await tasks_svc.attach_tag(
+            s, org_id=o.org, actor_id=o.user, task_id=task_id, tag_id=project.id
+        )
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        await tasks_svc.archive_task(
+            s,
+            org_id=o.org,
+            actor_id=o.user,
+            task_id=task_id,
+            expected_version=await o.version(task_id),
+        )
