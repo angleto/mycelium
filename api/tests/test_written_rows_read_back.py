@@ -37,6 +37,14 @@ def _granted(ttl: int) -> float:
     return float(max(s.task_lease_min_ttl_seconds, min(ttl, s.task_lease_max_ttl_seconds)))
 
 
+def _recorded(decision: dict[str, Any]) -> dict[str, Any]:
+    """A decision as the database records it. ``of_current_round`` is not
+    recorded: it is read about the one task a listing asks after, whether
+    the decision was taken in the round that task is in now (task
+    774fed68), so a write about several tasks answers it as null."""
+    return {k: v for k, v in decision.items() if k != "of_current_round"}
+
+
 def _at(value: str) -> dt.datetime:
     return dt.datetime.fromisoformat(value)
 
@@ -189,7 +197,7 @@ async def test_an_escalation_and_a_decision_are_answered_as_recorded() -> None:
             got = (
                 await c.get("/tasks/decisions", headers=owner, params={"task_id": task_id})
             ).json()
-            return {d["id"]: d for d in got["decisions"]}
+            return {d["id"]: _recorded(d) for d in got["decisions"]}
 
         # REST: raised by a model, resolved by a person; decided, revoked.
         tid = await _task(c, owner)
@@ -212,13 +220,13 @@ async def test_an_escalation_and_a_decision_are_answered_as_recorded() -> None:
             json={"kind": "wontfix", "task_ids": [tid], "reason": "not needed"},
         )
         assert r.status_code == 200, r.text
-        assert r.json() == (await decisions(tid))[r.json()["id"]]
+        assert _recorded(r.json()) == (await decisions(tid))[r.json()["id"]]
         r = await c.post(
             "/tasks/decisions/revoke", headers=owner, json={"decision_id": r.json()["id"]}
         )
         assert r.status_code == 200, r.text
         assert r.json()["revoked_at"] is not None
-        assert r.json() == (await decisions(tid))[r.json()["id"]]
+        assert _recorded(r.json()) == (await decisions(tid))[r.json()["id"]]
 
         # MCP: the same four writes, read back over REST.
         tid = await _task(c, owner)
@@ -238,10 +246,10 @@ async def test_an_escalation_and_a_decision_are_answered_as_recorded() -> None:
             token=raw_owner, org_id=org, kind="wontfix", task_ids=[tid], reason="no"
         )
         decided = decided.model_dump(mode="json") if hasattr(decided, "model_dump") else decided
-        assert decided == (await decisions(tid))[decided["id"]]
+        assert _recorded(decided) == (await decisions(tid))[decided["id"]]
         revoked = await tools_tasks.TOOLS["task_revoke_decision"](
             token=raw_owner, org_id=org, decision_id=decided["id"]
         )
         revoked = revoked.model_dump(mode="json") if hasattr(revoked, "model_dump") else revoked
         assert revoked["revoked_at"] is not None
-        assert revoked == (await decisions(tid))[revoked["id"]]
+        assert _recorded(revoked) == (await decisions(tid))[revoked["id"]]

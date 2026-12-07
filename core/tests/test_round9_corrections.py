@@ -27,6 +27,7 @@ from test_task_close_check import (  # type: ignore[import-not-found]
     _org,
 )
 from test_verify_round6_attacks import _run_moves_into_station  # type: ignore[import-not-found]
+from tests_helpers import refusal_params
 
 from mycelium_core.db import admin_session
 from mycelium_core.errors import ConflictError, DomainError, ForbiddenError
@@ -63,7 +64,7 @@ async def test_a_revoked_decision_closes_nothing(_embedder: None) -> None:
     checker = await _in_station_checked_by(o, task_id)
     with pytest.raises(DomainError) as exc:
         await _close(o, task_id, "wontfix", checker, decision_id=decision)
-    assert exc.value.params == {"reason": "decision_revoked"}
+    assert refusal_params(exc.value.params) == {"reason": "decision_revoked"}
     with pytest.raises(DomainError) as again:
         await _revoke(o, PERSON, decision)
     assert again.value.params == {"reason": "already_revoked"}
@@ -97,7 +98,7 @@ async def test_a_decision_of_an_earlier_round_closes_nothing(_embedder: None) ->
     await o.take(AGENT, task_id, checker)
     with pytest.raises(DomainError) as exc:
         await _close(o, task_id, "wontfix", checker, decision_id=old)
-    assert exc.value.params == {"reason": "decision_of_another_round"}
+    assert refusal_params(exc.value.params) == {"reason": "decision_of_another_round"}
     new = await _decide(o, PERSON, [task_id])
     await _close(o, task_id, "wontfix", checker, decision_id=new)
 

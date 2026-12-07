@@ -1938,6 +1938,44 @@ button.btn--danger:hover {
 }
 .taskpicklist__empty { padding: var(--sp-8) var(--sp-8); }
 
+/* TaskStateControl (task 774fed68): the select that moves a task, the
+   evidence a closing state asks for, and the refusal, written beside the
+   control that caused it rather than at the foot of the page. */
+.statemove {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-6);
+  min-width: 0;
+}
+.statemove__err:empty { display: none; }
+.statemove__evidence {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--sp-6);
+  flex-basis: 100%;
+  padding: var(--sp-8);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-8);
+  background: var(--surface);
+}
+.statemove__evidence .taskpicklist { align-self: stretch; }
+.statemove__decisions {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-6);
+}
+.statemove__reason {
+  display: flex;
+  flex-direction: column;
+  align-self: stretch;
+  gap: var(--sp-2);
+}
+
 /* LinkedTasksPanel / LinkedNotesPanel (task 892f40b1): note↔task
    typed relations (ADR-0029). One section per kind: subject, artifact,
    derived_from, promoted_from. The section head is a kind chip + count;
@@ -5293,7 +5331,10 @@ button.btn--danger:hover {
     margin: calc(var(--sp-6) * -1);
   }
 }
-.taskrow__state {
+/* The row's TaskStateControl: the cap is the select's, so a refusal or
+   the evidence a close asks for, written beside it, is not squeezed into
+   the select's width. */
+.taskrow__state select {
   font-size: 0.8rem;
   padding: var(--sp-2) var(--sp-4);
   /* A select is as wide as its WIDEST option, so one long workflow

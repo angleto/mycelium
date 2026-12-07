@@ -16,6 +16,14 @@ import { PinnedTasks } from '../components/PinnedTasks'
 import { TaskQuickActions } from '../components/TaskQuickActions'
 import { WaitingForPerson } from '../components/TaskEscalation'
 import { decideWontfix } from '../lib/decisions'
+import {
+  bulkMoves,
+  evidenceOf,
+  moveRefusal,
+  useTaskMoves,
+  useTransitionGraph,
+} from '../lib/taskMoves'
+import { TaskStateControl } from '../components/TaskStateControl'
 import { TagPickerGrid } from '../components/TagPickerGrid'
 import { useFocus } from '../lib/focus'
 import { usePersistedFlag } from '../lib/persistedFlag'
@@ -244,11 +252,11 @@ export function TasksRoute() {
   const [due, setDue] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
-  // Workflow meta for inline + bulk state changes. Tasks share the
-  // org default workflow (no project-override UI yet); a task whose
-  // state is outside it degrades to read-only text.
+  // The default workflow's states draw the board's columns and the
+  // filters. Where a task may go is read from the task's own workflow
+  // (``graph`` below), so a task of a project with its own workflow is
+  // moved by its arcs, not by the default's.
   const [wfStates, setWfStates] = useState<State[]>([])
-  const [edges, setEdges] = useState<Array<{ from: string; to: string }>>([])
   const [sel, setSel] = useState<Set<string>>(new Set())
   const [bulkState, setBulkState] = useState('')
   const [bulkTag, setBulkTag] = useState('')
@@ -258,6 +266,12 @@ export function TasksRoute() {
   const [bulkDueDate, setBulkDueDate] = useState('')
   const [bulkMsg, setBulkMsg] = useState<string | null>(null)
   const [bulkReason, setBulkReason] = useState('')
+  // A bulk close into a state that asks for a person's decision records one
+  // decision for the selection and cites it on each move.
+  const [bulkCloseReason, setBulkCloseReason] = useState('')
+  // Each task the bulk move could not move, with the server's reason,
+  // written beside the bulk controls.
+  const [bulkRefusals, setBulkRefusals] = useState<string[]>([])
   // Kanban hides columns whose state has ``is_hidden=true`` by default
   // (per-state UI hint set in /workflows).
   const [showHidden, setShowHidden] = useState(false)
@@ -356,12 +370,6 @@ export function TasksRoute() {
     }
   }, [q])
 
-  const stateById = new Map(wfStates.map((s) => [s.id, s]))
-  const allowed = new Map<string, Set<string>>()
-  for (const e of edges) {
-    if (!allowed.has(e.from)) allowed.set(e.from, new Set())
-    allowed.get(e.from)!.add(e.to)
-  }
 
   const {
     clientId,
@@ -462,6 +470,22 @@ export function TasksRoute() {
     setTasks(data)
   }, [filter, loadPossession])
 
+  // Where each task may go, in its own workflow, and the moves of the rows
+  // and of the board: a refusal is shown at the task it is about.
+  const graph = useTransitionGraph()
+  const moves = useTaskMoves(graph, loadTasks)
+  // The states every selected task can reach; a state that names each
+  // task's original is moved one at a time.
+  const {
+    reachable: bulkReachable,
+    targets: bulkTargets,
+    byDuplicate: bulkByDuplicate,
+  } = bulkMoves(
+    tasks.filter((x) => sel.has(x.id)).map((x) => x.state_id),
+    graph,
+  )
+  const bulkTarget = bulkTargets.find((s) => s.id === bulkState)
+
   // Agents write to this workspace while it is on screen, so the board and
   // the list re-read themselves rather than showing the snapshot they were
   // mounted with. ``loadTasks`` and not the mount effect: this refresh must
@@ -543,23 +567,11 @@ export function TasksRoute() {
       const def =
         wfs.data.find((w: Wf) => w.is_default) ?? wfs.data[0]
       if (!def) return
-      const [st, tr] = await Promise.all([
-        api.GET('/workflows/{workflow_id}/states', {
-          params: { header: h, path: { workflow_id: def.id } },
-        }),
-        api.GET('/workflows/{workflow_id}/transitions', {
-          params: { header: h, path: { workflow_id: def.id } },
-        }),
-      ])
+      const st = await api.GET('/workflows/{workflow_id}/states', {
+        params: { header: h, path: { workflow_id: def.id } },
+      })
       if (!active) return
       if (st.data) setWfStates(st.data)
-      if (tr.data)
-        setEdges(
-          tr.data.map((e) => ({
-            from: e.from_state_id,
-            to: e.to_state_id,
-          })),
-        )
     })()
     return () => {
       active = false
@@ -624,44 +636,55 @@ export function TasksRoute() {
     })
   }
 
-  async function changeState(tk: Task, toId: string) {
-    if (toId === tk.state_id) return
+  // Bulk over the selection. Only a state every selected task can reach
+  // is offered (``bulkTargets``), so nothing is skipped for the workflow;
+  // what the server still refuses (a hold, an escalation, a stale version)
+  // is listed task by task beside the controls.
+  async function bulkApplyState() {
+    const target = bulkTargets.find((s) => s.id === bulkState)
+    if (!target) return
+    const picked = tasks.filter((x) => sel.has(x.id))
     setErr(null)
     setBulkMsg(null)
-    const { error } = await api.POST('/tasks/{task_id}/state', {
-      params: { header: workspaceHeader(), path: { task_id: tk.id } },
-      body: { expected_version: tk.version, state_id: toId },
-    })
-    if (error) {
-      setErr(errMessage(error))
-    }
-    await loadTasks()
-  }
-
-  // Bulk over the selection. The workflow transition graph is the
-  // single source of truth: a target illegal from a task's current
-  // state is skipped (never bypassed) and reported, not failed hard.
-  async function bulkApplyState() {
-    if (!bulkState) return
-    setErr(null)
-    let applied = 0
-    let skipped = 0
-    for (const tk of tasks.filter((x) => sel.has(x.id))) {
-      if (tk.state_id === bulkState) continue
-      if (!allowed.get(tk.state_id)?.has(bulkState)) {
-        skipped += 1
-        continue
+    setBulkRefusals([])
+    let evidence: { decision_id?: string } = {}
+    if (evidenceOf(target) === 'person_decision') {
+      if (bulkCloseReason.trim() === '') return
+      const got = await decideWontfix(
+        picked.map((x) => x.id),
+        bulkCloseReason,
+      )
+      if (got.error || !got.decision) {
+        setBulkRefusals([got.error ?? t('error.generic')])
+        return
       }
-      const { error } = await api.POST('/tasks/{task_id}/state', {
-        params: { header: workspaceHeader(), path: { task_id: tk.id } },
-        body: { expected_version: tk.version, state_id: bulkState },
-      })
-      if (error) skipped += 1
-      else applied += 1
+      evidence = { decision_id: got.decision.id }
     }
-    setSel(new Set())
+    let applied = 0
+    const refused: string[] = []
+    const kept = new Set<string>()
+    for (const tk of picked) {
+      const { error, response } = await api.POST('/tasks/{task_id}/state', {
+        params: { header: workspaceHeader(), path: { task_id: tk.id } },
+        body: { expected_version: tk.version, state_id: target.id, ...evidence },
+      })
+      if (error) {
+        kept.add(tk.id)
+        refused.push(
+          t('taskMove.bulkRefused', {
+            title: tk.title,
+            reason: moveRefusal(error, response.status),
+          }),
+        )
+      } else applied += 1
+    }
+    // What was refused stays selected, beside its reason.
+    setSel(kept)
+    setBulkState('')
+    setBulkCloseReason('')
+    setBulkRefusals(refused)
     await loadTasks()
-    setBulkMsg(t('tasks.bulkResult', { applied, skipped }))
+    setBulkMsg(t('tasks.bulkResult', { applied, skipped: refused.length }))
   }
 
   // Bulk tagging is FREE-FORM only (docs/adr/0050). A client or a
@@ -1213,24 +1236,49 @@ export function TasksRoute() {
                 {t('tasks.selected', { n: sel.size })}
               </span>
               <select
-                value={bulkState}
+                value={bulkTarget ? bulkState : ''}
                 onChange={(e) => setBulkState(e.target.value)}
                 aria-label={t('tasks.bulkState')}
+                aria-describedby="tasks-bulk-refusals"
+                disabled={bulkTargets.length === 0}
               >
                 <option value="">{t('tasks.bulkState')}</option>
-                {wfStates.map((s) => (
+                {bulkTargets.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.name}
                   </option>
                 ))}
               </select>
+              {evidenceOf(bulkTarget) === 'person_decision' && (
+                <input
+                  value={bulkCloseReason}
+                  onChange={(e) => setBulkCloseReason(e.target.value)}
+                  placeholder={t('taskMove.decideReason')}
+                  aria-label={t('taskMove.decideReason')}
+                />
+              )}
               <button
                 type="button"
                 className="btn--sm"
+                disabled={
+                  !bulkTarget ||
+                  (evidenceOf(bulkTarget) === 'person_decision' &&
+                    bulkCloseReason.trim() === '')
+                }
                 onClick={() => void bulkApplyState()}
               >
-                {t('tasks.bulkApply')}
+                {evidenceOf(bulkTarget) === 'person_decision'
+                  ? t('taskMove.decideAndClose', { state: bulkTarget?.name ?? '' })
+                  : t('tasks.bulkApply')}
               </button>
+              {bulkReachable.length === 0 && (
+                <span className="hint">{t('taskMove.bulkMixed')}</span>
+              )}
+              {bulkByDuplicate && (
+                <span className="hint">
+                  {t('taskMove.bulkDuplicate', { state: bulkByDuplicate.name })}
+                </span>
+              )}
               <select
                 value={bulkTag}
                 onChange={(e) => setBulkTag(e.target.value)}
@@ -1353,6 +1401,17 @@ export function TasksRoute() {
               </button>
             </>
           )}
+          {/* Outside the selection's controls: the tasks a bulk move could
+              not move stay selected, and their reasons stay here. */}
+          <ul
+            id="tasks-bulk-refusals"
+            className={bulkRefusals.length ? "err statemove__bulkrefusals" : "statemove__bulkrefusals"}
+            aria-live="polite"
+          >
+            {bulkRefusals.map((r, i) => (
+              <li key={i}>{r}</li>
+            ))}
+          </ul>
         </div>
       )}
 
@@ -1368,8 +1427,8 @@ export function TasksRoute() {
         <TaskKanban
           tasks={shown}
           states={kanbanStates}
-          allowed={allowed}
-          onChangeState={changeState}
+          graph={graph}
+          moves={moves}
           possessions={possessions}
         />
       ) : listShown.length === 0 ? (
@@ -1484,23 +1543,13 @@ export function TasksRoute() {
                       thing nobody can infer. */}
                   <LeaseBadge possession={possessions.get(tk.id)} />
                   <PriorityChip priority={tk.priority} score={score} />
-                  {stateById.has(tk.state_id) ? (
-                    <select
+                  {graph.stateById.has(tk.state_id) ? (
+                    <TaskStateControl
                       className="taskrow__state"
-                      value={tk.state_id}
-                      onChange={(e) => void changeState(tk, e.target.value)}
-                      aria-label={t('tasks.state')}
-                    >
-                      <option value={tk.state_id}>{tk.state}</option>
-                      {[...(allowed.get(tk.state_id) ?? [])]
-                        .map((id) => stateById.get(id))
-                        .filter((s): s is State => Boolean(s))
-                        .map((s) => (
-                          <option key={s.id} value={s.id}>
-                            {s.name}
-                          </option>
-                        ))}
-                    </select>
+                      task={tk}
+                      graph={graph}
+                      moves={moves}
+                    />
                   ) : (
                     <span className="muted">{tk.state}</span>
                   )}

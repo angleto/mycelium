@@ -29,6 +29,7 @@ from test_task_close_check import (  # type: ignore[import-not-found]
     _org,
 )
 from test_verify_round6_attacks import _run_moves_into_station  # type: ignore[import-not-found]
+from tests_helpers import refusal_params
 
 from mycelium_core.db import tenant_session
 from mycelium_core.errors import ConflictError, DomainError, ForbiddenError
@@ -492,7 +493,7 @@ async def test_a_decision_is_listed_for_its_kind_only(_embedder: None) -> None:
     about_other = await _decide(o, PERSON, [other])
     with pytest.raises(DomainError) as exc:
         await _close(o, victim, "wontfix", checker, decision_id=about_other)
-    assert exc.value.params == {"reason": "decision_not_about_the_task"}
+    assert refusal_params(exc.value.params) == {"reason": "decision_not_about_the_task"}
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
         listed = await decisions_svc.about_task(s, org_id=o.org, actor_id=o.user, task_id=victim)
     assert [d.row.kind for d in listed] == [DecisionKind.wontfix.value]

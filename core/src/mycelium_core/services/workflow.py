@@ -253,6 +253,78 @@ async def can_transition(
     return row is not None
 
 
+def allowed_next(
+    states: Sequence[WorkflowState],
+    transitions: Sequence[WorkflowTransition],
+    current: WorkflowState | None,
+) -> list[WorkflowState]:
+    """The states one transition away from ``current``, in the board's order.
+
+    The one place the answer to "where can this task go from here" is
+    computed: the ``task_workflow`` read and the refusal of a move both
+    take it from here, so what a caller is offered and what a refusal says
+    is allowed cannot disagree.
+
+    ``current`` of ``None`` yields nothing, which is the honest answer for
+    a task sitting in no state: there is no row to read transitions from.
+    It is not the same as a state with no way out, and a caller tells the
+    two apart because the current state is null in one and not in the
+    other.
+
+    Ordered by ``states`` rather than by the transition table, so a board
+    reads down the columns the way a person sees them."""
+    if current is None:
+        return []
+    reachable = {tr.to_state_id for tr in transitions if tr.from_state_id == current.id}
+    return [st for st in states if st.id in reachable]
+
+
+async def move_params(
+    session: AsyncSession,
+    workflow_id: uuid.UUID,
+    from_state_id: uuid.UUID,
+    to_state_id: uuid.UUID,
+) -> dict[str, object]:
+    """What a refused move names, for the person and for the caller that
+    branches on it: the state it left and the one it asked for, by name and
+    by id, and where the task's workflow lets it go instead (``allowed``,
+    names; ``allowed_ids``, the ids to send).
+
+    A refusal that said only "not allowed" left the person to guess both
+    the reason and the way out (task 774fed68). The names are read from
+    the states themselves, so a target from another workflow, which is
+    refused for that reason, is still named."""
+    states = await get_states(session, workflow_id)
+    by_id = {st.id: st for st in states}
+    named = await states_by_ids(session, [from_state_id, to_state_id])
+    nxt = allowed_next(
+        states, await list_transitions(session, workflow_id), by_id.get(from_state_id)
+    )
+    from_st, to_st = named.get(from_state_id), named.get(to_state_id)
+    return {
+        "from_state": from_st.name if from_st is not None else str(from_state_id),
+        "from_state_id": from_state_id,
+        "to_state": to_st.name if to_st is not None else str(to_state_id),
+        "to_state_id": to_state_id,
+        "allowed": [st.name for st in nxt],
+        "allowed_ids": [st.id for st in nxt],
+    }
+
+
+async def refuse_transition(
+    session: AsyncSession,
+    workflow_id: uuid.UUID,
+    from_state_id: uuid.UUID,
+    to_state_id: uuid.UUID,
+) -> DomainError:
+    """``TRANSITION_NOT_ALLOWED`` carrying the move it refuses
+    (:func:`move_params`)."""
+    return DomainError(
+        MessageCode.TRANSITION_NOT_ALLOWED,
+        **await move_params(session, workflow_id, from_state_id, to_state_id),
+    )
+
+
 async def assert_transition(
     session: AsyncSession,
     workflow_id: uuid.UUID,
@@ -260,7 +332,7 @@ async def assert_transition(
     to_state_id: uuid.UUID,
 ) -> None:
     if not await can_transition(session, workflow_id, from_state_id, to_state_id):
-        raise DomainError(MessageCode.TRANSITION_NOT_ALLOWED)
+        raise await refuse_transition(session, workflow_id, from_state_id, to_state_id)
 
 
 async def _require_not_a_model(session: AsyncSession) -> None:

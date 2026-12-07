@@ -464,7 +464,13 @@ describe('GardenRoute focus after a refused write', () => {
           ? i18n.t('garden.archive')
           : `🌳 ${i18n.t('garden.kanban.moveTo', { stage: i18n.t('garden.maturity.mature') })}`
       await click(byText(`[data-note-id="${id(6)}"] button`, label))
-      expect(host.querySelector('.err')?.textContent).toBeTruthy()
+      // A refused move is written on the card it is about (task 774fed68);
+      // a refused archive still above the garden.
+      const shown =
+        verb === 'maturity'
+          ? host.querySelector(`[data-note-id="${id(6)}"] .err`)
+          : host.querySelector('p.err')
+      expect(shown?.textContent).toBeTruthy()
       // An unrelated reload: a distillation from the list, which re-reads
       // the notes and opens the plant detail without setting a target.
       refuse = []

@@ -21,6 +21,7 @@ from typing import Any
 import pytest
 from _fake_embedder import FakeEmbedder
 from sqlalchemy import select, text
+from tests_helpers import refusal_params
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.embedder import set_embedder_override
@@ -313,7 +314,7 @@ async def test_an_agent_cannot_close_work_nobody_handed_over(_embedder: None) ->
         await o.move(AGENT, task_id, "closed", w)
     assert exc.value.code == MessageCode.TASK_CLOSE_REQUIRES_CHECK
     # Working is not a checking station: nothing in it is up for a check.
-    assert exc.value.params == {"missing": "check_station"}
+    assert refusal_params(exc.value.params) == {"missing": "check_station"}
 
 
 async def test_a_second_worker_closes_what_the_first_handed_off(_embedder: None) -> None:
@@ -384,7 +385,7 @@ async def test_closing_needs_the_task_held_by_the_worker_that_closes(_embedder: 
     with pytest.raises(ConflictError) as exc:
         await o.move(run, task_id, "closed")
     assert exc.value.code == MessageCode.TASK_CLOSE_REQUIRES_CHECK
-    assert exc.value.params == {"missing": "lease"}
+    assert refusal_params(exc.value.params) == {"missing": "lease"}
     # Held, but by somebody else's worker: still not this caller's check.
     await o.take(AGENT, task_id, checker)
     other = await o.worker("other")
@@ -575,7 +576,7 @@ async def test_a_handoff_from_before_a_reopen_does_not_check_the_new_work(
     await o.take(AGENT, task_id, checker)
     with pytest.raises(ConflictError) as exc:
         await o.move(AGENT, task_id, "closed", checker)
-    assert exc.value.params == {"missing": "check_station"}
+    assert refusal_params(exc.value.params) == {"missing": "check_station"}
     # The second round handed over by its own author is checkable again,
     # by a worker that authored neither round.
     await o.move(AGENT, task_id, "checking", checker)
@@ -738,7 +739,7 @@ async def test_a_telegram_turn_does_not_close_work(_embedder: None) -> None:
     await o.move(PERSON, task_id, "checking")
     with pytest.raises(ConflictError) as exc:
         await o.move(TELEGRAM, task_id, "closed")
-    assert exc.value.params == {"missing": "lease"}
+    assert refusal_params(exc.value.params) == {"missing": "lease"}
 
 
 async def test_an_agent_token_over_rest_is_an_agent(_embedder: None) -> None:
@@ -1069,7 +1070,7 @@ async def test_a_pull_into_a_working_state_is_not_work_handed_over_for_a_check(
     with pytest.raises(ConflictError) as exc:
         await o.move(AGENT, task_id, "closed", w2)
     assert exc.value.code == MessageCode.TASK_CLOSE_REQUIRES_CHECK
-    assert exc.value.params == {"missing": "check_station"}
+    assert refusal_params(exc.value.params) == {"missing": "check_station"}
     # Passed on for a check, the same task closes.
     await o.move(AGENT, task_id, "checking", w2)
     w3 = await o.worker("w3")
@@ -1487,7 +1488,7 @@ async def _words_decide_nothing(o: _Org, body: str) -> None:
     for cited, why in ((comment, "decision_not_found"), (decision, "decision_not_about_the_task")):
         with pytest.raises(DomainError) as exc:
             await _close(o, victim, "wontfix", checker, decision_id=cited)
-        assert exc.value.params == {"reason": why}, text
+        assert refusal_params(exc.value.params) == {"reason": why}, text
     with pytest.raises(ForbiddenError):
         await _decide(o, AGENT, [victim], text)
 
@@ -1558,13 +1559,13 @@ async def test_a_duplicate_is_closed_naming_the_task_it_duplicates(_embedder: No
     checker = await _in_station_checked_by(o, task_id)
     with pytest.raises(ConflictError) as exc:
         await o.move(AGENT, task_id, "duplicate", checker)
-    assert exc.value.params == {"missing": "duplicate_of"}
+    assert refusal_params(exc.value.params) == {"missing": "duplicate_of"}
     with pytest.raises(DomainError) as derr:
         await _close(o, task_id, "duplicate", checker, duplicate_of=task_id)
-    assert derr.value.params == {"reason": "duplicate_of_itself"}
+    assert refusal_params(derr.value.params) == {"reason": "duplicate_of_itself"}
     with pytest.raises(DomainError) as derr:
         await _close(o, task_id, "duplicate", checker, duplicate_of=uuid.uuid4())
-    assert derr.value.params == {"reason": "duplicate_of_not_found"}
+    assert refusal_params(derr.value.params) == {"reason": "duplicate_of_not_found"}
     await _close(o, task_id, "duplicate", checker, duplicate_of=original)
     assert (await _last_move(o, task_id)).diff["check"]["duplicate_of"] == str(original)
 
@@ -1575,14 +1576,14 @@ async def test_naming_what_the_state_does_not_ask_for_is_refused(_embedder: None
     checker = await _in_station_checked_by(o, task_id)
     with pytest.raises(DomainError) as exc:
         await _close(o, task_id, "closed", checker, duplicate_of=other)
-    assert exc.value.params == {"reason": "duplicate_of_not_asked"}
+    assert refusal_params(exc.value.params) == {"reason": "duplicate_of_not_asked"}
     by_person = await _decide(o, PERSON, [task_id], "a decision nobody asked for")
     with pytest.raises(DomainError) as exc:
         await _close(o, task_id, "duplicate", checker, decision_id=by_person)
-    assert exc.value.params == {"reason": "decision_not_asked"}
+    assert refusal_params(exc.value.params) == {"reason": "decision_not_asked"}
     with pytest.raises(DomainError) as exc:
         await _close(o, task_id, "working", checker, duplicate_of=other)
-    assert exc.value.params == {"reason": "not_a_close"}
+    assert refusal_params(exc.value.params) == {"reason": "not_a_close"}
 
 
 async def test_wontfix_needs_a_decision_a_person_recorded(_embedder: None) -> None:
@@ -1601,7 +1602,7 @@ async def test_wontfix_needs_a_decision_a_person_recorded(_embedder: None) -> No
     checker = await _in_station_checked_by(o, task_id)
     with pytest.raises(ConflictError) as exc:
         await o.move(AGENT, task_id, "wontfix", checker)
-    assert exc.value.params == {"missing": "person_decision"}
+    assert refusal_params(exc.value.params) == {"missing": "person_decision"}
     for model in (AGENT, REST_AGENT, {"actor_kind": "human_telegram"}):
         with pytest.raises(ForbiddenError) as forbidden:
             await _decide(o, model, [task_id])
@@ -1623,7 +1624,7 @@ async def test_wontfix_needs_a_decision_a_person_recorded(_embedder: None) -> No
     with pytest.raises(DomainError) as derr:
         await _close(o, task_id, "wontfix", checker, decision_id=by_comment)
     assert derr.value.code == MessageCode.TASK_CLOSE_EVIDENCE_INVALID
-    assert derr.value.params == {"reason": "decision_not_found"}
+    assert refusal_params(derr.value.params) == {"reason": "decision_not_found"}
     decided = await _decide(o, PERSON, [task_id], "the new design supersedes it")
     await _close(o, task_id, "wontfix", checker, decision_id=decided)
     check = (await _last_move(o, task_id)).diff["check"]
@@ -1797,7 +1798,7 @@ async def test_a_decision_counts_for_the_tasks_it_lists_and_no_other(
     checker = await _in_station_checked_by(o, unlisted)
     with pytest.raises(DomainError) as exc:
         await _close(o, unlisted, "wontfix", checker, decision_id=decided)
-    assert exc.value.params == {"reason": "decision_not_about_the_task"}
+    assert refusal_params(exc.value.params) == {"reason": "decision_not_about_the_task"}
     for who in (PERSON, AGENT):
         with pytest.raises(DBAPIError, match="written with it"):
             async with o.session(who) as s:  # type: ignore[attr-defined]
@@ -1821,7 +1822,7 @@ async def test_a_decision_counts_for_the_tasks_it_lists_and_no_other(
     foreign = await _decide(other, PERSON, [await other.task()])
     with pytest.raises(DomainError) as exc:
         await _close(o, unlisted, "wontfix", checker, decision_id=foreign)
-    assert exc.value.params == {"reason": "decision_not_found"}
+    assert refusal_params(exc.value.params) == {"reason": "decision_not_found"}
 
 
 async def _run_moves(o: _Org, task_id: uuid.UUID, state: str, principal: uuid.UUID | None) -> None:
@@ -2245,7 +2246,7 @@ async def test_a_duplicate_names_an_original_that_holds_the_work(_embedder: None
     checker = await _in_station_checked_by(o, task_id)
     with pytest.raises(DomainError) as exc:
         await _close(o, task_id, "duplicate", checker, duplicate_of=dropped)
-    assert exc.value.params == {"reason": "duplicate_of_closed"}
+    assert refusal_params(exc.value.params) == {"reason": "duplicate_of_closed"}
     await _close(o, task_id, "duplicate", checker, duplicate_of=finished)
 
 
@@ -2327,7 +2328,7 @@ async def test_the_worker_a_move_names_is_the_callers_whatever_the_setting(
         settings.task_lease_required_for_agents = True
 
 
-async def test_each_reason_waits_on_its_own(_embedder: None) -> None:
+async def test_each_reason_waits_on_itsrefusal_params(_embedder: None) -> None:
     """An escalation is one reason. A person resolves one reason at a time,
     and naming none with several open is refused. A round only a person may
     close is no escalation: it shows beside them, read from the moves, and

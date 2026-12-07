@@ -11521,6 +11521,11 @@ export interface components {
             revoked_at?: string | null;
             /** Task Ids */
             task_ids: string[];
+            /**
+             * Of Current Round
+             * @description Read about one task (task_decisions): whether it was taken in the round the task is in now. Only such a decision, not revoked, closes the task.
+             */
+            of_current_round?: boolean | null;
         };
         /** DecisionsOut */
         DecisionsOut: {

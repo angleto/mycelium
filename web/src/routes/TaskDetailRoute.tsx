@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
-import { api, authFetch, errCode, errMessage, errParam, workspaceHeader } from '../api/client'
+import { api, authFetch, errMessage, workspaceHeader } from '../api/client'
 import { takeSeed } from '../lib/open'
+import { useTaskMoves, useTransitionGraph } from '../lib/taskMoves'
+import { TaskStateControl } from '../components/TaskStateControl'
 import { fmtDateTime } from '../lib/tz'
 import { AnnotationsPanel } from '../components/AnnotationsPanel'
 import { RefreshHint } from '../components/RefreshHint'
@@ -40,7 +42,6 @@ import { usePossession } from '../lib/usePossessions'
 import type { components } from '../shared'
 
 type Task = components['schemas']['TaskOut']
-type State = components['schemas']['StateOut']
 type Tag = components['schemas']['TagOut']
 type Project = components['schemas']['ProjectOut']
 type Lease = components['schemas']['LeaseOut']
@@ -106,7 +107,6 @@ export function TaskDetailRoute({
   // "Task not found" intermittently). Taken once: a later open refetches.
   const seededTaskRef = useRef<Task | null>(takeSeed<Task>(id))
   const [task, setTask] = useState<Task | null>(null)
-  const [states, setStates] = useState<State[]>([])
   // The live possession, or null when nobody holds the task
   // (ADR-0063). Null is the ordinary case and renders nothing.
   const [lease, setLease] = useState<Lease | null>(null)
@@ -144,7 +144,6 @@ export function TaskDetailRoute({
   const [bill, setBill] = useState<'' | 'yes' | 'no'>('')
   const [estCustom, setEstCustom] = useState(false)
   const [presets, setPresets] = useState<string[]>([])
-  const [stateId, setStateId] = useState('')
   const [allTasks, setAllTasks] = useState<Task[]>([])
   const [reminders, setReminders] = useState<
     components['schemas']['ReminderOut'][]
@@ -250,7 +249,6 @@ export function TaskDetailRoute({
     }
     setApptDuration(tk.duration_minutes ?? '')
     setBill(tk.billable == null ? '' : tk.billable ? 'yes' : 'no')
-    setStateId(tk.state_id)
   }, [])
 
   const reload = useCallback(async () => {
@@ -264,6 +262,11 @@ export function TaskDetailRoute({
     }
     apply(data)
   }, [id, apply])
+
+  // Where the task may go from its state, in its own workflow, and the move
+  // itself: a refusal is shown beside the select (task 774fed68).
+  const graph = useTransitionGraph()
+  const moves = useTaskMoves(graph, reload)
 
   useEffect(() => {
     let active = true
@@ -296,11 +299,8 @@ export function TaskDetailRoute({
         : api.GET('/tasks/{task_id}', {
             params: { header: h, path: { task_id: id } },
           })
-      const [tk, st, tg, pj, all, ws, rm, ls] = await Promise.all([
+      const [tk, tg, pj, all, ws, rm, ls] = await Promise.all([
         tkPromise,
-        api.GET('/tasks/{task_id}/states', {
-          params: { header: h, path: { task_id: id } },
-        }),
         api.GET('/tags', { params: { header: h } }),
         // Archived included, as on the note detail: the payload is the
         // project -> client map behind TagPicker, not its option list.
@@ -325,7 +325,6 @@ export function TaskDetailRoute({
         if (tk.data) apply(tk.data)
         else setErr(errMessage(tk.error))
       }
-      if (st.data) setStates(st.data)
       if (ls.data) setLease(ls.data.find((l) => !l.released_at) ?? null)
       if (tg.data) setTags(tg.data)
       if (pj.data) setProjects(pj.data)
@@ -831,45 +830,6 @@ export function TaskDetailRoute({
     return t('tasks.remBefore', { v: `${m}m` })
   }
 
-  async function onChangeState(sid: string) {
-    if (!task) return
-    setStateId(sid)
-    setErr(null)
-    const { error, response } = await api.POST('/tasks/{task_id}/state', {
-      params: { header: workspaceHeader(), path: { task_id: id } },
-      body: { expected_version: task.version, state_id: sid },
-    })
-    // Two different 409s reach here and they imply OPPOSITE next moves,
-    // so branching on the status alone is wrong (ADR-0063). A stale
-    // version means somebody else's edit landed first and reloading
-    // fixes it. Possession means a worker is holding the task, and
-    // reloading fixes nothing -- telling a person to reload and retry
-    // sends them round a loop that cannot terminate, which is what this
-    // screen did before the possession codes existed to tell apart.
-    if (errCode(error) === 'task.lease.held_by_other') {
-      const holder = errParam(error, 'holder')
-      const until = errParam(error, 'expires_at')
-      setErr(
-        holder && until
-          ? t('tasks.heldConflict', { holder, until: fmtDateTime(until) })
-          : t('tasks.heldConflictNoDetail'),
-      )
-      setStateId(task.state_id)
-      await reload()
-      return
-    }
-    if (response.status === 409) {
-      setErr(t('tasks.conflict'))
-      await reload()
-      return
-    }
-    if (error) {
-      setErr(errMessage(error))
-      return
-    }
-    await reload()
-  }
-
   /** The owner's lever, which the service already had and the interface
    *  did not: free a task held by a session that is not coming back,
    *  instead of waiting out its deadline.
@@ -1023,17 +983,7 @@ export function TaskDetailRoute({
             on a phone, with Delete a thumb's width from the state select. */}
         <div className="taskdetail__headeractions">
           <div className="taskdetail__work">
-            <select
-              aria-label={t('tasks.state')}
-              value={stateId}
-              onChange={(e) => void onChangeState(e.target.value)}
-            >
-              {states.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                </option>
-              ))}
-            </select>
+            {task && <TaskStateControl task={task} graph={graph} moves={moves} />}
             <TaskTimer taskId={id} />
             <span className="taskdetail__savestate hint" aria-live="polite">
               {dirty ? t('tasks.unsaved') : t('tasks.saved')}
@@ -1521,7 +1471,7 @@ export function TaskDetailRoute({
       </section>
 
       <TaskEscalation taskId={id} version={task.version} onChanged={() => void reload()} />
-      <TaskDecisions taskId={id} onChanged={() => void reload()} />
+      <TaskDecisions taskId={id} stateId={task.state_id} onChanged={() => void reload()} />
 
       <TaskChecks taskId={id} version={task.version} />
 

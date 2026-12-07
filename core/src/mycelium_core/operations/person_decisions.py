@@ -28,6 +28,11 @@ class DecisionOut(BaseModel):
         None, description="When a person revoked it: from then on it closes nothing."
     )
     task_ids: list[uuid.UUID]
+    of_current_round: bool | None = Field(
+        None,
+        description="Read about one task (task_decisions): whether it was taken in the "
+        "round the task is in now. Only such a decision, not revoked, closes the task.",
+    )
 
 
 def _out(d: svc.Decision) -> DecisionOut:
@@ -39,6 +44,7 @@ def _out(d: svc.Decision) -> DecisionOut:
         created_at=d.row.created_at,
         revoked_at=d.row.revoked_at,
         task_ids=d.task_ids,
+        of_current_round=d.of_current_round,
     )
 
 

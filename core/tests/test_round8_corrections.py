@@ -27,6 +27,7 @@ from test_task_close_check import (  # type: ignore[import-not-found]
     _org,
 )
 from test_verify_round6_attacks import _run_moves_into_station  # type: ignore[import-not-found]
+from tests_helpers import refusal_params
 
 from mycelium_core.errors import ConflictError, DomainError
 from mycelium_core.i18n import MessageCode
@@ -502,7 +503,7 @@ async def test_a_decision_whose_person_is_gone_closes_nothing(_embedder: None) -
     checker = await _in_station_checked_by(o, task_id)
     with pytest.raises(DomainError) as exc:
         await _close(o, task_id, "wontfix", checker, decision_id=decided)
-    assert exc.value.params == {"reason": "decision_not_a_persons"}
+    assert refusal_params(exc.value.params) == {"reason": "decision_not_a_persons"}
 
 
 async def test_the_view_lists_escalated_tasks_and_no_deleted_one(_embedder: None) -> None:

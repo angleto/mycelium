@@ -8,6 +8,8 @@ import { LeaseBadge } from './LeaseBadge'
 import { TaskQuickActions } from './TaskQuickActions'
 import type { Possession, components } from '../shared'
 import { formatDueDate } from '../lib/time'
+import type { TaskMoves, TransitionGraph } from '../lib/taskMoves'
+import { TaskStateControl } from './TaskStateControl'
 
 type Task = components['schemas']['TaskOut']
 type State = components['schemas']['StateOut']
@@ -18,23 +20,26 @@ type State = components['schemas']['StateOut']
 // ASC — smaller priority number means higher rank (1 = critical), so
 // the most important card sits on top.
 //
-// Drag-and-drop changes a task's state. The workflow transition graph
-// (``allowed``) is honoured: a drop into a column that is not reachable
-// from the task's current state is rejected (no API call), and the user
-// sees the rejection by the card snapping back. Touch DnD is best-effort
-// (HTML5 dnd works on iOS/Android browsers but is jittery — mobile users
-// default to the list view, so this surface is desktop-first).
+// Drag-and-drop changes a task's state, and so does the state control on
+// each card, which is the keyboard's way and the one place a card says why
+// a move was refused (task 774fed68). The task's own workflow is honoured
+// (``graph``): a column its state does not reach takes no drop, and no API
+// call is made. A drop into a closing state that asks for evidence (the
+// original of a duplicate, a person's decision) opens the field for it on
+// the card instead of moving. Touch DnD is best-effort (HTML5 dnd works on
+// iOS/Android browsers but is jittery — mobile users default to the list
+// view, so this surface is desktop-first).
 export function TaskKanban({
   tasks,
   states,
-  allowed,
-  onChangeState,
+  graph,
+  moves,
   possessions,
 }: {
   tasks: Task[]
   states: State[]
-  allowed: Map<string, Set<string>>
-  onChangeState: (task: Task, toStateId: string) => Promise<void> | void
+  graph: TransitionGraph
+  moves: TaskMoves
   // Who holds each card, indexed by task. Optional so the board stays
   // renderable before the possessions arrive: a card with no entry is a
   // card nobody holds, which is also the answer while the request is in
@@ -83,7 +88,7 @@ export function TaskKanban({
     const tk = tasks.find((x) => x.id === taskId)
     if (!tk) return false
     if (tk.state_id === toStateId) return false
-    return allowed.get(tk.state_id)?.has(toStateId) ?? false
+    return graph.nextOf(tk.state_id).some((s) => s.id === toStateId)
   }
 
   function onColDragOver(e: DragEvent<HTMLDivElement>, stateId: string): void {
@@ -110,8 +115,8 @@ export function TaskKanban({
     const tk = tasks.find((x) => x.id === id)
     if (!tk) return
     if (tk.state_id === stateId) return
-    if (!allowed.get(tk.state_id)?.has(stateId)) return
-    await onChangeState(tk, stateId)
+    if (!isLegalDrop(tk.id, stateId)) return
+    moves.choose(tk, stateId)
   }
 
   if (states.length === 0) {
@@ -253,6 +258,15 @@ export function TaskKanban({
                       >
                         <TaskQuickActions id={tk.id} tags={tk.tags} />
                       </div>
+                    </div>
+                    {/* Kept off the drag: a select or a field inside a
+                        draggable card would start the card's drag. */}
+                    <div
+                      className="kanban__move"
+                      onMouseDown={(e) => e.stopPropagation()}
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <TaskStateControl task={tk} graph={graph} moves={moves} />
                     </div>
                   </li>
                 )

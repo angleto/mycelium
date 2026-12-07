@@ -42,6 +42,11 @@ TASKS_MAX = 200
 class Decision:
     row: PersonDecision
     task_ids: list[uuid.UUID]
+    #: Read about one task (:func:`about_task`): whether the decision was
+    #: taken in the round that task is in now, the one condition of a close
+    #: on it (:func:`check_for_close`) that depends on the task rather than
+    #: on the decision. None where no single task was asked about.
+    of_current_round: bool | None = None
 
 
 def _invalid(reason: str) -> DomainError:
@@ -127,17 +132,24 @@ async def _tasks_of(session: AsyncSession, decision_id: uuid.UUID) -> list[uuid.
 async def about_task(
     session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, task_id: uuid.UUID
 ) -> list[Decision]:
-    """The decisions that list the task, newest first."""
+    """The decisions that list the task, newest first, each saying whether
+    it was taken in the round the task is in now: a decision of an earlier
+    round closes nothing, and a person offered it in the interface would be
+    offered a close the server refuses (task 774fed68)."""
     await require_role(session, org_id, actor_id, Role.member)
     rows = (
         await session.execute(
-            select(PersonDecision)
+            select(PersonDecision, PersonDecisionTask.work_round == Task.work_round)
             .join(PersonDecisionTask, PersonDecisionTask.decision_id == PersonDecision.id)
+            .join(Task, Task.id == PersonDecisionTask.task_id)
             .where(PersonDecisionTask.task_id == task_id, PersonDecision.org_id == org_id)
             .order_by(PersonDecision.created_at.desc(), PersonDecision.id)
         )
-    ).scalars()
-    return [Decision(row=r, task_ids=await _tasks_of(session, r.id)) for r in rows]
+    ).all()
+    return [
+        Decision(row=r, task_ids=await _tasks_of(session, r.id), of_current_round=bool(current))
+        for r, current in rows
+    ]
 
 
 async def revoke(

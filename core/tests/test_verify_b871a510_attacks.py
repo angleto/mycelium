@@ -21,6 +21,7 @@ from test_task_close_check import (  # type: ignore[import-not-found]
     _org,
     _person_identity,
 )
+from tests_helpers import refusal_params
 
 from mycelium_core.errors import ConflictError, DomainError, NotFoundError
 from mycelium_core.services import tasks as tasks_svc
@@ -90,7 +91,7 @@ async def test_duplicate_of_a_task_of_another_workspace_is_refused(_embedder: No
     checker = await _in_station_checked_by(o, task_id)
     with pytest.raises(DomainError) as exc:
         await _close(o, task_id, "duplicate", checker, duplicate_of=foreign)
-    assert exc.value.params == {"reason": "duplicate_of_not_found"}
+    assert refusal_params(exc.value.params) == {"reason": "duplicate_of_not_found"}
 
 
 async def test_duplicate_of_a_deleted_task_is_refused(_embedder: None) -> None:
@@ -103,7 +104,7 @@ async def test_duplicate_of_a_deleted_task_is_refused(_embedder: None) -> None:
     checker = await _in_station_checked_by(o, task_id)
     with pytest.raises(DomainError) as exc:
         await _close(o, task_id, "duplicate", checker, duplicate_of=gone)
-    assert exc.value.params == {"reason": "duplicate_of_not_found"}
+    assert refusal_params(exc.value.params) == {"reason": "duplicate_of_not_found"}
 
 
 async def test_a_decision_from_another_workspace_is_refused(_embedder: None) -> None:
@@ -113,7 +114,7 @@ async def test_a_decision_from_another_workspace_is_refused(_embedder: None) -> 
     checker = await _in_station_checked_by(o, task_id)
     with pytest.raises(DomainError) as exc:
         await _close(o, task_id, "wontfix", checker, decision_id=foreign)
-    assert exc.value.params == {"reason": "decision_not_found"}
+    assert refusal_params(exc.value.params) == {"reason": "decision_not_found"}
 
 
 async def test_a_deleted_decision_is_refused(_embedder: None) -> None:
@@ -133,7 +134,7 @@ async def test_a_deleted_decision_is_refused(_embedder: None) -> None:
     checker = await _in_station_checked_by(o, task_id)
     with pytest.raises(DomainError) as exc:
         await _close(o, task_id, "wontfix", checker, decision_id=uuid.uuid4())
-    assert exc.value.params == {"reason": "decision_not_found"}
+    assert refusal_params(exc.value.params) == {"reason": "decision_not_found"}
     assert await _closed_as(o, task_id) == "checking"
 
 

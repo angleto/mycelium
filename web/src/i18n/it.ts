@@ -707,6 +707,18 @@ export const it: Catalog = {
     revoke: 'Revoca',
     revoked: 'revocata {{when}}',
   },
+  taskMove: {
+    evidenceFor: 'Cosa chiede la chiusura come {{state}}',
+    duplicateHint: 'Scegli il task di cui questo è un duplicato: è lì che vive il lavoro, quindi è un task aperto, non chiuso a sua volta come duplicato o come da non fare.',
+    duplicateSearch: 'Cerca il task originale',
+    closeAsDuplicate: 'Chiudi come {{state}} di questo task',
+    closeCiting: 'Chiudi come {{state}} citando questa decisione',
+    decideReason: 'Oppure decidi ora: perché non va fatto',
+    decideAndClose: 'Decidi e chiudi come {{state}}',
+    bulkMixed: 'Nessuno stato è raggiungibile da dove sono tutti i task selezionati.',
+    bulkDuplicate: '{{state}} nomina l\'originale di ciascun task: spostali uno alla volta.',
+    bulkRefused: '{{title}}: {{reason}}',
+  },
   verifierPicker: {
     label: 'Verificatore',
     hint: "Chi controlla il lavoro quando arriva in verifica. Nessuno: lo controlla e lo chiude un agente che non ha fatto il lavoro. Una persona: ha chiesto di controllarlo lei, e nessun agente chiude il task finche' e' nominata.",

@@ -37,7 +37,8 @@ from mycelium_core.models.workflow import (
     WorkflowState,
     WorkflowTransition,
 )
-from mycelium_mcp.server import _allowed_next, _state, _workflow
+from mycelium_core.services.workflow import allowed_next
+from mycelium_mcp.server import _state, _workflow
 
 
 def _wf(description: str | None) -> WorkflowDefinition:
@@ -136,7 +137,8 @@ def _named(name: str) -> WorkflowState:
 
 
 class TestWhereATaskCanGo:
-    """``_allowed_next``, which is the only reasoning ``task_workflow`` does.
+    """``workflow.allowed_next``, the only reasoning ``task_workflow`` does,
+    and what a refused move names as ``allowed`` (task 774fed68).
 
     It is a module-level function for the reason these tests exist: the first
     version of that tool called an import the module did not have, and the
@@ -150,7 +152,7 @@ class TestWhereATaskCanGo:
         states = [todo, doing, done]
         transitions = [_tr(todo.id, doing.id), _tr(doing.id, done.id)]
 
-        assert [s["name"] for s in _allowed_next(states, transitions, todo)] == ["doing"]
+        assert [s.name for s in allowed_next(states, transitions, todo)] == ["doing"]
 
     def test_the_board_order_and_not_the_transition_order(self) -> None:
         """A caller renders this list; a human reads a board down its columns.
@@ -160,7 +162,7 @@ class TestWhereATaskCanGo:
         states = [todo, doing, done]
         transitions = [_tr(todo.id, done.id), _tr(todo.id, doing.id)]
 
-        assert [s["name"] for s in _allowed_next(states, transitions, todo)] == [
+        assert [s.name for s in allowed_next(states, transitions, todo)] == [
             "doing",
             "done",
         ]
@@ -168,7 +170,7 @@ class TestWhereATaskCanGo:
     def test_a_state_with_no_way_out_says_so(self) -> None:
         todo, done = _named("todo"), _named("done")
 
-        assert _allowed_next([todo, done], [_tr(todo.id, done.id)], done) == []
+        assert allowed_next([todo, done], [_tr(todo.id, done.id)], done) == []
 
     def test_no_current_state_is_not_the_same_as_no_way_out(self) -> None:
         """Both are the empty list here, and the caller tells them apart by
@@ -176,7 +178,7 @@ class TestWhereATaskCanGo:
         quietly start guessing a state for a task that has none."""
         todo, done = _named("todo"), _named("done")
 
-        assert _allowed_next([todo, done], [_tr(todo.id, done.id)], None) == []
+        assert allowed_next([todo, done], [_tr(todo.id, done.id)], None) == []
 
     def test_a_transition_to_a_state_of_another_workflow_is_dropped(self) -> None:
         """The states list is the perimeter. A dangling ``to_state_id`` used to
@@ -185,4 +187,4 @@ class TestWhereATaskCanGo:
         todo = _named("todo")
         elsewhere = uuid.uuid4()
 
-        assert _allowed_next([todo], [_tr(todo.id, elsewhere)], todo) == []
+        assert allowed_next([todo], [_tr(todo.id, elsewhere)], todo) == []

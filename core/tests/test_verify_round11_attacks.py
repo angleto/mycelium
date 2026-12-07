@@ -27,6 +27,7 @@ from test_task_close_check import (  # type: ignore[import-not-found]
     _embedder,
     _org,
 )
+from tests_helpers import refusal_params
 
 from mycelium_core.errors import ConflictError, DomainError
 from mycelium_core.models.task import Task
@@ -129,7 +130,7 @@ async def test_a_decision_written_under_an_uncommitted_reopen_does_not_close_the
     await o.take(AGENT, task_id, checker)
     with pytest.raises(DomainError) as exc:
         await _close(o, task_id, "wontfix", checker, decision_id=decided)
-    assert exc.value.params == {"reason": "decision_of_another_round"}
+    assert refusal_params(exc.value.params) == {"reason": "decision_of_another_round"}
 
 
 # ----- 3. the spend a budget is read from only grows --------------------------

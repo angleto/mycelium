@@ -297,7 +297,17 @@ export function EscalationThreshold({
 // page offers it, lists those taken, and lets the person revoke one that is
 // still live; the server refuses both to an agent. A decision is about the
 // round the task was in when it was taken: a reopen retires it.
-export function TaskDecisions({ taskId, onChanged }: { taskId: string; onChanged: () => void }) {
+export function TaskDecisions({
+  taskId,
+  stateId,
+  onChanged,
+}: {
+  taskId: string
+  // Read again when the task moves: a close on the task's page can record a
+  // decision (task 774fed68), and a reopen retires the ones shown.
+  stateId?: string
+  onChanged: () => void
+}) {
   const { t } = useTranslation()
   const [rows, setRows] = useState<Decision[]>([])
   const [reason, setReason] = useState('')
@@ -319,7 +329,7 @@ export function TaskDecisions({ taskId, onChanged }: { taskId: string; onChanged
     return () => {
       live = false
     }
-  }, [taskId, tick])
+  }, [taskId, stateId, tick])
 
   async function onRevoke(id: string) {
     setBusy(true)

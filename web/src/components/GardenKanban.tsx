@@ -46,6 +46,7 @@ export function GardenKanban({
   titleOf,
   previewOf,
   onMove,
+  moveError,
   onOpen,
   onArchive,
 }: {
@@ -55,6 +56,9 @@ export function GardenKanban({
   titleOf: (n: Note) => string
   previewOf: (n: Note) => string
   onMove: (n: Note, to: GardenColumn) => Promise<void> | void
+  // The refusal of the last move, written on the card it is about rather
+  // than above the board (task 774fed68).
+  moveError?: { id: string; msg: string } | null
   onOpen: (n: Note) => void
   onArchive: (n: Note) => Promise<void> | void
 }) {
@@ -219,6 +223,9 @@ export function GardenKanban({
                         <span aria-hidden="true">↗</span>
                       </Link>
                     </div>
+                    <span className={moveError?.id === n.id ? "statemove__err err" : "statemove__err"} role="status" aria-live="polite">
+                      {moveError?.id === n.id ? moveError.msg : ''}
+                    </span>
                   </li>
                 )
               })}

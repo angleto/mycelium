@@ -573,7 +573,10 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.WORKFLOW_IN_USE: (
             "Workflow in use or default: reassign its tasks / pick another default first"
         ),
-        MessageCode.TRANSITION_NOT_ALLOWED: ("Transition not allowed by the workflow"),
+        MessageCode.TRANSITION_NOT_ALLOWED: (
+            "This task's workflow has no move from {from_state} to {to_state}. From "
+            "{from_state} it can go to: {allowed:no state, no move leaves it}"
+        ),
         MessageCode.WORKFLOW_DOC_KIND: (
             "Not a Mycelium workflow document: expected kind {expected}, got {got}"
         ),
@@ -1007,7 +1010,8 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "the checking station; the person closes it, or removes themselves as verifier"
         ),
         MessageCode.TASK_CLOSE_EVIDENCE_INVALID: (
-            "What this close names could not be verified ({reason}). A duplicate is "
+            "The move from {from_state} to {to_state} names what could not be verified "
+            "({reason}). A duplicate is "
             "another live task of this workspace, not itself closed as anything but "
             "done; a decision is one a person recorded in this workspace (task_decide), "
             "of the kind the state asks, not revoked, listing this task in the round it "
@@ -1377,6 +1381,19 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
     # notifications); any code missing from this table falls back to the
     # English template via ``render``.
     "it": {
+        MessageCode.TRANSITION_NOT_ALLOWED: (
+            "Il workflow di questo task non ha una mossa da {from_state} a {to_state}. Da "
+            "{from_state} può andare in: {allowed:nessuno stato, nessuna mossa ne esce}"
+        ),
+        MessageCode.TASK_CLOSE_EVIDENCE_INVALID: (
+            "La mossa da {from_state} a {to_state} nomina qualcosa che non si è potuto "
+            "verificare ({reason}). Un duplicato è un altro task vivo di questo workspace, "
+            "non chiuso a sua volta se non come fatto; una decisione è una che una persona "
+            "ha registrato in questo workspace (task_decide), del tipo che lo stato chiede, "
+            "non revocata, che elenca questo task nel giro di lavoro in cui è ora (una "
+            "riapertura chiude ciò che una decisione precedente copriva); e ciascuna si "
+            "nomina solo dove lo stato la chiede"
+        ),
         MessageCode.INGEST_CONNECTOR_NOT_PUSH: (
             "Questo connettore legge da una fonte: non ha una chiave da rinnovare"
         ),
@@ -1455,10 +1472,29 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
 }
 
 
+class _Listing:
+    """A list or tuple parameter as a person reads it: its items joined by
+    commas, or, when it is empty, the template's own word for nothing,
+    written as the field's format spec (``{allowed:nowhere}``,
+    ``{allowed:da nessuna parte}``). The empty case is the catalogue's to
+    word because only the template knows its language; a list formatted
+    raw printed its Python repr, brackets and quotes, to the person."""
+
+    def __init__(self, items: list[Any] | tuple[Any, ...]) -> None:
+        self.items = items
+
+    def __format__(self, spec: str) -> str:
+        return ", ".join(str(x) for x in self.items) if self.items else spec
+
+    def __str__(self) -> str:
+        return format(self, "")
+
+
 def render(code: MessageCode, locale: str = DEFAULT_LOCALE, /, **params: Any) -> str:
     table = _CATALOG.get(locale) or _CATALOG[DEFAULT_LOCALE]
     template = table.get(code) or _CATALOG[DEFAULT_LOCALE].get(code) or code.value
+    shown = {k: _Listing(v) if isinstance(v, (list, tuple)) else v for k, v in params.items()}
     try:
-        return template.format(**params)
+        return template.format(**shown)
     except (KeyError, IndexError):
         return template

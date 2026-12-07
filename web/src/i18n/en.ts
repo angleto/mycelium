@@ -708,6 +708,18 @@ export const en = {
     revoke: 'Revoke',
     revoked: 'revoked {{when}}',
   },
+  taskMove: {
+    evidenceFor: 'What closing as {{state}} asks for',
+    duplicateHint: 'Pick the task this one duplicates: it is where the work lives, so it is an open task, not itself closed as a duplicate or as not to be done.',
+    duplicateSearch: 'Find the original task',
+    closeAsDuplicate: 'Close as {{state}} of this task',
+    closeCiting: 'Close as {{state}} citing this decision',
+    decideReason: 'Or decide it now: why it is not to be done',
+    decideAndClose: 'Decide and close as {{state}}',
+    bulkMixed: 'No state is reachable from where every selected task is.',
+    bulkDuplicate: '{{state}} names the original of each task: move them one at a time.',
+    bulkRefused: '{{title}}: {{reason}}',
+  },
   verifierPicker: {
     label: 'Verifier',
     hint: 'Who checks the work when it reaches verification. Nobody: an agent that did not do the work checks and closes it. A person: they asked to check it themselves, and no agent closes the task while they are named.',
