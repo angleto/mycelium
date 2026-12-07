@@ -980,7 +980,8 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         ),
         MessageCode.TASK_CLOSE_EVIDENCE_INVALID: (
             "What this close names could not be verified ({reason}). A duplicate is "
-            "another live task of this workspace; a decision is a live comment a person "
+            "another live task of this workspace, not itself closed as anything but "
+            "done; a decision is a live comment a person "
             "wrote with their own credential, on this task, or naming it with @, or on "
             "a note whose body names it with @; and each is named only where the state "
             "asks for it"

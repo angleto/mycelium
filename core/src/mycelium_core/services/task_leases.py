@@ -1112,13 +1112,23 @@ async def _close_evidence(
             raise _refuse_evidence("duplicate_of_itself")
         found = (
             await session.execute(
-                select(Task.id).where(
-                    Task.id == duplicate_of, Task.org_id == org_id, Task.deleted_at.is_(None)
-                )
+                select(WorkflowState.closes_work, WorkflowState.close_evidence)
+                .select_from(Task)
+                .join(WorkflowState, WorkflowState.id == Task.state_id)
+                .where(Task.id == duplicate_of, Task.org_id == org_id, Task.deleted_at.is_(None))
             )
-        ).scalar_one_or_none()
+        ).one_or_none()
         if found is None:
             raise _refuse_evidence("duplicate_of_not_found")
+        # The original is where the work lives. A task closed as a duplicate,
+        # or as a person's decision not to do it, holds none: naming it would
+        # leave the work in neither task, and two tasks closed as each
+        # other's duplicate is the shape that took (found by the verification
+        # of task b871a510). Read from the state's attributes, not its name,
+        # as every closing rule is: a closing state that asks only for the
+        # check is a done one.
+        if found.closes_work and found.close_evidence != CloseEvidence.check:
+            raise _refuse_evidence("duplicate_of_closed")
         record["duplicate_of"] = str(duplicate_of)
     elif asked is CloseEvidence.person_decision:
         if decision_comment_id is None:

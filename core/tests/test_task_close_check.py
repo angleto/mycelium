@@ -1638,3 +1638,26 @@ async def test_a_decision_elsewhere_counts_when_it_names_the_task_with_at(
         await _close(o, in_note, "wontfix", checker, decision_comment_id=plain)
     on_note = await _comment_on_a_note(o, f"plan: @{in_note.hex[:8]} goes", "agreed, drop it")
     await _close(o, in_note, "wontfix", checker, decision_comment_id=on_note)
+
+
+# ----- the original of a duplicate holds the work (verification of b871a510)
+
+
+async def test_a_duplicate_names_an_original_that_holds_the_work(_embedder: None) -> None:
+    """A task closed as wontfix holds no work, so nothing is its duplicate
+    (the mutual duplicate is test_two_tasks_cannot_each_be_the_duplicate_of_
+    the_other); a task closed as done holds it, and is."""
+    o = await _org()
+    dropped, finished = await o.task(), await o.task()
+    checker = await _in_station_checked_by(o, dropped)
+    decision = await _comment(o, PERSON, dropped, "not doing this")
+    await _close(o, dropped, "wontfix", checker, decision_comment_id=decision)
+    checker = await _in_station_checked_by(o, finished)
+    await o.move(AGENT, finished, "closed", checker)
+
+    task_id = await o.task()
+    checker = await _in_station_checked_by(o, task_id)
+    with pytest.raises(DomainError) as exc:
+        await _close(o, task_id, "duplicate", checker, duplicate_of=dropped)
+    assert exc.value.params == {"reason": "duplicate_of_closed"}
+    await _close(o, task_id, "duplicate", checker, duplicate_of=finished)
