@@ -1,0 +1,1334 @@
+-- Slice 5 of the core theory of Mycelium (task f17b0650): a task returns to
+-- a person as a decision.
+--
+-- Claim: no task stays in an agents' loop past a threshold a person set. In
+-- every situation a task can reach, the send-backs counted since it last
+-- came back stay below the highest threshold of the workspace's workflows
+-- while it does not wait for a person; and from any such situation, a run
+-- of agents' moves alone holds at most as many send-backs as that leaves,
+-- because the one that reaches the threshold of the task's workflow returns
+-- the task to a person and no agent moves it after.
+--
+-- One task at a time, as in the other slices. n bounds the thresholds of
+-- the workspace's workflows (workflow_defs.escalate_after_failures, from 1
+-- to 100, set by an admin person), and is universally quantified.
+--
+-- The task: ESC f w t, where
+--   f  the send-backs from a checking station since the task last came
+--      back or was last resolved (escalations.failures_since_last)
+--   w  an escalation is open (escalations.waiting, the triggers of
+--      migration 0062): an escalation is one reason, several may be open
+--      together, and w is whether any of them is. A round only a person may
+--      close is no escalation: it is read from the moves (the view, at the
+--      end)
+--   t  the threshold of the task's effective workflow, which a move to
+--      another project may change (wf.effective_workflow_for_task)
+
+datatype esc = ESC num bool num
+
+-- An agent's moves (2.6, task f17b0650). Each is refused while the task
+-- waits: by the triggers on tasks, task_tags and task_leases (migration
+-- 0062), which every door and every cascade reaches, and before them, for a
+-- readable refusal, by escalations.assert_not_waiting:
+--   MBACK s  a send-back from the station; s: its cause is spec
+--            (escalations.after_check, in tasks.set_state)
+--   MMOVE b  any other move, a take or a renewal, the holder's own
+--            included; b: the possession it ends, or the time a take or a
+--            renewal would hold it, reaches the budget
+--            (escalations.after_spend, task_leases._admit, which every
+--            take and every renewal asks: acquire, pull, renew). The code
+--            refused a holder taking again what it held and let renew
+--            extend it; the fourth verification of task f17b0650 found it
+--   MESC     the agent's own escalation, for scope or spec
+--            (escalations.escalate)
+--   MHIDE    deleting, archiving or restoring the task (tasks._set)
+--   MPURGE   deleting it for good with its project or client
+--            (taxonomy.purge_project, purge_client), the escalation with it
+--   MHOME x t  moving it to another project, whose workflow's threshold is
+--            t (tag_assignment.set_structural); x: the move takes the task
+--            out of a checking station without closing it, which is a
+--            send-back (cause realigned, tasks.realign_state), counted
+--            against the threshold of the workflow it leaves. The code let
+--            the move count nothing; the eighth verification of task
+--            f17b0650 looped a task through another project past the
+--            threshold
+datatype mop = MBACK bool | MMOVE bool | MESC | MHIDE | MPURGE | MHOME bool num
+
+-- A person's moves, never refused for the wait:
+--   PBACK s  a send-back; while the task waits it is counted, and the
+--            escalation already open absorbs any reason it finds
+--   PMOVE b  any other move, or a budget set (escalations.set_budget); b:
+--            the budget is reached
+--   PRES     the resolution of one reason, or a move into a state that
+--            ends the work (escalations.resolve, resolve_by_move): the
+--            count starts again, and the task still waits when another
+--            reason that stops the models is open (RRES, at the end)
+--   PHOME x t  moving it to another project, or changing a workflow's
+--            threshold or a project's workflow (workflow.set_project_workflow,
+--            escalations.set_threshold); x: the change takes the task out of
+--            a checking station without closing it, which the code counts
+--            as a send-back whoever moved it (tasks.realign_state), as for
+--            MHOME. While the task waits it is counted and the escalation
+--            open absorbs it; the ninth verification of task f17b0650 found
+--            this slice counting nothing for a person's move
+datatype pop = PBACK bool | PMOVE bool | PRES | PHOME bool num
+
+datatype op = M mop | P pop
+
+datatype ops = ONIL | OCONS op ops
+
+datatype mops = MNIL | MCONS mop mops
+
+define CT : esc -> num
+  CT (ESC f w t) = f
+end
+
+define WT : esc -> bool
+  WT (ESC f w t) = w
+end
+
+define TH : esc -> num
+  TH (ESC f w t) = t
+end
+
+-- A send-back, by anyone, from a task that does not wait: escalate on a
+-- spec cause or on reaching the threshold of its workflow (and the count
+-- starts again), otherwise count it.
+define BACK : bool -> esc -> esc -> bool
+  BACK s (ESC f w t) b = (((s \/ t <= SUC f) ==> (CT b = 0 /\ WT b /\ TH b = t)) /\ (~(s \/ t <= SUC f) ==> (CT b = SUC f /\ ~WT b /\ TH b = t)))
+end
+
+-- A move that may reach the budget, from a task that does not wait.
+define SPEND : bool -> esc -> esc -> bool
+  SPEND x (ESC f w t) b = ((x ==> (CT b = 0 /\ WT b /\ TH b = t)) /\ (~x ==> b = ESC f w t))
+end
+
+define MSTEP : num -> mop -> esc -> esc -> bool
+  MSTEP n (MBACK s) a b = (~WT a /\ BACK s a b)
+  MSTEP n (MMOVE x) a b = (~WT a /\ SPEND x a b)
+  MSTEP n MESC a b = (~WT a /\ CT b = 0 /\ WT b /\ TH b = TH a)
+  MSTEP n MHIDE a b = (~WT a /\ b = a)
+  MSTEP n MPURGE a b = (~WT a /\ b = a)
+  MSTEP n (MHOME x t) a b = (~WT a /\ t <= n /\ (x ==> (((TH a <= SUC (CT a)) ==> (CT b = 0 /\ WT b /\ TH b = t)) /\ (~(TH a <= SUC (CT a)) ==> (CT b = SUC (CT a) /\ ~WT b /\ TH b = t)))) /\ (~x ==> (CT b = CT a /\ ~WT b /\ TH b = t)))
+end
+
+define PSTEP : num -> pop -> esc -> esc -> bool
+  PSTEP n (PBACK s) a b = ((WT a ==> (CT b = SUC (CT a) /\ WT b /\ TH b = TH a)) /\ (~WT a ==> BACK s a b))
+  PSTEP n (PMOVE x) a b = ((WT a ==> b = a) /\ (~WT a ==> SPEND x a b))
+  PSTEP n PRES a b = (CT b = 0 /\ TH b = TH a)
+  PSTEP n (PHOME x t) a b = (t <= n /\ (WT a ==> (((x ==> CT b = SUC (CT a)) /\ (~x ==> CT b = CT a)) /\ WT b /\ TH b = t)) /\ (~WT a ==> ((x ==> (((TH a <= SUC (CT a)) ==> (CT b = 0 /\ WT b /\ TH b = t)) /\ (~(TH a <= SUC (CT a)) ==> (CT b = SUC (CT a) /\ ~WT b /\ TH b = t)))) /\ (~x ==> (CT b = CT a /\ ~WT b /\ TH b = t)))))
+end
+
+define STEP : num -> op -> esc -> esc -> bool
+  STEP n (M o) a b = MSTEP n o a b
+  STEP n (P o) a b = PSTEP n o a b
+end
+
+define RUN : num -> ops -> esc -> esc -> bool
+  RUN n ONIL a b = (a = b)
+  RUN n (OCONS o os) a b = (?m:esc. STEP n o a m /\ RUN n os m b)
+end
+
+define RUNM : num -> mops -> esc -> esc -> bool
+  RUNM n MNIL a b = (a = b)
+  RUNM n (MCONS o os) a b = (?m:esc. MSTEP n o a m /\ RUNM n os m b)
+end
+
+-- The send-backs in a run of agents' moves.
+define BK : mop -> num
+  BK (MBACK s) = 1
+  BK (MMOVE x) = 0
+  BK MESC = 0
+  BK MHIDE = 0
+  BK MPURGE = 0
+  BK (MHOME x t) = COND x 1 0
+end
+
+define CNT : mops -> num
+  CNT MNIL = 0
+  CNT (MCONS o os) = BK o + CNT os
+end
+
+-- The task's threshold is one a person set, and while the task does not
+-- wait, the count is below the highest of them.
+define INV : num -> esc -> bool
+  INV n (ESC f w t) = (t <= n /\ (~w ==> f < n))
+end
+
+-- The definitions above read through the accessors, for a state not
+-- written as ESC.
+theorem INV_AT : !n:num. !a. INV n a = (TH a <= n /\ (~WT a ==> CT a < n))
+proof
+  fix n a
+  induction a using ESC_INDUCT
+  case 1 f w t:
+    simp [INV, CT, WT, TH]
+  end
+qed
+
+theorem BACK_AT : !s a b. BACK s a b = (((s \/ TH a <= SUC (CT a)) ==> (CT b = 0 /\ WT b /\ TH b = TH a)) /\ (~(s \/ TH a <= SUC (CT a)) ==> (CT b = SUC (CT a) /\ ~WT b /\ TH b = TH a)))
+proof
+  fix s a
+  induction a using ESC_INDUCT
+  case 1 f w t:
+    fix b
+    simp [BACK, CT, TH]
+  end
+qed
+
+theorem SPEND_AT : !x a b. SPEND x a b = ((x ==> (CT b = 0 /\ WT b /\ TH b = TH a)) /\ (~x ==> b = a))
+proof
+  fix x a
+  induction a using ESC_INDUCT
+  case 1 f w t:
+    fix b
+    simp [SPEND, TH]
+  end
+qed
+
+-- The invariant, made and used.
+theorem INV_MK : !n:num. !b. TH b <= n ==> (~WT b ==> CT b < n) ==> INV n b
+proof
+  fix n b
+  assume h1 h2
+  rewrite INV_AT
+  by lra from h1, h2
+qed
+
+theorem INV_TH : !n:num. !a. INV n a ==> TH a <= n
+proof
+  fix n a
+  rewrite INV_AT
+  assume h
+  by lra from h
+qed
+
+theorem INV_IMP : !n:num. !a. INV n a ==> ~WT a ==> CT a < n
+proof
+  fix n a
+  rewrite INV_AT
+  assume h
+  by lra from h
+qed
+
+-- A waiting task, with a threshold a person set, satisfies it.
+theorem INV_WAIT : !n:num. !b. TH b <= n ==> WT b ==> INV n b
+proof
+  fix n b
+  assume h1 h2
+  have hw : ~WT b ==> CT b < n by lra from h2
+  have hk : TH b <= n ==> (~WT b ==> CT b < n) ==> INV n b by apply INV_MK
+  by lra from hk, h1, hw
+qed
+
+-- Naturals are totally ordered: what is not at most is above.
+theorem NOT_LE_LT : !a:num. !b:num. ~(a <= b) ==> b < a
+proof
+  fix a b
+  assume h
+  cases hc : b < a
+  case pos:
+    by exact hc
+  case neg:
+    have hl : ~(b < a) ==> a <= b by apply NUM_LE_OF_NOT_LT
+    by lra from hl, hc, h
+  end
+qed
+
+-- A send-back from a task that does not wait: it returns the task to a
+-- person, or counts one more and stays below the threshold of its workflow.
+theorem BACK_CASES : !s a b. BACK s a b ==> ((WT b /\ TH b = TH a) \/ (~WT b /\ TH b = TH a /\ CT b = SUC (CT a) /\ SUC (CT a) < TH a))
+proof
+  fix s a b
+  assume hb
+  have hy : BACK s a b = (((s \/ TH a <= SUC (CT a)) ==> (CT b = 0 /\ WT b /\ TH b = TH a)) /\ (~(s \/ TH a <= SUC (CT a)) ==> (CT b = SUC (CT a) /\ ~WT b /\ TH b = TH a))) by apply BACK_AT
+  cases hc : s \/ TH a <= SUC (CT a)
+  case pos:
+    left
+    by lra from hy, hb, hc
+  case neg:
+    right
+    have hl : ~(TH a <= SUC (CT a)) by lra from hc
+    have hk : ~(TH a <= SUC (CT a)) ==> SUC (CT a) < TH a by apply NOT_LE_LT
+    have hlt : SUC (CT a) < TH a by lra from hk, hl
+    have hz : CT b = SUC (CT a) /\ ~WT b /\ TH b = TH a by lra from hy, hb, hc
+    by lra from hz, hlt
+  end
+qed
+
+theorem BACK_KEEPS : !n:num. !s a b. INV n a ==> BACK s a b ==> INV n b
+proof
+  fix n s a b
+  assume ha hb
+  have hth : INV n a ==> TH a <= n by apply INV_TH
+  have hta : TH a <= n by lra from hth, ha
+  have hc0 : BACK s a b ==> ((WT b /\ TH b = TH a) \/ (~WT b /\ TH b = TH a /\ CT b = SUC (CT a) /\ SUC (CT a) < TH a)) by apply BACK_CASES
+  have hc : (WT b /\ TH b = TH a) \/ (~WT b /\ TH b = TH a /\ CT b = SUC (CT a) /\ SUC (CT a) < TH a) by lra from hc0, hb
+  have htb : TH b <= n
+  proof
+    have he : TH b = TH a by lra from hc
+    by arith from he, hta
+  qed
+  have hcb : ~WT b ==> CT b < n
+  proof
+    assume hw
+    have hx : CT b = SUC (CT a) /\ SUC (CT a) < TH a by lra from hc, hw
+    have hx1 : CT b = SUC (CT a) by lra from hx
+    have hx2 : SUC (CT a) < TH a by lra from hx
+    by arith from hx1, hx2, hta
+  qed
+  have hk : TH b <= n ==> (~WT b ==> CT b < n) ==> INV n b by apply INV_MK
+  by lra from hk, htb, hcb
+qed
+
+theorem SPEND_KEEPS : !n:num. !x a b. INV n a ==> SPEND x a b ==> INV n b
+proof
+  fix n x a b
+  assume ha hb
+  have hy : SPEND x a b = ((x ==> (CT b = 0 /\ WT b /\ TH b = TH a)) /\ (~x ==> b = a)) by apply SPEND_AT
+  cases hc : x
+  case pos:
+    have hx : CT b = 0 /\ WT b /\ TH b = TH a by lra from hy, hb, hc
+    have hth : INV n a ==> TH a <= n by apply INV_TH
+    have hta : TH a <= n by lra from hth, ha
+    have he : TH b = TH a by lra from hx
+    have htb : TH b <= n by arith from he, hta
+    have hwb : WT b by lra from hx
+    have hk : TH b <= n ==> WT b ==> INV n b by apply INV_WAIT
+    by lra from hk, htb, hwb
+  case neg:
+    have he : b = a by lra from hy, hb, hc
+    rewrite he
+    by exact ha
+  end
+qed
+
+-- A move that leaves the task waiting under the threshold it had.
+theorem WAIT_KEEPS : !n:num. !a b. INV n a ==> WT b ==> TH b = TH a ==> INV n b
+proof
+  fix n a b
+  assume ha hw he
+  have hth : INV n a ==> TH a <= n by apply INV_TH
+  have hta : TH a <= n by lra from hth, ha
+  have htb : TH b <= n by arith from he, hta
+  have hk : TH b <= n ==> WT b ==> INV n b by apply INV_WAIT
+  by lra from hk, htb, hw
+qed
+
+-- A move to another project keeps the count, under a threshold a person set.
+theorem HOME_KEEPS : !n:num. !t a b. INV n a ==> t <= n ==> CT b = CT a ==> WT b = WT a ==> TH b = t ==> INV n b
+proof
+  fix n t a b
+  assume ha ht hc hw he
+  have htb : TH b <= n by arith from ht, he
+  have hi : INV n a ==> ~WT a ==> CT a < n by apply INV_IMP
+  have hcb : ~WT b ==> CT b < n
+  proof
+    assume hnw
+    have hna : ~WT a by lra from hw, hnw
+    have hca : CT a < n by lra from hi, ha, hna
+    by arith from hca, hc
+  qed
+  have hk : TH b <= n ==> (~WT b ==> CT b < n) ==> INV n b by apply INV_MK
+  by lra from hk, htb, hcb
+qed
+
+-- A resolution starts the count again.
+theorem RES_KEEPS : !n:num. !a b. 1 <= n ==> INV n a ==> CT b = 0 ==> TH b = TH a ==> INV n b
+proof
+  fix n a b
+  assume hn ha hz he
+  have hth : INV n a ==> TH a <= n by apply INV_TH
+  have hta : TH a <= n by lra from hth, ha
+  have htb : TH b <= n by arith from he, hta
+  have hcb : ~WT b ==> CT b < n
+  proof
+    assume _
+    by arith from hz, hn
+  qed
+  have hk : TH b <= n ==> (~WT b ==> CT b < n) ==> INV n b by apply INV_MK
+  by lra from hk, htb, hcb
+qed
+
+theorem STEP_KEEPS : !n:num. !o a b. 1 <= n ==> INV n a ==> STEP n o a b ==> INV n b
+proof
+  fix n o
+  induction o using OP_INDUCT
+  case 1 m:
+    induction m using MOP_INDUCT
+    case 1 s:
+      fix a b
+      rewrite STEP, MSTEP
+      assume hn ha hs
+      have hb : BACK s a b by lra from hs
+      have hk : INV n a ==> BACK s a b ==> INV n b by apply BACK_KEEPS
+      by lra from hk, ha, hb
+    case 2 x:
+      fix a b
+      rewrite STEP, MSTEP
+      assume hn ha hs
+      have hb : SPEND x a b by lra from hs
+      have hk : INV n a ==> SPEND x a b ==> INV n b by apply SPEND_KEEPS
+      by lra from hk, ha, hb
+    case 3:
+      fix a b
+      rewrite STEP, MSTEP
+      assume hn ha hs
+      have hw : WT b by lra from hs
+      have he : TH b = TH a by lra from hs
+      have hk : INV n a ==> WT b ==> TH b = TH a ==> INV n b by apply WAIT_KEEPS
+      by lra from hk, ha, hw, he
+    case 4:
+      fix a b
+      rewrite STEP, MSTEP
+      assume hn ha hs
+      have he : b = a by lra from hs
+      rewrite he
+      by exact ha
+    case 5:
+      fix a b
+      rewrite STEP, MSTEP
+      assume hn ha hs
+      have he : b = a by lra from hs
+      rewrite he
+      by exact ha
+    case 6 x t:
+      fix a b
+      rewrite STEP, MSTEP
+      assume hn ha hs
+      have ht : t <= n by lra from hs
+      have hwa : ~WT a by lra from hs
+      cases hx : x
+      case pos:
+        cases hr : TH a <= SUC (CT a)
+        case pos:
+          have hwb : WT b by lra from hs, hx, hr
+          have he : TH b = t by lra from hs, hx, hr
+          have htb : TH b <= n by arith from he, ht
+          have hk : TH b <= n ==> WT b ==> INV n b by apply INV_WAIT
+          by lra from hk, htb, hwb
+        case neg:
+          have hcb : CT b = SUC (CT a) by lra from hs, hx, hr
+          have he : TH b = t by lra from hs, hx, hr
+          have htb : TH b <= n by arith from he, ht
+          have hth : INV n a ==> TH a <= n by apply INV_TH
+          have hta : TH a <= n by lra from hth, ha
+          have hl : ~(TH a <= SUC (CT a)) ==> SUC (CT a) < TH a by apply NOT_LE_LT
+          have hlt : SUC (CT a) < TH a by lra from hl, hr
+          have hcn : ~WT b ==> CT b < n
+          proof
+            assume _
+            by arith from hcb, hlt, hta
+          qed
+          have hk : TH b <= n ==> (~WT b ==> CT b < n) ==> INV n b by apply INV_MK
+          by lra from hk, htb, hcn
+        end
+      case neg:
+        have hc : CT b = CT a by lra from hs, hx
+        have hw : WT b = WT a by lra from hs, hx, hwa
+        have he : TH b = t by lra from hs, hx
+        have hk : INV n a ==> t <= n ==> CT b = CT a ==> WT b = WT a ==> TH b = t ==> INV n b by apply HOME_KEEPS
+        by lra from hk, ha, ht, hc, hw, he
+      end
+    end
+  case 2 p:
+    induction p using POP_INDUCT
+    case 1 s:
+      fix a b
+      rewrite STEP, PSTEP
+      assume hn ha hs
+      cases hw : WT a
+      case pos:
+        have hwb : WT b by lra from hs, hw
+        have he : TH b = TH a by lra from hs, hw
+        have hk : INV n a ==> WT b ==> TH b = TH a ==> INV n b by apply WAIT_KEEPS
+        by lra from hk, ha, hwb, he
+      case neg:
+        have hb : BACK s a b by lra from hs, hw
+        have hk : INV n a ==> BACK s a b ==> INV n b by apply BACK_KEEPS
+        by lra from hk, ha, hb
+      end
+    case 2 x:
+      fix a b
+      rewrite STEP, PSTEP
+      assume hn ha hs
+      cases hw : WT a
+      case pos:
+        have he : b = a by lra from hs, hw
+        rewrite he
+        by exact ha
+      case neg:
+        have hb : SPEND x a b by lra from hs, hw
+        have hk : INV n a ==> SPEND x a b ==> INV n b by apply SPEND_KEEPS
+        by lra from hk, ha, hb
+      end
+    case 3:
+      fix a b
+      rewrite STEP, PSTEP
+      assume hn ha hs
+      have hz : CT b = 0 by lra from hs
+      have he : TH b = TH a by lra from hs
+      have hk : 1 <= n ==> INV n a ==> CT b = 0 ==> TH b = TH a ==> INV n b by apply RES_KEEPS
+      by lra from hk, hn, ha, hz, he
+    case 4 x t:
+      fix a b
+      rewrite STEP, PSTEP
+      assume hn ha hs
+      have ht : t <= n by lra from hs
+      cases hwa : WT a
+      case pos:
+        have hwb : WT b by lra from hs, hwa
+        have he : TH b = t by lra from hs, hwa
+        have htb : TH b <= n by arith from he, ht
+        have hk : TH b <= n ==> WT b ==> INV n b by apply INV_WAIT
+        by lra from hk, htb, hwb
+      case neg:
+        cases hx : x
+        case pos:
+          cases hr : TH a <= SUC (CT a)
+          case pos:
+            have hwb : WT b by lra from hs, hwa, hx, hr
+            have he : TH b = t by lra from hs, hwa, hx, hr
+            have htb : TH b <= n by arith from he, ht
+            have hk : TH b <= n ==> WT b ==> INV n b by apply INV_WAIT
+            by lra from hk, htb, hwb
+          case neg:
+            have hcb : CT b = SUC (CT a) by lra from hs, hwa, hx, hr
+            have he : TH b = t by lra from hs, hwa, hx, hr
+            have htb : TH b <= n by arith from he, ht
+            have hth : INV n a ==> TH a <= n by apply INV_TH
+            have hta : TH a <= n by lra from hth, ha
+            have hl : ~(TH a <= SUC (CT a)) ==> SUC (CT a) < TH a by apply NOT_LE_LT
+            have hlt : SUC (CT a) < TH a by lra from hl, hr
+            have hcn : ~WT b ==> CT b < n
+            proof
+              assume _
+              by arith from hcb, hlt, hta
+            qed
+            have hk : TH b <= n ==> (~WT b ==> CT b < n) ==> INV n b by apply INV_MK
+            by lra from hk, htb, hcn
+          end
+        case neg:
+          have hc : CT b = CT a by lra from hs, hwa, hx
+          have hw : WT b = WT a by lra from hs, hwa, hx
+          have he : TH b = t by lra from hs, hwa, hx
+          have hk : INV n a ==> t <= n ==> CT b = CT a ==> WT b = WT a ==> TH b = t ==> INV n b by apply HOME_KEEPS
+          by lra from hk, ha, ht, hc, hw, he
+        end
+      end
+    end
+  end
+qed
+
+theorem RUN_KEEPS : !n:num. !os a b. 1 <= n ==> INV n a ==> RUN n os a b ==> INV n b
+proof
+  fix n os
+  induction os using OPS_INDUCT
+  case 1:
+    fix a b
+    rewrite RUN
+    assume hn ha h
+    have e : INV n b = INV n a by rewrite h
+    rewrite e
+    by exact ha
+  case 2 o os ih:
+    fix a b
+    rewrite RUN
+    assume hn ha h
+    obtain m hm from h
+    have hs : 1 <= n ==> INV n a ==> STEP n o a m ==> INV n m by apply STEP_KEEPS
+    have hr : 1 <= n ==> INV n m ==> RUN n os m b ==> INV n b by apply ih
+    by auto from hs, hr, hm, ha, hn
+  end
+qed
+
+-- A task is created with nothing counted and nothing open, under the
+-- threshold of the workflow it is created in.
+theorem CREATE_OK : !n:num. !t. 1 <= n ==> t <= n ==> INV n (ESC 0 F t)
+proof
+  fix n t
+  assume hn ht
+  simp [INV]
+  by arith from hn, ht
+qed
+
+-- An agent's move needs a task that does not wait.
+theorem MSTEP_IDLE : !n:num. !o a b. MSTEP n o a b ==> ~WT a
+proof
+  fix n o
+  induction o using MOP_INDUCT
+  case 1 s:
+    fix a b
+    rewrite MSTEP
+    assume h
+    by lra from h
+  case 2 x:
+    fix a b
+    rewrite MSTEP
+    assume h
+    by lra from h
+  case 3:
+    fix a b
+    rewrite MSTEP
+    assume h
+    by lra from h
+  case 4:
+    fix a b
+    rewrite MSTEP
+    assume h
+    by lra from h
+  case 5:
+    fix a b
+    rewrite MSTEP
+    assume h
+    by lra from h
+  case 6 x t:
+    fix a b
+    rewrite MSTEP
+    assume h
+    by lra from h
+  end
+qed
+
+-- No agent moves a waiting task, deletes, archives or rehomes it: a run of
+-- agents' moves from one is empty.
+theorem WAITING_STOPS_AGENTS : !n:num. !os a b. WT a ==> RUNM n os a b ==> os = MNIL
+proof
+  fix n os
+  induction os using MOPS_INDUCT
+  case 1:
+    fix a b
+    assume _ _
+    by simp
+  case 2 o os ih:
+    fix a b
+    rewrite RUNM
+    assume hw h
+    obtain m hm from h
+    have hs : MSTEP n o a m by auto from hm
+    have hk : MSTEP n o a m ==> ~WT a by apply MSTEP_IDLE
+    by lra from hk, hs, hw
+  end
+qed
+
+-- One agent's move from a task that does not wait: either it returns the
+-- task to a person, with the send-back it counted (BK) within the bound,
+-- or it leaves the task not waiting, with the count it added, and the
+-- invariant kept.
+theorem MSTEP_BOUND : !n:num. !o a m. 1 <= n ==> INV n a ==> ~WT a ==> MSTEP n o a m ==> ((WT m /\ BK o + CT a <= n) \/ (~WT m /\ BK o + CT a = CT m /\ INV n m))
+proof
+  fix n o
+  induction o using MOP_INDUCT
+  case 1 s:
+    fix a m
+    assume hn ha hw hs
+    have hx : MSTEP n (MBACK s) a m = (~WT a /\ BACK s a m) by rewrite MSTEP
+    have hb : BACK s a m by lra from hx, hs
+    have hbk : BK (MBACK s) = 1 by rewrite BK
+    have hi : INV n a ==> ~WT a ==> CT a < n by apply INV_IMP
+    have hf : CT a < n by lra from hi, ha, hw
+    have hkeep : INV n a ==> BACK s a m ==> INV n m by apply BACK_KEEPS
+    have him : INV n m by lra from hkeep, ha, hb
+    have hc0 : BACK s a m ==> ((WT m /\ TH m = TH a) \/ (~WT m /\ TH m = TH a /\ CT m = SUC (CT a) /\ SUC (CT a) < TH a)) by apply BACK_CASES
+    have hc : (WT m /\ TH m = TH a) \/ (~WT m /\ TH m = TH a /\ CT m = SUC (CT a) /\ SUC (CT a) < TH a) by lra from hc0, hb
+    cases hq from hc
+    case left:
+      left
+      have hwm : WT m by lra from hq
+      have hle : BK (MBACK s) + CT a <= n by arith from hf, hbk
+      by lra from hwm, hle
+    case right:
+      right
+      have hwm : ~WT m by lra from hq
+      have hcm : CT m = SUC (CT a) by lra from hq
+      have he : BK (MBACK s) + CT a = CT m by arith from hbk, hcm
+      by lra from hwm, he, him
+    end
+  case 2 x:
+    fix a m
+    assume hn ha hw hs
+    have hx : MSTEP n (MMOVE x) a m = (~WT a /\ SPEND x a m) by rewrite MSTEP
+    have hsp : SPEND x a m by lra from hx, hs
+    have hy : SPEND x a m = ((x ==> (CT m = 0 /\ WT m /\ TH m = TH a)) /\ (~x ==> m = a)) by apply SPEND_AT
+    have hbk : BK (MMOVE x) = 0 by rewrite BK
+    have hi : INV n a ==> ~WT a ==> CT a < n by apply INV_IMP
+    have hf : CT a < n by lra from hi, ha, hw
+    cases hc : x
+    case pos:
+      left
+      have hwm : WT m by lra from hy, hsp, hc
+      have hle : BK (MMOVE x) + CT a <= n by arith from hf, hbk
+      by lra from hwm, hle
+    case neg:
+      right
+      have he : m = a by lra from hy, hsp, hc
+      have hwm : ~WT m
+      proof
+        rewrite he
+        by exact hw
+      qed
+      have hce : CT m = CT a by rewrite he
+      have hsum : BK (MMOVE x) + CT a = CT m by arith from hbk, hce
+      have him : INV n m
+      proof
+        rewrite he
+        by exact ha
+      qed
+      by lra from hwm, hsum, him
+    end
+  case 3:
+    fix a m
+    assume hn ha hw hs
+    left
+    have hx : MSTEP n MESC a m = (~WT a /\ CT m = 0 /\ WT m /\ TH m = TH a) by rewrite MSTEP
+    have hwm : WT m by lra from hx, hs
+    have hbk : BK MESC = 0 by rewrite BK
+    have hi : INV n a ==> ~WT a ==> CT a < n by apply INV_IMP
+    have hf : CT a < n by lra from hi, ha, hw
+    have hle : BK MESC + CT a <= n by arith from hf, hbk
+    by lra from hwm, hle
+  case 4:
+    fix a m
+    assume hn ha hw hs
+    right
+    have hx : MSTEP n MHIDE a m = (~WT a /\ m = a) by rewrite MSTEP
+    have he : m = a by lra from hx, hs
+    have hbk : BK MHIDE = 0 by rewrite BK
+    have hwm : ~WT m
+    proof
+      rewrite he
+      by exact hw
+    qed
+    have hce : CT m = CT a by rewrite he
+    have hsum : BK MHIDE + CT a = CT m by arith from hbk, hce
+    have him : INV n m
+    proof
+      rewrite he
+      by exact ha
+    qed
+    by lra from hwm, hsum, him
+  case 5:
+    fix a m
+    assume hn ha hw hs
+    right
+    have hx : MSTEP n MPURGE a m = (~WT a /\ m = a) by rewrite MSTEP
+    have he : m = a by lra from hx, hs
+    have hbk : BK MPURGE = 0 by rewrite BK
+    have hwm : ~WT m
+    proof
+      rewrite he
+      by exact hw
+    qed
+    have hce : CT m = CT a by rewrite he
+    have hsum : BK MPURGE + CT a = CT m by arith from hbk, hce
+    have him : INV n m
+    proof
+      rewrite he
+      by exact ha
+    qed
+    by lra from hwm, hsum, him
+  case 6 x t:
+    fix a m
+    assume hn ha hw hs
+    have hx : MSTEP n (MHOME x t) a m = (~WT a /\ t <= n /\ (x ==> (((TH a <= SUC (CT a)) ==> (CT m = 0 /\ WT m /\ TH m = t)) /\ (~(TH a <= SUC (CT a)) ==> (CT m = SUC (CT a) /\ ~WT m /\ TH m = t)))) /\ (~x ==> (CT m = CT a /\ ~WT m /\ TH m = t))) by rewrite MSTEP
+    have hy : ~WT a /\ t <= n /\ (x ==> (((TH a <= SUC (CT a)) ==> (CT m = 0 /\ WT m /\ TH m = t)) /\ (~(TH a <= SUC (CT a)) ==> (CT m = SUC (CT a) /\ ~WT m /\ TH m = t)))) /\ (~x ==> (CT m = CT a /\ ~WT m /\ TH m = t)) by lra from hx, hs
+    have ht : t <= n by lra from hy
+    have hbk0 : BK (MHOME x t) = COND x 1 0 by rewrite BK
+    have hi : INV n a ==> ~WT a ==> CT a < n by apply INV_IMP
+    have hf : CT a < n by lra from hi, ha, hw
+    have hkeep : 1 <= n ==> INV n a ==> STEP n (M (MHOME x t)) a m ==> INV n m by apply STEP_KEEPS
+    have hst : STEP n (M (MHOME x t)) a m = MSTEP n (MHOME x t) a m by rewrite STEP
+    have him : INV n m by lra from hkeep, hst, hn, ha, hs
+    cases hc : x
+    case pos:
+      have h1 : COND x (1:num) 0 = 1
+      proof
+        apply COND_TRUE
+        by exact hc
+      qed
+      have hbk : BK (MHOME x t) = 1 by arith from hbk0, h1
+      cases hr : TH a <= SUC (CT a)
+      case pos:
+        left
+        have hwm : WT m by lra from hy, hc, hr
+        have hle : BK (MHOME x t) + CT a <= n by arith from hf, hbk
+        by lra from hwm, hle
+      case neg:
+        right
+        have hwm : ~WT m by lra from hy, hc, hr
+        have hcm : CT m = SUC (CT a) by lra from hy, hc, hr
+        have he : BK (MHOME x t) + CT a = CT m by arith from hbk, hcm
+        by lra from hwm, he, him
+      end
+    case neg:
+      right
+      have h0 : COND x (1:num) 0 = 0
+      proof
+        apply COND_FALSE
+        by exact hc
+      qed
+      have hbk : BK (MHOME x t) = 0 by arith from hbk0, h0
+      have hce : CT m = CT a by lra from hy, hc
+      have hwm : ~WT m by lra from hy, hc
+      have hsum : BK (MHOME x t) + CT a = CT m by arith from hbk, hce
+      by lra from hwm, hsum, him
+    end
+  end
+qed
+
+-- The bound on one run of agents' moves from a task that does not wait and
+-- satisfies the invariant: the send-backs in the run and those already
+-- counted are at most the bound.
+theorem AGENT_LOOP_BOUNDED_FROM : !n:num. !os a b. 1 <= n ==> RUNM n os a b ==> ~WT a ==> INV n a ==> CNT os + CT a <= n
+proof
+  fix n os
+  induction os using MOPS_INDUCT
+  case 1:
+    fix a b
+    rewrite CNT
+    assume hn _ hw ha
+    have hi : INV n a ==> ~WT a ==> CT a < n by apply INV_IMP
+    have hf : CT a < n by lra from hi, ha, hw
+    by arith from hf
+  case 2 o os ih:
+    fix a b
+    rewrite RUNM, CNT
+    assume hn h hw ha
+    obtain m hm from h
+    have hs : MSTEP n o a m by auto from hm
+    have hr : RUNM n os m b by auto from hm
+    have hb0 : 1 <= n ==> INV n a ==> ~WT a ==> MSTEP n o a m ==> ((WT m /\ BK o + CT a <= n) \/ (~WT m /\ BK o + CT a = CT m /\ INV n m)) by apply MSTEP_BOUND
+    have hb : (WT m /\ BK o + CT a <= n) \/ (~WT m /\ BK o + CT a = CT m /\ INV n m) by lra from hb0, hn, ha, hw, hs
+    cases hq from hb
+    case left:
+      have hwm : WT m by lra from hq
+      have hle : BK o + CT a <= n by lra from hq
+      have hk : WT m ==> RUNM n os m b ==> os = MNIL by apply WAITING_STOPS_AGENTS
+      have he : os = MNIL by lra from hk, hwm, hr
+      have hc0 : CNT os = 0
+      proof
+        rewrite he
+        by rewrite CNT
+      qed
+      by arith from hle, hc0
+    case right:
+      have hwm : ~WT m by lra from hq
+      have hsum : BK o + CT a = CT m by lra from hq
+      have him : INV n m by lra from hq
+      have hi : 1 <= n ==> RUNM n os m b ==> ~WT m ==> INV n m ==> CNT os + CT m <= n by apply ih
+      have hc2 : CNT os + CT m <= n by lra from hi, hn, hr, hwm, him
+      by arith from hc2, hsum
+    end
+  end
+qed
+
+-- The claim. Whatever happened to the task since it was created, by agents
+-- and people, a run of agents' moves from there holds at most n send-backs
+-- in all with those already counted, and none at all if the task waits.
+theorem AGENT_LOOP_BOUNDED : !n:num. !t os ms a b. 1 <= n ==> t <= n ==> RUN n os (ESC 0 F t) a ==> RUNM n ms a b ==> ((~WT a /\ CNT ms + CT a <= n) \/ (WT a /\ ms = MNIL))
+proof
+  fix n t os ms a b
+  assume hn ht hr hm
+  have h0 : 1 <= n ==> t <= n ==> INV n (ESC 0 F t) by apply CREATE_OK
+  have hk : 1 <= n ==> INV n (ESC 0 F t) ==> RUN n os (ESC 0 F t) a ==> INV n a by apply RUN_KEEPS
+  have ha : INV n a by lra from h0, hk, hn, ht, hr
+  cases hw : WT a
+  case pos:
+    right
+    have hs : WT a ==> RUNM n ms a b ==> ms = MNIL by apply WAITING_STOPS_AGENTS
+    have he : ms = MNIL by lra from hs, hw, hm
+    by lra from hw, he
+  case neg:
+    left
+    have hb : 1 <= n ==> RUNM n ms a b ==> ~WT a ==> INV n a ==> CNT ms + CT a <= n by apply AGENT_LOOP_BOUNDED_FROM
+    have hc : CNT ms + CT a <= n by lra from hb, hn, hm, hw, ha
+    by lra from hw, hc
+  end
+qed
+
+-- The budget in seconds (third verification of task f17b0650). A model's
+-- possession is granted no further than the budget leaves
+-- (task_leases._admit, escalations.seconds_left), and renewed no further
+-- (escalations.renewal_over_budget): the seconds the task's possessions
+-- would reach under what a model holds never exceed the budget. The budget
+-- B is fixed for the run: a person lowering it does not shorten a
+-- possession already granted (ADR-0104, Limits).
+--
+-- The possession: HOLD sp h m g, where
+--   sp  the seconds of the task's ended possessions
+--   h   a possession is live
+--   m   a model holds it
+--   g   how long it is granted, from its take to its deadline
+--       (task_leases.expires_at - acquired_at)
+
+datatype hold = HOLD num bool bool num
+
+-- The moves on it:
+--   MTAKE g     a model's take, granted g, which is at most what the budget
+--               leaves; refused when nothing is left (after_spend)
+--   PTAKE g     a person's take: the budget bounds the agents only
+--   MRENEW x e  a model's renewal to x seconds from its take, e of them
+--               elapsed: granted within the budget, or the possession ends
+--               there (escalations.refuse_renewal). While the task waits
+--               there is no renewal at all (MMOVE above): what is proved
+--               here is the bound on the renewals that are let through
+--   PRENEW x    a person's renewal
+--   END e       the possession ends after e seconds, given back, moved on
+--               or swept
+datatype hop = MTAKE num | PTAKE num | MRENEW num num | PRENEW num | END num
+
+datatype hops = HNIL | HCONS hop hops
+
+define SP : hold -> num
+  SP (HOLD sp h m g) = sp
+end
+
+define HL : hold -> bool
+  HL (HOLD sp h m g) = h
+end
+
+define HM : hold -> bool
+  HM (HOLD sp h m g) = m
+end
+
+define GR : hold -> num
+  GR (HOLD sp h m g) = g
+end
+
+define HSTEP : num -> hop -> hold -> hold -> bool
+  HSTEP bud (MTAKE g) a b = (~HL a /\ SP a < bud /\ SP a + g <= bud /\ b = HOLD (SP a) T T g)
+  HSTEP bud (PTAKE g) a b = (~HL a /\ b = HOLD (SP a) T F g)
+  HSTEP bud (MRENEW x e) a b = (HL a /\ HM a /\ (SP a + x <= bud ==> b = HOLD (SP a) T T x) /\ (~(SP a + x <= bud) ==> b = HOLD (SP a + e) F F 0))
+  HSTEP bud (PRENEW x) a b = (HL a /\ ~HM a /\ b = HOLD (SP a) T F x)
+  HSTEP bud (END e) a b = (HL a /\ b = HOLD (SP a + e) F F 0)
+end
+
+define HRUN : num -> hops -> hold -> hold -> bool
+  HRUN bud HNIL a b = (a = b)
+  HRUN bud (HCONS o os) a b = (?m:hold. HSTEP bud o a m /\ HRUN bud os m b)
+end
+
+-- What a model holds stays within the budget.
+define HINV : num -> hold -> bool
+  HINV bud (HOLD sp h m g) = ((h /\ m) ==> sp + g <= bud)
+end
+
+theorem HOLD_ACC : !sp h m g. SP (HOLD sp h m g) = sp /\ HL (HOLD sp h m g) = h /\ HM (HOLD sp h m g) = m /\ GR (HOLD sp h m g) = g
+proof
+  fix sp h m g
+  simp [SP, HL, HM, GR]
+qed
+
+theorem HINV_AT : !bud a. HINV bud a = ((HL a /\ HM a) ==> SP a + GR a <= bud)
+proof
+  fix bud a
+  induction a using HOLD_INDUCT
+  case 1 sp h m g:
+    simp [HINV, SP, HL, HM, GR]
+  end
+qed
+
+-- A possession no model holds satisfies it.
+theorem HINV_FREE : !bud a. ~(HL a /\ HM a) ==> HINV bud a
+proof
+  fix bud a
+  assume h
+  rewrite HINV_AT
+  by lra from h
+qed
+
+-- A model holding a grant within the budget satisfies it.
+theorem HINV_HELD : !bud sp g. sp + g <= bud ==> HINV bud (HOLD sp T T g)
+proof
+  fix bud sp g
+  assume h
+  rewrite HINV_AT
+  have hs : SP (HOLD sp T T g) = sp /\ HL (HOLD sp T T g) = T /\ HM (HOLD sp T T g) = T /\ GR (HOLD sp T T g) = g by apply HOLD_ACC
+  have h1 : SP (HOLD sp T T g) = sp by lra from hs
+  have h2 : GR (HOLD sp T T g) = g by lra from hs
+  have h3 : SP (HOLD sp T T g) + GR (HOLD sp T T g) <= bud by arith from h1, h2, h
+  by lra from h3
+qed
+
+theorem HINV_PERSON : !bud sp g. HINV bud (HOLD sp T F g)
+proof
+  fix bud sp g
+  have hs : SP (HOLD sp T F g) = sp /\ HL (HOLD sp T F g) = T /\ HM (HOLD sp T F g) = F /\ GR (HOLD sp T F g) = g by apply HOLD_ACC
+  have hm : ~HM (HOLD sp T F g) by lra from hs
+  have hk : ~(HL (HOLD sp T F g) /\ HM (HOLD sp T F g)) ==> HINV bud (HOLD sp T F g) by apply HINV_FREE
+  by lra from hk, hm
+qed
+
+theorem HINV_ENDED : !bud sp. HINV bud (HOLD sp F F 0)
+proof
+  fix bud sp
+  have hs : SP (HOLD sp F F 0) = sp /\ HL (HOLD sp F F 0) = F /\ HM (HOLD sp F F 0) = F /\ GR (HOLD sp F F 0) = 0 by apply HOLD_ACC
+  have hl : ~HL (HOLD sp F F 0) by lra from hs
+  have hk : ~(HL (HOLD sp F F 0) /\ HM (HOLD sp F F 0)) ==> HINV bud (HOLD sp F F 0) by apply HINV_FREE
+  by lra from hk, hl
+qed
+
+theorem HSTEP_KEEPS : !bud o a b. HSTEP bud o a b ==> HINV bud b
+proof
+  fix bud o
+  induction o using HOP_INDUCT
+  case 1 g:
+    fix a b
+    rewrite HSTEP
+    assume h
+    have hb : b = HOLD (SP a) T T g by lra from h
+    have hg : SP a + g <= bud by lra from h
+    have hk : SP a + g <= bud ==> HINV bud (HOLD (SP a) T T g) by apply HINV_HELD
+    rewrite hb
+    by lra from hk, hg
+  case 2 g:
+    fix a b
+    rewrite HSTEP
+    assume h
+    have hb : b = HOLD (SP a) T F g by lra from h
+    have hk : HINV bud (HOLD (SP a) T F g) by apply HINV_PERSON
+    rewrite hb
+    by exact hk
+  case 3 x e:
+    fix a b
+    rewrite HSTEP
+    assume h
+    cases hc : SP a + x <= bud
+    case pos:
+      have hb : b = HOLD (SP a) T T x by lra from h, hc
+      have hk : SP a + x <= bud ==> HINV bud (HOLD (SP a) T T x) by apply HINV_HELD
+      rewrite hb
+      by lra from hk, hc
+    case neg:
+      have hb : b = HOLD (SP a + e) F F 0 by lra from h, hc
+      have hk : HINV bud (HOLD (SP a + e) F F 0) by apply HINV_ENDED
+      rewrite hb
+      by exact hk
+    end
+  case 4 x:
+    fix a b
+    rewrite HSTEP
+    assume h
+    have hb : b = HOLD (SP a) T F x by lra from h
+    have hk : HINV bud (HOLD (SP a) T F x) by apply HINV_PERSON
+    rewrite hb
+    by exact hk
+  case 5 e:
+    fix a b
+    rewrite HSTEP
+    assume h
+    have hb : b = HOLD (SP a + e) F F 0 by lra from h
+    have hk : HINV bud (HOLD (SP a + e) F F 0) by apply HINV_ENDED
+    rewrite hb
+    by exact hk
+  end
+qed
+
+theorem HRUN_KEEPS : !bud os a b. HINV bud a ==> HRUN bud os a b ==> HINV bud b
+proof
+  fix bud os
+  induction os using HOPS_INDUCT
+  case 1:
+    fix a b
+    rewrite HRUN
+    assume ha h
+    have e : HINV bud b = HINV bud a by rewrite h
+    rewrite e
+    by exact ha
+  case 2 o os ih:
+    fix a b
+    rewrite HRUN
+    assume ha h
+    obtain m hm from h
+    have hs : HSTEP bud o a m ==> HINV bud m by apply HSTEP_KEEPS
+    have hr : HINV bud m ==> HRUN bud os m b ==> HINV bud b by apply ih
+    by auto from hs, hr, hm
+  end
+qed
+
+-- The claim: whatever a task's possessions did since it was created, what
+-- a model holds is granted no further than the budget. The overrun is zero.
+theorem NO_OVERRUN : !bud os b. HRUN bud os (HOLD 0 F F 0) b ==> HL b ==> HM b ==> SP b + GR b <= bud
+proof
+  fix bud os b
+  assume hr hl hm
+  have h0 : HINV bud (HOLD 0 F F 0) by apply HINV_ENDED
+  have hk : HINV bud (HOLD 0 F F 0) ==> HRUN bud os (HOLD 0 F F 0) b ==> HINV bud b by apply HRUN_KEEPS
+  have hb : HINV bud b by lra from hk, h0, hr
+  have hx : HINV bud b = ((HL b /\ HM b) ==> SP b + GR b <= bud) by apply HINV_AT
+  by lra from hx, hb, hl, hm
+qed
+
+
+-- The reasons and the view (seventh to ninth verifications of task
+-- f17b0650). An escalation is one reason, and several may be open
+-- together, one per reason (uq_task_escalations_open on task and reason):
+-- w above is whether any is open. Resolving one leaves the others as they
+-- are, so a person answering one question does not end the wait for
+-- another.
+--
+-- A round only a person may close (task_leases.round_needs_person: a model
+-- whose principal nobody named worked in it) is not a reason and nothing
+-- stores it: the list of tasks waiting for a person
+-- (escalations.waiting_for_a_person) is computed from the escalations open
+-- and from the moves every time it is read. It concerns the person in any
+-- state but one that closes the work: the eighth correction listed it only
+-- in a checking station, and the ninth verification found a model's move
+-- out of the station taking the round off the person's sight.
+--
+-- The task: o, the reasons open (a set of numbers); c, its state closes the
+-- work; p, its round needs a person; d, it is deleted; e, a person deleted
+-- it. The view lists it when
+--   ~d /\ ((?k. o k) \/ (~c /\ p))
+-- (archived tasks are listed: archiving hides nothing from it). It is
+-- written out in each statement rather than defined: a non-recursive
+-- definition would take VOP_INDUCT away from the proofs (Mycelium task
+-- edee8027, as in Deps.sym).
+--
+-- What changes the task:
+--   VRAISE k   a reason raised, by the server or an agent (escalations._raise)
+--   VRES k     a person resolves the open reason k (escalations.resolve)
+--   VMSET c q  a model's move, take or change of project
+--              (tasks.set_state, tasks.realign_state). Refused while a
+--              reason is open (MSTEP above); in a round only a person closes,
+--              out of a state that closes the work, it neither closes the
+--              work nor reopens the task into a new round (tasks_waiting_guard,
+--              migration 0062, for every door), and the moves of a round are
+--              only ever added to, so the round still needs the person
+--   VPSET c q  a person's move, edit of the workflow (workflow.update_workflow,
+--              a person's alone) or change of project: anything
+--   VEND       a person's move into a state that closes the work: every
+--              reason is resolved (escalations.resolve_by_move)
+--   VMDEL      a model deletes or soft-deletes the task. Refused while a
+--              reason is open, and in a round only a person closes in any
+--              state but one that closes the work (tasks_waiting_guard)
+--   VPDEL      a person deletes it: the person's decision
+--   VMARCH     a model archives it, refused as VMDEL is
+--   VPARCH     a person archives it
+--   VRESTORE   the task is restored (tasks.restore_task), by anyone
+datatype vop = VRAISE num | VRES num | VMSET bool bool | VPSET bool bool | VEND | VMDEL | VPDEL | VMARCH | VPARCH | VRESTORE
+
+datatype vops = VNIL | VCONS vop vops
+
+-- The steps a model can take, or anyone: every one but a person's.
+define MODEL : vop -> bool
+  MODEL (VRAISE k) = T
+  MODEL (VRES k) = F
+  MODEL (VMSET c q) = T
+  MODEL (VPSET c q) = F
+  MODEL VEND = F
+  MODEL VMDEL = T
+  MODEL VPDEL = F
+  MODEL VMARCH = T
+  MODEL VPARCH = F
+  MODEL VRESTORE = T
+end
+
+define VSTEP : vop -> (num -> bool) -> bool -> bool -> bool -> bool -> (num -> bool) -> bool -> bool -> bool -> bool -> bool
+  VSTEP (VRAISE k) o c p d e o2 c2 p2 d2 e2 = ((!j:num. o2 j = (j = k \/ o j)) /\ c2 = c /\ p2 = p /\ d2 = d /\ e2 = e)
+  VSTEP (VRES k) o c p d e o2 c2 p2 d2 e2 = (o k /\ (!j:num. o2 j = (~(j = k) /\ o j)) /\ c2 = c /\ p2 = p /\ d2 = d /\ e2 = e)
+  VSTEP (VMSET x q) o c p d e o2 c2 p2 d2 e2 = ((!j:num. ~o j) /\ ((~c /\ p) ==> (~x /\ q)) /\ o2 = o /\ c2 = x /\ p2 = q /\ d2 = d /\ e2 = e)
+  VSTEP (VPSET x q) o c p d e o2 c2 p2 d2 e2 = (o2 = o /\ c2 = x /\ p2 = q /\ d2 = d /\ e2 = e)
+  VSTEP VEND o c p d e o2 c2 p2 d2 e2 = (~d /\ c2 /\ (!j:num. ~o2 j) /\ d2 = d /\ e2 = e)
+  VSTEP VMDEL o c p d e o2 c2 p2 d2 e2 = (~d /\ (!j:num. ~o j) /\ ~(~c /\ p) /\ o2 = o /\ c2 = c /\ p2 = p /\ d2 /\ ~e2)
+  VSTEP VPDEL o c p d e o2 c2 p2 d2 e2 = (~d /\ o2 = o /\ c2 = c /\ p2 = p /\ d2 /\ e2)
+  VSTEP VMARCH o c p d e o2 c2 p2 d2 e2 = ((!j:num. ~o j) /\ ~(~c /\ p) /\ o2 = o /\ c2 = c /\ p2 = p /\ d2 = d /\ e2 = e)
+  VSTEP VPARCH o c p d e o2 c2 p2 d2 e2 = (o2 = o /\ c2 = c /\ p2 = p /\ d2 = d /\ e2 = e)
+  VSTEP VRESTORE o c p d e o2 c2 p2 d2 e2 = (d /\ o2 = o /\ c2 = c /\ p2 = p /\ ~d2 /\ ~e2)
+end
+
+define VRUN : vops -> (num -> bool) -> bool -> bool -> bool -> bool -> (num -> bool) -> bool -> bool -> bool -> bool -> bool
+  VRUN VNIL o c p d e o2 c2 p2 d2 e2 = (o2 = o /\ c2 = c /\ p2 = p /\ d2 = d /\ e2 = e)
+  VRUN (VCONS x xs) o c p d e o2 c2 p2 d2 e2 = (?om:num -> bool. ?cm:bool. ?pm:bool. ?dm:bool. ?em:bool. VSTEP x o c p d e om cm pm dm em /\ VRUN xs om cm pm dm em o2 c2 p2 d2 e2)
+end
+
+-- Resolving a reason leaves every other reason as it was.
+theorem RES_LEAVES_THE_OTHERS : !k o c p d e o2 c2 p2 d2 e2. VSTEP (VRES k) o c p d e o2 c2 p2 d2 e2 ==> (!j:num. ~(j = k) ==> o2 j = o j)
+proof
+  fix k o c p d e o2 c2 p2 d2 e2
+  rewrite VSTEP
+  assume h
+  have hall : !j:num. o2 j = (~(j = k) /\ o j) by auto from h
+  fix j
+  assume hj
+  have hx : o2 j = (~(j = k) /\ o j) by exact hall
+  by lra from hx, hj
+qed
+
+-- Out of the view only by a person: no step a model can take, nor a
+-- restore, takes a task in the view out of it. A model's move keeps it, a
+-- model's delete or archive is refused while it is in the view, and a
+-- reason raised only adds to it.
+theorem HIDDEN_ONLY_BY_A_PERSON : !x o c p d e o2 c2 p2 d2 e2. VSTEP x o c p d e o2 c2 p2 d2 e2 ==> MODEL x ==> (~d /\ ((?k:num. o k) \/ (~c /\ p))) ==> (~d2 /\ ((?k:num. o2 k) \/ (~c2 /\ p2)))
+proof
+  fix x
+  induction x using VOP_INDUCT
+  case 1 k:
+    fix o c p d e o2 c2 p2 d2 e2
+    rewrite VSTEP, MODEL
+    assume h hm hs
+    have hall : !j:num. o2 j = (j = k \/ o j) by auto from h
+    have hkk : o2 k = (k = k \/ o k) by exact hall
+    have hkt : k = k by arith
+    have hk : o2 k by lra from hkk, hkt
+    have hd : d2 = d by auto from h
+    have hnd : ~d by auto from hs
+    have hnd2 : ~d2 by lra from hd, hnd
+    have hex : ?j:num. o2 j
+    proof
+      witness k
+      by exact hk
+    qed
+    by lra from hnd2, hex
+  case 2 k:
+    fix o c p d e o2 c2 p2 d2 e2
+    rewrite VSTEP, MODEL
+    assume h hm
+    by lra from hm
+  case 3 x q:
+    fix o c p d e o2 c2 p2 d2 e2
+    rewrite VSTEP, MODEL
+    assume h hm hs
+    have hno : !j:num. ~o j by auto from h
+    have hnex : (?j:num. o j) ==> F
+    proof
+      assume he
+      obtain j hj from he
+      have hn : ~(o j) by exact hno
+      by lra from hj, hn
+    qed
+    have hcp : ~c /\ p by lra from hs, hnex
+    have himp : (~c /\ p) ==> (~x /\ q) by auto from h
+    have hxq : ~x /\ q by auto from himp, hcp
+    have hc2 : c2 = x by auto from h
+    have hp2 : p2 = q by auto from h
+    have hd : d2 = d by auto from h
+    have hnd : ~d by auto from hs
+    have hnd2 : ~d2 by lra from hd, hnd
+    have hr : ~c2 /\ p2 by lra from hxq, hc2, hp2
+    by lra from hnd2, hr
+  case 4 x q:
+    fix o c p d e o2 c2 p2 d2 e2
+    rewrite VSTEP, MODEL
+    assume h hm
+    by lra from hm
+  case 5:
+    fix o c p d e o2 c2 p2 d2 e2
+    rewrite VSTEP, MODEL
+    assume h hm
+    by lra from hm
+  case 6:
+    fix o c p d e o2 c2 p2 d2 e2
+    rewrite VSTEP, MODEL
+    assume h hm hs
+    have hno : !j:num. ~o j by auto from h
+    have hnex : (?j:num. o j) ==> F
+    proof
+      assume he
+      obtain j hj from he
+      have hn : ~(o j) by exact hno
+      by lra from hj, hn
+    qed
+    have hncp : ~(~c /\ p) by auto from h
+    have hcp : ~c /\ p by lra from hs, hnex
+    by lra from hncp, hcp
+  case 7:
+    fix o c p d e o2 c2 p2 d2 e2
+    rewrite VSTEP, MODEL
+    assume h hm
+    by lra from hm
+  case 8:
+    fix o c p d e o2 c2 p2 d2 e2
+    rewrite VSTEP, MODEL
+    assume h hm hs
+    have ho : o2 = o by auto from h
+    have hc : c2 = c by auto from h
+    have hp : p2 = p by auto from h
+    have hd : d2 = d by auto from h
+    rewrite ho, hc, hp, hd
+    by exact hs
+  case 9:
+    fix o c p d e o2 c2 p2 d2 e2
+    rewrite VSTEP, MODEL
+    assume h hm
+    by lra from hm
+  case 10:
+    fix o c p d e o2 c2 p2 d2 e2
+    rewrite VSTEP, MODEL
+    assume h hm hs
+    have hdd : d by auto from h
+    have hnd : ~d by auto from hs
+    by lra from hdd, hnd
+  end
+qed
+
+-- Every step of a run is a model's.
+define MODELS : vops -> bool
+  MODELS VNIL = T
+  MODELS (VCONS x xs) = (MODEL x /\ MODELS xs)
+end
+
+-- The claim of the view, over a run: from a state in the view, no run of
+-- steps models take, however long, leaves it. HIDDEN_ONLY_BY_A_PERSON
+-- carried along the run. (The ninth correction stated this as a tautology,
+-- in which the run played no part: tenth verification.)
+theorem ROUND_STAYS_IN_FRONT_OF_THE_PERSON : !xs. MODELS xs ==> (!o c p d e o2 c2 p2 d2 e2. VRUN xs o c p d e o2 c2 p2 d2 e2 ==> (~d /\ ((?k:num. o k) \/ (~c /\ p))) ==> (~d2 /\ ((?k:num. o2 k) \/ (~c2 /\ p2))))
+proof
+  fix xs
+  induction xs using VOPS_INDUCT
+  case 1:
+    assume _
+    fix o c p d e o2 c2 p2 d2 e2
+    rewrite VRUN
+    assume h hs
+    have ho : o2 = o by auto from h
+    have hc : c2 = c by auto from h
+    have hp : p2 = p by auto from h
+    have hd : d2 = d by auto from h
+    rewrite ho, hc, hp, hd
+    by exact hs
+  case 2 x xs ih:
+    rewrite MODELS
+    assume hms
+    fix o c p d e o2 c2 p2 d2 e2
+    rewrite VRUN
+    assume h hs
+    obtain om h1 from h
+    obtain cm h2 from h1
+    obtain pm h3 from h2
+    obtain dm h4 from h3
+    obtain em h5 from h4
+    have hx : MODEL x by lra from hms
+    have hxs : MODELS xs by lra from hms
+    have hstep : VSTEP x o c p d e om cm pm dm em by lra from h5
+    have hrest : VRUN xs om cm pm dm em o2 c2 p2 d2 e2 by lra from h5
+    have hone : VSTEP x o c p d e om cm pm dm em ==> MODEL x ==> (~d /\ ((?k:num. o k) \/ (~c /\ p))) ==> (~dm /\ ((?k:num. om k) \/ (~cm /\ pm))) by apply HIDDEN_ONLY_BY_A_PERSON
+    have hm : ~dm /\ ((?k:num. om k) \/ (~cm /\ pm)) by auto from hone, hstep, hx, hs
+    have hall : !o c p d e o2 c2 p2 d2 e2. VRUN xs o c p d e o2 c2 p2 d2 e2 ==> (~d /\ ((?k:num. o k) \/ (~c /\ p))) ==> (~d2 /\ ((?k:num. o2 k) \/ (~c2 /\ p2))) by lra from ih, hxs
+    have hfin : VRUN xs om cm pm dm em o2 c2 p2 d2 e2 ==> (~dm /\ ((?k:num. om k) \/ (~cm /\ pm))) ==> (~d2 /\ ((?k:num. o2 k) \/ (~c2 /\ p2))) by apply hall
+    by auto from hfin, hrest, hm
+  end
+qed
+
+-- No model archives a task in a round only a person closes, in any state
+-- but one that closes the work. Archiving hides nothing from the view;
+-- refused all the same, as the delete is, so the person finds it where it
+-- was.
+theorem MODEL_ARCHIVES_NO_ROUND : !o c p d e o2 c2 p2 d2 e2. VSTEP VMARCH o c p d e o2 c2 p2 d2 e2 ==> ~(~c /\ p)
+proof
+  fix o c p d e o2 c2 p2 d2 e2
+  rewrite VSTEP
+  assume h
+  by auto from h
+qed
+
+-- A restored task is in the view as soon as it is restored, whatever was
+-- edited while it was deleted: nothing has to be raised for it.
+theorem RESTORED_IS_SHOWN : !o c p d e o2 c2 p2 d2 e2. VSTEP VRESTORE o c p d e o2 c2 p2 d2 e2 ==> ~c2 ==> p2 ==> (~d2 /\ ((?k:num. o2 k) \/ (~c2 /\ p2)))
+proof
+  fix o c p d e o2 c2 p2 d2 e2
+  rewrite VSTEP
+  assume h hc hp
+  have hd : ~d2 by auto from h
+  by lra from hd, hc, hp
+qed

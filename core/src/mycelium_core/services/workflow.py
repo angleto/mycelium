@@ -21,6 +21,7 @@ from mycelium_core.models.tag import Tag, TagKind
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_tag import TaskTag
 from mycelium_core.models.workflow import (
+    CloseEvidence,
     WorkflowDefinition,
     WorkflowState,
     WorkflowTransition,
@@ -44,6 +45,9 @@ class StateSpec:
     # None: a new state is not a checking station. See ``_checks_work`` and
     # migration 0030.
     checks_work: bool | None = None
+    # None: a new state asks for nothing beyond the check. See
+    # ``_close_evidence`` and migration 0060.
+    close_evidence: CloseEvidence | None = None
 
 
 def _checks_work(
@@ -79,6 +83,20 @@ def _checks_work(
     if value and (is_terminal or closes_work):
         raise DomainError(MessageCode.WORKFLOW_INVALID)
     return value
+
+
+def _close_evidence(
+    requested: CloseEvidence | None, *, current: WorkflowState | None = None
+) -> str:
+    """The ``close_evidence`` a state is written with: as stated; left out,
+    what an existing state has, so a client that does not know the attribute
+    does not reset it; ``check`` for a new state. Read only when the state
+    closes the work (``task_leases.assert_may_close``)."""
+    if requested is not None:
+        return CloseEvidence(requested).value
+    if current is not None:
+        return current.close_evidence
+    return CloseEvidence.check.value
 
 
 def _closes_work(
@@ -330,6 +348,7 @@ async def create_workflow(
             checks_work=_checks_work(
                 spec.checks_work, is_terminal=spec.is_terminal, closes_work=closes
             ),
+            close_evidence=_close_evidence(spec.close_evidence),
             is_hidden=spec.is_hidden,
             description=spec.description,
         )
@@ -373,6 +392,7 @@ class StateEdit:
     id: uuid.UUID | None = None  # None = new state
     closes_work: bool | None = None  # None: see ``_closes_work``
     checks_work: bool | None = None  # None: see ``_checks_work``
+    close_evidence: CloseEvidence | None = None  # None: see ``_close_evidence``
 
 
 async def set_default_workflow(
@@ -530,6 +550,7 @@ async def update_workflow(
                         current=st,
                     )
                     st.closes_work = closes
+                    st.close_evidence = _close_evidence(spec.close_evidence, current=st)
                     st.name = spec.name
                     st.ord = spec.ord
                     st.is_initial = spec.is_initial
@@ -550,6 +571,7 @@ async def update_workflow(
                         checks_work=_checks_work(
                             spec.checks_work, is_terminal=spec.is_terminal, closes_work=closes
                         ),
+                        close_evidence=_close_evidence(spec.close_evidence),
                         is_hidden=spec.is_hidden,
                         description=spec.description,
                     )
@@ -683,18 +705,37 @@ async def counterpart_state(
 
     A non-terminal state never maps to a terminal one, so the move never
     completes work, and the completion fan-out of ``set_state`` has nothing
-    to do here.
+    to do here. A state that does not close work never maps to one that
+    does, whatever the names say, for every caller: closing work is a move
+    the close guard asks about (``task_leases.assert_may_close``), and this
+    one asks nothing. A same-named state that closes work in the new
+    workflow, ``closes_work`` being allowed on a non-terminal state, let an
+    author close its own work by moving the task to another project (fifth
+    verification of task b871a510; theory/Close.sym, REALIGN). Such a task
+    goes to the initial state, or, when the initial state closes work too,
+    to the first state by order that does not; a workflow with none is
+    refused.
     """
     states = await get_states(session, workflow_id)
+
+    def allowed(st: WorkflowState) -> bool:
+        return old.closes_work or not st.closes_work
+
     for st in states:
-        if st.name == old.name and st.is_terminal == old.is_terminal:
+        if st.name == old.name and st.is_terminal == old.is_terminal and allowed(st):
             return st
     if old.is_terminal:
-        terminals = [st for st in states if st.is_terminal]
+        terminals = [st for st in states if st.is_terminal and allowed(st)]
         agreeing = [st for st in terminals if st.closes_work == old.closes_work]
         if agreeing or terminals:
             return (agreeing or terminals)[0]
-    return await get_initial_state(session, workflow_id)
+    initial = await get_initial_state(session, workflow_id)
+    if allowed(initial):
+        return initial
+    fallback = next((st for st in states if allowed(st)), None)
+    if fallback is None:
+        raise DomainError(MessageCode.WORKFLOW_INVALID)
+    return fallback
 
 
 async def misaligned_task_ids(

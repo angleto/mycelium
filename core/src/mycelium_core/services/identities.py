@@ -268,7 +268,33 @@ async def require_bindable_identity(
                 handle=ident.handle,
                 kind=str(ident.kind),
             )
+    await refuse_workspace_runtime(session, assistant_id=ident.ai_assistant_id)
     return ident
+
+
+async def refuse_workspace_runtime(
+    session: AsyncSession, *, assistant_id: uuid.UUID | None
+) -> None:
+    """Refuse anything that would let the workspace runtime act from outside
+    the server: a token (``ai_assistants.rotate_secret``), a scope
+    (``ai_assistants.update_assistant``), a task or a participation
+    (``require_bindable_identity``). The one check every such door calls;
+    the database holds the same line (migration 0063: a CHECK on its scope,
+    a trigger on ``agent_tokens``).
+
+    The runtime is who a run of a task bound to no assistant acts for
+    (:func:`workspace_runtime`). A bearer of its token, or an assistant
+    reached through it, would act as the principal of every such run
+    (seventh verification of task b871a510)."""
+    if assistant_id is None:
+        return
+    runtime = (
+        await session.execute(
+            select(AiAssistant.is_workspace_runtime).where(AiAssistant.id == assistant_id)
+        )
+    ).scalar_one_or_none()
+    if runtime:
+        raise DomainError(MessageCode.AI_ASSISTANT_WORKSPACE_RUNTIME)
 
 
 async def require_assistant_runnable(session: AsyncSession, *, ident: Identity) -> Identity:
@@ -300,10 +326,10 @@ async def identity_is_bindable(
     ).scalar_one_or_none()
     if ident is None:
         return False
-    if not await _subject_is_active(session, ident=ident):
+    try:
+        await require_bindable_identity(session, org_id=org_id, ident=ident)
+    except DomainError:
         return False
-    if ident.kind == IdentityKind.user and ident.user_id is not None:
-        return await _is_member(session, org_id=org_id, user_id=ident.user_id)
     return True
 
 
@@ -499,7 +525,7 @@ async def list_handles(session: AsyncSession, *, org_id: uuid.UUID, limit: int =
     The ``or_`` spells out ``require_bindable_identity`` in SQL, and the
     two arms must stay in step: a user handle counts only when the user
     is active AND still a member; an assistant handle only when it is
-    active. Exactly one FK is set (CHECK constraint), so the other arm
+    active and not the workspace runtime. Exactly one FK is set (CHECK constraint), so the other arm
     is NULL and drops out, and a dangling identity with neither subject
     readable fails closed.
     """
@@ -520,7 +546,10 @@ async def list_handles(session: AsyncSession, *, org_id: uuid.UUID, limit: int =
                     Identity.org_id == org_id,
                     or_(
                         and_(User.is_active.is_(True), Membership.user_id.is_not(None)),
-                        AiAssistant.is_active.is_(True),
+                        and_(
+                            AiAssistant.is_active.is_(True),
+                            AiAssistant.is_workspace_runtime.is_(False),
+                        ),
                     ),
                 )
                 .order_by(Identity.handle)
@@ -643,3 +672,50 @@ async def handle_for_user(session: AsyncSession, *, user_id: uuid.UUID) -> str |
     return (
         await session.execute(select(User.handle).where(User.id == user_id))
     ).scalar_one_or_none()
+
+
+async def workspace_runtime(
+    session: AsyncSession, *, org_id: uuid.UUID, owner_id: uuid.UUID
+) -> uuid.UUID:
+    """The identity of the workspace's own runtime: the assistant a run of a
+    task bound to no assistant acts for (docs/adr/0028, the scheduler's
+    ordinary dispatch of an ``llm_agent`` task). Created once per workspace,
+    owned by ``owner_id``, with no scope and no token, so nothing outside
+    this process acts as it. Migration 0063 created it for every workspace
+    that existed; this creates it for one made afterwards.
+
+    Without it such a run acted for nobody the server could name, and the
+    work it did made every worker of the workspace an author of the round
+    (sixth verification of task b871a510)."""
+    from mycelium_core.services import actors as actors_svc
+
+    find = (
+        select(Identity.id)
+        .join(AiAssistant, AiAssistant.id == Identity.ai_assistant_id)
+        .where(AiAssistant.org_id == org_id, AiAssistant.is_workspace_runtime.is_(True))
+    )
+    existing = (await session.execute(find)).scalar_one_or_none()
+    if existing is not None:
+        return existing
+    try:
+        # A savepoint: two runs starting at once in a new workspace race to
+        # create it, and the loser reads the winner's (one per workspace,
+        # ``uq_ai_assistants_workspace_runtime``).
+        async with session.begin_nested():
+            row = AiAssistant(
+                org_id=org_id,
+                user_id=owner_id,
+                label="Workspace runtime",
+                scope=[],
+                is_active=True,
+                runtime=AssistantRuntime.internal,
+                is_workspace_runtime=True,
+            )
+            session.add(row)
+            await session.flush()
+            await actors_svc.mint_assistant_handle(
+                session, org_id=org_id, assistant_id=row.id, seed="workspace-runtime"
+            )
+            return (await ensure_for_ai_assistant(session, org_id=org_id, assistant_id=row.id)).id
+    except IntegrityError:
+        return (await session.execute(find)).scalar_one()

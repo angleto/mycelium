@@ -1,0 +1,417 @@
+"""The record of a verification, and the rate of defects that escape it
+(migration 0061, docs/adr/0103).
+
+Whether "one adversarial checker that did not do the work" is enough is not
+fixed in advance: it is measured, as the share of the work a check closed
+that was later reopened, per configuration of the check (who checked, with
+which model, and whether that model is one the work was written with). This
+module writes the rows that measure it and reads the measure back.
+
+One row per check, written by ``tasks.set_state`` when a task leaves a
+checking station for a state that is not one (:func:`record`), whoever moves
+it: a person's check is a configuration too, and the one the others are
+compared with. A move from one station to another is not a check that ended,
+and a move into a final state that does not close the work (a task dropped)
+is neither a pass nor a failure, so neither writes a row.
+
+What the checker reports (the commit it checked, the commands it ran, why
+it failed) is checked for shape and recorded as said. What the server sees
+(who moved the task, under which worker, whose work it was, how long the
+check held it) is not asked of the caller.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import enum
+import re
+import uuid
+from collections.abc import Mapping
+from dataclasses import dataclass
+from decimal import Decimal
+from typing import Any
+
+from pydantic import BaseModel, Field, ValidationError, field_validator
+from sqlalchemy import and_, case, func, null, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from mycelium_core.errors import DomainError
+from mycelium_core.i18n import MessageCode
+from mycelium_core.models.agent_worker import AgentWorker
+from mycelium_core.models.membership import Role
+from mycelium_core.models.task import Task
+from mycelium_core.models.task_lease import TaskLease
+from mycelium_core.models.verification import (
+    CLOSING_OUTCOMES,
+    FailureCause,
+    Verification,
+    VerificationOutcome,
+)
+from mycelium_core.models.workflow import CloseEvidence
+from mycelium_core.services.caller import Caller, CallerClass
+from mycelium_core.services.rbac import require_role
+
+# A commit id, abbreviated or whole, SHA-1 or SHA-256.
+_SHA = re.compile(r"[0-9a-f]{7,64}")
+
+
+class AcceptanceCommand(BaseModel):
+    """One acceptance command the checker ran, and how it exited."""
+
+    command: str = Field(min_length=1, max_length=2000, description="The command as run.")
+    exit_code: int = Field(ge=-255, le=255, description="Its exit code; 0 is success.")
+
+
+class CheckReport(BaseModel):
+    """What a checker reports with the move that ends its check: what it
+    checked, what it ran, and, when it sends the work back, why."""
+
+    sha: str | None = Field(
+        default=None, description="The commit checked, 7 to 64 lowercase hex characters."
+    )
+    commands: list[AcceptanceCommand] = Field(
+        default_factory=list,
+        max_length=50,
+        description="The acceptance commands run, in order, with their exit codes.",
+    )
+    cause: FailureCause | None = Field(
+        default=None,
+        description="Why the check failed, sending the work back: spec (the acceptance is "
+        "ambiguous or contradictory), implementation, gate (tests, types, lint), or tool (the "
+        "check could not run). Required of an agent that sends work back; refused on a close.",
+    )
+
+    proposal: str | None = Field(
+        default=None,
+        max_length=8000,
+        description="What the checker proposes a person decide, when this send-back returns "
+        "the task to a person: the one that reaches the workflow's threshold of send-backs, "
+        "or one with cause spec. Required of an agent then; refused on any other move.",
+    )
+
+    @field_validator("sha")
+    @classmethod
+    def _sha(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        v = v.strip().lower()
+        if not _SHA.fullmatch(v):
+            raise ValueError("a commit id is 7 to 64 hexadecimal characters")
+        return v
+
+
+class PossessionCost(BaseModel):
+    """What the possession a move ends cost its holder, as the holder
+    reports it. The time it was held the server measures itself."""
+
+    tokens: int | None = Field(default=None, ge=0, description="Model tokens spent.")
+    credits: Decimal | None = Field(
+        default=None, ge=0, max_digits=14, decimal_places=4, description="Credits spent."
+    )
+
+
+def _refuse(reason: str) -> DomainError:
+    return DomainError(MessageCode.TASK_CHECK_REPORT_INVALID, reason=reason)
+
+
+def parse[M: BaseModel](model: type[M], raw: Mapping[str, Any] | None) -> M | None:
+    """A report or a cost from an untyped surface (an MCP argument), or the
+    move refused with what is wrong, the way a typed surface refuses it."""
+    if raw is None:
+        return None
+    try:
+        return model.model_validate(dict(raw))
+    except ValidationError as exc:
+        detail = "; ".join(
+            f"{'.'.join(str(x) for x in e['loc']) or 'value'}: {e['msg']}"
+            for e in exc.errors(include_url=False)
+        )
+        raise _refuse(detail) from None
+
+
+def outcome_of(*, closes_work: bool, close_evidence: str) -> VerificationOutcome:
+    """The outcome of a check that moved the task into a state with these
+    flags. A closing state is a pass, named by what it asks beyond the
+    check; any other is the work sent back."""
+    if not closes_work:
+        return VerificationOutcome.todo
+    return {
+        CloseEvidence.check: VerificationOutcome.done,
+        CloseEvidence.duplicate_of: VerificationOutcome.duplicated,
+        CloseEvidence.person_decision: VerificationOutcome.wontfix,
+    }[CloseEvidence(close_evidence)]
+
+
+@dataclass(frozen=True, slots=True)
+class Author:
+    worker_id: uuid.UUID
+    model: str | None
+
+
+async def round_authors(session: AsyncSession, *, task_id: uuid.UUID) -> list[Author] | None:
+    """The workers that authored the work of the task's current round, by
+    the close guard's own statement of it (``task_leases.round_author``).
+    Read before the move that ends the check, which leaves the round's
+    station, and with it the handoff into it.
+
+    None when the round cannot have its authors listed: a model whose
+    principal nobody named worked in it (``task_leases.round_needs_person``).
+    Listing every worker of the workspace instead recorded a checker that
+    never saw the task as an author of the work it checked (sixth
+    verification of task 17559804)."""
+    from mycelium_core.services import task_leases as leases_svc
+
+    unknown = (
+        await session.execute(select(leases_svc.round_needs_person()).where(Task.id == task_id))
+    ).scalar_one()
+    if unknown:
+        return None
+
+    rows = (
+        await session.execute(
+            select(AgentWorker.id, AgentWorker.model)
+            .select_from(Task)
+            .join(AgentWorker, AgentWorker.org_id == Task.org_id)
+            .where(Task.id == task_id, leases_svc.round_author(AgentWorker.id))
+            .order_by(AgentWorker.opened_at, AgentWorker.id)
+        )
+    ).all()
+    return [Author(worker_id=wid, model=model) for wid, model in rows]
+
+
+def check_report(
+    report: CheckReport | None, *, outcome: VerificationOutcome, caller: Caller
+) -> CheckReport:
+    """The report a move that ends a check is recorded with, or the move
+    refused. A cause is the reason the work was sent back, so a close
+    naming one is refused, and an agent sending work back names one: the
+    failures it classifies are what the measure and the escalation read."""
+    got = report if report is not None else CheckReport()
+    if got.cause is FailureCause.realigned:
+        raise _refuse("cause_is_the_servers")
+    if got.cause is not None and outcome in CLOSING_OUTCOMES:
+        raise _refuse("cause_on_close")
+    if got.cause is None and outcome is VerificationOutcome.todo and caller.is_model:
+        raise _refuse("cause_missing")
+    return got
+
+
+async def record(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    task_id: uuid.UUID,
+    work_round: int,
+    outcome: VerificationOutcome,
+    from_state_id: uuid.UUID,
+    into_state_id: uuid.UUID,
+    caller: Caller,
+    checker_identity_id: uuid.UUID | None,
+    worker_id: uuid.UUID | None,
+    authors: list[Author] | None,
+    lease: TaskLease | None,
+    report: CheckReport,
+    decision_id: uuid.UUID | None = None,
+) -> Verification:
+    """Write the record of one check. ``lease`` is the checker's own
+    possession the move ended, where there was one: its reported cost and
+    the time it was held are the check's cost."""
+    worker = await session.get(AgentWorker, worker_id) if worker_id is not None else None
+    held: int | None = None
+    if lease is not None and lease.released_at is not None:
+        held = max(0, int((lease.released_at - lease.acquired_at).total_seconds()))
+    row = Verification(
+        org_id=org_id,
+        task_id=task_id,
+        work_round=work_round,
+        outcome=outcome.value,
+        from_state_id=from_state_id,
+        into_state_id=into_state_id,
+        checker_class=(
+            "model"
+            if caller.is_model
+            else "system"
+            if caller.cls is CallerClass.system
+            else "person"
+        ),
+        checker_identity_id=checker_identity_id,
+        worker_id=worker_id,
+        model=worker.model if worker is not None else None,
+        provider=worker.provider if worker is not None else None,
+        author_worker_ids=[a.worker_id for a in authors or []],
+        author_models=[a.model or "" for a in authors or []],
+        authors_known=authors is not None,
+        sha=report.sha,
+        commands=[c.model_dump() for c in report.commands],
+        cause=report.cause.value if report.cause is not None else None,
+        decision_id=decision_id,
+        cost_tokens=lease.cost_tokens if lease is not None else None,
+        cost_credits=lease.cost_credits if lease is not None else None,
+        held_seconds=held,
+    )
+    session.add(row)
+    await session.flush()
+    return row
+
+
+class ReopenCause(enum.StrEnum):
+    """Why the work a check closed came back (``Verification.reopen_cause``).
+
+    ``reopen``: the work itself, moved back by somebody, or a change of
+    workflow a model caused. ``reconfiguration``: a person or the system
+    changed the workflow and the task was realigned out of a state that
+    ended the work. That says nothing about the check, so the rate of
+    escaped defects leaves it out (``escape_rates``)."""
+
+    reopen = "reopen"
+    reconfiguration = "reconfiguration"
+
+
+async def mark_reopened(
+    session: AsyncSession,
+    *,
+    task_id: uuid.UUID,
+    closed_round: int,
+    by_identity_id: uuid.UUID | None,
+    cause: ReopenCause,
+) -> uuid.UUID | None:
+    """Write a reopen onto the verification that closed the round being
+    reopened, with its cause, and return its id; None when no check closed
+    it (a person closed it by hand, or it closed before this record
+    existed).
+
+    The latest closing check of that round, not yet reopened: a round is
+    closed once, and a second reopen of the same round cannot happen
+    without a close in between, which starts a new round."""
+    target = (
+        select(Verification.id)
+        .where(
+            Verification.task_id == task_id,
+            Verification.work_round == closed_round,
+            Verification.outcome.in_([o.value for o in CLOSING_OUTCOMES]),
+            Verification.reopened_at.is_(None),
+        )
+        .order_by(Verification.recorded_at.desc(), Verification.id.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+    return (
+        await session.execute(
+            update(Verification)
+            .where(Verification.id == target)
+            .values(
+                reopened_at=func.now(),
+                reopened_by_identity_id=by_identity_id,
+                reopen_cause=cause.value,
+            )
+            .returning(Verification.id)
+            .execution_options(synchronize_session=False)
+        )
+    ).scalar_one_or_none()
+
+
+async def list_for_task(
+    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, task_id: uuid.UUID
+) -> list[Verification]:
+    """The checks of one task, oldest first."""
+    await require_role(session, org_id, actor_id, Role.member)
+    return list(
+        (
+            await session.execute(
+                select(Verification)
+                .where(Verification.org_id == org_id, Verification.task_id == task_id)
+                .order_by(Verification.recorded_at, Verification.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class EscapeRate:
+    """The checks one configuration closed, and how many were reopened.
+
+    A configuration is who checked (``checker_class``), with which model
+    and provider, and whether that model is one the work was written with
+    (``same_model``: None where the checker or every author declared no
+    model, so that independence is never claimed on a guess)."""
+
+    checker_class: str
+    model: str | None
+    provider: str | None
+    same_model: bool | None
+    closed: int
+    reopened: int
+
+    @property
+    def rate(self) -> float | None:
+        return self.reopened / self.closed if self.closed else None
+
+
+async def escape_rates(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    since: dt.datetime | None = None,
+) -> list[EscapeRate]:
+    """The rate of escaped defects per configuration of the check: of the
+    work each configuration closed, the share reopened afterwards. One
+    query over the record (``task_verifications``), nothing estimated.
+
+    A reopen is the escape this can see. A defect found in use and fixed
+    under another task, or by a commit that names the task, does not reopen
+    it, and is not counted here. A close a person's change of workflow
+    reopened (``ReopenCause.reconfiguration``) is counted neither as closed
+    nor as reopened: whether that check let a defect through is unknown."""
+    await require_role(session, org_id, actor_id, Role.member)
+    declared = and_(
+        Verification.model.is_not(None),
+        func.cardinality(Verification.author_models) > 0,
+        func.array_position(Verification.author_models, "").is_(None),
+    )
+    same_model = case(
+        (
+            declared,
+            func.array_position(Verification.author_models, Verification.model).is_not(None),
+        ),
+        else_=null(),
+    ).label("same_model")
+    q = (
+        select(
+            Verification.checker_class,
+            Verification.model,
+            Verification.provider,
+            same_model,
+            func.count().label("closed"),
+            func.count(Verification.reopened_at).label("reopened"),
+        )
+        .where(
+            Verification.org_id == org_id,
+            Verification.outcome.in_([o.value for o in CLOSING_OUTCOMES]),
+            Verification.reopen_cause.is_distinct_from(ReopenCause.reconfiguration.value),
+        )
+        .group_by(
+            Verification.checker_class,
+            Verification.model,
+            Verification.provider,
+            same_model,
+        )
+        .order_by(Verification.checker_class, Verification.model, Verification.provider)
+    )
+    if since is not None:
+        q = q.where(Verification.recorded_at >= since)
+    out: list[EscapeRate] = []
+    for checker_class, model, provider, same, closed, reopened in (await session.execute(q)).all():
+        out.append(
+            EscapeRate(
+                checker_class=checker_class,
+                model=model,
+                provider=provider,
+                same_model=same,
+                closed=int(closed),
+                reopened=int(reopened),
+            )
+        )
+    return out

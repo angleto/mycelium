@@ -11,6 +11,8 @@ from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
     Date,
     DateTime,
     ForeignKey,
@@ -74,6 +76,14 @@ class Necessity(enum.StrEnum):
 
 class Task(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base):
     __tablename__ = "tasks"
+    __table_args__ = (
+        CheckConstraint(
+            "(budget_tokens IS NULL OR budget_tokens >= 0) "
+            "AND (budget_credits IS NULL OR budget_credits >= 0) "
+            "AND (budget_seconds IS NULL OR budget_seconds >= 0)",
+            name="budget_not_negative",
+        ),
+    )
 
     title: Mapped[str] = mapped_column(String(300), nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -99,22 +109,38 @@ class Task(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base):
         nullable=False,
         index=True,
     )
-    # The worker that passed the task into the checking station it is in
-    # now: the worker held the task and moved it on, by set_state or by a
-    # pull, into a state flagged ``checks_work`` at the time of the move.
-    # Any other move clears it -- into a state that is not a station, a
-    # person's, the system's, a reopen. The close guard
-    # (``task_leases.assert_may_close``) reads it: a model declares work
-    # done only on work another worker passed to the station it holds, and
-    # a handoff from before the task was last reopened is not that
-    # (migrations 0029 and 0030). A position, not a history, so it needs no
-    # clock.
-    handed_over_by_worker_id: Mapped[uuid.UUID | None] = mapped_column(
+    # Who handed the task into its checking station is not a column of the
+    # task any more: it is a ``handoff`` row of ``task_moves`` (migration
+    # 0063), a record the application may only append to. A column the
+    # application updates was erased by one UPDATE (tenth verification of
+    # task b871a510).
+    # How many times the task has been reopened: left a state that ends the
+    # work for one that does not (migration 0060). A lease records the round
+    # it was taken in, and the close guard reads the authors of the work in
+    # the current round only (``task_leases.round_author``). A counter
+    # rather than a time, so that the lease row and the move that reopened
+    # the task are compared without reading two clocks.
+    work_round: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    # Who checks the work when it reaches a checking station (migration
+    # 0060), distinct from ``assignee_id``, which is who does it. NULL: any
+    # worker that is not an author of the round checks it. A person here is
+    # a person who asked to verify it, and a model does not close the task
+    # while it is (``task_leases.assert_may_close``); only a person removes
+    # or replaces a person here (``tasks.set_verifier``).
+    verifier_id: Mapped[uuid.UUID | None] = mapped_column(
         PG_UUID(as_uuid=True),
-        ForeignKey("agent_workers.id", ondelete="SET NULL"),
+        ForeignKey("identities.id", ondelete="SET NULL"),
         nullable=True,
     )
     estimate_effort_h: Mapped[Decimal | None] = mapped_column(Numeric(8, 2), nullable=True)
+    # What the task's possessions may cost before it comes back to a person
+    # (migration 0062, ``escalations.after_spend``): model tokens and
+    # credits as their holders report them, and seconds held as the server
+    # measures them, summed over every lease of the task. NULL: no limit.
+    # Set by a person only (``tasks.set_budget``).
+    budget_tokens: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    budget_credits: Mapped[Decimal | None] = mapped_column(Numeric(14, 4), nullable=True)
+    budget_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
     parent_task_id: Mapped[uuid.UUID | None] = mapped_column(
         PG_UUID(as_uuid=True),
         ForeignKey("tasks.id", ondelete="SET NULL"),

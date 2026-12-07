@@ -41,7 +41,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.errors import DomainError
 from mycelium_core.i18n import MessageCode
-from mycelium_core.models.workflow import WorkflowDefinition
+from mycelium_core.models.workflow import CloseEvidence, WorkflowDefinition
 from mycelium_core.services import audit
 from mycelium_core.services import workflow as wf
 
@@ -74,6 +74,10 @@ class DocState:
     # Absent means "not stated": a new state is not a checking station, an
     # existing one keeps what it had (``workflow._checks_work``).
     checks_work: bool | None = None
+    # Absent means "not stated": a new state asks for nothing beyond the
+    # check, an existing one keeps what it had (``workflow._close_evidence``).
+    # A string as decoded from a file; ``normalize`` makes it the type.
+    close_evidence: CloseEvidence | str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,6 +92,9 @@ class WorkflowDoc:
     description: str | None
     states: tuple[DocState, ...]
     transitions: tuple[DocTransition, ...]
+    # How many send-backs escalate a task (migration 0062). Absent: a new
+    # workflow gets the default, an existing one keeps what it had.
+    escalate_after_failures: int | None = None
 
 
 def _text(value: str | None) -> str | None:
@@ -100,6 +107,17 @@ def _text(value: str | None) -> str | None:
     return stripped or None
 
 
+def _evidence(value: CloseEvidence | str | None) -> CloseEvidence | None:
+    """A state's ``close_evidence`` as the type, or the document refused: an
+    unknown value fails rather than reading as ``check``."""
+    if value is None:
+        return None
+    try:
+        return CloseEvidence(value)
+    except ValueError:
+        raise DomainError(MessageCode.WORKFLOW_INVALID) from None
+
+
 def normalize(
     *,
     kind: str,
@@ -108,6 +126,7 @@ def normalize(
     description: str | None,
     states: Sequence[DocState],
     transitions: Sequence[DocTransition],
+    escalate_after_failures: int | None = None,
 ) -> WorkflowDoc:
     """Validate a decoded document and return it in canonical form.
 
@@ -150,6 +169,7 @@ def normalize(
                 description=_text(spec.description),
                 closes_work=spec.closes_work,
                 checks_work=spec.checks_work,
+                close_evidence=_evidence(spec.close_evidence),
             )
         )
 
@@ -176,11 +196,14 @@ def normalize(
         edges.add((src, dst))
         clean_transitions.append(DocTransition(from_state=src, to_state=dst))
 
+    if escalate_after_failures is not None and not 1 <= escalate_after_failures <= 100:
+        raise DomainError(MessageCode.WORKFLOW_INVALID)
     return WorkflowDoc(
         name=doc_name,
         description=_text(description),
         states=tuple(clean_states),
         transitions=tuple(clean_transitions),
+        escalate_after_failures=escalate_after_failures,
     )
 
 
@@ -192,6 +215,7 @@ def to_json(doc: WorkflowDoc) -> dict[str, Any]:
         "version": DOC_VERSION,
         "name": doc.name,
         "description": doc.description,
+        "escalate_after_failures": doc.escalate_after_failures,
         "states": [
             {
                 "name": s.name,
@@ -199,6 +223,7 @@ def to_json(doc: WorkflowDoc) -> dict[str, Any]:
                 "is_terminal": s.is_terminal,
                 "closes_work": s.closes_work,
                 "checks_work": s.checks_work,
+                "close_evidence": _evidence(s.close_evidence),
                 "is_hidden": s.is_hidden,
                 "description": s.description,
             }
@@ -226,6 +251,7 @@ async def export_workflow(session: AsyncSession, *, workflow_id: uuid.UUID) -> W
         version=DOC_VERSION,
         name=definition.name,
         description=definition.description,
+        escalate_after_failures=definition.escalate_after_failures,
         states=[
             DocState(
                 name=s.name,
@@ -235,6 +261,7 @@ async def export_workflow(session: AsyncSession, *, workflow_id: uuid.UUID) -> W
                 description=s.description,
                 closes_work=s.closes_work,
                 checks_work=s.checks_work,
+                close_evidence=_evidence(s.close_evidence),
             )
             for s in states
         ],
@@ -279,6 +306,7 @@ def _reuse_ids(
                 description=state.description,
                 closes_work=state.closes_work,
                 checks_work=state.checks_work,
+                close_evidence=_evidence(state.close_evidence),
             )
         )
     named = {s.name for s in doc.states}
@@ -314,6 +342,11 @@ async def import_into_workflow(
         states=edits,
         transitions=[(t.from_state, t.to_state) for t in doc.transitions],
     )
+    if doc.escalate_after_failures is not None:
+        (
+            await wf.get_workflow(session, workflow_id)
+        ).escalate_after_failures = doc.escalate_after_failures
+        await session.flush()
     # A second entry beside update_workflow's own: the fact that this
     # edit arrived as a file, and what it did to the state set, is what
     # an operator reading the log later needs.
@@ -362,11 +395,15 @@ async def import_as_new_workflow(
                 description=s.description,
                 closes_work=s.closes_work,
                 checks_work=s.checks_work,
+                close_evidence=_evidence(s.close_evidence),
             )
             for ord_, s in enumerate(doc.states)
         ],
         transitions=[(t.from_state, t.to_state) for t in doc.transitions],
     )
+    if doc.escalate_after_failures is not None:
+        definition.escalate_after_failures = doc.escalate_after_failures
+        await session.flush()
     await audit.log(
         session,
         org_id=org_id,

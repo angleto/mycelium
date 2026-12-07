@@ -804,3 +804,44 @@ async def test_start_run_refuses_an_external_assistant_on_its_own(_fake_embedder
         run = await runtime.start_run(s, org_id=org, actor_id=user, task_id=task.id)
         _clear_llm()
         assert run.status is AgentRunStatus.succeeded
+
+
+async def test_a_run_acts_for_the_principal_fixed_at_its_start(_fake_embedder: None) -> None:
+    """A run records who it acts for when it starts: the assistant the task
+    is assigned to, or, for a task bound to no assistant, the workspace's
+    own runtime, created once (sixth verification of task b871a510). The
+    moves it makes are that principal's work, whoever the task is assigned
+    to later."""
+    from mycelium_core.models.task import ExecKind, Task
+
+    async with admin_session() as s:
+        a = await signup(s, email=_email(), password="pw-strong-123", org_name="PRINCIPAL")
+    org, user = a.org_id, a.user_id
+    script = ['{"tool": "finish", "args": {"output": "ok"}}']
+    async with tenant_session(str(org), str(user)) as s:
+        task, _ex = await _dispatched_llm_task(s, org=org, user=user)
+        assignee = task.assignee_id  # type: ignore[attr-defined]
+        _use_llm(script)
+        run = await runtime.start_run(s, org_id=org, actor_id=user, task_id=task.id)  # type: ignore[attr-defined]
+        _clear_llm()
+        assert run.principal_identity_id == assignee
+
+        # The same task, now bound to no assistant: the scheduler's ordinary
+        # dispatch of an ``llm_agent`` task (docs/adr/0028).
+        await s.execute(
+            update(Task)
+            .where(Task.id == task.id)  # type: ignore[attr-defined]
+            .values(assignee_id=None, executor_kind=ExecKind.llm_agent)
+        )
+        _use_llm(script)
+        first = await runtime.start_run(s, org_id=org, actor_id=user, task_id=task.id)  # type: ignore[attr-defined]
+        _clear_llm()
+        runtime_identity = (
+            await s.execute(
+                select(Identity.id)
+                .join(AiAssistant, AiAssistant.id == Identity.ai_assistant_id)
+                .where(AiAssistant.org_id == org, AiAssistant.is_workspace_runtime.is_(True))
+            )
+        ).scalar_one()
+        assert first.principal_identity_id == runtime_identity
+        assert first.principal_identity_id != assignee

@@ -51,6 +51,7 @@ from mycelium_core.models.task import (
 )
 from mycelium_core.models.task_handoff import HandoffStatus
 from mycelium_core.models.time_entry import TimeSource
+from mycelium_core.models.workflow import CloseEvidence
 
 # The note models live in core (ADR-0068): the note operations serve them on
 # both surfaces. Re-exported here for the routers and tests that import them.
@@ -66,6 +67,7 @@ from mycelium_core.operations.notes_views import (
 from mycelium_core.operations.notes_views import (
     TagBrief as TagBrief,
 )
+from mycelium_core.services.verifications import CheckReport, PossessionCost
 
 
 class SignupIn(BaseModel):
@@ -835,6 +837,19 @@ class TaskStateIn(BaseModel):
     # halves of the rule bite: a task somebody else holds refuses the
     # move, and moving a task you hold releases your lease.
     worker_id: uuid.UUID | None = None
+    # What a move into a closing state names beyond the check, when the
+    # state asks for it (``workflow_states.close_evidence``, migration
+    # 0060): the task this one duplicates, or the decision a person recorded
+    # that the work will not be done (``person_decisions``, migration 0063).
+    # Refused on any other move.
+    duplicate_of: uuid.UUID | None = None
+    decision_id: uuid.UUID | None = None
+    # A move out of a checking station ends a check and is recorded
+    # (migration 0061): what the checker checked and ran, and why it sent
+    # the work back. Refused on any other move.
+    report: CheckReport | None = None
+    # What the caller's own possession, which this move ends, cost it.
+    cost: PossessionCost | None = None
 
 
 class StateOut(BaseModel):
@@ -847,6 +862,9 @@ class StateOut(BaseModel):
     # A checking station: the only state a handoff into counts as up for a
     # check (migration 0030).
     checks_work: bool = False
+    # What a model names to enter it when it closes the work (migration
+    # 0060): check, duplicate_of or person_decision.
+    close_evidence: CloseEvidence = CloseEvidence.check
     is_hidden: bool = False
     description: str | None = None
 
@@ -966,6 +984,13 @@ class TaskOut(BaseModel):
     # task is unassigned. The SPA renders an IdentityBadge from this
     # without re-querying ``/identities`` per row.
     assignee_kind: str | None = None
+    # Migration 0060: who checks the work in the checking station, distinct
+    # from the assignee, who does it. NULL: any worker that did not author
+    # the round. A person here asked to check it, and a model does not close
+    # the task while they are. Handle and kind resolved at serialisation.
+    verifier_id: uuid.UUID | None = None
+    verifier_handle: str | None = None
+    verifier_kind: str | None = None
     # migration 0091: identity that created the task. The MCP layer
     # sets this to the ai_assistant when the call comes through an
     # agent token, otherwise it defaults to the user identity of
@@ -1178,6 +1203,8 @@ class WorkflowStateSpecIn(BaseModel):
     closes_work: bool | None = None
     # Omitted: not a checking station (migration 0030).
     checks_work: bool | None = None
+    # Omitted: asks for nothing beyond the check (migration 0060).
+    close_evidence: CloseEvidence | None = None
 
 
 class TransitionIn(BaseModel):
@@ -1206,6 +1233,9 @@ class WorkflowStateEditIn(BaseModel):
     # Omitted: an existing state keeps its value, a new one is not a
     # checking station (``workflow._checks_work``).
     checks_work: bool | None = None
+    # Omitted: an existing state keeps its value, a new one asks for nothing
+    # beyond the check (``workflow._close_evidence``).
+    close_evidence: CloseEvidence | None = None
 
 
 class WorkflowPatchIn(BaseModel):
@@ -1235,6 +1265,9 @@ class WorkflowDocStateIn(BaseModel):
     description: str | None = None
     closes_work: bool | None = None
     checks_work: bool | None = None
+    # A string, checked by ``workflow_io.normalize`` so an unknown value is
+    # the document's error with its code, not a shape error.
+    close_evidence: str | None = None
 
 
 class WorkflowDocTransitionIn(BaseModel):
@@ -1257,6 +1290,7 @@ class WorkflowDocIn(BaseModel):
     version: int
     name: str
     description: str | None = None
+    escalate_after_failures: int | None = None
     states: list[WorkflowDocStateIn] = Field(default_factory=list)
     transitions: list[WorkflowDocTransitionIn] = Field(default_factory=list)
 
@@ -1266,6 +1300,9 @@ class WorkflowOut(BaseModel):
     name: str
     description: str | None = None
     is_default: bool
+    # Send-backs from a checking station that return a task to a person
+    # (docs/adr/0104).
+    escalate_after_failures: int = 3
     version: int
 
 
@@ -1523,6 +1560,10 @@ class WorkerOpenIn(BaseModel):
     # The key an agent host's session was opened with (docs/adr/0078): the
     # worker joins that session. Membership only, never authority.
     join_key: str | None = Field(default=None, max_length=128)
+    # The model the session runs on and its provider, as it declares them
+    # (migration 0061): recorded with each check it makes.
+    model: str | None = Field(default=None, max_length=128)
+    provider: str | None = Field(default=None, max_length=64)
 
 
 class WorkerOut(BaseModel):
@@ -1532,6 +1573,8 @@ class WorkerOut(BaseModel):
     last_seen_at: datetime.datetime | None
     closed_at: datetime.datetime | None
     session_id: uuid.UUID | None = None
+    model: str | None = None
+    provider: str | None = None
 
 
 class WorkerClosedOut(BaseModel):
@@ -1565,19 +1608,19 @@ class LeasePullIn(BaseModel):
     ttl_seconds: int | None = None
     transition_to: uuid.UUID | None = None
     tag_id: uuid.UUID | None = None
-    # The checking station's rule: skip what this worker handed off
-    # itself. ON by default. It keys on the worker id, so distinct
-    # workers are enough; what would break it is callers that omit
-    # ``worker_id`` and fall back to the credential, and one credential
-    # per agent closes that. Turn it off deliberately to re-check your
-    # own work.
+    # The checking station's rule: pulling from a station, skip what this
+    # worker authored in the task's current round (``round_author``). ON by
+    # default. It keys on the worker id, so distinct workers are enough.
     exclude_own_handoffs: bool = True
 
 
 class LeaseOut(BaseModel):
     id: uuid.UUID
     task_id: uuid.UUID
-    state_id: uuid.UUID
+    # None when the state was deleted after the possession ended (a
+    # person's edit of the workflow): the lease stays on record as spend
+    # and as a take (migration 0063).
+    state_id: uuid.UUID | None
     holder_worker_id: uuid.UUID | None
     # The holder's NAME, resolved server-side: the worker's own label, or
     # its id when it gave none, or the user's handle for a lease nobody

@@ -245,10 +245,12 @@ async def list_assistants(
 ) -> list[AiAssistant]:
     """Per-user listing (RLS already scopes to the workspace; here we
     additionally filter to the actor's own assistants — the UI never
-    shows another user's secrets even within the workspace)."""
+    shows another user's secrets even within the workspace). The workspace
+    runtime is not one of them: it is the server's, with no secret, no
+    scope and no task (``identities.refuse_workspace_runtime``)."""
     result = await session.execute(
         select(AiAssistant)
-        .where(AiAssistant.user_id == user_id)
+        .where(AiAssistant.user_id == user_id, AiAssistant.is_workspace_runtime.is_(False))
         .order_by(AiAssistant.created_at.desc())
     )
     return list(result.scalars().all())
@@ -300,6 +302,7 @@ async def update_assistant(
     )
     await _require_mint_role(session, org_id, actor_id, current.scope_list())
     if scope is not None:
+        await identities.refuse_workspace_runtime(session, assistant_id=current.id)
         await _require_mint_role(session, org_id, actor_id, _validate_scope(scope))
     values: dict[str, Any] = {}
     if label is not None:
@@ -350,7 +353,13 @@ async def delete_assistant(
 
     Same threshold as minting, deliberately: a person who may create a
     credential must be able to destroy it. The opposite pairing -- mint
-    without revoke -- is how a lost browser stays connected."""
+    without revoke -- is how a lost browser stays connected.
+
+    The workspace's runtime is refused: it is the server's, the principal of
+    every run of a task bound to no assistant, and deleting it would leave
+    those runs' moves pointing at nobody (eighth verification of task
+    b871a510)."""
+    await identities.refuse_workspace_runtime(session, assistant_id=assistant_id)
     row = await get_assistant(session, org_id=org_id, user_id=actor_id, assistant_id=assistant_id)
     await _require_mint_role(session, org_id, actor_id, row.scope_list())
     await session.delete(row)
@@ -381,6 +390,7 @@ async def rotate_secret(
     the one it replaces: a rotation is a new secret for the same
     credential, never a change to what that credential reaches."""
     row = await get_assistant(session, org_id=org_id, user_id=actor_id, assistant_id=assistant_id)
+    await identities.refuse_workspace_runtime(session, assistant_id=row.id)
     await _require_mint_role(session, org_id, actor_id, row.scope_list())
     binding = await _binding_of(session, assistant_id=row.id)
     # Mint the new one first so a store failure on the old revoke

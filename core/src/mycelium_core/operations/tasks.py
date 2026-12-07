@@ -1,10 +1,14 @@
-"""The task operations on the registry (ADR-0068): pins and the work digest.
+"""The task operations on the registry (ADR-0068): pins, the verifier and
+the work digest.
 
 A pin is a person keeping a task at hand (migration 0027). The pinned list
 itself is not an operation of its own: it is the task list with
 ``pinned=true``, so a pinned task is drawn from the same row every other
 list draws, and the filter is one more narrowing of a query that already
 exists on both surfaces.
+
+The verifier is who checks a task's work in a checking station, distinct
+from its assignee (migration 0060, docs/adr/0102).
 
 The work digest is what happened on a client's or project's tasks in a
 window (``services/work_digest``), the material of a progress report.
@@ -20,6 +24,7 @@ from pydantic import AwareDatetime, BaseModel, Field, model_validator
 
 from mycelium_core.operations import Kind, OpCtx, operation
 from mycelium_core.services import task_pins as pins_svc
+from mycelium_core.services import tasks as tasks_svc
 from mycelium_core.services import work_digest as digest_svc
 
 TASKS = "tasks"
@@ -67,6 +72,70 @@ async def unpin(ctx: OpCtx, p: TaskPinIn) -> TaskPinOut:
     task, closed or in the bin, so a pin can always be removed."""
     await pins_svc.unpin(ctx.session, org_id=ctx.org_id, user_id=ctx.actor_id, task_id=p.task_id)
     return TaskPinOut(task_id=p.task_id, pinned=False)
+
+
+class TaskVerifierIn(BaseModel):
+    task_id: uuid.UUID = Field(description="The task whose verifier is set.")
+    expected_version: int = Field(description="The task's version as last read.")
+    verifier_id: uuid.UUID | None = Field(
+        default=None,
+        description="An identity id, or a member's user id. Leave out, with "
+        "verifier_handle, to name nobody.",
+    )
+    verifier_handle: str | None = Field(
+        default=None,
+        description="A handle (angelo, @angelo) or a member's login email, instead of verifier_id.",
+    )
+
+    @model_validator(mode="after")
+    def _one(self) -> Self:
+        if self.verifier_id is not None and self.verifier_handle:
+            raise ValueError("name the verifier by verifier_id or by verifier_handle, not both")
+        return self
+
+
+class TaskVerifierOut(BaseModel):
+    task_id: uuid.UUID
+    version: int
+    verifier_id: uuid.UUID | None = None
+    verifier_handle: str | None = None
+    verifier_kind: str | None = None
+
+
+@operation(
+    "tasks.set_verifier",
+    domain=TASKS,
+    kind=Kind.WRITE,
+    access="tasks:write",
+    params=TaskVerifierIn,
+    result=TaskVerifierOut,
+)
+async def set_verifier(ctx: OpCtx, p: TaskVerifierIn) -> TaskVerifierOut:
+    """Name who checks this task's work when it reaches the checking station
+    (verify), or nobody. Not the assignee, who does the work.
+
+    With nobody named, any worker that did not author the work of this round
+    checks it and closes it. A person named here asked to check it
+    themselves: an agent does not close the task while they are. Name a
+    person only when the person asks for it, and write on the task that they
+    did. Only a person removes or replaces a person named here
+    (task.verifier_person_only)."""
+    version, ident = await tasks_svc.set_verifier(
+        ctx.session,
+        org_id=ctx.org_id,
+        actor_id=ctx.actor_id,
+        task_id=p.task_id,
+        expected_version=p.expected_version,
+        verifier_id=p.verifier_id,
+        verifier_handle=p.verifier_handle,
+    )
+    return TaskVerifierOut(
+        task_id=p.task_id,
+        version=version,
+        verifier_id=ident.id if ident is not None else None,
+        verifier_handle=ident.handle if ident is not None else None,
+        verifier_kind=str(ident.kind.value) if ident is not None else None,
+    )
 
 
 class WorkDigestIn(BaseModel):

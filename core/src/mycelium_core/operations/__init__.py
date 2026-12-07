@@ -79,6 +79,8 @@ DOMAINS: frozenset[str] = frozenset(
 #: check needs before it can say what is unbound.
 OPERATION_MODULES: tuple[str, ...] = (
     "mycelium_core.operations.connections",
+    "mycelium_core.operations.escalation",
+    "mycelium_core.operations.person_decisions",
     "mycelium_core.operations.garden",
     "mycelium_core.operations.kg",
     "mycelium_core.operations.notes",
@@ -86,6 +88,7 @@ OPERATION_MODULES: tuple[str, ...] = (
     "mycelium_core.operations.proposals",
     "mycelium_core.operations.sessions",
     "mycelium_core.operations.tasks",
+    "mycelium_core.operations.verification",
 )
 
 

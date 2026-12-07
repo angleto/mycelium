@@ -78,6 +78,7 @@ from mycelium_core.models.email import (
     EmailResponderJob,
 )
 from mycelium_core.models.entity_revision import EntityRevision
+from mycelium_core.models.escalation import EscalationReason, TaskEscalation
 from mycelium_core.models.event_outbox import EventOutbox
 from mycelium_core.models.executor import Executor, ExecutorKind
 from mycelium_core.models.garden_graph_snapshot import GardenGraphSnapshot
@@ -164,6 +165,11 @@ from mycelium_core.models.payment_connector import (
     PaymentWebhookDelivery,
 )
 from mycelium_core.models.payment_connector_refusal import PaymentConnectorRefusalBucket
+from mycelium_core.models.person_decision import (
+    DecisionKind,
+    PersonDecision,
+    PersonDecisionTask,
+)
 from mycelium_core.models.precomputed_suggestion import PrecomputedSuggestion
 from mycelium_core.models.project_profile import ProjectProfile
 from mycelium_core.models.proposal_check import ProposalCheck
@@ -193,6 +199,7 @@ from mycelium_core.models.task_collaborator import TaskCollaborator
 from mycelium_core.models.task_handoff import HandoffStatus, TaskHandoff
 from mycelium_core.models.task_index_pointer import TaskIndexPointer
 from mycelium_core.models.task_lease import LeaseRelease, TaskLease
+from mycelium_core.models.task_move import TaskMove
 from mycelium_core.models.task_participant import TaskParticipant
 from mycelium_core.models.task_pin import TaskPin
 from mycelium_core.models.task_relation import TaskRelation
@@ -200,6 +207,11 @@ from mycelium_core.models.task_tag import TaskTag
 from mycelium_core.models.telegram import TelegramLink, TelegramLinkCode, TelegramUpdate
 from mycelium_core.models.time_entry import TimeEntry, TimeSource
 from mycelium_core.models.user import User
+from mycelium_core.models.verification import (
+    FailureCause,
+    Verification,
+    VerificationOutcome,
+)
 from mycelium_core.models.webhook import WebhookDelivery, WebhookEndpoint
 from mycelium_core.models.workflow import (
     WorkflowDefinition,
@@ -257,6 +269,7 @@ __all__ = [
     "ConstraintKind",
     "CostBasis",
     "CreditLedger",
+    "DecisionKind",
     "DefaultRateCard",
     "DelegatedDecision",
     "DependencyType",
@@ -273,10 +286,12 @@ __all__ = [
     "EmailVerificationToken",
     "EmbedderProviderKind",
     "EntityRevision",
+    "EscalationReason",
     "EventOutbox",
     "ExecKind",
     "Executor",
     "ExecutorKind",
+    "FailureCause",
     "GardenGraphSnapshot",
     "GardenHealthDaily",
     "GoogleCalendarStatus",
@@ -348,6 +363,8 @@ __all__ = [
     "PaymentObjectLink",
     "PaymentStatus",
     "PaymentWebhookDelivery",
+    "PersonDecision",
+    "PersonDecisionTask",
     "PrecomputedSuggestion",
     "ProjectProfile",
     "ProposalCheck",
@@ -378,9 +395,11 @@ __all__ = [
     "TaskChecklistItem",
     "TaskCollaborator",
     "TaskDependency",
+    "TaskEscalation",
     "TaskHandoff",
     "TaskIndexPointer",
     "TaskLease",
+    "TaskMove",
     "TaskParticipant",
     "TaskPin",
     "TaskRecurrence",
@@ -396,6 +415,8 @@ __all__ = [
     "UsageRecord",
     "User",
     "UserCalendar",
+    "Verification",
+    "VerificationOutcome",
     "Wallet",
     "WebhookDelivery",
     "WebhookEndpoint",

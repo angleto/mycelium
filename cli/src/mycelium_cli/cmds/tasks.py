@@ -181,6 +181,13 @@ def show(
         f"id: {task['id']}  pri: {task['priority']}  ver: {task['version']}"
         f"  assignee: {task.get('assignee_handle') or '-'}"
     )
+    if task.get("verifier_id"):
+        # Who checks the work in the checking station; a person here asked
+        # to, and an agent does not close the task while they are.
+        out().print(
+            f"verifier: {task.get('verifier_handle') or task['verifier_id']}"
+            f"  ({task.get('verifier_kind') or '?'})"
+        )
     if task.get("due_date"):
         out().print(f"due: {task['due_date']}")
     if task.get("start_at"):
@@ -377,6 +384,50 @@ _WORKER_OPTION = typer.Option(
     "-w",
     help=f"The worker to move it as. Default: ${worker_cmd.ENV_VAR} (mycelium worker open).",
 )
+# What a checker reports with the move that ends its check (docs/adr/0103),
+# and what its possession of the task cost it.
+_SHA_OPTION = typer.Option(None, "--sha", help="The commit checked.")
+_RAN_OPTION = typer.Option(
+    None,
+    "--ran",
+    help="An acceptance command run, as EXIT:COMMAND (0:make test). Repeat it, in order.",
+)
+_CAUSE_OPTION = typer.Option(
+    None,
+    "--cause",
+    help="Why the check failed, sending the work back: spec, implementation, gate or tool. "
+    "Required of an agent sending work back from the checking station.",
+)
+_TOKENS_OPTION = typer.Option(None, "--tokens", min=0, help="Tokens this possession cost.")
+_CREDITS_OPTION = typer.Option(None, "--credits", min=0.0, help="Credits it cost.")
+
+
+def _check_report(
+    sha: str | None, ran: list[str] | None, cause: str | None, proposal: str | None = None
+) -> dict[str, Any] | None:
+    """The report of a check from the options, or None when none was given.
+    The shape is the server's to check; only EXIT:COMMAND is parsed here."""
+    commands: list[dict[str, Any]] = []
+    for item in ran or []:
+        code, sep, command = item.partition(":")
+        try:
+            exit_code = int(code)
+        except ValueError:
+            exit_code = None
+        if not sep or exit_code is None or not command.strip():
+            raise CLIError(f"--ran takes EXIT:COMMAND, as 0:make test; got {item!r}.")
+        commands.append({"command": command.strip(), "exit_code": exit_code})
+    report: dict[str, Any] = {
+        k: v for k, v in (("sha", sha), ("cause", cause), ("proposal", proposal)) if v is not None
+    }
+    if commands:
+        report["commands"] = commands
+    return report or None
+
+
+def _cost(tokens: int | None, credits: float | None) -> dict[str, Any] | None:
+    cost = {k: v for k, v in (("tokens", tokens), ("credits", credits)) if v is not None}
+    return cost or None
 
 
 @app.command()
@@ -385,12 +436,24 @@ def done(
         ..., autocompletion=complete_task_id, help="Task to mark as done."
     ),
     worker: str | None = _WORKER_OPTION,
+    sha: str | None = _SHA_OPTION,
+    ran: list[str] | None = _RAN_OPTION,
+    tokens: int | None = _TOKENS_OPTION,
+    credits: float | None = _CREDITS_OPTION,
 ) -> None:
     """Transition the task to the 'done' state.
 
-    The CLI moves as an agent, so it closes only work another worker
-    handed it to check; its own work goes to 'verify'."""
-    _transition(task_id, target_name="done", worker=worker)
+    The CLI moves as an agent, so it closes only from a checking station,
+    work it did not author in this round, on a task with no person as
+    verifier; its own work goes to 'verify'. The close is recorded as a
+    check, with ``--sha`` and each ``--ran``."""
+    _transition(
+        task_id,
+        target_name="done",
+        worker=worker,
+        report=_check_report(sha, ran, None),
+        cost=_cost(tokens, credits),
+    )
 
 
 @app.command()
@@ -409,9 +472,134 @@ def to(
     task_id: str = typer.Argument(..., autocompletion=complete_task_id),
     state: str = typer.Argument(..., help="Target state name."),
     worker: str | None = _WORKER_OPTION,
+    duplicate_of: str | None = typer.Option(
+        None,
+        "--duplicate-of",
+        autocompletion=complete_task_id,
+        help="The task this one duplicates, when the state asks for it (duplicated).",
+    ),
+    decision: str | None = typer.Option(
+        None,
+        "--decision",
+        help="The id of the decision a person recorded that the work will not be "
+        "done (mycelium task decide wontfix), when the state asks for it (wontfix).",
+    ),
+    sha: str | None = _SHA_OPTION,
+    ran: list[str] | None = _RAN_OPTION,
+    cause: str | None = _CAUSE_OPTION,
+    proposal: str | None = typer.Option(
+        None,
+        "--proposal",
+        help="What you propose a person decide, when this send-back returns the task to a "
+        "person: the one that reaches the workflow's threshold, or one with cause spec.",
+    ),
+    tokens: int | None = _TOKENS_OPTION,
+    credits: float | None = _CREDITS_OPTION,
 ) -> None:
-    """Generic transition: ``mycelium task to <id> in_progress``."""
-    _transition(task_id, target_name=state, worker=worker)
+    """Generic transition: ``mycelium task to <id> in_progress``.
+
+    Closing from the checking station as its checker, a state may ask for
+    more than the check: ``--duplicate-of`` names the task this one
+    duplicates, ``--decision`` the decision a person recorded.
+
+    Leaving the checking station ends a check, which is recorded: ``--sha``
+    the commit checked, ``--ran`` each acceptance command with its exit
+    code, and, sending the work back, ``--cause``. ``--tokens`` and
+    ``--credits`` are what holding the task cost."""
+    _transition(
+        task_id,
+        target_name=state,
+        worker=worker,
+        duplicate_of=duplicate_of,
+        decision=decision,
+        report=_check_report(sha, ran, cause, proposal),
+        cost=_cost(tokens, credits),
+    )
+
+
+@app.command()
+def verifier(
+    task_id: str = typer.Argument(..., autocompletion=complete_task_id),
+    who: str | None = typer.Argument(
+        None, help="A handle (angelo, @angelo) or a member's email. Omit with --clear."
+    ),
+    clear: bool = typer.Option(False, "--clear", help="Name nobody as the verifier."),
+) -> None:
+    """Name who checks this task's work in the checking station, or nobody.
+
+    Not the assignee, who does the work. A person named here asked to check
+    it themselves, and an agent does not close the task while they are.
+    The CLI's token is an agent's: it can name a person, and only a
+    person's session (``mycelium auth unlock``) removes or replaces one."""
+    if (who is None) == (not clear):
+        raise CLIError("name a verifier or pass --clear, not both and not neither.")
+    with client() as c:
+        full = _resolve_task(c, task_id)
+        task = get_json(c.get(f"/tasks/{full}"))
+        body: dict[str, Any] = {"task_id": full, "expected_version": task["version"]}
+        if who is not None:
+            body["verifier_handle"] = who
+        got = get_json(c.post("/tasks/verifier", json=body))
+    if json_mode():
+        emit_json(got)
+        return
+    name = got.get("verifier_handle")
+    success(f"task {short_id(full)} verifier: [bold]{name or '-'}[/bold]")
+
+
+@app.command()
+def checks(task_id: str = typer.Argument(..., autocompletion=complete_task_id)) -> None:
+    """The checks of a task, oldest first: who checked it and with which
+    model, the outcome, the commit, the commands with their exit codes, why
+    a failed one failed, and whether the work it closed was reopened."""
+    with client() as c:
+        full = _resolve_task(c, task_id)
+        rows = get_json(c.get("/tasks/checks", params={"task_id": full}))
+    if json_mode():
+        emit_json(rows)
+        return
+    if not rows:
+        info("no checks recorded.")
+        return
+    for r in rows:
+        who = r.get("model") or r["checker_class"]
+        line = f"{r['recorded_at'][:16]}  round {r['work_round']}  {r['outcome']:<10}  {who}"
+        if r.get("cause"):
+            line += f"  cause: {r['cause']}"
+        if r.get("sha"):
+            line += f"  sha: {r['sha'][:12]}"
+        if r.get("reopened_at"):
+            line += f"  reopened {r['reopened_at'][:16]}"
+        out().print(line)
+        for cmd in r.get("commands") or []:
+            out().print(f"    [{cmd['exit_code']}] {cmd['command']}")
+
+
+@app.command()
+def escapes(
+    since: str | None = typer.Option(
+        None, "--since", help="Count checks recorded from this instant on (ISO-8601 with offset)."
+    ),
+) -> None:
+    """How many defects escape the check, per configuration: of the work each
+    configuration closed, the share reopened afterwards."""
+    with client() as c:
+        rows = get_json(
+            c.get("/tasks/escape-rates", params={"since": since} if since is not None else None)
+        )
+    if json_mode():
+        emit_json(rows)
+        return
+    if not rows:
+        info("no closed checks recorded.")
+        return
+    for r in rows:
+        same = {True: "same model", False: "other model", None: "undeclared"}[r.get("same_model")]
+        rate = f"{r['rate']:.1%}" if r.get("rate") is not None else "-"
+        out().print(
+            f"{r['checker_class']:<7} {r.get('model') or '-':<24} {same:<12} "
+            f"closed {r['closed']:>4}  reopened {r['reopened']:>4}  rate {rate}"
+        )
 
 
 @app.command()
@@ -830,7 +1018,16 @@ def _render_full_graph(graph_data: dict[str, Any]) -> None:
 # --- internals -------------------------------------------------------
 
 
-def _transition(task_id: str, *, target_name: str, worker: str | None) -> None:
+def _transition(
+    task_id: str,
+    *,
+    target_name: str,
+    worker: str | None,
+    duplicate_of: str | None = None,
+    decision: str | None = None,
+    report: dict[str, Any] | None = None,
+    cost: dict[str, Any] | None = None,
+) -> None:
     """Move a task as this shell's worker, taking it first if needed.
 
     The server refuses a move by an agent credential that does not hold
@@ -852,6 +1049,13 @@ def _transition(task_id: str, *, target_name: str, worker: str | None) -> None:
         task = get_json(c.get(f"/tasks/{full}"))
         states = get_json(c.get(f"/tasks/{full}/states"))
         target = next((s for s in states if str(s.get("name")) == target_name), None)
+        # Resolved before anything is taken, so a wrong id is refused with the
+        # task still free.
+        evidence: dict[str, str] = {}
+        if duplicate_of is not None:
+            evidence["duplicate_of"] = _resolve_task(c, duplicate_of)
+        if decision is not None:
+            evidence["decision_id"] = decision
         if target is None:
             available = ", ".join(str(s.get("name")) for s in states)
             raise CLIError(f"no reachable state '{target_name}'. Available: {available}")
@@ -883,6 +1087,9 @@ def _transition(task_id: str, *, target_name: str, worker: str | None) -> None:
                         "state_id": target["id"],
                         "expected_version": task["version"],
                         "worker_id": worker_id,
+                        **evidence,
+                        **({"report": report} if report is not None else {}),
+                        **({"cost": cost} if cost is not None else {}),
                     },
                 )
             )
@@ -964,3 +1171,187 @@ def _parse_due(spec: str | None) -> dt.date | None:
 
 def _truncate(s: str, n: int) -> str:
     return s if len(s) <= n else s[: n - 1] + "…"
+
+
+# ----- a task returned to a person as a decision (docs/adr/0104) ----------
+
+
+@app.command()
+def escalation(task_id: str = typer.Argument(..., autocompletion=complete_task_id)) -> None:
+    """Whether the task waits for a person's decision, and why: its
+    escalations with the proposal and the resolution, the send-backs counted
+    against the workflow's threshold, and the budget against what it spent."""
+    with client() as c:
+        full = _resolve_task(c, task_id)
+        st = get_json(c.get("/tasks/escalations", params={"task_id": full}))
+    if json_mode():
+        emit_json(st)
+        return
+    out().print(
+        f"{'waiting for a person' if st['waiting'] else 'not waiting'}; "
+        f"send-backs {st['failures']} of {st['threshold']}"
+    )
+    if st.get("round_is_a_persons"):
+        out().print("  in a round only a person may close")
+    budget, spent = st["budget"], st["spent"]
+    for key in ("tokens", "credits", "seconds"):
+        if budget.get(key) is not None:
+            out().print(f"  {key}: {spent.get(key)} of {budget[key]}")
+    for e in st["escalations"]:
+        state = f"resolved: {e['resolution']}" if e.get("resolved_at") else "open"
+        out().print(f"{e['raised_at'][:16]}  {e['reason']:<7} {state}")
+        if e.get("proposal"):
+            out().print(f"    proposal: {e['proposal']}")
+
+
+@app.command()
+def waiting(
+    limit: int = typer.Option(100, "--limit", min=1, max=500, help="At most this many."),
+    cursor: str | None = typer.Option(
+        None, "--cursor", help="The next page: the cursor the previous one printed."
+    ),
+) -> None:
+    """Every task waiting for a person, oldest first: an escalation open on
+    it, or a round only a person may close (in any state but one that
+    closes the work)."""
+    params: dict[str, Any] = {"limit": limit}
+    if cursor is not None:
+        params["cursor"] = cursor
+    with client() as c:
+        got = get_json(c.get("/tasks/waiting-for-person", params=params))
+    if json_mode():
+        emit_json(got)
+        return
+    if not got["tasks"]:
+        info("nothing waits for a person.")
+        return
+    for t in got["tasks"]:
+        why = list(t["reasons"])
+        if t["round_is_a_persons"]:
+            why.append("round is a person's to close")
+        archived = " (archived)" if t["is_archived"] else ""
+        out().print(f"{short_id(t['task_id'])}  {_truncate(t['title'], 60)}{archived}")
+        out().print(f"    {', '.join(why)}")
+    info(f"{len(got['tasks'])} of {got['total']} waiting.")
+    if got.get("next_cursor"):
+        info(f"more: mycelium task waiting --cursor {got['next_cursor']}")
+
+
+@app.command()
+def decide(
+    kind: str = typer.Argument(..., help="wontfix: the tasks are not to be done."),
+    task_ids: list[str] = typer.Argument(..., autocompletion=complete_task_id),
+    message: str = typer.Option(..., "-m", "--message", help="Why: the reason recorded."),
+) -> None:
+    """Record your decision about these tasks, with the reason: wontfix, they
+    are not to be done. An agent checking one of them may then close it as
+    wontfix, citing the decision. A person's act: from an unlocked terminal
+    (mycelium auth unlock), not with an agent token."""
+    with client() as c:
+        full = [_resolve_task(c, t) for t in task_ids]
+        got = get_json(
+            c.post("/tasks/decisions", json={"kind": kind, "task_ids": full, "reason": message})
+        )
+    if json_mode():
+        emit_json(got)
+        return
+    success(f"decision {got['id']} ({kind}) on {len(full)} task(s).")
+
+
+@app.command()
+def decisions(task_id: str = typer.Argument(..., autocompletion=complete_task_id)) -> None:
+    """The decisions a person recorded about the task, newest first: the id
+    an agent cites (``--decision``) to close it as wontfix."""
+    with client() as c:
+        full = _resolve_task(c, task_id)
+        got = get_json(c.get("/tasks/decisions", params={"task_id": full}))
+    if json_mode():
+        emit_json(got)
+        return
+    if not got["decisions"]:
+        info("no decision recorded about this task.")
+        return
+    for d in got["decisions"]:
+        revoked = f"  revoked {d['revoked_at'][:16]}" if d.get("revoked_at") else ""
+        out().print(f"{d['created_at'][:16]}  {d['kind']:<8} {d['id']}{revoked}")
+        out().print(f"    {d['reason']}")
+
+
+@app.command("revoke-decision")
+def revoke_decision(decision_id: str = typer.Argument(..., help="The decision's id.")) -> None:
+    """Withdraw a decision: from now on no agent closes a task citing it.
+    Once, and not undone. A person's act: from an unlocked terminal
+    (mycelium auth unlock), not with an agent token."""
+    with client() as c:
+        got = get_json(c.post("/tasks/decisions/revoke", json={"decision_id": decision_id}))
+    if json_mode():
+        emit_json(got)
+        return
+    success(f"decision {got['id']} revoked.")
+
+
+@app.command()
+def escalate(
+    task_id: str = typer.Argument(..., autocompletion=complete_task_id),
+    reason: str = typer.Argument(..., help="scope (cut, split or drop it) or spec."),
+    proposal: str = typer.Option(..., "--proposal", help="What you propose the person decide."),
+    worker: str | None = _WORKER_OPTION,
+) -> None:
+    """Send a task back to a person as a decision, with a proposal, instead
+    of cutting, splitting or dropping it yourself, or when its acceptance is
+    ambiguous. Your hold on it ends; no agent takes it until a person
+    resolves it."""
+    raw_worker = worker_cmd.current_worker(worker)
+    worker_id = worker_cmd.parse_worker(raw_worker) if raw_worker is not None else None
+    with client() as c:
+        full = _resolve_task(c, task_id)
+        body: dict[str, Any] = {"task_id": full, "reason": reason, "proposal": proposal}
+        if worker_id is not None:
+            body["worker_id"] = worker_id
+        get_json(c.post("/tasks/escalate", json=body))
+    success(f"{short_id(full)} waits for a person's decision.")
+
+
+@app.command()
+def resolve(
+    task_id: str = typer.Argument(..., autocompletion=complete_task_id),
+    resolution: str = typer.Argument(..., help="What you decided."),
+    reason: str | None = typer.Option(
+        None,
+        "--reason",
+        help="The reason decided (rounds, budget, spec, scope); needed when several are open.",
+    ),
+) -> None:
+    """Decide on one reason a task waits for a person; the others stay open.
+    A person's act: from an unlocked terminal (mycelium auth unlock), not
+    with an agent token."""
+    with client() as c:
+        full = _resolve_task(c, task_id)
+        body: dict[str, Any] = {"task_id": full, "resolution": resolution}
+        if reason is not None:
+            body["reason"] = reason
+        get_json(c.post("/tasks/escalation/resolve", json=body))
+    success(f"{short_id(full)} resolved.")
+
+
+@app.command()
+def budget(
+    task_id: str = typer.Argument(..., autocompletion=complete_task_id),
+    tokens: int | None = typer.Option(None, "--tokens", min=0, help="Model tokens."),
+    credits: float | None = typer.Option(None, "--credits", min=0.0, help="Credits."),
+    seconds: int | None = typer.Option(None, "--seconds", min=0, help="Seconds held."),
+) -> None:
+    """Set what the task may cost before it comes back to a person; every
+    limit not given is cleared. A person's act, from an unlocked terminal."""
+    with client() as c:
+        full = _resolve_task(c, task_id)
+        got = get_json(
+            c.post(
+                "/tasks/budget",
+                json={"task_id": full, "tokens": tokens, "credits": credits, "seconds": seconds},
+            )
+        )
+    if json_mode():
+        emit_json(got)
+        return
+    success(f"{short_id(full)} budget: {got}")

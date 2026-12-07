@@ -24,6 +24,8 @@ import { ConnectionsPanel } from '../components/ConnectionsPanel'
 import { WrittenBacklinksPanel } from '../components/WrittenBacklinksPanel'
 import { RevisionsPanel } from '../components/RevisionsPanel'
 import { TaskTimer } from '../components/TaskTimer'
+import { TaskChecks } from '../components/TaskChecks'
+import { TaskDecisions, TaskEscalation } from '../components/TaskEscalation'
 import { CopyIdButton } from '../components/CopyIdButton'
 import { FocusHereButton } from '../components/FocusHereButton'
 import { PinButton } from '../components/PinButton'
@@ -519,6 +521,30 @@ export function TaskDetailRoute({
         setTask(data)
       },
     )
+    autosaveChain.current = run.catch(() => undefined)
+    return run
+  }
+
+  // The verifier is its own operation, not a field of the task's PATCH:
+  // only a person removes a person named there (``tasks.set_verifier``).
+  // Queued on the autosave chain so it is sent with the freshest version.
+  async function saveVerifier(handle: string | null) {
+    if (!task) return
+    const run = (autosaveChain.current ?? Promise.resolve()).then(async () => {
+      setErr(null)
+      const v = latestVersion.current ?? task.version
+      const { error, response } = await api.POST('/tasks/verifier', {
+        params: { header: workspaceHeader() },
+        body: {
+          task_id: id,
+          expected_version: v,
+          ...(handle ? { verifier_handle: handle } : {}),
+        },
+      })
+      if (response.status === 409) setErr(t('tasks.conflict'))
+      else if (error) setErr(errMessage(error))
+      await reload()
+    })
     autosaveChain.current = run.catch(() => undefined)
     return run
   }
@@ -1284,6 +1310,18 @@ export function TaskDetailRoute({
             onChange={(next) => void autosave({ assignee_handle: next ?? '' })}
           />
         </fieldset>
+        <fieldset className="taskdetail__verifier">
+          <legend>{t('verifierPicker.label')}</legend>
+          <p className="hint">{t('verifierPicker.hint')}</p>
+          <AssigneePicker
+            value={task.verifier_handle ?? null}
+            onChange={(next) => void saveVerifier(next)}
+            labels={{
+              none: t('verifierPicker.none'),
+              clear: t('verifierPicker.clear'),
+            }}
+          />
+        </fieldset>
         <fieldset className="taskdetail__owner">
           <legend>{t('tasks.ownerLabel')}</legend>
           <p className="hint">{t('tasks.ownerHint')}</p>
@@ -1481,6 +1519,11 @@ export function TaskDetailRoute({
           </button>
         </div>
       </section>
+
+      <TaskEscalation taskId={id} version={task.version} onChanged={() => void reload()} />
+      <TaskDecisions taskId={id} onChanged={() => void reload()} />
+
+      <TaskChecks taskId={id} version={task.version} />
 
       <h2>{t('coord.title')}</h2>
       <CoordinationPanel

@@ -30,8 +30,9 @@ from __future__ import annotations
 import datetime as dt
 import enum
 import uuid
+from decimal import Decimal
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, Text, text
+from sqlalchemy import BigInteger, DateTime, ForeignKey, Integer, Numeric, Text, text
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -100,8 +101,12 @@ class TaskLease(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base)
         ForeignKey("agent_workers.id", ondelete="SET NULL"),
         nullable=True,
     )
-    holder_user_id: Mapped[uuid.UUID] = mapped_column(
-        PG_UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    # SET NULL, not CASCADE, here and on ``state_id``: a lease is spend the
+    # budget is read from and a take a round's authors are read from, and
+    # neither goes with the delete of a user or of a state no task is in
+    # (migration 0063, eleventh verification).
+    holder_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
     holder_identity_id: Mapped[uuid.UUID | None] = mapped_column(
         PG_UUID(as_uuid=True),
@@ -113,10 +118,10 @@ class TaskLease(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base)
     holder_token_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
 
     # The state the possession was taken for. Leaving it ends the lease.
-    state_id: Mapped[uuid.UUID] = mapped_column(
+    state_id: Mapped[uuid.UUID | None] = mapped_column(
         PG_UUID(as_uuid=True),
-        ForeignKey("workflow_states.id", ondelete="CASCADE"),
-        nullable=False,
+        ForeignKey("workflow_states.id", ondelete="SET NULL"),
+        nullable=True,
     )
 
     acquired_at: Mapped[dt.datetime] = mapped_column(
@@ -131,6 +136,25 @@ class TaskLease(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base)
     # carries an old fence and is refused, instead of writing over
     # whoever holds the task now.
     fence: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=text("1"))
+
+    # The task's ``work_round`` when the possession was taken (migration
+    # 0060). The close guard counts a holder as an author of the work only
+    # in the round the task is in now: work held before the task was last
+    # reopened was closed once, and is not the work being checked.
+    work_round: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    # Whether the state it was taken for was a checking station when it was
+    # taken (migration 0060). Holding a task outside a station is authoring
+    # its work, holding it in one is checking it; read as it was, so a state
+    # flagged as a station later does not turn work into a check.
+    in_station: Mapped[bool] = mapped_column(nullable=False, server_default=text("false"))
+
+    # What the holder says the possession cost it, reported on the move or
+    # the release that ends it (migration 0061): tokens, and credits where
+    # its provider bills in them. NULL: not reported. The time is not here
+    # because the server has it (``acquired_at`` to ``released_at``). Read
+    # by the record of a verification and by the task's budget.
+    cost_tokens: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    cost_credits: Mapped[Decimal | None] = mapped_column(Numeric(14, 4), nullable=True)
 
     def is_live(self, now: dt.datetime) -> bool:
         """Live to a CALLER: unreleased and not past its deadline.

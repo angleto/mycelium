@@ -81,6 +81,16 @@ class AgentWorker(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Bas
 
     label: Mapped[str | None] = mapped_column(String(128), nullable=True)
 
+    # The model and its provider the session runs on, as the session said
+    # when it opened (migration 0061): "claude-opus-5-5", "anthropic". The
+    # record of a verification copies them, so that how many defects escape
+    # a check can be read per model that made it (``services.verifications``).
+    # Declared, not proven: the server cannot see what answers behind a
+    # credential, and a session that names no model is counted apart, never
+    # guessed. Written once, like the rest of the provenance.
+    model: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    provider: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
     # The session this worker works in, when it joined one with the key the
     # session was opened with (docs/adr/0078). Membership only: it changes
     # nothing about what the worker may do, and a worker opened outside any

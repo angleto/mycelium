@@ -275,7 +275,8 @@ async def test_a_refused_close_tells_the_person_why() -> None:
         turn_key=uuid.uuid4().hex,
         provider=_ScriptLLM(steps),
     )
-    assert "refused" in reply and "check by another worker" in reply
+    # The reason the close guard gives (docs/adr/0102), not a missing arc.
+    assert "refused" in reply and "only as its checker" in reply
     assert "current state" not in reply
 
 

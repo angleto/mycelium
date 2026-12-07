@@ -486,6 +486,17 @@ async def start_run(
     if isinstance(resolved, LocalLLM):
         raise DomainError(MessageCode.AGENT_RUN_NO_PROVIDER)
 
+    # Who the run acts for, fixed now: the assistant the task is assigned
+    # to, or the workspace's own runtime for a task bound to none. Its moves
+    # are that principal's work (``task_leases.mover_principal``), so a run
+    # of an unassigned task no longer acts for nobody, and a reassignment
+    # while it runs does not change whose work it did (sixth verification
+    # of task b871a510).
+    principal = (
+        task.assignee_id
+        if task.assignee_id is not None
+        else await identities_svc.workspace_runtime(session, org_id=org_id, owner_id=actor_id)
+    )
     now = dt.datetime.now(tz=dt.UTC)
     run = AgentRun(
         org_id=org_id,
@@ -495,6 +506,7 @@ async def start_run(
         steps=0,
         credits_spent=Decimal(0),
         started_at=now,
+        principal_identity_id=principal,
     )
     session.add(run)
     await session.flush()

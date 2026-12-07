@@ -122,7 +122,11 @@ async def list_actors(
         AiAssistant.handle,
     ).where(AiAssistant.org_id == org_id, AiAssistant.handle != "")
     if not include_inactive:
-        a_stmt = a_stmt.where(AiAssistant.is_active.is_(True))
+        # Nor the workspace runtime: it is the server's, and the resolver
+        # refuses it any task (``identities.refuse_workspace_runtime``).
+        a_stmt = a_stmt.where(
+            AiAssistant.is_active.is_(True), AiAssistant.is_workspace_runtime.is_(False)
+        )
     assistants = list((await session.execute(a_stmt)).all())
     out: list[Actor] = []
     for uid, email, display, handle in members:

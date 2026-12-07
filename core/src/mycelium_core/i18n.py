@@ -281,10 +281,23 @@ class MessageCode(enum.StrEnum):
     LEASE_HELD_BY_OTHER = "task.lease.held_by_other"
     LEASE_NOT_HELD = "task.lease.not_held"
     LEASE_FENCE_STALE = "task.lease.fence_stale"
+    LEASE_BUDGET_SPENT = "task.lease.budget_spent"
+    LEASE_NEEDS_WORKER = "task.lease.needs_worker"
     LEASE_QUEUE_EMPTY = "task.lease.queue_empty"
     LEASE_SELF_VERIFICATION = "task.lease.self_verification"
     LEASE_REQUIRED = "task.lease.required"
     TASK_CLOSE_REQUIRES_CHECK = "task.close_requires_check"
+    TASK_CLOSE_VERIFIER_IS_PERSON = "task.close_verifier_is_person"
+    TASK_CLOSE_NEEDS_PERSON = "task.close_needs_person"
+    TASK_CLOSE_EVIDENCE_INVALID = "task.close_evidence_invalid"
+    TASK_VERIFIER_PERSON_ONLY = "task.verifier_person_only"
+    TASK_CHECK_REPORT_INVALID = "task.check_report_invalid"
+    TASK_ESCALATED = "task.escalated"
+    TASK_ESCALATION_INVALID = "task.escalation_invalid"
+    TASK_ESCALATION_PERSON_ONLY = "task.escalation_person_only"
+    PERSON_DECISION_PERSON_ONLY = "task.decision_person_only"
+    PERSON_DECISION_INVALID = "task.decision_invalid"
+    PERSON_DECISION_ROUND_CHANGED = "task.decision_round_changed"
     WORKFLOW_PERSON_ONLY = "workflow.person_only"
     WORKER_NOT_FOUND = "worker.not_found"
     WORKER_NEEDS_CREDENTIAL = "worker.needs_credential"
@@ -348,6 +361,7 @@ class MessageCode(enum.StrEnum):
     CAPABILITY_TOKEN_INVALID = "capability_token.invalid"  # noqa: S105 (message code, not a secret)
     CAPABILITY_TOKEN_SCOPE = "capability_token.scope"  # noqa: S105 (message code, not a secret)
     AI_ASSISTANT_NOT_FOUND = "ai_assistant.not_found"
+    AI_ASSISTANT_WORKSPACE_RUNTIME = "ai_assistant.workspace_runtime"
     AI_ASSISTANT_INVALID_SCOPE = "ai_assistant.invalid_scope"
     AI_ASSISTANT_BINDING_TOO_WIDE = "ai_assistant.binding_too_wide"
     NOTE_MATURITY_INVALID = "note.maturity_invalid"
@@ -937,9 +951,23 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "Your lease on this task was reclaimed and the task has since been taken by "
             "someone else; re-read the task before acting on it"
         ),
+        MessageCode.LEASE_BUDGET_SPENT: (
+            "Not renewed: holding this task that long would take it past its budget in "
+            "seconds. Your possession has ended and the task is waiting for a person's "
+            "decision (escalation {escalation_id}); leave it"
+        ),
+        MessageCode.LEASE_NEEDS_WORKER: (
+            "An agent takes a task under a working session of its own: open one with "
+            "worker_open (POST /tasks/workers) and pass its worker_id. A task held with "
+            "no worker is not renewed nor moved: give it back, or acquire it again with "
+            "your worker_id. Work done with no worker cannot be told apart from the work "
+            "of every other session of the same credential"
+        ),
         MessageCode.LEASE_QUEUE_EMPTY: ("No unheld task matches in that state"),
         MessageCode.LEASE_SELF_VERIFICATION: (
-            "You handed this task off yourself; the check is done by someone else"
+            "This worker is an author of the work of this round on this task: it held "
+            "the task outside a checking station since the task was last reopened, or "
+            "handed it into the station. The check is done by a worker that did not"
         ),
         # The refusal has to carry the whole repair, because the caller
         # that meets it has never used the mechanism: it is meeting it
@@ -959,11 +987,83 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "to the person instead."
         ),
         MessageCode.TASK_CLOSE_REQUIRES_CHECK: (
-            "An agent declares work done only after a check by another worker "
-            "(missing: {missing}). Move the task to the checking station (a state "
-            "marked checks_work) instead; "
-            "another worker takes it from there with task_pull and closes it while "
-            "holding it. The person can close it directly"
+            "An agent closes work only as its checker (missing: {missing}). lease: take "
+            "the task with task_pull or task_lease_acquire and close it while holding it, "
+            "naming your worker_id. check_station: move it to the checking station (a "
+            "state marked checks_work) instead; a worker that did not author it closes it "
+            "from there. duplicate_of: name the task this one duplicates. "
+            "person_decision: cite the decision a person recorded that it will not be "
+            "done (decision_id; task_decisions lists them). The person can close it directly"
+        ),
+        MessageCode.TASK_CLOSE_NEEDS_PERSON: (
+            "Only a person can close, reopen, delete or archive this task: a model the server "
+            "could not attribute to anyone worked on it in this round, so no model can be shown "
+            "not to be its author. Write what you measured on the task and leave it where it "
+            "is; it is on the person's list of tasks waiting for them"
+        ),
+        MessageCode.TASK_CLOSE_VERIFIER_IS_PERSON: (
+            "A person is this task's verifier: they asked to check it themselves, so an "
+            "agent does not close it. Write what you measured on the task and leave it in "
+            "the checking station; the person closes it, or removes themselves as verifier"
+        ),
+        MessageCode.TASK_CLOSE_EVIDENCE_INVALID: (
+            "What this close names could not be verified ({reason}). A duplicate is "
+            "another live task of this workspace, not itself closed as anything but "
+            "done; a decision is one a person recorded in this workspace (task_decide), "
+            "of the kind the state asks, not revoked, listing this task in the round it "
+            "is in now (a reopen ends what an earlier decision covers); and each is named "
+            "only where the state asks for it"
+        ),
+        MessageCode.TASK_CHECK_REPORT_INVALID: (
+            "This move cannot carry what it reports ({reason}). not_a_check: a check "
+            "report (sha, commands, cause) goes only on the move that takes a task out of "
+            "a checking station. cause_missing: an agent sending work back from the "
+            "station names why, as spec, implementation, gate or tool. cause_on_close: a "
+            "close has no cause. cause_is_the_servers: realigned is recorded by the server "
+            "when a change of workflow takes a task out of a station; no checker reports it. "
+            "cost_without_possession: a cost is reported only by the "
+            "worker whose possession the move or the release ends"
+        ),
+        MessageCode.TASK_ESCALATED: (
+            "This task is waiting for a person's decision ({reason}), and no agent moves "
+            "it or takes it until a person resolves it. Read its escalation "
+            "(task_escalations) and leave it"
+        ),
+        MessageCode.TASK_ESCALATION_INVALID: (
+            "This escalation cannot be written as asked ({reason}). proposal_missing: an "
+            "agent sending a task back to a person writes what it proposes the person "
+            "decide. proposal_not_asked: a proposal goes only on a move or a call that "
+            "escalates. reason_is_the_servers: rounds and budget are counted by the server; "
+            "an agent escalates for scope or spec. not_waiting: the task has no open "
+            "escalation. resolution_missing: a resolution says what the person decided. "
+            "reason_ambiguous: several reasons are open; name the one decided. "
+            "budget_negative: a budget is zero or more"
+        ),
+        MessageCode.PERSON_DECISION_PERSON_ONLY: (
+            "Only a person records a decision about tasks, with their own credential: it "
+            "is what lets an agent close them as not to be done, which an agent does not "
+            "decide. Ask the person"
+        ),
+        MessageCode.PERSON_DECISION_INVALID: (
+            "This decision cannot be recorded as asked ({reason}). reason_missing: say why. "
+            "reason_too_long: at most 8000 characters. no_tasks: name at least one task. "
+            "too_many_tasks: at most 200 per decision. task_not_found: every task is a "
+            "live task of this workspace. decision_not_found: no such decision in this "
+            "workspace. already_revoked: a decision is revoked once"
+        ),
+        MessageCode.PERSON_DECISION_ROUND_CHANGED: (
+            "A task of this decision was reopened while it was being recorded: the work "
+            "it is in now is not the work you decided on. Nothing was recorded; look at "
+            "the task again and decide anew"
+        ),
+        MessageCode.TASK_ESCALATION_PERSON_ONLY: (
+            "Only a person resolves an escalation or sets a task's budget: the escalation "
+            "is the decision the agents may not take, and a budget an agent could raise "
+            "would bound nothing"
+        ),
+        MessageCode.TASK_VERIFIER_PERSON_ONLY: (
+            "A person is this task's verifier, and only a person removes or replaces "
+            "them: the person asked to check this work. Ask them instead"
         ),
         MessageCode.WORKER_NOT_FOUND: (
             "No open worker with this id in this workspace. A worker is closed by worker_close, "
@@ -1128,6 +1228,11 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         ),
         MessageCode.AGENT_TOKEN_NOT_FOUND: "Agent token not found",
         MessageCode.AI_ASSISTANT_NOT_FOUND: "AI assistant not found",
+        MessageCode.AI_ASSISTANT_WORKSPACE_RUNTIME: (
+            "The workspace runtime is the server's own: a run of a task bound to no "
+            "assistant acts for it. It takes no token, no scope and no task, so nothing "
+            "outside the server acts as it"
+        ),
         MessageCode.AI_ASSISTANT_INVALID_SCOPE: ("Unknown scope key: {key}"),
         MessageCode.AI_ASSISTANT_BINDING_TOO_WIDE: (
             "A credential that reaches every workspace is offered only for the "

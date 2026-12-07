@@ -98,7 +98,9 @@ async def _states(org: uuid.UUID, user: uuid.UUID) -> dict[str, uuid.UUID]:
             states=[
                 wf_svc.StateSpec(name="queued", ord=0, is_initial=True),
                 wf_svc.StateSpec(name="working", ord=1),
-                wf_svc.StateSpec(name="checking", ord=2),
+                # A checking station: the queue skips the author of the
+                # round's work only where the check happens (docs/adr/0102).
+                wf_svc.StateSpec(name="checking", ord=2, checks_work=True),
                 wf_svc.StateSpec(name="closed", ord=3, is_terminal=True),
             ],
             transitions=[

@@ -114,6 +114,43 @@ router = APIRouter(prefix="/tasks", tags=["tasks"])
 # segment, so no ``/{task_id}`` route can shadow them.
 bind_route(router, "POST", "/pin", "tasks.pin", name="pin_task")
 bind_route(router, "POST", "/unpin", "tasks.unpin", name="unpin_task")
+# Who checks a task's work in the checking station (docs/adr/0102); the MCP
+# tool ``set_task_verifier`` is the same operation.
+bind_route(router, "POST", "/verifier", "tasks.set_verifier", name="set_task_verifier")
+# The record of verification (docs/adr/0103): one task's checks, and the rate
+# of escaped defects per configuration of the check. MCP: ``task_checks``,
+# ``check_escape_rates``.
+bind_route(router, "GET", "/checks", "tasks.checks", name="task_checks")
+bind_route(router, "GET", "/escape-rates", "tasks.escape_rates", name="check_escape_rates")
+# A task returned to a person as a decision (docs/adr/0104): its state, an
+# agent's escalation, a person's resolution and budget, and a workflow's
+# threshold of send-backs. MCP tools of the same names.
+bind_route(router, "GET", "/escalations", "tasks.escalations", name="task_escalations")
+bind_route(
+    router,
+    "GET",
+    "/waiting-for-person",
+    "tasks.waiting_for_person",
+    name="tasks_waiting_for_person",
+)
+# A person's decision about tasks (migration 0063, docs/adr/0102).
+bind_route(router, "POST", "/decisions", "tasks.decide", name="task_decide")
+bind_route(router, "GET", "/decisions", "tasks.decisions", name="task_decisions")
+bind_route(
+    router, "POST", "/decisions/revoke", "tasks.revoke_decision", name="task_revoke_decision"
+)
+bind_route(router, "POST", "/escalate", "tasks.escalate", name="escalate_task")
+bind_route(
+    router, "POST", "/escalation/resolve", "tasks.resolve_escalation", name="resolve_escalation"
+)
+bind_route(router, "POST", "/budget", "tasks.set_budget", name="set_task_budget")
+bind_route(
+    router,
+    "POST",
+    "/escalation-threshold",
+    "tasks.set_escalation_threshold",
+    name="set_escalation_threshold",
+)
 # What happened on a client's or project's tasks in a window, the MCP tool
 # ``work_digest`` on the other side. Declared here, at import, so it is
 # registered before ``GET /{task_id}`` and is never read as a task id.
@@ -164,6 +201,7 @@ def _out(
     created_by_label: str | None = None,
     checklist: list[TaskChecklistItem] | None = None,
     include_description: bool = True,
+    verifier: tuple[str, str] | None = None,
 ) -> TaskOut:
     from mycelium_core.models.task import ExecKind
 
@@ -192,6 +230,9 @@ def _out(
         assignee_id=t.assignee_id,
         assignee_handle=assignee_handle,
         assignee_kind=assignee_kind,
+        verifier_id=t.verifier_id,
+        verifier_handle=verifier[0] if verifier else None,
+        verifier_kind=verifier[1] if verifier else None,
         created_by_identity_id=t.created_by_identity_id,
         created_by_handle=created_by_handle,
         created_by_kind=created_by_kind,
@@ -259,6 +300,25 @@ def _note_out(
         tags=[TagBrief(id=t.id, kind=t.kind, name=t.name, color=t.color) for t in (tags or [])],
         version=n.version,
     )
+
+
+async def _verifier_idents(
+    ctx: TenantCtx, task_ids: set[uuid.UUID]
+) -> dict[uuid.UUID, tuple[str, str]]:
+    """Per-task (handle, kind) of the verifier identity (migration 0060), in
+    one query for a page, like :func:`_assignee_idents`."""
+    if not task_ids:
+        return {}
+    from mycelium_core.models.identity import Identity
+
+    rows = (
+        await ctx.session.execute(
+            select(Task.id, Identity.handle, Identity.kind)
+            .join(Identity, Identity.id == Task.verifier_id)
+            .where(Task.id.in_(task_ids))
+        )
+    ).all()
+    return {tid: (handle, kind.value) for tid, handle, kind in rows}
 
 
 async def _assignee_idents(
@@ -436,6 +496,7 @@ async def create_task(
     names = await _state_names(ctx, {task.state_id})
     tagmap = await svc.tags_by_task(ctx.session, task_ids=[task.id])
     idents = await _assignee_idents(ctx, {task.id})
+    verifiers = await _verifier_idents(ctx, {task.id})
     creators = await _creator_idents(ctx, {task.id})
     ctokens = await _creator_tokens(ctx, {task.id})
     h, k = idents.get(task.id, (None, None))
@@ -449,6 +510,7 @@ async def create_task(
         created_by_handle=ch,
         created_by_kind=ck,
         created_by_label=cl,
+        verifier=verifiers.get(task.id),
     )
     await idem.store_result(ctx.session, claimed, out.model_dump(mode="json"))
     return out
@@ -549,6 +611,7 @@ async def list_tasks(
     tagmap = await svc.tags_by_task(ctx.session, task_ids=[t.id for t in rows])
     row_ids = {t.id for t in rows}
     idents = await _assignee_idents(ctx, row_ids)
+    verifiers = await _verifier_idents(ctx, row_ids)
     creators = await _creator_idents(ctx, row_ids)
     ctokens = await _creator_tokens(ctx, row_ids)
     items_map = (
@@ -570,6 +633,7 @@ async def list_tasks(
                 created_by_handle=ch,
                 created_by_kind=ck,
                 created_by_label=cl,
+                verifier=verifiers.get(t.id),
                 checklist=items_map.get(t.id, []) if include_checklist else None,
                 include_description=False,
             )
@@ -626,6 +690,8 @@ def _worker_out(w: AgentWorker) -> WorkerOut:
         last_seen_at=w.last_seen_at,
         closed_at=w.closed_at,
         session_id=w.session_id,
+        model=w.model,
+        provider=w.provider,
     )
 
 
@@ -649,6 +715,8 @@ async def open_worker(
         label=body.label,
         operation_id=body.operation_id,
         join_key=body.join_key,
+        model=body.model,
+        provider=body.provider,
     )
     return _worker_out(worker)
 
@@ -841,7 +909,11 @@ async def renew_lease(
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
 ) -> LeaseOut:
     """Member: push the deadline out on a lease you hold, for work that
-    outlasts it."""
+    outlasts it. A renewal that would hold the task past its budget in
+    seconds is refused, 409 ``task.lease.budget_spent`` with the
+    ``escalation_id``: the possession has ended and the task waits for a
+    person. On a task already waiting for a person a model's renewal is
+    refused, 409 ``task.escalated``, and the possession is left as it is."""
     lease = await lease_svc.renew(
         ctx.session,
         org_id=ctx.org_id,
@@ -888,6 +960,7 @@ async def get_task(
     names = await _state_names(ctx, {task.state_id})
     tagmap = await svc.tags_by_task(ctx.session, task_ids=[task.id])
     idents = await _assignee_idents(ctx, {task.id})
+    verifiers = await _verifier_idents(ctx, {task.id})
     creators = await _creator_idents(ctx, {task.id})
     ctokens = await _creator_tokens(ctx, {task.id})
     items_map = await checklist_svc.items_by_task(ctx.session, task_ids=[task.id])
@@ -902,6 +975,7 @@ async def get_task(
         created_by_handle=ch,
         created_by_kind=ck,
         created_by_label=cl,
+        verifier=verifiers.get(task.id),
         checklist=items_map.get(task.id, []),
     )
 
@@ -922,6 +996,7 @@ async def task_states(
             is_terminal=s.is_terminal,
             closes_work=s.closes_work,
             checks_work=s.checks_work,
+            close_evidence=s.close_evidence,
             is_hidden=s.is_hidden,
         )
         for s in states
@@ -1015,6 +1090,7 @@ async def patch_task(
     names = await _state_names(ctx, {task.state_id})
     tagmap = await svc.tags_by_task(ctx.session, task_ids=[task.id])
     idents = await _assignee_idents(ctx, {task.id})
+    verifiers = await _verifier_idents(ctx, {task.id})
     creators = await _creator_idents(ctx, {task.id})
     ctokens = await _creator_tokens(ctx, {task.id})
     items_map = await checklist_svc.items_by_task(ctx.session, task_ids=[task.id])
@@ -1029,6 +1105,7 @@ async def patch_task(
         created_by_handle=ch,
         created_by_kind=ck,
         created_by_label=cl,
+        verifier=verifiers.get(task.id),
         checklist=items_map.get(task.id, []),
     )
 
@@ -1199,6 +1276,10 @@ async def set_state(
         expected_version=body.expected_version,
         state_id=body.state_id,
         worker_id=body.worker_id,
+        duplicate_of=body.duplicate_of,
+        decision_id=body.decision_id,
+        report=body.report,
+        cost=body.cost,
     )
     return VersionOut(id=task_id, version=version)
 
@@ -1700,6 +1781,7 @@ async def _task_out(ctx: TenantCtx, task: Task) -> TaskOut:
     names = await _state_names(ctx, {task.state_id})
     tagmap = await svc.tags_by_task(ctx.session, task_ids=[task.id])
     idents = await _assignee_idents(ctx, {task.id})
+    verifiers = await _verifier_idents(ctx, {task.id})
     creators = await _creator_idents(ctx, {task.id})
     ctokens = await _creator_tokens(ctx, {task.id})
     h, k = idents.get(task.id, (None, None))
@@ -1717,6 +1799,7 @@ async def _task_out(ctx: TenantCtx, task: Task) -> TaskOut:
         created_by_handle=ch,
         created_by_kind=ck,
         created_by_label=cl,
+        verifier=verifiers.get(task.id),
         checklist=items_map.get(task.id, []),
     )
 

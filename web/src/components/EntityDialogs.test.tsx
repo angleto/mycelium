@@ -75,7 +75,19 @@ const OBJECT_ENDPOINTS = new Set([
   `/tasks/${TASK.id}`,
   '/workspaces/me',
   `/garden/classify/${TASK.id}`,
+  '/tasks/escalations',
+  '/tasks/decisions',
 ])
+/** What ``GET /tasks/escalations`` returns for a task that never came back. */
+const NO_ESCALATION = {
+  task_id: TASK.id,
+  waiting: false,
+  escalations: [],
+  failures: 0,
+  threshold: 3,
+  budget: { tokens: null, credits: null, seconds: null },
+  spent: { tokens: null, credits: null, seconds: null },
+}
 
 /** The detail screen is not one request: it asks for the task, its states,
  *  the tags, the projects, the sibling tasks, the dependencies, the
@@ -99,7 +111,11 @@ function answerAll(task: unknown = TASK): void {
         ? task
         : url === '/workspaces/me'
           ? { id: 'w', name: 'W', settings: {} }
-          : { tags: [], links: [], maturity: null, signals_used: [] }
+          : url === '/tasks/escalations'
+            ? NO_ESCALATION
+            : url === '/tasks/decisions'
+              ? { decisions: [] }
+              : { tags: [], links: [], maturity: null, signals_used: [] }
       : url === `/tasks/${TASK.id}/states`
         ? [{ id: STATE_ID, name: 'todo', ord: 0, is_terminal: false }]
         : []

@@ -392,6 +392,11 @@ _PREFIX_ARGS: dict[str, tuple[str, ...]] = {
     "predecessor_id": ("task",),
     "successor_id": ("task",),
     "other_id": ("task",),
+    # set_task_state: the task a closing move names as the original
+    # (docs/adr/0102).
+    "duplicate_of": ("task",),
+    # task_decide: the tasks a person's decision is about, element by element.
+    "task_ids": ("task",),
     "note_id": ("note",),
     "parent_note_id": ("note",),
     # extract_cluster_pattern: a list of notes, expanded element by element.

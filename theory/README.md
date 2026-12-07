@@ -135,3 +135,296 @@ Measured in production on 2026-12-06, read-only, 2 workspaces, 243
 dependencies, 73 open tasks held back by an open FS predecessor: 0 workflow
 states without a path to a terminal state, 0 tasks held back by an archived
 predecessor, 3 tasks already past their initial state and held back.
+
+## Slice 4: who closes work (`Close.sym`, task b871a510)
+
+Claim: in every situation a task can reach, a move by a model into a state
+that closes work is taken only from a checking station, by a worker that did
+none of the work of the current round, whose principal did none of it with
+no worker, and that did not hand the task in, and with no person as the
+task's verifier (`MODEL_CLOSES_ONLY_OTHERS_WORK`).
+
+"The work of the current round" is a ghost the code does not have: the
+workers that held the task outside a station since it last reopened. The
+guard reads records instead (a round counter on the task, the round and a
+station stamp on each lease), and the theorem is that the records cover the
+ghost (`INV`: whoever worked in this round has a lease row of this round
+taken outside a station), so refusing the authors the records show refuses
+everyone who worked. Work held with no worker is a ghost of its own, keyed by
+the credential (`wc`, the lease rows `lc`): the verification of task b871a510
+found that the first version of this slice gave every lease a worker, and so
+proved nothing about an agent that worked with none, handed the task in, then
+opened a worker on the same credential and closed it, which the code
+accepted. Each worker's credential is fixed when it opens (`cr`, universally
+quantified), and the rows and the guard read the credential's principal
+(`ky`: the assistant for an assistant's tokens, the person for any other),
+while the ghost records the token that did the work. The second and third
+verifications found the slice, and the code, keyed by something finer than
+the principal (the token, then the token for everything but an assistant),
+so a rotated secret and a reissued CLI login were new credentials to both.
+The claim now covers every credential with the closer's principal. Since
+the third verification a model takes no lease without a worker
+(`task_leases._admit`); `TAKEC` stays an operation because the rows it
+wrote stay on record, and the claim covers every task that went through
+one. The station flags are not fixed: a person may change them at any step
+(`FLAG`), which is why a lease stamps them when taken.
+
+The fourth verification found that the slice modelled no person's take and
+no model working under a lease it did not take, and that the code let an
+agent token of a person renew the person's lease and work under it: a lease
+with no worker was held by its user. A person's take (`PTAKE`) writes no
+row the guard reads, because it is no model's; a model works under a lease
+only when its worker took it (`UNDER k j` has a step only for `j = k`,
+`UNDER_OWN_ONLY`), and never under a person's (`UNDERP` has no step,
+`NOT_UNDER_A_PERSON`), which is `Holder.holds` comparing the worker.
+
+The fifth verification found that a model's move changed no record and no
+work in the slice (`MSETC` was a bare move), so the claim held by
+definition for the one model that moves a task without holding it: a
+dispatched run or a Telegram turn moved the task into the station, and the
+code made nobody the author of that work. A move now records its maker
+(`task_moves`, `RECORD`): `MSET` under its worker, `MSETC` under the
+principal of its credential, `MSETU` under every principal when the server
+cannot name one, and a move out of a state that is not a station is work
+(`RECORDED_MOVE_KEEPS`). The same verification moved a task to a project
+whose workflow has a same-named state that closes work: `REALIGN` and
+`REALIGNP` put the task into a state that closes work only from one that
+does (`REALIGN_NEVER_CLOSES`, `REALIGNP_NEVER_CLOSES`), which is
+`workflow.counterpart_state` falling back to the initial state.
+
+The sixth verification asked whether the claim survives a person editing
+the workflow, which can make a state close work that did not. A run no
+longer fixes the configuration: each step is taken under its own (`RUN`),
+and a person's edit (`WFSET`) changes no record. The claim holds, and the
+reason is worth stating: the invariant is about records, which never read
+`cw`, and the guard reads `cw` at the close. What the edit can do is put a
+task into a state that closes work without any move, which is a person's
+act and not a model's close. The same verification found that a change of
+workflow by a model the server cannot name recorded its work under one
+principal (`REALIGN`); it is `REALIGNU`, under every principal, as the
+code's trigger records it.
+
+| operation | code (2.6, task b871a510) | the invariant |
+|---|---|---|
+| a lease under a worker, recorded as a take by its insert | `services/task_leases.py`, `_insert_lease`; trigger `trg_task_leases_record_take` | kept (`RW_KEEPS`) |
+| a lease a model took with no worker, before 2.6 refused it, under the credential's principal | on record; `services/task_leases.py`, `_admit` now refuses it | kept (`RC_KEEPS`) |
+| a move by a model, with the guard, recorded under its worker; it names its worker as the one that handed the task in only when it ends that worker's own lease (a handoff) into a station | `services/tasks.py`, `set_state` and `reopens`; `services/task_leases.py`, `arm_move` and the trigger `trg_tasks_record_move`, `assert_may_close`, `round_author`, `release_on_transition` | kept (`RECORDED_MOVE_KEEPS`) |
+| a move by a model naming no worker, holding nothing (a dispatched run, a Telegram turn), which closes nothing and is recorded under its principal | `services/task_leases.py`, `arm_move` and the trigger `trg_tasks_record_move`, `mover_principal`, `assert_may_close` (rule 1) | kept (`RECORDED_MOVE_KEEPS`, `NO_WORKER_NO_CLOSE`) |
+| the same by a model whose principal the server cannot name, recorded under every principal | `services/task_leases.py`, `mover_principal` (`principal_named` false), `round_author` | kept (`RU_KEEPS`) |
+| a change of workflow, caused by a model or by a person, never into a state that closes work from one that does not | `services/tasks.py`, `realign_state`; `services/workflow.py`, `counterpart_state` | kept, and never closes (`REALIGN_NEVER_CLOSES`, `REALIGNP_NEVER_CLOSES`) |
+| the same, caused by a model whose principal nobody named, recorded under every principal | `services/task_leases.py`, `arm_move`; trigger `trg_tasks_record_move` | kept, and never closes (`REALIGNU_NEVER_CLOSES`) |
+| a person edits the workflow: transitions, the states that close or end the work | `services/workflow.py`, `update_workflow` | kept (`WFSET`; `RUN` takes each step under its own configuration) |
+| a move by a person or the system, a realignment | `services/tasks.py`, `set_state`, `realign_state` | kept (`MOVED_KEEPS`) |
+| the verifier, by a person or by a model | `services/tasks.py`, `set_verifier` | kept (`SAMEBUT_KEEPS`) |
+| the station flags rewritten | `services/workflow.py`, `update_workflow` | kept (`SAMEBUT_KEEPS`) |
+| a person's take from their own session, no worker and no token | `services/task_leases.py`, `acquire`, `_insert_lease` | kept (`SAMEBUT_KEEPS`) |
+| a model's work under the lease of its own worker: a renewal, a take again, a move as holder | `services/task_leases.py`, `Holder.holds`, `renew`, `acquire`, `assert_may_move` | kept (`UNDER_KEEPS`) |
+| a model's work under another worker's lease or a person's | `services/task_leases.py`, `Holder.holds` | refused (`UNDER_OWN_ONLY`, `NOT_UNDER_A_PERSON`) |
+| any sequence of them from creation | | holds (`RUN_KEEPS`, `CREATE_OK`) |
+| any step, and any sequence of steps, on the records the guard reads | `task_moves`: the takes (trigger `trg_task_leases_record_take`), the moves (`trg_tasks_record_move`) and the handoffs, which the application's role may insert and never update nor delete (migrations 0060, 0063) | only grow (`STEP_GROWS`, `RUN_GROWS`) |
+
+The records the guard reads (`LS`, `LC`, `HB`) only grow: no step removes a
+row (`STEP_GROWS`, `RUN_GROWS`). This is an assumption the database imposes
+by privilege, not by asking who calls: `task_moves`, the one table the
+author predicate reads, is granted to the application's role for insert and
+read only, so no session takes a row away, whatever settings it arms (a
+model never holds a connection; whoever runs SQL as the application can arm
+a person's settings, docs/adr/0102). The tenth verification of task
+b871a510 erased an author from a model's session: one UPDATE of the
+handoff, then a column of the task (`tasks.handed_over_by_worker_id`) that
+the next move cleared, and two DELETEs, of the leases and of the moves. The
+handoff is now a row (`HB k q t`: worker `k` handed the task into station
+`t` entering round `q`), appended and read for the round and the state the
+task is in, and the leases are read through the take their insert wrote.
+
+The round (`RND`) moves only on a step that reopens the task, by one, and
+the model has no other step that moves it; a round that advanced on every
+move stops the proof (below). That is the second assumption the database
+imposes on every session: the application writes `tasks.work_round`, so
+the trigger `tasks_round_only_on_reopen` (migration 0063) admits a change of
+it only by one, and only in the write that is a reopen as
+`services.tasks.reopens` defines it, and refuses a reopen that does not move
+it. The eleventh verification moved the round by one UPDATE from a model's
+session, and from a person's, and the author closed its own work.
+
+What the model leaves out, each a limit of the claim rather than of the
+proof: a worker is a number, so the same model behind two workers is two
+workers (docs/adr/0102); work done without a lease is not work to the model
+either; and the lease itself (rule 1 of the guard) is not modelled, because
+the claim does not depend on it. The step relation is the code read by hand,
+as in the other slices.
+
+The claim is safety only: the guard refuses everyone who worked. That it
+refuses no one else (a reopen lets an earlier author check the new round)
+is not claimed here, and a model that never advanced the round would still
+satisfy it; `test_a_reopen_starts_a_round_the_earlier_author_may_check` is
+what covers that direction. Three changes to the model each stop the proof:
+the guard reading only the handoff and not the leases, the round advancing
+on every move instead of on a reopen, and a lease recording no station
+stamp (every lease read as taken in a station). A move that replaces the
+handoffs instead of adding to them stops `STEP_GROWS`.
+
+A second part of the slice models the evidence a closing state that asks
+for a person's decision needs (`EV`, `ESTEP`): a model closes such a task
+only on a decision about it that no person revoked, taken in the round the
+task is in now (`WONTFIX_ONLY_ON_A_LIVE_DECISION_OF_THIS_ROUND`). The
+invariant is that every decision was taken in a round the task has reached
+and that only a decision taken is revoked (`EINV`, `ESTEP_KEEPS`,
+`ERUN_KEEPS`); from it, a reopen retires every decision taken before it
+(`REOPEN_LEAVES_NO_DECISION_OF_THE_ROUND`, `REOPEN_RETIRES_THE_DECISIONS`),
+and a revocation is never undone, so a revoked decision closes nothing
+whatever happens after it (`REVOKED_STAYS_REVOKED`,
+`REVOKED_CLOSES_NOTHING`). Deciding and revoking are a person's acts alone,
+by the service and by the database, so the model has no step of a model's
+that takes them. The ninth verification of task b871a510 found a decision
+outliving the person's reopen of the task: the decision recorded no round.
+
+| operation | code (2.6, task b871a510) | the model |
+|---|---|---|
+| a person decides | `services/person_decisions.py`, `decide`, which reads each task's round; the trigger on `person_decision_tasks` refuses a link whose task has left that round (a reopen committed in between, tenth verification) instead of rewriting it (migration 0063) | `EDECIDE` |
+| a person revokes, once | `services/person_decisions.py`, `revoke`; trigger `person_decisions_revoked_by_a_person` | `EREVOKE` |
+| a reopen | `services/tasks.py`, `set_state`, `reopens` | `EREOPEN` |
+| a model closes on a decision | `services/task_leases.py`, `assert_may_close`; `services/person_decisions.py`, `check_for_close` | `EWONTFIX` |
+
+Dropping the round from the close's condition (`DR a d = RD a` in
+`EWONTFIX`) stops `REOPEN_RETIRES_THE_DECISIONS`; letting a revoke step
+clear the revocation of another decision stops `REVOKED_STAYS_REVOKED`.
+
+## Slice 5: a task returns to a person (`Escalate.sym`, task f17b0650)
+
+Claim: no task stays in an agents' loop past a threshold a person set.
+Whatever agents and people did to a task since it was created, a run of
+agents' moves from there holds at most n send-backs together with those
+already counted, where n bounds the thresholds of the workspace's
+workflows, and none at all if the task waits for a person
+(`AGENT_LOOP_BOUNDED`). The invariant is that the task's threshold is one a
+person set and that a task that does not wait has counted fewer than n
+(`INV`). The send-back that reaches the threshold of the task's workflow,
+one with a spec cause, an agent's own escalation and a possession that
+reaches the budget all leave the task waiting, and no agent's move is
+enabled on a waiting task (`WAITING_STOPS_AGENTS`), deleting, archiving,
+purging it with its project or client and moving it to another project
+included. In the code that guard is the triggers of migration 0062 on
+`tasks`, `task_tags` and `task_leases`, which every door and every cascade
+reaches; the second, third and fourth verifications each found a door that
+the services' own check did not cover, the fourth a renewal of a waiting
+task, which `MMOVE` had always refused and `renew` had not.
+
+A second claim bounds the budget in seconds (`NO_OVERRUN`): whatever the
+task's possessions did, what a model holds is granted no further than the
+budget, because a model's take is granted at most what the budget leaves
+and a renewal past it ends the possession. The third verification measured
+86400 seconds over a budget through a pull, which granted what was asked.
+
+| operation | code (2.6, task f17b0650) | the invariant |
+|---|---|---|
+| a send-back by an agent, or by a person on a task that does not wait | `services/escalations.py`, `after_check`, `failures_since_last`; `services/tasks.py`, `set_state` | kept (`BACK_KEEPS`) |
+| any other move, a take, a renewal, or a budget set, that may reach the budget | `services/escalations.py`, `after_spend`, `set_budget`; `services/task_leases.py`, `_admit` (for `acquire`, `pull`, `renew`), `release` | kept (`SPEND_KEEPS`) |
+| an agent's own escalation, for scope or spec | `services/escalations.py`, `escalate` | kept (`WAIT_KEEPS`) |
+| an agent deleting, archiving or restoring the task | `services/tasks.py`, `_set`; trigger `tasks_waiting_guard` | kept (`STEP_KEEPS`) |
+| an agent purging the task with its project or client | `services/taxonomy.py`, `purge_project`, `purge_client`; triggers `tasks_waiting_guard`, `task_tags_waiting_guard` | kept (`STEP_KEEPS`) |
+| an agent moving the task to another project, whose workflow has another threshold; out of a checking station unclosed, a send-back counted against the threshold it leaves | `services/tag_assignment.py`, `set_structural`; `services/tasks.py`, `realign_state` (cause `realigned`); trigger `task_tags_waiting_guard` | kept (`HOME_KEEPS`, `STEP_KEEPS`), counted (`BK`) |
+| any of the agent's moves on a waiting task, a take or a renewal included | migration 0062, the triggers; `services/escalations.py`, `assert_not_waiting` for the readable refusal, asked by `task_leases._admit` for every take and renewal; `pull` skips the task | refused (`MSTEP_IDLE`) |
+| a person's send-back or move on a waiting task | `services/tasks.py`, `set_state` | kept (`WAIT_KEEPS`) |
+| a person moving the task to another project, giving a project another workflow, or changing a threshold | `services/workflow.py`, `set_project_workflow`; `services/escalations.py`, `set_threshold` | kept (`HOME_KEEPS`) |
+| the resolution of one reason, or a person's move into a state that ends the work | `services/escalations.py`, `resolve`, `resolve_by_move` | kept, and the count starts again; the task still waits while another reason that stops the models is open (`RES_KEEPS`) |
+| any sequence of them from creation | | holds (`RUN_KEEPS`, `CREATE_OK`) |
+
+The count starts again at the resolution, not at the escalation: a person's
+send-back while the task waits is counted until they decide and not after,
+which is what `failures_since_last` reads (the latest of each escalation's
+resolution or, while it is open, its raising, over the reasons that stop
+the models).
+
+The bound is the highest threshold, not the task's own: the second
+verification of task f17b0650 found that the first version of this slice
+fixed the threshold, so it said nothing about an agent moving the task to a
+project whose workflow has a higher one, which the code allows while the
+task does not wait. With that move modelled, the run is bounded by the
+highest threshold a person set (from 1 to 100) and not by the one the task
+started under.
+
+| operation on a possession | code (2.6, task f17b0650) | `HINV` |
+|---|---|---|
+| a model's take, granted at most what the budget leaves | `services/task_leases.py`, `_admit`; `services/escalations.py`, `seconds_left` | kept (`HSTEP_KEEPS`) |
+| a person's take or renewal, which the budget does not bound | `services/task_leases.py`, `_admit` | kept |
+| a model's renewal, granted within the budget or refused, the possession ended; none while the task waits (`MMOVE`) | `services/task_leases.py`, `_admit`; `services/escalations.py`, `renewal_over_budget`, `refuse_renewal` | kept |
+| the end of a possession | `release`, `release_on_transition`, `sweep_expired` | kept |
+| any sequence of them | | holds (`HRUN_KEEPS`, `NO_OVERRUN`) |
+
+What the model leaves out: in the loop bound the budget is a boolean per
+move, not the sums the code adds; in the possession bound the budget is
+fixed for the run, so a person lowering it does not shorten a possession
+already granted (ADR-0104, Limits). The proposal the code requires of an
+agent is not modelled, because the bound does not depend on it. Removing the wait guard
+from an agent's move to another project, or from its deleting the task,
+stops the proof (`MSTEP_IDLE` and everything after it), and so does
+removing it from an agent's send-back or from its purge; granting a
+model's take without the budget's bound stops `NO_OVERRUN`.
+
+A move to another project that takes the task out of a checking station
+without closing it is a send-back, by an agent (`MHOME x t` with `x`, `BK`
+1) or by a person (`PHOME x t` with `x`): the eighth verification of task
+f17b0650 looped a task four times through a project whose workflow has no
+station, and nothing was counted; the ninth found the slice counting
+nothing for a person's move, which the code counts.
+
+A third claim is about what waits for a person: from a state in the list,
+no run of steps a model takes, however long, leaves it
+(`ROUND_STAYS_IN_FRONT_OF_THE_PERSON`, over `VRUN` and `MODELS`). The ninth
+correction stated it as a tautology in which the run played no part, and
+ADR-0104 cited it as the proof of the view (tenth verification). An
+escalation is one reason,
+several may be open together, one per reason, and resolving one leaves the
+others as they were (`RES_LEAVES_THE_OTHERS`). A round only a person may
+close is no escalation: the list of tasks waiting for a person is computed
+from the open escalations and the moves whenever it is read, so a task not
+deleted, in any state but one that closes the work, in such a round is in
+it whatever was raised, resolved, moved, edited or restored. No step a
+model can take, nor a restore, takes a task in the list out of it
+(`HIDDEN_ONLY_BY_A_PERSON`): a model's move neither closes the work nor
+reopens the task into a new round, and a model's delete or archive is
+refused (`MODEL_ARCHIVES_NO_ROUND`); a restored task is listed at once
+(`RESTORED_IS_SHOWN`). The seventh correction kept the round as an
+`unattributed` escalation in step with every write, and the eighth
+verification found writes that left it out of step (a restore, an edit of
+the workflow while the task was deleted, a model's archive). The eighth
+correction listed the round only in a checking station; the ninth
+verification found a model's move out of the station taking it off the
+list, the theorem having looked at the delete alone.
+
+| operation | code (2.6, task f17b0650) | the view |
+|---|---|---|
+| a reason raised, a reason resolved | `services/escalations.py`, `_raise`, `resolve` | read (`RES_LEAVES_THE_OTHERS`) |
+| a model's move or change of project | `services/tasks.py`, `set_state`, `realign_state`; trigger `tasks_waiting_guard` refuses, in a round only a person closes out of a state that closes the work, a move into one and a reopen | `VMSET`, kept in the list (`HIDDEN_ONLY_BY_A_PERSON`) |
+| a person's move, an edit of the workflow (a person's alone), a reopen by a person | `services/tasks.py`, `set_state`; `services/workflow.py`, `update_workflow` | `VPSET`, read, nothing to keep |
+| a model's delete, soft delete or archive of a task in a round only a person closes, in any state but one that closes the work | trigger `tasks_waiting_guard` (migration 0062), `task_round_needs_person` | refused (`HIDDEN_ONLY_BY_A_PERSON`, `MODEL_ARCHIVES_NO_ROUND`) |
+| a person's delete or archive | `services/tasks.py`, `_set` | the person's decision; archived tasks stay listed |
+| a restore | `services/tasks.py`, `restore_task` | listed at once (`RESTORED_IS_SHOWN`) |
+
+Letting a model delete such a task (dropping `~(~c /\ p)` from `VMDEL`),
+or letting a model's move close the work or start a new round (dropping
+`~x /\ q` from `VMSET`), stops `HIDDEN_ONLY_BY_A_PERSON`, and with it
+`ROUND_STAYS_IN_FRONT_OF_THE_PERSON`; so does counting a person's
+resolution (`VRES`) among a model's steps.
+
+Two assumptions of the view are not the services' to keep, and the database
+imposes them by privilege, whoever the session says it is:
+
+- `VMSET` changes neither the open reasons nor the moves already recorded:
+  `task_moves`, from which a round only a person closes is read
+  (`task_round_needs_person`), is granted to the application's role for
+  insert and read only, so no session deletes or rewrites a move
+  (migration 0060);
+- only `VRES`, a person's step, closes a reason: `task_escalations` is
+  granted for insert, read and an update of the three columns of a
+  resolution only, with no delete, and a trigger refuses to undo, repeat,
+  redate or reattribute a resolution (migration 0062).
+
+That the resolution is a person's (the `MODEL` of `VRES` is false) is held
+by the service and, as a second line against a bug of the server, by the
+same trigger refusing a session armed as a model; it is not held against
+whoever runs SQL as the application, who can arm a person's settings
+(docs/adr/0104). The tenth verification deleted the moves and resolved and
+deleted an escalation by SQL from a model's session; each is now refused
+with permission denied, from a person's settings too.

@@ -20,8 +20,9 @@ import enum
 import uuid
 from typing import Any
 
+from sqlalchemy import Boolean, CheckConstraint, ForeignKey, Index, String, Text
 from sqlalchemy import Enum as SAEnum
-from sqlalchemy import ForeignKey, String, Text
+from sqlalchemy import false as sql_false
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -66,6 +67,20 @@ class AssistantRuntime(enum.StrEnum):
 
 class AiAssistant(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base):
     __tablename__ = "ai_assistants"
+    __table_args__ = (
+        Index(
+            "uq_ai_assistants_workspace_runtime",
+            "org_id",
+            unique=True,
+            postgresql_where="is_workspace_runtime",
+        ),
+        # The runtime has no scope; nor a token (the trigger of migration
+        # 0063 on ``agent_tokens``): nothing outside the server acts as it.
+        CheckConstraint(
+            "NOT is_workspace_runtime OR scope = '[]'::jsonb",
+            name="workspace_runtime_unscoped",
+        ),
+    )
 
     user_id: Mapped[uuid.UUID] = mapped_column(
         PG_UUID(as_uuid=True),
@@ -95,6 +110,14 @@ class AiAssistant(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Bas
         nullable=False,
         default=AssistantRuntime.external,
         server_default=AssistantRuntime.external.value,
+    )
+
+    # The workspace's own runtime (migration 0063): the assistant a run of a
+    # task bound to no assistant acts for (``identities.workspace_runtime``).
+    # One per workspace. It has no token: nothing outside this process acts
+    # as it.
+    is_workspace_runtime: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=sql_false()
     )
 
     def scope_list(self) -> list[str]:

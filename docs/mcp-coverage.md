@@ -54,7 +54,7 @@ handles (see the generated `tasks` section below). An agent never needs to
 over-fetch the org table and filter in its head.
 
 <!-- BEGIN GENERATED: mcp tool inventory (scripts/gen_mcp_coverage.py) -->
-**335 tools across 19 domains.** This inventory is generated from the live registry by `scripts/gen_mcp_coverage.py` — do not edit by hand; run `make mcp-coverage` to refresh. The one-line summary is each tool's first docstring line, so it cannot drift from the code.
+**347 tools across 19 domains.** This inventory is generated from the live registry by `scripts/gen_mcp_coverage.py` — do not edit by hand; run `make mcp-coverage` to refresh. The one-line summary is each tool's first docstring line, so it cannot drift from the code.
 
 ### search (3)
 
@@ -399,7 +399,7 @@ over-fetch the org table and filter in its head.
 | `update_project` | Edit a project. Only the given fields are changed; a project can |
 | `update_tag` | Rename / recolor / set status of a tag (status: active\|archived). |
 
-### tasks (55)
+### tasks (67)
 
 | Tool | Summary |
 |---|---|
@@ -410,6 +410,7 @@ over-fetch the org table and filter in its head.
 | `append_to_task_description` | Append ``text`` to ``task.description`` without first reading the |
 | `archive_task` | Archive (or unarchive with ``archived=False``) a task. |
 | `assign_task` | Assign a user to a task (idempotent). |
+| `check_escape_rates` | How many defects escape the check, per configuration of the check: of |
 | `check_item` | Mark a checklist item as done. Stamps ``done_at`` / ``done_by``. |
 | `count_tasks` | Count tasks matching the SAME filters as ``list_tasks`` with one |
 | `create_task` | Create a task. ``importance``/``urgency`` 1..5 Eisenhower |
@@ -417,6 +418,7 @@ over-fetch the org table and filter in its head.
 | `delete_comment` | Soft-delete a comment -- the inverse of ``add_comment`` (author or |
 | `delete_task` | Soft-delete a task (recoverable via restore_task). |
 | `download_attachment_capability` | Mint ONE short-TTL capability token that downloads EVERY attachment |
+| `escalate_task` | Send a task back to a person as a decision, with your proposal. Use it |
 | `get_comment` | Read ONE comment by id: random access into a long work diary |
 | `get_comment_revision` | Single comment-revision lookup; 404 if the id does not belong to |
 | `get_task` | Read one task with its full attribute set (for editing). Includes |
@@ -436,19 +438,29 @@ over-fetch the org table and filter in its head.
 | `remove_item` | Remove an item from the task's checklist. |
 | `replace_in_comment` | Anchored edit inside ONE comment: replace occurrences of the |
 | `replace_in_task_description` | Anchored edit inside ``task.description``: replace occurrences of |
+| `resolve_escalation` | A person's decision on one reason a task waits for; once none is |
 | `restore_comment` | Undo a ``delete_comment``: the comment (or withdrawn suggestion) |
 | `restore_comment_revision` | Revert a comment's BODY to a past revision. Only the body is |
 | `restore_task` | Restore a soft-deleted task. |
 | `restore_task_revision` | Revert a task's restorable content fields to a past revision. |
+| `set_escalation_threshold` | How many times a workflow's tasks may be sent back from a checking |
 | `set_task_assignee` | Set or clear who should work on the task (docs/adr/0028 D2). |
+| `set_task_budget` | What a task's possessions may cost before it comes back to a person: |
 | `set_task_owner` | Reassign accountability for a task (docs/adr/0028 D2). The owner |
+| `set_task_verifier` | Name who checks this task's work when it reaches the checking station |
+| `task_checks` | The checks of one task, oldest first: who checked it, with which model, |
+| `task_decide` | A person decides about a set of tasks, with the reason: wontfix, they |
+| `task_decisions` | The decisions a person recorded about the task, newest first: the |
 | `task_decline` | Member: decline an offered task (lightweight: notify the offerer |
+| `task_escalations` | Whether the task is waiting for a person's decision, and why: its |
 | `task_lease_acquire` | Take possession of one named task. |
 | `task_lease_preempt` | Owner: take a held task back, freeing it for anybody to pick up. |
 | `task_lease_release` | Hand a task back without moving it: you are stopping work on |
 | `task_lease_renew` | Push the deadline out on a lease you hold, for work that outlasts |
 | `task_leases_list` | Who holds what, and until when. This is how a session sees its |
 | `task_pull` | Take the next unheld task in a workflow state, atomically. |
+| `task_revoke_decision` | A person withdraws a decision they or another person took: from now |
+| `tasks_waiting_for_person` | Every task of the workspace that waits for a person: those with an |
 | `unassign_task` | Unassign a user from a task. |
 | `uncheck_item` | Un-tick a checklist item (clears ``done_at`` / ``done_by``). |
 | `unpin_task` | Clear the person's pin on a task. Idempotent, and it works on any |

@@ -66,7 +66,12 @@ from mycelium_core.models.task_handoff import TaskHandoff
 from mycelium_core.models.task_lease import LeaseRelease, TaskLease
 from mycelium_core.models.time_entry import TimeEntry
 from mycelium_core.models.user import User
-from mycelium_core.models.workflow import WorkflowDefinition, WorkflowState, WorkflowTransition
+from mycelium_core.models.workflow import (
+    CloseEvidence,
+    WorkflowDefinition,
+    WorkflowState,
+    WorkflowTransition,
+)
 from mycelium_core.security import decode_token_async
 from mycelium_core.services import advisory as advisory_svc
 from mycelium_core.services import agent_runtime as agent_runtime_svc
@@ -101,6 +106,7 @@ from mycelium_core.services import task_leases as task_leases_svc
 from mycelium_core.services import task_relations as task_relations_svc
 from mycelium_core.services import task_search as task_search_svc
 from mycelium_core.services import time_tracking as time_svc
+from mycelium_core.services import verifications as verifications_svc
 from mycelium_core.services import workflow as workflow_svc
 from mycelium_core.services.rbac import get_role
 from mycelium_core.services.taxonomy import ClientInput
@@ -146,6 +152,20 @@ _INSTRUCTIONS_BODY = (
     "share one credential, so that id is the only thing that tells you apart, and a "
     "task nobody has taken looks free to every other session -- which is how two of you "
     "end up doing the same work. Moving a task to another state gives your hold back. "
+    "VERIFICATION is an agent's job: a task in a checking station (verify) is closed by "
+    "a worker that did not author the work of this round, which writes on the task what "
+    "it measured and moves it to done, to duplicated naming the task it duplicates, to "
+    "wontfix citing a comment in which a person decided it, or back to todo. A person "
+    "checks only when they are the task's verifier (set_task_verifier, set at their "
+    "request): then you leave the close to them. The move out of the station records "
+    "your check: pass report (sha, the acceptance commands with exit codes, and a cause "
+    "when you send it back: spec, implementation, gate or tool) and cost, and open your "
+    "worker with model and provider. A task comes back to a PERSON as a decision, and "
+    "then no agent moves or takes it until a person resolves it: when its work has been "
+    "sent back as many times as its workflow allows, when a check blames the "
+    "specification (the move that does it carries a proposal in report), when its "
+    "budget is spent, or when you would cut, split or drop it, which you never do "
+    "yourself: escalate_task with your proposal. task_escalations says why a task waits. "
     "Your DURABLE, shareable memory lives here: write "
     "facts/decisions/an index with memory_write on channel 'agent'; durable PROCEDURES "
     "live as protected notes. Your EPHEMERAL working memory stays with you, the caller "
@@ -2048,6 +2068,10 @@ async def set_task_state(
     expected_version: int,
     state_id: str,
     worker_id: str | None = None,
+    duplicate_of: str | None = None,
+    decision_id: str | None = None,
+    report: dict[str, Any] | None = None,
+    cost: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Transition a task to a workflow state (validated).
 
@@ -2058,13 +2082,35 @@ async def set_task_state(
     to a terminal one. After that you hold nothing, which is the point:
     the station you moved it to is somebody else's to pick up.
 
-    A state with ``closes_work`` (``done``) declares the work done, and an
-    agent enters it only as the CHECKER: holding the task under its own
-    worker, never having handed this task off itself, after another worker
-    handed it off INTO a checking station (a state with ``checks_work``).
-    Your own finished work goes to the checking station instead;
-    ``task.close_requires_check`` says what is missing. The person closes
-    directly."""
+    A state with ``closes_work`` (``done``, ``wontfix``, ``duplicated``)
+    closes the work, and an agent enters it only as the CHECKER: holding the
+    task under its own worker, from a checking station (a state with
+    ``checks_work``, ``verify``), never having authored the work of this
+    round (held the task outside a station since it was last reopened, or
+    handed it into the station), and with no person as the task's verifier
+    (``verifier_kind`` = user on ``get_task``: that person asked to check it).
+    Write on the task what you measured, then move it. Your own finished
+    work goes to the checking station instead; ``task.close_requires_check``
+    says what is missing. The state may ask for more (``close_evidence`` on
+    ``workflow_states``): ``duplicate_of`` names the task this one
+    duplicates; ``decision_id`` cites the decision a person recorded that the
+    work will not be done (``task_decisions`` lists those about a task; only a
+    person records one). The person closes directly.
+
+    Moving a task OUT of the checking station ends your check, and it is
+    recorded. Pass ``report``: {sha: the commit you checked, commands:
+    [{command, exit_code}] the acceptance commands you ran, cause: why it
+    failed when you send it back, one of spec (the acceptance is ambiguous
+    or contradictory), implementation, gate (tests, types, lint), tool (the
+    check could not run)}. Sending work back, ``cause`` is required.
+    ``cost``: {tokens, credits} that your possession of the task, which
+    this move ends, cost you; the time the server measures itself.
+
+    A send-back that returns the task to a person (the one that reaches its
+    workflow's threshold of send-backs, or one with cause spec) carries
+    ``report.proposal``: what you propose the person decide. A task waiting
+    for a person (task_escalations) is not moved by an agent.
+    """
     async with _tenant(token, org_id) as (s, org, user):
         version = await tasks.set_state(
             s,
@@ -2080,6 +2126,10 @@ async def set_task_state(
             # unconditionally made uuid.UUID(None) raise before any of
             # that ran, so no MCP caller could move a task at all.
             worker_id=(uuid.UUID(worker_id) if worker_id else None),
+            duplicate_of=(uuid.UUID(duplicate_of) if duplicate_of else None),
+            decision_id=(uuid.UUID(decision_id) if decision_id else None),
+            report=verifications_svc.parse(verifications_svc.CheckReport, report),
+            cost=verifications_svc.parse(verifications_svc.PossessionCost, cost),
         )
         return {"task_id": task_id, "version": version}
 
@@ -2112,6 +2162,7 @@ def _task_full(
     collaborators: list[dict[str, str]] | None = None,
     state: WorkflowState | None = None,
     snippet_chars: int | None = None,
+    verifier: tuple[str, str] | None = None,
 ) -> dict[str, Any]:
     # Full attribute set for editing one task. Unset nullable columns
     # (dates, estimate, cost, location, budget, parent, deleted_at) are
@@ -2182,6 +2233,13 @@ def _task_full(
             "owner_id": (str(t.owner_id) if t.owner_id and not owner_handle else None),
             "owner_handle": owner_handle,
             "collaborators": collaborators if collaborators else None,
+            # Who checks the work (migration 0060), with the same read-back
+            # rule as the assignee: the handle, and the id only where it did
+            # not resolve. The kind tells an agent whether a person asked to
+            # check it, in which case it does not close the task.
+            "verifier_id": (str(t.verifier_id) if t.verifier_id and not verifier else None),
+            "verifier_handle": verifier[0] if verifier else None,
+            "verifier_kind": verifier[1] if verifier else None,
             "deleted_at": t.deleted_at.isoformat() if t.deleted_at else None,
             "version": t.version,
             # None means the caller did not load them, and then the key is
@@ -2236,6 +2294,11 @@ async def get_task(
         )
         collaborators = await tasks.list_collaborators(s, org_id=org, task_id=t.id)
         state = (await workflow_svc.states_by_ids(s, [t.state_id])).get(t.state_id)
+        verifier = (
+            await identities_svc.get_identity(s, org_id=org, identity_id=t.verifier_id)
+            if t.verifier_id
+            else None
+        )
         return _task_full(
             t,
             tagmap.get(t.id, []),
@@ -2244,6 +2307,7 @@ async def get_task(
             owner_handle=owner_handle,
             collaborators=collaborators,
             state=state,
+            verifier=(verifier.handle, verifier.kind.value) if verifier is not None else None,
         )
 
 
@@ -3758,6 +3822,8 @@ def _worker(w: AgentWorker) -> dict[str, Any]:
             "last_seen_at": w.last_seen_at.isoformat() if w.last_seen_at else None,
             "closed_at": w.closed_at.isoformat() if w.closed_at else None,
             "session_id": str(w.session_id) if w.session_id else None,
+            "model": w.model,
+            "provider": w.provider,
         }
     )
 
@@ -3769,6 +3835,8 @@ async def worker_open(
     label: str | None = None,
     operation_id: str | None = None,
     join_key: str | None = None,
+    model: str | None = None,
+    provider: str | None = None,
 ) -> dict[str, Any]:
     """Open a working session and get the id that identifies YOU.
 
@@ -3796,6 +3864,10 @@ async def worker_open(
     is refused as unknown is stale: open the worker without it and tell the
     person.
 
+    ``model`` and ``provider``: the model you run on and who serves it
+    ("claude-opus-5-5", "anthropic"). Pass them: each check you make is
+    recorded with them, which is how escaped defects are counted per model.
+
     Resuming after losing your context? Call ``workers_list`` to find
     what you opened, then ``task_leases_list(worker_id=...)`` for what it
     still holds."""
@@ -3809,6 +3881,8 @@ async def worker_open(
             operation_id=operation_id,
             token_id=(principal[2] if principal is not None else None),
             join_key=join_key,
+            model=model,
+            provider=provider,
         )
         return _worker(worker)
 
@@ -3872,7 +3946,8 @@ def _lease(x: TaskLease, holder_label: str | None = None) -> dict[str, Any]:
         {
             "lease_id": str(x.id),
             "task_id": str(x.task_id),
-            "state_id": str(x.state_id),
+            # None for a state deleted since (migration 0063): dropped, not "None".
+            "state_id": str(x.state_id) if x.state_id else None,
             "worker_id": str(x.holder_worker_id) if x.holder_worker_id else None,
             # Who that is in words. An id is not an answer to "who holds
             # this": an agent reading it cannot resolve a uuid either, and
@@ -3916,12 +3991,12 @@ async def task_pull(
     hold each other's leases. Use a stable per-session string.
 
     ``transition_to`` moves the task as it is taken (todo -> in_progress
-    in one call). ``exclude_own_handoffs`` (ON by default) skips tasks
-    this worker handed off itself, which is the checking station's rule:
-    the check is done by somebody other than whoever did the work. It
-    keys on ``worker_id``, so pass a distinct one per session or every
-    checker reads as the author and every check is refused. Turn it off
-    to re-check your own work deliberately.
+    in one call). ``exclude_own_handoffs`` (ON by default), pulling from a
+    checking station, skips tasks whose work of this round this worker
+    authored, which is the station's rule: the check is done by a worker
+    that did not do the work. It keys on ``worker_id``, so pass a distinct
+    one per session or every checker reads as the author and every check is
+    refused.
 
     Pulling from the workflow's initial state is starting work, so a task
     that still waits for another one is skipped there: a finish-to-start
@@ -3994,7 +4069,12 @@ async def task_lease_renew(
     """Push the deadline out on a lease you hold, for work that outlasts
     it. Pass the ``fence`` you were given and a holder that was reclaimed
     meanwhile gets ``task.lease.fence_stale`` rather than silently
-    extending what is now somebody else's."""
+    extending what is now somebody else's. A renewal that would hold the
+    task past its budget in seconds is refused with
+    ``task.lease.budget_spent`` and the ``escalation_id``: your possession
+    has ended and the task waits for a person (``task_escalations``). On a
+    task already waiting for a person the renewal is refused with
+    ``task.escalated`` and the possession is left as it is: give it back."""
     async with _tenant(token, org_id) as (s, org, user):
         lease = await task_leases_svc.renew(
             s,
@@ -9399,6 +9479,19 @@ def _closes_work_arg(st: dict[str, Any]) -> bool | None:
     return None if raw is None else bool(raw)
 
 
+def _close_evidence_arg(st: dict[str, Any]) -> CloseEvidence | None:
+    """``close_evidence`` from a state dict: absent or null means "not
+    stated", which the service resolves (``workflow._close_evidence``). An
+    unknown value is refused, never read as ``check``."""
+    raw = st.get("close_evidence")
+    if raw is None:
+        return None
+    try:
+        return CloseEvidence(str(raw))
+    except ValueError:
+        raise DomainError(MessageCode.WORKFLOW_INVALID) from None
+
+
 def _checks_work_arg(st: dict[str, Any]) -> bool | None:
     """``checks_work`` from a state dict: absent or null means "not stated",
     which the service resolves (``workflow._checks_work``)."""
@@ -9419,6 +9512,10 @@ def _state(st: WorkflowState) -> dict[str, Any]:
         # A checking station: a handoff into it by another worker is what
         # lets that worker's checker close the task (migration 0030).
         "checks_work": st.checks_work,
+        # What an agent names to enter it when it closes the work (migration
+        # 0060): ``duplicate_of`` or ``person_decision``; ``check`` asks for
+        # nothing beyond the check.
+        "close_evidence": st.close_evidence,
         # Whether the SPA hides this column by default. An agent listing a
         # board wants to know that a state exists but is not on screen.
         "is_hidden": st.is_hidden,
@@ -9545,7 +9642,8 @@ async def create_workflow(
     description: str | None = None,
 ) -> dict[str, Any]:
     """Create a workflow. ``states`` items: {name, ord?, is_initial?,
-    is_terminal?, closes_work?, checks_work?, is_hidden?, description?}
+    is_terminal?, closes_work?, checks_work?, close_evidence?, is_hidden?,
+    description?}
     (exactly one initial). ``transitions``: [from, to] name pairs.
 
     ``closes_work`` marks the state that declares the work done: an agent
@@ -9556,6 +9654,11 @@ async def create_workflow(
     ``checks_work`` marks a checking station: only a handoff into such a
     state counts as work passed on for a check. Omitted, a state is not
     one. A terminal or closing state cannot be one.
+
+    ``close_evidence`` is what an agent names, beyond the check, to enter a
+    closing state: ``duplicate_of`` (the task this one duplicates) or
+    ``person_decision`` (a comment in which a person decided the work will
+    not be done). Omitted, ``check``: nothing more.
 
     Write the descriptions. A state name is a label, not a contract: only
     the workflow's own description says what `verify` is for, who moves a
@@ -9577,6 +9680,7 @@ async def create_workflow(
                     is_terminal=bool(st.get("is_terminal", False)),
                     closes_work=_closes_work_arg(st),
                     checks_work=_checks_work_arg(st),
+                    close_evidence=_close_evidence_arg(st),
                     is_hidden=bool(st.get("is_hidden", False)),
                     description=st.get("description"),
                 )
@@ -9603,8 +9707,8 @@ async def update_workflow(
     This is a REPLACE, including the descriptions: a state dict without a
     ``description`` clears the one it had, exactly as it clears an ``ord``
     it does not send. Read the states first and send them back whole.
-    ``closes_work`` and ``checks_work`` are the exception: omitted, an
-    existing state keeps them."""
+    ``closes_work``, ``checks_work`` and ``close_evidence`` are the
+    exception: omitted, an existing state keeps them."""
     async with _tenant(token, org_id) as (s, org, user):
         await workflow_svc.update_workflow(
             s,
@@ -9622,6 +9726,7 @@ async def update_workflow(
                     is_terminal=bool(st.get("is_terminal", False)),
                     closes_work=_closes_work_arg(st),
                     checks_work=_checks_work_arg(st),
+                    close_evidence=_close_evidence_arg(st),
                     is_hidden=bool(st.get("is_hidden", False)),
                     description=st.get("description"),
                 )

@@ -14,6 +14,8 @@ import { SessionsSummary } from '../components/SessionsAttention'
 import { RecentTasks } from '../components/RecentTasks'
 import { PinnedTasks } from '../components/PinnedTasks'
 import { TaskQuickActions } from '../components/TaskQuickActions'
+import { WaitingForPerson } from '../components/TaskEscalation'
+import { decideWontfix } from '../lib/decisions'
 import { TagPickerGrid } from '../components/TagPickerGrid'
 import { useFocus } from '../lib/focus'
 import { usePersistedFlag } from '../lib/persistedFlag'
@@ -255,6 +257,7 @@ export function TasksRoute() {
   const [bulkUrgency, setBulkUrgency] = useState('')
   const [bulkDueDate, setBulkDueDate] = useState('')
   const [bulkMsg, setBulkMsg] = useState<string | null>(null)
+  const [bulkReason, setBulkReason] = useState('')
   // Kanban hides columns whose state has ``is_hidden=true`` by default
   // (per-state UI hint set in /workflows).
   const [showHidden, setShowHidden] = useState(false)
@@ -692,6 +695,25 @@ export function TasksRoute() {
     setSel(new Set())
     await loadTasks()
     setBulkMsg(t('tasks.bulkResult', { applied, skipped }))
+  }
+
+  // One decision for the whole selection: the person's act an agent cites
+  // to close any of them as not to be done (docs/adr/0102).
+  async function bulkDecideWontfix() {
+    const picked = tasks.filter((x) => sel.has(x.id))
+    if (picked.length === 0 || bulkReason.trim() === '') return
+    setErr(null)
+    const got = await decideWontfix(
+      picked.map((x) => x.id),
+      bulkReason,
+    )
+    if (got.error) {
+      setErr(got.error)
+      return
+    }
+    setBulkReason('')
+    setSel(new Set())
+    setBulkMsg(t('decision.decided', { n: picked.length }))
   }
 
   async function bulkDelete() {
@@ -1308,6 +1330,20 @@ export function TasksRoute() {
               >
                 {t('tasks.bulkArchive')}
               </button>
+              <input
+                value={bulkReason}
+                onChange={(e) => setBulkReason(e.target.value)}
+                placeholder={t('decision.bulkReason')}
+                aria-label={t('decision.bulkReason')}
+              />
+              <button
+                type="button"
+                className="btn--sm"
+                disabled={bulkReason.trim() === ''}
+                onClick={() => void bulkDecideWontfix()}
+              >
+                {t('decision.bulkDecide')}
+              </button>
               <button
                 type="button"
                 className="btn--danger btn--sm"
@@ -1320,6 +1356,7 @@ export function TasksRoute() {
         </div>
       )}
 
+      <WaitingForPerson refresh={tasks.length} />
       {leasesCapped && <p className="hint">{t('tasks.heldTruncated')}</p>}
       <SessionsSummary />
 

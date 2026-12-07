@@ -239,6 +239,14 @@ async def set_structural(
         # and the blobs already sit on the right perimeter -- the same
         # early exit the previous duplicate-row attach path took.
         return
+    if entity == "task" and _pick(current, TagKind.project) != structural.project_tag_id:
+        # Another project may be another workflow: a model moving a waiting
+        # task there moved its state and could pick a higher threshold
+        # (second verification of task f17b0650). Lazy import: escalations
+        # reaches tasks through workflow.
+        from mycelium_core.services import escalations as escalations_svc
+
+        await escalations_svc.assert_not_waiting(session, task_id=entity_id)
     model, owner = _junction(entity)
     if current:
         await session.execute(

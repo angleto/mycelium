@@ -87,13 +87,28 @@ def open_(
         str | None,
         typer.Option("--label", "-l", help="Shown beside the tasks this session holds."),
     ] = None,
+    model: Annotated[
+        str | None,
+        typer.Option(
+            "--model",
+            help="The model this session runs on (claude-opus-5-5). Recorded with each "
+            "check it makes, so escaped defects can be counted per model.",
+        ),
+    ] = None,
+    provider: Annotated[
+        str | None,
+        typer.Option("--provider", help="The model's provider (anthropic)."),
+    ] = None,
 ) -> None:
     """Open a working session and print the line that exports its id.
 
-    Run it as ``eval "$(mycelium worker open)"``: the export is the only
-    thing written to stdout, so the shell picks up the id and nothing else.
+    Run it as ``eval "$(mycelium worker open --model <model>)"``: the export
+    is the only thing written to stdout, so the shell picks up the id and
+    nothing else.
     """
-    body: dict[str, str] = {"label": label} if label else {}
+    body: dict[str, str] = {
+        k: v for k, v in (("label", label), ("model", model), ("provider", provider)) if v
+    }
     # Set by the agent host's SessionStart hook in the shell of the session
     # it opened (docs/adr/0078): the worker joins that session, so the
     # sessions page shows what this shell holds on the session's row.

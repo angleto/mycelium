@@ -1000,6 +1000,273 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/tasks/verifier": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Set Task Verifier
+         * @description Name who checks this task's work when it reaches the checking station
+         *     (verify), or nobody. Not the assignee, who does the work.
+         *
+         *     With nobody named, any worker that did not author the work of this round
+         *     checks it and closes it. A person named here asked to check it
+         *     themselves: an agent does not close the task while they are. Name a
+         *     person only when the person asks for it, and write on the task that they
+         *     did. Only a person removes or replaces a person named here
+         *     (task.verifier_person_only).
+         */
+        post: operations["set_task_verifier_tasks_verifier_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/tasks/checks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Task Checks
+         * @description The checks of one task, oldest first: who checked it, with which model,
+         *     whose work it was, the outcome, the commit and the acceptance commands
+         *     with their exit codes, why a failed one failed, what it cost, and
+         *     whether the work it closed was reopened afterwards.
+         */
+        get: operations["task_checks_tasks_checks_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/tasks/escape-rates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Check Escape Rates
+         * @description How many defects escape the check, per configuration of the check: of
+         *     the work each closed, the share reopened afterwards. A configuration is
+         *     who checked (person or model), the model and provider, and whether that
+         *     model is one the work was written with. A reopen is the escape this
+         *     counts; a defect fixed under another task is not seen.
+         */
+        get: operations["check_escape_rates_tasks_escape_rates_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/tasks/escalations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Task Escalations
+         * @description Whether the task is waiting for a person's decision, and why: its
+         *     escalations newest first, with the proposal and the person's resolution;
+         *     the send-backs counted against the workflow's threshold; its budget
+         *     against what it spent. A task waiting is not moved or taken by an agent.
+         */
+        get: operations["task_escalations_tasks_escalations_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/tasks/waiting-for-person": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Tasks Waiting For Person
+         * @description Every task of the workspace that waits for a person: those with an
+         *     escalation open, and those in a round only a person may close, in any
+         *     state but one that closes the work. The second is read from the task's
+         *     moves at every call, so it is listed for as long as it is true, whoever
+         *     moved, edited the workflow, or restored the task. Oldest first, a page
+         *     at a time: total says how many there are, next_cursor fetches the
+         *     next page.
+         */
+        get: operations["tasks_waiting_for_person_tasks_waiting_for_person_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/tasks/decisions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Task Decisions
+         * @description The decisions a person recorded about the task, newest first: the
+         *     id an agent cites to close it as wontfix (decision_id).
+         */
+        get: operations["task_decisions_tasks_decisions_get"];
+        put?: never;
+        /**
+         * Task Decide
+         * @description A person decides about a set of tasks, with the reason: wontfix, they
+         *     are not to be done. An agent checking one of them may then close it as
+         *     wontfix citing this decision's id, in the round the task is in now: a
+         *     reopen ends what the decision covers. A person's act: no agent
+         *     credential reaches it.
+         */
+        post: operations["task_decide_tasks_decisions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/tasks/decisions/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Task Revoke Decision
+         * @description A person withdraws a decision they or another person took: from now
+         *     on no agent closes a task citing it. Once, and not undone. A person's
+         *     act: no agent credential reaches it.
+         */
+        post: operations["task_revoke_decision_tasks_decisions_revoke_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/tasks/escalate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Escalate Task
+         * @description Send a task back to a person as a decision, with your proposal. Use it
+         *     instead of cutting, splitting or dropping a task yourself (scope), or
+         *     when its acceptance is ambiguous or contradictory (spec). Your hold on
+         *     it ends; no agent moves or takes it until a person resolves it. Sending
+         *     work back too many times and running out of budget escalate on their
+         *     own.
+         */
+        post: operations["escalate_task_tasks_escalate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/tasks/escalation/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resolve Escalation
+         * @description A person's decision on one reason a task waits for; once none is
+         *     open, agents may take it again. A person's act: no agent credential
+         *     reaches it.
+         */
+        post: operations["resolve_escalation_tasks_escalation_resolve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/tasks/budget": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Set Task Budget
+         * @description What a task's possessions may cost before it comes back to a person:
+         *     tokens and credits as their holders report them, seconds held as the
+         *     server measures them. Every limit is replaced; null clears it. A person's
+         *     act.
+         */
+        post: operations["set_task_budget_tasks_budget_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/tasks/escalation-threshold": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Set Escalation Threshold
+         * @description How many times a workflow's tasks may be sent back from a checking
+         *     station before one comes back to a person (3 by default). Part of the
+         *     workflow, so a person's act, by an admin.
+         */
+        post: operations["set_escalation_threshold_tasks_escalation_threshold_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/tasks/digest": {
         parameters: {
             query?: never;
@@ -1261,7 +1528,11 @@ export interface paths {
         /**
          * Renew Lease
          * @description Member: push the deadline out on a lease you hold, for work that
-         *     outlasts it.
+         *     outlasts it. A renewal that would hold the task past its budget in
+         *     seconds is refused, 409 ``task.lease.budget_spent`` with the
+         *     ``escalation_id``: the possession has ended and the task waits for a
+         *     person. On a task already waiting for a person a model's renewal is
+         *     refused, 409 ``task.escalated``, and the possession is left as it is.
          */
         post: operations["renew_lease_tasks__task_id__leases_renew_post"];
         delete?: never;
@@ -9747,6 +10018,22 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         /**
+         * AcceptanceCommand
+         * @description One acceptance command the checker ran, and how it exited.
+         */
+        AcceptanceCommand: {
+            /**
+             * Command
+             * @description The command as run.
+             */
+            command: string;
+            /**
+             * Exit Code
+             * @description Its exit code; 0 is success.
+             */
+            exit_code: number;
+        };
+        /**
          * ActorOut
          * @description One row of the directory. The kind discriminator lets the
          *     picker render a kind-aware glyph (user / assistant) and the SPA
@@ -10638,6 +10925,104 @@ export interface components {
             /** Revoked */
             revoked: boolean;
         };
+        /** CheckOut */
+        CheckOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Task Id
+             * Format: uuid
+             */
+            task_id: string;
+            /** Work Round */
+            work_round: number;
+            /** Outcome */
+            outcome: string;
+            /** From State Id */
+            from_state_id: string | null;
+            /** Into State Id */
+            into_state_id: string | null;
+            /** Checker Class */
+            checker_class: string;
+            /** Checker Identity Id */
+            checker_identity_id: string | null;
+            /** Worker Id */
+            worker_id: string | null;
+            /** Model */
+            model: string | null;
+            /** Provider */
+            provider: string | null;
+            /** Author Worker Ids */
+            author_worker_ids: string[];
+            /** Author Models */
+            author_models: string[];
+            /**
+             * Authors Known
+             * @description False when a model nobody can be named for worked in the round: the authors are then not listed, and only a person closes it.
+             */
+            authors_known: boolean;
+            /** Sha */
+            sha: string | null;
+            /** Commands */
+            commands: {
+                [key: string]: unknown;
+            }[];
+            /**
+             * Cause
+             * @description spec, implementation, gate or tool, as the checker classified it; realigned: a change of the task's workflow took it out of the station.
+             */
+            cause: string | null;
+            /**
+             * Decision Id
+             * @description The person's decision a wontfix close carried out.
+             */
+            decision_id?: string | null;
+            /** Cost Tokens */
+            cost_tokens: number | null;
+            /** Cost Credits */
+            cost_credits: string | null;
+            /** Held Seconds */
+            held_seconds: number | null;
+            /**
+             * Recorded At
+             * Format: date-time
+             */
+            recorded_at: string;
+            /** Reopened At */
+            reopened_at: string | null;
+            /**
+             * Reopen Cause
+             * @description reopen, or reconfiguration: a person changed the workflow, which the escape rate leaves out.
+             */
+            reopen_cause: string | null;
+        };
+        /**
+         * CheckReport
+         * @description What a checker reports with the move that ends its check: what it
+         *     checked, what it ran, and, when it sends the work back, why.
+         */
+        CheckReport: {
+            /**
+             * Sha
+             * @description The commit checked, 7 to 64 lowercase hex characters.
+             */
+            sha?: string | null;
+            /**
+             * Commands
+             * @description The acceptance commands run, in order, with their exit codes.
+             */
+            commands?: components["schemas"]["AcceptanceCommand"][];
+            /** @description Why the check failed, sending the work back: spec (the acceptance is ambiguous or contradictory), implementation, gate (tests, types, lint), or tool (the check could not run). Required of an agent that sends work back; refused on a close. */
+            cause?: components["schemas"]["FailureCause"] | null;
+            /**
+             * Proposal
+             * @description What the checker proposes a person decide, when this send-back returns the task to a person: the one that reaches the workflow's threshold of send-backs, or one with cause spec. Required of an agent then; refused on any other move.
+             */
+            proposal?: string | null;
+        };
         /**
          * CheckVerdict
          * @enum {string}
@@ -10840,6 +11225,23 @@ export interface components {
             /** Invoice Date Format */
             invoice_date_format?: string | null;
         };
+        /**
+         * CloseEvidence
+         * @description What a model names, beyond the check itself, to enter a state that
+         *     closes the work (migration 0060, ``task_leases.assert_may_close``).
+         *
+         *     ``check``: nothing more; the closer is a worker that did not author the
+         *     work of this round, and that is the evidence.
+         *     ``duplicate_of``: the task this one duplicates, which must exist in the
+         *     workspace and be another task.
+         *     ``person_decision``: a comment a person wrote with their own hand, the
+         *     decision that the work is not to be done. Abandoning the whole scope is
+         *     the person's to decide, so a model carries it out only on a written one.
+         *
+         *     A person entering the state is asked for none of them.
+         * @enum {string}
+         */
+        CloseEvidence: "check" | "duplicate_of" | "person_decision";
         /** CommandIn */
         CommandIn: {
             /** Text */
@@ -11067,11 +11469,67 @@ export interface components {
              */
             day: string;
         };
+        /** DecideIn */
+        DecideIn: {
+            /**
+             * Kind
+             * @description wontfix: the tasks are not to be done.
+             * @constant
+             */
+            kind: "wontfix";
+            /** Task Ids */
+            task_ids: string[];
+            /**
+             * Reason
+             * @description Why.
+             */
+            reason: string;
+        };
         /**
          * DecisionKind
          * @enum {string}
          */
         DecisionKind: "synthesis_decline" | "synthesis_approve_checked" | "link_proposal_accept" | "link_proposal_reject" | "fact_approve";
+        /** DecisionOut */
+        DecisionOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Kind
+             * @description wontfix: the tasks are not to be done.
+             */
+            kind: string;
+            /**
+             * Reason
+             * @description Why, in the person's words.
+             */
+            reason: string;
+            /** Decided By Identity Id */
+            decided_by_identity_id: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Revoked At
+             * @description When a person revoked it: from then on it closes nothing.
+             */
+            revoked_at?: string | null;
+            /** Task Ids */
+            task_ids: string[];
+        };
+        /** DecisionsOut */
+        DecisionsOut: {
+            /**
+             * Decisions
+             * @description Newest first.
+             */
+            decisions: components["schemas"]["DecisionOut"][];
+        };
         /** DependencyCreateIn */
         DependencyCreateIn: {
             /**
@@ -11727,6 +12185,146 @@ export interface components {
             /** Context */
             context?: string | null;
         };
+        /** EscalateIn */
+        EscalateIn: {
+            /**
+             * Task Id
+             * Format: uuid
+             */
+            task_id: string;
+            /**
+             * Reason
+             * @description scope: the task would be cut, split or dropped, which is a person's decision. spec: its acceptance is ambiguous or contradictory.
+             * @enum {string}
+             */
+            reason: "scope" | "spec";
+            /**
+             * Proposal
+             * @description What you propose the person decide, worked out: the cut, the split, the reading of the acceptance.
+             */
+            proposal: string;
+            /**
+             * Worker Id
+             * @description Your worker (worker_open); its hold on the task ends.
+             */
+            worker_id?: string | null;
+        };
+        /** EscalationOut */
+        EscalationOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Task Id
+             * Format: uuid
+             */
+            task_id: string;
+            /**
+             * Reason
+             * @description rounds, budget, spec or scope. One escalation per reason; several may be open together, and a person resolves each.
+             */
+            reason: string;
+            /**
+             * Proposal
+             * @description What the agent proposes the person decide.
+             */
+            proposal: string | null;
+            /**
+             * Detail
+             * @description What the server measured: send-backs and threshold, or spend and budget.
+             */
+            detail: {
+                [key: string]: unknown;
+            };
+            /** Work Round */
+            work_round: number;
+            /** Raised By Identity Id */
+            raised_by_identity_id: string | null;
+            /** Worker Id */
+            worker_id: string | null;
+            /**
+             * Raised At
+             * Format: date-time
+             */
+            raised_at: string;
+            /** Resolved At */
+            resolved_at: string | null;
+            /** Resolved By Identity Id */
+            resolved_by_identity_id: string | null;
+            /** Resolution */
+            resolution: string | null;
+        };
+        /** EscalationStateOut */
+        EscalationStateOut: {
+            /**
+             * Task Id
+             * Format: uuid
+             */
+            task_id: string;
+            /**
+             * Waiting
+             * @description An escalation is open: no agent moves or takes the task.
+             */
+            waiting: boolean;
+            /**
+             * Round Is A Persons
+             * @description The task is in a round only a person may close, in a state that does not close the work: an agent whose principal nobody named worked in it. Agents may check the work and send it back, not close, reopen, delete or archive it. Read from the moves every time, never stored.
+             */
+            round_is_a_persons: boolean;
+            /**
+             * Escalations
+             * @description Newest first.
+             */
+            escalations: components["schemas"]["EscalationOut"][];
+            /**
+             * Failures
+             * @description Send-backs from a checking station since it last came back.
+             */
+            failures: number;
+            /**
+             * Threshold
+             * @description Send-backs that bring it back (the workflow's).
+             */
+            threshold: number;
+            /** @description What it may cost; null is no limit. */
+            budget: components["schemas"]["TaskBudgetOut"];
+            /** @description What its ended possessions cost. */
+            spent: components["schemas"]["TaskBudgetOut"];
+        };
+        /** EscapeRateOut */
+        EscapeRateOut: {
+            /**
+             * Checker Class
+             * @description person, model or system.
+             */
+            checker_class: string;
+            /** Model */
+            model: string | null;
+            /** Provider */
+            provider: string | null;
+            /**
+             * Same Model
+             * @description Whether the checker's model is one the work was written with. Null where the checker or an author declared no model.
+             */
+            same_model: boolean | null;
+            /**
+             * Closed
+             * @description Work this configuration closed, but for what a person's change of workflow reopened.
+             */
+            closed: number;
+            /**
+             * Reopened
+             * @description Of it, reopened afterwards.
+             */
+            reopened: number;
+            /**
+             * Rate
+             * @description reopened / closed.
+             */
+            rate: number | null;
+        };
         /**
          * EsitoCommittenteIn
          * @description Buyer-side EsitoCommittente (ADR-0011 v1.1): EC01 accepts the
@@ -11896,6 +12494,24 @@ export interface components {
             /** Expected Version */
             expected_version: number;
         };
+        /**
+         * FailureCause
+         * @description Why a check failed, as the checker classifies it.
+         *
+         *     ``spec``: the acceptance is ambiguous or contradicts itself, so no
+         *     implementation could pass it; a person has to decide what was meant.
+         *     ``implementation``: the work does not do what the acceptance asks.
+         *     ``gate``: a gate the work has to pass (tests, types, lint) fails.
+         *     ``tool``: the check could not run (an instrument, a service, the
+         *     environment), which says nothing about the work.
+         *     ``realigned``: not a checker's: the server's, when a change of the
+         *     task's workflow took it out of a checking station without closing it
+         *     (``tasks.realign_state``). It counts as a send-back, so leaving a
+         *     station that way does not escape the threshold (eighth verification of
+         *     task f17b0650). No checker reports it.
+         * @enum {string}
+         */
+        FailureCause: "spec" | "implementation" | "gate" | "tool" | "realigned";
         /** FeasibleTaskOut */
         FeasibleTaskOut: {
             /**
@@ -14715,11 +15331,8 @@ export interface components {
              * Format: uuid
              */
             task_id: string;
-            /**
-             * State Id
-             * Format: uuid
-             */
-            state_id: string;
+            /** State Id */
+            state_id: string | null;
             /** Holder Worker Id */
             holder_worker_id: string | null;
             /** Holder Label */
@@ -16830,6 +17443,23 @@ export interface components {
             /** Html */
             html: string;
         };
+        /**
+         * PossessionCost
+         * @description What the possession a move ends cost its holder, as the holder
+         *     reports it. The time it was held the server measures itself.
+         */
+        PossessionCost: {
+            /**
+             * Tokens
+             * @description Model tokens spent.
+             */
+            tokens?: number | null;
+            /**
+             * Credits
+             * @description Credits spent.
+             */
+            credits?: number | string | null;
+        };
         /** ProjectCreateIn */
         ProjectCreateIn: {
             /** Name */
@@ -17528,6 +18158,24 @@ export interface components {
             /** New Password */
             new_password: string;
         };
+        /** ResolveIn */
+        ResolveIn: {
+            /**
+             * Task Id
+             * Format: uuid
+             */
+            task_id: string;
+            /**
+             * Resolution
+             * @description What the person decided.
+             */
+            resolution: string;
+            /**
+             * Reason
+             * @description The reason decided; may be left out when only one is open. The others stay open.
+             */
+            reason?: ("rounds" | "budget" | "spec" | "scope") | null;
+        };
         /**
          * RevisionOut
          * @description One entry of the recovery-history timeline for a task or note.
@@ -17616,6 +18264,14 @@ export interface components {
         RevisionSummaryIn: {
             /** Summary */
             summary?: string | null;
+        };
+        /** RevokeDecisionIn */
+        RevokeDecisionIn: {
+            /**
+             * Decision Id
+             * Format: uuid
+             */
+            decision_id: string;
         };
         /**
          * RotateSigningSecretIn
@@ -18380,6 +19036,29 @@ export interface components {
              */
             now: string;
         };
+        /** SetBudgetIn */
+        SetBudgetIn: {
+            /**
+             * Task Id
+             * Format: uuid
+             */
+            task_id: string;
+            /**
+             * Tokens
+             * @description Model tokens; null: no limit.
+             */
+            tokens?: number | null;
+            /**
+             * Credits
+             * @description Credits; null: no limit.
+             */
+            credits?: number | string | null;
+            /**
+             * Seconds
+             * @description Seconds held; null: no limit.
+             */
+            seconds?: number | null;
+        };
         /** SignupIn */
         SignupIn: {
             /** Email */
@@ -18445,6 +19124,8 @@ export interface components {
              * @default false
              */
             checks_work?: boolean;
+            /** @default check */
+            close_evidence?: components["schemas"]["CloseEvidence"];
             /**
              * Is Hidden
              * @default false
@@ -18637,6 +19318,15 @@ export interface components {
          * @enum {string}
          */
         TargetKind: "synthesis" | "link_proposal" | "fact";
+        /** TaskBudgetOut */
+        TaskBudgetOut: {
+            /** Tokens */
+            tokens: number | null;
+            /** Credits */
+            credits: string | null;
+            /** Seconds */
+            seconds: number | null;
+        };
         /** TaskChecklistClearDoneOut */
         TaskChecklistClearDoneOut: {
             /** Removed */
@@ -18976,6 +19666,12 @@ export interface components {
             assignee_handle?: string | null;
             /** Assignee Kind */
             assignee_kind?: string | null;
+            /** Verifier Id */
+            verifier_id?: string | null;
+            /** Verifier Handle */
+            verifier_handle?: string | null;
+            /** Verifier Kind */
+            verifier_kind?: string | null;
             /** Created By Identity Id */
             created_by_identity_id?: string | null;
             /** Created By Handle */
@@ -19173,6 +19869,12 @@ export interface components {
             state_id: string;
             /** Worker Id */
             worker_id?: string | null;
+            /** Duplicate Of */
+            duplicate_of?: string | null;
+            /** Decision Id */
+            decision_id?: string | null;
+            report?: components["schemas"]["CheckReport"] | null;
+            cost?: components["schemas"]["PossessionCost"] | null;
         };
         /** TaskTimeReportOut */
         TaskTimeReportOut: {
@@ -19199,6 +19901,46 @@ export interface components {
             billable_seconds: number;
             /** Entry Count */
             entry_count: number;
+        };
+        /** TaskVerifierIn */
+        TaskVerifierIn: {
+            /**
+             * Task Id
+             * Format: uuid
+             * @description The task whose verifier is set.
+             */
+            task_id: string;
+            /**
+             * Expected Version
+             * @description The task's version as last read.
+             */
+            expected_version: number;
+            /**
+             * Verifier Id
+             * @description An identity id, or a member's user id. Leave out, with verifier_handle, to name nobody.
+             */
+            verifier_id?: string | null;
+            /**
+             * Verifier Handle
+             * @description A handle (angelo, @angelo) or a member's login email, instead of verifier_id.
+             */
+            verifier_handle?: string | null;
+        };
+        /** TaskVerifierOut */
+        TaskVerifierOut: {
+            /**
+             * Task Id
+             * Format: uuid
+             */
+            task_id: string;
+            /** Version */
+            version: number;
+            /** Verifier Id */
+            verifier_id?: string | null;
+            /** Verifier Handle */
+            verifier_handle?: string | null;
+            /** Verifier Kind */
+            verifier_kind?: string | null;
         };
         /**
          * TelegramLinkRequestOut
@@ -19269,6 +20011,29 @@ export interface components {
             resource_id: string;
             /** Verb */
             verb: string;
+        };
+        /** ThresholdIn */
+        ThresholdIn: {
+            /**
+             * Workflow Id
+             * Format: uuid
+             */
+            workflow_id: string;
+            /**
+             * Failures
+             * @description Send-backs from a checking station that bring a task back.
+             */
+            failures: number;
+        };
+        /** ThresholdOut */
+        ThresholdOut: {
+            /**
+             * Workflow Id
+             * Format: uuid
+             */
+            workflow_id: string;
+            /** Failures */
+            failures: number;
         };
         /** TierCountsOut */
         TierCountsOut: {
@@ -19566,6 +20331,51 @@ export interface components {
             /** Version */
             version: number;
         };
+        /** WaitingOut */
+        WaitingOut: {
+            /**
+             * Tasks
+             * @description Oldest task first.
+             */
+            tasks: components["schemas"]["WaitingTaskOut"][];
+            /**
+             * Total
+             * @description How many tasks wait for a person, over every page.
+             */
+            total: number;
+            /**
+             * Next Cursor
+             * @description Pass it as cursor for the next page; none when this is the last.
+             */
+            next_cursor?: string | null;
+            /**
+             * Truncated
+             * @description More tasks wait than this page lists.
+             */
+            truncated: boolean;
+        };
+        /** WaitingTaskOut */
+        WaitingTaskOut: {
+            /**
+             * Task Id
+             * Format: uuid
+             */
+            task_id: string;
+            /** Title */
+            title: string;
+            /**
+             * Reasons
+             * @description The escalations open on it, newest first.
+             */
+            reasons: string[];
+            /**
+             * Round Is A Persons
+             * @description In a round only a person may close, in a state that does not close the work: no model closes, reopens, deletes or archives it.
+             */
+            round_is_a_persons: boolean;
+            /** Is Archived */
+            is_archived: boolean;
+        };
         /**
          * WatchScope
          * @description What a watcher is watching. A closed set, because it decides which
@@ -19782,6 +20592,10 @@ export interface components {
             operation_id?: string | null;
             /** Join Key */
             join_key?: string | null;
+            /** Model */
+            model?: string | null;
+            /** Provider */
+            provider?: string | null;
         };
         /** WorkerOut */
         WorkerOut: {
@@ -19803,6 +20617,10 @@ export interface components {
             closed_at: string | null;
             /** Session Id */
             session_id?: string | null;
+            /** Model */
+            model?: string | null;
+            /** Provider */
+            provider?: string | null;
         };
         /** WorkflowCreateIn */
         WorkflowCreateIn: {
@@ -19831,6 +20649,8 @@ export interface components {
             name: string;
             /** Description */
             description?: string | null;
+            /** Escalate After Failures */
+            escalate_after_failures?: number | null;
             /** States */
             states?: components["schemas"]["WorkflowDocStateIn"][];
             /** Transitions */
@@ -19871,6 +20691,8 @@ export interface components {
             closes_work?: boolean | null;
             /** Checks Work */
             checks_work?: boolean | null;
+            /** Close Evidence */
+            close_evidence?: string | null;
         };
         /** WorkflowDocTransitionIn */
         WorkflowDocTransitionIn: {
@@ -19892,6 +20714,11 @@ export interface components {
             description?: string | null;
             /** Is Default */
             is_default: boolean;
+            /**
+             * Escalate After Failures
+             * @default 3
+             */
+            escalate_after_failures?: number;
             /** Version */
             version: number;
         };
@@ -19938,6 +20765,7 @@ export interface components {
             closes_work?: boolean | null;
             /** Checks Work */
             checks_work?: boolean | null;
+            close_evidence?: components["schemas"]["CloseEvidence"] | null;
         };
         /** WorkflowStateSpecIn */
         WorkflowStateSpecIn: {
@@ -19969,6 +20797,7 @@ export interface components {
             closes_work?: boolean | null;
             /** Checks Work */
             checks_work?: boolean | null;
+            close_evidence?: components["schemas"]["CloseEvidence"] | null;
         };
         /**
          * WorkspaceBinding
@@ -22037,6 +22866,456 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TaskPinOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_task_verifier_tasks_verifier_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskVerifierIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskVerifierOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    task_checks_tasks_checks_get: {
+        parameters: {
+            query: {
+                /** @description The task whose checks are listed. */
+                task_id: string;
+            };
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CheckOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    check_escape_rates_tasks_escape_rates_get: {
+        parameters: {
+            query?: {
+                /** @description Count only checks recorded from this instant on. ISO-8601 with a UTC offset. */
+                since?: string | null;
+            };
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EscapeRateOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    task_escalations_tasks_escalations_get: {
+        parameters: {
+            query: {
+                task_id: string;
+            };
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EscalationStateOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    tasks_waiting_for_person_tasks_waiting_for_person_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                /** @description The next_cursor the previous page gave; none starts at the oldest. */
+                cursor?: string | null;
+            };
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WaitingOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    task_decisions_tasks_decisions_get: {
+        parameters: {
+            query: {
+                task_id: string;
+            };
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DecisionsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    task_decide_tasks_decisions_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DecideIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DecisionOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    task_revoke_decision_tasks_decisions_revoke_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RevokeDecisionIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DecisionOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    escalate_task_tasks_escalate_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EscalateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EscalationOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    resolve_escalation_tasks_escalation_resolve_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResolveIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EscalationOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_task_budget_tasks_budget_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetBudgetIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskBudgetOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_escalation_threshold_tasks_escalation_threshold_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ThresholdIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ThresholdOut"];
                 };
             };
             /** @description Validation Error */
