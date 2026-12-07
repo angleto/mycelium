@@ -54,7 +54,7 @@ handles (see the generated `tasks` section below). An agent never needs to
 over-fetch the org table and filter in its head.
 
 <!-- BEGIN GENERATED: mcp tool inventory (scripts/gen_mcp_coverage.py) -->
-**347 tools across 19 domains.** This inventory is generated from the live registry by `scripts/gen_mcp_coverage.py` — do not edit by hand; run `make mcp-coverage` to refresh. The one-line summary is each tool's first docstring line, so it cannot drift from the code.
+**348 tools across 19 domains.** This inventory is generated from the live registry by `scripts/gen_mcp_coverage.py` — do not edit by hand; run `make mcp-coverage` to refresh. The one-line summary is each tool's first docstring line, so it cannot drift from the code.
 
 ### search (3)
 
@@ -399,7 +399,7 @@ over-fetch the org table and filter in its head.
 | `update_project` | Edit a project. Only the given fields are changed; a project can |
 | `update_tag` | Rename / recolor / set status of a tag (status: active\|archived). |
 
-### tasks (67)
+### tasks (68)
 
 | Tool | Summary |
 |---|---|
@@ -450,6 +450,7 @@ over-fetch the org table and filter in its head.
 | `set_task_verifier` | Name who checks this task's work when it reaches the checking station |
 | `task_checks` | The checks of one task, oldest first: who checked it, with which model, |
 | `task_decide` | A person decides about a set of tasks, with the reason: wontfix, they |
+| `task_decide_and_close` | A person decides about a set of tasks, with the reason, and closes |
 | `task_decisions` | The decisions a person recorded about the task, newest first: the |
 | `task_decline` | Member: decline an offered task (lightweight: notify the offerer |
 | `task_escalations` | Whether the task is waiting for a person's decision, and why: its |

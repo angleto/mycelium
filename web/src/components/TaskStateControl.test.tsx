@@ -276,7 +276,7 @@ describe('TaskStateControl', () => {
     ])
   })
 
-  it('decides and closes as wontfix from one action', async () => {
+  it('decides and closes as wontfix in one request', async () => {
     await render({ id: 't-1', version: 3, state_id: S.verify.id, state: 'verify' })
     await choose(S.wontfix.id)
     expect(button('Decide and close').disabled).toBe(true)
@@ -285,16 +285,37 @@ describe('TaskStateControl', () => {
       button('Decide and close').click()
     })
     await flush()
+    // One act on the server, which records both or neither: never a
+    // decision first and the move after it.
     expect(posts.map((p) => [p.path, p.body])).toEqual([
       [
-        '/tasks/decisions',
-        { kind: 'wontfix', task_ids: ['t-1'], reason: 'Nobody needs it any more.' },
-      ],
-      [
-        '/tasks/{task_id}/state',
-        { expected_version: 3, state_id: S.wontfix.id, decision_id: 'd-new' },
+        '/tasks/decisions/close',
+        {
+          kind: 'wontfix',
+          closes: [{ task_id: 't-1', expected_version: 3, state_id: S.wontfix.id }],
+          reason: 'Nobody needs it any more.',
+        },
       ],
     ])
+  })
+
+  it('shows a refused decide-and-close beside the select, with nothing else sent', async () => {
+    refusal = {
+      status: 409,
+      body: { code: 'task.held', detail: 'Someone else holds this task.' },
+    }
+    await render({ id: 't-1', version: 3, state_id: S.verify.id, state: 'verify' })
+    await choose(S.wontfix.id)
+    type(host.querySelector('textarea')!, 'Nobody needs it any more.')
+    await act(async () => {
+      button('Decide and close').click()
+    })
+    await flush()
+    expect(posts.map((p) => p.path)).toEqual(['/tasks/decisions/close'])
+    expect(select().value).toBe(S.verify.id)
+    expect(host.querySelector('[aria-live="polite"]')!.textContent).toBe(
+      'Someone else holds this task.',
+    )
   })
 
   it('shows a refusal beside the select and goes back to the state the task is in', async () => {

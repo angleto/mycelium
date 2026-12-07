@@ -1053,7 +1053,8 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "reason_too_long: at most 8000 characters. no_tasks: name at least one task. "
             "too_many_tasks: at most 200 per decision. task_not_found: every task is a "
             "live task of this workspace. decision_not_found: no such decision in this "
-            "workspace. already_revoked: a decision is revoked once"
+            "workspace. already_revoked: a decision is revoked once. task_repeated: a "
+            "task is closed once in the same act"
         ),
         MessageCode.PERSON_DECISION_ROUND_CHANGED: (
             "A task of this decision was reopened while it was being recorded: the work "

@@ -35,6 +35,9 @@ TOOLS: dict[str, Any] = {
         mcp, op_ctx, "tasks.waiting_for_person", name="tasks_waiting_for_person"
     ),
     "task_decide": bind_tool(mcp, op_ctx, "tasks.decide", name="task_decide"),
+    "task_decide_and_close": bind_tool(
+        mcp, op_ctx, "tasks.decide_and_close", name="task_decide_and_close"
+    ),
     "task_decisions": bind_tool(mcp, op_ctx, "tasks.decisions", name="task_decisions"),
     "task_revoke_decision": bind_tool(
         mcp, op_ctx, "tasks.revoke_decision", name="task_revoke_decision"

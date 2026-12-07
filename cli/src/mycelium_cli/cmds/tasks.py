@@ -1242,20 +1242,52 @@ def decide(
     kind: str = typer.Argument(..., help="wontfix: the tasks are not to be done."),
     task_ids: list[str] = typer.Argument(..., autocompletion=complete_task_id),
     message: str = typer.Option(..., "-m", "--message", help="Why: the reason recorded."),
+    close_into: str | None = typer.Option(
+        None,
+        "--close-into",
+        help="Also close every task into this state (wontfix) citing the decision, in the "
+        "same act: if any close is refused, nothing is recorded.",
+    ),
 ) -> None:
     """Record your decision about these tasks, with the reason: wontfix, they
     are not to be done. An agent checking one of them may then close it as
-    wontfix, citing the decision. A person's act: from an unlocked terminal
-    (mycelium auth unlock), not with an agent token."""
+    wontfix, citing the decision; ``--close-into`` closes them yourself in the
+    same act. A person's act: from an unlocked terminal (mycelium auth
+    unlock), not with an agent token."""
     with client() as c:
         full = [_resolve_task(c, t) for t in task_ids]
-        got = get_json(
-            c.post("/tasks/decisions", json={"kind": kind, "task_ids": full, "reason": message})
-        )
+        if close_into is None:
+            got = get_json(
+                c.post("/tasks/decisions", json={"kind": kind, "task_ids": full, "reason": message})
+            )
+            decision = got
+        else:
+            closes = []
+            for tid in full:
+                task = get_json(c.get(f"/tasks/{tid}"))
+                states = get_json(c.get(f"/tasks/{tid}/states"))
+                target = next((s for s in states if str(s.get("name")) == close_into), None)
+                if target is None:
+                    available = ", ".join(str(s.get("name")) for s in states)
+                    raise CLIError(
+                        f"{short_id(tid)}: no reachable state '{close_into}'. "
+                        f"Available: {available}"
+                    )
+                closes.append(
+                    {"task_id": tid, "expected_version": task["version"], "state_id": target["id"]}
+                )
+            got = get_json(
+                c.post(
+                    "/tasks/decisions/close",
+                    json={"kind": kind, "closes": closes, "reason": message},
+                )
+            )
+            decision = got["decision"]
     if json_mode():
         emit_json(got)
         return
-    success(f"decision {got['id']} ({kind}) on {len(full)} task(s).")
+    closed = f", closed into '{close_into}'" if close_into is not None else ""
+    success(f"decision {decision['id']} ({kind}) on {len(full)} task(s){closed}.")
 
 
 @app.command()

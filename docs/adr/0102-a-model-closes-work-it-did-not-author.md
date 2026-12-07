@@ -179,7 +179,14 @@ it through the operation `tasks.decide`: REST `POST /tasks/decisions`, the
 MCP tool `task_decide` (reserved to a person: a model calling it is
 refused, `task.decision_person_only`), the CLI (`mycelium task decide
 wontfix <id...> -m <reason>`) and the web (on the task's page, and on a
-selection of tasks). The service refuses any caller but one the server
+selection of tasks). A person who decides and closes the tasks themselves
+does both as one act, `tasks.decide_and_close` (REST `POST
+/tasks/decisions/close`, the MCP tool `task_decide_and_close`, the CLI
+`mycelium task decide ... --close-into <state>`, the web's "decide and
+close"): the decision and each task's move citing it are written in one
+transaction, and a refused move rolls back the decision with it. Made as
+two requests, a refused close left a decision the person had not meant to
+stand alone, which an agent could later close the task on. The service refuses any caller but one the server
 classes as a person speaking for themselves (`human_api` with no subject:
 not an agent's token, not a person relayed through Telegram; see Limits
 for what that class cannot tell apart), and the database refuses it too: a

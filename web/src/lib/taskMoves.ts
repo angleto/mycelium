@@ -3,7 +3,7 @@ import { api, errCode, errMessage, errParam, workspaceHeader } from '../api/clie
 import { useSession } from '../auth/useSession'
 import i18n from '../i18n'
 import type { components } from '../shared'
-import { decideWontfix } from './decisions'
+import { decideAndClose as decideAndCloseOnServer } from './decisions'
 import { fmtDateTime } from './tz'
 
 type State = components['schemas']['StateOut']
@@ -135,7 +135,7 @@ export type TaskMoves = {
   choose: (task: MovableTask, toId: string) => void
   submit: (task: MovableTask, toId: string, evidence: Evidence) => Promise<boolean>
   /** A person's decision that the task is not to be done, and the close
-   *  citing it, from one action. */
+   *  citing it, as one request: refused, neither is recorded. */
   decideAndClose: (task: MovableTask, toId: string, reason: string) => Promise<boolean>
   cancel: (taskId: string) => void
 }
@@ -219,14 +219,22 @@ export function useTaskMoves(
   const decideAndClose = useCallback(
     async (task: MovableTask, toId: string, reason: string): Promise<boolean> => {
       put(task.id, { pending: graph.stateById.get(toId), busy: true })
-      const got = await decideWontfix([task.id], reason)
-      if (got.error || !got.decision) {
-        put(task.id, { pending: graph.stateById.get(toId), error: got.error })
+      // One request: the server records the decision and the close
+      // together or neither, so a refused close leaves no decision.
+      const { error, status } = await decideAndCloseOnServer(
+        [{ task_id: task.id, expected_version: task.version, state_id: toId }],
+        reason,
+      )
+      if (error) {
+        put(task.id, { error: moveRefusal(error, status) })
+        await onMoved(task.id)
         return false
       }
-      return submit(task, toId, { decision_id: got.decision.id })
+      put(task.id, null)
+      await onMoved(task.id)
+      return true
     },
-    [graph, put, submit],
+    [graph, onMoved, put],
   )
 
   const get = useCallback((taskId: string) => moves.get(taskId) ?? {}, [moves])

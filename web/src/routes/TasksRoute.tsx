@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { api, errMessage, searchTasksByText, workspaceHeader } from '../api/client'
+import { api, errMessage, errParam, searchTasksByText, workspaceHeader } from '../api/client'
 import { openEntity, seedEntity } from '../lib/open'
 import { useChangeWatch, watermarkProbe } from '../lib/useChangeWatch'
 import { useSession } from '../auth/useSession'
@@ -15,7 +15,7 @@ import { RecentTasks } from '../components/RecentTasks'
 import { PinnedTasks } from '../components/PinnedTasks'
 import { TaskQuickActions } from '../components/TaskQuickActions'
 import { WaitingForPerson } from '../components/TaskEscalation'
-import { decideWontfix } from '../lib/decisions'
+import { decideAndClose, decideWontfix } from '../lib/decisions'
 import {
   bulkMoves,
   evidenceOf,
@@ -647,18 +647,30 @@ export function TasksRoute() {
     setErr(null)
     setBulkMsg(null)
     setBulkRefusals([])
-    let evidence: { decision_id?: string } = {}
     if (evidenceOf(target) === 'person_decision') {
+      // One decision about the whole selection and the close of each task
+      // citing it, as one act: the server records all of it or nothing, so
+      // a refused close leaves neither the decision nor the other closes.
+      // The refusal names the task it is about; the selection stays.
       if (bulkCloseReason.trim() === '') return
-      const got = await decideWontfix(
-        picked.map((x) => x.id),
+      const { error, status } = await decideAndClose(
+        picked.map((x) => ({ task_id: x.id, expected_version: x.version, state_id: target.id })),
         bulkCloseReason,
       )
-      if (got.error || !got.decision) {
-        setBulkRefusals([got.error ?? t('error.generic')])
+      if (error) {
+        const about = picked.find((x) => x.id === errParam(error, 'task_id')) ?? picked[0]
+        setBulkRefusals([
+          t('taskMove.bulkRefused', { title: about.title, reason: moveRefusal(error, status) }),
+        ])
+        await loadTasks()
         return
       }
-      evidence = { decision_id: got.decision.id }
+      setSel(new Set())
+      setBulkState('')
+      setBulkCloseReason('')
+      await loadTasks()
+      setBulkMsg(t('tasks.bulkResult', { applied: picked.length, skipped: 0 }))
+      return
     }
     let applied = 0
     const refused: string[] = []
@@ -666,7 +678,7 @@ export function TasksRoute() {
     for (const tk of picked) {
       const { error, response } = await api.POST('/tasks/{task_id}/state', {
         params: { header: workspaceHeader(), path: { task_id: tk.id } },
-        body: { expected_version: tk.version, state_id: target.id, ...evidence },
+        body: { expected_version: tk.version, state_id: target.id },
       })
       if (error) {
         kept.add(tk.id)
