@@ -684,12 +684,15 @@ async def _close(
     resolution: str,
     caller: caller_svc.Caller,
 ) -> TaskEscalation:
-    esc.resolved_at = (await session.execute(select(func.now()))).scalar_one()
+    # Dated by the database (``task_escalations_resolved_once``), and read
+    # back as it dated it for whoever returns the row.
+    esc.resolved_at = func.now()
     esc.resolved_by_identity_id = await workers_svc.caller_identity(
         session, org_id=org_id, actor_id=actor_id, token_id=caller.token_id
     )
     esc.resolution = resolution
     await session.flush()
+    await session.refresh(esc)
     await audit.log(
         session,
         org_id=org_id,

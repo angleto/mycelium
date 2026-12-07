@@ -56,9 +56,9 @@ take.
     (``_extend``, ``_end_leases``, ``release_on_transition``): the
     deadline, the release, the costs, ``version`` and ``updated_at``. The
     trigger holds the rest against every session, whatever settings it
-    armed: a lease is born live, and its ``acquired_at`` is never after the
-    database's now; a release is dated no earlier than now and is never
-    undone nor rewritten, nor is a released lease renewed; a cost is not
+    armed: a lease is born live, and its ``acquired_at`` is the database's
+    now; a release is dated by the database's now and is never undone nor
+    rewritten, nor is a released lease renewed; a cost is not
     negative and never goes down; the task, the round, the station flag and
     ``acquired_at`` never change, and the worker, the user, the principal
     and the state only to nothing, when the foreign key empties one that is
@@ -408,14 +408,11 @@ INSERT_COLUMNS_WRITTEN = {
         "holder_identity_id",
         "holder_token_id",
         "state_id",
-        "acquired_at",
         "expires_at",
         "renewed_at",
         "released_at",
         "release_reason",
         "fence",
-        "work_round",
-        "in_station",
         "cost_tokens",
         "cost_credits",
         "version",
@@ -1002,7 +999,7 @@ BEGIN
                 USING ERRCODE = 'insufficient_privilege';
         END IF;
     ELSIF NEW.released_at IS NOT NULL THEN
-        NEW.released_at := greatest(NEW.released_at, now());
+        NEW.released_at := now();
     END IF;
     RETURN NEW;
 END

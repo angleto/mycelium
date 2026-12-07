@@ -238,8 +238,17 @@ async def resolve_holder(
 _HOLDER_GONE = "(deleted)"
 
 
-def _now() -> dt.datetime:
-    return dt.datetime.now(dt.UTC)
+async def _now(session: AsyncSession) -> dt.datetime:
+    """The clock of a possession: the database's time of this transaction.
+
+    It is what the triggers of the lease write (``acquired_at`` at its birth,
+    ``released_at`` at its end, migration 0063), so a deadline computed from
+    it is the TTL granted counted from the start the row records, and a
+    lease is live or expired by the same instant the row is dated by. The
+    application's clock was the thirteenth verification's: a lease answered
+    with the server's start and recorded with the database's, and
+    ``expires_at - acquired_at`` was no longer the TTL."""
+    return (await session.execute(select(func.now()))).scalar_one()
 
 
 async def _ends_work(session: AsyncSession, state_id: uuid.UUID) -> bool:
@@ -323,7 +332,6 @@ async def _end_leases(
     *,
     lease_ids: Sequence[uuid.UUID],
     reason: LeaseRelease,
-    at: dt.datetime,
     expired_by: dt.datetime | None = None,
 ) -> set[uuid.UUID]:
     """End the leases that are still live, and say which ones THIS call ended.
@@ -361,7 +369,9 @@ async def _end_leases(
                 update(TaskLease)
                 .where(*still_held)
                 .values(
-                    released_at=at,
+                    # Dated by the database (``task_leases_only_forward``),
+                    # and read back by whoever returns the row.
+                    released_at=func.now(),
                     release_reason=reason.value,
                     version=TaskLease.version + 1,
                 )
@@ -471,7 +481,7 @@ async def _reclaim_expired(session: AsyncSession, *, lease: TaskLease, now: dt.d
     """
     await session.flush()
     if lease.id not in await _end_leases(
-        session, lease_ids=[lease.id], reason=LeaseRelease.expired, at=now, expired_by=now
+        session, lease_ids=[lease.id], reason=LeaseRelease.expired, expired_by=now
     ):
         await session.refresh(lease)
         # Released: the sweep ended it first, and logged it. Unreleased:
@@ -495,7 +505,6 @@ async def _insert_lease(
     task_id: uuid.UUID,
     state_id: uuid.UUID,
     holder: Holder,
-    now: dt.datetime,
     admission: _Admission,
 ) -> TaskLease:
     if admission.task_id != task_id:
@@ -508,13 +517,11 @@ async def _insert_lease(
         holder_user_id=holder.user_id,
         holder_identity_id=holder.identity_id,
         holder_token_id=holder.token_id,
-        acquired_at=now,
-        # Read in the insert itself, so the round is the task's as this
-        # statement sees it (``round_author``).
-        work_round=select(Task.work_round).where(Task.id == task_id).scalar_subquery(),
-        in_station=select(WorkflowState.checks_work)
-        .where(WorkflowState.id == state_id)
-        .scalar_subquery(),
+        # The start, the round and the station flag are the database's
+        # (``task_leases_only_forward`` writes them at the row's birth) and
+        # come back with the insert (``eager_defaults``): the deadline was
+        # computed from the same transaction's time, so it is the TTL
+        # granted counted from the start recorded.
         expires_at=admission.expires_at,
         # Monotone per task and never reset (``_next_fence``).
         fence=await _next_fence(session, task_id),
@@ -610,7 +617,6 @@ async def _take(
         task_id=task_id,
         state_id=state_id,
         holder=holder,
-        now=now,
         admission=admission,
     )
 
@@ -651,7 +657,7 @@ async def acquire(
     sessions that died rather than of decisions somebody took.
     """
     await require_role(session, org_id, actor_id, Role.member)
-    now = _now()
+    now = await _now(session)
     holder = await resolve_holder(session, org_id=org_id, actor_id=actor_id, worker_id=worker_id)
 
     task = await _lock_task(session, task_id)
@@ -736,7 +742,6 @@ async def acquire(
         task_id=task_id,
         state_id=task.state_id,
         holder=holder,
-        now=now,
         admission=admission,
     )
     await audit.log(
@@ -852,7 +857,7 @@ async def pull(
     # one such task does not empty the queue for everybody behind it.
     refused: list[uuid.UUID] = []
     for _ in range(_PULL_ATTEMPTS + _PULL_REFUSALS):
-        now = _now()
+        now = await _now(session)
         stmt: Select[Any] = (
             select(Task.id)
             .where(
@@ -1008,7 +1013,7 @@ async def renew(
     extending somebody else's possession.
     """
     await require_role(session, org_id, actor_id, Role.member)
-    now = _now()
+    now = await _now(session)
     holder = await resolve_holder(session, org_id=org_id, actor_id=actor_id, worker_id=worker_id)
     lease = await live_lease(session, task_id=task_id)
     if lease is not None and holder.took_without_a_worker(lease):
@@ -1056,7 +1061,6 @@ async def release(
     leave a task in a new state with a lease naming the old one, which is
     worse than either outcome it was trying to protect.
     """
-    now = _now()
     lease = await live_lease(session, task_id=task_id)
     if lease is None:
         return None
@@ -1067,13 +1071,15 @@ async def release(
         if not holder.holds(lease) and not holder.took_without_a_worker(lease):
             raise ForbiddenError(MessageCode.LEASE_NOT_HELD)
     await session.flush()
-    if lease.id not in await _end_leases(session, lease_ids=[lease.id], reason=reason, at=now):
+    if lease.id not in await _end_leases(session, lease_ids=[lease.id], reason=reason):
         # Ended between the read and the write -- by the sweep, after its
         # deadline passed. Nothing was held any more, which is what this
         # function returns None for; the release that happened is logged
         # by whoever made it, with its own reason.
         await session.refresh(lease)
         return None
+    # Read back as the database dated it, for whoever returns it.
+    await session.refresh(lease)
     await audit.log(
         session,
         org_id=org_id,
@@ -1110,7 +1116,6 @@ async def release_all_for_worker(
     ``explicit`` rather than ``expired``, so the sweep's count stays a
     measure of sessions that died rather than of sessions that ended.
     """
-    now = _now()
     rows = (
         await session.execute(
             select(TaskLease.id, TaskLease.task_id).where(
@@ -1122,9 +1127,7 @@ async def release_all_for_worker(
     ).all()
     if not rows:
         return []
-    ended = await _end_leases(
-        session, lease_ids=[r[0] for r in rows], reason=LeaseRelease.explicit, at=now
-    )
+    ended = await _end_leases(session, lease_ids=[r[0] for r in rows], reason=LeaseRelease.explicit)
     await session.flush()
     rows = [r for r in rows if r[0] in ended]
     for _lease_id, task_id in rows:
@@ -1205,7 +1208,7 @@ async def assert_may_move(
     because each of them is a model deciding to take somebody else's work.
     """
     lease = await live_lease(session, task_id=task_id)
-    if lease is None or not lease.is_live(_now()):
+    if lease is None or not lease.is_live(await _now(session)):
         # Nobody holds it, which used to end the question: a task nobody
         # holds was movable by anyone, and that is still true of every
         # caller that is not an agent credential.
@@ -1653,7 +1656,7 @@ async def assert_may_close(
     if (
         worker_id is None
         or lease is None
-        or not lease.is_live(_now())
+        or not lease.is_live(await _now(session))
         or lease.holder_worker_id != worker_id
     ):
         raise ConflictError(MessageCode.TASK_CLOSE_REQUIRES_CHECK, missing="lease")
@@ -1760,7 +1763,7 @@ async def release_on_transition(
         reason = LeaseRelease.done if ends_work else LeaseRelease.handoff
     elif reported:
         raise DomainError(MessageCode.TASK_CHECK_REPORT_INVALID, reason="cost_without_possession")
-    elif lease.is_live(_now()):
+    elif lease.is_live(await _now(session)):
         reason = LeaseRelease.preempted
     else:
         reason = LeaseRelease.expired
@@ -1931,7 +1934,7 @@ async def sweep_expired(
     the session's ``system`` kind says who did. The row names the worker
     that stopped answering and the deadline it missed.
     """
-    at = now or _now()
+    at = now or await _now(session)
     rows = (
         await session.execute(
             select(
@@ -1952,7 +1955,6 @@ async def sweep_expired(
         session,
         lease_ids=[r.id for r in rows],
         reason=LeaseRelease.expired,
-        at=at,
         expired_by=at,
     )
     await session.flush()

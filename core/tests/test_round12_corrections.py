@@ -145,32 +145,48 @@ async def test_a_check_is_born_not_reopened(_embedder: None) -> None:
     assert await _verification_born(o, await o.task()) == (True, True, True)
 
 
-async def test_a_lease_is_born_now_in_the_task_s_round_and_its_state_s_flag(
-    _embedder: None,
+@WHO
+@pytest.mark.parametrize("column", ["acquired_at", "work_round", "in_station"])
+async def test_a_lease_s_birth_is_not_the_caller_s_to_name(
+    _embedder: None, who: dict[str, str], column: str
 ) -> None:
-    """The application names the round and the station flag of a lease (the
-    code reads them in the insert); the database reads them itself."""
+    """The start, the round and the station flag of a lease are the
+    database's (thirteenth correction): the code names none of them, and
+    the application may not."""
     o = await _org()
     task_id = await o.task()
     await o.move(PERSON, task_id, "working")
-    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
-        await s.execute(
+    value = {"acquired_at": "now()", "work_round": "0", "in_station": "false"}[column]
+    sql = (
+        f"INSERT INTO task_leases (id, org_id, task_id, holder_user_id, state_id, expires_at,"  # noqa: S608
+        f" {column}) VALUES (gen_random_uuid(), :o, :t, :u, :s, now() + interval '1 hour',"
+        f" {value})"
+    )
+    params = {"o": o.org, "t": task_id, "u": o.user, "s": o.states["working"]}
+    assert await _refused(o, who, sql, params) == PERMISSION_DENIED
+
+
+async def test_a_lease_is_born_now_in_the_task_s_round_and_its_state_s_flag(
+    _embedder: None, owner: sa.Engine
+) -> None:
+    """Whoever may name them, the database writes them: the owner's insert
+    of a lease started yesterday, in round 9, flagged in a station, renewed
+    and costed, is born now, in the task's round, flagged by its state, with
+    nothing renewed or reported."""
+    o = await _org()
+    task_id = await o.task()
+    await o.move(PERSON, task_id, "working")
+    with owner.begin() as c:
+        row = c.execute(
             text(
                 "INSERT INTO task_leases (id, org_id, task_id, holder_user_id, state_id,"
                 " acquired_at, expires_at, renewed_at, work_round, in_station, cost_tokens)"
                 " VALUES (gen_random_uuid(), :o, :t, :u, :s, now() - interval '1 day',"
                 " now() + interval '1 hour', now(), 9, true, 5)"
+                " RETURNING acquired_at = now(), renewed_at IS NULL, work_round, in_station,"
+                " cost_tokens IS NULL"
             ),
             {"o": o.org, "t": task_id, "u": o.user, "s": o.states["working"]},
-        )
-        row = (
-            await s.execute(
-                text(
-                    "SELECT acquired_at = now(), renewed_at IS NULL, work_round, in_station,"
-                    " cost_tokens IS NULL FROM task_leases WHERE task_id = :t"
-                ),
-                {"t": task_id},
-            )
         ).one()
     assert tuple(row) == (True, True, 0, False, True)
 
@@ -264,3 +280,25 @@ async def test_a_check_the_code_writes_is_born_as_the_code_writes_it(_embedder: 
             )
         ).all()
     assert [tuple(r) for r in rows] == [("done", True)]
+
+
+@WHO
+async def test_a_release_is_dated_by_the_database(_embedder: None, who: dict[str, str]) -> None:
+    """A release names its end only by being one: dated tomorrow, it is
+    recorded at the database's now (thirteenth correction), the instant the
+    server's answer reads back."""
+    from test_round10_corrections import _held  # type: ignore[import-not-found]
+
+    o = await _org()
+    _task_id, lease_id = await _held(o)
+    async with o.session(who) as s:  # type: ignore[attr-defined]
+        dated = (
+            await s.execute(
+                text(
+                    "UPDATE task_leases SET released_at = now() + interval '1 day',"
+                    " release_reason = 'explicit' WHERE id = :l RETURNING released_at = now()"
+                ),
+                {"l": lease_id},
+            )
+        ).scalar_one()
+    assert dated is True

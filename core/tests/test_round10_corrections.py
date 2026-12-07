@@ -485,22 +485,32 @@ async def test_a_lease_is_born_held_and_not_in_the_future(
 ) -> None:
     """An insert writes a live lease whose start is no later than the
     database's now: a lease inserted released, or starting tomorrow, would
-    count less than it held."""
+    count less than it held. Since the thirteenth correction the start is
+    not the application's to name at all (the code names none, and the
+    grant follows it): the insert that names it is refused, and the one
+    that does not is born now."""
     o = await _org()
     task_id = await o.task()
     await o.move(PERSON, task_id, "working")
     insert = (
-        "INSERT INTO task_leases (id, org_id, task_id, holder_user_id, state_id, acquired_at,"
+        "INSERT INTO task_leases (id, org_id, task_id, holder_user_id, state_id,{start}"
         " expires_at, released_at, release_reason)"
-        " VALUES (gen_random_uuid(), :o, :t, :u, :s, now() + interval '1 day',"
+        " VALUES (gen_random_uuid(), :o, :t, :u, :s,{tomorrow}"
         " now() + interval '2 days', {released})"
     )
+    named = {"start": " acquired_at,", "tomorrow": " now() + interval '1 day',"}
+    unnamed = {"start": "", "tomorrow": ""}
     params = {"o": o.org, "t": task_id, "u": o.user, "s": o.states["working"]}
-    refused = await _refused(
-        o, who, insert.format(released="now() + interval '3 days', 'explicit'"), params
+    for start in (named, unnamed):
+        refused = await _refused(
+            o, who, insert.format(released="now() + interval '3 days', 'explicit'", **start), params
+        )
+        assert refused == PERMISSION_DENIED
+    assert (
+        await _refused(o, who, insert.format(released="NULL, NULL", **named), params)
+        == PERMISSION_DENIED
     )
-    assert refused == PERMISSION_DENIED
-    assert await _refused(o, who, insert.format(released="NULL, NULL"), params) is None
+    assert await _refused(o, who, insert.format(released="NULL, NULL", **unnamed), params) is None
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
         future = (
             await s.execute(

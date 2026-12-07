@@ -199,10 +199,10 @@ privilege and by invariants that read no setting:
   the deadline (a renewal), the release, the reported costs, the version
   and the timestamp. A trigger (`task_leases_only_forward`, migration
   0063) holds the rest against every session: a lease is born held and
-  never starts after the database's now; its task, its worker (but for the
+  starts at the database's now; its task, its worker (but for the
   foreign key emptying a worker that is gone) and its start never change;
-  a release is dated no earlier than now and is never undone, rewritten or
-  renewed; a cost is not negative and never goes down. So the spend a
+  a release is dated by the database's now and is never undone, rewritten
+  or renewed; a cost is not negative and never goes down. So the spend a
   task's budget is read from only grows. A lease's user and state are
   emptied, not followed, when they are deleted (SET NULL): deleting a state
   no task is in, which a person's edit of the workflow does, took the
@@ -232,7 +232,19 @@ revoked, a move dated now, a lease held, taken now, in the task's round and
 flagged by its state, with nothing reported. The twelfth verification
 inserted an escalation already resolved in 2100, and the count of
 send-backs, read since the latest resolution, never reached the
-threshold. What a key emptied leaves: a take or a lease with no worker
+threshold.
+
+A column the database writes is not the code's to write, and what the
+server answers is what the database wrote: the code names none of the
+columns these triggers date or derive (a lease's start, round and station
+flag, a release, a resolution, a reopen, a revocation) and reads each back
+from the row (RETURNING, or a refresh in the same transaction). The
+possession's clock is the database's time of the transaction, the instant
+the triggers write, so a deadline is the TTL granted counted from the
+start recorded. The thirteenth verification found a lease answered with
+the server's start and recorded with the database's.
+
+What a key emptied leaves: a take or a lease with no worker
 or principal makes no worker an author of a deleted worker's work, which
 that worker can no longer close; a decision whose person is gone is no
 person's decision, and closes nothing; a lease with no state or user is
