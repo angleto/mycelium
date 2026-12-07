@@ -41,7 +41,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.errors import DomainError
 from mycelium_core.i18n import MessageCode
-from mycelium_core.models.workflow import WorkflowDefinition
+from mycelium_core.models.workflow import CloseEvidence, WorkflowDefinition
 from mycelium_core.services import audit
 from mycelium_core.services import workflow as wf
 
@@ -74,6 +74,10 @@ class DocState:
     # Absent means "not stated": a new state is not a checking station, an
     # existing one keeps what it had (``workflow._checks_work``).
     checks_work: bool | None = None
+    # Absent means "not stated": a new state asks for nothing beyond the
+    # check, an existing one keeps what it had (``workflow._close_evidence``).
+    # A string as decoded from a file; ``normalize`` makes it the type.
+    close_evidence: CloseEvidence | str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,6 +102,17 @@ def _text(value: str | None) -> str | None:
         return None
     stripped = value.strip()
     return stripped or None
+
+
+def _evidence(value: CloseEvidence | str | None) -> CloseEvidence | None:
+    """A state's ``close_evidence`` as the type, or the document refused: an
+    unknown value fails rather than reading as ``check``."""
+    if value is None:
+        return None
+    try:
+        return CloseEvidence(value)
+    except ValueError:
+        raise DomainError(MessageCode.WORKFLOW_INVALID) from None
 
 
 def normalize(
@@ -150,6 +165,7 @@ def normalize(
                 description=_text(spec.description),
                 closes_work=spec.closes_work,
                 checks_work=spec.checks_work,
+                close_evidence=_evidence(spec.close_evidence),
             )
         )
 
@@ -199,6 +215,7 @@ def to_json(doc: WorkflowDoc) -> dict[str, Any]:
                 "is_terminal": s.is_terminal,
                 "closes_work": s.closes_work,
                 "checks_work": s.checks_work,
+                "close_evidence": _evidence(s.close_evidence),
                 "is_hidden": s.is_hidden,
                 "description": s.description,
             }
@@ -235,6 +252,7 @@ async def export_workflow(session: AsyncSession, *, workflow_id: uuid.UUID) -> W
                 description=s.description,
                 closes_work=s.closes_work,
                 checks_work=s.checks_work,
+                close_evidence=_evidence(s.close_evidence),
             )
             for s in states
         ],
@@ -279,6 +297,7 @@ def _reuse_ids(
                 description=state.description,
                 closes_work=state.closes_work,
                 checks_work=state.checks_work,
+                close_evidence=_evidence(state.close_evidence),
             )
         )
     named = {s.name for s in doc.states}
@@ -362,6 +381,7 @@ async def import_as_new_workflow(
                 description=s.description,
                 closes_work=s.closes_work,
                 checks_work=s.checks_work,
+                close_evidence=_evidence(s.close_evidence),
             )
             for ord_, s in enumerate(doc.states)
         ],

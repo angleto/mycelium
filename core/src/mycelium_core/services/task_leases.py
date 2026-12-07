@@ -48,15 +48,17 @@ from sqlalchemy import ColumnElement, Select, and_, exists, func, or_, select, t
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.config import get_settings
-from mycelium_core.errors import ConflictError, ForbiddenError, NotFoundError
+from mycelium_core.errors import ConflictError, DomainError, ForbiddenError, NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.agent_worker import AgentWorker
+from mycelium_core.models.identity import Identity, IdentityKind
 from mycelium_core.models.membership import Role
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_lease import LeaseRelease, TaskLease
 from mycelium_core.models.user import User
-from mycelium_core.models.workflow import WorkflowState
+from mycelium_core.models.workflow import CloseEvidence, WorkflowState
 from mycelium_core.services import agent_workers as workers_svc
+from mycelium_core.services import annotations as annotations_svc
 from mycelium_core.services import audit, readiness
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services.rbac import require_role
@@ -432,6 +434,12 @@ async def _insert_lease(
         holder_identity_id=holder.identity_id,
         holder_token_id=holder.token_id,
         acquired_at=now,
+        # Read in the insert itself, so the round is the task's as this
+        # statement sees it (``round_author``).
+        work_round=select(Task.work_round).where(Task.id == task_id).scalar_subquery(),
+        in_station=select(WorkflowState.checks_work)
+        .where(WorkflowState.id == state_id)
+        .scalar_subquery(),
         expires_at=expires_at,
         fence=fence,
     )
@@ -558,30 +566,19 @@ def _unheld(now: dt.datetime) -> Any:
     )
 
 
-def _not_my_handoff(holder: Holder) -> Any:
-    """Tasks this worker did not hand off itself.
-
-    The workflow's own description of the checking station says the check
-    is done by somebody other than whoever did the work. This is that
-    sentence as a predicate. It keys on the worker, and on ``handoff``
-    specifically: a task the worker merely finished (``done``) or gave up
-    (``explicit``) is not excluded, because neither is the author
-    presenting their own work to be checked.
+def _not_my_round(holder: Holder) -> Any:
+    """Tasks whose work of this round this worker did not author
+    (:func:`round_author`), so the queue of a checking station does not hand
+    a worker a task the close would then refuse it.
 
     A caller with no worker is excluded from nothing, which is correct
-    and is not a hole: it has never handed anything off under a worker,
-    so there is nothing of its own to skip. The rule constrains the
-    sessions it can actually tell apart.
+    and is not a hole: it has never held anything under a worker, so there
+    is nothing of its own to skip. The rule constrains the sessions it can
+    actually tell apart.
     """
     if holder.worker_id is None:
         return true()
-    return ~exists().where(
-        and_(
-            TaskLease.task_id == Task.id,
-            TaskLease.holder_worker_id == holder.worker_id,
-            TaskLease.release_reason == LeaseRelease.handoff.value,
-        )
-    )
+    return ~round_author(holder.worker_id)
 
 
 async def pull(
@@ -611,7 +608,11 @@ async def pull(
     shown, or the two surfaces disagree about what "next" means.
 
     ``exclude_own_handoffs`` is the verification rule (see
-    :func:`_not_my_handoff`), and it defaults ON.
+    :func:`_not_my_round`), and it defaults ON. It applies where the rule
+    does, pulling from a checking station: anywhere else a worker taking
+    work it did before is doing the work again, which is what a task sent
+    back from a station is for. The name predates the rule it now applies
+    (docs/adr/0102) and stays, because callers send it.
 
     Its precondition is not what it first looks like. It is not that
     every agent has its own identity: the predicate keys on the WORKER
@@ -635,13 +636,14 @@ async def pull(
     """
     await require_role(session, org_id, actor_id, Role.member)
     holder = await resolve_holder(session, org_id=org_id, actor_id=actor_id, worker_id=worker_id)
-    starting = bool(
-        (
-            await session.execute(
-                select(WorkflowState.is_initial).where(WorkflowState.id == state_id)
+    flags = (
+        await session.execute(
+            select(WorkflowState.is_initial, WorkflowState.checks_work).where(
+                WorkflowState.id == state_id
             )
-        ).scalar_one_or_none()
-    )
+        )
+    ).one_or_none()
+    starting, at_station = (bool(flags[0]), bool(flags[1])) if flags is not None else (False, False)
 
     for _ in range(_PULL_ATTEMPTS):
         now = _now()
@@ -665,8 +667,8 @@ async def pull(
             )
         if assignee_id is not None:
             stmt = stmt.where(Task.assignee_id == assignee_id)
-        if exclude_own_handoffs:
-            stmt = stmt.where(_not_my_handoff(holder))
+        if exclude_own_handoffs and at_station:
+            stmt = stmt.where(_not_my_round(holder))
         if starting:
             stmt = stmt.where(~readiness.held_back(Task.id))
 
@@ -997,52 +999,174 @@ async def assert_may_move(
     )
 
 
+def round_author(worker_id: uuid.UUID) -> ColumnElement[bool]:
+    """Whether ``worker_id`` is an author of the work of the task's current
+    round, as a clause correlated on ``Task``. The one statement of who may
+    not check the work, read by the close (:func:`assert_may_close`) and by
+    the queue (:func:`pull`), so the two cannot disagree about it.
+
+    An author is a worker that held the task in a state that is not a
+    checking station during the current round (``Task.work_round``, which a
+    reopen moves on), or that handed it into the station it is in now
+    (``Task.handed_over_by_worker_id``). Holding it in a station is checking,
+    not authoring: a checker that sent the work back is not its author, and
+    may check the rework. Holding it anywhere else is: a worker that took a
+    task from the queue, did it and saw a person move it into the station
+    is its author all the same, which is the hole the handoff requirement
+    was closing before this replaced it.
+
+    What it cannot see: work done without ever taking the task. An agent
+    credential cannot move a task it does not hold, so such work reaches the
+    station through a person, and its author is invisible here. The same
+    model behind a second worker is not seen either (docs/adr/0102)."""
+    # Whether the lease was held in a station is what was true when it was
+    # taken (``TaskLease.in_station``), not what the state is now: a person
+    # flagging a working state as a station later must not turn the work
+    # done in it into checking.
+    held_in_this_round = exists().where(
+        and_(
+            TaskLease.task_id == Task.id,
+            TaskLease.holder_worker_id == worker_id,
+            TaskLease.work_round == Task.work_round,
+            TaskLease.in_station.is_(False),
+        )
+    )
+    # ``IS NOT DISTINCT FROM``, not ``=``: the column is NULL on most tasks,
+    # and ``NULL = x`` is NULL, which ``NOT`` keeps NULL and a WHERE drops.
+    # With ``=`` the queue of a station handed nobody any task a person had
+    # moved there (test_concurrent_pull_without_a_transition_...).
+    return or_(Task.handed_over_by_worker_id.is_not_distinct_from(worker_id), held_in_this_round)
+
+
+def _refuse_evidence(reason: str) -> DomainError:
+    return DomainError(MessageCode.TASK_CLOSE_EVIDENCE_INVALID, reason=reason)
+
+
+async def _close_evidence(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    task_id: uuid.UUID,
+    asked: CloseEvidence,
+    is_model: bool,
+    duplicate_of: uuid.UUID | None,
+    decision_comment_id: uuid.UUID | None,
+) -> dict[str, str]:
+    """Check what the closer names beyond the check, and return it for the
+    record of the move.
+
+    Required of a model only (``is_model``); anything named is checked
+    whoever names it, so a person's record of a duplicate is as true as a
+    model's. Naming what the state does not ask for is refused rather than
+    dropped: a caller that believes it recorded a duplicate must not be told
+    it did when nothing was written."""
+    if duplicate_of is not None and asked is not CloseEvidence.duplicate_of:
+        raise _refuse_evidence("duplicate_of_not_asked")
+    if decision_comment_id is not None and asked is not CloseEvidence.person_decision:
+        raise _refuse_evidence("decision_not_asked")
+    record: dict[str, str] = {}
+    if asked is CloseEvidence.duplicate_of:
+        if duplicate_of is None:
+            if is_model:
+                raise ConflictError(MessageCode.TASK_CLOSE_REQUIRES_CHECK, missing="duplicate_of")
+            return record
+        if duplicate_of == task_id:
+            raise _refuse_evidence("duplicate_of_itself")
+        found = (
+            await session.execute(
+                select(Task.id).where(
+                    Task.id == duplicate_of, Task.org_id == org_id, Task.deleted_at.is_(None)
+                )
+            )
+        ).scalar_one_or_none()
+        if found is None:
+            raise _refuse_evidence("duplicate_of_not_found")
+        record["duplicate_of"] = str(duplicate_of)
+    elif asked is CloseEvidence.person_decision:
+        if decision_comment_id is None:
+            if is_model:
+                raise ConflictError(
+                    MessageCode.TASK_CLOSE_REQUIRES_CHECK, missing="person_decision"
+                )
+            return record
+        # The proof of a person's own hand every decision in the product
+        # shares (ADR-0066): a person is the author, and every write to the
+        # comment was made with a person's own credential.
+        dec = await annotations_svc.load_decision_comment(
+            session, org_id=org_id, comment_id=decision_comment_id, refuse=_refuse_evidence
+        )
+        decided_by = await annotations_svc.person_who_wrote(
+            session, org_id=org_id, dec=dec, refuse=_refuse_evidence
+        )
+        record["decision_comment_id"] = str(decision_comment_id)
+        record["decided_by_identity_id"] = str(decided_by)
+    return record
+
+
 async def assert_may_close(
     session: AsyncSession,
     *,
+    org_id: uuid.UUID,
     task_id: uuid.UUID,
+    into_state_id: uuid.UUID,
     worker_id: uuid.UUID | None,
+    duplicate_of: uuid.UUID | None = None,
+    decision_comment_id: uuid.UUID | None = None,
 ) -> dict[str, str | None] | None:
-    """Refuse a model declaring work done that it did, or that nobody else
-    handed over. Returns what the activity row records about the check, or
-    None when the caller is not a model.
+    """Refuse a model declaring done work it authored, or work a person asked
+    to check. Returns what the activity row records about the close, or None
+    when the caller is a person or the system and named nothing.
 
     Called by ``tasks.set_state`` when the move enters a ``closes_work``
     state. The Default workflow said it in prose -- a task enters ``done``
     after a check passed, or by the person's explicit decision, and an
     agent does not take that second decision alone -- and nothing applied
-    it: an agent could move its own work to ``done``, and
-    ``pull(transition_to=done)`` did it in one call.
+    it until this guard (docs/adr/0072, amended by docs/adr/0102).
 
-    A person and the system are not asked anything here: the person's
+    A person and the system are not asked for the check: the person's
     decision is the second way in, and the system acts on rules a person
     set. A model (an agent, or a Telegram turn, ``services.caller``) needs
-    all three of:
+    all of:
 
     - a live lease on the task held by the worker it names. A check is done
       by a session that took the task; a Telegram turn has no worker, so it
       closes nothing until the person confirms through a channel the model
       does not write (task 04d8b905).
-    - no handoff of this task by that worker, ever: whoever passed the work
-      on for checking is its author, and may not be its checker.
-    - the task was handed into the state it is in now by another worker
-      (``tasks.handed_over_by_worker_id``), and that state is a checking
-      station (``workflow_states.checks_work``): the check is of work
-      somebody else passed on for checking, in this round. A handoff from before the task was
-      last reopened does not count; the work since then is unchecked. A
-      person moving the task with no worker names no author, so it does not
-      count: counting it let a worker take a task the person had queued, do
-      it and close it. Work a person moved by hand and an agent checked is
-      closed by the person. A person who hands it over through a worker of
-      their own is its author like anyone else, and the checker closes it.
+    - the task is in a checking station (``workflow_states.checks_work``):
+      what is closed is work passed on for checking, never work in progress.
+    - the task's verifier (``tasks.verifier_id``) is not a person. A person
+      there asked to check the work themselves, and the model leaves the
+      close to them. This is the one place that condition is read.
+    - the worker is not an author of the work of this round
+      (:func:`round_author`). This replaced "another worker handed it over":
+      a task a person moved into the station had no such worker, and no
+      agent could close it however it was checked.
+    - what the state asks beyond the check (``close_evidence``): the task
+      this one duplicates, or a person's written decision not to do it.
 
     What it does not prove: the same model can open a second worker and
     check its own work. On the agent side this is hygiene, not evidence of
     independence.
     """
     caller = await caller_svc.current(session)
+    asked = CloseEvidence(
+        (
+            await session.execute(
+                select(WorkflowState.close_evidence).where(WorkflowState.id == into_state_id)
+            )
+        ).scalar_one()
+    )
     if not caller.is_model:
-        return None
+        named = await _close_evidence(
+            session,
+            org_id=org_id,
+            task_id=task_id,
+            asked=asked,
+            is_model=False,
+            duplicate_of=duplicate_of,
+            decision_comment_id=decision_comment_id,
+        )
+        return dict(named) if named else None
     lease = await live_lease(session, task_id=task_id)
     if (
         worker_id is None
@@ -1051,42 +1175,45 @@ async def assert_may_close(
         or lease.holder_worker_id != worker_id
     ):
         raise ConflictError(MessageCode.TASK_CLOSE_REQUIRES_CHECK, missing="lease")
-    own_handoff = (
-        await session.execute(
-            select(TaskLease.id)
-            .where(
-                TaskLease.task_id == task_id,
-                TaskLease.holder_worker_id == worker_id,
-                TaskLease.release_reason == LeaseRelease.handoff.value,
-            )
-            .limit(1)
-        )
-    ).scalar_one_or_none()
-    if own_handoff is not None:
-        raise ConflictError(MessageCode.LEASE_SELF_VERIFICATION)
     row = (
         await session.execute(
-            select(Task.handed_over_by_worker_id, WorkflowState.checks_work)
+            select(
+                WorkflowState.checks_work,
+                Identity.kind,
+                Task.handed_over_by_worker_id,
+                Task.work_round,
+                round_author(worker_id),
+            )
+            .select_from(Task)
             .join(WorkflowState, WorkflowState.id == Task.state_id)
+            .outerjoin(Identity, Identity.id == Task.verifier_id)
             .where(Task.id == task_id)
         )
-    ).one_or_none()
-    handed_over_by, at_station = (row[0], row[1]) if row is not None else (None, False)
-    if handed_over_by == worker_id:
-        raise ConflictError(MessageCode.LEASE_SELF_VERIFICATION)
-    # The handoff counts only into a checking station. Any other one is a
-    # worker passing work along, not up for a check: a pull from queued into
-    # working records the puller as having handed it over, and once it let
-    # go another worker could close the task from working with nothing ever
-    # checked. Which state checks is the workflow's to say
-    # (``checks_work``), never a name.
+    ).one()
+    at_station, verifier_kind, handed_over_by, work_round, is_author = row
+    # Which state checks is the workflow's to say (``checks_work``), never a
+    # name. Closing from anywhere else is closing work nobody passed on for a
+    # check.
     if not at_station:
         raise ConflictError(MessageCode.TASK_CLOSE_REQUIRES_CHECK, missing="check_station")
-    if handed_over_by is None:
-        raise ConflictError(MessageCode.TASK_CLOSE_REQUIRES_CHECK, missing="handoff")
+    if verifier_kind == IdentityKind.user:
+        raise ConflictError(MessageCode.TASK_CLOSE_VERIFIER_IS_PERSON)
+    if is_author:
+        raise ConflictError(MessageCode.LEASE_SELF_VERIFICATION)
+    named = await _close_evidence(
+        session,
+        org_id=org_id,
+        task_id=task_id,
+        asked=asked,
+        is_model=True,
+        duplicate_of=duplicate_of,
+        decision_comment_id=decision_comment_id,
+    )
     return {
         "checked_by_worker": str(worker_id),
-        "handed_over_by_worker": str(handed_over_by),
+        "handed_over_by_worker": str(handed_over_by) if handed_over_by else None,
+        "work_round": str(work_round),
+        **named,
     }
 
 

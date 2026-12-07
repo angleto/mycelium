@@ -1,0 +1,337 @@
+-- Slice 4 of the core theory of Mycelium (task b871a510): who closes work.
+--
+-- Claim: no move by a model into a state that closes work is taken unless
+-- the closer did none of the work of the current round and the task has no
+-- person as its verifier, in every situation a task can reach and for every
+-- configuration.
+--
+-- One task at a time, as in slice 1: the guard reads and writes one task.
+--
+-- Fixed by the workspace's configuration, and universally quantified:
+--   tr : num -> num -> bool  the declared transitions
+--   cw : num -> bool         the states that close work (closes_work)
+--   en : num -> bool         the states that end the work, closing it or
+--                            being final: leaving one for a state that is
+--                            not one is a reopen (services/tasks.py, reopens)
+-- The station flags are NOT fixed: a person may flag or unflag a state at
+-- any time (FLAG), which is why the code stamps them on the lease.
+--
+-- The task: SYS s r hb vp l w st, where
+--   s   its state
+--   r   its round (tasks.work_round)
+--   hb  the worker that handed it into its station (handed_over_by)
+--   vp  its verifier is a person (tasks.verifier_id names a user)
+--   l   the lease rows: l k q f, worker k took a lease in round q, in a
+--       station when f (task_leases.work_round, task_leases.in_station)
+--   w   NOT in the code: the workers that did work in the current round,
+--       i.e. held the task outside a station since it last reopened. It is
+--       the meaning the code's records have to implement, and nothing in
+--       the guard reads it.
+--   st  the station flags (workflow_states.checks_work)
+
+datatype sys = SYS num num (num -> bool) bool (num -> num -> bool -> bool) (num -> bool) (num -> bool)
+
+-- The operations (2.6, task b871a510):
+--   TAKE k      a lease by worker k (task_leases._insert_lease)
+--   MSET k t    a move by a model, worker k, into t (tasks.set_state with
+--               task_leases.assert_may_close)
+--   PSET t      a move by a person or the system into t
+--   PVER v      a person sets the verifier (v: it is a person)
+--   MVER v      a model sets it (tasks.set_verifier)
+--   FLAG g      a person rewrites the station flags (workflow editor)
+datatype op = TAKE num | MSET num num | PSET num | PVER bool | MVER bool | FLAG (num -> bool)
+
+datatype ops = ONIL | OCONS op ops
+
+define S : sys -> num
+  S (SYS s r hb vp l w st) = s
+end
+
+define RND : sys -> num
+  RND (SYS s r hb vp l w st) = r
+end
+
+define HB : sys -> num -> bool
+  HB (SYS s r hb vp l w st) = hb
+end
+
+define VP : sys -> bool
+  VP (SYS s r hb vp l w st) = vp
+end
+
+define LS : sys -> num -> num -> bool -> bool
+  LS (SYS s r hb vp l w st) = l
+end
+
+define WK : sys -> num -> bool
+  WK (SYS s r hb vp l w st) = w
+end
+
+define ST : sys -> num -> bool
+  ST (SYS s r hb vp l w st) = st
+end
+
+-- The guard's author predicate (task_leases.round_author): handed the task
+-- into its station, or held it in this round in a state that was not a
+-- station when the lease was taken.
+define AUTH : sys -> num -> bool
+  AUTH (SYS s r hb vp l w st) k = (hb k \/ l k r F)
+end
+
+-- A move into t: the round advances on a reopen, and only then does the
+-- work of the round start empty. Leases, verifier and flags are untouched.
+define MOVED : (num -> bool) -> sys -> sys -> num -> bool
+  MOVED en (SYS s r hb vp l w st) b t = (S b = t /\ VP b = vp /\ ST b = st /\ LS b = l /\ ((en s /\ ~en t) ==> (RND b = SUC r /\ WK b = (\j:num. F))) /\ (~(en s /\ ~en t) ==> (RND b = r /\ WK b = w)))
+end
+
+-- Everything but the verifier, or the flags, kept.
+define SAMEBUT : sys -> sys -> bool
+  SAMEBUT (SYS s r hb vp l w st) b = (S b = s /\ RND b = r /\ LS b = l /\ WK b = w)
+end
+
+-- A lease row records its worker, the task's round and the station flag of
+-- the task's state, as the insert reads them; a lease taken outside a
+-- station is work.
+define STEP : (num -> num -> bool) -> (num -> bool) -> (num -> bool) -> op -> sys -> sys -> bool
+  STEP tr cw en (TAKE k) a b = (S b = S a /\ RND b = RND a /\ VP b = VP a /\ ST b = ST a /\ LS b = (\j:num. \q:num. \f:bool. LS a j q f \/ (j = k /\ q = RND a /\ (f ==> ST a (S a)) /\ (ST a (S a) ==> f))) /\ WK b = (\j:num. WK a j \/ (j = k /\ ~ST a (S a))))
+  STEP tr cw en (MSET k t) a b = (tr (S a) t /\ (cw t ==> (ST a (S a) /\ ~VP a /\ ~AUTH a k)) /\ MOVED en a b t /\ HB b = (\j:num. j = k /\ ST a t /\ ~en t))
+  STEP tr cw en (PSET t) a b = (tr (S a) t /\ MOVED en a b t /\ HB b = (\j:num. F))
+  STEP tr cw en (PVER v) a b = (SAMEBUT a b /\ VP b = v /\ ST b = ST a)
+  STEP tr cw en (MVER v) a b = ((VP a ==> v) /\ SAMEBUT a b /\ VP b = v /\ ST b = ST a)
+  STEP tr cw en (FLAG g) a b = (SAMEBUT a b /\ VP b = VP a /\ ST b = g)
+end
+
+-- The records cover the work: whoever worked in this round has a lease row
+-- of this round taken outside a station.
+define INV : sys -> bool
+  INV (SYS s r hb vp l w st) = (!k. w k ==> l k r F)
+end
+
+-- The four definitions above read through the accessors, for a state not
+-- written as SYS.
+theorem AUTH_AT : !a k. AUTH a k = (HB a k \/ LS a k (RND a) F)
+proof
+  fix a
+  induction a using SYS_INDUCT
+  case 1 s r hb vp l w st:
+    fix k
+    simp [AUTH, HB, LS, RND]
+  end
+qed
+
+theorem INV_AT : !a. INV a = (!k. WK a k ==> LS a k (RND a) F)
+proof
+  fix a
+  induction a using SYS_INDUCT
+  case 1 s r hb vp l w st:
+    simp [INV, WK, LS, RND]
+  end
+qed
+
+theorem MOVED_AT : !en a b t. MOVED en a b t = (S b = t /\ VP b = VP a /\ ST b = ST a /\ LS b = LS a /\ ((en (S a) /\ ~en t) ==> (RND b = SUC (RND a) /\ WK b = (\j:num. F))) /\ (~(en (S a) /\ ~en t) ==> (RND b = RND a /\ WK b = WK a)))
+proof
+  fix en a
+  induction a using SYS_INDUCT
+  case 1 s r hb vp l w st:
+    fix b t
+    simp [MOVED, S, VP, ST, LS, RND, WK]
+  end
+qed
+
+theorem SAMEBUT_AT : !a b. SAMEBUT a b = (S b = S a /\ RND b = RND a /\ LS b = LS a /\ WK b = WK a)
+proof
+  fix a
+  induction a using SYS_INDUCT
+  case 1 s r hb vp l w st:
+    fix b
+    simp [SAMEBUT, S, RND, LS, WK]
+  end
+qed
+
+-- A move keeps the invariant: on a reopen nobody has worked yet, otherwise
+-- the round, the rows and the work are the same.
+theorem MOVED_KEEPS : !en a b t. INV a ==> MOVED en a b t ==> INV b
+proof
+  fix en a b t
+  rewrite MOVED_AT, INV_AT
+  assume ha h
+  have hl : LS b = LS a by auto from h
+  cases hr : en (S a) /\ ~en t
+  case pos:
+    have hi : (en (S a) /\ ~en t) ==> (RND b = SUC (RND a) /\ WK b = (\j:num. F)) by auto from h
+    have hx : RND b = SUC (RND a) /\ WK b = (\j:num. F)
+    proof
+      apply hi
+      by exact hr
+    qed
+    have hw : WK b = (\j:num. F) by auto from hx
+    rewrite hw
+    by simp
+  case neg:
+    have hi : ~(en (S a) /\ ~en t) ==> (RND b = RND a /\ WK b = WK a) by auto from h
+    have hx : RND b = RND a /\ WK b = WK a
+    proof
+      apply hi
+      by exact hr
+    qed
+    have h1 : RND b = RND a by auto from hx
+    have hw : WK b = WK a by auto from hx
+    rewrite h1, hl, hw
+    by exact ha
+  end
+qed
+
+theorem SAMEBUT_KEEPS : !a b. INV a ==> SAMEBUT a b ==> INV b
+proof
+  fix a b
+  rewrite SAMEBUT_AT, INV_AT
+  assume ha h
+  have h1 : RND b = RND a by auto from h
+  have hl : LS b = LS a by auto from h
+  have hw : WK b = WK a by auto from h
+  rewrite h1, hl, hw
+  by exact ha
+qed
+
+-- A lease taken outside a station is recorded as such, in this round.
+theorem TAKE_KEEPS : !tr cw en k a b. INV a ==> STEP tr cw en (TAKE k) a b ==> INV b
+proof
+  fix tr cw en k a b
+  rewrite STEP, INV_AT
+  assume ha h
+  have h1 : RND b = RND a by auto from h
+  have hl : LS b = (\j:num. \q:num. \f:bool. LS a j q f \/ (j = k /\ q = RND a /\ (f ==> ST a (S a)) /\ (ST a (S a) ==> f))) by auto from h
+  have hw : WK b = (\j:num. WK a j \/ (j = k /\ ~ST a (S a))) by auto from h
+  rewrite h1, hl, hw
+  simp
+  fix j
+  assume hj
+  cases h from hj
+  case left:
+    left
+    apply ha
+    by exact h
+  case right:
+    right
+    by simp [h]
+  end
+qed
+
+-- Every step keeps it, for every configuration.
+theorem STEP_KEEPS : !o tr cw en a b. INV a ==> STEP tr cw en o a b ==> INV b
+proof
+  fix o
+  induction o using OP_INDUCT
+  case 1 k:
+    fix tr cw en a b
+    assume ha h
+    have hk : INV a ==> STEP tr cw en (TAKE k) a b ==> INV b by apply TAKE_KEEPS
+    by auto from hk, ha, h
+  case 2 k t:
+    fix tr cw en a b
+    rewrite STEP
+    assume ha h
+    have hm : MOVED en a b t by auto from h
+    have hk : INV a ==> MOVED en a b t ==> INV b by apply MOVED_KEEPS
+    by auto from hk, ha, hm
+  case 3 t:
+    fix tr cw en a b
+    rewrite STEP
+    assume ha h
+    have hm : MOVED en a b t by auto from h
+    have hk : INV a ==> MOVED en a b t ==> INV b by apply MOVED_KEEPS
+    by auto from hk, ha, hm
+  case 4 v:
+    fix tr cw en a b
+    rewrite STEP
+    assume ha h
+    have hm : SAMEBUT a b by auto from h
+    have hk : INV a ==> SAMEBUT a b ==> INV b by apply SAMEBUT_KEEPS
+    by auto from hk, ha, hm
+  case 5 v:
+    fix tr cw en a b
+    rewrite STEP
+    assume ha h
+    have hm : SAMEBUT a b by auto from h
+    have hk : INV a ==> SAMEBUT a b ==> INV b by apply SAMEBUT_KEEPS
+    by auto from hk, ha, hm
+  case 6 g:
+    fix tr cw en a b
+    rewrite STEP
+    assume ha h
+    have hm : SAMEBUT a b by auto from h
+    have hk : INV a ==> SAMEBUT a b ==> INV b by apply SAMEBUT_KEEPS
+    by auto from hk, ha, hm
+  end
+qed
+
+define RUN : (num -> num -> bool) -> (num -> bool) -> (num -> bool) -> ops -> sys -> sys -> bool
+  RUN tr cw en ONIL a b = (a = b)
+  RUN tr cw en (OCONS o os) a b = (?m:sys. STEP tr cw en o a m /\ RUN tr cw en os m b)
+end
+
+theorem RUN_KEEPS : !os tr cw en a b. INV a ==> RUN tr cw en os a b ==> INV b
+proof
+  fix os
+  induction os using OPS_INDUCT
+  case 1:
+    fix tr cw en a b
+    rewrite RUN
+    assume ha h
+    have e : INV b = INV a by rewrite h
+    rewrite e
+    by exact ha
+  case 2 o os ih:
+    fix tr cw en a b
+    rewrite RUN
+    assume ha h
+    obtain m hm from h
+    have hs : INV a ==> STEP tr cw en o a m ==> INV m by apply STEP_KEEPS
+    have hr : INV m ==> RUN tr cw en os m b ==> INV b by apply ih
+    by auto from hs, hr, hm, ha
+  end
+qed
+
+-- A task is created with no lease, no work, no handoff and no verifier, in
+-- round 0, in whatever state and under whatever flags.
+theorem CREATE_OK : !s st. INV (SYS s 0 (\j:num. F) F (\j:num. \q:num. \f:bool. F) (\j:num. F) st)
+proof
+  fix s st
+  simp [INV]
+qed
+
+-- What the guard asks of a model's close, read through the accessors.
+theorem GUARD : !tr cw en k t a b. STEP tr cw en (MSET k t) a b ==> cw t ==> (ST a (S a) /\ ~VP a /\ ~(HB a k \/ LS a k (RND a) F))
+proof
+  fix tr cw en k t a b
+  rewrite STEP, AUTH_AT
+  assume h hc
+  by auto from h, hc
+qed
+
+-- The claim. In every situation a task can reach from its creation, a move
+-- by a model into a state that closes work is taken only from a station,
+-- by a worker that did none of the work of the current round and did not
+-- hand the task in, and with no person as the task's verifier.
+theorem MODEL_CLOSES_ONLY_OTHERS_WORK : !os tr cw en s0 st0 a k t b. RUN tr cw en os (SYS s0 0 (\j:num. F) F (\j:num. \q:num. \f:bool. F) (\j:num. F) st0) a ==> STEP tr cw en (MSET k t) a b ==> cw t ==> (ST a (S a) /\ ~VP a /\ ~WK a k /\ ~HB a k)
+proof
+  fix os tr cw en s0 st0 a k t b
+  assume hr hs hc
+  have hi0 : INV (SYS s0 0 (\j:num. F) F (\j:num. \q:num. \f:bool. F) (\j:num. F) st0) by apply CREATE_OK
+  have hk : INV (SYS s0 0 (\j:num. F) F (\j:num. \q:num. \f:bool. F) (\j:num. F) st0) ==> RUN tr cw en os (SYS s0 0 (\j:num. F) F (\j:num. \q:num. \f:bool. F) (\j:num. F) st0) a ==> INV a by apply RUN_KEEPS
+  have ha : INV a by auto from hk, hi0, hr
+  have hg0 : STEP tr cw en (MSET k t) a b ==> cw t ==> (ST a (S a) /\ ~VP a /\ ~(HB a k \/ LS a k (RND a) F)) by apply GUARD
+  have hg : ST a (S a) /\ ~VP a /\ ~(HB a k \/ LS a k (RND a) F) by auto from hg0, hs, hc
+  have hw : WK a k ==> LS a k (RND a) F
+  proof
+    have hk3 : INV a ==> WK a k ==> LS a k (RND a) F
+    proof
+      rewrite INV_AT
+      assume hi hk2
+      apply hi
+      by exact hk2
+    qed
+    by auto from hk3, ha
+  qed
+  by lra from hg, hw
+qed

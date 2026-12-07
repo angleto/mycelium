@@ -1,0 +1,154 @@
+"""The CLI's side of verification (docs/adr/0102), against a stubbed API.
+
+What the CLI owns is what it sends: a close names what the state asks for
+beyond the check (``--duplicate-of``, ``--decision``), ``task verifier``
+names or clears who checks the work, and ``task show`` prints the verifier.
+Whether the server accepts it is the server's, tested there.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+from typing import Any
+
+import httpx
+from typer.testing import CliRunner
+
+from mycelium_cli.cmds import tasks as tasks_cmd
+from mycelium_cli.cmds import worker as worker_cmd
+from mycelium_cli.main import app
+
+runner = CliRunner()
+
+_TASK = "11111111-1111-1111-1111-111111111111"
+_ORIGINAL = "77777777-7777-7777-7777-777777777777"
+_COMMENT = "88888888-8888-8888-8888-888888888888"
+_VERIFY = "22222222-2222-2222-2222-222222222222"
+_DUP = "33333333-3333-3333-3333-333333333333"
+_ME = "55555555-5555-5555-5555-555555555555"
+_PERSON = "99999999-9999-9999-9999-999999999999"
+
+
+def _stub(cap: dict[str, Any], *, verifier: dict[str, Any] | None = None):
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content) if request.content else None
+        cap.setdefault("calls", []).append((request.method, request.url.path, body))
+        path = request.url.path
+        if path == f"/tasks/{_TASK}" and request.method == "GET":
+            return httpx.Response(
+                200,
+                json={
+                    "id": _TASK,
+                    "title": "t",
+                    "state": "verify",
+                    "state_id": _VERIFY,
+                    "priority": 3,
+                    "version": 7,
+                    **(verifier or {}),
+                },
+            )
+        if path == f"/tasks/{_TASK}/states":
+            return httpx.Response(
+                200, json=[{"id": _VERIFY, "name": "verify"}, {"id": _DUP, "name": "duplicated"}]
+            )
+        if path in (f"/tasks/{_TASK}/comments", f"/tasks/{_TASK}/reminders"):
+            return httpx.Response(200, json=[])
+        if path == f"/tasks/{_TASK}/leases" and request.method == "GET":
+            return httpx.Response(200, json=[])
+        if path == f"/tasks/{_TASK}/leases" and request.method == "POST":
+            return httpx.Response(200, json={"holder_worker_id": _ME})
+        if path == f"/tasks/{_TASK}/state":
+            return httpx.Response(200, json={"id": _TASK, "version": 8})
+        if path == "/tasks/verifier":
+            named = (body or {}).get("verifier_handle")
+            return httpx.Response(
+                200,
+                json={
+                    "task_id": _TASK,
+                    "version": 8,
+                    "verifier_id": _PERSON if named else None,
+                    "verifier_handle": named,
+                    "verifier_kind": "user" if named else None,
+                },
+            )
+        return httpx.Response(404, json={"detail": f"unstubbed {request.method} {path}"})
+
+    @contextlib.contextmanager
+    def _cm(*_a: Any, **_k: Any):
+        with httpx.Client(transport=httpx.MockTransport(handler), base_url="http://test") as c:
+            yield c
+
+    return _cm
+
+
+def _posts(cap: dict[str, Any]) -> list[tuple[str, Any]]:
+    return [(p, b) for m, p, b in cap.get("calls", []) if m == "POST"]
+
+
+def test_a_close_names_the_duplicate_and_the_decision(monkeypatch) -> None:
+    monkeypatch.setenv(worker_cmd.ENV_VAR, _ME)
+    cap: dict[str, Any] = {}
+    monkeypatch.setattr(tasks_cmd, "client", _stub(cap))
+    res = runner.invoke(
+        app,
+        ["task", "to", _TASK, "duplicated", "--duplicate-of", _ORIGINAL, "--decision", _COMMENT],
+    )
+    assert res.exit_code == 0, res.output
+    assert _posts(cap)[-1] == (
+        f"/tasks/{_TASK}/state",
+        {
+            "state_id": _DUP,
+            "expected_version": 7,
+            "worker_id": _ME,
+            "duplicate_of": _ORIGINAL,
+            "decision_comment_id": _COMMENT,
+        },
+    )
+
+
+def test_a_move_that_names_nothing_sends_nothing_more(monkeypatch) -> None:
+    monkeypatch.setenv(worker_cmd.ENV_VAR, _ME)
+    cap: dict[str, Any] = {}
+    monkeypatch.setattr(tasks_cmd, "client", _stub(cap))
+    res = runner.invoke(app, ["task", "to", _TASK, "duplicated"])
+    assert res.exit_code == 0, res.output
+    assert set(_posts(cap)[-1][1]) == {"state_id", "expected_version", "worker_id"}
+
+
+def test_the_verifier_is_named_by_handle_and_cleared(monkeypatch) -> None:
+    cap: dict[str, Any] = {}
+    monkeypatch.setattr(tasks_cmd, "client", _stub(cap))
+    res = runner.invoke(app, ["task", "verifier", _TASK, "angelo"])
+    assert res.exit_code == 0, res.output
+    assert _posts(cap) == [
+        ("/tasks/verifier", {"task_id": _TASK, "expected_version": 7, "verifier_handle": "angelo"})
+    ]
+    cap.clear()
+    res = runner.invoke(app, ["task", "verifier", _TASK, "--clear"])
+    assert res.exit_code == 0, res.output
+    assert _posts(cap) == [("/tasks/verifier", {"task_id": _TASK, "expected_version": 7})]
+
+
+def test_a_verifier_and_clear_together_are_refused_before_any_call(monkeypatch) -> None:
+    cap: dict[str, Any] = {}
+    monkeypatch.setattr(tasks_cmd, "client", _stub(cap))
+    for args in (["angelo", "--clear"], []):
+        res = runner.invoke(app, ["task", "verifier", _TASK, *args])
+        assert res.exit_code == 1
+    assert "calls" not in cap
+
+
+def test_show_prints_the_verifier(monkeypatch) -> None:
+    cap: dict[str, Any] = {}
+    monkeypatch.setattr(
+        tasks_cmd,
+        "client",
+        _stub(
+            cap,
+            verifier={"verifier_id": _PERSON, "verifier_handle": "angelo", "verifier_kind": "user"},
+        ),
+    )
+    res = runner.invoke(app, ["task", "show", _TASK])
+    assert res.exit_code == 0, res.output
+    assert "verifier: angelo  (user)" in res.output

@@ -104,14 +104,32 @@ class Task(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base):
     # pull, into a state flagged ``checks_work`` at the time of the move.
     # Any other move clears it -- into a state that is not a station, a
     # person's, the system's, a reopen. The close guard
-    # (``task_leases.assert_may_close``) reads it: a model declares work
-    # done only on work another worker passed to the station it holds, and
-    # a handoff from before the task was last reopened is not that
-    # (migrations 0029 and 0030). A position, not a history, so it needs no
-    # clock.
+    # (``task_leases.assert_may_close``) reads it as one of the two ways a
+    # worker is an author of the round (``task_leases.round_author``,
+    # migration 0060): the worker that handed the work in does not close it.
+    # A position, not a history, so it needs no clock (migrations 0029 and
+    # 0030).
     handed_over_by_worker_id: Mapped[uuid.UUID | None] = mapped_column(
         PG_UUID(as_uuid=True),
         ForeignKey("agent_workers.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    # How many times the task has been reopened: left a state that ends the
+    # work for one that does not (migration 0060). A lease records the round
+    # it was taken in, and the close guard reads the authors of the work in
+    # the current round only (``task_leases.round_author``). A counter
+    # rather than a time, so that the lease row and the move that reopened
+    # the task are compared without reading two clocks.
+    work_round: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    # Who checks the work when it reaches a checking station (migration
+    # 0060), distinct from ``assignee_id``, which is who does it. NULL: any
+    # worker that is not an author of the round checks it. A person here is
+    # a person who asked to verify it, and a model does not close the task
+    # while it is (``task_leases.assert_may_close``); only a person removes
+    # or replaces a person here (``tasks.set_verifier``).
+    verifier_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("identities.id", ondelete="SET NULL"),
         nullable=True,
     )
     estimate_effort_h: Mapped[Decimal | None] = mapped_column(Numeric(8, 2), nullable=True)

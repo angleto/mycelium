@@ -23,11 +23,11 @@ from sqlalchemy import select
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.embedder import set_embedder_override
-from mycelium_core.errors import ConflictError, ForbiddenError
+from mycelium_core.errors import ConflictError, DomainError, ForbiddenError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.activity_log import ActivityLog
 from mycelium_core.models.task_lease import LeaseRelease, TaskLease
-from mycelium_core.models.workflow import WorkflowState
+from mycelium_core.models.workflow import CloseEvidence, WorkflowState
 from mycelium_core.services import agent_workers as workers_svc
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import task_leases as leases_svc
@@ -102,6 +102,17 @@ class _Org:
                 worker_id=worker,
             )
 
+    async def release(self, who: dict[str, str], task_id: uuid.UUID, worker: uuid.UUID) -> None:
+        async with self.session(who) as s:  # type: ignore[attr-defined]
+            await leases_svc.release(
+                s,
+                org_id=self.org,
+                actor_id=self.user,
+                task_id=task_id,
+                reason=LeaseRelease.explicit,
+                worker_id=worker,
+            )
+
     async def work_and_hand_off(self, task_id: uuid.UUID, worker: uuid.UUID) -> None:
         """A worker takes the task, does it, and passes it to the checking
         station: the handoff an author makes."""
@@ -131,6 +142,20 @@ async def _org() -> _Org:
                 # Left to the default: terminal, so it closes work.
                 wf_svc.StateSpec(name="closed", ord=3, is_terminal=True),
                 wf_svc.StateSpec(name="dropped", ord=4, is_terminal=True, closes_work=False),
+                # Closing states that ask for more than the check (migration
+                # 0060): what duplicates it, a person's decision not to do it.
+                wf_svc.StateSpec(
+                    name="duplicate",
+                    ord=5,
+                    is_terminal=True,
+                    close_evidence=CloseEvidence.duplicate_of,
+                ),
+                wf_svc.StateSpec(
+                    name="wontfix",
+                    ord=6,
+                    is_terminal=True,
+                    close_evidence=CloseEvidence.person_decision,
+                ),
             ],
             transitions=[
                 ("queued", "working"),
@@ -142,6 +167,9 @@ async def _org() -> _Org:
                 ("queued", "dropped"),
                 # The person reopens finished work.
                 ("closed", "working"),
+                ("checking", "duplicate"),
+                ("checking", "wontfix"),
+                ("working", "wontfix"),
             ],
         )
         await wf_svc.set_default_workflow(s, org_id=r.org_id, actor_id=r.user_id, workflow_id=w.id)
@@ -229,6 +257,7 @@ async def test_a_second_worker_closes_what_the_first_handed_off(_embedder: None)
     assert row.diff["check"] == {
         "checked_by_worker": str(checker),
         "handed_over_by_worker": str(author),
+        "work_round": "0",
     }
     assert row.diff["worker_id"] == str(checker)
 
@@ -474,8 +503,12 @@ async def _last_release(o: _Org, task_id: uuid.UUID) -> TaskLease:
 
 async def test_a_move_by_someone_else_is_not_the_holder_s_handoff(_embedder: None) -> None:
     """The owner moves a task a checker holds. Recording that as the checker's
-    handoff made the checker an author of work it never passed on, and gave
-    any other worker a handover to close on."""
+    handoff made the checker an author of work it never passed on.
+
+    The close at the end used to be refused for a missing handoff: the
+    person's move into the station named nobody. Since docs/adr/0102 the
+    checker, which held the task only in the station, is no author of it and
+    closes it; the author is still refused."""
     o = await _org()
     task_id = await o.task()
     author, checker = await o.worker("author"), await o.worker("checker")
@@ -486,10 +519,13 @@ async def test_a_move_by_someone_else_is_not_the_holder_s_handoff(_embedder: Non
     # The person sends it back to checking; the checker it was taken from
     # is not an author, and this move is the person's, not a handover.
     await o.move(PERSON, task_id, "checking")
-    await o.take(AGENT, task_id, checker)
+    await o.take(AGENT, task_id, author)
     with pytest.raises(ConflictError) as exc:
-        await o.move(AGENT, task_id, "closed", checker)
-    assert exc.value.params == {"missing": "handoff"}
+        await o.move(AGENT, task_id, "closed", author)
+    assert exc.value.code == MessageCode.LEASE_SELF_VERIFICATION
+    await o.release(AGENT, task_id, author)
+    await o.take(AGENT, task_id, checker)
+    await o.move(AGENT, task_id, "closed", checker)
 
 
 async def test_moving_a_task_off_a_dead_session_is_not_its_handoff(_embedder: None) -> None:
@@ -507,25 +543,58 @@ async def test_moving_a_task_off_a_dead_session_is_not_its_handoff(_embedder: No
         )
     await o.move(PERSON, task_id, "checking")
     assert (await _last_release(o, task_id)).release_reason == LeaseRelease.expired.value
-    await o.take(AGENT, task_id, other)
+    # The dead session did the work, so it is an author even though it handed
+    # nothing over; the other worker never held the task outside the station.
+    await o.take(AGENT, task_id, dead)
     with pytest.raises(ConflictError) as exc:
-        await o.move(AGENT, task_id, "closed", other)
-    assert exc.value.params == {"missing": "handoff"}
+        await o.move(AGENT, task_id, "closed", dead)
+    assert exc.value.code == MessageCode.LEASE_SELF_VERIFICATION
+    await o.release(AGENT, task_id, dead)
+    await o.take(AGENT, task_id, other)
+    await o.move(AGENT, task_id, "closed", other)
 
 
-async def test_work_a_person_moved_by_hand_is_closed_by_the_person(_embedder: None) -> None:
-    """A person's move with no worker names nobody as the author, so it is not
-    taken as a handover: the agent checks, and the person closes."""
+async def test_work_a_person_moved_into_the_station_is_closed_by_a_checker(
+    _embedder: None,
+) -> None:
+    """The case the decision of 2026-12-07 is about: a person moved the task
+    into the checking station, so no worker handed it over, and the agent
+    that verified it was refused for a missing handoff (three tasks on 2.6.3).
+    A worker that never held the task outside the station is no author of
+    it, and closes it."""
     o = await _org()
     task_id = await o.task()
     checker = await o.worker("checker")
     await o.move(PERSON, task_id, "working")
     await o.move(PERSON, task_id, "checking")
     await o.take(AGENT, task_id, checker)
+    await o.move(AGENT, task_id, "closed", checker)
+
+
+async def test_a_worker_that_took_queued_work_did_it_and_closes_it_is_refused(
+    _embedder: None,
+) -> None:
+    """The hole the handoff requirement closed, still closed without it: a
+    worker takes a task from the queue, does it, a person moves it into the
+    station, and the worker takes it there and closes it. It held the task
+    outside a station in this round, so it is the author."""
+    o = await _org()
+    task_id = await o.task()
+    w = await o.worker("worker")
+    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        await leases_svc.pull(
+            s,
+            org_id=o.org,
+            actor_id=o.user,
+            state_id=o.states["queued"],
+            worker_id=w,
+            transition_to=o.states["working"],
+        )
+    await o.move(PERSON, task_id, "checking")
+    await o.take(AGENT, task_id, w)
     with pytest.raises(ConflictError) as exc:
-        await o.move(AGENT, task_id, "closed", checker)
-    assert exc.value.params == {"missing": "handoff"}
-    await o.move(PERSON, task_id, "closed")
+        await o.move(AGENT, task_id, "closed", w)
+    assert exc.value.code == MessageCode.LEASE_SELF_VERIFICATION
 
 
 async def test_work_a_person_handed_over_through_a_worker_is_closed_by_the_checker(
@@ -696,11 +765,24 @@ async def test_the_guard_itself_refuses_a_lease_held_by_another_worker(_embedder
     await o.take(AGENT, task_id, holder)
     async with o.session(AGENT) as s:  # type: ignore[attr-defined]
         with pytest.raises(ConflictError) as exc:
-            await leases_svc.assert_may_close(s, task_id=task_id, worker_id=other)
+            await leases_svc.assert_may_close(
+                s,
+                org_id=o.org,
+                task_id=task_id,
+                into_state_id=o.states["closed"],
+                worker_id=other,
+            )
         assert exc.value.params == {"missing": "lease"}
-        assert await leases_svc.assert_may_close(s, task_id=task_id, worker_id=holder) == {
+        assert await leases_svc.assert_may_close(
+            s,
+            org_id=o.org,
+            task_id=task_id,
+            into_state_id=o.states["closed"],
+            worker_id=holder,
+        ) == {
             "checked_by_worker": str(holder),
             "handed_over_by_worker": str(author),
+            "work_round": "0",
         }
 
 
@@ -1028,9 +1110,10 @@ async def test_a_checking_station_is_stated_and_never_ends_the_work(_embedder: N
 async def test_a_state_flagged_later_does_not_turn_an_old_pull_into_a_check(
     _embedder: None,
 ) -> None:
-    """Whether a state is a station is read when the task enters it. Read at
-    the close, a person flagging ``working`` after the fact turned the pull
-    into it into work passed on for a check, and the next worker closed it."""
+    """Whether a state is a station is read when the task enters it, and
+    whether a lease was held in one when it was taken. Read at the close, a
+    person flagging ``working`` after the fact turned the work done in it
+    into checking, and its author could close it."""
     o = await _org()
     task_id = await o.task()
     w1, w2 = await o.worker("w1"), await o.worker("w2")
@@ -1056,10 +1139,16 @@ async def test_a_state_flagged_later_does_not_turn_an_old_pull_into_a_check(
         working = await s.get(WorkflowState, o.states["working"])
         assert working is not None
         working.checks_work = True
-    await o.take(AGENT, task_id, w2)
+    # w1 did the work while ``working`` was no station: it is the author, and
+    # the flag set since does not turn its lease into a check.
+    await o.take(AGENT, task_id, w1)
     with pytest.raises(ConflictError) as exc:
-        await o.move(AGENT, task_id, "closed", w2)
-    assert exc.value.params == {"missing": "handoff"}
+        await o.move(AGENT, task_id, "closed", w1)
+    assert exc.value.code == MessageCode.LEASE_SELF_VERIFICATION
+    # A worker that did none of it, taking it at what is now a station, checks.
+    await o.release(AGENT, task_id, w1)
+    await o.take(AGENT, task_id, w2)
+    await o.move(AGENT, task_id, "closed", w2)
 
 
 async def test_a_model_with_no_token_of_its_own_has_no_worker(_embedder: None) -> None:
@@ -1168,3 +1257,302 @@ async def test_the_mcp_workflow_tools_carry_the_checking_station(_embedder: None
         transitions=transitions,
     )
     assert await flags(wf_id) == {"open": True, "review": False, "shut": False}
+
+
+# ----- the round, the verifier and what a close names (docs/adr/0102) -------
+
+
+async def _comment(o: _Org, who: dict[str, str], task_id: uuid.UUID, body: str) -> uuid.UUID:
+    async with o.session(who) as s:  # type: ignore[attr-defined]
+        return (
+            await tasks_svc.add_comment(
+                s, org_id=o.org, actor_id=o.user, task_id=task_id, body=body
+            )
+        ).id
+
+
+async def _person_identity(o: _Org) -> uuid.UUID:
+    from mycelium_core.services import identities as identities_svc
+
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        return (await identities_svc.ensure_for_user(s, org_id=o.org, user_id=o.user)).id
+
+
+async def _agent_identity(o: _Org) -> uuid.UUID:
+    from mycelium_core.services import ai_assistants
+    from mycelium_core.services import identities as identities_svc
+
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        made = await ai_assistants.create_assistant(
+            s, org_id=o.org, actor_id=o.user, label="verifier", scope=["tasks:read"]
+        )
+        return (
+            await identities_svc.ensure_for_ai_assistant(
+                s, org_id=o.org, assistant_id=made.assistant.id
+            )
+        ).id
+
+
+async def _set_verifier(
+    o: _Org, who: dict[str, str], task_id: uuid.UUID, verifier: uuid.UUID | None
+) -> None:
+    version = await o.version(task_id)
+    async with o.session(who) as s:  # type: ignore[attr-defined]
+        await tasks_svc.set_verifier(
+            s,
+            org_id=o.org,
+            actor_id=o.user,
+            task_id=task_id,
+            expected_version=version,
+            verifier_id=verifier,
+        )
+
+
+async def _in_station_checked_by(o: _Org, task_id: uuid.UUID) -> uuid.UUID:
+    """A task an author handed into the station, taken by a checker."""
+    author, checker = await o.worker("author"), await o.worker("checker")
+    await o.work_and_hand_off(task_id, author)
+    await o.take(AGENT, task_id, checker)
+    return checker
+
+
+async def _last_move(o: _Org, task_id: uuid.UUID) -> ActivityLog:
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        return (
+            await s.execute(
+                select(ActivityLog)
+                .where(
+                    ActivityLog.entity == "task",
+                    ActivityLog.entity_id == task_id,
+                    ActivityLog.action == "set_state",
+                )
+                .order_by(ActivityLog.ts.desc(), ActivityLog.id.desc())
+                .limit(1)
+            )
+        ).scalar_one()
+
+
+async def _close(
+    o: _Org,
+    task_id: uuid.UUID,
+    state: str,
+    worker: uuid.UUID,
+    *,
+    duplicate_of: uuid.UUID | None = None,
+    decision_comment_id: uuid.UUID | None = None,
+) -> None:
+    version = await o.version(task_id)
+    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        await tasks_svc.set_state(
+            s,
+            org_id=o.org,
+            actor_id=o.user,
+            task_id=task_id,
+            expected_version=version,
+            state_id=o.states[state],
+            worker_id=worker,
+            duplicate_of=duplicate_of,
+            decision_comment_id=decision_comment_id,
+        )
+
+
+async def test_a_person_as_verifier_keeps_the_close_for_the_person(_embedder: None) -> None:
+    """A person named as verifier asked to check the work: the checker that
+    did not author it is refused all the same, and the person closes."""
+    o = await _org()
+    task_id = await o.task()
+    checker = await _in_station_checked_by(o, task_id)
+    await _set_verifier(o, PERSON, task_id, await _person_identity(o))
+    with pytest.raises(ConflictError) as exc:
+        await o.move(AGENT, task_id, "closed", checker)
+    assert exc.value.code == MessageCode.TASK_CLOSE_VERIFIER_IS_PERSON
+    # Every close, not only ``done``: the person's check is of the task.
+    with pytest.raises(ConflictError) as exc:
+        await _close(o, task_id, "duplicate", checker, duplicate_of=await o.task())
+    assert exc.value.code == MessageCode.TASK_CLOSE_VERIFIER_IS_PERSON
+    await o.move(PERSON, task_id, "closed")
+
+
+async def test_a_model_names_a_person_as_verifier_but_never_removes_one(
+    _embedder: None,
+) -> None:
+    """An agent sets the person as verifier when the person asks it to; it
+    may not clear or replace them, or it could clear its own way to the
+    close. The person can."""
+    o = await _org()
+    task_id = await o.task()
+    person, agent = await _person_identity(o), await _agent_identity(o)
+    await _set_verifier(o, AGENT, task_id, person)
+    with pytest.raises(ForbiddenError) as exc:
+        await _set_verifier(o, AGENT, task_id, None)
+    assert exc.value.code == MessageCode.TASK_VERIFIER_PERSON_ONLY
+    with pytest.raises(ForbiddenError):
+        await _set_verifier(o, AGENT, task_id, agent)
+    await _set_verifier(o, PERSON, task_id, agent)
+    # An agent verifier is no person's request: a model may change it.
+    await _set_verifier(o, AGENT, task_id, None)
+
+
+async def test_an_agent_as_verifier_does_not_stop_the_close(_embedder: None) -> None:
+    o = await _org()
+    task_id = await o.task()
+    checker = await _in_station_checked_by(o, task_id)
+    await _set_verifier(o, PERSON, task_id, await _agent_identity(o))
+    await o.move(AGENT, task_id, "closed", checker)
+
+
+async def test_the_assignee_is_not_the_verifier(_embedder: None) -> None:
+    """Measured on 2026-12-07: 4 of the 24 tasks in verify had the person as
+    assignee, inherited from the work. Reading the assignee as the verifier
+    would have stopped them; it is not read."""
+    o = await _org()
+    task_id = await o.task()
+    person = await _person_identity(o)
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        task = await tasks_svc.get_task(s, org_id=o.org, task_id=task_id)
+        assert task.assignee_id == person
+        assert task.verifier_id is None
+    checker = await _in_station_checked_by(o, task_id)
+    await o.move(AGENT, task_id, "closed", checker)
+
+
+async def test_a_duplicate_is_closed_naming_the_task_it_duplicates(_embedder: None) -> None:
+    o = await _org()
+    task_id, original = await o.task(), await o.task()
+    checker = await _in_station_checked_by(o, task_id)
+    with pytest.raises(ConflictError) as exc:
+        await o.move(AGENT, task_id, "duplicate", checker)
+    assert exc.value.params == {"missing": "duplicate_of"}
+    with pytest.raises(DomainError) as derr:
+        await _close(o, task_id, "duplicate", checker, duplicate_of=task_id)
+    assert derr.value.params == {"reason": "duplicate_of_itself"}
+    with pytest.raises(DomainError) as derr:
+        await _close(o, task_id, "duplicate", checker, duplicate_of=uuid.uuid4())
+    assert derr.value.params == {"reason": "duplicate_of_not_found"}
+    await _close(o, task_id, "duplicate", checker, duplicate_of=original)
+    assert (await _last_move(o, task_id)).diff["check"]["duplicate_of"] == str(original)
+
+
+async def test_naming_what_the_state_does_not_ask_for_is_refused(_embedder: None) -> None:
+    o = await _org()
+    task_id, other = await o.task(), await o.task()
+    checker = await _in_station_checked_by(o, task_id)
+    with pytest.raises(DomainError) as exc:
+        await _close(o, task_id, "closed", checker, duplicate_of=other)
+    assert exc.value.params == {"reason": "duplicate_of_not_asked"}
+    by_person = await _comment(o, PERSON, task_id, "a decision nobody asked for")
+    with pytest.raises(DomainError) as exc:
+        await _close(o, task_id, "duplicate", checker, decision_comment_id=by_person)
+    assert exc.value.params == {"reason": "decision_not_asked"}
+    with pytest.raises(DomainError) as exc:
+        await _close(o, task_id, "working", checker, duplicate_of=other)
+    assert exc.value.params == {"reason": "not_a_close"}
+
+
+async def test_wontfix_needs_a_decision_a_person_wrote(_embedder: None) -> None:
+    """Abandoning the whole scope is the person's to decide: the checker
+    cites the comment in which they did. A comment the agent wrote, even
+    under the person's account, is not one."""
+    o = await _org()
+    task_id = await o.task()
+    checker = await _in_station_checked_by(o, task_id)
+    with pytest.raises(ConflictError) as exc:
+        await o.move(AGENT, task_id, "wontfix", checker)
+    assert exc.value.params == {"missing": "person_decision"}
+    by_agent = await _comment(o, AGENT, task_id, "not worth doing")
+    with pytest.raises(DomainError) as derr:
+        await _close(o, task_id, "wontfix", checker, decision_comment_id=by_agent)
+    assert derr.value.code == MessageCode.TASK_CLOSE_EVIDENCE_INVALID
+    assert derr.value.params == {"reason": "written_through_an_agent"}
+    by_person = await _comment(o, PERSON, task_id, "drop it, the new design supersedes it")
+    await _close(o, task_id, "wontfix", checker, decision_comment_id=by_person)
+    check = (await _last_move(o, task_id)).diff["check"]
+    assert check["decision_comment_id"] == str(by_person)
+    assert check["decided_by_identity_id"] == str(await _person_identity(o))
+
+
+async def test_a_person_closes_as_wontfix_freely(_embedder: None) -> None:
+    o = await _org()
+    task_id = await o.task()
+    await o.move(PERSON, task_id, "working")
+    await o.move(PERSON, task_id, "wontfix")
+
+
+async def test_a_reopen_starts_a_round_the_earlier_author_may_check(
+    _embedder: None,
+) -> None:
+    """The author of the first round's work did none of the second's: after
+    the person reopens the task and another worker redoes it, the first
+    author checks it. The second round's author may not."""
+    o = await _org()
+    task_id = await o.task()
+    first, second = await o.worker("first"), await o.worker("second")
+    checker = await o.worker("checker")
+    await o.work_and_hand_off(task_id, first)
+    await o.take(AGENT, task_id, checker)
+    await o.move(AGENT, task_id, "closed", checker)
+    await o.move(PERSON, task_id, "working")
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        assert (await tasks_svc.get_task(s, org_id=o.org, task_id=task_id)).work_round == 1
+    await o.take(AGENT, task_id, second)
+    await o.move(AGENT, task_id, "checking", second)
+    await o.take(AGENT, task_id, second)
+    with pytest.raises(ConflictError) as exc:
+        await o.move(AGENT, task_id, "closed", second)
+    assert exc.value.code == MessageCode.LEASE_SELF_VERIFICATION
+    await o.release(AGENT, task_id, second)
+    await o.take(AGENT, task_id, first)
+    await o.move(AGENT, task_id, "closed", first)
+
+
+async def test_a_rejection_does_not_make_the_checker_an_author(_embedder: None) -> None:
+    """A checker that sends the work back held the task only in the station:
+    it checks the rework. Sending it back is not a reopen, so the author of
+    the work is still its author."""
+    o = await _org()
+    task_id = await o.task()
+    author, checker = await o.worker("author"), await o.worker("checker")
+    await o.work_and_hand_off(task_id, author)
+    await o.take(AGENT, task_id, checker)
+    await o.move(AGENT, task_id, "working", checker)
+    await o.take(AGENT, task_id, author)
+    await o.move(AGENT, task_id, "checking", author)
+    await o.take(AGENT, task_id, checker)
+    await o.move(AGENT, task_id, "closed", checker)
+
+
+async def test_the_same_model_behind_a_second_worker_is_not_seen(_embedder: None) -> None:
+    """The declared limit (docs/adr/0072, 0102): the guard tells workers
+    apart, not models. One credential opens a second worker and checks the
+    first one's work, and the close goes through."""
+    o = await _org()
+    task_id = await o.task()
+    first, second = await o.worker("same-model-1"), await o.worker("same-model-2")
+    await o.work_and_hand_off(task_id, first)
+    await o.take(AGENT, task_id, second)
+    await o.move(AGENT, task_id, "closed", second)
+
+
+async def test_the_queue_of_a_station_skips_the_round_s_author(_embedder: None) -> None:
+    """``pull`` reads the same rule as the close (``round_author``), so it does
+    not hand a worker a task the close would refuse it."""
+    from mycelium_core.errors import NotFoundError
+
+    o = await _org()
+    task_id = await o.task()
+    w = await o.worker("author")
+    await o.move(PERSON, task_id, "working")
+    await o.take(AGENT, task_id, w)
+    await o.release(AGENT, task_id, w)
+    await o.move(PERSON, task_id, "checking")
+    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        with pytest.raises(NotFoundError):
+            await leases_svc.pull(
+                s, org_id=o.org, actor_id=o.user, state_id=o.states["checking"], worker_id=w
+            )
+    other = await o.worker("other")
+    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        task, _ = await leases_svc.pull(
+            s, org_id=o.org, actor_id=o.user, state_id=o.states["checking"], worker_id=other
+        )
+    assert task.id == task_id

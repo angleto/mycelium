@@ -58,6 +58,7 @@ def _mock_task(**over: Any) -> Any:
         offered=False,
         assignee_id=None,
         owner_id=None,
+        verifier_id=None,
         deleted_at=None,
         version=1,
     )

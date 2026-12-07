@@ -285,6 +285,9 @@ class MessageCode(enum.StrEnum):
     LEASE_SELF_VERIFICATION = "task.lease.self_verification"
     LEASE_REQUIRED = "task.lease.required"
     TASK_CLOSE_REQUIRES_CHECK = "task.close_requires_check"
+    TASK_CLOSE_VERIFIER_IS_PERSON = "task.close_verifier_is_person"
+    TASK_CLOSE_EVIDENCE_INVALID = "task.close_evidence_invalid"
+    TASK_VERIFIER_PERSON_ONLY = "task.verifier_person_only"
     WORKFLOW_PERSON_ONLY = "workflow.person_only"
     WORKER_NOT_FOUND = "worker.not_found"
     WORKER_NEEDS_CREDENTIAL = "worker.needs_credential"
@@ -939,7 +942,9 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         ),
         MessageCode.LEASE_QUEUE_EMPTY: ("No unheld task matches in that state"),
         MessageCode.LEASE_SELF_VERIFICATION: (
-            "You handed this task off yourself; the check is done by someone else"
+            "This worker is an author of the work of this round on this task: it held "
+            "the task outside a checking station since the task was last reopened, or "
+            "handed it into the station. The check is done by a worker that did not"
         ),
         # The refusal has to carry the whole repair, because the caller
         # that meets it has never used the mechanism: it is meeting it
@@ -959,11 +964,28 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "to the person instead."
         ),
         MessageCode.TASK_CLOSE_REQUIRES_CHECK: (
-            "An agent declares work done only after a check by another worker "
-            "(missing: {missing}). Move the task to the checking station (a state "
-            "marked checks_work) instead; "
-            "another worker takes it from there with task_pull and closes it while "
-            "holding it. The person can close it directly"
+            "An agent closes work only as its checker (missing: {missing}). lease: take "
+            "the task with task_pull or task_lease_acquire and close it while holding it, "
+            "naming your worker_id. check_station: move it to the checking station (a "
+            "state marked checks_work) instead; a worker that did not author it closes it "
+            "from there. duplicate_of: name the task this one duplicates. "
+            "person_decision: cite the comment in which a person decided it will not be "
+            "done (decision_comment_id). The person can close it directly"
+        ),
+        MessageCode.TASK_CLOSE_VERIFIER_IS_PERSON: (
+            "A person is this task's verifier: they asked to check it themselves, so an "
+            "agent does not close it. Write what you measured on the task and leave it in "
+            "the checking station; the person closes it, or removes themselves as verifier"
+        ),
+        MessageCode.TASK_CLOSE_EVIDENCE_INVALID: (
+            "What this close names could not be verified ({reason}). A duplicate is "
+            "another live task of this workspace; a decision is a live comment a person "
+            "wrote with their own credential; and each is named only where the state "
+            "asks for it"
+        ),
+        MessageCode.TASK_VERIFIER_PERSON_ONLY: (
+            "A person is this task's verifier, and only a person removes or replaces "
+            "them: the person asked to check this work. Ask them instead"
         ),
         MessageCode.WORKER_NOT_FOUND: (
             "No open worker with this id in this workspace. A worker is closed by worker_close, "

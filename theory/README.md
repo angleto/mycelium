@@ -135,3 +135,44 @@ Measured in production on 2026-12-06, read-only, 2 workspaces, 243
 dependencies, 73 open tasks held back by an open FS predecessor: 0 workflow
 states without a path to a terminal state, 0 tasks held back by an archived
 predecessor, 3 tasks already past their initial state and held back.
+
+## Slice 4: who closes work (`Close.sym`, task b871a510)
+
+Claim: in every situation a task can reach, a move by a model into a state
+that closes work is taken only from a checking station, by a worker that did
+none of the work of the current round and did not hand the task in, and
+with no person as the task's verifier (`MODEL_CLOSES_ONLY_OTHERS_WORK`).
+
+"The work of the current round" is a ghost the code does not have: the
+workers that held the task outside a station since it last reopened. The
+guard reads records instead (a round counter on the task, the round and a
+station stamp on each lease), and the theorem is that the records cover the
+ghost (`INV`: whoever worked in this round has a lease row of this round
+taken outside a station), so refusing the authors the records show refuses
+everyone who worked. The station flags are not fixed: a person may change
+them at any step (`FLAG`), which is why a lease stamps them when taken.
+
+| operation | code (2.6, task b871a510) | the invariant |
+|---|---|---|
+| a lease | `services/task_leases.py`, `_insert_lease` | kept (`TAKE_KEEPS`) |
+| a move by a model, with the guard | `services/tasks.py`, `set_state` and `reopens`; `services/task_leases.py`, `assert_may_close` and `round_author` | kept (`MOVED_KEEPS`) |
+| a move by a person or the system, a realignment | `services/tasks.py`, `set_state`, `realign_state` | kept (`MOVED_KEEPS`) |
+| the verifier, by a person or by a model | `services/tasks.py`, `set_verifier` | kept (`SAMEBUT_KEEPS`) |
+| the station flags rewritten | `services/workflow.py`, `update_workflow` | kept (`SAMEBUT_KEEPS`) |
+| any sequence of them from creation | | holds (`RUN_KEEPS`, `CREATE_OK`) |
+
+What the model leaves out, each a limit of the claim rather than of the
+proof: a worker is a number, so the same model behind two workers is two
+workers (docs/adr/0102); work done without a lease is not work to the model
+either; and the lease itself (rule 1 of the guard) and the evidence a
+closing state asks for are not modelled, because the claim does not depend
+on them. The step relation is the code read by hand, as in the other slices.
+
+The claim is safety only: the guard refuses everyone who worked. That it
+refuses no one else (a reopen lets an earlier author check the new round)
+is not claimed here, and a model that never advanced the round would still
+satisfy it; `test_a_reopen_starts_a_round_the_earlier_author_may_check` is
+what covers that direction. Three changes to the model each stop the proof:
+the guard reading only the handoff and not the leases, the round advancing
+on every move instead of on a reopen, and a lease recording no station
+stamp (every lease read as taken in a station).

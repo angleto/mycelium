@@ -31,7 +31,7 @@ import datetime as dt
 import enum
 import uuid
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, Text, text
+from sqlalchemy import BigInteger, DateTime, ForeignKey, Integer, Text, text
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -131,6 +131,17 @@ class TaskLease(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base)
     # carries an old fence and is refused, instead of writing over
     # whoever holds the task now.
     fence: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=text("1"))
+
+    # The task's ``work_round`` when the possession was taken (migration
+    # 0060). The close guard counts a holder as an author of the work only
+    # in the round the task is in now: work held before the task was last
+    # reopened was closed once, and is not the work being checked.
+    work_round: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    # Whether the state it was taken for was a checking station when it was
+    # taken (migration 0060). Holding a task outside a station is authoring
+    # its work, holding it in one is checking it; read as it was, so a state
+    # flagged as a station later does not turn work into a check.
+    in_station: Mapped[bool] = mapped_column(nullable=False, server_default=text("false"))
 
     def is_live(self, now: dt.datetime) -> bool:
         """Live to a CALLER: unreleased and not past its deadline.

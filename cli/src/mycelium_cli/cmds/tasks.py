@@ -181,6 +181,13 @@ def show(
         f"id: {task['id']}  pri: {task['priority']}  ver: {task['version']}"
         f"  assignee: {task.get('assignee_handle') or '-'}"
     )
+    if task.get("verifier_id"):
+        # Who checks the work in the checking station; a person here asked
+        # to, and an agent does not close the task while they are.
+        out().print(
+            f"verifier: {task.get('verifier_handle') or task['verifier_id']}"
+            f"  ({task.get('verifier_kind') or '?'})"
+        )
     if task.get("due_date"):
         out().print(f"due: {task['due_date']}")
     if task.get("start_at"):
@@ -388,8 +395,9 @@ def done(
 ) -> None:
     """Transition the task to the 'done' state.
 
-    The CLI moves as an agent, so it closes only work another worker
-    handed it to check; its own work goes to 'verify'."""
+    The CLI moves as an agent, so it closes only from a checking station,
+    work it did not author in this round, on a task with no person as
+    verifier; its own work goes to 'verify'."""
     _transition(task_id, target_name="done", worker=worker)
 
 
@@ -409,9 +417,61 @@ def to(
     task_id: str = typer.Argument(..., autocompletion=complete_task_id),
     state: str = typer.Argument(..., help="Target state name."),
     worker: str | None = _WORKER_OPTION,
+    duplicate_of: str | None = typer.Option(
+        None,
+        "--duplicate-of",
+        autocompletion=complete_task_id,
+        help="The task this one duplicates, when the state asks for it (duplicated).",
+    ),
+    decision: str | None = typer.Option(
+        None,
+        "--decision",
+        help="The id of the comment in which a person decided the work will not be "
+        "done, when the state asks for it (wontfix).",
+    ),
 ) -> None:
-    """Generic transition: ``mycelium task to <id> in_progress``."""
-    _transition(task_id, target_name=state, worker=worker)
+    """Generic transition: ``mycelium task to <id> in_progress``.
+
+    Closing from the checking station as its checker, a state may ask for
+    more than the check: ``--duplicate-of`` names the task this one
+    duplicates, ``--decision`` the comment of a person's decision."""
+    _transition(
+        task_id,
+        target_name=state,
+        worker=worker,
+        duplicate_of=duplicate_of,
+        decision=decision,
+    )
+
+
+@app.command()
+def verifier(
+    task_id: str = typer.Argument(..., autocompletion=complete_task_id),
+    who: str | None = typer.Argument(
+        None, help="A handle (angelo, @angelo) or a member's email. Omit with --clear."
+    ),
+    clear: bool = typer.Option(False, "--clear", help="Name nobody as the verifier."),
+) -> None:
+    """Name who checks this task's work in the checking station, or nobody.
+
+    Not the assignee, who does the work. A person named here asked to check
+    it themselves, and an agent does not close the task while they are.
+    The CLI's token is an agent's: it can name a person, and only a
+    person's session (``mycelium auth unlock``) removes or replaces one."""
+    if (who is None) == (not clear):
+        raise CLIError("name a verifier or pass --clear, not both and not neither.")
+    with client() as c:
+        full = _resolve_task(c, task_id)
+        task = get_json(c.get(f"/tasks/{full}"))
+        body: dict[str, Any] = {"task_id": full, "expected_version": task["version"]}
+        if who is not None:
+            body["verifier_handle"] = who
+        got = get_json(c.post("/tasks/verifier", json=body))
+    if json_mode():
+        emit_json(got)
+        return
+    name = got.get("verifier_handle")
+    success(f"task {short_id(full)} verifier: [bold]{name or '-'}[/bold]")
 
 
 @app.command()
@@ -830,7 +890,14 @@ def _render_full_graph(graph_data: dict[str, Any]) -> None:
 # --- internals -------------------------------------------------------
 
 
-def _transition(task_id: str, *, target_name: str, worker: str | None) -> None:
+def _transition(
+    task_id: str,
+    *,
+    target_name: str,
+    worker: str | None,
+    duplicate_of: str | None = None,
+    decision: str | None = None,
+) -> None:
     """Move a task as this shell's worker, taking it first if needed.
 
     The server refuses a move by an agent credential that does not hold
@@ -852,6 +919,13 @@ def _transition(task_id: str, *, target_name: str, worker: str | None) -> None:
         task = get_json(c.get(f"/tasks/{full}"))
         states = get_json(c.get(f"/tasks/{full}/states"))
         target = next((s for s in states if str(s.get("name")) == target_name), None)
+        # Resolved before anything is taken, so a wrong id is refused with the
+        # task still free.
+        evidence: dict[str, str] = {}
+        if duplicate_of is not None:
+            evidence["duplicate_of"] = _resolve_task(c, duplicate_of)
+        if decision is not None:
+            evidence["decision_comment_id"] = decision
         if target is None:
             available = ", ".join(str(s.get("name")) for s in states)
             raise CLIError(f"no reachable state '{target_name}'. Available: {available}")
@@ -883,6 +957,7 @@ def _transition(task_id: str, *, target_name: str, worker: str | None) -> None:
                         "state_id": target["id"],
                         "expected_version": task["version"],
                         "worker_id": worker_id,
+                        **evidence,
                     },
                 )
             )

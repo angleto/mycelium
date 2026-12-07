@@ -54,7 +54,7 @@ handles (see the generated `tasks` section below). An agent never needs to
 over-fetch the org table and filter in its head.
 
 <!-- BEGIN GENERATED: mcp tool inventory (scripts/gen_mcp_coverage.py) -->
-**335 tools across 19 domains.** This inventory is generated from the live registry by `scripts/gen_mcp_coverage.py` — do not edit by hand; run `make mcp-coverage` to refresh. The one-line summary is each tool's first docstring line, so it cannot drift from the code.
+**336 tools across 19 domains.** This inventory is generated from the live registry by `scripts/gen_mcp_coverage.py` — do not edit by hand; run `make mcp-coverage` to refresh. The one-line summary is each tool's first docstring line, so it cannot drift from the code.
 
 ### search (3)
 
@@ -399,7 +399,7 @@ over-fetch the org table and filter in its head.
 | `update_project` | Edit a project. Only the given fields are changed; a project can |
 | `update_tag` | Rename / recolor / set status of a tag (status: active\|archived). |
 
-### tasks (55)
+### tasks (56)
 
 | Tool | Summary |
 |---|---|
@@ -442,6 +442,7 @@ over-fetch the org table and filter in its head.
 | `restore_task_revision` | Revert a task's restorable content fields to a past revision. |
 | `set_task_assignee` | Set or clear who should work on the task (docs/adr/0028 D2). |
 | `set_task_owner` | Reassign accountability for a task (docs/adr/0028 D2). The owner |
+| `set_task_verifier` | Name who checks this task's work when it reaches the checking station |
 | `task_decline` | Member: decline an offered task (lightweight: notify the offerer |
 | `task_lease_acquire` | Take possession of one named task. |
 | `task_lease_preempt` | Owner: take a held task back, freeing it for anybody to pick up. |

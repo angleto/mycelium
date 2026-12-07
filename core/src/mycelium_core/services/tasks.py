@@ -18,7 +18,7 @@ from sqlalchemy.orm import defer
 
 from mycelium_core.concurrency import optimistic_update
 from mycelium_core.config import get_settings
-from mycelium_core.errors import ConflictError, DomainError, NotFoundError
+from mycelium_core.errors import ConflictError, DomainError, ForbiddenError, NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.annotation import Annotation
 from mycelium_core.models.classification_job import ClassificationJob
@@ -34,6 +34,7 @@ from mycelium_core.models.user import User
 from mycelium_core.models.workflow import WorkflowState
 from mycelium_core.services import annotations as _annotations
 from mycelium_core.services import audit, lifecycle, outbound_events, tag_assignment, text_patch
+from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import entity_revisions as _revisions
 from mycelium_core.services import identities as identities_svc
 from mycelium_core.services import task_search as _task_search
@@ -1345,6 +1346,103 @@ async def set_schedule_fields(
     return new_version
 
 
+async def set_verifier(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    task_id: uuid.UUID,
+    expected_version: int,
+    verifier_id: uuid.UUID | None = None,
+    verifier_handle: str | None = None,
+) -> tuple[int, Identity | None]:
+    """Name who checks the task's work in a checking station, or nobody.
+    Returns the new version and the verifier.
+
+    The verifier is not the assignee: the assignee does the work, and
+    reading it as the checker would stop every task a person was assigned
+    during the work (migration 0060). With nobody named, any worker that is
+    not an author of the round checks it (``task_leases.round_author``).
+
+    A person named here asked to check the work themselves, and a model does
+    not close the task while they are (``task_leases.assert_may_close``).
+    So a person is named by the person or by an agent the person asked to,
+    and removed or replaced only by a person: a model that could clear the
+    name could clear its way to the close. Naming an agent identity, or
+    nobody in place of one, is open to any member.
+
+    ``verifier_id`` takes an identity id or a member's user id, and
+    ``verifier_handle`` a handle, as the assignee does
+    (``identities.resolve_assignee``, ``identities.lookup_by_handle``)."""
+    await require_role(session, org_id, actor_id, Role.member)
+    task = await get_task(session, org_id=org_id, task_id=task_id)
+    current = (
+        await session.get(Identity, task.verifier_id) if task.verifier_id is not None else None
+    )
+    new: Identity | None = None
+    if verifier_handle:
+        new = await identities_svc.lookup_by_handle(session, org_id=org_id, handle=verifier_handle)
+        if new is None:
+            raise NotFoundError(
+                MessageCode.IDENTITY_NOT_FOUND,
+                passed=verifier_handle,
+                expected="identity handle",
+                valid_handles=await identities_svc.list_handles(session, org_id=org_id),
+            )
+        new = await identities_svc.require_bindable_identity(session, org_id=org_id, ident=new)
+    elif verifier_id is not None:
+        new = await session.get(
+            Identity,
+            await identities_svc.resolve_assignee(session, org_id=org_id, assignee_id=verifier_id),
+        )
+    new_id = new.id if new is not None else None
+    if (
+        current is not None
+        and current.kind == IdentityKind.user
+        and current.id != new_id
+        and (await caller_svc.current(session)).is_model
+    ):
+        raise ForbiddenError(MessageCode.TASK_VERIFIER_PERSON_ONLY)
+    version = await optimistic_update(
+        session,
+        Task,
+        pk=task_id,
+        expected_version=expected_version,
+        values={"verifier_id": new_id},
+    )
+    await audit.log(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        entity="task",
+        entity_id=task_id,
+        action="set_verifier",
+        diff={
+            "from": str(current.id) if current is not None else None,
+            "to": str(new_id) if new_id is not None else None,
+        },
+    )
+    await _log_task_revision(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        task_id=task_id,
+        version_from=expected_version,
+        version_to=version,
+        changed_fields=["verifier_id"],
+        channel="system",
+        edit_session_id=None,
+    )
+    return version, new
+
+
+def reopens(*, was_ending: bool, now_ending: bool) -> bool:
+    """Whether a move starts a new round of the task's work: out of a state
+    that ends the work (terminal, or ``closes_work``) into one that does not.
+    One statement of it, read by every write that moves a task."""
+    return was_ending and not now_ending
+
+
 async def set_state(
     session: AsyncSession,
     *,
@@ -1354,6 +1452,8 @@ async def set_state(
     expected_version: int,
     state_id: uuid.UUID,
     worker_id: uuid.UUID | None = None,
+    duplicate_of: uuid.UUID | None = None,
+    decision_comment_id: uuid.UUID | None = None,
     _lease_checked: bool = False,
 ) -> int:
     """Move a task between workflow states, and end any possession of it.
@@ -1380,6 +1480,16 @@ async def set_state(
     task in the same breath as taking it: the lease does not exist yet at
     that point, so checking for one would be checking the state of the
     world before the call the caller is inside.
+
+    ``duplicate_of`` and ``decision_comment_id`` are what a move into a
+    closing state names beyond the check, when the state asks for it
+    (``workflow_states.close_evidence``, checked by
+    ``task_leases.assert_may_close``). Named on any other move they are
+    refused: nothing would record them.
+
+    Moving out of a state that ends the work into one that does not reopens
+    the task, and starts a new round of its work (``Task.work_round``): who
+    authored the work before is not who authored the work being redone.
     """
     await require_role(session, org_id, actor_id, Role.member)
     from mycelium_core.services import task_leases as _leases
@@ -1410,14 +1520,25 @@ async def set_state(
             )
         ).all()
     }
-    was_terminal = flags.get(old_state_id, (False, False, False))[0]
+    was_terminal, was_closing, _ = flags.get(old_state_id, (False, False, False))
     now_terminal, closes_work, into_station = flags.get(state_id, (False, False, False))
+    closing = closes_work and old_state_id != state_id
+    if not closing and (duplicate_of is not None or decision_comment_id is not None):
+        raise DomainError(MessageCode.TASK_CLOSE_EVIDENCE_INVALID, reason="not_a_close")
     # Declaring the work done is checked even on the pull path
     # (``_lease_checked``): that is the path that let an agent take a task
     # and close it in one call.
     check = (
-        await _leases.assert_may_close(session, task_id=task_id, worker_id=worker_id)
-        if closes_work and old_state_id != state_id
+        await _leases.assert_may_close(
+            session,
+            org_id=org_id,
+            task_id=task_id,
+            into_state_id=state_id,
+            worker_id=worker_id,
+            duplicate_of=duplicate_of,
+            decision_comment_id=decision_comment_id,
+        )
+        if closing
         else None
     )
     # End the possession before the move is written, so the move can record
@@ -1446,6 +1567,8 @@ async def set_state(
         # otherwise turn an old pull into it into work passed on for a check.
         handed_over = released is LeaseRelease.handoff and into_station
         values["handed_over_by_worker_id"] = worker_id if handed_over else None
+        if reopens(was_ending=was_terminal or was_closing, now_ending=now_terminal or closes_work):
+            values["work_round"] = Task.work_round + 1
     new_version = await optimistic_update(
         session,
         Task,
@@ -1565,7 +1688,18 @@ async def realign_state(
         Task,
         pk=task_id,
         expected_version=version,
-        values={"state_id": target.id, "handed_over_by_worker_id": None},
+        values={
+            "state_id": target.id,
+            "handed_over_by_worker_id": None,
+            **(
+                {"work_round": Task.work_round + 1}
+                if reopens(
+                    was_ending=old.is_terminal or old.closes_work,
+                    now_ending=target.is_terminal or target.closes_work,
+                )
+                else {}
+            ),
+        },
     )
     _task_search.mark_task_dirty(session, task_id)
     await audit.log(

@@ -425,6 +425,8 @@ _NOT_AN_ENTITY_ID = {
     "comment_id",
     "created_by",
     "decision_comment_id",
+    # The verifier is an identity (migration 0060), like the assignee.
+    "verifier_id",
     "dependency_id",
     # A knowledge-graph fact (kg_review_*): resolve_prefix reaches tasks and
     # notes, not facts.

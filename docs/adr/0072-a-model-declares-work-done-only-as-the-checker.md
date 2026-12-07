@@ -1,6 +1,10 @@
 # ADR-0072: A model declares work done only as the checker
 
-Status: accepted (2026-11-17)
+Status: accepted (2026-11-17). Amended by
+[ADR-0102](0102-a-model-closes-work-it-did-not-author.md) (2026-12-07): rules 2
+and 3 of the guard are replaced by "not an author of the round", a person
+named as verifier stops a model's close, and a closing state can ask for
+evidence beyond the check.
 
 ## Context
 

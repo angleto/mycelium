@@ -287,3 +287,35 @@ async def test_the_change_ends_a_possession_without_putting_words_in_the_holders
         assert await leases_svc.live_lease(s, task_id=t) is None
         ended = (await s.execute(select(TaskLease).where(TaskLease.task_id == t))).scalar_one()
     assert ended.release_reason == LeaseRelease.preempted
+
+
+async def test_a_realignment_that_reopens_starts_a_new_round() -> None:
+    """A task whose work was closed in a state that is not final, moved by a
+    change of workflow to one that has no such state, lands in the initial
+    state: the work is open again, and a new round starts, as on any other
+    reopen (docs/adr/0102). The authors of the closed round are not the
+    authors of what comes next."""
+    ws = await _workspace()
+    c, sc = await _workflow(
+        ws.org,
+        ws.user,
+        "c",
+        [
+            wf_svc.StateSpec(name="todo", ord=0, is_initial=True),
+            wf_svc.StateSpec(name="shipped", ord=1, closes_work=True),
+            wf_svc.StateSpec(name="archived", ord=2, is_terminal=True),
+        ],
+        [("todo", "shipped"), ("shipped", "archived")],
+    )
+    project = await _project(ws, c)
+    async with ws.session() as s:
+        t = await tasks_svc.create_task(
+            s, org_id=ws.org, actor_id=ws.user, title="t", tag_ids=[project]
+        )
+    await _move(ws, t.id, sc["shipped"])
+
+    await _set_project_workflow(ws, project, ws.b)
+
+    async with ws.session() as s:
+        after = await tasks_svc.get_task(s, org_id=ws.org, task_id=t.id)
+    assert (after.state_id, after.work_round) == (ws.sb["queued"], 1)
