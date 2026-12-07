@@ -233,6 +233,11 @@ async def resolve_holder(
     )
 
 
+# The holder of a lease whose user was deleted: the lease stays, as spend
+# and as a take (migration 0063), and names nobody.
+_HOLDER_GONE = "(deleted)"
+
+
 def _now() -> dt.datetime:
     return dt.datetime.now(dt.UTC)
 
@@ -278,6 +283,8 @@ async def held_by(session: AsyncSession, lease: TaskLease) -> str:
             )
         ).scalar_one_or_none()
         return label or str(lease.holder_worker_id)
+    if lease.holder_user_id is None:
+        return _HOLDER_GONE
     handle = (
         await session.execute(select(User.handle).where(User.id == lease.holder_user_id))
     ).scalar_one_or_none()
@@ -1337,12 +1344,19 @@ def round_author(worker_id: uuid.UUID | SQLColumnExpression[uuid.UUID]) -> Colum
     Every fact it reads is a row of ``task_moves``, which the application
     may insert and read but never update or delete (migration 0060): a
     possession taken (``kind`` ``take``, written by the insert of the
-    lease), a change of state (``move``) and a handoff (``handoff``). The
-    clause is monotone in those rows, so no write the
+    lease), a change of state (``move``) and a handoff (``handoff``), for
+    the task's round, ``Task.work_round``, and the handoff for its state,
+    ``Task.state_id``. The clause is monotone in those rows, and the round
+    moves by one only with a reopen, for every session (trigger
+    ``tasks_round_only_on_reopen``, migration 0063), so no write the
     application can make takes an author away: a lease deleted or rewritten
-    leaves its take, and nothing clears a handoff (tenth verification of
-    task b871a510, where one UPDATE of the handoff column and two DELETEs
-    erased an author and it closed its own work).
+    leaves its take, nothing clears a handoff, and the round does not move
+    past its authors (tenth verification of task b871a510: one UPDATE of the
+    handoff column and two DELETEs erased an author; eleventh: one UPDATE of
+    the round). A change of state is a move like any other, recorded by the
+    database whoever makes it; it can leave a handoff into another station
+    behind, which is the station's rule, not an erasure: the worker's
+    possession outside a station is a take of the round all the same.
 
     An author is a worker that held the task in a state that is not a
     checking station during the current round (``Task.work_round``, which a
@@ -1807,7 +1821,8 @@ async def labels_for(session: AsyncSession, leases: Sequence[TaskLease]) -> dict
         if x.holder_worker_id is not None:
             out[x.id] = workers.get(x.holder_worker_id) or str(x.holder_worker_id)
         else:
-            out[x.id] = users.get(x.holder_user_id) or str(x.holder_user_id)
+            uid = x.holder_user_id
+            out[x.id] = (users.get(uid) or str(uid)) if uid is not None else _HOLDER_GONE
     return out
 
 

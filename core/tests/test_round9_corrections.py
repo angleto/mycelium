@@ -357,6 +357,14 @@ async def test_no_model_write_takes_the_round_off_the_view(_embedder: None, writ
             waiting = await escalations_svc.waiting_for_a_person(s, org_id=o.org, actor_id=o.user)
         assert task_id in {t.id for t, _, _ in waiting}
         return
+    if write == "work_round = work_round + 1":
+        # Since the eleventh correction a round moves only with a reopen, for
+        # every session (``tasks_round_only_on_reopen``), before the waiting
+        # guard is asked.
+        with pytest.raises(DBAPIError, match="new round by a reopen"):
+            async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+                await s.execute(stmt, args)
+        return
     with pytest.raises(ConflictError) as exc:
         async with o.session(AGENT) as s:  # type: ignore[attr-defined]
             await s.execute(stmt, args)

@@ -18,6 +18,7 @@ import asyncio
 
 import pytest
 from sqlalchemy import select, text
+from sqlalchemy.exc import DBAPIError
 from test_task_close_check import (  # type: ignore[import-not-found]
     AGENT,
     PERSON,
@@ -59,10 +60,19 @@ async def test_moving_the_round_by_sql_does_not_take_an_author_away(
     task_id = await o.task()
     author = await o.worker("author")
     await o.work_and_hand_off(task_id, author)
-    async with o.session(who) as s:  # type: ignore[attr-defined]
-        await s.execute(
-            text("UPDATE tasks SET work_round = work_round + 1 WHERE id = :t"), {"t": task_id}
-        )
+    # Refused for every session since the eleventh correction
+    # (``tasks_round_only_on_reopen``): the round does not move, and the
+    # author is still refused below. Either outcome of the write is held to
+    # the same close.
+    try:
+        async with o.session(who) as s:  # type: ignore[attr-defined]
+            await s.execute(
+                text("UPDATE tasks SET work_round = work_round + 1 WHERE id = :t"), {"t": task_id}
+            )
+    except DBAPIError as refused:
+        assert "insufficient" in type(refused.orig).__name__.lower() or (
+            getattr(refused.orig, "sqlstate", None) == "42501"
+        ), refused
     await o.take(AGENT, task_id, author)
     with pytest.raises(ConflictError):
         await o.move(AGENT, task_id, "closed", author)

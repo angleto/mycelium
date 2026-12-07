@@ -59,9 +59,29 @@ take.
     armed: a lease is born live, and its ``acquired_at`` is never after the
     database's now; a release is dated no earlier than now and is never
     undone nor rewritten, nor is a released lease renewed; a cost is not
-    negative and never goes down; the task, the worker (but for the foreign
-    key emptying a worker that is gone) and ``acquired_at`` never change.
-    So no write takes spend away from a task.
+    negative and never goes down; the task, the round, the station flag and
+    ``acquired_at`` never change, and the worker, the user, the principal
+    and the state only to nothing, when the foreign key empties one that is
+    gone. Those keys were CASCADE on the user and the state: deleting a
+    state no task is in (``workflow.update_workflow``) took the possessions
+    taken in it, and their spend, with it (eleventh verification). They are
+    SET NULL, and a lease names nobody, or no state, rather than vanish. So
+    no write takes spend away from a task.
+
+``tasks_round_only_on_reopen()``
+    ``tasks.work_round`` changes by one, and only in the write that
+    reopens the task as the code defines it (``services.tasks.reopens``:
+    out of a state that is terminal or closes the work into one that is
+    neither), and every reopen moves it. The application writes the
+    column, so the rule is a trigger for every session: one UPDATE moving
+    the round took every author of the work away (eleventh verification).
+
+``task_verifications``
+    The record of the checks, from which the send-backs are counted, is
+    inserted and read by the application, which deletes none and updates
+    only the three columns a reopen writes (``verifications.mark_reopened``,
+    measured). ``task_verifications_reopened_once()`` dates a reopen by the
+    database, and keeps it, and the rest of the record, as written.
 
 ``task_verifications.authors_known``, ``reopen_cause``
     A round a model whose principal nobody named worked in has no authors
@@ -217,6 +237,7 @@ def upgrade() -> None:
     )
     _authors_from_the_moves()
     _create_person_decisions()
+    _evidence_kept()
 
 
 # The takes of the leases on record, written as the trigger writes one: the
@@ -278,6 +299,112 @@ LEASE_COLUMNS_WRITTEN = (
     "version",
     "updated_at",
 )
+
+
+# The keys of a lease that the delete of a user or of a state emptied rather
+# than took the lease with them.
+_LEASE_KEYS = (("holder_user_id", "users"), ("state_id", "workflow_states"))
+# The columns of a check's record the application writes, measured on the
+# code: the reopen (``verifications.mark_reopened``).
+VERIFICATION_COLUMNS_WRITTEN = ("reopened_at", "reopened_by_identity_id", "reopen_cause")
+
+
+def _evidence_kept() -> None:
+    for column, table in _LEASE_KEYS:
+        name = f"fk_task_leases_{column}_{table}"
+        op.drop_constraint(name, "task_leases", type_="foreignkey")
+        op.alter_column("task_leases", column, nullable=True)
+        op.create_foreign_key(name, "task_leases", table, [column], ["id"], ondelete="SET NULL")
+    op.execute(_ROUND_ONLY_ON_REOPEN)
+    op.execute(
+        "CREATE TRIGGER trg_tasks_round_only_on_reopen BEFORE UPDATE ON tasks "
+        "FOR EACH ROW EXECUTE FUNCTION tasks_round_only_on_reopen()"
+    )
+    op.execute("REVOKE UPDATE, DELETE ON TABLE task_verifications FROM mycelium_app")
+    op.execute(
+        f"GRANT UPDATE ({', '.join(VERIFICATION_COLUMNS_WRITTEN)}) "
+        "ON TABLE task_verifications TO mycelium_app"
+    )
+    op.execute(_VERIFICATION_REOPENED_ONCE)
+    op.execute(
+        "CREATE TRIGGER trg_task_verifications_reopened_once BEFORE UPDATE ON task_verifications "
+        "FOR EACH ROW EXECUTE FUNCTION task_verifications_reopened_once()"
+    )
+
+
+def _evidence_kept_back() -> None:
+    # The keys of a lease stay SET NULL and nullable: a lease whose state or
+    # user is gone is spend and a take, and the revision below has no row to
+    # hold it in otherwise (as migration 0060's downgrade keeps the arcs).
+    op.execute("DROP TRIGGER trg_task_verifications_reopened_once ON task_verifications")
+    op.execute("DROP FUNCTION task_verifications_reopened_once()")
+    op.execute("GRANT UPDATE, DELETE ON TABLE task_verifications TO mycelium_app")
+    op.execute("DROP TRIGGER trg_tasks_round_only_on_reopen ON tasks")
+    op.execute("DROP FUNCTION tasks_round_only_on_reopen()")
+
+
+_ROUND_ONLY_ON_REOPEN = """
+CREATE FUNCTION tasks_round_only_on_reopen() RETURNS trigger
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
+DECLARE
+    was_ending boolean := false;
+    now_ending boolean := false;
+    reopening boolean := false;
+BEGIN
+    IF NEW.state_id IS DISTINCT FROM OLD.state_id THEN
+        SELECT s.is_terminal OR s.closes_work INTO was_ending
+          FROM workflow_states s WHERE s.id = OLD.state_id;
+        SELECT s.is_terminal OR s.closes_work INTO now_ending
+          FROM workflow_states s WHERE s.id = NEW.state_id;
+        reopening := coalesce(was_ending, false) AND NOT coalesce(now_ending, false);
+    END IF;
+    IF NEW.work_round IS DISTINCT FROM OLD.work_round + reopening::int THEN
+        RAISE EXCEPTION 'a task starts a new round by a reopen, and only by one'
+            USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    RETURN NEW;
+END
+$fn$
+"""
+
+_VERIFICATION_REOPENED_ONCE = """
+CREATE FUNCTION task_verifications_reopened_once() RETURNS trigger
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
+DECLARE
+    _KEYS_AND_REOPEN text[] := ARRAY['reopened_at', 'reopened_by_identity_id', 'reopen_cause',
+                                     'from_state_id', 'into_state_id', 'worker_id',
+                                     'checker_identity_id', 'decision_id'];
+BEGIN
+    -- What a check recorded never changes; a key only to nothing, when the
+    -- foreign key empties one that is gone.
+    IF to_jsonb(NEW) - _KEYS_AND_REOPEN IS DISTINCT FROM to_jsonb(OLD) - _KEYS_AND_REOPEN
+       OR (NEW.from_state_id IS DISTINCT FROM OLD.from_state_id
+           AND NEW.from_state_id IS NOT NULL)
+       OR (NEW.into_state_id IS DISTINCT FROM OLD.into_state_id
+           AND NEW.into_state_id IS NOT NULL)
+       OR (NEW.worker_id IS DISTINCT FROM OLD.worker_id AND NEW.worker_id IS NOT NULL)
+       OR (NEW.checker_identity_id IS DISTINCT FROM OLD.checker_identity_id
+           AND NEW.checker_identity_id IS NOT NULL)
+       OR (NEW.decision_id IS DISTINCT FROM OLD.decision_id AND NEW.decision_id IS NOT NULL)
+    THEN
+        RAISE EXCEPTION 'a check is recorded as it was'
+            USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    IF OLD.reopened_at IS NOT NULL THEN
+        IF NEW.reopened_at IS DISTINCT FROM OLD.reopened_at
+           OR NEW.reopen_cause IS DISTINCT FROM OLD.reopen_cause
+           OR (NEW.reopened_by_identity_id IS DISTINCT FROM OLD.reopened_by_identity_id
+               AND NEW.reopened_by_identity_id IS NOT NULL) THEN
+            RAISE EXCEPTION 'a reopen is recorded once'
+                USING ERRCODE = 'insufficient_privilege';
+        END IF;
+    ELSIF NEW.reopened_at IS NOT NULL THEN
+        NEW.reopened_at := now();
+    END IF;
+    RETURN NEW;
+END
+$fn$
+"""
 
 
 def _authors_back_on_the_task() -> None:
@@ -698,13 +825,20 @@ BEGIN
     END IF;
     IF NEW.task_id IS DISTINCT FROM OLD.task_id
        OR NEW.acquired_at IS DISTINCT FROM OLD.acquired_at
+       OR NEW.work_round IS DISTINCT FROM OLD.work_round
+       OR NEW.in_station IS DISTINCT FROM OLD.in_station
        OR (NEW.holder_worker_id IS DISTINCT FROM OLD.holder_worker_id
            AND NEW.holder_worker_id IS NOT NULL)
+       OR (NEW.holder_user_id IS DISTINCT FROM OLD.holder_user_id
+           AND NEW.holder_user_id IS NOT NULL)
+       OR (NEW.holder_identity_id IS DISTINCT FROM OLD.holder_identity_id
+           AND NEW.holder_identity_id IS NOT NULL)
+       OR (NEW.state_id IS DISTINCT FROM OLD.state_id AND NEW.state_id IS NOT NULL)
        OR NEW.cost_tokens < OLD.cost_tokens
        OR (NEW.cost_tokens IS NULL AND OLD.cost_tokens IS NOT NULL)
        OR NEW.cost_credits < OLD.cost_credits
        OR (NEW.cost_credits IS NULL AND OLD.cost_credits IS NOT NULL) THEN
-        RAISE EXCEPTION 'a lease keeps its task, its holder, its start and its costs'
+        RAISE EXCEPTION 'a lease keeps its task, its holder, its state, its start and its costs'
             USING ERRCODE = 'insufficient_privilege';
     END IF;
     IF OLD.released_at IS NOT NULL THEN
@@ -726,6 +860,7 @@ $fn$
 
 def downgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '10s'")
+    _evidence_kept_back()
     op.drop_constraint(
         op.f("fk_task_verifications_decision_id_person_decisions"),
         "task_verifications",

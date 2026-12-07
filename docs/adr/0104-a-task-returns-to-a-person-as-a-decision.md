@@ -203,7 +203,28 @@ privilege and by invariants that read no setting:
   foreign key emptying a worker that is gone) and its start never change;
   a release is dated no earlier than now and is never undone, rewritten or
   renewed; a cost is not negative and never goes down. So the spend a
-  task's budget is read from only grows.
+  task's budget is read from only grows. A lease's user and state are
+  emptied, not followed, when they are deleted (SET NULL): deleting a state
+  no task is in, which a person's edit of the workflow does, took the
+  possessions taken in it and their spend (eleventh verification);
+- `task_verifications`, from which the send-backs are counted, is inserted
+  and read; the application deletes none and updates only the three
+  columns of a reopen (`verifications.mark_reopened`, measured), and a
+  trigger (`task_verifications_reopened_once`) keeps the rest of the record
+  as written, dates the reopen by the database and refuses to undo or
+  rewrite it.
+
+The foreign keys of the tables of evidence, each weighed against the
+deletes a surface admits: the delete of a task and of a workspace take
+their evidence with them, as declared; every other key is SET NULL (a
+user, a state, a worker, an identity, a decision), so the row stays and
+names nobody. What a key emptied leaves: a take or a lease with no worker
+or principal makes no worker an author of a deleted worker's work, which
+that worker can no longer close; a decision whose person is gone is no
+person's decision, and closes nothing; a lease with no state or user is
+spend all the same. Migration 0063's downgrade keeps the keys of a lease
+SET NULL, so a lease whose state or user is gone is still on record, and
+the takes its upgrade reads from the leases come back whole (measured).
 
 What the settings hold is a second line against a bug of the server: the
 waiting guard on `tasks`, `task_tags` and `task_leases`, and the refusal of

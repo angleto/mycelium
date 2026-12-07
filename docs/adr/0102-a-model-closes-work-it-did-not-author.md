@@ -72,7 +72,14 @@ for the same **principal** as the worker: the identity the lease recorded
 nor delete (below, the boundary): a `take` for each lease, written by its
 insert; a `handoff` for each time a holder passed the task into a station,
 in the round the task enters; and the moves. The author predicate reads
-nothing else, and is monotone in those rows, so no write takes an author
+nothing else but the task's round and state, and is monotone in those
+rows. The round is the application's to write, so a trigger holds it for
+every session (`tasks_round_only_on_reopen`, migration 0063): it moves by
+one, and only in the write that reopens the task as `reopens()` defines
+it, out of a terminal or `closes_work` state into one that is neither, and
+every reopen moves it; the eleventh verification moved it by one UPDATE
+and the author closed its own work. The state changes only by a move,
+which the database records whoever makes it. So no write takes an author
 away. Until the tenth verification the handoff was a column of the task
 (`tasks.handed_over_by_worker_id`) and the leases were read where the
 application updates them: from a model's session, one UPDATE of the column
@@ -271,7 +278,9 @@ lines are kept apart:
 
 - by privilege and by invariants that read no setting, held against every
   session: `task_moves` is inserted and read, never updated nor deleted, by
-  the application (migration 0060); `task_leases` is never deleted by it, and
+  the application (migration 0060); `tasks.work_round` moves only with a
+  reopen (migration 0063); `task_verifications` is inserted and read, with
+  a reopen written once (migration 0063, ADR-0104); `task_leases` is never deleted by it, and
   updated only in the columns a renewal, a release and a reported cost
   write, forward only (migration 0063, below and ADR-0104); `person_decisions` and `person_decision_tasks` are
   inserted and read, with `revoked_at` the one column it may update, a

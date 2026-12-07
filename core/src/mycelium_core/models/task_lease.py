@@ -101,8 +101,12 @@ class TaskLease(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base)
         ForeignKey("agent_workers.id", ondelete="SET NULL"),
         nullable=True,
     )
-    holder_user_id: Mapped[uuid.UUID] = mapped_column(
-        PG_UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    # SET NULL, not CASCADE, here and on ``state_id``: a lease is spend the
+    # budget is read from and a take a round's authors are read from, and
+    # neither goes with the delete of a user or of a state no task is in
+    # (migration 0063, eleventh verification).
+    holder_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
     holder_identity_id: Mapped[uuid.UUID | None] = mapped_column(
         PG_UUID(as_uuid=True),
@@ -114,10 +118,10 @@ class TaskLease(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base)
     holder_token_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
 
     # The state the possession was taken for. Leaving it ends the lease.
-    state_id: Mapped[uuid.UUID] = mapped_column(
+    state_id: Mapped[uuid.UUID | None] = mapped_column(
         PG_UUID(as_uuid=True),
-        ForeignKey("workflow_states.id", ondelete="CASCADE"),
-        nullable=False,
+        ForeignKey("workflow_states.id", ondelete="SET NULL"),
+        nullable=True,
     )
 
     acquired_at: Mapped[dt.datetime] = mapped_column(

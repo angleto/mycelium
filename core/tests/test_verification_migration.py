@@ -202,6 +202,9 @@ async def test_leases_on_record_are_stamped_from_the_station_flags() -> None:
                     )
                 )
         with engine.begin() as conn:
+            # As at revision 0060, before a lease's station flag was fixed by
+            # ``task_leases_only_forward`` (migration 0063).
+            conn.execute(sa.text("SET LOCAL session_replication_role = replica"))
             conn.execute(sa.text(mig.BACKFILL_IN_STATION))
     finally:
         engine.dispose()

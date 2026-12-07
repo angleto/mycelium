@@ -237,6 +237,16 @@ handoff is now a row (`HB k q t`: worker `k` handed the task into station
 `t` entering round `q`), appended and read for the round and the state the
 task is in, and the leases are read through the take their insert wrote.
 
+The round (`RND`) moves only on a step that reopens the task, by one, and
+the model has no other step that moves it; a round that advanced on every
+move stops the proof (below). That is the second assumption the database
+imposes on every session: the application writes `tasks.work_round`, so
+the trigger `tasks_round_only_on_reopen` (migration 0063) admits a change of
+it only by one, and only in the write that is a reopen as
+`services.tasks.reopens` defines it, and refuses a reopen that does not move
+it. The eleventh verification moved the round by one UPDATE from a model's
+session, and from a person's, and the author closed its own work.
+
 What the model leaves out, each a limit of the claim rather than of the
 proof: a worker is a number, so the same model behind two workers is two
 workers (docs/adr/0102); work done without a lease is not work to the model
