@@ -1051,9 +1051,17 @@ def round_author(worker_id: uuid.UUID | SQLColumnExpression[uuid.UUID]) -> Colum
     opens: an agent that did the work without a worker, handed it in, then
     opened one and closed it was closing its own work (found by the
     verification of task b871a510; refused on 5ed61229 for the missing
-    handoff, accepted on 33642115). The credential is the token, the one
-    thing both rows carry (``holder_token_id``, ``opened_by_token_id``): a
-    person's lease has no token and makes no worker an author.
+    handoff, accepted on 33642115). The credential is keyed as
+    ``agent_workers.belongs_to`` keys it: an assistant's by its identity
+    (``holder_identity_id``, ``opened_by_identity_id``), any other token by
+    itself, since those share only the person's identity with every other
+    credential of theirs. Keyed by the token alone, an assistant whose
+    secret a person rotated between the work and the close was a new
+    credential, and closed its own work (second verification of task
+    b871a510). The identity is coarser than the session, so every worker of
+    that assistant is an author of the round: the work cannot be told apart
+    by session once it was done with none. A person's lease has no token
+    and makes no worker an author.
 
     What it cannot see: work done without ever taking the task. An agent
     credential cannot move a task it does not hold, so such work reaches the
@@ -1065,6 +1073,9 @@ def round_author(worker_id: uuid.UUID | SQLColumnExpression[uuid.UUID]) -> Colum
     # done in it into checking.
     closer = aliased(AgentWorker, name="closer")
     closer_token = select(closer.opened_by_token_id).where(closer.id == worker_id).scalar_subquery()
+    closer_identity = (
+        select(closer.opened_by_identity_id).where(closer.id == worker_id).scalar_subquery()
+    )
     held_in_this_round = exists().where(
         and_(
             TaskLease.task_id == Task.id,
@@ -1075,7 +1086,16 @@ def round_author(worker_id: uuid.UUID | SQLColumnExpression[uuid.UUID]) -> Colum
                 and_(
                     TaskLease.holder_worker_id.is_(None),
                     TaskLease.holder_token_id.is_not(None),
-                    TaskLease.holder_token_id == closer_token,
+                    or_(
+                        TaskLease.holder_token_id == closer_token,
+                        and_(
+                            TaskLease.holder_identity_id == closer_identity,
+                            exists().where(
+                                Identity.id == TaskLease.holder_identity_id,
+                                Identity.ai_assistant_id.is_not(None),
+                            ),
+                        ),
+                    ),
                 ),
             ),
         )

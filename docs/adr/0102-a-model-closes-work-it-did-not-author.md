@@ -45,13 +45,19 @@ at the take for the reason ADR-0072 reads the station flag at entry).
 A worker is an **author** of the round if it handed the task into the
 station it is in, or if it held a lease on the task in this round outside a
 station, or if a lease taken in this round outside a station with no worker
-was taken with the credential the worker was opened with
-(`task_leases.holder_token_id` against `agent_workers.opened_by_token_id`).
-The last clause came from the verification of this decision: without it an
-agent could work with no worker (`resolve_holder` admits it), hand the task
-in, open a worker on the same credential and close its own work, which
-ADR-0072's guard refused for the missing handoff. A person's lease carries
-no token and makes no worker an author. `task_leases.round_author` is that predicate, one SQL clause. The
+was taken with a credential that has the key of the one the worker was
+opened with, keyed as `agent_workers.belongs_to` keys a worker: an
+assistant's by its identity (`task_leases.holder_identity_id` against
+`agent_workers.opened_by_identity_id`), any other token by itself
+(`holder_token_id` against `opened_by_token_id`). The last clause came from
+the verification of this decision: without it an agent could work with no
+worker (`resolve_holder` admits it), hand the task in, open a worker on the
+same credential and close its own work, which ADR-0072's guard refused for
+the missing handoff. Keyed by the token alone it was escaped by rotating
+the assistant's secret between the work and the close (second
+verification). Work done with no worker cannot be told apart by session,
+so every worker of that assistant is an author of the round. A person's
+lease carries no token and makes no worker an author. `task_leases.round_author` is that predicate, one SQL clause. The
 close and the station queue of `pull` both use it, so a worker is not
 offered work it could not close.
 

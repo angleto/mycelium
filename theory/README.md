@@ -156,7 +156,12 @@ found that the first version of this slice gave every lease a worker, and so
 proved nothing about an agent that worked with none, handed the task in, then
 opened a worker on the same credential and closed it, which the code
 accepted. Each worker's credential is fixed when it opens (`cr`, universally
-quantified). The station flags are not fixed: a person may change
+quantified), and the rows and the guard read the credential's key (`ky`:
+an assistant's identity, any other token itself), while the ghost records
+the token that did the work: the second verification found the slice keyed
+by the token, so a rotated assistant secret was a new credential to the
+claim as to the code. The claim now covers every credential with the
+closer's key. The station flags are not fixed: a person may change
 them at any step (`FLAG`), which is why a lease stamps them when taken.
 
 | operation | code (2.6, task b871a510) | the invariant |
