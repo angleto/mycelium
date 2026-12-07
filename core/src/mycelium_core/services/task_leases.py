@@ -65,7 +65,7 @@ from mycelium_core.errors import ConflictError, DomainError, ForbiddenError, Not
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.agent_worker import AgentWorker
 from mycelium_core.models.annotation import Annotation
-from mycelium_core.models.body_reference import BodyReference, BodyReferenceSource
+from mycelium_core.models.entity_revision import EntityRevision
 from mycelium_core.models.identity import Identity, IdentityKind
 from mycelium_core.models.membership import Role
 from mycelium_core.models.note_part import NotePart
@@ -1181,6 +1181,9 @@ async def _close_evidence(
             raise _refuse_evidence("decision_not_about_the_task")
         record["decision_comment_id"] = str(decision_comment_id)
         record["decided_by_identity_id"] = str(decided_by)
+        # The comment as it reads at the close: a later edit of it changes
+        # neither what was decided nor what the activity row says it was.
+        record["decision_text"] = dec.body or ""
     return record
 
 
@@ -1190,45 +1193,85 @@ async def _close_evidence(
 _NAMED_WITH_AT = ("at", "mention")
 
 
-async def _decision_is_about(session: AsyncSession, *, dec: Annotation, task_id: uuid.UUID) -> bool:
-    """Whether a person's comment is a decision about this task: written on
-    the task itself, or naming it with ``@`` in its own text, or written on a
-    note whose body names it with ``@``.
-
-    Any comment by a person used to be accepted, so "ok, thanks" on another
-    task closed this one (found by the verification of task b871a510). The
-    comment's own text is read by the extractor and the resolver the
-    projection of references uses (``reference_extract``,
-    ``body_references.resolve_reference``), because comments are not
-    projected; a note's body is read from its projection
-    (``body_reference``)."""
-    if dec.task_id == task_id:
-        return True
-    for ref in extract_references(dec.body or ""):
+async def _names_task_with_at(session: AsyncSession, text: str, task_id: uuid.UUID) -> bool:
+    """Whether ``text`` names the task with ``@``, read by the extractor and
+    the resolver the projection of references uses (``reference_extract``,
+    ``body_references.resolve_reference``)."""
+    for ref in extract_references(text):
         if ref.syntax not in _NAMED_WITH_AT:
             continue
         resolved = await body_references_svc.resolve_reference(session, ref)
         if resolved is not None and resolved.target == ("task", task_id):
             return True
-    if dec.note_part_id is None:
-        return False
-    commented = select(NotePart.note_id).where(NotePart.id == dec.note_part_id).scalar_subquery()
-    named = (
+    return False
+
+
+async def _note_as_commented(session: AsyncSession, *, dec: Annotation) -> str | None:
+    """The text of the note a comment is on, as it was when the person
+    wrote the comment, read from the note's recovery history
+    (``entity_revision``): every write to a note's parts, of content or
+    structure, writes a revision whose snapshot is the note after it
+    (``note_parts._log_parts_revision``, ``notes._log_note_revision``).
+    The state at the comment is the snapshot of the last revision that
+    ended before it. None when the history does not establish it: no
+    revision before the comment (pruned, or never written), or an editing
+    window open across the comment, whose snapshot holds what came after."""
+    note_id = (
+        await session.execute(select(NotePart.note_id).where(NotePart.id == dec.note_part_id))
+    ).scalar_one_or_none()
+    if note_id is None:
+        return None
+    at = dec.created_at
+    of_note = (
+        EntityRevision.entity_kind == "note",
+        EntityRevision.entity_id == note_id,
+    )
+    spanning = (
         await session.execute(
-            select(BodyReference.id)
-            .join(BodyReferenceSource, BodyReferenceSource.id == BodyReference.source_id)
-            .join(NotePart, NotePart.id == BodyReferenceSource.note_part_id)
-            .where(
-                NotePart.note_id == commented,
-                BodyReference.status == "resolved",
-                BodyReference.target_kind == "task",
-                BodyReference.target_id == task_id,
-                BodyReference.syntax.in_(_NAMED_WITH_AT),
-            )
+            select(EntityRevision.id)
+            .where(*of_note, EntityRevision.started_at <= at, EntityRevision.last_edit_at > at)
             .limit(1)
         )
     ).scalar_one_or_none()
-    return named is not None
+    if spanning is not None:
+        return None
+    snapshot = (
+        await session.execute(
+            select(EntityRevision.snapshot)
+            .where(*of_note, EntityRevision.last_edit_at <= at)
+            .order_by(EntityRevision.last_edit_at.desc(), EntityRevision.version_to.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if snapshot is None:
+        return None
+    parts = snapshot.get("parts")
+    if isinstance(parts, list):
+        return "\n\n".join(str(p.get("body") or "") for p in parts if isinstance(p, dict))
+    return str(snapshot.get("transcript") or "")
+
+
+async def _decision_is_about(session: AsyncSession, *, dec: Annotation, task_id: uuid.UUID) -> bool:
+    """Whether a person's comment is a decision about this task: written on
+    the task itself, or naming it with ``@`` in its own text, or written on a
+    note whose text named it with ``@`` when the person commented.
+
+    Any comment by a person used to be accepted, so "ok, thanks" on another
+    task closed this one (found by the verification of task b871a510). The
+    note was then read as it is now, so a person's "ok" on a note an agent
+    later extended with the task's name decided about a task the person
+    never saw named (second verification): the note is read as the person
+    read it, from its history, and a history that cannot say is a refusal.
+    The comment's own text is read as it is at the close, which is what the
+    record of the move keeps (``decision_text``)."""
+    if dec.task_id == task_id:
+        return True
+    if await _names_task_with_at(session, dec.body or "", task_id):
+        return True
+    if dec.note_part_id is None:
+        return False
+    text = await _note_as_commented(session, dec=dec)
+    return text is not None and await _names_task_with_at(session, text, task_id)
 
 
 async def assert_may_close(

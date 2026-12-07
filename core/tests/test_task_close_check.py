@@ -1640,6 +1640,60 @@ async def test_a_decision_elsewhere_counts_when_it_names_the_task_with_at(
     await _close(o, in_note, "wontfix", checker, decision_comment_id=on_note)
 
 
+async def test_a_note_whose_history_cannot_say_decides_nothing(_embedder: None) -> None:
+    """A comment on a note counts for the text the note had when the person
+    wrote it, read from the note's history; when the history before the
+    comment is gone, nothing says the person saw the task named, and the
+    close is refused (second verification of b871a510)."""
+    from mycelium_core.models.annotation import Annotation
+    from mycelium_core.models.note_part import NotePart
+    from mycelium_core.services import entity_revisions as revisions_svc
+
+    o = await _org()
+    task_id = await o.task()
+    checker = await _in_station_checked_by(o, task_id)
+    on_note = await _comment_on_a_note(o, f"plan: @{task_id.hex[:8]} goes", "agreed, drop it")
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        note_id = (
+            await s.execute(
+                select(NotePart.note_id)
+                .join(Annotation, Annotation.note_part_id == NotePart.id)
+                .where(Annotation.id == on_note)
+            )
+        ).scalar_one()
+        await revisions_svc.erase_for_entity(s, entity_kind="note", entity_id=note_id)
+    with pytest.raises(DomainError) as exc:
+        await _close(o, task_id, "wontfix", checker, decision_comment_id=on_note)
+    assert exc.value.params == {"reason": "decision_not_about_the_task"}
+
+
+async def test_the_record_keeps_the_decision_as_it_read_at_the_close(_embedder: None) -> None:
+    """The person may edit their comment after the close; the activity row
+    of the move keeps the text the close was taken on."""
+    from mycelium_core.models.annotation import Annotation
+    from mycelium_core.services import annotations as annotations_svc
+
+    o = await _org()
+    task_id = await o.task()
+    checker = await _in_station_checked_by(o, task_id)
+    decided = await _comment(o, PERSON, task_id, "drop it, superseded by the new design")
+    await _close(o, task_id, "wontfix", checker, decision_comment_id=decided)
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        version = (
+            await s.execute(select(Annotation.version).where(Annotation.id == decided))
+        ).scalar_one()
+        await annotations_svc.edit(
+            s,
+            org_id=o.org,
+            actor_id=o.user,
+            annotation_id=decided,
+            body="on second thought, keep it",
+            expected_version=version,
+        )
+    check = (await _last_move(o, task_id)).diff["check"]
+    assert check["decision_text"] == "drop it, superseded by the new design"
+
+
 # ----- the original of a duplicate holds the work (verification of b871a510)
 
 
