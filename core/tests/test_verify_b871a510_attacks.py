@@ -46,7 +46,9 @@ async def test_work_done_without_a_worker_makes_its_credential_an_author(
     o = await _org()
     task_id = await o.task()
     await o.move(PERSON, task_id, "working")
-    await o.take(AGENT, task_id, None)  # type: ignore[arg-type]
+    # A model no longer takes a task with no worker (task_leases._admit): the
+    # workerless possession is one on record, planted as such.
+    await o.held_without_a_worker(AGENT, task_id)
     await o.move(AGENT, task_id, "checking", None)
     late = await o.worker("late")
     await o.take(AGENT, task_id, late)

@@ -281,6 +281,8 @@ class MessageCode(enum.StrEnum):
     LEASE_HELD_BY_OTHER = "task.lease.held_by_other"
     LEASE_NOT_HELD = "task.lease.not_held"
     LEASE_FENCE_STALE = "task.lease.fence_stale"
+    LEASE_BUDGET_SPENT = "task.lease.budget_spent"
+    LEASE_NEEDS_WORKER = "task.lease.needs_worker"
     LEASE_QUEUE_EMPTY = "task.lease.queue_empty"
     LEASE_SELF_VERIFICATION = "task.lease.self_verification"
     LEASE_REQUIRED = "task.lease.required"
@@ -943,6 +945,17 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.LEASE_FENCE_STALE: (
             "Your lease on this task was reclaimed and the task has since been taken by "
             "someone else; re-read the task before acting on it"
+        ),
+        MessageCode.LEASE_BUDGET_SPENT: (
+            "Not renewed: holding this task that long would take it past its budget in "
+            "seconds. Your possession has ended and the task is waiting for a person's "
+            "decision (escalation {escalation_id}); leave it"
+        ),
+        MessageCode.LEASE_NEEDS_WORKER: (
+            "An agent takes a task under a working session of its own: open one with "
+            "worker_open (POST /tasks/workers) and pass its worker_id. Work done with no "
+            "worker cannot be told apart from the work of every other session of the "
+            "same credential"
         ),
         MessageCode.LEASE_QUEUE_EMPTY: ("No unheld task matches in that state"),
         MessageCode.LEASE_SELF_VERIFICATION: (

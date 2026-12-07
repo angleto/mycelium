@@ -61,7 +61,9 @@ async def test_a_cli_token_that_worked_without_a_worker_is_an_author_after_reiss
     old_cli = {"actor_kind": "human_api", "actor_subject_id": str(uuid.uuid4())}
     new_cli = {"actor_kind": "human_api", "actor_subject_id": str(uuid.uuid4())}
     await o.move(PERSON, task_id, "working")
-    await o.take(old_cli, task_id, None)  # type: ignore[arg-type]
+    # A model no longer takes a task with no worker (task_leases._admit): the
+    # workerless possession is one on record, planted as such.
+    await o.held_without_a_worker(old_cli, task_id)
     await o.move(old_cli, task_id, "checking", None)
     late = await o.worker("late", new_cli)
     await o.take(new_cli, task_id, late)

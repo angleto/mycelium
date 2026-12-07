@@ -17,13 +17,17 @@
 --   cr : num -> num          the credential each worker was opened with
 --                            (agent_workers.opened_by_token_id): fixed when
 --                            the worker opens, so a function of the worker
---   ky : num -> num          the key of a credential, what tells it apart
---                            (agent_workers.belongs_to): an assistant's
---                            identity for its tokens, the token itself for
---                            any other. A person rotating an assistant's
---                            secret gives it a new token with the same key,
---                            so two credentials share a key exactly when
---                            they are the same assistant's
+--   ky : num -> num          the principal behind a credential, the
+--                            identity a lease with no worker records
+--                            (task_leases.holder_identity_id, from
+--                            agent_workers.caller_identity): the
+--                            assistant's for an assistant's tokens, the
+--                            person's for any other token. A secret
+--                            rotated, a token revoked and a CLI login
+--                            reissued all give a new credential with the
+--                            same principal, so two credentials share a key
+--                            exactly when they act for the same assistant
+--                            or the same person
 -- The station flags are NOT fixed: a person may flag or unflag a state at
 -- any time (FLAG), which is why the code stamps them on the lease.
 --
@@ -40,10 +44,10 @@
 --       the meaning the code's records have to implement, and nothing in
 --       the guard reads it.
 --   st  the station flags (workflow_states.checks_work)
---   lc  the lease rows taken with no worker (resolve_holder admits it),
---       by the key of their credential: lc y q f, a credential of key y
---       (task_leases.holder_identity_id for an assistant's,
---       .holder_token_id otherwise) took one in round q, in a station when f
+--   lc  the lease rows a model's credential took with no worker, by the
+--       principal of their credential: lc y q f, a credential of principal
+--       y (task_leases.holder_identity_id) took one in round q, in a
+--       station when f
 --   wc  NOT in the code: the credentials (tokens) that did work in the
 --       current round with no worker
 
@@ -51,7 +55,10 @@ datatype sys = SYS num num (num -> bool) bool (num -> num -> bool -> bool) (num 
 
 -- The operations (2.6, task b871a510):
 --   TAKE k      a lease by worker k (task_leases._insert_lease)
---   TAKEC c     a lease by credential c with no worker (the same insert)
+--   TAKEC c     a lease by a model's credential c with no worker. Refused
+--               since 2.6 (task_leases._admit asks a model for a worker),
+--               and kept as an operation because the rows it wrote stay on
+--               record: the claim covers every task that went through one
 --   MSET k t h  a move by a model, worker k, into t (tasks.set_state with
 --               task_leases.assert_may_close); h: the move ended a lease
 --               worker k held, which is a handoff when t does not end the
@@ -105,8 +112,8 @@ end
 -- The guard's author predicate (task_leases.round_author): handed the task
 -- into its station, or held it in this round in a state that was not a
 -- station when the lease was taken, under the worker or, with no worker,
--- under a credential with the key of the worker's: an assistant's work
--- with no worker makes an author of every worker of that assistant,
+-- under a credential with the principal of the worker's: work with no
+-- worker makes an author of every worker of that assistant or person,
 -- whichever of its tokens opened it.
 define AUTH : (num -> num) -> (num -> num) -> sys -> num -> bool
   AUTH ky cr (SYS s r hb vp l w st lc wc) k = (hb k \/ l k r F \/ lc (ky (cr k)) r F)

@@ -431,12 +431,20 @@ async def _budget_seconds(o: _Org, task_id: uuid.UUID, seconds: int) -> None:
         )
 
 
-async def test_a_renewal_past_the_seconds_budget_ends_the_possession(_embedder: None) -> None:
+async def _lease_row(o: _Org, lease_id: uuid.UUID) -> TaskLease:
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        return (await s.execute(select(TaskLease).where(TaskLease.id == lease_id))).scalar_one()
+
+
+async def test_a_renewal_past_the_seconds_budget_is_refused_and_ends_the_possession(
+    _embedder: None,
+) -> None:
     """The time of a possession still held is counted when it is renewed: a
-    renewal that would hold the task past its budget in seconds is not
-    granted, the possession ends, and the task returns to a person; one
-    within the budget is granted. Taking again what one holds is renewing.
-    Second verification of f17b0650."""
+    renewal that would hold the task past its budget in seconds is refused
+    with ``task.lease.budget_spent`` and the escalation's id, the possession
+    ends, and the escalation outlives the refusal; one within the budget is
+    granted. Taking again what one holds is renewing. Second and third
+    verifications of f17b0650."""
     o = await _org()
     task_id = await o.task()
     await o.move(PERSON, task_id, "working")
@@ -450,27 +458,87 @@ async def test_a_renewal_past_the_seconds_budget_ends_the_possession(_embedder: 
         assert kept.released_at is None
     assert await _open(o, task_id) is None
     await _budget_seconds(o, task_id, 60)
-    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
-        ended = await leases_svc.renew(
-            s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=w
-        )
-        assert ended.released_at is not None
-        assert ended.release_reason == "expired"
+    with pytest.raises(ConflictError) as exc:
+        async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+            await leases_svc.renew(
+                s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=w, ttl_seconds=3600
+            )
+    assert exc.value.code == MessageCode.LEASE_BUDGET_SPENT
     esc = await _open(o, task_id)
     assert esc is not None and esc.reason == EscalationReason.budget.value
+    assert exc.value.params == {"escalation_id": str(esc.id)}
     assert esc.detail["over"]["seconds"]["budget"] == 60
+    ended = await _lease_row(o, kept.id)
+    assert ended.released_at is not None and ended.release_reason == "expired"
 
     again = await o.task()
     await o.move(PERSON, again, "working")
     w2 = await o.worker("again")
     await o.take(again, w2)
     await _budget_seconds(o, again, 60)
-    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
-        lease = await leases_svc.acquire(
-            s, org_id=o.org, actor_id=o.user, task_id=again, worker_id=w2
-        )
-        assert lease.released_at is not None
+    with pytest.raises(ConflictError) as exc:
+        async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+            await leases_svc.acquire(
+                s, org_id=o.org, actor_id=o.user, task_id=again, worker_id=w2, ttl_seconds=3600
+            )
+    assert exc.value.code == MessageCode.LEASE_BUDGET_SPENT
     assert await _open(o, again) is not None
+
+
+async def test_a_take_is_granted_no_more_than_the_budget_leaves(_embedder: None) -> None:
+    """A model asking for a day on a task with two minutes of budget left is
+    granted two minutes, by acquire and by pull, so nothing it holds can run
+    past the budget; a person is not bound by it (third verification of
+    f17b0650 measured 86400 seconds over through a pull)."""
+    o = await _org()
+    for door in ("acquire", "pull"):
+        task_id = await o.task()
+        await o.move(PERSON, task_id, "working")
+        await _budget_seconds(o, task_id, 120)
+        w = await o.worker(door)
+        async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+            if door == "acquire":
+                lease = await leases_svc.acquire(
+                    s,
+                    org_id=o.org,
+                    actor_id=o.user,
+                    task_id=task_id,
+                    worker_id=w,
+                    ttl_seconds=86400,
+                )
+            else:
+                _, lease = await leases_svc.pull(
+                    s,
+                    org_id=o.org,
+                    actor_id=o.user,
+                    state_id=o.states["working"],
+                    worker_id=w,
+                    ttl_seconds=86400,
+                    tag_id=None,
+                    assignee_id=None,
+                )
+                assert lease.task_id == task_id
+        granted = (lease.expires_at - lease.acquired_at).total_seconds()
+        assert 0 < granted <= 120, (door, granted)
+        async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+            from mycelium_core.models.task_lease import LeaseRelease
+
+            await leases_svc.release(
+                s,
+                org_id=o.org,
+                actor_id=o.user,
+                task_id=task_id,
+                reason=LeaseRelease.explicit,
+                worker_id=w,
+            )
+    by_person = await o.task()
+    await o.move(PERSON, by_person, "working")
+    await _budget_seconds(o, by_person, 120)
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        lease = await leases_svc.acquire(
+            s, org_id=o.org, actor_id=o.user, task_id=by_person, ttl_seconds=3600
+        )
+    assert (lease.expires_at - lease.acquired_at).total_seconds() > 120
 
 
 async def test_the_sweep_counts_a_possession_nobody_renewed(_embedder: None) -> None:

@@ -65,10 +65,8 @@ from mycelium_core.errors import ConflictError, DomainError, ForbiddenError, Not
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.agent_worker import AgentWorker
 from mycelium_core.models.annotation import Annotation
-from mycelium_core.models.entity_revision import EntityRevision
 from mycelium_core.models.identity import Identity, IdentityKind
 from mycelium_core.models.membership import Role
-from mycelium_core.models.note_part import NotePart
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_lease import LeaseRelease, TaskLease
 from mycelium_core.models.user import User
@@ -89,6 +87,10 @@ from mycelium_core.services.reference_extract import extract_references
 # while it looked. The row lock makes losing rare; the bound exists for
 # the case where it is not.
 _PULL_ATTEMPTS = 4
+# How many candidates a pull skips because their take was refused (a spent
+# budget) before it reports the queue empty. Bounded for the same reason:
+# each skip is a savepoint and a spend read.
+_PULL_REFUSALS = 16
 
 
 class Holder:
@@ -467,6 +469,82 @@ async def _insert_lease(
     return lease
 
 
+async def _admit(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    task_id: uuid.UUID,
+    holder: Holder,
+    now: dt.datetime,
+    ttl_seconds: int | None,
+) -> dt.datetime:
+    """Whether ``holder`` may take a task whose row the caller has locked
+    and that nobody holds, and until when: the deadline, or a refusal.
+    Asked by every take (``_take``) and by the take-and-close of ``pull``,
+    which writes no lease, so what a take must satisfy is said once and
+    cannot be skipped by a door that forgot it (third verification of tasks
+    b871a510 and f17b0650: pull handed out a task acquire refused).
+
+    - A model takes under a worker. A lease with no worker is held by the
+      credential, and the work done under it belongs to no session; the
+      round's authors then had to be every session of that principal
+      (``round_author``). A person's own session still takes without one.
+    - What the task has spent is counted, and a spent budget escalates; a
+      task waiting for a person is not taken by a model.
+    - A model is granted no more than the budget in seconds leaves
+      (``escalations.seconds_left``): a deadline past it would be spent
+      before anything could refuse it. A person is not stopped by the
+      budget, which bounds the agents.
+    """
+    if holder.caller.is_model and holder.worker_id is None:
+        raise ForbiddenError(MessageCode.LEASE_NEEDS_WORKER)
+    await escalations_svc.after_spend(
+        session, org_id=org_id, actor_id=actor_id, task_id=task_id, worker_id=holder.worker_id
+    )
+    await escalations_svc.assert_not_waiting(session, task_id=task_id)
+    expires_at = _deadline(now, ttl_seconds)
+    if holder.caller.is_model:
+        left = await escalations_svc.seconds_left(session, task_id=task_id)
+        if left is not None:
+            expires_at = min(expires_at, now + dt.timedelta(seconds=left))
+    return expires_at
+
+
+async def _take(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    task_id: uuid.UUID,
+    state_id: uuid.UUID,
+    holder: Holder,
+    now: dt.datetime,
+    ttl_seconds: int | None,
+) -> TaskLease:
+    """Take possession, as :func:`_admit` allows: the one place a lease is
+    written (``acquire``, ``pull``)."""
+    expires_at = await _admit(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        task_id=task_id,
+        holder=holder,
+        now=now,
+        ttl_seconds=ttl_seconds,
+    )
+    return await _insert_lease(
+        session,
+        org_id=org_id,
+        task_id=task_id,
+        state_id=state_id,
+        holder=holder,
+        now=now,
+        expires_at=expires_at,
+        fence=await _next_fence(session, task_id),
+    )
+
+
 async def _next_fence(session: AsyncSession, task_id: uuid.UUID) -> int:
     """One past the highest fence this task has ever issued.
 
@@ -509,7 +587,8 @@ async def acquire(
     task = await _lock_task(session, task_id)
     if task is None:
         raise NotFoundError(MessageCode.TASK_NOT_FOUND)
-    # A task waiting for a person's decision is not taken by a model.
+    # A task waiting for a person's decision is not taken by a model, nor
+    # extended by one that holds it.
     await escalations_svc.assert_not_waiting(session, task_id=task_id)
 
     existing = await live_lease(session, task_id=task_id)
@@ -518,15 +597,14 @@ async def acquire(
             # Mine already: extend, do not fail. Same row, so the fence
             # does not move -- nobody else ever held it. Extending is
             # renewing, and is refused past the budget as a renewal is.
-            over = await escalations_svc.renewal_over_budget(
-                session, lease=existing, until=_deadline(now, ttl_seconds)
+            await _refuse_past_budget(
+                session,
+                org_id=org_id,
+                actor_id=actor_id,
+                holder=holder,
+                lease=existing,
+                until=_deadline(now, ttl_seconds),
             )
-            if over is not None:
-                await escalations_svc.refuse_renewal(
-                    session, org_id=org_id, actor_id=actor_id, lease=existing, detail=over
-                )
-                await session.refresh(existing)
-                return existing
             if await _extend(session, lease=existing, now=now, ttl_seconds=ttl_seconds):
                 return existing
             # The sweep ended it between the read and the write. The task
@@ -559,25 +637,15 @@ async def acquire(
                 expires_at=existing.expires_at.isoformat(),
             )
 
-    # The take counts what the task has spent, the possession a reclaim
-    # just ended included: spent past the budget, the task returns to a
-    # person and a model does not take it. The refusal rolls the escalation
-    # back with the reclaim; the sweep ends that possession again and
-    # writes it (``sweep_expired``).
-    await escalations_svc.after_spend(
-        session, org_id=org_id, actor_id=actor_id, task_id=task_id, worker_id=holder.worker_id
-    )
-    await escalations_svc.assert_not_waiting(session, task_id=task_id)
-
-    lease = await _insert_lease(
+    lease = await _take(
         session,
         org_id=org_id,
+        actor_id=actor_id,
         task_id=task_id,
         state_id=task.state_id,
         holder=holder,
         now=now,
-        expires_at=_deadline(now, ttl_seconds),
-        fence=await _next_fence(session, task_id),
+        ttl_seconds=ttl_seconds,
     )
     await audit.log(
         session,
@@ -686,11 +754,15 @@ async def pull(
     ).one_or_none()
     starting, at_station = (bool(flags[0]), bool(flags[1])) if flags is not None else (False, False)
 
-    for _ in range(_PULL_ATTEMPTS):
+    # Candidates a take refused (a spent budget): skipped, not retried, so
+    # one such task does not empty the queue for everybody behind it.
+    refused: list[uuid.UUID] = []
+    for _ in range(_PULL_ATTEMPTS + _PULL_REFUSALS):
         now = _now()
         stmt: Select[Any] = (
             select(Task.id)
             .where(
+                Task.id.not_in(refused) if refused else true(),
                 Task.state_id == state_id,
                 Task.deleted_at.is_(None),
                 Task.is_archived.is_(False),
@@ -738,55 +810,75 @@ async def pull(
         if task is None:
             continue
 
-        state_for_lease = state_id
-        if transition_to is not None and transition_to != task.state_id:
+        target = transition_to if transition_to != task.state_id else None
+        # Asked in a savepoint: refused (a spent budget, which opens an
+        # escalation the refusal must not keep, as acquire's refusal does
+        # not), the candidate is skipped and the next one tried.
+        try:
+            async with session.begin_nested():
+                if target is not None and await _ends_work(session, target):
+                    # A move that ends the work is left without a lease on
+                    # purpose: ``assert_may_close`` must find none, and refuse
+                    # the take-and-close in one call. Admitted all the same.
+                    await _admit(
+                        session,
+                        org_id=org_id,
+                        actor_id=actor_id,
+                        task_id=task.id,
+                        holder=holder,
+                        now=now,
+                        ttl_seconds=ttl_seconds,
+                    )
+                else:
+                    # Taken where it was found, then moved: the same two acts
+                    # as take and set_state, so the move is recorded as this
+                    # worker passing the task on, a handoff lease and
+                    # ``handed_over_by_worker_id``, like any other. Moving it
+                    # before any lease existed recorded nobody, and a task
+                    # pulled into a checking station could then be closed by
+                    # no agent at all.
+                    first = await _take(
+                        session,
+                        org_id=org_id,
+                        actor_id=actor_id,
+                        task_id=task.id,
+                        state_id=task.state_id,
+                        holder=holder,
+                        now=now,
+                        ttl_seconds=ttl_seconds,
+                    )
+        except ConflictError:
+            refused.append(task.id)
+            continue
+
+        if target is None:
+            lease = first
+        else:
             from mycelium_core.services import tasks as tasks_svc
 
-            if not await _ends_work(session, transition_to):
-                # Taken where it was found, then moved: the same two acts as
-                # take and set_state, so the move is recorded as this
-                # worker passing the task on, a handoff lease and
-                # ``handed_over_by_worker_id``, like any other. Moving it
-                # before any lease existed recorded nobody, and a task
-                # pulled into a checking station could then be closed by no
-                # agent at all. A move that ends the work is left without a
-                # lease on purpose: ``assert_may_close`` must find none, and
-                # refuse the take-and-close in one call.
-                await _insert_lease(
-                    session,
-                    org_id=org_id,
-                    task_id=task.id,
-                    state_id=task.state_id,
-                    holder=holder,
-                    now=now,
-                    expires_at=_deadline(now, ttl_seconds),
-                    fence=await _next_fence(session, task.id),
-                )
             await tasks_svc.set_state(
                 session,
                 org_id=org_id,
                 actor_id=actor_id,
                 task_id=task.id,
                 expected_version=task.version,
-                state_id=transition_to,
+                state_id=target,
                 # The worker that pulls is the one moving it: checked as such
                 # on a close (``assert_may_close``) and recorded on the move.
                 worker_id=holder.worker_id,
                 _lease_checked=True,
             )
             await session.refresh(task)
-            state_for_lease = transition_to
-
-        lease = await _insert_lease(
-            session,
-            org_id=org_id,
-            task_id=task.id,
-            state_id=state_for_lease,
-            holder=holder,
-            now=now,
-            expires_at=_deadline(now, ttl_seconds),
-            fence=await _next_fence(session, task.id),
-        )
+            lease = await _take(
+                session,
+                org_id=org_id,
+                actor_id=actor_id,
+                task_id=task.id,
+                state_id=target,
+                holder=holder,
+                now=now,
+                ttl_seconds=ttl_seconds,
+            )
         await audit.log(
             session,
             org_id=org_id,
@@ -829,23 +921,42 @@ async def renew(
         raise ConflictError(MessageCode.LEASE_NOT_HELD)
     if fence is not None and int(fence) != int(lease.fence):
         raise ConflictError(MessageCode.LEASE_FENCE_STALE)
-    # A renewal that would hold the task past its budget in seconds ends the
-    # possession and returns the task to a person instead.
-    over = await escalations_svc.renewal_over_budget(
-        session, lease=lease, until=_deadline(now, ttl_seconds)
+    await _refuse_past_budget(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        holder=holder,
+        lease=lease,
+        until=_deadline(now, ttl_seconds),
     )
-    if over is not None:
-        await escalations_svc.refuse_renewal(
-            session, org_id=org_id, actor_id=actor_id, lease=lease, detail=over
-        )
-        await session.refresh(lease)
-        return lease
     # Expired but not yet swept is still ours on the index, and renewing it
     # is safe because nobody could have taken it. Swept meanwhile is not:
     # the conditional write says which of the two it found.
     if not await _extend(session, lease=lease, now=now, ttl_seconds=ttl_seconds):
         raise ConflictError(MessageCode.LEASE_NOT_HELD)
     return lease
+
+
+async def _refuse_past_budget(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    holder: Holder,
+    lease: TaskLease,
+    until: dt.datetime,
+) -> None:
+    """A model's renewal that would hold the task past its budget in seconds
+    is refused, the possession ended and the task returned to a person
+    (``escalations.refuse_renewal``). A person is not stopped by the budget,
+    as at the take."""
+    if not holder.caller.is_model:
+        return
+    over = await escalations_svc.renewal_over_budget(session, lease=lease, until=until)
+    if over is not None:
+        await escalations_svc.refuse_renewal(
+            session, org_id=org_id, actor_id=actor_id, lease=lease, detail=over
+        )
 
 
 async def release(
@@ -1077,22 +1188,20 @@ def round_author(worker_id: uuid.UUID | SQLColumnExpression[uuid.UUID]) -> Colum
     is its author all the same, which is the hole the handoff requirement
     was closing before this replaced it.
 
-    A lease taken with no worker (``resolve_holder`` admits it) is held by
-    the credential, and makes an author of every worker that credential
-    opens: an agent that did the work without a worker, handed it in, then
-    opened one and closed it was closing its own work (found by the
-    verification of task b871a510; refused on 5ed61229 for the missing
-    handoff, accepted on 33642115). The credential is keyed as
-    ``agent_workers.belongs_to`` keys it: an assistant's by its identity
-    (``holder_identity_id``, ``opened_by_identity_id``), any other token by
-    itself, since those share only the person's identity with every other
-    credential of theirs. Keyed by the token alone, an assistant whose
-    secret a person rotated between the work and the close was a new
-    credential, and closed its own work (second verification of task
-    b871a510). The identity is coarser than the session, so every worker of
-    that assistant is an author of the round: the work cannot be told apart
-    by session once it was done with none. A person's lease has no token
-    and makes no worker an author.
+    A model no longer takes a task without a worker (``_admit``), but leases
+    taken that way are on record, and one makes an author of every worker
+    of its PRINCIPAL: the identity the lease was taken as
+    (``holder_identity_id``), which is the assistant's for an assistant's
+    token and the person's for any other token, against the identity the
+    closing worker was opened as (``opened_by_identity_id``). Not the token:
+    a token is rotated, revoked and reissued (an assistant's secret, a
+    person's CLI login after a logout), and each time the new credential was
+    a stranger to the round and closed its own work (found by the first,
+    second and third verifications of task b871a510). The principal is
+    coarser than the session, so every session of that assistant or person
+    is an author of that round: the work cannot be told apart by session
+    once it was done with none. A person's own lease, taken with no token,
+    is a person's work and makes no worker an author.
 
     What it cannot see: work done without ever taking the task. An agent
     credential cannot move a task it does not hold, so such work reaches the
@@ -1103,9 +1212,13 @@ def round_author(worker_id: uuid.UUID | SQLColumnExpression[uuid.UUID]) -> Colum
     # flagging a working state as a station later must not turn the work
     # done in it into checking.
     closer = aliased(AgentWorker, name="closer")
-    closer_token = select(closer.opened_by_token_id).where(closer.id == worker_id).scalar_subquery()
+    # Correlated on everything but the alias: given a column (the list of
+    # authors), the worker it names is the outer query's row.
     closer_identity = (
-        select(closer.opened_by_identity_id).where(closer.id == worker_id).scalar_subquery()
+        select(closer.opened_by_identity_id)
+        .where(closer.id == worker_id)
+        .correlate_except(closer)
+        .scalar_subquery()
     )
     held_in_this_round = exists().where(
         and_(
@@ -1117,16 +1230,7 @@ def round_author(worker_id: uuid.UUID | SQLColumnExpression[uuid.UUID]) -> Colum
                 and_(
                     TaskLease.holder_worker_id.is_(None),
                     TaskLease.holder_token_id.is_not(None),
-                    or_(
-                        TaskLease.holder_token_id == closer_token,
-                        and_(
-                            TaskLease.holder_identity_id == closer_identity,
-                            exists().where(
-                                Identity.id == TaskLease.holder_identity_id,
-                                Identity.ai_assistant_id.is_not(None),
-                            ),
-                        ),
-                    ),
+                    TaskLease.holder_identity_id == closer_identity,
                 ),
             ),
         )
@@ -1224,10 +1328,13 @@ async def _close_evidence(
         if not await _decision_is_about(session, dec=dec, task_id=task_id):
             raise _refuse_evidence("decision_not_about_the_task")
         record["decision_comment_id"] = str(decision_comment_id)
+        # Which version of the comment decided: a later edit moves the
+        # comment's version on, and the record still says which one was read
+        # at the close. The id and the version, not the text: the comment may
+        # live in another project, and its words must not travel into this
+        # task's record, readable by whoever reads this task.
+        record["decision_comment_version"] = str(dec.version)
         record["decided_by_identity_id"] = str(decided_by)
-        # The comment as it reads at the close: a later edit of it changes
-        # neither what was decided nor what the activity row says it was.
-        record["decision_text"] = dec.body or ""
     return record
 
 
@@ -1250,72 +1357,23 @@ async def _names_task_with_at(session: AsyncSession, text: str, task_id: uuid.UU
     return False
 
 
-async def _note_as_commented(session: AsyncSession, *, dec: Annotation) -> str | None:
-    """The text of the note a comment is on, as it was when the person
-    wrote the comment, read from the note's recovery history
-    (``entity_revision``): every write to a note's parts, of content or
-    structure, writes a revision whose snapshot is the note after it
-    (``note_parts._log_parts_revision``, ``notes._log_note_revision``).
-    The state at the comment is the snapshot of the last revision that
-    ended before it. None when the history does not establish it: no
-    revision before the comment (pruned, or never written), or an editing
-    window open across the comment, whose snapshot holds what came after."""
-    note_id = (
-        await session.execute(select(NotePart.note_id).where(NotePart.id == dec.note_part_id))
-    ).scalar_one_or_none()
-    if note_id is None:
-        return None
-    at = dec.created_at
-    of_note = (
-        EntityRevision.entity_kind == "note",
-        EntityRevision.entity_id == note_id,
-    )
-    spanning = (
-        await session.execute(
-            select(EntityRevision.id)
-            .where(*of_note, EntityRevision.started_at <= at, EntityRevision.last_edit_at > at)
-            .limit(1)
-        )
-    ).scalar_one_or_none()
-    if spanning is not None:
-        return None
-    snapshot = (
-        await session.execute(
-            select(EntityRevision.snapshot)
-            .where(*of_note, EntityRevision.last_edit_at <= at)
-            .order_by(EntityRevision.last_edit_at.desc(), EntityRevision.version_to.desc())
-            .limit(1)
-        )
-    ).scalar_one_or_none()
-    if snapshot is None:
-        return None
-    parts = snapshot.get("parts")
-    if isinstance(parts, list):
-        return "\n\n".join(str(p.get("body") or "") for p in parts if isinstance(p, dict))
-    return str(snapshot.get("transcript") or "")
-
-
 async def _decision_is_about(session: AsyncSession, *, dec: Annotation, task_id: uuid.UUID) -> bool:
     """Whether a person's comment is a decision about this task: written on
-    the task itself, or naming it with ``@`` in its own text, or written on a
-    note whose text named it with ``@`` when the person commented.
+    the task itself, or naming it with ``@`` in its own text, as that text
+    reads at the close. Nothing else the person did not write counts.
 
     Any comment by a person used to be accepted, so "ok, thanks" on another
-    task closed this one (found by the verification of task b871a510). The
-    note was then read as it is now, so a person's "ok" on a note an agent
-    later extended with the task's name decided about a task the person
-    never saw named (second verification): the note is read as the person
-    read it, from its history, and a history that cannot say is a refusal.
-    The comment's own text is read as it is at the close, which is what the
-    record of the move keeps (``decision_text``)."""
+    task closed this one (found by the verification of task b871a510). A
+    comment on a note that named the task was then accepted too, the note
+    read as it is now and later as its history said it was; both were
+    defeated, because a comment does not record what the person read when
+    writing it: an agent extended the note after the comment, or in a
+    transaction the person's could not see (second and third
+    verifications). Only the person's own words, about this task by their
+    place or by their text, say that the person decided about it."""
     if dec.task_id == task_id:
         return True
-    if await _names_task_with_at(session, dec.body or "", task_id):
-        return True
-    if dec.note_part_id is None:
-        return False
-    text = await _note_as_commented(session, dec=dec)
-    return text is not None and await _names_task_with_at(session, text, task_id)
+    return await _names_task_with_at(session, dec.body or "", task_id)
 
 
 async def assert_may_close(

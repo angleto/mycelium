@@ -87,6 +87,28 @@ class _Org:
                 s, org_id=self.org, actor_id=self.user, task_id=task_id, worker_id=worker
             )
 
+    async def held_without_a_worker(self, who: dict[str, str], task_id: uuid.UUID) -> None:
+        """A lease ``who``'s credential holds with no worker, as the leases a
+        model took before it had to name one are on record. A model can no
+        longer take one (``task_leases._admit``), so the row is planted: taken
+        by the person, then given the credential and the principal a model's
+        take wrote (``holder_token_id``, ``holder_identity_id``)."""
+        from sqlalchemy import update
+
+        async with self.session(PERSON) as s:  # type: ignore[attr-defined]
+            await leases_svc.acquire(s, org_id=self.org, actor_id=self.user, task_id=task_id)
+        async with self.session(who) as s:  # type: ignore[attr-defined]
+            token_id = (await caller_svc.current(s)).token_id
+            identity_id = await workers_svc.caller_identity(
+                s, org_id=self.org, actor_id=self.user, token_id=token_id
+            )
+        async with self.session(PERSON) as s:  # type: ignore[attr-defined]
+            await s.execute(
+                update(TaskLease)
+                .where(TaskLease.task_id == task_id, TaskLease.released_at.is_(None))
+                .values(holder_token_id=token_id, holder_identity_id=identity_id)
+            )
+
     async def move(
         self,
         who: dict[str, str],
@@ -1567,19 +1589,48 @@ async def test_the_queue_of_a_station_skips_the_round_s_author(_embedder: None) 
 # ----- work held with no worker (verification of b871a510) ----------------
 
 
-async def test_work_without_a_worker_binds_only_its_own_credential(_embedder: None) -> None:
-    """A lease with no worker makes an author of the workers its credential
-    opens (``round_author``, test_verify_b871a510_attacks), and of nobody
-    else: another credential's worker checks it, and so does any worker
-    after a person held the task with no worker, a person having no token."""
+async def test_a_model_takes_only_under_a_worker(_embedder: None) -> None:
+    """A model names a worker to take a task, by acquire and by pull; a
+    person's own session takes without one (third verification of
+    b871a510: work done with no worker belongs to no session)."""
     o = await _org()
     task_id = await o.task()
     await o.move(PERSON, task_id, "working")
-    await o.take(AGENT, task_id, None)  # type: ignore[arg-type]
+    for who in (AGENT, REST_AGENT, TELEGRAM):
+        with pytest.raises(ForbiddenError) as exc:
+            await o.take(who, task_id, None)  # type: ignore[arg-type]
+        assert exc.value.code == MessageCode.LEASE_NEEDS_WORKER
+        async with o.session(who) as s:  # type: ignore[attr-defined]
+            with pytest.raises(ForbiddenError):
+                await leases_svc.pull(
+                    s, org_id=o.org, actor_id=o.user, state_id=o.states["working"]
+                )
+    await o.take(PERSON, task_id, None)  # type: ignore[arg-type]
+
+
+async def test_work_without_a_worker_binds_its_principal(_embedder: None) -> None:
+    """A lease with no worker on record makes an author of every worker of
+    its principal, whatever token opens it: another token of the same person
+    is the same principal, and the old test that let it check the work
+    (``..._binds_only_its_own_credential``) asserted the hole a reissued CLI
+    login went through (third verification of b871a510). An assistant is
+    another principal and checks it; a person's own lease, taken with no
+    token, makes no worker an author."""
+    o = await _org()
+    task_id = await o.task()
+    await o.move(PERSON, task_id, "working")
+    await o.held_without_a_worker(AGENT, task_id)
     await o.move(AGENT, task_id, "checking", None)
-    other = await o.worker("other", REST_AGENT)
-    await o.take(REST_AGENT, task_id, other)
-    await o.move(REST_AGENT, task_id, "closed", other)
+    same_person = await o.worker("same person", REST_AGENT)
+    await o.take(REST_AGENT, task_id, same_person)
+    with pytest.raises(ConflictError) as exc:
+        await o.move(REST_AGENT, task_id, "closed", same_person)
+    assert exc.value.code == MessageCode.LEASE_SELF_VERIFICATION
+    await o.release(REST_AGENT, task_id, same_person)
+    bot, _ = await _assistant_session(o, "bot")
+    other = await o.worker("assistant", bot)
+    await o.take(bot, task_id, other)
+    await o.move(bot, task_id, "closed", other)
 
     by_person = await o.task()
     await o.move(PERSON, by_person, "working")
@@ -1591,6 +1642,37 @@ async def test_work_without_a_worker_binds_only_its_own_credential(_embedder: No
 
 
 # ----- a decision is about the task it closes (verification of b871a510) --
+
+
+async def test_a_decision_elsewhere_counts_when_it_names_the_task_with_at(
+    _embedder: None,
+) -> None:
+    """The two ways a person's comment is about the task: on the task
+    (test_wontfix_needs_a_decision_a_person_wrote), or naming it with ``@``
+    in its own text, written anywhere. Its code written bare is not naming
+    it, and neither is a note the comment is on, whatever the note says:
+    the comment does not record what the person read (third verification
+    of b871a510)."""
+    o = await _org()
+    elsewhere = await o.task()
+
+    named = await o.task()
+    checker = await _in_station_checked_by(o, named)
+    bare = await _comment(o, PERSON, elsewhere, f"drop {named.hex[:8]}, not needed")
+    with pytest.raises(DomainError) as exc:
+        await _close(o, named, "wontfix", checker, decision_comment_id=bare)
+    assert exc.value.params == {"reason": "decision_not_about_the_task"}
+    at = await _comment(o, PERSON, elsewhere, f"drop @{named.hex[:8]}, not needed")
+    await _close(o, named, "wontfix", checker, decision_comment_id=at)
+
+    in_note = await o.task()
+    checker = await _in_station_checked_by(o, in_note)
+    on_note = await _comment_on_a_note(o, f"plan: @{in_note.hex[:8]} goes", "agreed, drop it")
+    with pytest.raises(DomainError) as exc:
+        await _close(o, in_note, "wontfix", checker, decision_comment_id=on_note)
+    assert exc.value.params == {"reason": "decision_not_about_the_task"}
+    naming = await _comment_on_a_note(o, "plan: tidy", f"agreed, drop @{in_note.hex[:8]}")
+    await _close(o, in_note, "wontfix", checker, decision_comment_id=naming)
 
 
 async def _comment_on_a_note(o: _Org, text: str, body: str) -> uuid.UUID:
@@ -1612,64 +1694,13 @@ async def _comment_on_a_note(o: _Org, text: str, body: str) -> uuid.UUID:
         ).id
 
 
-async def test_a_decision_elsewhere_counts_when_it_names_the_task_with_at(
+async def test_the_record_names_the_decision_and_its_version_not_its_words(
     _embedder: None,
 ) -> None:
-    """The three ways a person's comment is about the task: on the task
-    (test_wontfix_needs_a_decision_a_person_wrote), naming it with ``@`` on
-    another task, or on a note whose body names it with ``@``. Its code
-    written bare, here or in the note, is not naming it."""
-    o = await _org()
-    elsewhere = await o.task()
-
-    named = await o.task()
-    checker = await _in_station_checked_by(o, named)
-    bare = await _comment(o, PERSON, elsewhere, f"drop {named.hex[:8]}, not needed")
-    with pytest.raises(DomainError) as exc:
-        await _close(o, named, "wontfix", checker, decision_comment_id=bare)
-    assert exc.value.params == {"reason": "decision_not_about_the_task"}
-    at = await _comment(o, PERSON, elsewhere, f"drop @{named.hex[:8]}, not needed")
-    await _close(o, named, "wontfix", checker, decision_comment_id=at)
-
-    in_note = await o.task()
-    checker = await _in_station_checked_by(o, in_note)
-    plain = await _comment_on_a_note(o, f"plan: {in_note.hex[:8]} goes", "agreed, drop it")
-    with pytest.raises(DomainError):
-        await _close(o, in_note, "wontfix", checker, decision_comment_id=plain)
-    on_note = await _comment_on_a_note(o, f"plan: @{in_note.hex[:8]} goes", "agreed, drop it")
-    await _close(o, in_note, "wontfix", checker, decision_comment_id=on_note)
-
-
-async def test_a_note_whose_history_cannot_say_decides_nothing(_embedder: None) -> None:
-    """A comment on a note counts for the text the note had when the person
-    wrote it, read from the note's history; when the history before the
-    comment is gone, nothing says the person saw the task named, and the
-    close is refused (second verification of b871a510)."""
-    from mycelium_core.models.annotation import Annotation
-    from mycelium_core.models.note_part import NotePart
-    from mycelium_core.services import entity_revisions as revisions_svc
-
-    o = await _org()
-    task_id = await o.task()
-    checker = await _in_station_checked_by(o, task_id)
-    on_note = await _comment_on_a_note(o, f"plan: @{task_id.hex[:8]} goes", "agreed, drop it")
-    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
-        note_id = (
-            await s.execute(
-                select(NotePart.note_id)
-                .join(Annotation, Annotation.note_part_id == NotePart.id)
-                .where(Annotation.id == on_note)
-            )
-        ).scalar_one()
-        await revisions_svc.erase_for_entity(s, entity_kind="note", entity_id=note_id)
-    with pytest.raises(DomainError) as exc:
-        await _close(o, task_id, "wontfix", checker, decision_comment_id=on_note)
-    assert exc.value.params == {"reason": "decision_not_about_the_task"}
-
-
-async def test_the_record_keeps_the_decision_as_it_read_at_the_close(_embedder: None) -> None:
-    """The person may edit their comment after the close; the activity row
-    of the move keeps the text the close was taken on."""
+    """The activity row of the move names the comment and the version read
+    at the close, and not its text, which may belong to another project;
+    an edit after the close moves the comment's version on, and the row
+    still names the version that decided."""
     from mycelium_core.models.annotation import Annotation
     from mycelium_core.services import annotations as annotations_svc
 
@@ -1677,11 +1708,12 @@ async def test_the_record_keeps_the_decision_as_it_read_at_the_close(_embedder: 
     task_id = await o.task()
     checker = await _in_station_checked_by(o, task_id)
     decided = await _comment(o, PERSON, task_id, "drop it, superseded by the new design")
-    await _close(o, task_id, "wontfix", checker, decision_comment_id=decided)
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
         version = (
             await s.execute(select(Annotation.version).where(Annotation.id == decided))
         ).scalar_one()
+    await _close(o, task_id, "wontfix", checker, decision_comment_id=decided)
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
         await annotations_svc.edit(
             s,
             org_id=o.org,
@@ -1691,7 +1723,10 @@ async def test_the_record_keeps_the_decision_as_it_read_at_the_close(_embedder: 
             expected_version=version,
         )
     check = (await _last_move(o, task_id)).diff["check"]
-    assert check["decision_text"] == "drop it, superseded by the new design"
+    assert check["decision_comment_id"] == str(decided)
+    assert check["decision_comment_version"] == str(version)
+    assert "decision_text" not in check
+    assert "superseded" not in str(check)
 
 
 # ----- the original of a duplicate holds the work (verification of b871a510)

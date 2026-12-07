@@ -27,7 +27,7 @@ import datetime as dt
 import uuid
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any
+from typing import Any, NoReturn
 
 from sqlalchemy import ColumnElement, exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -80,15 +80,19 @@ async def open_for(session: AsyncSession, *, task_id: uuid.UUID) -> TaskEscalati
 
 async def assert_not_waiting(session: AsyncSession, *, task_id: uuid.UUID) -> None:
     """Refuse a model anything that would take a waiting task out of the
-    person's hands: moving it or taking it (``tasks.set_state``,
-    ``task_leases.acquire``; ``task_leases.pull`` skips it), deleting,
-    archiving or restoring it (``tasks._set``), or moving it to another
-    project, which may give it another workflow, another state and another
-    threshold (``tag_assignment.set_structural``). The one rule every such
-    door asks; a project's or the default workflow is a person's to change
-    already (``workflow._require_not_a_model``). A person and the system are
-    not stopped: the person is who it waits for (theory/Escalate.sym,
-    MHIDE and MHOME)."""
+    person's hands, before it reaches the database: moving it or taking it
+    (``tasks.set_state``, ``task_leases._admit``; ``task_leases.pull`` skips
+    it), deleting, archiving or restoring it (``tasks._set``), or moving it
+    to another project (``tag_assignment.set_structural``).
+
+    The rule itself is not here. It is the triggers of migration 0062 on
+    ``tasks`` and ``task_tags``, which refuse every such write whatever door
+    reached them, cascades included (a purge of the task's project went
+    through no door that asked: third verification of task f17b0650), and
+    whose refusal is mapped to this same one (``db._refusal_from_trigger``).
+    This is the readable early answer, and the one a take needs before it
+    writes its lease. A person and the system are not stopped: the person is
+    who it waits for (theory/Escalate.sym, MHIDE, MHOME and MPURGE)."""
     if not (await caller_svc.current(session)).is_model:
         return
     esc = await open_for(session, task_id=task_id)
@@ -296,6 +300,20 @@ async def renewal_over_budget(
     return {"over": {"seconds": {"would_hold": would, "budget": budget}}}
 
 
+async def seconds_left(session: AsyncSession, *, task_id: uuid.UUID) -> int | None:
+    """What the task's budget in seconds leaves, its possessions counted to
+    now; None when it has none. What a take is granted at most
+    (``task_leases._take``): a possession granted past it would be spent
+    before anything could refuse it (third verification of task f17b0650
+    measured 86400 seconds over a budget through a pull)."""
+    budget = (
+        await session.execute(select(Task.budget_seconds).where(Task.id == task_id))
+    ).scalar_one()
+    if budget is None:
+        return None
+    return max(0, int(budget) - (await spent(session, task_id=task_id)).seconds)
+
+
 async def refuse_renewal(
     session: AsyncSession,
     *,
@@ -303,12 +321,23 @@ async def refuse_renewal(
     actor_id: uuid.UUID,
     lease: TaskLease,
     detail: dict[str, Any],
-) -> TaskEscalation:
+) -> NoReturn:
     """Refuse a renewal that would take the task past its budget: the
-    possession ends now, its seconds counted to now, and the task returns
-    to a person. Returned rather than raised, so the escalation is written
-    with the refusal: an error would roll back the transaction that opens
-    it. The holder reads it on the lease it gets back, released."""
+    possession ends now, its seconds counted to now, the task returns to a
+    person, and the holder is told so with ``task.lease.budget_spent`` and
+    the escalation's id.
+
+    The end and the escalation are committed before the refusal is raised
+    (``tenant_checkpoint``), because a refusal rolls back the transaction
+    it is raised in, and these two must outlive it: the possession did end,
+    and the person must see why. A savepoint would not do it: it nests in
+    the transaction the refusal rolls back. Answering with the lease
+    instead, released, was the previous form, and a client reading its
+    ``expires_at`` was told it held what it did not (third verification of
+    task f17b0650). The checkpoint commits whatever the transaction holds,
+    which on every door that renews (REST, MCP, a holder taking again what
+    it holds) is this call alone."""
+    from mycelium_core.db import tenant_checkpoint
     from mycelium_core.models.task_lease import LeaseRelease
     from mycelium_core.services import task_leases as leases_svc
 
@@ -321,7 +350,7 @@ async def refuse_renewal(
         reason=LeaseRelease.expired,
         require_holder=False,
     )
-    return await _raise(
+    esc = await _raise(
         session,
         org_id=org_id,
         actor_id=actor_id,
@@ -331,6 +360,9 @@ async def refuse_renewal(
         detail=detail,
         worker_id=worker_id,
     )
+    escalation_id = str(esc.id)
+    await tenant_checkpoint(session)
+    raise ConflictError(MessageCode.LEASE_BUDGET_SPENT, escalation_id=escalation_id)
 
 
 def _exhausted(task: Task, spend: Spend) -> dict[str, Any] | None:

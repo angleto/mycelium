@@ -42,24 +42,31 @@ lease records the round it was taken in (`task_leases.work_round`) and
 whether its state was a station when taken (`task_leases.in_station`, read
 at the take for the reason ADR-0072 reads the station flag at entry).
 
+**A model takes a task only under a worker.** Every take goes through one
+function (`task_leases._admit`, asked by `acquire` and by `pull`, with or
+without a transition), and it refuses a model that names no worker
+(`task.lease.needs_worker`). A person's own session still takes without
+one. Work done with no worker belongs to no session, and the three
+verifications of this decision each escaped the rule that tried to bind
+such work to a credential: by working with no worker and closing under a
+new one, by rotating an assistant's secret, by reissuing a person's CLI
+login.
+
 A worker is an **author** of the round if it handed the task into the
 station it is in, or if it held a lease on the task in this round outside a
-station, or if a lease taken in this round outside a station with no worker
-was taken with a credential that has the key of the one the worker was
-opened with, keyed as `agent_workers.belongs_to` keys a worker: an
-assistant's by its identity (`task_leases.holder_identity_id` against
-`agent_workers.opened_by_identity_id`), any other token by itself
-(`holder_token_id` against `opened_by_token_id`). The last clause came from
-the verification of this decision: without it an agent could work with no
-worker (`resolve_holder` admits it), hand the task in, open a worker on the
-same credential and close its own work, which ADR-0072's guard refused for
-the missing handoff. Keyed by the token alone it was escaped by rotating
-the assistant's secret between the work and the close (second
-verification). Work done with no worker cannot be told apart by session,
-so every worker of that assistant is an author of the round. A person's
-lease carries no token and makes no worker an author. `task_leases.round_author` is that predicate, one SQL clause. The
-close and the station queue of `pull` both use it, so a worker is not
-offered work it could not close.
+station, or if a lease a model's credential took in this round outside a
+station with no worker, before the refusal above, was taken for the same
+**principal** as the worker: the identity the lease recorded
+(`task_leases.holder_identity_id`) is the one the worker was opened as
+(`agent_workers.opened_by_identity_id`). The principal is the assistant
+for an assistant's tokens and the person for any other token, so a token
+rotated, revoked or reissued is the same principal, and every session of
+that assistant or person is an author of that round: the work cannot be
+told apart by session once it was done with none. A person's own lease
+carries no token and makes no worker an author.
+`task_leases.round_author` is that predicate, one SQL clause. The close and
+the station queue of `pull` both use it, so a worker is not offered work it
+could not close.
 
 **The guard, `task_leases.assert_may_close`, for a model:**
 
@@ -85,19 +92,20 @@ or `person_decision` (a comment written by a person, by the
 proof of ADR-0066: a user identity as author, every write of it from a
 person's credential, the author a member, and about this task). A comment
 is about the task when it is written on the task, or names the task with
-`@` in its own text, or is written on a note whose text named the task with
-`@` when the person wrote the comment (ADR-0096: a bare code or a chip is
-not naming it). Both texts are read by the extractor and resolver the
-projection of references uses. The note is read from its recovery history
-(`entity_revision`, written by every change to its parts): the snapshot of
-the last revision that ended before the comment. A history that cannot say
-(nothing before the comment, or an editing window open across it) is a
-refusal. Any other comment is refused (`decision_not_about_the_task`): the
-verification of this decision closed a task as `wontfix` citing "ok,
-thanks" on an unrelated one, and the second one closed a task citing a
-person's "ok" on a note an agent extended with the task's name afterwards.
-The comment itself counts as it reads at the close, and the activity row
-keeps that text (`decision_text`), so a later edit changes neither. Migration 0060 sets
+`@` in its own text as it reads at the close (ADR-0096: a bare code or a
+chip is not naming it; the text is read by the extractor and resolver the
+projection of references uses). Any other comment is refused
+(`decision_not_about_the_task`), a comment on a note that names the task
+included. The verification of this decision closed a task as `wontfix`
+citing "ok, thanks" on an unrelated one; the second and third closed one
+citing a person's "ok" on a note an agent named the task in, after the
+comment or in a transaction the person's could not see. A comment does not
+record what its author read, so nothing outside the person's own words
+says the person decided about the task. The activity row of the move
+names the comment and the version read at the close
+(`decision_comment_id`, `decision_comment_version`), not its text: the
+comment may live in another project, and its words would reach whoever
+reads this task. Migration 0060 sets
 `duplicate_of` on `duplicated` and `person_decision` on `wontfix` in each
 default workflow where they close work, and adds the arcs `verify→wontfix`
 and `verify→duplicated` where `verify` is a station. Naming evidence the
@@ -135,7 +143,7 @@ its own is left alone.
 - `theory/Close.sym` proves, for every configuration and every reachable
   situation, that a model's close is taken only from a station, with no
   person as verifier, by a worker that did none of the round's work and
-  whose credential did none of it with no worker (work read as holding the
+  whose principal did none of it with no worker (work read as holding the
   task outside a station since the last reopen).
 
 ## Alternatives rejected
@@ -160,9 +168,13 @@ its own is left alone.
   ADR-0063 asks for the lease before the work; this rule inherits its
   coverage.
 - One written decision closes several tasks only by naming each of them
-  with `@`, in the comment or in the note it is written on.
-- A note is not accepted as a person's decision: there is no proof yet that
-  a note was written by a person in the sense ADR-0066 gives a comment.
-  A comment on a note is accepted.
+  with `@` in the comment itself.
+- A note is not accepted as a person's decision, and neither is a comment
+  for what the note it is on says: there is no proof that a note was
+  written by a person in the sense ADR-0066 gives a comment, nor of what a
+  person read when commenting.
+- Leases a model took with no worker before this release stay on record
+  and are read by principal: a person whose CLI login and assistant both
+  hold such work cannot have either check that round.
 - Migration 0060's downgrade keeps the arcs and the rewritten descriptions:
   removing an arc a task may have crossed would break its history.

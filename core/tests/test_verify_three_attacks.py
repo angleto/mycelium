@@ -56,7 +56,9 @@ async def test_an_assistant_that_worked_without_a_worker_is_an_author_after_rota
     task_id = await o.task()
     bot, bot_id = await _assistant_session(o, "bot")
     await o.move(PERSON, task_id, "working")
-    await o.take(bot, task_id, None)  # type: ignore[arg-type]
+    # A model no longer takes a task with no worker (task_leases._admit): the
+    # workerless possession is one on record, planted as such.
+    await o.held_without_a_worker(bot, task_id)
     await o.move(bot, task_id, "checking", None)
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
         await ai_assistants.rotate_secret(s, org_id=o.org, actor_id=o.user, assistant_id=bot_id)
@@ -228,8 +230,11 @@ async def test_an_infinite_possession_escapes_the_seconds_budget(_embedder: None
     await asyncio.sleep(2.2)
     from mycelium_core.services import task_leases as leases_svc
 
-    async with o.session(REC_AGENT) as s:  # type: ignore[attr-defined]
-        await leases_svc.renew(s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=w)
+    # Refused with a typed 409 since the third verification; the escalation
+    # it opens is committed before the refusal.
+    with pytest.raises(ConflictError):
+        async with o.session(REC_AGENT) as s:  # type: ignore[attr-defined]
+            await leases_svc.renew(s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=w)
     async with o.session(REC_PERSON) as s:  # type: ignore[attr-defined]
         st = await esc_svc.state_of(s, org_id=o.org, actor_id=o.user, task_id=task_id)
     # Expected by the task: the budget is spent, so the task waits.
