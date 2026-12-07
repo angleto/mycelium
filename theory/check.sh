@@ -4,7 +4,8 @@
 # still exists.
 #
 # SYMBOLUM_HOME names an unpacked Symbolum distribution that has
-# bin/symbolum-check (7.0.9 or later); theory/fetch.sh gives a verified one.
+# bin/symbolum-check (7.0.10 or later: Deps.sym is written in the forms of
+# Symbolum's docs/adr/0084); theory/fetch.sh gives a verified one.
 # Each run rebuilds Symbolum's chain before it reads a document, about two
 # and a half minutes on a laptop, so for writing proofs use warm.py, which
 # keeps one checker alive.
@@ -19,7 +20,7 @@
 # What this does not catch: a theorem weakened to something trivial under the
 # same name. That is read in review, against the statement the README gives.
 set -eu
-: "${SYMBOLUM_HOME:?name an unpacked Symbolum distribution (7.0.9 or later)}"
+: "${SYMBOLUM_HOME:?name an unpacked Symbolum distribution (7.0.10 or later)}"
 cd "$(dirname "$0")"
 work=$(mktemp -d "${TMPDIR:-/tmp}/theory-check.XXXXXX")
 trap 'rm -rf "$work"' EXIT
