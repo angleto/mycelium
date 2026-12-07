@@ -1632,6 +1632,11 @@ async def set_state(
         if outcome is not None or reopening
         else None
     )
+    if old_state_id != state_id:
+        # Who is moving it, for the record the database writes of the move.
+        await _leases.arm_move(
+            session, org_id=org_id, actor_id=actor_id, task_id=task_id, worker_id=worker_id
+        )
     new_version = await optimistic_update(
         session,
         Task,
@@ -1640,18 +1645,6 @@ async def set_state(
         values=values,
     )
     _task_search.mark_task_dirty(session, task_id)
-    if old_state_id != state_id:
-        await _leases.record_move(
-            session,
-            org_id=org_id,
-            actor_id=actor_id,
-            task_id=task_id,
-            work_round=round_before,
-            from_state_id=old_state_id,
-            into_state_id=state_id,
-            from_station=from_station,
-            worker_id=worker_id,
-        )
     verification = (
         await _verifications.record(
             session,
@@ -1686,6 +1679,13 @@ async def set_state(
         if verification is not None
         else None
     )
+    if old_state_id != state_id and into_station:
+        escalation = (
+            await _escalations.after_unattributed(
+                session, org_id=org_id, actor_id=actor_id, task_id=task_id
+            )
+            or escalation
+        )
     if old_state_id != state_id and (now_terminal or closes_work):
         await _escalations.resolve_by_move(
             session,
@@ -1712,7 +1712,11 @@ async def set_state(
         )
     reopened = (
         await _verifications.mark_reopened(
-            session, task_id=task_id, closed_round=round_before, by_identity_id=checker_identity_id
+            session,
+            task_id=task_id,
+            closed_round=round_before,
+            by_identity_id=checker_identity_id,
+            cause=_verifications.ReopenCause.reopen,
         )
         if reopening
         else None
@@ -1830,6 +1834,12 @@ async def realign_state(
         was_ending=old.is_terminal or old.closes_work,
         now_ending=target.is_terminal or target.closes_work,
     )
+    # A change of state like any other, whoever caused it: recorded with its
+    # mover by the database, for the authors of the round
+    # (``task_leases.round_author``).
+    await _leases.arm_move(
+        session, org_id=org_id, actor_id=actor_id, task_id=task_id, worker_id=None
+    )
     new_version = await optimistic_update(
         session,
         Task,
@@ -1842,23 +1852,12 @@ async def realign_state(
         },
     )
     _task_search.mark_task_dirty(session, task_id)
-    # A change of state like any other, whoever caused it: recorded with
-    # its mover for the authors of the round (``task_leases.round_author``).
-    await _leases.record_move(
-        session,
-        org_id=org_id,
-        actor_id=actor_id,
-        task_id=task_id,
-        work_round=round_before,
-        from_state_id=state_id,
-        into_state_id=target.id,
-        from_station=old.checks_work,
-        worker_id=None,
-    )
-    # A reopen is a reopen whoever caused it: the work a check closed came
-    # back, and the record of that check says so, or the rate of escaped
-    # defects misses every reopen a change of workflow made (second
-    # verification of task 17559804).
+    # A reopen is recorded whoever caused it: the work a check closed came
+    # back, and the record of that check says so (second verification of
+    # task 17559804). Caused by a person or the system changing the
+    # workflow, it is a reconfiguration, not a defect the check let
+    # through, and the rate of escaped defects leaves it out; caused by a
+    # model, it is a reopen like any other (sixth verification).
     reopened = None
     if reopening:
         caller = await caller_svc.current(session)
@@ -1869,6 +1868,15 @@ async def realign_state(
             by_identity_id=await workers_svc.caller_identity(
                 session, org_id=org_id, actor_id=actor_id, token_id=caller.token_id
             ),
+            cause=(
+                _verifications.ReopenCause.reopen
+                if caller.is_model
+                else _verifications.ReopenCause.reconfiguration
+            ),
+        )
+    if target.checks_work:
+        await _escalations.after_unattributed(
+            session, org_id=org_id, actor_id=actor_id, task_id=task_id
         )
     await audit.log(
         session,

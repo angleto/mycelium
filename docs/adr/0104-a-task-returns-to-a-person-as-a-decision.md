@@ -26,7 +26,8 @@ The mark carries the reason, the agent's proposal, what the server measured
 per task (a partial unique index); a second reason found meanwhile is
 appended to the open one's detail.
 
-**Four reasons, typed in the server.**
+**Five reasons, typed in the server.** The first four stop the models;
+the fifth only tells the person.
 
 - `rounds`: the send-backs from a checking station (rows of
   `task_verifications` with outcome `todo`) since the task last came back
@@ -67,6 +68,15 @@ appended to the open one's detail.
   not bound by the budget, which bounds the agents.
 - `scope`: `tasks.escalate`, the agent's own call with reason `scope` (cut,
   split or drop) or `spec`. It ends the caller's possession.
+- `unattributed`: the task reached a checking station in a round a model
+  worked in whose principal nobody could name, so no model may close it
+  (ADR-0102, `escalations.after_unattributed`). It stops no move: the
+  models may still check the work and send it back, and the triggers and
+  `escalations.waiting` leave it out. A reason that stops the models,
+  found while it is open, takes its place and keeps it in the detail, so
+  the task never waits for a person while the models carry on. Found by
+  the sixth verification of tasks b871a510 and f17b0650: such a task sat
+  in the station, handed to no checker, and nothing told the person.
 
 **An agent that escalates writes a proposal.** On the send-back that
 escalates, `report.proposal` is required of a model and refused on any

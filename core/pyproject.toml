@@ -36,6 +36,14 @@ dependencies = [
     # release this was built and tested against (1.27.1 is locked); the
     # helpers' signatures changed across earlier 1.x releases.
     "mcp>=1.27",
+    # GFM footnotes for the server's reading of a comment as rendered
+    # (services/md_anchor.parse_rendered, task_leases._own_words): the web
+    # renders with remark-gfm, where a footnote's body is block content and a
+    # quote in it is a quote. Without the plugin the server read that quote
+    # as the person's own words (sixth verification of task b871a510). The
+    # floor is the first release with the footnote plugin's current API;
+    # 0.7.0 is locked.
+    "mdit-py-plugins>=0.4",
 ]
 
 # Opt-in local embedder (ADR-0012): the privacy-first default runs a

@@ -416,6 +416,7 @@ async def test_a_reopen_is_written_on_the_check_that_closed(_embedder: None) -> 
     [reopened] = await o.checks(task_id)
     assert reopened.id == closed.id and reopened.reopened_at is not None
     assert reopened.reopened_by_identity_id is not None
+    assert reopened.reopen_cause == "reopen"
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
         diff = (
             await s.execute(
@@ -436,14 +437,24 @@ async def test_a_reopen_is_written_on_the_check_that_closed(_embedder: None) -> 
     assert [(r.work_round, r.reopened_at is None) for r in rows] == [(0, False), (1, True)]
 
 
-async def test_a_reopen_by_a_change_of_workflow_is_written_too(_embedder: None) -> None:
+@pytest.mark.parametrize("by_a_model", [False, True])
+async def test_a_reopen_by_a_change_of_workflow_is_written_too(
+    _embedder: None, by_a_model: bool
+) -> None:
     """Work a check closed into a state that closes it without ending the
     workflow (shipped, then deployed) comes back when a person makes the
     default a workflow without that state: the task is realigned into its
     initial state, which reopens the round, and the check that closed it
-    says so (second verification of 17559804)."""
+    says so (second verification of 17559804): as a reconfiguration when a
+    person changed the workflow, as a reopen when a model moved the task to
+    a project with another workflow (only a person edits a workflow)."""
 
-    async def workflow(name: str, states: list[wf_svc.StateSpec], arcs: list[tuple[str, str]]):
+    async def workflow(
+        name: str,
+        states: list[wf_svc.StateSpec],
+        arcs: list[tuple[str, str]],
+        default: bool = True,
+    ):
         async with o.session(PERSON) as s:  # type: ignore[attr-defined]
             w = await wf_svc.create_workflow(
                 s,
@@ -453,13 +464,40 @@ async def test_a_reopen_by_a_change_of_workflow_is_written_too(_embedder: None) 
                 states=states,
                 transitions=arcs,
             )
-            await wf_svc.set_default_workflow(s, org_id=o.org, actor_id=o.user, workflow_id=w.id)
+            if default:
+                await wf_svc.set_default_workflow(
+                    s, org_id=o.org, actor_id=o.user, workflow_id=w.id
+                )
+            else:
+                await _project_with(s, w.id)
             rows = (
                 (await s.execute(select(WorkflowState).where(WorkflowState.workflow_id == w.id)))
                 .scalars()
                 .all()
             )
         return {row.name: row.id for row in rows}
+
+    projects: list[uuid.UUID] = []
+
+    async def _project_with(s: object, workflow_id: uuid.UUID) -> None:
+        from mycelium_core.models.project_profile import ProjectProfile
+        from mycelium_core.services.taxonomy import create_project
+
+        project = await create_project(s, org_id=o.org, actor_id=o.user, name="plain-project")  # type: ignore[arg-type]
+        version = (
+            await s.execute(  # type: ignore[attr-defined]
+                select(ProjectProfile.version).where(ProjectProfile.tag_id == project.id)
+            )
+        ).scalar_one()
+        await wf_svc.set_project_workflow(
+            s,  # type: ignore[arg-type]
+            org_id=o.org,
+            actor_id=o.user,
+            project_tag_id=project.id,
+            workflow_id=workflow_id,
+            expected_version=version,
+        )
+        projects.append(project.id)
 
     o = await _org()
     shipping = _Org(
@@ -497,7 +535,13 @@ async def test_a_reopen_by_a_change_of_workflow_is_written_too(_embedder: None) 
             wf_svc.StateSpec(name="done", ord=1, is_terminal=True),
         ],
         [("queued", "done")],
+        default=not by_a_model,
     )
+    if by_a_model:
+        async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+            await tasks_svc.attach_tag(
+                s, org_id=o.org, actor_id=o.user, task_id=task_id, tag_id=projects[0]
+            )
     [reopened] = await shipping.checks(task_id)
     assert reopened.id == closed.id and reopened.reopened_at is not None
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
@@ -509,8 +553,15 @@ async def test_a_reopen_by_a_change_of_workflow_is_written_too(_embedder: None) 
                 .limit(1)
             )
         ).scalar_one()
-    assert diff["cause"] == "default_workflow_changed"
+    assert diff["cause"] == ("project_moved" if by_a_model else "default_workflow_changed")
     assert diff["reopens_verification_id"] == str(closed.id)
+    # A person changed the workflow: a reconfiguration, recorded, and left out
+    # of the rate of escaped defects, closed and reopened alike (sixth
+    # verification of 17559804).
+    assert reopened.reopen_cause == ("reopen" if by_a_model else "reconfiguration")
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        rates = await ver_svc.escape_rates(s, org_id=o.org, actor_id=o.user)
+    assert [(r.closed, r.reopened) for r in rates] == ([(1, 1)] if by_a_model else [])
 
 
 # ----- the rate of escaped defects ----------------------------------------

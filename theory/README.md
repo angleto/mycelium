@@ -192,14 +192,28 @@ whose workflow has a same-named state that closes work: `REALIGN` and
 does (`REALIGN_NEVER_CLOSES`, `REALIGNP_NEVER_CLOSES`), which is
 `workflow.counterpart_state` falling back to the initial state.
 
+The sixth verification asked whether the claim survives a person editing
+the workflow, which can make a state close work that did not. A run no
+longer fixes the configuration: each step is taken under its own (`RUN`),
+and a person's edit (`WFSET`) changes no record. The claim holds, and the
+reason is worth stating: the invariant is about records, which never read
+`cw`, and the guard reads `cw` at the close. What the edit can do is put a
+task into a state that closes work without any move, which is a person's
+act and not a model's close. The same verification found that a change of
+workflow by a model the server cannot name recorded its work under one
+principal (`REALIGN`); it is `REALIGNU`, under every principal, as the
+code's trigger records it.
+
 | operation | code (2.6, task b871a510) | the invariant |
 |---|---|---|
 | a lease under a worker | `services/task_leases.py`, `_insert_lease` | kept (`RW_KEEPS`) |
 | a lease a model took with no worker, before 2.6 refused it, under the credential's principal | on record; `services/task_leases.py`, `_admit` now refuses it | kept (`RC_KEEPS`) |
-| a move by a model, with the guard, recorded under its worker; it names its worker as the one that handed the task in only when it ends that worker's own lease (a handoff) into a station | `services/tasks.py`, `set_state` and `reopens`; `services/task_leases.py`, `record_move`, `assert_may_close`, `round_author`, `release_on_transition` | kept (`RECORDED_MOVE_KEEPS`) |
-| a move by a model naming no worker, holding nothing (a dispatched run, a Telegram turn), which closes nothing and is recorded under its principal | `services/task_leases.py`, `record_move`, `mover_principal`, `assert_may_close` (rule 1) | kept (`RECORDED_MOVE_KEEPS`, `NO_WORKER_NO_CLOSE`) |
+| a move by a model, with the guard, recorded under its worker; it names its worker as the one that handed the task in only when it ends that worker's own lease (a handoff) into a station | `services/tasks.py`, `set_state` and `reopens`; `services/task_leases.py`, `arm_move` and the trigger `trg_tasks_record_move`, `assert_may_close`, `round_author`, `release_on_transition` | kept (`RECORDED_MOVE_KEEPS`) |
+| a move by a model naming no worker, holding nothing (a dispatched run, a Telegram turn), which closes nothing and is recorded under its principal | `services/task_leases.py`, `arm_move` and the trigger `trg_tasks_record_move`, `mover_principal`, `assert_may_close` (rule 1) | kept (`RECORDED_MOVE_KEEPS`, `NO_WORKER_NO_CLOSE`) |
 | the same by a model whose principal the server cannot name, recorded under every principal | `services/task_leases.py`, `mover_principal` (`principal_named` false), `round_author` | kept (`RU_KEEPS`) |
 | a change of workflow, caused by a model or by a person, never into a state that closes work from one that does not | `services/tasks.py`, `realign_state`; `services/workflow.py`, `counterpart_state` | kept, and never closes (`REALIGN_NEVER_CLOSES`, `REALIGNP_NEVER_CLOSES`) |
+| the same, caused by a model whose principal nobody named, recorded under every principal | `services/task_leases.py`, `arm_move`; trigger `trg_tasks_record_move` | kept, and never closes (`REALIGNU_NEVER_CLOSES`) |
+| a person edits the workflow: transitions, the states that close or end the work | `services/workflow.py`, `update_workflow` | kept (`WFSET`; `RUN` takes each step under its own configuration) |
 | a move by a person or the system, a realignment | `services/tasks.py`, `set_state`, `realign_state` | kept (`MOVED_KEEPS`) |
 | the verifier, by a person or by a model | `services/tasks.py`, `set_verifier` | kept (`SAMEBUT_KEEPS`) |
 | the station flags rewritten | `services/workflow.py`, `update_workflow` | kept (`SAMEBUT_KEEPS`) |

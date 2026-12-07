@@ -40,6 +40,10 @@ class CheckOut(BaseModel):
     provider: str | None
     author_worker_ids: list[uuid.UUID]
     author_models: list[str]
+    authors_known: bool = Field(
+        description="False when a model nobody can be named for worked in the round: the "
+        "authors are then not listed, and only a person closes it."
+    )
     sha: str | None
     commands: list[dict[str, Any]]
     cause: str | None
@@ -48,6 +52,10 @@ class CheckOut(BaseModel):
     held_seconds: int | None
     recorded_at: dt.datetime
     reopened_at: dt.datetime | None
+    reopen_cause: str | None = Field(
+        description="reopen, or reconfiguration: a person changed the workflow, which the "
+        "escape rate leaves out."
+    )
 
 
 @operation(
@@ -84,7 +92,10 @@ class EscapeRateOut(BaseModel):
         description="Whether the checker's model is one the work was written with. Null where "
         "the checker or an author declared no model."
     )
-    closed: int = Field(description="Work this configuration closed.")
+    closed: int = Field(
+        description="Work this configuration closed, but for what a person's change of "
+        "workflow reopened."
+    )
     reopened: int = Field(description="Of it, reopened afterwards.")
     rate: float | None = Field(description="reopened / closed.")
 

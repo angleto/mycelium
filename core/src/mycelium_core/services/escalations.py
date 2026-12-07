@@ -34,7 +34,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.errors import ConflictError, DomainError, ForbiddenError, NotFoundError
 from mycelium_core.i18n import MessageCode
-from mycelium_core.models.escalation import EscalationReason, TaskEscalation
+from mycelium_core.models.escalation import (
+    STOPPING_REASONS,
+    EscalationReason,
+    TaskEscalation,
+)
 from mycelium_core.models.membership import Role
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_lease import TaskLease
@@ -63,9 +67,13 @@ def _proposal(text: str | None) -> str | None:
 
 
 def waiting() -> ColumnElement[bool]:
-    """Whether the task has an open escalation, as a clause correlated on
-    ``Task``: what the queue skips."""
-    return exists().where(TaskEscalation.task_id == Task.id, TaskEscalation.resolved_at.is_(None))
+    """Whether the task has an open escalation that stops the models, as a
+    clause correlated on ``Task``: what the queue skips."""
+    return exists().where(
+        TaskEscalation.task_id == Task.id,
+        TaskEscalation.resolved_at.is_(None),
+        TaskEscalation.reason.in_(STOPPING_REASONS),
+    )
 
 
 async def open_for(session: AsyncSession, *, task_id: uuid.UUID) -> TaskEscalation | None:
@@ -97,7 +105,7 @@ async def assert_not_waiting(session: AsyncSession, *, task_id: uuid.UUID) -> No
     if not (await caller_svc.current(session)).is_model:
         return
     esc = await open_for(session, task_id=task_id)
-    if esc is not None:
+    if esc is not None and EscalationReason(esc.reason).stops_models:
         raise ConflictError(MessageCode.TASK_ESCALATED, reason=esc.reason)
 
 
@@ -114,8 +122,32 @@ async def _raise(
 ) -> TaskEscalation:
     """Open an escalation, or return the one already open: a task waits for
     one decision at a time, and a second reason found meanwhile is written
-    into the open one's detail rather than lost."""
+    into the open one's detail rather than lost. An open escalation that
+    stops nothing (``unattributed``) gives way to one that stops the models:
+    it takes the new reason, and keeps the old one in its detail."""
     existing = await open_for(session, task_id=task_id)
+    if (
+        existing is not None
+        and reason.stops_models
+        and not EscalationReason(existing.reason).stops_models
+    ):
+        also = list(existing.detail.get("also", []))
+        also.append({"reason": existing.reason})
+        existing.reason = reason.value
+        existing.proposal = proposal
+        existing.worker_id = worker_id
+        existing.detail = {**detail, "also": also}
+        await session.flush()
+        await audit.log(
+            session,
+            org_id=org_id,
+            actor_id=actor_id,
+            entity="task",
+            entity_id=task_id,
+            action="escalate",
+            diff={"escalation_id": str(existing.id), "reason": reason.value, **detail},
+        )
+        return existing
     if existing is not None:
         also = list(existing.detail.get("also", []))
         also.append({"reason": reason.value, **detail})
@@ -410,6 +442,43 @@ async def after_spend(
     )
 
 
+async def after_unattributed(
+    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, task_id: uuid.UUID
+) -> TaskEscalation | None:
+    """Tell the person when the task has reached a checking station in a
+    round only a person may close (``task_leases.round_needs_person``): a
+    model whose principal nobody named worked in it, so no model checks it.
+    Called after a move into a station. Returns the escalation, or None when
+    the round is not such a round.
+
+    Without it the task sat in the station, handed to no checker by the
+    queue and refused to every model by the close, and nothing told the
+    person (sixth verification of tasks b871a510 and f17b0650)."""
+    from mycelium_core.services import task_leases as leases_svc
+
+    needs_person = (
+        await session.execute(select(leases_svc.round_needs_person()).where(Task.id == task_id))
+    ).scalar_one()
+    if not needs_person:
+        return None
+    existing = await open_for(session, task_id=task_id)
+    if existing is not None and EscalationReason.unattributed.value in (
+        existing.reason,
+        *(a.get("reason") for a in existing.detail.get("also", [])),
+    ):
+        return existing
+    return await _raise(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        task_id=task_id,
+        reason=EscalationReason.unattributed,
+        proposal=None,
+        detail={},
+        worker_id=None,
+    )
+
+
 async def escalate(
     session: AsyncSession,
     *,
@@ -437,7 +506,8 @@ async def escalate(
     task = await leases_svc._lock_task(session, task_id)
     if task is None or task.org_id != org_id or task.deleted_at is not None:
         raise NotFoundError(MessageCode.TASK_NOT_FOUND)
-    if await open_for(session, task_id=task_id) is not None:
+    open_now = await open_for(session, task_id=task_id)
+    if open_now is not None and EscalationReason(open_now.reason).stops_models:
         raise ConflictError(MessageCode.TASK_ESCALATED, reason="already_waiting")
     lease = await leases_svc.live_lease(session, task_id=task_id)
     if lease is not None:

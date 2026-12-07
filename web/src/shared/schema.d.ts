@@ -10881,6 +10881,11 @@ export interface components {
             author_worker_ids: string[];
             /** Author Models */
             author_models: string[];
+            /**
+             * Authors Known
+             * @description False when a model nobody can be named for worked in the round: the authors are then not listed, and only a person closes it.
+             */
+            authors_known: boolean;
             /** Sha */
             sha: string | null;
             /** Commands */
@@ -10902,6 +10907,11 @@ export interface components {
             recorded_at: string;
             /** Reopened At */
             reopened_at: string | null;
+            /**
+             * Reopen Cause
+             * @description reopen, or reconfiguration: a person changed the workflow, which the escape rate leaves out.
+             */
+            reopen_cause: string | null;
         };
         /**
          * CheckReport
@@ -12071,7 +12081,7 @@ export interface components {
             task_id: string;
             /**
              * Reason
-             * @description rounds, budget, spec or scope.
+             * @description rounds, budget, spec, scope or unattributed. unattributed stops no agent: only a person can close the round.
              */
             reason: string;
             /**
@@ -12154,7 +12164,7 @@ export interface components {
             same_model: boolean | null;
             /**
              * Closed
-             * @description Work this configuration closed.
+             * @description Work this configuration closed, but for what a person's change of workflow reopened.
              */
             closed: number;
             /**

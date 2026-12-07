@@ -10,12 +10,16 @@
 --
 -- One task at a time, as in slice 1: the guard reads and writes one task.
 --
--- Fixed by the workspace's configuration, and universally quantified:
+-- The workflow's configuration, which a person may change between any two
+-- steps (workflow.update_workflow, WFSET): each step is taken under its own,
+-- and a run is universally quantified over all of them (RUN):
 --   tr : num -> num -> bool  the declared transitions
 --   cw : num -> bool         the states that close work (closes_work)
 --   en : num -> bool         the states that end the work, closing it or
 --                            being final: leaving one for a state that is
 --                            not one is a reopen (services/tasks.py, reopens)
+--
+-- Fixed by the workspace, and universally quantified:
 --   cr : num -> num          the credential each worker was opened with
 --                            (agent_workers.opened_by_token_id): fixed when
 --                            the worker opens, so a function of the worker
@@ -67,7 +71,7 @@ datatype sys = SYS num num (num -> bool) bool (num -> num -> bool -> bool) (num 
 --               task_leases.assert_may_close); h: the move ended a lease
 --               worker k held, which is a handoff when t does not end the
 --               work (task_leases.release_on_transition). Recorded under k
---               (task_leases.record_move): out of a state that is not a
+--               (trigger trg_tasks_record_move): out of a state that is not a
 --               station, it is work k did
 --   MSETC c t   a move by a model naming no worker, credential c, holding
 --               nothing: a dispatched run, a Telegram turn. It closes
@@ -85,6 +89,13 @@ datatype sys = SYS num num (num -> bool) bool (num -> num -> bool -> bool) (num 
 --               into a state that closes work from one that does not, and
 --               recorded as a move with no worker
 --   REALIGNP t  the same, caused by a person or the system
+--   REALIGNU c t the same, caused by a model whose principal the server
+--               cannot name: recorded under every principal, as MSETU
+--   WFSET       a person edits the workflow (workflow.update_workflow): it
+--               changes no record, and the steps after it are taken under
+--               the new configuration (RUN). A state that did not close work
+--               may close it afterwards, and the claim is read under the
+--               configuration of the close
 --   PSET t      a move by a person or the system into t
 --   PVER v      a person sets the verifier (v: it is a person)
 --   MVER v      a model sets it (tasks.set_verifier)
@@ -104,7 +115,7 @@ datatype sys = SYS num num (num -> bool) bool (num -> num -> bool -> bool) (num 
 --               (Holder.holds; fourth verification of task b871a510: an
 --               agent token of the person renewed the person's lease and
 --               worked under it, and no record named it)
-datatype op = TAKE num | TAKEC num | MSET num num bool | MSETC num num | PSET num | PVER bool | MVER bool | FLAG (num -> bool) | PTAKE | UNDER num num | UNDERP num | MSETU num num | REALIGN num num | REALIGNP num
+datatype op = TAKE num | TAKEC num | MSET num num bool | MSETC num num | PSET num | PVER bool | MVER bool | FLAG (num -> bool) | PTAKE | UNDER num num | UNDERP num | MSETU num num | REALIGN num num | REALIGNP num | REALIGNU num num | WFSET
 
 -- What a lease or a move records: under worker k (RW), under the principal
 -- of credential c (RC), under every principal (RU).
@@ -193,6 +204,8 @@ define STEP : (num -> num -> bool) -> (num -> bool) -> (num -> bool) -> (num -> 
   STEP tr cw en ky cr (MSETU c t) a b = (tr (S a) t /\ ~cw t /\ HB b = (\j:num. F) /\ (?m:sys. RECORD ky (RU c) a m /\ MOVED en m b t))
   STEP tr cw en ky cr (REALIGN c t) a b = ((cw t ==> cw (S a)) /\ HB b = (\j:num. F) /\ (?m:sys. RECORD ky (RC c) a m /\ MOVED en m b t))
   STEP tr cw en ky cr (REALIGNP t) a b = ((cw t ==> cw (S a)) /\ MOVED en a b t /\ HB b = (\j:num. F))
+  STEP tr cw en ky cr (REALIGNU c t) a b = ((cw t ==> cw (S a)) /\ HB b = (\j:num. F) /\ (?m:sys. RECORD ky (RU c) a m /\ MOVED en m b t))
+  STEP tr cw en ky cr WFSET a b = (b = a)
 end
 
 -- The records cover the work: whoever worked in this round, under a worker
@@ -449,6 +462,21 @@ proof
   by lra from hg, ht, hc
 qed
 
+theorem REALIGNU_NEVER_CLOSES : !tr cw en ky cr c t a b. STEP tr cw en ky cr (REALIGNU c t) a b ==> cw (S b) ==> cw (S a)
+proof
+  fix tr cw en ky cr c t a b
+  rewrite STEP
+  assume h hc
+  have he : ?m:sys. RECORD ky (RU c) a m /\ MOVED en m b t by auto from h
+  obtain m hm from he
+  have hmv : MOVED en m b t by auto from hm
+  have hto : MOVED en m b t ==> S b = t by apply MOVED_TO
+  have hs : S b = t by auto from hto, hmv
+  have hg : cw t ==> cw (S a) by auto from h
+  have ht : cw (S b) = cw t by rewrite hs
+  by lra from hg, ht, hc
+qed
+
 theorem REALIGNP_NEVER_CLOSES : !tr cw en ky cr t a b. STEP tr cw en ky cr (REALIGNP t) a b ==> cw (S b) ==> cw (S a)
 proof
   fix tr cw en ky cr t a b
@@ -608,32 +636,51 @@ proof
     have hm : MOVED en a b t by auto from h
     have hk : INV ky a ==> MOVED en a b t ==> INV ky b by apply MOVED_KEEPS
     by auto from hk, ha, hm
+  case 15 c t:
+    fix tr cw en ky cr a b
+    rewrite STEP
+    assume ha h
+    have he : ?m:sys. RECORD ky (RU c) a m /\ MOVED en m b t by auto from h
+    have hk : INV ky a ==> (?m:sys. RECORD ky (RU c) a m /\ MOVED en m b t) ==> INV ky b by apply RECORDED_MOVE_KEEPS
+    by auto from hk, ha, he
+  case 16:
+    fix tr cw en ky cr a b
+    rewrite STEP
+    assume ha h
+    have e : INV ky b = INV ky a by rewrite h
+    rewrite e
+    by exact ha
   end
 qed
 
-define RUN : (num -> num -> bool) -> (num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> ops -> sys -> sys -> bool
-  RUN tr cw en ky cr ONIL a b = (a = b)
-  RUN tr cw en ky cr (OCONS o os) a b = (?m:sys. STEP tr cw en ky cr o a m /\ RUN tr cw en ky cr os m b)
+-- A run from creation: each step under the workflow configuration of its
+-- moment, which a person's edit (WFSET) may have changed.
+define RUN : (num -> num) -> (num -> num) -> ops -> sys -> sys -> bool
+  RUN ky cr ONIL a b = (a = b)
+  RUN ky cr (OCONS o os) a b = (?tr:num -> num -> bool. ?cw:num -> bool. ?en:num -> bool. ?m:sys. STEP tr cw en ky cr o a m /\ RUN ky cr os m b)
 end
 
-theorem RUN_KEEPS : !os tr cw en ky cr a b. INV ky a ==> RUN tr cw en ky cr os a b ==> INV ky b
+theorem RUN_KEEPS : !os ky cr a b. INV ky a ==> RUN ky cr os a b ==> INV ky b
 proof
   fix os
   induction os using OPS_INDUCT
   case 1:
-    fix tr cw en ky cr a b
+    fix ky cr a b
     rewrite RUN
     assume ha h
     have e : INV ky b = INV ky a by rewrite h
     rewrite e
     by exact ha
   case 2 o os ih:
-    fix tr cw en ky cr a b
+    fix ky cr a b
     rewrite RUN
     assume ha h
-    obtain m hm from h
+    obtain tr h1 from h
+    obtain cw h2 from h1
+    obtain en h3 from h2
+    obtain m hm from h3
     have hs : INV ky a ==> STEP tr cw en ky cr o a m ==> INV ky m by apply STEP_KEEPS
-    have hr : INV ky m ==> RUN tr cw en ky cr os m b ==> INV ky b by apply ih
+    have hr : INV ky m ==> RUN ky cr os m b ==> INV ky b by apply ih
     by auto from hs, hr, hm, ha
   end
 qed
@@ -671,12 +718,12 @@ qed
 -- key of the one the worker was opened with: an assistant's tokens before
 -- and after a rotation), and that did not hand the task in, and with no
 -- person as the task's verifier.
-theorem MODEL_CLOSES_ONLY_OTHERS_WORK : !os tr cw en ky cr s0 st0 a k t h b. RUN tr cw en ky cr os (SYS s0 0 (\j:num. F) F (\j:num. \q:num. \f:bool. F) (\j:num. F) st0 (\j:num. \q:num. \f:bool. F) (\j:num. F)) a ==> STEP tr cw en ky cr (MSET k t h) a b ==> cw t ==> (ST a (S a) /\ ~VP a /\ ~WK a k /\ (!c. ky c = ky (cr k) ==> ~WC a c) /\ ~HB a k)
+theorem MODEL_CLOSES_ONLY_OTHERS_WORK : !os tr cw en ky cr s0 st0 a k t h b. RUN ky cr os (SYS s0 0 (\j:num. F) F (\j:num. \q:num. \f:bool. F) (\j:num. F) st0 (\j:num. \q:num. \f:bool. F) (\j:num. F)) a ==> STEP tr cw en ky cr (MSET k t h) a b ==> cw t ==> (ST a (S a) /\ ~VP a /\ ~WK a k /\ (!c. ky c = ky (cr k) ==> ~WC a c) /\ ~HB a k)
 proof
   fix os tr cw en ky cr s0 st0 a k t h b
   assume hr hs hc
   have hi0 : INV ky (SYS s0 0 (\j:num. F) F (\j:num. \q:num. \f:bool. F) (\j:num. F) st0 (\j:num. \q:num. \f:bool. F) (\j:num. F)) by apply CREATE_OK
-  have hk : INV ky (SYS s0 0 (\j:num. F) F (\j:num. \q:num. \f:bool. F) (\j:num. F) st0 (\j:num. \q:num. \f:bool. F) (\j:num. F)) ==> RUN tr cw en ky cr os (SYS s0 0 (\j:num. F) F (\j:num. \q:num. \f:bool. F) (\j:num. F) st0 (\j:num. \q:num. \f:bool. F) (\j:num. F)) a ==> INV ky a by apply RUN_KEEPS
+  have hk : INV ky (SYS s0 0 (\j:num. F) F (\j:num. \q:num. \f:bool. F) (\j:num. F) st0 (\j:num. \q:num. \f:bool. F) (\j:num. F)) ==> RUN ky cr os (SYS s0 0 (\j:num. F) F (\j:num. \q:num. \f:bool. F) (\j:num. F) st0 (\j:num. \q:num. \f:bool. F) (\j:num. F)) a ==> INV ky a by apply RUN_KEEPS
   have ha : INV ky a by auto from hk, hi0, hr
   have hg0 : STEP tr cw en ky cr (MSET k t h) a b ==> cw t ==> (ST a (S a) /\ ~VP a /\ ~(HB a k \/ LS a k (RND a) F \/ LC a (ky (cr k)) (RND a) F)) by apply GUARD
   have hg : ST a (S a) /\ ~VP a /\ ~(HB a k \/ LS a k (RND a) F \/ LC a (ky (cr k)) (RND a) F) by auto from hg0, hs, hc

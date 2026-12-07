@@ -643,3 +643,50 @@ async def handle_for_user(session: AsyncSession, *, user_id: uuid.UUID) -> str |
     return (
         await session.execute(select(User.handle).where(User.id == user_id))
     ).scalar_one_or_none()
+
+
+async def workspace_runtime(
+    session: AsyncSession, *, org_id: uuid.UUID, owner_id: uuid.UUID
+) -> uuid.UUID:
+    """The identity of the workspace's own runtime: the assistant a run of a
+    task bound to no assistant acts for (docs/adr/0028, the scheduler's
+    ordinary dispatch of an ``llm_agent`` task). Created once per workspace,
+    owned by ``owner_id``, with no scope and no token, so nothing outside
+    this process acts as it. Migration 0063 created it for every workspace
+    that existed; this creates it for one made afterwards.
+
+    Without it such a run acted for nobody the server could name, and the
+    work it did made every worker of the workspace an author of the round
+    (sixth verification of task b871a510)."""
+    from mycelium_core.services import actors as actors_svc
+
+    find = (
+        select(Identity.id)
+        .join(AiAssistant, AiAssistant.id == Identity.ai_assistant_id)
+        .where(AiAssistant.org_id == org_id, AiAssistant.is_workspace_runtime.is_(True))
+    )
+    existing = (await session.execute(find)).scalar_one_or_none()
+    if existing is not None:
+        return existing
+    try:
+        # A savepoint: two runs starting at once in a new workspace race to
+        # create it, and the loser reads the winner's (one per workspace,
+        # ``uq_ai_assistants_workspace_runtime``).
+        async with session.begin_nested():
+            row = AiAssistant(
+                org_id=org_id,
+                user_id=owner_id,
+                label="Workspace runtime",
+                scope=[],
+                is_active=True,
+                runtime=AssistantRuntime.internal,
+                is_workspace_runtime=True,
+            )
+            session.add(row)
+            await session.flush()
+            await actors_svc.mint_assistant_handle(
+                session, org_id=org_id, assistant_id=row.id, seed="workspace-runtime"
+            )
+            return (await ensure_for_ai_assistant(session, org_id=org_id, assistant_id=row.id)).id
+    except IntegrityError:
+        return (await session.execute(find)).scalar_one()

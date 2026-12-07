@@ -54,6 +54,7 @@ from sqlalchemy import (
     func,
     or_,
     select,
+    text,
     true,
     update,
 )
@@ -773,7 +774,9 @@ def _not_my_round(holder: Holder) -> Any:
     """
     if holder.worker_id is None:
         return true()
-    return ~round_author(holder.worker_id)
+    # Nor a round no model may close: the person is told instead
+    # (``escalations.after_unattributed``).
+    return and_(~round_author(holder.worker_id), ~round_needs_person())
 
 
 async def pull(
@@ -1218,11 +1221,16 @@ async def assert_may_move(
         # board, a dispatched agent run and the scheduler all keep
         # moving tasks they never took, which is what ADR-0063 protected
         # and is still protected here.
-        if get_settings().task_lease_required_for_agents:
+        required = get_settings().task_lease_required_for_agents
+        # The worker a move names is the caller's own and open, whatever the
+        # setting: the move is recorded under it (``arm_move``), and an
+        # unchecked id would make another caller's worker the author of
+        # work it never did (sixth verification of task b871a510).
+        if required or worker_id is not None:
             holder = await resolve_holder(
                 session, org_id=org_id, actor_id=actor_id, worker_id=worker_id
             )
-            if holder.token_id is not None:
+            if required and holder.token_id is not None:
                 raise ConflictError(MessageCode.LEASE_REQUIRED)
         return lease
     holder = await resolve_holder(session, org_id=org_id, actor_id=actor_id, worker_id=worker_id)
@@ -1250,29 +1258,25 @@ async def mover_principal(
     one. The principal of a token is the assistant's identity for an
     assistant's token and the person's for any other
     (``agent_workers.caller_identity``, what a worker records as who opened
-    it); of a Telegram turn, the person's; of a dispatched run, the
-    assistant the task is assigned to, the one the run executes as
-    (``agent_runtime.start_run``). A run of a task no assistant is assigned
-    to, and any other model with no token, acts for nobody the server can
-    name: (None, False). A person and the system are named by their user,
-    for the record only."""
+    it); of a Telegram turn, the person's; of a dispatched run, the one
+    fixed when it started (``AgentRun.principal_identity_id``, written by
+    ``agent_runtime.start_run``): the assistant the task was assigned to, or
+    the workspace's runtime. Read from the run and not from the task, so a
+    reassignment after the run moved the task does not change whose work it
+    was. A run nothing started, and any other model with no token, acts for
+    nobody the server can name: (None, False). A person and the system are
+    named by their user, for the record only."""
     if caller.kind == "agent_run":
         from mycelium_core.models.agent_run import AgentRun
 
         if caller.subject_id is None:
             return None, False
-        assistant = (
+        principal = (
             await session.execute(
-                select(Identity.id)
-                .join(Task, Task.assignee_id == Identity.id)
-                .join(AgentRun, AgentRun.task_id == Task.id)
-                .where(
-                    AgentRun.id == caller.subject_id,
-                    Identity.kind == IdentityKind.ai_assistant,
-                )
+                select(AgentRun.principal_identity_id).where(AgentRun.id == caller.subject_id)
             )
         ).scalar_one_or_none()
-        return assistant, assistant is not None
+        return principal, principal is not None
     if caller.cls is caller_svc.CallerClass.agent and caller.token_id is None:
         return None, False
     identity = await workers_svc.caller_identity(
@@ -1281,43 +1285,43 @@ async def mover_principal(
     return identity, identity is not None
 
 
-async def record_move(
+async def arm_move(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
     actor_id: uuid.UUID,
     task_id: uuid.UUID,
-    work_round: int,
-    from_state_id: uuid.UUID,
-    into_state_id: uuid.UUID,
-    from_station: bool,
     worker_id: uuid.UUID | None,
 ) -> None:
-    """Write the record of a change of state (``TaskMove``), which
-    :func:`round_author` reads: every change of state writes one, the
-    moves a caller chose (``tasks.set_state``) and the ones a change of
-    workflow caused (``tasks.realign_state``). ``work_round`` is the round
-    the move was made in, ``from_station`` whether the state it left was a
-    checking station then."""
+    """Say who is about to move ``task_id``: the worker and the principal
+    the database records the move under (``TaskMove``, which
+    :func:`round_author` reads). Call it right before the write of
+    ``tasks.state_id``.
+
+    The record itself is written by the database (trigger
+    ``trg_tasks_record_move``, migration 0063), on every change of state:
+    the moves a caller chose (``tasks.set_state``), the ones a change of
+    workflow caused (``tasks.realign_state``), and any path written later.
+    The round, the station flag of the state the move left and the caller's
+    class it reads from the row and the session; the worker and the
+    principal only the service knows, and passes them in settings scoped to
+    the transaction and to this task, which the trigger spends. A write that
+    did not arm them is recorded with no worker and with a principal nobody
+    named, which leaves the round to a person."""
     caller = await caller_svc.current(session)
-    principal, named = await mover_principal(
-        session, org_id=org_id, actor_id=actor_id, caller=caller
+    principal, _ = await mover_principal(session, org_id=org_id, actor_id=actor_id, caller=caller)
+    await session.execute(
+        text(
+            "SELECT set_config('app.move_task', :t, true),"
+            "       set_config('app.move_worker', :w, true),"
+            "       set_config('app.move_principal', :p, true)"
+        ),
+        {
+            "t": str(task_id),
+            "w": str(worker_id) if worker_id is not None else "",
+            "p": str(principal) if principal is not None else "",
+        },
     )
-    session.add(
-        TaskMove(
-            org_id=org_id,
-            task_id=task_id,
-            work_round=work_round,
-            from_state_id=from_state_id,
-            into_state_id=into_state_id,
-            from_station=from_station,
-            mover_class=caller.cls.value,
-            worker_id=worker_id,
-            principal_identity_id=principal,
-            principal_named=named,
-        )
-    )
-    await session.flush()
 
 
 def round_author(worker_id: uuid.UUID | SQLColumnExpression[uuid.UUID]) -> ColumnElement[bool]:
@@ -1354,15 +1358,19 @@ def round_author(worker_id: uuid.UUID | SQLColumnExpression[uuid.UUID]) -> Colum
     is a person's work and makes no worker an author.
 
     A model's move of the task out of a state that was not a checking
-    station is work too (``TaskMove``, :func:`record_move`): a dispatched
-    run and a Telegram turn move a task they do not hold, and the leases
-    alone made nobody the author of that work (fifth verification of task
+    station is work too (``TaskMove``, :func:`arm_move`): a dispatched run
+    and a Telegram turn move a task they do not hold, and the leases alone
+    made nobody the author of that work (fifth verification of task
     b871a510). A move under a worker makes that worker an author; a move
     with no worker makes an author of every worker of its principal, as a
-    lease with no worker does; a move by a model whose principal the server
-    could not name makes an author of every worker, since its work cannot
-    be told apart from anybody's. A person's move is the person's work, and
+    lease with no worker does. A person's move is the person's work, and
     makes no worker an author.
+
+    A move by a model whose principal nobody named makes no worker an
+    author: its work cannot be told apart from anybody's, and naming every
+    worker of the workspace told a checker that never saw the task that it
+    had authored it, and recorded it so (sixth verification). Such a round
+    is :func:`round_needs_person` instead: no model closes it.
 
     What it cannot see: work done without taking the task and without
     moving it. The same model behind a second worker is not seen either
@@ -1405,10 +1413,7 @@ def round_author(worker_id: uuid.UUID | SQLColumnExpression[uuid.UUID]) -> Colum
                 TaskMove.worker_id == worker_id,
                 and_(
                     TaskMove.worker_id.is_(None),
-                    or_(
-                        TaskMove.principal_named.is_(False),
-                        TaskMove.principal_identity_id == closer_identity,
-                    ),
+                    TaskMove.principal_identity_id == closer_identity,
                 ),
             ),
         )
@@ -1426,6 +1431,28 @@ def round_author(worker_id: uuid.UUID | SQLColumnExpression[uuid.UUID]) -> Colum
 
 # The classes whose moves are work a worker may author (``caller.is_model``).
 _MODEL_CLASSES = (caller_svc.CallerClass.agent.value, caller_svc.CallerClass.mediated.value)
+
+
+def round_needs_person() -> ColumnElement[bool]:
+    """Whether only a person may close the task's current round, as a clause
+    correlated on ``Task``: a model whose principal nobody could name moved
+    it out of a state that was not a checking station in this round, with no
+    worker. Its work is nobody's the server can tell apart, so no model can
+    be shown not to be its author. Read by the close
+    (:func:`assert_may_close`, ``task.close_needs_person``), by the queue
+    (:func:`pull`), by the escalation that tells the person
+    (``escalations.after_unattributed``) and by the record of a check
+    (``verifications.round_authors``)."""
+    return exists().where(
+        and_(
+            TaskMove.task_id == Task.id,
+            TaskMove.work_round == Task.work_round,
+            TaskMove.from_station.is_(False),
+            TaskMove.mover_class.in_(_MODEL_CLASSES),
+            TaskMove.worker_id.is_(None),
+            TaskMove.principal_named.is_(False),
+        )
+    )
 
 
 def _refuse_evidence(reason: str) -> DomainError:
@@ -1544,22 +1571,23 @@ async def _names_task_with_at(session: AsyncSession, text: str, task_id: uuid.UU
 
 
 def _own_words(body: str) -> str:
-    """The text of a comment without its block quotes, as the editor's
-    markdown parser reads them (``md_anchor.parse``, CommonMark): a quote
-    at the top, inside a list item or nested in another, with the lines a
-    quoted paragraph continues onto. Every line a quote spans is left out;
+    """The text of a comment without its block quotes, as the web renders
+    them (``md_anchor.parse_rendered``: CommonMark with GFM footnotes): a
+    quote at the top, inside a list item, inside a footnote or nested in
+    another, with the lines a quoted paragraph continues onto. Every line a quote spans is left out;
     a list or a heading right after a quote is not in it. A quote is
     somebody else's words, most often the agent's question the person is
     answering, and an ``@`` in it names what the agent asked about, not what
     the person decided (fourth and fifth verifications of task b871a510:
     reading it line by line missed a quote inside a list, and took a list
-    or a heading after a quote for part of it)."""
-    from mycelium_core.services.md_anchor import normalise_line_endings, parse
+    or a heading after a quote for part of it; the sixth, a quote in a
+    footnote, which the editor's parser has no notion of)."""
+    from mycelium_core.services.md_anchor import normalise_line_endings, parse_rendered
 
     norm = normalise_line_endings(body)
     lines = norm.split("\n")
     quoted: set[int] = set()
-    for token in parse(norm):
+    for token in parse_rendered(norm):
         if token.type == "blockquote_open" and token.map is not None:
             quoted.update(range(token.map[0], token.map[1]))
     return "\n".join(line for n, line in enumerate(lines) if n not in quoted)
@@ -1670,6 +1698,7 @@ async def assert_may_close(
                 Task.handed_over_by_worker_id,
                 Task.work_round,
                 round_author(worker_id),
+                round_needs_person(),
             )
             .select_from(Task)
             .join(WorkflowState, WorkflowState.id == Task.state_id)
@@ -1677,7 +1706,7 @@ async def assert_may_close(
             .where(Task.id == task_id)
         )
     ).one()
-    at_station, verifier_kind, handed_over_by, work_round, is_author = row
+    at_station, verifier_kind, handed_over_by, work_round, is_author, needs_person = row
     # Which state checks is the workflow's to say (``checks_work``), never a
     # name. Closing from anywhere else is closing work nobody passed on for a
     # check.
@@ -1685,6 +1714,8 @@ async def assert_may_close(
         raise ConflictError(MessageCode.TASK_CLOSE_REQUIRES_CHECK, missing="check_station")
     if verifier_kind == IdentityKind.user:
         raise ConflictError(MessageCode.TASK_CLOSE_VERIFIER_IS_PERSON)
+    if needs_person:
+        raise ConflictError(MessageCode.TASK_CLOSE_NEEDS_PERSON)
     if is_author:
         raise ConflictError(MessageCode.LEASE_SELF_VERIFICATION)
     named = await _close_evidence(

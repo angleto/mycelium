@@ -76,20 +76,44 @@ carries no token and makes no worker an author.
 hold: a dispatched run and a Telegram turn present no token, so they are
 not asked for a lease, and the fifth verification of this decision had one
 of them move the task into the station and the same principal close it.
-Every change of state writes a record (`task_moves`, migration 0060,
-`task_leases.record_move`): the round it was made in, whether the state it
-left was a station then, the caller's class, its worker and its principal
-(`task_leases.mover_principal`: the assistant's identity for an
-assistant's token or for a run of a task assigned to an assistant, the
-person's for any other token and for a Telegram turn). A model's move out
-of a state that is not a station makes an author of its worker, or, with
-no worker, of every worker of its principal. A model whose principal the
-server cannot name (a run of a task no assistant is assigned to, a
-credential kind with no identity) is recorded as such, and its work makes
-every worker an author: no model checks that round, a person does. A
-person's move is the person's work and makes no worker an author. The
-activity log was not enough: it has the caller's kind and subject, not the
-principal, the round, nor the station flag as it was at the move.
+Every change of state is recorded by the database (`task_moves`,
+migration 0060; trigger `trg_tasks_record_move`, migration 0063), so a path
+written later records its moves too: the round it was made in, whether the
+state it left was a station then, the caller's class (from the session
+settings every app session arms), and the worker and the principal, which
+only the service knows and passes for that task and that write
+(`task_leases.arm_move`). The principal (`task_leases.mover_principal`) is
+the assistant's identity for an assistant's token, the person's for any
+other token and for a Telegram turn, and for a dispatched run the one fixed
+when it started (`agent_runs.principal_identity_id`, `agent_runtime.
+start_run`): the assistant the task was assigned to, or, for a task bound to
+none (the scheduler's ordinary dispatch of an `llm_agent` task, ADR-0028),
+the workspace's own runtime, an assistant with no scope and no token
+created once per workspace (`identities.workspace_runtime`). Read from the
+run, so a reassignment after the move does not change whose work it was.
+The worker a move names is checked to be the caller's own and open, whether
+or not agents must hold what they move. A model's move out of a state that
+is not a station makes an author of its worker, or, with no worker, of
+every worker of its principal. A person's move is the person's work and
+makes no worker an author. The activity log was not enough: it has the
+caller's kind and subject, not the principal, the round, nor the station
+flag as it was at the move.
+
+**Work nobody can be named for is a person's to close.** A model whose
+principal the server cannot name (a run nothing started, a write that
+armed nothing, a credential kind with no identity) makes no worker an
+author, since its work cannot be told apart from anybody's: the fifth
+correction made every worker of the workspace its author instead, and the
+sixth verification found the consequences, a checker that never saw the
+task told it had authored it, the task handed to no checker by the queue,
+nothing telling the person, and every worker recorded as an author of the
+check. Such a round (`task_leases.round_needs_person`) is refused to every
+model at the close with its own answer, `task.close_needs_person`; the
+queue skips it; the check's record lists no author and says the authors are
+not known (`task_verifications.authors_known`); and when the task reaches a
+checking station the person is told by an escalation with reason
+`unattributed` (ADR-0104), which stops no model: one may still check the
+work and send it back.
 
 `task_leases.round_author` is that predicate, one SQL clause. The close and
 the station queue of `pull` both use it, so a worker is not offered work it
@@ -122,8 +146,9 @@ is about the task when it is written on the task, or names the task with
 `@` in its own text as it reads at the close (ADR-0096: a bare code or a
 chip is not naming it; the text is read by the extractor and resolver the
 projection of references uses). A block quote in the comment is not its
-own text: the lines a quote spans, as the editor's CommonMark parser reads
-it (inside a list item, nested, continued lazily), are left out before the
+own text: the lines a quote spans, as the web renders the comment
+(CommonMark with GFM footnotes, `md_anchor.parse_rendered`: inside a list
+item, inside a footnote, nested, continued lazily), are left out before the
 `@` is looked for, because a person answering an agent quotes the agent's
 question, and an `@` there names what the agent asked about. A list or a
 heading right after a quote is not in it. Any other comment is refused
@@ -231,7 +256,11 @@ its own is left alone.
   worker. Acquiring it again under a worker replaces it.
 - Moves made before this release were not recorded by principal: the
   rounds in progress at the deploy are read from their leases only.
-- A dispatched run of a task no assistant is assigned to leaves the round
-  to a person, since its principal is nobody the server can name.
+- Runs started before migration 0063 are given the principal they would
+  have had: the task's assistant, or the workspace's runtime. A workspace
+  with no owner gets no runtime, and its unassigned runs, if any, act for
+  nobody: their rounds are a person's to close.
+- A footnote definition nothing refers to is not rendered, and is not
+  parsed either: a quote in it counts as the person's own text.
 - Migration 0060's downgrade keeps the arcs and the rewritten descriptions:
   removing an arc a task may have crossed would break its history.

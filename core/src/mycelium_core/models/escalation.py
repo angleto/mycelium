@@ -35,18 +35,37 @@ class EscalationReason(enum.StrEnum):
     ``spec``: a checker found the acceptance ambiguous or contradictory
     (a send-back with cause ``spec``).
     ``scope``: an agent would cut, split or drop the task, which is a
-    person's decision (``tasks.escalate``)."""
+    person's decision (``tasks.escalate``).
+    ``unattributed``: a model whose principal nobody could name worked in
+    the round and the task reached a checking station, so no model can
+    close it: only a person does. It stops nothing (``stops_models``): the
+    models may still check the work and send it back, and the person is
+    told that the close is theirs."""
 
     rounds = "rounds"
     budget = "budget"
     spec = "spec"
     scope = "scope"
+    unattributed = "unattributed"
+
+    @property
+    def stops_models(self) -> bool:
+        """Whether a task waiting with this reason is out of the models'
+        hands (the triggers of migration 0062, ``escalations.waiting``)."""
+        return self is not EscalationReason.unattributed
+
+
+#: The reasons that stop the models, as SQL reads them.
+STOPPING_REASONS = tuple(r.value for r in EscalationReason if r.stops_models)
 
 
 class TaskEscalation(UUIDPKMixin, OrgScopedMixin, Base):
     __tablename__ = "task_escalations"
     __table_args__ = (
-        CheckConstraint("reason IN ('rounds', 'budget', 'spec', 'scope')", name="reason_known"),
+        CheckConstraint(
+            "reason IN ('rounds', 'budget', 'spec', 'scope', 'unattributed')",
+            name="reason_known",
+        ),
         # Resolved means a person resolved it, with what they decided.
         CheckConstraint(
             "(resolved_at IS NULL) = (resolved_by_identity_id IS NULL) "
@@ -64,7 +83,7 @@ class TaskEscalation(UUIDPKMixin, OrgScopedMixin, Base):
     task_id: Mapped[uuid.UUID] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False
     )
-    reason: Mapped[str] = mapped_column(String(8), nullable=False)
+    reason: Mapped[str] = mapped_column(String(16), nullable=False)
     # What the agent proposes the person decide. Required of an agent that
     # raises one; NULL only for a threshold the server detected on a move
     # that carried none (a budget reached by a person's move or an expiry).

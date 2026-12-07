@@ -668,6 +668,8 @@ export const en = {
       budget: 'The task spent its budget.',
       spec: 'The check found the specification ambiguous or contradictory.',
       scope: 'The agent proposes cutting, splitting or dropping the task.',
+      unattributed:
+        'An agent nobody can be named for worked on it this round, so no agent can close it: the close is yours. Agents can still check it and send it back.',
     },
     proposal: 'What the agent proposes',
     resolution: 'Your decision',

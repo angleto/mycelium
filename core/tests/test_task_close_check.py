@@ -23,7 +23,7 @@ from sqlalchemy import select
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.embedder import set_embedder_override
-from mycelium_core.errors import ConflictError, DomainError, ForbiddenError
+from mycelium_core.errors import ConflictError, DomainError, ForbiddenError, NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.activity_log import ActivityLog
 from mycelium_core.models.task_lease import LeaseRelease, TaskLease
@@ -1701,6 +1701,8 @@ async def test_a_task_named_in_a_quote_is_not_the_persons_decision(_embedder: No
         f"  > Shall I drop\n@{code} now?\n\nNot yet.",
         f"- > Shall I drop @{code}?\n- not yet",
         f"> > Shall I drop @{code}?\n> no idea\n\nNot yet.",
+        # A quote in a footnote, as the web renders it (GFM).
+        f"Not yet.[^1]\n\n[^1]: > Shall I drop @{code}?",
     ):
         quoted = await _comment(o, PERSON, elsewhere, body)
         with pytest.raises(DomainError) as exc:
@@ -1711,6 +1713,7 @@ async def test_a_task_named_in_a_quote_is_not_the_persons_decision(_embedder: No
             "> Shall I drop it?\n\nYes, drop @{code}.",
             "> Shall I drop it?\n- yes, drop @{code}",
             "> Shall I drop it?\n# Drop @{code}",
+            "Drop it.[^1]\n\n[^1]: Decided: @{code} goes.",
         )
     ):
         if n:
@@ -1720,14 +1723,21 @@ async def test_a_task_named_in_a_quote_is_not_the_persons_decision(_embedder: No
         await _close(o, task_id, "wontfix", checker, decision_comment_id=own)
 
 
-async def _run_moves(o: _Org, task_id: uuid.UUID, state: str) -> None:
+async def _run_moves(o: _Org, task_id: uuid.UUID, state: str, principal: uuid.UUID | None) -> None:
     """A dispatched run of the task moves it, holding nothing, as
-    ``agent_runtime._run_tool('set_task_state')`` does."""
+    ``agent_runtime._run_tool('set_task_state')`` does. ``principal`` is the
+    one ``agent_runtime.start_run`` fixes on the run; None is a run nothing
+    started."""
     from mycelium_core.db import with_actor
     from mycelium_core.models.agent_run import AgentRun, AgentRunStatus
 
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
-        run = AgentRun(org_id=o.org, task_id=task_id, status=AgentRunStatus.running)
+        run = AgentRun(
+            org_id=o.org,
+            task_id=task_id,
+            status=AgentRunStatus.running,
+            principal_identity_id=principal,
+        )
         s.add(run)
         await s.flush()
         run_id = run.id
@@ -1753,11 +1763,21 @@ async def test_a_move_a_model_made_holding_nothing_makes_its_principal_an_author
     ``bot``, so no worker of ``bot`` closes it, and another assistant does.
     A run of a task no assistant is assigned to acts for nobody the server
     can name: no model closes that round, a person does. A Telegram turn
-    acts for the person: an agent token of the person does not close it."""
+    acts for the person: an agent token of the person does not close it.
+
+    The principal is the run's, fixed at its start: a reassignment after the
+    move changes nothing. A run of a task bound to no assistant acts for the
+    workspace's runtime, so another model checks it. A run nothing started
+    acts for nobody: no worker is its author, the close answers
+    ``task.close_needs_person``, the queue skips the task and the person is
+    told (sixth verification of task b871a510)."""
     from sqlalchemy import update
 
+    from mycelium_core.models.escalation import EscalationReason
     from mycelium_core.models.identity import Identity
     from mycelium_core.models.task import Task
+    from mycelium_core.services import escalations as escalations_svc
+    from mycelium_core.services import identities as identities_svc
 
     o = await _org()
     bot, bot_id = await _assistant_session(o, "bot")
@@ -1770,7 +1790,9 @@ async def test_a_move_a_model_made_holding_nothing_makes_its_principal_an_author
             await s.execute(select(Identity.id).where(Identity.ai_assistant_id == bot_id))
         ).scalar_one()
         await s.execute(update(Task).where(Task.id == assigned).values(assignee_id=ident))
-    await _run_moves(o, assigned, "checking")
+    await _run_moves(o, assigned, "checking", ident)
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        await s.execute(update(Task).where(Task.id == assigned).values(assignee_id=None))
     own = await o.worker("own", bot)
     await o.take(bot, assigned, own)
     with pytest.raises(ConflictError) as exc:
@@ -1781,16 +1803,39 @@ async def test_a_move_a_model_made_holding_nothing_makes_its_principal_an_author
     await o.take(other, assigned, checker)
     await o.move(other, assigned, "closed", checker)
 
-    unassigned = await o.task()
-    await o.move(PERSON, unassigned, "working")
-    await _run_moves(o, unassigned, "checking")
+    by_runtime = await o.task()
+    await o.move(PERSON, by_runtime, "working")
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        runtime = await identities_svc.workspace_runtime(s, org_id=o.org, owner_id=o.user)
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        again = await identities_svc.workspace_runtime(s, org_id=o.org, owner_id=o.user)
+    assert again == runtime
+    await _run_moves(o, by_runtime, "checking", runtime)
+    stranger = await o.worker("stranger", other)
+    await o.take(other, by_runtime, stranger)
+    await o.move(other, by_runtime, "closed", stranger)
+
+    unnamed = await o.task()
+    await o.move(PERSON, unnamed, "working")
+    await _run_moves(o, unnamed, "checking", None)
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        esc = await escalations_svc.open_for(s, task_id=unnamed)
+    assert esc is not None and esc.reason == EscalationReason.unattributed.value
     anyone = await o.worker("anyone", other)
-    await o.take(other, unassigned, anyone)
+    with pytest.raises(NotFoundError):
+        async with o.session(other) as s:  # type: ignore[attr-defined]
+            await leases_svc.pull(
+                s, org_id=o.org, actor_id=o.user, state_id=o.states["checking"], worker_id=anyone
+            )
+    # It stops nothing: a model takes it, and is told the close is a person's.
+    await o.take(other, unnamed, anyone)
     with pytest.raises(ConflictError) as exc:
-        await o.move(other, unassigned, "closed", anyone)
-    assert exc.value.code == MessageCode.LEASE_SELF_VERIFICATION
-    await o.release(other, unassigned, anyone)
-    await o.move(PERSON, unassigned, "closed")
+        await o.move(other, unnamed, "closed", anyone)
+    assert exc.value.code == MessageCode.TASK_CLOSE_NEEDS_PERSON
+    await o.release(other, unnamed, anyone)
+    await o.move(PERSON, unnamed, "closed")
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        assert await escalations_svc.open_for(s, task_id=unnamed) is None
 
     by_turn = await o.task()
     await o.move(PERSON, by_turn, "working")
@@ -2112,3 +2157,155 @@ async def test_a_duplicate_names_an_original_that_holds_the_work(_embedder: None
         await _close(o, task_id, "duplicate", checker, duplicate_of=dropped)
     assert exc.value.params == {"reason": "duplicate_of_closed"}
     await _close(o, task_id, "duplicate", checker, duplicate_of=finished)
+
+
+async def test_the_database_records_every_move_whatever_wrote_it(_embedder: None) -> None:
+    """Every change of ``tasks.state_id`` is recorded by the database
+    (``trg_tasks_record_move``, migration 0063), so a path written later
+    cannot forget it (sixth verification of b871a510). A write the service
+    did not arm is a model's work with no worker and a principal nobody
+    named: only a person closes that round. What the service arms is for
+    one task and one write: it is spent by the first, and not inherited by
+    a write of another task."""
+    from sqlalchemy import update
+
+    from mycelium_core.models.task import Task
+
+    o = await _org()
+    task_id = await o.task()
+    other = await o.task()
+    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        await s.execute(update(Task).where(Task.id == task_id).values(state_id=o.states["working"]))
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        await s.execute(update(Task).where(Task.id == other).values(state_id=o.states["working"]))
+    worker = await o.worker("armed")
+    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        await leases_svc.arm_move(
+            s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=worker
+        )
+        await s.execute(update(Task).where(Task.id == other).values(state_id=o.states["checking"]))
+        await s.execute(
+            update(Task).where(Task.id == task_id).values(state_id=o.states["checking"])
+        )
+        await s.execute(update(Task).where(Task.id == task_id).values(state_id=o.states["working"]))
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        rows = (
+            await s.execute(
+                select(
+                    TaskMove.task_id,
+                    TaskMove.mover_class,
+                    TaskMove.worker_id,
+                    TaskMove.principal_named,
+                    TaskMove.from_station,
+                ).where(TaskMove.task_id.in_([task_id, other]))
+            )
+        ).all()
+    got = sorted((str(r[0]), r[1], str(r[2]), r[3], r[4]) for r in rows)
+    want = sorted(
+        (str(t), c, str(w), n, f)
+        for t, c, w, n, f in (
+            (task_id, "agent", None, False, False),
+            (other, "person", None, False, False),
+            (other, "agent", None, False, False),
+            (task_id, "agent", worker, True, False),
+            (task_id, "agent", None, False, True),
+        )
+    )
+    assert got == want
+
+
+async def test_the_worker_a_move_names_is_the_callers_whatever_the_setting(
+    _embedder: None,
+) -> None:
+    """With possession not required of agents, a move still names only the
+    caller's own open worker: the move is recorded under it, and another
+    caller's worker would become the author of work it never did (sixth
+    verification of b871a510)."""
+    from mycelium_core.config import get_settings
+
+    o = await _org()
+    task_id = await o.task()
+    foreign = await o.worker("foreign", REST_AGENT)
+    settings = get_settings()
+    settings.task_lease_required_for_agents = False
+    try:
+        with pytest.raises(NotFoundError):
+            await o.move(AGENT, task_id, "working", foreign)
+        own = await o.worker("own")
+        await o.move(AGENT, task_id, "working", own)
+    finally:
+        settings.task_lease_required_for_agents = True
+
+
+async def test_an_escalation_that_stops_nothing_gives_way_to_one_that_does(
+    _embedder: None,
+) -> None:
+    """``unattributed`` tells the person the close is theirs and stops no
+    model; a reason that stops the models found meanwhile takes its place,
+    and keeps it in the detail, so the task is not left open to the models
+    while it waits for that decision."""
+    from mycelium_core.models.escalation import EscalationReason
+    from mycelium_core.services import escalations as escalations_svc
+
+    o = await _org()
+    task_id = await o.task()
+    await o.move(PERSON, task_id, "working")
+    await _run_moves(o, task_id, "checking", None)
+    checker = await o.worker("checker")
+    await o.take(AGENT, task_id, checker)
+    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        await escalations_svc.escalate(
+            s,
+            org_id=o.org,
+            actor_id=o.user,
+            task_id=task_id,
+            reason=EscalationReason.scope,
+            proposal="Split it in two.",
+            worker_id=checker,
+        )
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        esc = await escalations_svc.open_for(s, task_id=task_id)
+    assert esc is not None and esc.reason == EscalationReason.scope.value
+    assert esc.detail["also"] == [{"reason": EscalationReason.unattributed.value}]
+    with pytest.raises(ConflictError) as exc:
+        await o.take(AGENT, task_id, checker)
+    assert exc.value.code == MessageCode.TASK_ESCALATED
+
+
+async def test_work_nobody_can_be_named_for_makes_no_worker_its_author(_embedder: None) -> None:
+    """A run nothing started acts for nobody: no worker is an author of its
+    work (``round_author``), the round is a person's to close
+    (``round_needs_person``), and a check of it records no author and says
+    the authors are not known, rather than naming every worker of the
+    workspace (sixth verification of b871a510 and 17559804)."""
+    from mycelium_core.models.agent_worker import AgentWorker
+    from mycelium_core.models.task import Task
+    from mycelium_core.models.verification import Verification
+
+    o = await _org()
+    task_id = await o.task()
+    await o.move(PERSON, task_id, "working")
+    await _run_moves(o, task_id, "checking", None)
+    checker = await o.worker("checker")
+    bystander = await o.worker("bystander")
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        authors = (
+            await s.execute(
+                select(AgentWorker.id)
+                .select_from(Task)
+                .join(AgentWorker, AgentWorker.org_id == Task.org_id)
+                .where(Task.id == task_id, leases_svc.round_author(AgentWorker.id))
+            )
+        ).all()
+        needs_person = (
+            await s.execute(select(leases_svc.round_needs_person()).where(Task.id == task_id))
+        ).scalar_one()
+    assert authors == [] and needs_person
+    await o.take(AGENT, task_id, checker)
+    await o.move(AGENT, task_id, "working", checker, SENT_BACK)
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        row = (
+            await s.execute(select(Verification).where(Verification.task_id == task_id))
+        ).scalar_one()
+    assert row.author_worker_ids == [] and row.authors_known is False
+    assert bystander not in row.author_worker_ids

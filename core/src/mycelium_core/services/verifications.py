@@ -23,6 +23,7 @@ check held it) is not asked of the caller.
 from __future__ import annotations
 
 import datetime as dt
+import enum
 import re
 import uuid
 from collections.abc import Mapping
@@ -147,11 +148,23 @@ class Author:
     model: str | None
 
 
-async def round_authors(session: AsyncSession, *, task_id: uuid.UUID) -> list[Author]:
+async def round_authors(session: AsyncSession, *, task_id: uuid.UUID) -> list[Author] | None:
     """The workers that authored the work of the task's current round, by
     the close guard's own statement of it (``task_leases.round_author``).
-    Read before the move that ends the check, which clears the handoff."""
+    Read before the move that ends the check, which clears the handoff.
+
+    None when the round cannot have its authors listed: a model whose
+    principal nobody named worked in it (``task_leases.round_needs_person``).
+    Listing every worker of the workspace instead recorded a checker that
+    never saw the task as an author of the work it checked (sixth
+    verification of task 17559804)."""
     from mycelium_core.services import task_leases as leases_svc
+
+    unknown = (
+        await session.execute(select(leases_svc.round_needs_person()).where(Task.id == task_id))
+    ).scalar_one()
+    if unknown:
+        return None
 
     rows = (
         await session.execute(
@@ -192,7 +205,7 @@ async def record(
     caller: Caller,
     checker_identity_id: uuid.UUID | None,
     worker_id: uuid.UUID | None,
-    authors: list[Author],
+    authors: list[Author] | None,
     lease: TaskLease | None,
     report: CheckReport,
 ) -> Verification:
@@ -221,8 +234,9 @@ async def record(
         worker_id=worker_id,
         model=worker.model if worker is not None else None,
         provider=worker.provider if worker is not None else None,
-        author_worker_ids=[a.worker_id for a in authors],
-        author_models=[a.model or "" for a in authors],
+        author_worker_ids=[a.worker_id for a in authors or []],
+        author_models=[a.model or "" for a in authors or []],
+        authors_known=authors is not None,
         sha=report.sha,
         commands=[c.model_dump() for c in report.commands],
         cause=report.cause.value if report.cause is not None else None,
@@ -235,16 +249,31 @@ async def record(
     return row
 
 
+class ReopenCause(enum.StrEnum):
+    """Why the work a check closed came back (``Verification.reopen_cause``).
+
+    ``reopen``: the work itself, moved back by somebody, or a change of
+    workflow a model caused. ``reconfiguration``: a person or the system
+    changed the workflow and the task was realigned out of a state that
+    ended the work. That says nothing about the check, so the rate of
+    escaped defects leaves it out (``escape_rates``)."""
+
+    reopen = "reopen"
+    reconfiguration = "reconfiguration"
+
+
 async def mark_reopened(
     session: AsyncSession,
     *,
     task_id: uuid.UUID,
     closed_round: int,
     by_identity_id: uuid.UUID | None,
+    cause: ReopenCause,
 ) -> uuid.UUID | None:
     """Write a reopen onto the verification that closed the round being
-    reopened, and return its id; None when no check closed it (a person
-    closed it by hand, or it closed before this record existed).
+    reopened, with its cause, and return its id; None when no check closed
+    it (a person closed it by hand, or it closed before this record
+    existed).
 
     The latest closing check of that round, not yet reopened: a round is
     closed once, and a second reopen of the same round cannot happen
@@ -265,7 +294,11 @@ async def mark_reopened(
         await session.execute(
             update(Verification)
             .where(Verification.id == target)
-            .values(reopened_at=func.now(), reopened_by_identity_id=by_identity_id)
+            .values(
+                reopened_at=func.now(),
+                reopened_by_identity_id=by_identity_id,
+                reopen_cause=cause.value,
+            )
             .returning(Verification.id)
             .execution_options(synchronize_session=False)
         )
@@ -324,7 +357,9 @@ async def escape_rates(
 
     A reopen is the escape this can see. A defect found in use and fixed
     under another task, or by a commit that names the task, does not reopen
-    it, and is not counted here."""
+    it, and is not counted here. A close a person's change of workflow
+    reopened (``ReopenCause.reconfiguration``) is counted neither as closed
+    nor as reopened: whether that check let a defect through is unknown."""
     await require_role(session, org_id, actor_id, Role.member)
     declared = and_(
         Verification.model.is_not(None),
@@ -350,6 +385,7 @@ async def escape_rates(
         .where(
             Verification.org_id == org_id,
             Verification.outcome.in_([o.value for o in CLOSING_OUTCOMES]),
+            Verification.reopen_cause.is_distinct_from(ReopenCause.reconfiguration.value),
         )
         .group_by(
             Verification.checker_class,

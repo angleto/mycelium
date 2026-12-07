@@ -9,7 +9,7 @@ person, and what stops the agents meanwhile.
 
 ``task_escalations``
     One row per time the task came back: the reason (rounds, budget, spec,
-    scope), the proposal the agent wrote, what the server measured, who
+    scope, unattributed), the proposal the agent wrote, what the server measured, who
     raised it, and the person's resolution. At most one open per task
     (partial unique index). Row-level security binds a row to its
     workspace, FORCE, like every table of tenant data.
@@ -93,7 +93,7 @@ def upgrade() -> None:
         sa.Column("id", PG_UUID(as_uuid=True), nullable=False),
         sa.Column("org_id", PG_UUID(as_uuid=True), nullable=False),
         sa.Column("task_id", PG_UUID(as_uuid=True), nullable=False),
-        sa.Column("reason", sa.String(8), nullable=False),
+        sa.Column("reason", sa.String(16), nullable=False),
         sa.Column("proposal", sa.Text(), nullable=True),
         sa.Column("detail", JSONB(), nullable=False, server_default=sa.text("'{}'::jsonb")),
         sa.Column("work_round", sa.Integer(), nullable=False),
@@ -134,7 +134,8 @@ def upgrade() -> None:
             ondelete="SET NULL",
         ),
         sa.CheckConstraint(
-            "reason IN ('rounds', 'budget', 'spec', 'scope')", name=f"ck_{_T}_reason_known"
+            "reason IN ('rounds', 'budget', 'spec', 'scope', 'unattributed')",
+            name=f"ck_{_T}_reason_known",
         ),
         sa.CheckConstraint(
             "(resolved_at IS NULL) = (resolved_by_identity_id IS NULL) "
@@ -198,6 +199,9 @@ $fn$
 
 # The message carries the escalation's reason after a fixed prefix, which
 # the application reads back into its refusal (``db._refusal_from_trigger``).
+# An ``unattributed`` escalation stops nothing: it tells the person that only
+# they can close the round, and the models may still check the work and send
+# it back (``models.escalation.EscalationReason.stops_models``).
 _GUARD_TASKS = """
 CREATE FUNCTION tasks_waiting_guard() RETURNS trigger
 LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
@@ -215,7 +219,8 @@ BEGIN
     END IF;
     SELECT e.reason INTO why
       FROM task_escalations e
-     WHERE e.task_id = OLD.id AND e.resolved_at IS NULL;
+     WHERE e.task_id = OLD.id AND e.resolved_at IS NULL
+       AND e.reason <> 'unattributed';
     IF why IS NOT NULL THEN
         RAISE EXCEPTION 'task_escalated:%', why USING ERRCODE = 'MW001';
     END IF;
@@ -244,12 +249,14 @@ BEGIN
     IF TG_OP IN ('UPDATE', 'DELETE') THEN
         SELECT e.reason INTO why
           FROM task_escalations e JOIN tags t ON t.id = OLD.tag_id AND t.kind = 'project'
-         WHERE e.task_id = OLD.task_id AND e.resolved_at IS NULL;
+         WHERE e.task_id = OLD.task_id AND e.resolved_at IS NULL
+       AND e.reason <> 'unattributed';
     END IF;
     IF why IS NULL AND TG_OP IN ('INSERT', 'UPDATE') THEN
         SELECT e.reason INTO why
           FROM task_escalations e JOIN tags t ON t.id = NEW.tag_id AND t.kind = 'project'
-         WHERE e.task_id = NEW.task_id AND e.resolved_at IS NULL;
+         WHERE e.task_id = NEW.task_id AND e.resolved_at IS NULL
+       AND e.reason <> 'unattributed';
     END IF;
     IF why IS NOT NULL THEN
         RAISE EXCEPTION 'task_escalated:%', why USING ERRCODE = 'MW001';
@@ -286,7 +293,8 @@ BEGIN
     END IF;
     SELECT e.reason INTO why
       FROM task_escalations e
-     WHERE e.task_id = NEW.task_id AND e.resolved_at IS NULL;
+     WHERE e.task_id = NEW.task_id AND e.resolved_at IS NULL
+       AND e.reason <> 'unattributed';
     IF why IS NOT NULL THEN
         RAISE EXCEPTION 'task_escalated:%', why USING ERRCODE = 'MW001';
     END IF;

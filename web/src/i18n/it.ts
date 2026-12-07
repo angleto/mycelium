@@ -667,6 +667,8 @@ export const it: Catalog = {
       budget: 'Il task ha esaurito il suo budget.',
       spec: 'La verifica ha trovato la specifica ambigua o contraddittoria.',
       scope: "L'agente propone di tagliare, dividere o abbandonare il task.",
+      unattributed:
+        "Ci ha lavorato in questo giro un agente che non si può attribuire a nessuno, quindi nessun agente può chiuderlo: la chiusura spetta a te. Gli agenti possono ancora verificarlo e rimandarlo indietro.",
     },
     proposal: "Cosa propone l'agente",
     resolution: 'La tua decisione',

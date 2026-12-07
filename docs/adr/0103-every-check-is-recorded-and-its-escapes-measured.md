@@ -36,7 +36,10 @@ The row holds what the server sees and what the checker says, kept apart:
   them, so a worker cannot name a model after the checks it made); the authors of
   the round by the close guard's own predicate (`task_leases.round_author`,
   now taking a column so the list and the guard are one statement) and
-  their declared models; the time the checker held the task;
+  their declared models, or, when a model nobody can be named for worked in
+  the round, no author and `authors_known` false (ADR-0102: listing every
+  worker of the workspace recorded a checker as an author of the work it
+  checked, sixth verification); the time the checker held the task;
 - said: the commit checked, the acceptance commands with their exit codes,
   the cause of a failure in a closed set (`spec`, `implementation`, `gate`,
   `tool`), and the cost in tokens and credits, reported on the possession the
@@ -52,10 +55,21 @@ possession that is not the caller's. Refused rather than dropped: a caller
 told it recorded something that was not written would count on it.
 
 **A reopen is written on the check that closed the round**
-(`reopened_at`, `reopened_by_identity_id`), and the move's audit row names
-it (`reopens_verification_id`), whoever made the move: a person's or an
-agent's `set_state`, and the system's `realign_state` when a change of
+(`reopened_at`, `reopened_by_identity_id`, `reopen_cause`), and the move's
+audit row names it (`reopens_verification_id`), whoever made the move: a
+person's or an agent's `set_state`, and `realign_state` when a change of
 workflow or project takes closed work back to a state that does not end it.
+
+**A person changing the workflow is a reconfiguration, not an escape.**
+When the realignment that reopens the work was caused by a person or the
+system (a workflow edited, made the default, given to the project), the
+reopen is recorded with cause `reconfiguration`, and the rate leaves that
+close out, from the work closed and from the work reopened: the person
+changed what "closed" means, which says nothing about the check. A reopen
+by a move, and a realignment a model caused by moving the task to another
+project, have cause `reopen` and are counted. Decided by the coordinator of
+the sixth verification of task 17559804; before it, every realignment that
+reopened work counted against the check that had closed it.
 
 **The rate is a query** (`verifications.escape_rates`, operation
 `tasks.escape_rates`): per configuration (checker class, model, provider,
@@ -82,7 +96,8 @@ escapes`) and the web app.
   server checks their shape, not their truth.
 - A reopen is the only escape it sees. A defect found in use and fixed under
   another task, or by a commit naming this one, does not reopen it and is
-  not counted; a reopen for a reason that is not a defect is counted.
+  not counted; a reopen for a reason that is not a defect is counted,
+  except a person's change of workflow (`reconfiguration`).
 - Checks before migration 0061 are not in the record: nothing then wrote
   what a row asks for.
 

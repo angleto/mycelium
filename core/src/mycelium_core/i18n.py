@@ -288,6 +288,7 @@ class MessageCode(enum.StrEnum):
     LEASE_REQUIRED = "task.lease.required"
     TASK_CLOSE_REQUIRES_CHECK = "task.close_requires_check"
     TASK_CLOSE_VERIFIER_IS_PERSON = "task.close_verifier_is_person"
+    TASK_CLOSE_NEEDS_PERSON = "task.close_needs_person"
     TASK_CLOSE_EVIDENCE_INVALID = "task.close_evidence_invalid"
     TASK_VERIFIER_PERSON_ONLY = "task.verifier_person_only"
     TASK_CHECK_REPORT_INVALID = "task.check_report_invalid"
@@ -989,6 +990,12 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "from there. duplicate_of: name the task this one duplicates. "
             "person_decision: cite the comment in which a person decided it will not be "
             "done (decision_comment_id). The person can close it directly"
+        ),
+        MessageCode.TASK_CLOSE_NEEDS_PERSON: (
+            "Only a person can close this task: a model the server could not attribute "
+            "to anyone worked on it in this round, so no model can be shown not to be "
+            "its author. Write what you measured on the task and leave it in the "
+            "checking station; the person has been asked to decide"
         ),
         MessageCode.TASK_CLOSE_VERIFIER_IS_PERSON: (
             "A person is this task's verifier: they asked to check it themselves, so an "

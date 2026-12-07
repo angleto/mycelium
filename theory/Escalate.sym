@@ -16,7 +16,11 @@
 -- The task: ESC f w t, where
 --   f  the send-backs from a checking station since the task last came
 --      back or was last resolved (escalations.failures_since_last)
---   w  an escalation is open (task_escalations.resolved_at IS NULL)
+--   w  an escalation that stops the models is open
+--      (task_escalations.resolved_at IS NULL, escalations.waiting). One
+--      with reason unattributed only tells the person that the close is
+--      theirs (task b871a510): it stops no move and leaves w as it is, and
+--      a reason that stops the models takes its place (escalations._raise)
 --   t  the threshold of the task's effective workflow, which a move to
 --      another project may change (wf.effective_workflow_for_task)
 

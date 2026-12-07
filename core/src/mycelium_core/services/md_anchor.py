@@ -501,6 +501,26 @@ def parse(norm_body: str) -> list[Token]:
     return _MD.parse(norm_body)
 
 
+def _build_rendered_md() -> MarkdownIt:
+    from mdit_py_plugins.footnote import footnote_plugin
+
+    return _build_md().use(footnote_plugin)
+
+
+_MD_RENDERED = _build_rendered_md()
+
+
+def parse_rendered(norm_body: str) -> list[Token]:
+    """The token stream of an LF-normalised body as the web renders it for a
+    reader (remark-gfm): the editor's configuration with GFM footnotes,
+    whose body is block content. For a reader that has to agree with what a
+    person saw, not with the editor's source offsets: a quote inside a
+    footnote is a quote (sixth verification of task b871a510). Kept apart
+    from :func:`parse`, whose token stream the anchors of suggestions are
+    resolved against."""
+    return _MD_RENDERED.parse(norm_body)
+
+
 def normalise_line_endings(body: str) -> str:
     """``body`` with CRLF and CR turned into LF: the coordinate system every
     source offset in this module is expressed in."""

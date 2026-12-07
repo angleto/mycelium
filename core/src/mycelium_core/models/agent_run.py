@@ -89,3 +89,14 @@ class AgentRun(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base):
     # A short stable slug when status=blocked (budget_exhausted |
     # tool_not_allowed); never free prose (docs/adr/0017).
     blocked_reason: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    # Who the run acts for, fixed when it starts (``agent_runtime.start_run``,
+    # migration 0063): the assistant the task is assigned to, or the
+    # workspace's runtime for a task bound to none. A move the run makes is
+    # that principal's work (``task_leases.mover_principal``), whoever the
+    # task is assigned to by then. NULL on a run nothing started: its moves
+    # act for nobody the server can name, and only a person closes that round.
+    principal_identity_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("identities.id", ondelete="SET NULL"),
+        nullable=True,
+    )

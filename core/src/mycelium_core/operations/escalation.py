@@ -27,7 +27,12 @@ TASKS = "tasks"
 class EscalationOut(BaseModel):
     id: uuid.UUID
     task_id: uuid.UUID
-    reason: str = Field(description="rounds, budget, spec or scope.")
+    reason: str = Field(
+        description=(
+            "rounds, budget, spec, scope or unattributed. unattributed stops no "
+            "agent: only a person can close the round."
+        )
+    )
     proposal: str | None = Field(description="What the agent proposes the person decide.")
     detail: dict[str, Any] = Field(
         description="What the server measured: send-backs and threshold, or spend and budget."

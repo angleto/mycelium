@@ -89,9 +89,14 @@ async def test_work_an_agent_run_did_makes_its_assistant_an_author(_embedder: No
                 worker_id=own,
             )
     # Any refusal: 5ed61229 answered task.close_requires_check (no handoff).
+    # The run here has no row (a random subject), so since the sixth
+    # verification it acts for nobody the server can name and the close is
+    # a person's (task.close_needs_person); a run start_run began acts for
+    # its assistant (test_task_close_check, the run of an assigned task).
     assert exc.value.code in (
         MessageCode.LEASE_SELF_VERIFICATION,
         MessageCode.TASK_CLOSE_REQUIRES_CHECK,
+        MessageCode.TASK_CLOSE_NEEDS_PERSON,
     )
 
 

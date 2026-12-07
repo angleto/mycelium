@@ -85,6 +85,11 @@ class Verification(UUIDPKMixin, OrgScopedMixin, Base):
         CheckConstraint(
             "checker_class IN ('person', 'model', 'system')", name="checker_class_known"
         ),
+        CheckConstraint(
+            "reopen_cause IS NULL OR reopen_cause IN ('reopen', 'reconfiguration')",
+            name="reopen_cause_known",
+        ),
+        CheckConstraint("(reopened_at IS NULL) = (reopen_cause IS NULL)", name="reopen_whole"),
     )
 
     task_id: Mapped[uuid.UUID] = mapped_column(
@@ -127,6 +132,12 @@ class Verification(UUIDPKMixin, OrgScopedMixin, Base):
     author_models: Mapped[list[str]] = mapped_column(
         ARRAY(String(128)), nullable=False, server_default=sql_text("'{}'")
     )
+    # False when a model whose principal nobody could name worked in the
+    # round: its work cannot be told apart from anybody's, so the record
+    # lists no author rather than every worker (migration 0063).
+    authors_known: Mapped[bool] = mapped_column(
+        nullable=False, default=True, server_default=sql_text("true")
+    )
 
     # What the checker says it checked and ran. Reported, not observed.
     sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -153,3 +164,8 @@ class Verification(UUIDPKMixin, OrgScopedMixin, Base):
     reopened_by_identity_id: Mapped[uuid.UUID | None] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("identities.id", ondelete="SET NULL"), nullable=True
     )
+    # Why the work came back: ``reopen``, the work itself; or
+    # ``reconfiguration``, a person changed the workflow and the task was
+    # realigned out of a state that ended the work. The second is recorded,
+    # and the rate of escaped defects leaves it out (``escape_rates``).
+    reopen_cause: Mapped[str | None] = mapped_column(String(16), nullable=True)
