@@ -37,6 +37,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
+from tests_helpers import written_by_a_model
 
 from mycelium_core import operations as ops
 from mycelium_core import text_window
@@ -152,8 +153,11 @@ async def _note(org: uuid.UUID, user: uuid.UUID, body: str, **fields: Any) -> uu
         note = await nt.create_note(
             s, org_id=org, actor_id=user, kind=NoteKind.text, title="Ricettario", text=body
         )
+        model = fields.pop("origin_model_id", None)
         for k, v in fields.items():
             setattr(note, k, v)
+        if model is not None:
+            await written_by_a_model(s, org_id=org, actor_id=user, note=note, model=model)
         await s.flush()
         return note.id
 

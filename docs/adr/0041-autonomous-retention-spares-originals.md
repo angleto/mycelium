@@ -1,6 +1,8 @@
 # ADR-0041: Autonomous retention spares the originals
 
-Status: Accepted
+Status: Accepted; amended by [ADR-0106](0106-erasure-reaches-what-was-written-from-the-note.md)
+(the timer also spares the source of a recorded derivation; an erasure
+reaches what was generated from the note)
 Date: 2026-06-18
 Relates to: ADR-0016 (tier = latency, not retention), ADR-0034 (humus
 policy in the walk), ADR-0039 (fungal decomposition pipeline), the

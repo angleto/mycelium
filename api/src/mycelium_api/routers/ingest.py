@@ -136,7 +136,9 @@ async def deliver(
     ``outcome`` says which happened: ``created``, ``updated``, ``unchanged``
     (the same payload again: the first answer is replayed), ``kept_local_edits``
     (someone edited it in Mycelium since: their edit stays) or
-    ``target_deleted`` (it was deleted in Mycelium and is not brought back)."""
+    ``target_deleted`` (it was deleted in Mycelium and is not brought back) or
+    ``erased`` (a person erased it: nothing is written, and nothing of this
+    payload is kept)."""
     result = await svc.deliver(
         ctx.session,
         connector=ctx.connector,

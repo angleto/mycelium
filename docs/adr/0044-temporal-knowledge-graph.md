@@ -105,7 +105,7 @@ Adversarially verifying the 0067 implementation surfaced real bugs; migration
   `ck_kg_edge_valid_window` is now STRICT (`valid_to > valid_from`) so a
   zero-width window — invisible to the half-open read — can't be stored.
 - **GDPR erase reaches the KG** (`kg.erase_by_source`, wired into
-  `notes.gdpr_erase_note`): facts extracted from a note are HARD-DELETED by
+  `note_erasure.gdpr_erase_note`): facts extracted from a note are HARD-DELETED by
   provenance (incl. invalidated history — the right to erasure overrides
   invalidate-not-delete), and orphaned entities pruned. 0067 left them (the
   FK is `ON DELETE SET NULL`), contradicting the GDPR consequence above.

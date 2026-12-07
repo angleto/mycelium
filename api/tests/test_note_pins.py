@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import func, select
+from tests_helpers import written_by_a_model
 
 from mycelium_api.main import app
 
@@ -572,7 +573,9 @@ async def test_a_note_sent_back_to_review_loses_its_pins() -> None:
         atom = await nt.create_note(
             s, org_id=org, actor_id=user, kind=NoteKind.text, title="atom", text="an atom"
         )
-        atom.origin_model_id = "model-x"
+        await written_by_a_model(
+            s, org_id=org, actor_id=user, note=atom, model="model-x", source_note_id=source.id
+        )
         atom.review_state = "proposed"
         atom.humus_flag = True
         s.add(

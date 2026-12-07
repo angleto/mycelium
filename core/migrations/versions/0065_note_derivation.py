@@ -1,0 +1,357 @@
+"""What a model wrote from a note is recorded as a fact, so the note's erasure
+reaches it (task ef7d062d, docs/adr/0106).
+
+The erasure of a note left every note a model had generated from it: a
+distillation, a pattern, a season, a revision. The independent verification
+measured it on 2.6.3 (eval scenario ``erasure_propagation``, 3 events out of
+3): after ``gdpr_erase_note`` of the source the distillation was still the
+first hit of the query that found the source. The lineage existed only as a
+``hypha_of`` row of ``note_note_link``, which is a person's assertion: anyone
+holding the link scope may remove it, a person may draw it between two notes
+nobody generated, and the erasure did not read it.
+
+``note_derivation``
+    One row per (source, derived) pair, written in the transaction that
+    creates the derived note. The application inserts and reads the rows and
+    neither updates nor deletes one: a derivation is what happened, not an
+    opinion about two notes. The foreign keys' actions run as the table's
+    owner, so the delete of either note still removes the row. A trigger
+    refuses a pair whose notes are not both in the row's workspace (under
+    row-level security a note of another workspace reads as absent, so the
+    row is refused either way). Row-level security binds a row to its
+    workspace, FORCE, like every table of tenant data.
+
+``notes_generated_have_a_source`` (constraint trigger, deferred)
+    A note carrying ``origin_model_id`` (ADR-0043: a model wrote it) must
+    have at least one derivation row when its transaction commits. This is
+    what keeps a new generator from forgetting the row: the generator that
+    forgets is refused at its first commit, in its first test. It fires on
+    the insert and on a write of ``origin_model_id``, not on other updates,
+    so a generated note whose source was later deleted for good stays
+    editable.
+
+Backfill: one row for every ``hypha_of`` link whose child a model wrote
+(``origin_model_id`` set, both notes in one workspace), and one from every
+revised proposal to its revision (``revises_note_id``). A generated note
+whose source is already gone has no row and cannot get one: what its source
+was is not recorded anywhere. The upgrade counts them per workspace and
+declares them in its log as a warning; the query that finds them is in the
+ADR, and an erasure of such a note reaches the note and what was written from
+it, not the source that is already gone.
+
+``note_part.merged_from_note_id`` and ``note_part_trash.merged_from_note_id``
+get a partial index: the erasure looks parts up by the note they were merged
+out of.
+
+``ingest_items.last_outcome`` gains ``erased``: the erasure leaves the row of
+the reference the note came from as a tombstone with no content, so a
+connector delivering the same reference again does not bring the note back.
+
+``activity_log_redact_erasure(erasure)`` (SECURITY DEFINER)
+    The log is append-only and the application holds no UPDATE on it. A row
+    about an erased note (its subject, or a mention in its ``diff``) can hold
+    the note's text: the edit of a part logs the fields it changed. This
+    function replaces the ``diff`` of those rows with a marker, and only of
+    those: it takes the id of the ``gdpr_erase`` row the erasure wrote, reads
+    the erased note and part ids from it, and refuses when any of them still
+    exists. The append-only trigger lets an UPDATE through only inside it,
+    only on ``diff``, and only to the marker; a DELETE is refused as before.
+
+Revision ID: 0065
+Revises: 0063 (to be chained after the 0064 of the line it lands on)
+Create Date: 2026-12-07
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Sequence
+
+import sqlalchemy as sa
+from alembic import op
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
+
+from mycelium_core.migration_rls import create_owner_session_policy
+
+revision: str = "0065"
+down_revision: str | None = "0063"
+branch_labels: str | Sequence[str] | None = None
+depends_on: str | Sequence[str] | None = None
+
+_ORG_PRED = "org_id = (NULLIF(current_setting('app.current_org'::text, true), ''::text))::uuid"
+
+_T = "note_derivation"
+
+
+def upgrade() -> None:
+    op.execute("SET LOCAL lock_timeout = '10s'")
+    op.create_table(
+        _T,
+        sa.Column("org_id", PG_UUID(as_uuid=True), nullable=False),
+        sa.Column("source_note_id", PG_UUID(as_uuid=True), nullable=False),
+        sa.Column("derived_note_id", PG_UUID(as_uuid=True), nullable=False),
+        sa.Column(
+            "created_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.text("now()"),
+            nullable=False,
+        ),
+        sa.PrimaryKeyConstraint("source_note_id", "derived_note_id", name=f"pk_{_T}"),
+        sa.ForeignKeyConstraint(
+            ["org_id"],
+            ["organizations.id"],
+            name=f"fk_{_T}_org_id_organizations",
+            ondelete="CASCADE",
+        ),
+        sa.ForeignKeyConstraint(
+            ["source_note_id"],
+            ["notes.id"],
+            name=f"fk_{_T}_source_note_id_notes",
+            ondelete="CASCADE",
+        ),
+        sa.ForeignKeyConstraint(
+            ["derived_note_id"],
+            ["notes.id"],
+            name=f"fk_{_T}_derived_note_id_notes",
+            ondelete="CASCADE",
+        ),
+        sa.CheckConstraint("source_note_id <> derived_note_id", name=f"ck_{_T}_not_itself"),
+    )
+    op.create_index(f"ix_{_T}_derived_note_id", _T, ["derived_note_id"])
+    op.create_index(f"ix_{_T}_org_id", _T, ["org_id"])
+    op.execute(f"ALTER TABLE {_T} ENABLE ROW LEVEL SECURITY")
+    op.execute(f"ALTER TABLE {_T} FORCE ROW LEVEL SECURITY")
+    op.execute(f"CREATE POLICY p_{_T} ON {_T} USING ({_ORG_PRED}) WITH CHECK ({_ORG_PRED})")
+    create_owner_session_policy(op.get_bind(), _T)
+    # The privilege is the guarantee: neither UPDATE nor DELETE. The rows go
+    # with either note, through the foreign keys, which run as the owner.
+    op.execute(f"GRANT SELECT, INSERT ON TABLE {_T} TO mycelium_app")
+    op.execute(_SAME_WORKSPACE)
+    op.execute(
+        f"CREATE TRIGGER trg_{_T}_same_workspace BEFORE INSERT ON {_T} "
+        "FOR EACH ROW EXECUTE FUNCTION note_derivation_same_workspace()"
+    )
+    op.execute(_BACKFILL_LINKS)
+    op.execute(_BACKFILL_REVISIONS)
+    orphans = (
+        op.get_bind()
+        .execute(
+            sa.text(
+                "SELECT n.org_id, count(*) FROM notes n WHERE n.origin_model_id IS NOT NULL "
+                f"AND NOT EXISTS (SELECT 1 FROM {_T} d WHERE d.derived_note_id = n.id) "
+                "GROUP BY n.org_id ORDER BY n.org_id"
+            )
+        )
+        .all()
+    )
+    log = logging.getLogger("alembic.runtime.migration")
+    (log.warning if orphans else log.info)(
+        "0065: %d generated note(s) record no source: what they were written from "
+        "was deleted before the derivation was recorded",
+        sum(int(n) for _, n in orphans),
+    )
+    for org_id, n in orphans:
+        log.warning("0065: workspace %s: %d generated note(s) with no recorded source", org_id, n)
+    op.execute(_GENERATED_HAVE_A_SOURCE)
+    op.execute(
+        "CREATE CONSTRAINT TRIGGER trg_notes_generated_have_a_source "
+        "AFTER INSERT OR UPDATE OF origin_model_id ON notes "
+        "DEFERRABLE INITIALLY DEFERRED FOR EACH ROW "
+        "WHEN (NEW.origin_model_id IS NOT NULL) "
+        "EXECUTE FUNCTION notes_generated_have_a_source()"
+    )
+    op.create_index(
+        "ix_note_part_merged_from_note_id",
+        "note_part",
+        ["merged_from_note_id"],
+        postgresql_where=sa.text("merged_from_note_id IS NOT NULL"),
+    )
+    op.create_index(
+        "ix_note_part_trash_merged_from_note_id",
+        "note_part_trash",
+        ["merged_from_note_id"],
+        postgresql_where=sa.text("merged_from_note_id IS NOT NULL"),
+    )
+    op.execute(
+        "ALTER TABLE ingest_items DROP CONSTRAINT ck_ingest_items_ck_ingest_items_last_outcome"
+    )
+    op.execute(_LAST_OUTCOME.format(extra=", 'erased'"))
+    op.execute(_APPEND_ONLY)
+    op.execute("DROP TRIGGER trg_activity_log_append_only ON activity_log")
+    op.execute(
+        "CREATE TRIGGER trg_activity_log_append_only BEFORE DELETE OR UPDATE ON activity_log "
+        "FOR EACH ROW EXECUTE FUNCTION activity_log_append_only()"
+    )
+    op.execute(_REDACT)
+    op.execute(f"REVOKE ALL ON FUNCTION {_REDACT_SIG} FROM PUBLIC")
+    op.execute(f"GRANT EXECUTE ON FUNCTION {_REDACT_SIG} TO mycelium_app")
+
+
+_LAST_OUTCOME = (
+    "ALTER TABLE ingest_items ADD CONSTRAINT ck_ingest_items_ck_ingest_items_last_outcome CHECK ("
+    "last_outcome IN ('created', 'updated', 'unchanged', 'kept_local_edits', "
+    "'target_deleted'{extra}))"
+)
+
+# What an erased row's ``diff`` becomes (``note_erasure.REDACTED``).
+_REDACTED = '{"redacted": "gdpr_erase"}'
+
+# The trigger of the log, which refused every UPDATE. It still does, except
+# the one the function below makes: ``diff`` to the marker, every other column
+# as it was. The setting is no capability: the application holds no UPDATE on
+# the table, so only the function, which runs as the owner, reaches the branch.
+_APPEND_ONLY = f"""
+CREATE FUNCTION activity_log_append_only() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'DELETE'
+     AND coalesce(current_setting('app.allow_org_purge', true), 'off') = 'on'
+  THEN
+    RETURN OLD;
+  END IF;
+  IF TG_OP = 'UPDATE'
+     AND coalesce(current_setting('app.activity_log_redact', true), '') = 'on'
+     AND (to_jsonb(NEW) - 'diff') = (to_jsonb(OLD) - 'diff')
+     AND NEW.diff = '{_REDACTED}'::jsonb
+  THEN
+    RETURN NEW;
+  END IF;
+  RAISE EXCEPTION 'append-only table: % not allowed', TG_OP;
+END
+$$
+"""
+
+_REDACT_SIG = "activity_log_redact_erasure(uuid)"
+
+# Restricted to one erasure: the ids come from the ``gdpr_erase`` row of the
+# caller's workspace, not from the caller, and every one of them must be gone
+# already. That row keeps its ids: it holds no content, and it is the record
+# that the erasure happened.
+_REDACT = f"""
+CREATE FUNCTION activity_log_redact_erasure(p_erasure uuid) RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $fn$
+DECLARE
+  v_org uuid := NULLIF(current_setting('app.current_org', true), '')::uuid;
+  v_ids text[];
+  v_n integer;
+BEGIN
+  SELECT ARRAY(
+           SELECT jsonb_array_elements_text(coalesce(a.diff -> 'notes', '[]'::jsonb))
+           UNION
+           SELECT jsonb_array_elements_text(coalesce(a.diff -> 'parts', '[]'::jsonb))
+         )
+    INTO v_ids
+    FROM activity_log a
+   WHERE a.id = p_erasure AND a.org_id = v_org
+     AND a.entity = 'note' AND a.action = 'gdpr_erase';
+  IF v_ids IS NULL OR cardinality(v_ids) = 0 THEN
+    RAISE EXCEPTION 'no erasure % in this workspace', p_erasure
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF EXISTS (SELECT 1 FROM notes WHERE id::text = ANY(v_ids))
+     OR EXISTS (SELECT 1 FROM note_part WHERE id::text = ANY(v_ids))
+     OR EXISTS (SELECT 1 FROM note_part_trash WHERE id::text = ANY(v_ids))
+  THEN
+    RAISE EXCEPTION 'erasure % names a note or a part that still exists', p_erasure
+      USING ERRCODE = 'check_violation';
+  END IF;
+  PERFORM set_config('app.activity_log_redact', 'on', true);
+  UPDATE activity_log l
+     SET diff = '{_REDACTED}'::jsonb
+   WHERE l.org_id = v_org
+     AND l.diff IS NOT NULL
+     AND l.diff <> '{_REDACTED}'::jsonb
+     AND NOT (l.entity = 'note' AND l.action = 'gdpr_erase')
+     AND (l.entity_id::text = ANY(v_ids)
+          OR EXISTS (SELECT 1 FROM unnest(v_ids) i WHERE strpos(l.diff::text, i) > 0));
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  PERFORM set_config('app.activity_log_redact', '', true);
+  RETURN v_n;
+END
+$fn$
+"""
+
+
+# Read as the caller, so under its workspace's row-level security: a note of
+# another workspace is absent here, and the pair is refused as one.
+_SAME_WORKSPACE = """
+CREATE FUNCTION note_derivation_same_workspace() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM notes WHERE id = NEW.source_note_id AND org_id = NEW.org_id)
+     OR NOT EXISTS (SELECT 1 FROM notes WHERE id = NEW.derived_note_id AND org_id = NEW.org_id)
+  THEN
+    RAISE EXCEPTION 'a note is derived only from a note of its own workspace'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$
+"""
+
+# A deleted note is not judged: the check runs at commit, and a note created
+# and deleted in one transaction is gone by then.
+_GENERATED_HAVE_A_SOURCE = """
+CREATE FUNCTION notes_generated_have_a_source() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM notes WHERE id = NEW.id AND origin_model_id IS NOT NULL)
+     AND NOT EXISTS (SELECT 1 FROM note_derivation WHERE derived_note_id = NEW.id)
+  THEN
+    RAISE EXCEPTION 'note % was written by a model and records no source it was written from',
+      NEW.id
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NULL;
+END;
+$$
+"""
+
+_BACKFILL_LINKS = f"""
+INSERT INTO {_T} (org_id, source_note_id, derived_note_id, created_at)
+SELECT DISTINCT c.org_id, l.parent_note_id, l.child_note_id, l.created_at
+FROM note_note_link l
+JOIN notes c ON c.id = l.child_note_id
+JOIN notes p ON p.id = l.parent_note_id
+WHERE l.kind = 'hypha_of'
+  AND c.origin_model_id IS NOT NULL
+  AND p.org_id = c.org_id
+ON CONFLICT DO NOTHING
+"""
+
+_BACKFILL_REVISIONS = f"""
+INSERT INTO {_T} (org_id, source_note_id, derived_note_id, created_at)
+SELECT r.org_id, r.revises_note_id, r.id, r.created_at
+FROM notes r
+JOIN notes o ON o.id = r.revises_note_id
+WHERE o.org_id = r.org_id
+ON CONFLICT DO NOTHING
+"""
+
+
+def downgrade() -> None:
+    op.execute("SET LOCAL lock_timeout = '10s'")
+    op.execute(f"DROP FUNCTION {_REDACT_SIG}")
+    op.execute("DROP TRIGGER trg_activity_log_append_only ON activity_log")
+    op.execute(
+        "CREATE TRIGGER trg_activity_log_append_only BEFORE DELETE OR UPDATE ON activity_log "
+        "FOR EACH ROW EXECUTE FUNCTION forbid_mutation()"
+    )
+    op.execute("DROP FUNCTION activity_log_append_only()")
+    # What the code before this revision reads as "deleted, not brought back".
+    op.execute(
+        "UPDATE ingest_items SET last_outcome = 'target_deleted', "
+        """pull_state = '{"deleted": true}'::jsonb WHERE last_outcome = 'erased'"""
+    )
+    op.execute(
+        "ALTER TABLE ingest_items DROP CONSTRAINT ck_ingest_items_ck_ingest_items_last_outcome"
+    )
+    op.execute(_LAST_OUTCOME.format(extra=""))
+    op.drop_index("ix_note_part_trash_merged_from_note_id", table_name="note_part_trash")
+    op.drop_index("ix_note_part_merged_from_note_id", table_name="note_part")
+    op.execute("DROP TRIGGER trg_notes_generated_have_a_source ON notes")
+    op.execute("DROP FUNCTION notes_generated_have_a_source()")
+    op.drop_table(_T)
+    op.execute("DROP FUNCTION note_derivation_same_workspace()")

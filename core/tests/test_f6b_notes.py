@@ -31,7 +31,7 @@ from mycelium_core.i18n import MessageCode
 from mycelium_core.models.note import NoteKind, NoteStatus
 from mycelium_core.models.note_tag import NoteTag
 from mycelium_core.models.tag import Tag, TagKind
-from mycelium_core.services import billing, taxonomy
+from mycelium_core.services import billing, note_erasure, taxonomy
 from mycelium_core.services import notes as nt
 from mycelium_core.services import tasks as tasks_svc
 from mycelium_core.services.auth import signup
@@ -190,7 +190,7 @@ async def test_transcription_metered_feeds_memory_and_erases(
     # (deferred, like task search -- no inline note-level memory write),
     # so retrieval + erase run in a fresh transaction once the indexing
     # flush of the previous one has landed.
-    async with tenant_session(str(org), str(user)) as s:
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
         # Transcript is retrievable from memory within the note's project.
         hits = await memory_svc.retrieve(
             s,
@@ -202,7 +202,7 @@ async def test_transcription_metered_feeds_memory_and_erases(
         )
         assert len(hits) >= 1
         # Erase by note: cascades to the per-part search blobs.
-        erased = await nt.gdpr_erase_note(s, org_id=org, actor_id=user, note_id=note_id)
+        erased = await note_erasure.gdpr_erase_note(s, org_id=org, actor_id=user, note_id=note_id)
         assert erased.memory_blobs_deleted >= 1
         with pytest.raises(NotFoundError):
             await nt.get_note(s, org_id=org, note_id=note_id)

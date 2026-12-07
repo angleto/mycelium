@@ -43,6 +43,7 @@ from mycelium_core.outbound_http import PublicOnlyTransport
 from mycelium_core.services import ingest_connectors as connectors
 from mycelium_core.services import (
     mcp_connections,
+    note_erasure,
     note_parts,
     source_sync,
     source_takeover,
@@ -833,6 +834,53 @@ async def test_a_section_the_source_changes_after_a_takeover_is_added_as_a_part(
     _note, parts = await w.note("r1")
     assert parts[0].body == "From the zap."
     assert any("A new plan." in (p.body or "") for p in parts[1:])
+
+
+async def _erase(w: World, note_id: uuid.UUID) -> None:
+    async with tenant_session(str(w.org), str(w.user), actor_kind="human_api") as s:
+        await note_erasure.gdpr_erase_note(s, org_id=w.org, actor_id=w.user, note_id=note_id)
+
+
+async def test_an_erased_recording_is_not_pulled_again(store: FakeAttachmentStore) -> None:
+    """docs/adr/0106. Seen failing without the tombstone: the next sync found
+    the reference with no note and wrote the recording again as a new one."""
+    w = await _world()
+    w.fake.add(FakeRecording("r1", "Call", T0, 60_000, transcript=_talk(2), summary=_summary()))
+    await w.sync()
+    note, _parts = await w.note("r1")
+    await _erase(w, note.id)
+    item = await w.item("r1")
+    assert item.last_outcome == IngestOutcome.erased.value
+    assert (item.note_id, item.payload_sha256, item.response_snapshot) == (None, b"", {})
+    assert (item.pull_state, item.target_version, item.recheck_until) == (None, None, None)
+
+    w.fake.recordings["r1"] = FakeRecording(
+        "r1", "Call", T0, 60_000, transcript=_talk(2), summary=_summary("A new plan.")
+    )
+    report = await w.sync()
+    assert (report.created, report.updated, report.failed) == (0, 0, 0), report
+    assert await _org_notes(w) == 0
+    after = await w.item("r1")
+    assert (after.version, after.payload_sha256, after.pull_state) == (item.version, b"", None)
+
+
+async def test_a_takeover_does_not_bring_back_a_zapped_note_that_was_erased(
+    store: FakeAttachmentStore,
+) -> None:
+    """The zap's reference of an erased note binds the recording to a
+    tombstone of the pull connector, which then writes nothing from it."""
+    fake = FakeMcpSourceServer()
+    fake.add(FakeRecording("r1", "One", T0, 60_000, transcript=_talk(2), summary=_summary()))
+    zap_ref = f"plaud:{int(T0.timestamp())}"
+    w = await _world(fake, zapped=[zap_ref])
+    await _erase(w, w.zapped[zap_ref])
+
+    report = await w.sync()
+    assert report.takeover is not None
+    assert [b.source_id for b in report.takeover.bind] == ["r1"]
+    assert report.created == 0, report
+    assert await _org_notes(w) == 0
+    assert (await w.item("r1")).last_outcome == IngestOutcome.erased.value
 
 
 async def test_only_ones_own_live_push_connector_can_be_taken_over() -> None:

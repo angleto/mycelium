@@ -64,6 +64,9 @@ class IngestOutcome(enum.StrEnum):
     kept_local_edits = "kept_local_edits"
     #: The target was deleted in Mycelium: a re-delivery does not bring it back.
     target_deleted = "target_deleted"
+    #: The note was erased (docs/adr/0106). The reference's row stays, with
+    #: nothing of the note in it, so a re-delivery writes nothing.
+    erased = "erased"
 
 
 class IngestConnectorMode(enum.StrEnum):
@@ -287,7 +290,7 @@ class IngestItem(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base
         ),
         CheckConstraint(
             "last_outcome IN ('created', 'updated', 'unchanged', 'kept_local_edits', "
-            "'target_deleted')",
+            "'target_deleted', 'erased')",
             name="ck_ingest_items_last_outcome",
         ),
         CheckConstraint("length(external_ref) >= 1", name="ck_ingest_items_external_ref_len"),

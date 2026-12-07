@@ -34,6 +34,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
+from tests_helpers import written_by_a_model
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.errors import ConflictError, DomainError, NotFoundError
@@ -60,7 +61,7 @@ async def _proposed(s: Any, org: uuid.UUID, user: uuid.UUID) -> Note:
     note = await nt.create_note(
         s, org_id=org, actor_id=user, kind=NoteKind.text, title="p", text="a proposed body"
     )
-    note.origin_model_id = "m"
+    await written_by_a_model(s, org_id=org, actor_id=user, note=note, model="m")
     note.review_state = "proposed"
     await s.flush()
     return note

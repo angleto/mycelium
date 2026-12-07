@@ -2841,8 +2841,24 @@ class CommandIn(BaseModel):
 
 
 class NoteEraseOut(BaseModel):
+    """What the erasure removed, by kind (docs/adr/0106)."""
+
     audio_ref: str | None
     memory_blobs_deleted: int
+    #: The note named, then the notes written from it, directly or not.
+    note_ids: list[uuid.UUID]
+    #: Every part that went, the notes' own and those merged out of them.
+    part_ids: list[uuid.UUID]
+    memory_blob_ids: list[uuid.UUID]
+    attachment_ids: list[uuid.UUID]
+    kg_fact_ids: list[uuid.UUID]
+    #: Notes that stay, without the parts merged into them from an erased
+    #: note and without what was generated from them.
+    host_note_ids: list[uuid.UUID]
+    #: Connector references the note came from, kept as tombstones so a
+    #: re-delivery does not bring it back.
+    ingest_item_ids: list[uuid.UUID]
+    activity_rows_redacted: int
 
 
 class AttachmentOut(BaseModel):

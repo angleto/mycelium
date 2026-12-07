@@ -33,6 +33,11 @@ recording as missing its audio (a zap never carried it), and the first time it
 reads it, it takes what the source has as the baseline: it writes no part over
 the delivered text, adds the audio and the type tag, and from then on adds a
 section the source changes as a part, like for any recording.
+
+An item whose note was erased (``erased``, docs/adr/0106) is bound too, to a
+tombstone of the pull connector: the recording is known, and the sync writes
+nothing from it. Without it, the erased note would come back as a new one the
+first time the pull connector listed its recording.
 """
 
 from __future__ import annotations
@@ -42,7 +47,7 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.config import get_settings
@@ -104,7 +109,8 @@ def readings(raw: str, tz: datetime.tzinfo) -> list[datetime.datetime]:
 class Binding:
     external_ref: str
     source_id: str
-    note_id: uuid.UUID
+    #: None for an erased delivery: the recording is bound to a tombstone.
+    note_id: uuid.UUID | None
 
 
 @dataclass
@@ -119,7 +125,7 @@ class Plan:
 
 
 def plan(
-    delivered: Sequence[tuple[str, uuid.UUID]],
+    delivered: Sequence[tuple[str, uuid.UUID | None]],
     refs: Sequence[RecordingRef],
     *,
     prefix: str,
@@ -133,7 +139,7 @@ def plan(
     out = Plan()
     taken: set[str] = set(known_source_ids)
     for external_ref, note_id in delivered:
-        if note_id in bound_notes:
+        if note_id is not None and note_id in bound_notes:
             out.already.append(external_ref)
             continue
         times = readings(external_ref[len(prefix) :], tz)
@@ -182,12 +188,14 @@ async def bind_delivered(
                 .where(
                     IngestItem.connector_id == replaced,
                     IngestItem.external_ref.startswith(prefix),
-                    IngestItem.note_id.is_not(None),
+                    or_(
+                        IngestItem.note_id.is_not(None),
+                        IngestItem.last_outcome == IngestOutcome.erased.value,
+                    ),
                 )
                 .order_by(IngestItem.external_ref)
             )
         ).tuples()
-        if note_id is not None
     ]
     if not delivered:
         return Plan()
@@ -216,6 +224,19 @@ async def bind_delivered(
         days=get_settings().source_sync_recheck_days
     )
     for b in out.bind:
+        if b.note_id is None:
+            session.add(
+                IngestItem(
+                    org_id=connector.org_id,
+                    connector_id=connector.id,
+                    external_ref=b.source_id,
+                    kind=IngestKind.note.value,
+                    payload_sha256=b"",
+                    last_outcome=IngestOutcome.erased.value,
+                    response_snapshot={},
+                )
+            )
+            continue
         session.add(
             IngestItem(
                 org_id=connector.org_id,

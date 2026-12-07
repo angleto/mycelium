@@ -970,6 +970,9 @@ async def hard_delete_soft_deleted(
                         SELECT 1 FROM note_note_link l
                         WHERE l.parent_note_id = n.id AND l.kind = 'hypha_of'
                       )
+                      AND NOT EXISTS (
+                        SELECT 1 FROM note_derivation d WHERE d.source_note_id = n.id
+                      )
                     FOR UPDATE OF n
                     """
                 ),

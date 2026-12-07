@@ -97,6 +97,7 @@ from mycelium_core.services import attachments as att_svc
 from mycelium_core.services import capability_tokens as capability_tokens_svc
 from mycelium_core.services import decomposition as decomposition_svc
 from mycelium_core.services import entity_revisions as rev_svc
+from mycelium_core.services import note_erasure as erasure_svc
 from mycelium_core.services import note_links as note_links_svc
 from mycelium_core.services import note_parts as parts_svc
 from mycelium_core.services import notes as svc
@@ -1340,7 +1341,7 @@ async def erase(
     note_id: uuid.UUID,
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
 ) -> NoteEraseOut:
-    res = await svc.gdpr_erase_note(
+    res = await erasure_svc.gdpr_erase_note(
         ctx.session,
         org_id=ctx.org_id,
         actor_id=ctx.user_id,
@@ -1349,6 +1350,14 @@ async def erase(
     return NoteEraseOut(
         audio_ref=res.audio_ref,
         memory_blobs_deleted=res.memory_blobs_deleted,
+        note_ids=list(res.note_ids),
+        part_ids=list(res.part_ids),
+        memory_blob_ids=list(res.memory_blob_ids),
+        attachment_ids=list(res.attachment_ids),
+        kg_fact_ids=list(res.kg_fact_ids),
+        host_note_ids=list(res.host_note_ids),
+        ingest_item_ids=list(res.ingest_item_ids),
+        activity_rows_redacted=res.activity_rows_redacted,
     )
 
 

@@ -1244,6 +1244,49 @@ async def erase_blobs_for_sources(
     return deleted
 
 
+async def erase_blobs_citing(
+    session: AsyncSession,
+    *,
+    sources: Sequence[tuple[str, str]],
+) -> list[uuid.UUID]:
+    """Delete every blob that names any of these ``(source_kind, source_id)``
+    pairs among its provenance, whatever else it names. Returns their ids.
+
+    The erasure of a note (docs/adr/0106) and not the other deletes: a blob
+    citing an erased note was written from it, and a second source does not
+    make the erased text any less present in it (a consolidated concept
+    carries its members' text; an agent's memory citing two notes carries
+    both). :func:`erase_blobs_for_sources` keeps such a blob, which is right
+    for a person emptying the bin and wrong for an erasure. Internal
+    primitive: no RBAC and no audit. The caller runs it outside the
+    request's project perimeter (``db.index_maintenance_scope``), since a
+    blob takes the project of what it was written from."""
+    pairs = sorted({(k, s) for k, s in sources})
+    if not pairs:
+        return []
+    citing: set[uuid.UUID] = set()
+    for i in range(0, len(pairs), _ERASE_CHUNK):
+        chunk = pairs[i : i + _ERASE_CHUNK]
+        citing.update(
+            (
+                await session.execute(
+                    select(BlobSource.blob_id).where(
+                        tuple_(BlobSource.source_kind, BlobSource.source_id).in_(chunk)
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+    ids = sorted(citing, key=str)
+    for i in range(0, len(ids), _ERASE_CHUNK):
+        await session.execute(
+            delete(MemoryBlob).where(MemoryBlob.id.in_(ids[i : i + _ERASE_CHUNK]))
+        )
+    await session.flush()
+    return ids
+
+
 async def gdpr_erase(
     session: AsyncSession,
     *,

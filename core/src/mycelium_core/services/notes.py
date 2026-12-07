@@ -59,7 +59,6 @@ from mycelium_core.services import (
     text_patch,
 )
 from mycelium_core.services import entity_revisions as _revisions
-from mycelium_core.services import memory as memory_svc
 from mycelium_core.services import note_links as note_links_svc
 from mycelium_core.services.note_effective import effective_note_clause, note_is_effective
 from mycelium_core.services.rbac import require_role
@@ -80,12 +79,6 @@ class ParsedCommand:
     action: str  # create_note | start_conversation
     project_name: str | None
     raw: str
-
-
-@dataclass(frozen=True)
-class NoteErasure:
-    audio_ref: str | None
-    memory_blobs_deleted: int
 
 
 _CREATE_NOTE = re.compile(r"\b(create|crea|new|nuova|nuovo)\b.*\b(note|nota)\b", re.I)
@@ -2166,81 +2159,3 @@ async def synthesize(
         basis=CostBasis.local,
     )
     return {"audio_ref": res.audio_ref, "model_id": res.model_id}
-
-
-async def gdpr_erase_note(
-    session: AsyncSession,
-    *,
-    org_id: uuid.UUID,
-    actor_id: uuid.UUID,
-    note_id: uuid.UUID,
-) -> NoteErasure:
-    """Cascade: memory blobs (by note provenance) + note + turns. The
-    S3 audio_ref is returned for the caller/worker to delete.
-
-    Two provenance shapes are erased: the legacy note-level blob
-    (``source_kind='note'``, written by older transcribes) and the
-    per-part search blobs (``source_kind='note_part'``) that the note
-    search index (services.note_search) now writes for every part. Both
-    must go so an erase leaves no embedding behind.
-
-    Trashed parts (``note_part_trash``, migration 0089) hold bodies too;
-    they go with the note row via the FK CASCADE, and their blobs were
-    already dropped when they were trashed -- so an erase leaves nothing
-    of them behind either."""
-    from mycelium_core.models.note_part import NotePart
-
-    await require_role(session, org_id, actor_id, Role.member)
-    note = await get_note(session, org_id=org_id, note_id=note_id)
-    # Erasure is the most irreversible write there is, so it gets the
-    # same rule rather than an exemption: a danger-scoped tool must not
-    # be a way around a gate that the ordinary ones respect.
-    await _assert_writable_by_this_credential(session, note)
-    audio_ref = note.audio_ref
-    part_ids = (
-        (await session.execute(select(NotePart.id).where(NotePart.note_id == note_id)))
-        .scalars()
-        .all()
-    )
-    blobs_deleted = await memory_svc.gdpr_erase(
-        session,
-        org_id=org_id,
-        actor_id=actor_id,
-        source_kind="note",
-        source_id=str(note_id),
-    )
-    for pid in part_ids:
-        blobs_deleted += await memory_svc.gdpr_erase(
-            session,
-            org_id=org_id,
-            actor_id=actor_id,
-            source_kind="note_part",
-            source_id=str(pid),
-        )
-    # Erase any knowledge-graph facts extracted from this note BEFORE the note
-    # row goes (the FK is ON DELETE SET NULL, which would otherwise sever the
-    # provenance handle and strand the facts). GDPR right-to-erasure overrides
-    # invalidate-not-delete -- this is the only sanctioned KG hard-delete.
-    from mycelium_core.services import kg as kg_svc
-
-    await kg_svc.erase_by_source(session, org_id=org_id, actor_id=actor_id, source_note_id=note_id)
-    # The recovery history holds FULL COPIES of the body (``transcript``,
-    # plus the per-part ``parts`` since migration 0089), and it is NOT
-    # reached by a foreign key -- ``entity_revision`` is polymorphic on
-    # ``(entity_kind, entity_id)``. What clears it is the AFTER DELETE
-    # trigger ``trg_note_revision_cascade`` (migration 0006), which fires
-    # on the row delete below. No explicit sweep here: a second delete
-    # would be dead code whose only effect is to suggest the trigger
-    # cannot be relied on.
-    await session.delete(note)
-    await session.flush()
-    await audit.log(
-        session,
-        org_id=org_id,
-        actor_id=actor_id,
-        entity="note",
-        entity_id=note_id,
-        action="gdpr_erase",
-        diff={"memory_blobs": str(blobs_deleted)},
-    )
-    return NoteErasure(audio_ref=audio_ref, memory_blobs_deleted=blobs_deleted)

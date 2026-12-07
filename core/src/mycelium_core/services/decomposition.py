@@ -40,6 +40,7 @@ from mycelium_core.models.identity import Identity
 from mycelium_core.models.membership import Role
 from mycelium_core.models.note import Note, NoteKind
 from mycelium_core.models.note_link import NoteNoteLink
+from mycelium_core.services import note_derivation
 from mycelium_core.services import notes as notes_svc
 from mycelium_core.services.llm_resolver import resolve_llm
 from mycelium_core.services.note_effective import DECLINED
@@ -221,6 +222,9 @@ async def distill_note(
             created=False,
             review_state=existing_row[1],
         )
+    # Held before the body is read, so an erasure of the source and this
+    # generation are serialized (services.note_derivation).
+    await note_derivation.hold_sources(session, note_ids=[source.id])
     body = await notes_svc.get_body(session, note_id=note_id)
     if not body or not body.strip():
         raise DomainError(MessageCode.DOMAIN_ERROR)
@@ -321,7 +325,9 @@ async def distill_note(
             created_by=identity_id,
         )
     )
-    await session.flush()
+    await note_derivation.record(
+        session, org_id=org_id, derived_note_id=distilled.id, source_note_ids=[source.id]
+    )
     return DistillationResult(
         distilled_note_id=distilled.id, model_id=model_id, created=True, review_state=_BORN
     )
@@ -420,6 +426,7 @@ async def _synthesise_humus(
     existing = await _existing_humus(session, org_id=org_id, kind=kind, signature=signature)
     if existing is not None:
         return HumusResult(note_id=existing, model_id="cached", created=False)
+    await note_derivation.hold_sources(session, note_ids=[src.id for src in sources])
     body = await _assemble_bodies(session, sources)
     if not body.strip():
         raise DomainError(MessageCode.DOMAIN_ERROR)
@@ -471,7 +478,12 @@ async def _synthesise_humus(
                 created_by=identity_id,
             )
         )
-    await session.flush()
+    await note_derivation.record(
+        session,
+        org_id=org_id,
+        derived_note_id=note.id,
+        source_note_ids=[src.id for src in sources],
+    )
     return HumusResult(note_id=note.id, model_id=model_id, created=True)
 
 

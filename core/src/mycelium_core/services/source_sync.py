@@ -429,7 +429,7 @@ async def _sync(
                 )
             if outcome is IngestOutcome.created:
                 report.created += 1
-            elif outcome is IngestOutcome.unchanged:
+            elif outcome in (IngestOutcome.unchanged, IngestOutcome.erased):
                 report.unchanged += 1
             else:
                 report.updated += 1
@@ -629,6 +629,10 @@ async def apply_recording(
             .with_for_update()
         )
     ).scalar_one()
+    if item.last_outcome == IngestOutcome.erased.value:
+        # A tombstone (docs/adr/0106): the note was erased, and the row keeps
+        # nothing of it, not even the fingerprints of what arrives now.
+        return IngestOutcome.erased
     state: dict[str, Any] = dict(item.pull_state or {})
 
     if item.note_id is None and not state.get("deleted"):

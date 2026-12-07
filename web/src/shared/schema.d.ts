@@ -8484,7 +8484,9 @@ export interface paths {
          *     ``outcome`` says which happened: ``created``, ``updated``, ``unchanged``
          *     (the same payload again: the first answer is replayed), ``kept_local_edits``
          *     (someone edited it in Mycelium since: their edit stays) or
-         *     ``target_deleted`` (it was deleted in Mycelium and is not brought back).
+         *     ``target_deleted`` (it was deleted in Mycelium and is not brought back) or
+         *     ``erased`` (a person erased it: nothing is written, and nothing of this
+         *     payload is kept).
          */
         post: operations["deliver_api_v1_ingest_post"];
         delete?: never;
@@ -14314,7 +14316,7 @@ export interface components {
          * @description What the last delivery of a reference did.
          * @enum {string}
          */
-        IngestOutcome: "created" | "updated" | "unchanged" | "kept_local_edits" | "target_deleted";
+        IngestOutcome: "created" | "updated" | "unchanged" | "kept_local_edits" | "target_deleted" | "erased";
         /**
          * IngestPullConnectorCreateIn
          * @description Create a connector that reads from an external source the person
@@ -15983,12 +15985,31 @@ export interface components {
             /** Extra Tag Ids */
             extra_tag_ids?: string[];
         };
-        /** NoteEraseOut */
+        /**
+         * NoteEraseOut
+         * @description What the erasure removed, by kind (docs/adr/0106).
+         */
         NoteEraseOut: {
             /** Audio Ref */
             audio_ref: string | null;
             /** Memory Blobs Deleted */
             memory_blobs_deleted: number;
+            /** Note Ids */
+            note_ids: string[];
+            /** Part Ids */
+            part_ids: string[];
+            /** Memory Blob Ids */
+            memory_blob_ids: string[];
+            /** Attachment Ids */
+            attachment_ids: string[];
+            /** Kg Fact Ids */
+            kg_fact_ids: string[];
+            /** Host Note Ids */
+            host_note_ids: string[];
+            /** Ingest Item Ids */
+            ingest_item_ids: string[];
+            /** Activity Rows Redacted */
+            activity_rows_redacted: number;
         };
         /**
          * NoteHistoryEventOut

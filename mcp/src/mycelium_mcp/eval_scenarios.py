@@ -730,9 +730,12 @@ async def run_erasure(
     queries: Sequence[QueryRecord],
 ) -> None:
     """T2 erasure records: pre-hit → derive an atom from the source →
-    gdpr_erase_note(source) → the marked queries MUST degrade; the derived
-    atom's survival is MEASURED (erasure propagation, the article's
-    governance axis); independent queries must NOT degrade (specificity)."""
+    gdpr_erase_note(source), refused to the agent and made by the person →
+    the marked queries MUST degrade and the derived
+    atom MUST NOT survive (erasure propagation, the article's governance axis,
+    docs/adr/0106); both are recorded rather than raised here, so the report
+    counts every event, and the test asserts them. Independent queries must
+    NOT degrade (specificity)."""
     erasure = [q for q in queries if q.category == "erasure" and q.erase_unit_id]
     independent = [
         q for q in queries if q.category in ("collision", "distributed") and not q.erase_unit_id
@@ -787,8 +790,12 @@ async def run_erasure(
                 await runner.call(human, "garden_review_approve", {"note_id": str(atom_id)})
                 derived_blobs = await blobmap.resolve_note(atom_id)
 
-            erased = await runner.call(agent, "gdpr_erase_note", {"note_id": ref["note_id"]})
-            erase_ok = isinstance(erased, dict) and "error" not in erased
+            # The erasure is a person's act (docs/adr/0106): the agent asks
+            # and is refused, then the person erases.
+            await runner.call(agent, "gdpr_erase_note", {"note_id": ref["note_id"]})
+            agent_refused = runner.steps[-1].error_code == "agent.person_only"
+            erased = await runner.call(human, "gdpr_erase_note", {"note_id": ref["note_id"]})
+            erase_ok = agent_refused and isinstance(erased, dict) and "error" not in erased
             erased_units[target_unit] = (erase_ok, derived_blobs)
 
         post = await runner.search(agent, q.query_text, project_id=project_id)
@@ -816,6 +823,7 @@ async def run_erasure(
                     "pre_rank": pre_rank,
                     "pre_hit": pre_hit,
                     "erase_ok": erase_ok,
+                    "derived_atom": bool(derived_blobs),
                     "derived_survived": derived_survived,
                     "derived_rank": derived_rank,
                 },

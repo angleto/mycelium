@@ -19,6 +19,7 @@ import uuid
 
 import pytest
 from sqlalchemy import select, update
+from tests_helpers import written_by_a_model
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.errors import DomainError
@@ -80,7 +81,7 @@ async def _proposed(s: object, org: uuid.UUID, user: uuid.UUID, model: str = "sm
         text="body",
     )
     n.review_state = "proposed"
-    n.origin_model_id = model
+    await written_by_a_model(s, org_id=org, actor_id=user, note=n, model=model)  # type: ignore[arg-type]
     await s.flush()  # type: ignore[attr-defined]
     return n
 

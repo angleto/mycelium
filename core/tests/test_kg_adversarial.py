@@ -30,7 +30,11 @@ from mycelium_core.db import admin_session, tenant_session  # noqa: E402
 from mycelium_core.errors import DomainError  # noqa: E402
 from mycelium_core.models.kg import KgEdge, KgEntity  # noqa: E402
 from mycelium_core.models.note import NoteKind  # noqa: E402
-from mycelium_core.services import auth, kg  # noqa: E402
+from mycelium_core.services import (  # noqa: E402
+    auth,
+    kg,
+    note_erasure,
+)
 from mycelium_core.services import notes as nt  # noqa: E402
 from mycelium_core.services.auth import signup  # noqa: E402
 
@@ -241,7 +245,7 @@ async def test_erase_by_source_hard_deletes_facts_and_prunes_orphans() -> None:
 
 async def test_gdpr_erase_note_cascades_to_kg() -> None:
     org, user = await _org()
-    async with tenant_session(str(org), str(user)) as s:
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
         note = await nt.create_note(
             s, org_id=org, actor_id=user, kind=NoteKind.text, title="n", text="body"
         )
@@ -255,7 +259,7 @@ async def test_gdpr_erase_note_cascades_to_kg() -> None:
             object_id=b.id,
             source_note_id=note.id,
         )
-        await nt.gdpr_erase_note(s, org_id=org, actor_id=user, note_id=note.id)
+        await note_erasure.gdpr_erase_note(s, org_id=org, actor_id=user, note_id=note.id)
         remaining = (
             await s.execute(select(func.count()).select_from(KgEdge).where(KgEdge.org_id == org))
         ).scalar_one()
@@ -553,14 +557,14 @@ async def test_gdpr_erase_removes_edge_less_entity_via_provenance() -> None:
     """An entity with a provenance link and no kg_edge (made before ADR-0071,
     or whose facts are gone) is still reached by GDPR note-erase."""
     org, user = await _org()
-    async with tenant_session(str(org), str(user)) as s:
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
         note = await nt.create_note(
             s, org_id=org, actor_id=user, kind=NoteKind.text, title="t", text="Solo."
         )
         solo = await kg.ensure_entity(s, org_id=org, name="Solo", entity_type="person")
         await kg._link_entity_source(s, org_id=org, entity_id=solo.id, source_note_id=note.id)
         assert await _n_entities(s, org) == 1
-        await nt.gdpr_erase_note(s, org_id=org, actor_id=user, note_id=note.id)
+        await note_erasure.gdpr_erase_note(s, org_id=org, actor_id=user, note_id=note.id)
         assert await _n_entities(s, org) == 0  # the edge-less PII entity is gone
 
 
@@ -584,7 +588,7 @@ async def test_gdpr_erase_keeps_entity_shared_by_another_note() -> None:
             "relations": [{"subject": "Tina", "predicate": "knows", "object": "Bob"}],
         }
     )
-    async with tenant_session(str(org), str(user)) as s:
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
         note_a = await nt.create_note(
             s, org_id=org, actor_id=user, kind=NoteKind.text, title="A", text="Tina at Acme."
         )
@@ -599,7 +603,7 @@ async def test_gdpr_erase_keeps_entity_shared_by_another_note() -> None:
         )
         assert await _n_entities(s, org) == 3  # Tina, Acme, Bob
         # Erase note A: Acme (only A) goes; Tina (also in B) stays; Bob untouched.
-        await nt.gdpr_erase_note(s, org_id=org, actor_id=user, note_id=note_a.id)
+        await note_erasure.gdpr_erase_note(s, org_id=org, actor_id=user, note_id=note_a.id)
         names = {
             e.name
             for e in (await s.execute(select(KgEntity).where(KgEntity.org_id == org)))
@@ -608,5 +612,5 @@ async def test_gdpr_erase_keeps_entity_shared_by_another_note() -> None:
         }
         assert names == {"Tina", "Bob"}  # Acme erased, Tina retained via note B
         # Erase note B too: Tina + Bob now have no provenance left -> gone.
-        await nt.gdpr_erase_note(s, org_id=org, actor_id=user, note_id=note_b.id)
+        await note_erasure.gdpr_erase_note(s, org_id=org, actor_id=user, note_id=note_b.id)
         assert await _n_entities(s, org) == 0

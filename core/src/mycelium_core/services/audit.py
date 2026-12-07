@@ -1,6 +1,9 @@
 """Append-only activity log helper (docs/adr/0002).
 
-Insert-only; never update/delete (DB trigger enforces it). Reads
+Insert-only; never update/delete (DB trigger enforces it). The one
+exception is the erasure of a note, which replaces the ``diff`` of the
+rows about it with a marker through ``activity_log_redact_erasure``
+(migration 0065, docs/adr/0106). Reads
 ``actor_kind`` and ``actor_subject_id`` from the session GUCs set by
 ``db.tenant_session`` / ``db.admin_session`` / ``db.with_actor`` and
 persists them on each row. The 121 call sites do not need to know
@@ -28,7 +31,8 @@ async def log(
     entity_id: uuid.UUID | None,
     action: str,
     diff: Mapping[str, Any] | None = None,
-) -> None:
+) -> uuid.UUID:
+    """Append a row and return its id."""
     row = (
         await session.execute(
             text(
@@ -44,8 +48,10 @@ async def log(
         actor_subject_id = uuid.UUID(actor_subject_raw) if actor_subject_raw else None
     except ValueError:
         actor_subject_id = None
+    row_id = uuid.uuid4()
     session.add(
         ActivityLog(
+            id=row_id,
             org_id=org_id,
             actor_id=actor_id,
             actor_kind=actor_kind,
@@ -57,3 +63,4 @@ async def log(
         )
     )
     await session.flush()
+    return row_id

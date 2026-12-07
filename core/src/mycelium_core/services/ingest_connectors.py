@@ -889,6 +889,18 @@ async def deliver(
             existing=item.kind,
             kind=delivery.kind.value,
         )
+    if item.last_outcome == IngestOutcome.erased.value:
+        # A tombstone (docs/adr/0106): the note was erased, and the row keeps
+        # nothing of it. Nothing is written back, not even this payload's
+        # fingerprint.
+        return DeliveryResult(
+            item_id=item.id,
+            kind=delivery.kind,
+            external_ref=delivery.external_ref,
+            target_id=None,
+            outcome=IngestOutcome.erased,
+            project_tag_id=None,
+        )
     if item.payload_sha256 == digest and item.response_snapshot:
         replayed = DeliveryResult.from_snapshot(item.response_snapshot)
         return replace(replayed, outcome=IngestOutcome.unchanged)
