@@ -156,6 +156,54 @@ async def test_a_model_does_not_end_its_own_escalation(_embedder: None, how: str
 # ----- 2. a decision of its round, revocable ----------------------------------
 
 
+async def test_a_reopen_racing_a_decision_does_not_hand_it_the_new_round(
+    _embedder: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ADR-0102: "A decision is about the round each task was in when the
+    person decided". The service reads the round, then the trigger reads it
+    again and overrides whatever the insert names. A reopen that commits in
+    between moves the decision onto the new round, the work the person had
+    not seen when deciding, and a model then drops that work citing it. A
+    decision whose round changed under it should be refused, not moved."""
+    from mycelium_core.services import person_decisions as pd_mod
+
+    o = await _org()
+    task_id = await o.task()
+    await o.move(PERSON, task_id, "working")
+    await o.move(PERSON, task_id, "closed")
+    real = pd_mod.workers_svc.caller_identity
+
+    done: list[bool] = []
+
+    async def reopen_then(*a: object, **k: object) -> object:
+        if not done:
+            done.append(True)
+            monkeypatch.setattr(pd_mod.workers_svc, "caller_identity", real)
+            await o.move(PERSON, task_id, "working")  # another transaction, committed
+        return await real(*a, **k)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(pd_mod.workers_svc, "caller_identity", reopen_then)
+    refused = False
+    try:
+        decision = await _decide(o, PERSON, [task_id])
+    except (DomainError, ConflictError, DBAPIError):
+        refused = True
+    monkeypatch.setattr(pd_mod.workers_svc, "caller_identity", real)
+    if refused:
+        return
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        recorded, now = (
+            await s.execute(
+                text(
+                    "SELECT d.work_round, t.work_round FROM person_decision_tasks d "
+                    "JOIN tasks t ON t.id = d.task_id WHERE d.decision_id = :d"
+                ),
+                {"d": decision},
+            )
+        ).one()
+    assert recorded == 0, f"decided while the task was in round 0, recorded {recorded}, now {now}"
+
+
 async def test_a_revocation_racing_a_close_leaves_one_order(_embedder: None) -> None:
     """A person revokes the decision while a checker closes citing it. Either
     the close happened first (closed, decision revoked after) or the
