@@ -1,0 +1,38 @@
+name: commit intent
+
+# The intent check of CI, on every push to a branch and on nothing else.
+# CI proper runs on demand (see ci.yml), so without this a commit that
+# bypassed the local hook would be found only when a release is cut, after
+# it is on a pushed branch, when the only fix left is a history rewrite.
+# This job reads messages and builds nothing, so it costs seconds.
+#
+# The range is what the push added (`before..after`). A new branch has an
+# all-zero `before`, and then the range is the work since the last tag
+# reachable from the pushed commit's parent. Either way the floor is 2.6.4,
+# the first tag that contains every commit written before the hook existed.
+on:
+  push:
+    branches: ["**"]
+
+jobs:
+  commit-intent:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: every commit this push added states its intent
+        run: |
+          floor=2.6.4
+          base='${{ github.event.before }}'
+          if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            base=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "$floor")
+          fi
+          if ! git merge-base --is-ancestor "$floor" "$base"; then
+            base=$floor
+          fi
+          if [ -z "$(git rev-list --no-merges "$base..HEAD")" ]; then
+            echo "this push added no commit other than merges after $base: nothing to read"
+            exit 0
+          fi
+          python3 scripts/commit_intent.py --range "$base..HEAD"
