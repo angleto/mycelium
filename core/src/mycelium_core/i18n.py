@@ -995,10 +995,10 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "done (decision_id; task_decisions lists them). The person can close it directly"
         ),
         MessageCode.TASK_CLOSE_NEEDS_PERSON: (
-            "Only a person can close, delete or archive this task: a model the server could "
-            "not attribute to anyone worked on it in this round, so no model can be shown "
-            "not to be its author. Write what you measured on the task and leave it in the "
-            "checking station; it is on the person's list of tasks waiting for them"
+            "Only a person can close, reopen, delete or archive this task: a model the server "
+            "could not attribute to anyone worked on it in this round, so no model can be shown "
+            "not to be its author. Write what you measured on the task and leave it where it "
+            "is; it is on the person's list of tasks waiting for them"
         ),
         MessageCode.TASK_CLOSE_VERIFIER_IS_PERSON: (
             "A person is this task's verifier: they asked to check it themselves, so an "
@@ -1009,8 +1009,9 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "What this close names could not be verified ({reason}). A duplicate is "
             "another live task of this workspace, not itself closed as anything but "
             "done; a decision is one a person recorded in this workspace (task_decide), "
-            "of the kind the state asks, listing this task; and each is named only where "
-            "the state asks for it"
+            "of the kind the state asks, not revoked, listing this task in the round it "
+            "is in now (a reopen ends what an earlier decision covers); and each is named "
+            "only where the state asks for it"
         ),
         MessageCode.TASK_CHECK_REPORT_INVALID: (
             "This move cannot carry what it reports ({reason}). not_a_check: a check "
@@ -1046,7 +1047,8 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "This decision cannot be recorded as asked ({reason}). reason_missing: say why. "
             "reason_too_long: at most 8000 characters. no_tasks: name at least one task. "
             "too_many_tasks: at most 200 per decision. task_not_found: every task is a "
-            "live task of this workspace"
+            "live task of this workspace. decision_not_found: no such decision in this "
+            "workspace. already_revoked: a decision is revoked once"
         ),
         MessageCode.TASK_ESCALATION_PERSON_ONLY: (
             "Only a person resolves an escalation or sets a task's budget: the escalation "

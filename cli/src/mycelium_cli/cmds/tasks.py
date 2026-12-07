@@ -1192,7 +1192,7 @@ def escalation(task_id: str = typer.Argument(..., autocompletion=complete_task_i
         f"send-backs {st['failures']} of {st['threshold']}"
     )
     if st.get("round_is_a_persons"):
-        out().print("  in a checking station in a round only a person may close")
+        out().print("  in a round only a person may close")
     budget, spent = st["budget"], st["spent"]
     for key in ("tokens", "credits", "seconds"):
         if budget.get(key) is not None:
@@ -1207,11 +1207,18 @@ def escalation(task_id: str = typer.Argument(..., autocompletion=complete_task_i
 @app.command()
 def waiting(
     limit: int = typer.Option(100, "--limit", min=1, max=500, help="At most this many."),
+    cursor: str | None = typer.Option(
+        None, "--cursor", help="The next page: the cursor the previous one printed."
+    ),
 ) -> None:
-    """Every task waiting for a person: an escalation open on it, or a round
-    in a checking station only a person may close."""
+    """Every task waiting for a person, oldest first: an escalation open on
+    it, or a round only a person may close (in any state but one that
+    closes the work)."""
+    params: dict[str, Any] = {"limit": limit}
+    if cursor is not None:
+        params["cursor"] = cursor
     with client() as c:
-        got = get_json(c.get("/tasks/waiting-for-person", params={"limit": limit}))
+        got = get_json(c.get("/tasks/waiting-for-person", params=params))
     if json_mode():
         emit_json(got)
         return
@@ -1225,6 +1232,9 @@ def waiting(
         archived = " (archived)" if t["is_archived"] else ""
         out().print(f"{short_id(t['task_id'])}  {_truncate(t['title'], 60)}{archived}")
         out().print(f"    {', '.join(why)}")
+    info(f"{len(got['tasks'])} of {got['total']} waiting.")
+    if got.get("next_cursor"):
+        info(f"more: mycelium task waiting --cursor {got['next_cursor']}")
 
 
 @app.command()
@@ -1262,8 +1272,22 @@ def decisions(task_id: str = typer.Argument(..., autocompletion=complete_task_id
         info("no decision recorded about this task.")
         return
     for d in got["decisions"]:
-        out().print(f"{d['created_at'][:16]}  {d['kind']:<8} {d['id']}")
+        revoked = f"  revoked {d['revoked_at'][:16]}" if d.get("revoked_at") else ""
+        out().print(f"{d['created_at'][:16]}  {d['kind']:<8} {d['id']}{revoked}")
         out().print(f"    {d['reason']}")
+
+
+@app.command("revoke-decision")
+def revoke_decision(decision_id: str = typer.Argument(..., help="The decision's id.")) -> None:
+    """Withdraw a decision: from now on no agent closes a task citing it.
+    Once, and not undone. A person's act: from an unlocked terminal
+    (mycelium auth unlock), not with an agent token."""
+    with client() as c:
+        got = get_json(c.post("/tasks/decisions/revoke", json={"decision_id": decision_id}))
+    if json_mode():
+        emit_json(got)
+        return
+    success(f"decision {got['id']} revoked.")
 
 
 @app.command()

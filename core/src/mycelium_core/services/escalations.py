@@ -40,7 +40,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, NoReturn
 
-from sqlalchemy import ColumnElement, and_, exists, func, or_, select
+from sqlalchemy import ColumnElement, and_, exists, func, literal, or_, select, tuple_
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -483,39 +483,57 @@ async def after_spend(
     )
 
 
-async def waiting_for_a_person(
-    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, limit: int = 200
-) -> list[tuple[Task, list[str], bool]]:
-    """Every task of the workspace that waits for a person: one with an open
-    escalation, and one sitting in a checking station in a round only a
-    person may close (``task_leases.round_needs_person``: a model whose
-    principal nobody named worked in it, so no model closes it). The second
-    is read from the moves at every call, never stored, so no move, edit of
-    the workflow, delete or restore can leave it out of step (eighth
-    verification of task f17b0650). Archived tasks are listed: an archived
-    task still waits. Deleted ones are not, and a model cannot delete or
-    archive a task in such a round (the trigger of migration 0062).
-
-    Returns each task with the reasons open, newest first, and whether its
-    round is a person's to close."""
+def _persons_round() -> Any:
+    """A round only a person may close, on a task in a state that does not
+    close the work: in such a round only a person reaches one (no model
+    closes it), so a task a person closed waits for nobody. Any other state
+    counts, a checking station or not: a checker that sends the work back
+    leaves the round as it was (ninth verification of task f17b0650)."""
     from mycelium_core.models.workflow import WorkflowState
     from mycelium_core.services import task_leases as leases_svc
 
+    return and_(WorkflowState.closes_work.is_(False), leases_svc.round_needs_person())
+
+
+def _waits_for_a_person(org_id: uuid.UUID) -> list[Any]:
+    return [Task.org_id == org_id, Task.deleted_at.is_(None), or_(waiting(), _persons_round())]
+
+
+async def waiting_for_a_person(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    limit: int = 100,
+    after: tuple[dt.datetime, uuid.UUID] | None = None,
+) -> list[tuple[Task, list[str], bool]]:
+    """Every task of the workspace that waits for a person: one with an open
+    escalation, and one in a round only a person may close
+    (``task_leases.round_needs_person``: a model whose principal nobody
+    named worked in it, so no model closes it), in any state but one that
+    closes the work. The second is read from the moves at every call, never
+    stored, so no move, edit of the workflow, delete or restore can leave it
+    out of step (eighth verification of task f17b0650). Archived tasks are
+    listed: an archived task still waits. Deleted ones are not, and a model
+    cannot delete or archive a task in such a round (the trigger of
+    migration 0062).
+
+    Oldest task first, ``limit`` of them after the task ``after`` names
+    (its ``created_at`` and id, the keyset of the page before): a task that
+    waits is never pushed off the first page by tasks that came to wait
+    after it (ninth verification). Returns each task with the reasons
+    open, newest first, and whether its round is a person's to close."""
+    from mycelium_core.models.workflow import WorkflowState
+
     await require_role(session, org_id, actor_id, Role.member)
-    needs_person = and_(WorkflowState.checks_work.is_(True), leases_svc.round_needs_person())
-    rows = (
-        await session.execute(
-            select(Task, needs_person)
-            .join(WorkflowState, WorkflowState.id == Task.state_id)
-            .where(
-                Task.org_id == org_id,
-                Task.deleted_at.is_(None),
-                or_(waiting(), needs_person),
-            )
-            .order_by(Task.updated_at.desc(), Task.id)
-            .limit(limit)
-        )
-    ).all()
+    q = (
+        select(Task, _persons_round())
+        .join(WorkflowState, WorkflowState.id == Task.state_id)
+        .where(*_waits_for_a_person(org_id))
+    )
+    if after is not None:
+        q = q.where(tuple_(Task.created_at, Task.id) > tuple_(literal(after[0]), literal(after[1])))
+    rows = (await session.execute(q.order_by(Task.created_at, Task.id).limit(limit))).all()
     out: list[tuple[Task, list[str], bool]] = []
     for task, person in rows:
         reasons = [e.reason for e in await open_all(session, task_id=task.id)]
@@ -523,16 +541,35 @@ async def waiting_for_a_person(
     return out
 
 
-async def round_is_a_persons(session: AsyncSession, *, task_id: uuid.UUID) -> bool:
-    """Whether the task sits in a checking station in a round only a person
-    may close: what :func:`waiting_for_a_person` lists it for."""
+async def count_waiting_for_a_person(
+    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID
+) -> int:
+    """How many tasks :func:`waiting_for_a_person` lists over all its pages."""
     from mycelium_core.models.workflow import WorkflowState
-    from mycelium_core.services import task_leases as leases_svc
+
+    await require_role(session, org_id, actor_id, Role.member)
+    return int(
+        (
+            await session.execute(
+                select(func.count())
+                .select_from(Task)
+                .join(WorkflowState, WorkflowState.id == Task.state_id)
+                .where(*_waits_for_a_person(org_id))
+            )
+        ).scalar_one()
+    )
+
+
+async def round_is_a_persons(session: AsyncSession, *, task_id: uuid.UUID) -> bool:
+    """Whether the task is in a round only a person may close, in a state
+    that does not close the work: what :func:`waiting_for_a_person` lists it
+    for."""
+    from mycelium_core.models.workflow import WorkflowState
 
     return bool(
         (
             await session.execute(
-                select(and_(WorkflowState.checks_work.is_(True), leases_svc.round_needs_person()))
+                select(_persons_round())
                 .select_from(Task)
                 .join(WorkflowState, WorkflowState.id == Task.state_id)
                 .where(Task.id == task_id)

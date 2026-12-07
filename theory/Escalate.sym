@@ -63,10 +63,15 @@ datatype mop = MBACK bool | MMOVE bool | MESC | MHIDE | MPURGE | MHOME bool num
 --            ends the work (escalations.resolve, resolve_by_move): the
 --            count starts again, and the task still waits when another
 --            reason that stops the models is open (RRES, at the end)
---   PHOME t  moving it to another project, or changing a workflow's
+--   PHOME x t  moving it to another project, or changing a workflow's
 --            threshold or a project's workflow (workflow.set_project_workflow,
---            escalations.set_threshold)
-datatype pop = PBACK bool | PMOVE bool | PRES | PHOME num
+--            escalations.set_threshold); x: the change takes the task out of
+--            a checking station without closing it, which the code counts
+--            as a send-back whoever moved it (tasks.realign_state), as for
+--            MHOME. While the task waits it is counted and the escalation
+--            open absorbs it; the ninth verification of task f17b0650 found
+--            this slice counting nothing for a person's move
+datatype pop = PBACK bool | PMOVE bool | PRES | PHOME bool num
 
 datatype op = M mop | P pop
 
@@ -111,7 +116,7 @@ define PSTEP : num -> pop -> esc -> esc -> bool
   PSTEP n (PBACK s) a b = ((WT a ==> (CT b = SUC (CT a) /\ WT b /\ TH b = TH a)) /\ (~WT a ==> BACK s a b))
   PSTEP n (PMOVE x) a b = ((WT a ==> b = a) /\ (~WT a ==> SPEND x a b))
   PSTEP n PRES a b = (CT b = 0 /\ TH b = TH a)
-  PSTEP n (PHOME t) a b = (t <= n /\ CT b = CT a /\ WT b = WT a /\ TH b = t)
+  PSTEP n (PHOME x t) a b = (t <= n /\ (WT a ==> (((x ==> CT b = SUC (CT a)) /\ (~x ==> CT b = CT a)) /\ WT b /\ TH b = t)) /\ (~WT a ==> ((x ==> (((TH a <= SUC (CT a)) ==> (CT b = 0 /\ WT b /\ TH b = t)) /\ (~(TH a <= SUC (CT a)) ==> (CT b = SUC (CT a) /\ ~WT b /\ TH b = t)))) /\ (~x ==> (CT b = CT a /\ ~WT b /\ TH b = t)))))
 end
 
 define STEP : num -> op -> esc -> esc -> bool
@@ -465,16 +470,52 @@ proof
       have he : TH b = TH a by lra from hs
       have hk : 1 <= n ==> INV n a ==> CT b = 0 ==> TH b = TH a ==> INV n b by apply RES_KEEPS
       by lra from hk, hn, ha, hz, he
-    case 4 t:
+    case 4 x t:
       fix a b
       rewrite STEP, PSTEP
       assume hn ha hs
       have ht : t <= n by lra from hs
-      have hc : CT b = CT a by lra from hs
-      have hw : WT b = WT a by lra from hs
-      have he : TH b = t by lra from hs
-      have hk : INV n a ==> t <= n ==> CT b = CT a ==> WT b = WT a ==> TH b = t ==> INV n b by apply HOME_KEEPS
-      by lra from hk, ha, ht, hc, hw, he
+      cases hwa : WT a
+      case pos:
+        have hwb : WT b by lra from hs, hwa
+        have he : TH b = t by lra from hs, hwa
+        have htb : TH b <= n by arith from he, ht
+        have hk : TH b <= n ==> WT b ==> INV n b by apply INV_WAIT
+        by lra from hk, htb, hwb
+      case neg:
+        cases hx : x
+        case pos:
+          cases hr : TH a <= SUC (CT a)
+          case pos:
+            have hwb : WT b by lra from hs, hwa, hx, hr
+            have he : TH b = t by lra from hs, hwa, hx, hr
+            have htb : TH b <= n by arith from he, ht
+            have hk : TH b <= n ==> WT b ==> INV n b by apply INV_WAIT
+            by lra from hk, htb, hwb
+          case neg:
+            have hcb : CT b = SUC (CT a) by lra from hs, hwa, hx, hr
+            have he : TH b = t by lra from hs, hwa, hx, hr
+            have htb : TH b <= n by arith from he, ht
+            have hth : INV n a ==> TH a <= n by apply INV_TH
+            have hta : TH a <= n by lra from hth, ha
+            have hl : ~(TH a <= SUC (CT a)) ==> SUC (CT a) < TH a by apply NOT_LE_LT
+            have hlt : SUC (CT a) < TH a by lra from hl, hr
+            have hcn : ~WT b ==> CT b < n
+            proof
+              assume _
+              by arith from hcb, hlt, hta
+            qed
+            have hk : TH b <= n ==> (~WT b ==> CT b < n) ==> INV n b by apply INV_MK
+            by lra from hk, htb, hcn
+          end
+        case neg:
+          have hc : CT b = CT a by lra from hs, hwa, hx
+          have hw : WT b = WT a by lra from hs, hwa, hx
+          have he : TH b = t by lra from hs, hwa, hx
+          have hk : INV n a ==> t <= n ==> CT b = CT a ==> WT b = WT a ==> TH b = t ==> INV n b by apply HOME_KEEPS
+          by lra from hk, ha, ht, hc, hw, he
+        end
+      end
     end
   end
 qed
@@ -1019,7 +1060,7 @@ proof
 qed
 
 
--- The reasons and the view (seventh and eighth verifications of task
+-- The reasons and the view (seventh to ninth verifications of task
 -- f17b0650). An escalation is one reason, and several may be open
 -- together, one per reason (uq_task_escalations_open on task and reason):
 -- w above is whether any is open. Resolving one leaves the others as they
@@ -1030,58 +1071,81 @@ qed
 -- whose principal nobody named worked in it) is not a reason and nothing
 -- stores it: the list of tasks waiting for a person
 -- (escalations.waiting_for_a_person) is computed from the escalations open
--- and from the moves every time it is read. The seventh correction kept it
--- as an escalation row in step with every move, edit of the workflow,
--- delete and restore; each verification found a write that left the row
--- out of step. A view has no step to keep.
+-- and from the moves every time it is read. It concerns the person in any
+-- state but one that closes the work: the eighth correction listed it only
+-- in a checking station, and the ninth verification found a model's move
+-- out of the station taking the round off the person's sight.
 --
--- The task: o, the reasons open (a set of numbers); s, it sits in a
--- checking station; p, its round needs a person; d, it is deleted; e, a
--- person deleted it. The view lists it when
---   ~d /\ ((?k. o k) \/ (s /\ p))
--- (archived tasks are listed: archiving hides nothing from it).
+-- The task: o, the reasons open (a set of numbers); c, its state closes the
+-- work; p, its round needs a person; d, it is deleted; e, a person deleted
+-- it. The view lists it when
+--   ~d /\ ((?k. o k) \/ (~c /\ p))
+-- (archived tasks are listed: archiving hides nothing from it). It is
+-- written out in each statement rather than defined: a non-recursive
+-- definition would take VOP_INDUCT away from the proofs (Mycelium task
+-- edee8027, as in Deps.sym).
 --
 -- What changes the task:
---   VRAISE k  a reason raised, by the server or an agent (escalations._raise)
---   VRES k    a person resolves the open reason k (escalations.resolve)
---   VSET c q  anything that changes whether the task is in a station or its
---             round needs a person, deleted or not: a move by anyone, an edit
---             of the workflow (workflow.update_workflow), a reopen, a change
---             of project (tasks.realign_state). The view reads both again
---   VEND      a person's move into a state that ends the work: every reason
---             is resolved (escalations.resolve_by_move)
---   VMDEL     a model deletes or soft-deletes the task. Refused while a
---             reason is open, and while it is in a station in a round only a
---             person may close (tasks_waiting_guard, migration 0062)
---   VPDEL     a person deletes it: the person's decision
---   VMARCH    a model archives it, refused as VMDEL is
---   VPARCH    a person archives it
---   VRESTORE  the task is restored (tasks.restore_task)
-datatype vop = VRAISE num | VRES num | VSET bool bool | VEND | VMDEL | VPDEL | VMARCH | VPARCH | VRESTORE
+--   VRAISE k   a reason raised, by the server or an agent (escalations._raise)
+--   VRES k     a person resolves the open reason k (escalations.resolve)
+--   VMSET c q  a model's move, take or change of project
+--              (tasks.set_state, tasks.realign_state). Refused while a
+--              reason is open (MSTEP above); in a round only a person closes,
+--              out of a state that closes the work, it neither closes the
+--              work nor reopens the task into a new round (tasks_waiting_guard,
+--              migration 0062, for every door), and the moves of a round are
+--              only ever added to, so the round still needs the person
+--   VPSET c q  a person's move, edit of the workflow (workflow.update_workflow,
+--              a person's alone) or change of project: anything
+--   VEND       a person's move into a state that closes the work: every
+--              reason is resolved (escalations.resolve_by_move)
+--   VMDEL      a model deletes or soft-deletes the task. Refused while a
+--              reason is open, and in a round only a person closes in any
+--              state but one that closes the work (tasks_waiting_guard)
+--   VPDEL      a person deletes it: the person's decision
+--   VMARCH     a model archives it, refused as VMDEL is
+--   VPARCH     a person archives it
+--   VRESTORE   the task is restored (tasks.restore_task), by anyone
+datatype vop = VRAISE num | VRES num | VMSET bool bool | VPSET bool bool | VEND | VMDEL | VPDEL | VMARCH | VPARCH | VRESTORE
 
 datatype vops = VNIL | VCONS vop vops
 
+-- The steps a model can take, or anyone: every one but a person's.
+define MODEL : vop -> bool
+  MODEL (VRAISE k) = T
+  MODEL (VRES k) = F
+  MODEL (VMSET c q) = T
+  MODEL (VPSET c q) = F
+  MODEL VEND = F
+  MODEL VMDEL = T
+  MODEL VPDEL = F
+  MODEL VMARCH = T
+  MODEL VPARCH = F
+  MODEL VRESTORE = T
+end
+
 define VSTEP : vop -> (num -> bool) -> bool -> bool -> bool -> bool -> (num -> bool) -> bool -> bool -> bool -> bool -> bool
-  VSTEP (VRAISE k) o s p d e o2 s2 p2 d2 e2 = ((!j:num. o2 j = (j = k \/ o j)) /\ s2 = s /\ p2 = p /\ d2 = d /\ e2 = e)
-  VSTEP (VRES k) o s p d e o2 s2 p2 d2 e2 = (o k /\ (!j:num. o2 j = (~(j = k) /\ o j)) /\ s2 = s /\ p2 = p /\ d2 = d /\ e2 = e)
-  VSTEP (VSET c q) o s p d e o2 s2 p2 d2 e2 = (o2 = o /\ s2 = c /\ p2 = q /\ d2 = d /\ e2 = e)
-  VSTEP VEND o s p d e o2 s2 p2 d2 e2 = (~d /\ ~s2 /\ (!j:num. ~o2 j) /\ d2 = d /\ e2 = e)
-  VSTEP VMDEL o s p d e o2 s2 p2 d2 e2 = (~d /\ (!j:num. ~o j) /\ ~(s /\ p) /\ o2 = o /\ s2 = s /\ p2 = p /\ d2 /\ ~e2)
-  VSTEP VPDEL o s p d e o2 s2 p2 d2 e2 = (~d /\ o2 = o /\ s2 = s /\ p2 = p /\ d2 /\ e2)
-  VSTEP VMARCH o s p d e o2 s2 p2 d2 e2 = ((!j:num. ~o j) /\ ~(s /\ p) /\ o2 = o /\ s2 = s /\ p2 = p /\ d2 = d /\ e2 = e)
-  VSTEP VPARCH o s p d e o2 s2 p2 d2 e2 = (o2 = o /\ s2 = s /\ p2 = p /\ d2 = d /\ e2 = e)
-  VSTEP VRESTORE o s p d e o2 s2 p2 d2 e2 = (d /\ o2 = o /\ s2 = s /\ p2 = p /\ ~d2 /\ ~e2)
+  VSTEP (VRAISE k) o c p d e o2 c2 p2 d2 e2 = ((!j:num. o2 j = (j = k \/ o j)) /\ c2 = c /\ p2 = p /\ d2 = d /\ e2 = e)
+  VSTEP (VRES k) o c p d e o2 c2 p2 d2 e2 = (o k /\ (!j:num. o2 j = (~(j = k) /\ o j)) /\ c2 = c /\ p2 = p /\ d2 = d /\ e2 = e)
+  VSTEP (VMSET x q) o c p d e o2 c2 p2 d2 e2 = ((!j:num. ~o j) /\ ((~c /\ p) ==> (~x /\ q)) /\ o2 = o /\ c2 = x /\ p2 = q /\ d2 = d /\ e2 = e)
+  VSTEP (VPSET x q) o c p d e o2 c2 p2 d2 e2 = (o2 = o /\ c2 = x /\ p2 = q /\ d2 = d /\ e2 = e)
+  VSTEP VEND o c p d e o2 c2 p2 d2 e2 = (~d /\ c2 /\ (!j:num. ~o2 j) /\ d2 = d /\ e2 = e)
+  VSTEP VMDEL o c p d e o2 c2 p2 d2 e2 = (~d /\ (!j:num. ~o j) /\ ~(~c /\ p) /\ o2 = o /\ c2 = c /\ p2 = p /\ d2 /\ ~e2)
+  VSTEP VPDEL o c p d e o2 c2 p2 d2 e2 = (~d /\ o2 = o /\ c2 = c /\ p2 = p /\ d2 /\ e2)
+  VSTEP VMARCH o c p d e o2 c2 p2 d2 e2 = ((!j:num. ~o j) /\ ~(~c /\ p) /\ o2 = o /\ c2 = c /\ p2 = p /\ d2 = d /\ e2 = e)
+  VSTEP VPARCH o c p d e o2 c2 p2 d2 e2 = (o2 = o /\ c2 = c /\ p2 = p /\ d2 = d /\ e2 = e)
+  VSTEP VRESTORE o c p d e o2 c2 p2 d2 e2 = (d /\ o2 = o /\ c2 = c /\ p2 = p /\ ~d2 /\ ~e2)
 end
 
 define VRUN : vops -> (num -> bool) -> bool -> bool -> bool -> bool -> (num -> bool) -> bool -> bool -> bool -> bool -> bool
-  VRUN VNIL o s p d e o2 s2 p2 d2 e2 = (o2 = o /\ s2 = s /\ p2 = p /\ d2 = d /\ e2 = e)
-  VRUN (VCONS x xs) o s p d e o2 s2 p2 d2 e2 = (?om:num -> bool. ?sm:bool. ?pm:bool. ?dm:bool. ?em:bool. VSTEP x o s p d e om sm pm dm em /\ VRUN xs om sm pm dm em o2 s2 p2 d2 e2)
+  VRUN VNIL o c p d e o2 c2 p2 d2 e2 = (o2 = o /\ c2 = c /\ p2 = p /\ d2 = d /\ e2 = e)
+  VRUN (VCONS x xs) o c p d e o2 c2 p2 d2 e2 = (?om:num -> bool. ?cm:bool. ?pm:bool. ?dm:bool. ?em:bool. VSTEP x o c p d e om cm pm dm em /\ VRUN xs om cm pm dm em o2 c2 p2 d2 e2)
 end
 
 -- Resolving a reason leaves every other reason as it was.
-theorem RES_LEAVES_THE_OTHERS : !k o s p d e o2 s2 p2 d2 e2. VSTEP (VRES k) o s p d e o2 s2 p2 d2 e2 ==> (!j:num. ~(j = k) ==> o2 j = o j)
+theorem RES_LEAVES_THE_OTHERS : !k o c p d e o2 c2 p2 d2 e2. VSTEP (VRES k) o c p d e o2 c2 p2 d2 e2 ==> (!j:num. ~(j = k) ==> o2 j = o j)
 proof
-  fix k o s p d e o2 s2 p2 d2 e2
+  fix k o c p d e o2 c2 p2 d2 e2
   rewrite VSTEP
   assume h
   have hall : !j:num. o2 j = (~(j = k) /\ o j) by auto from h
@@ -1092,86 +1156,131 @@ proof
 qed
 
 -- The claim: whatever was raised, resolved, moved, edited, deleted,
--- archived or restored, a task not deleted that sits in a station in a
--- round only a person closes is in the view. The view is read, not kept:
--- there is no step that could leave it out of step, so the claim holds of
--- every state the run reaches, a restored task included.
-theorem ROUND_STAYS_IN_FRONT_OF_THE_PERSON : !xs o s p d e o2 s2 p2 d2 e2. VRUN xs o s p d e o2 s2 p2 d2 e2 ==> ~d2 ==> s2 ==> p2 ==> (~d2 /\ ((?k:num. o2 k) \/ (s2 /\ p2)))
+-- archived or restored, a task not deleted, in a state that does not close
+-- the work, in a round only a person closes, is in the view. The view is
+-- read, not kept: there is no step that could leave it out of step, so the
+-- claim holds of every state the run reaches, a restored task included.
+theorem ROUND_STAYS_IN_FRONT_OF_THE_PERSON : !xs o c p d e o2 c2 p2 d2 e2. VRUN xs o c p d e o2 c2 p2 d2 e2 ==> ~d2 ==> ~c2 ==> p2 ==> (~d2 /\ ((?k:num. o2 k) \/ (~c2 /\ p2)))
 proof
-  fix xs o s p d e o2 s2 p2 d2 e2
-  assume _ hd hs hp
-  by lra from hd, hs, hp
+  fix xs o c p d e o2 c2 p2 d2 e2
+  assume _ hd hc hp
+  by lra from hd, hc, hp
 qed
 
--- Out of the view only by a person: from a task in the view for its round,
--- one step that deletes it is a person's delete. No model deletes it,
--- soft-deletes it, or takes it out by any other step.
-theorem HIDDEN_ONLY_BY_A_PERSON : !x o s p d e o2 s2 p2 d2 e2. VSTEP x o s p d e o2 s2 p2 d2 e2 ==> ~d ==> s ==> p ==> d2 ==> e2
+-- Out of the view only by a person: no step a model can take, nor a
+-- restore, takes a task in the view out of it. A model's move keeps it, a
+-- model's delete or archive is refused while it is in the view, and a
+-- reason raised only adds to it.
+theorem HIDDEN_ONLY_BY_A_PERSON : !x o c p d e o2 c2 p2 d2 e2. VSTEP x o c p d e o2 c2 p2 d2 e2 ==> MODEL x ==> (~d /\ ((?k:num. o k) \/ (~c /\ p))) ==> (~d2 /\ ((?k:num. o2 k) \/ (~c2 /\ p2)))
 proof
   fix x
   induction x using VOP_INDUCT
   case 1 k:
-    fix o s p d e o2 s2 p2 d2 e2
-    rewrite VSTEP
-    assume h hd hs hp hd2
-    have he : d2 = d by auto from h
-    by lra from he, hd, hd2
+    fix o c p d e o2 c2 p2 d2 e2
+    rewrite VSTEP, MODEL
+    assume h hm hs
+    have hall : !j:num. o2 j = (j = k \/ o j) by auto from h
+    have hkk : o2 k = (k = k \/ o k) by exact hall
+    have hkt : k = k by arith
+    have hk : o2 k by lra from hkk, hkt
+    have hd : d2 = d by auto from h
+    have hnd : ~d by auto from hs
+    have hnd2 : ~d2 by lra from hd, hnd
+    have hex : ?j:num. o2 j
+    proof
+      witness k
+      by exact hk
+    qed
+    by lra from hnd2, hex
   case 2 k:
-    fix o s p d e o2 s2 p2 d2 e2
-    rewrite VSTEP
-    assume h hd hs hp hd2
-    have he : d2 = d by auto from h
-    by lra from he, hd, hd2
-  case 3 c q:
-    fix o s p d e o2 s2 p2 d2 e2
-    rewrite VSTEP
-    assume h hd hs hp hd2
-    have he : d2 = d by auto from h
-    by lra from he, hd, hd2
-  case 4:
-    fix o s p d e o2 s2 p2 d2 e2
-    rewrite VSTEP
-    assume h hd hs hp hd2
-    have he : d2 = d by auto from h
-    by lra from he, hd, hd2
+    fix o c p d e o2 c2 p2 d2 e2
+    rewrite VSTEP, MODEL
+    assume h hm
+    by lra from hm
+  case 3 x q:
+    fix o c p d e o2 c2 p2 d2 e2
+    rewrite VSTEP, MODEL
+    assume h hm hs
+    have hno : !j:num. ~o j by auto from h
+    have hnex : (?j:num. o j) ==> F
+    proof
+      assume he
+      obtain j hj from he
+      have hn : ~(o j) by exact hno
+      by lra from hj, hn
+    qed
+    have hcp : ~c /\ p by lra from hs, hnex
+    have himp : (~c /\ p) ==> (~x /\ q) by auto from h
+    have hxq : ~x /\ q by auto from himp, hcp
+    have hc2 : c2 = x by auto from h
+    have hp2 : p2 = q by auto from h
+    have hd : d2 = d by auto from h
+    have hnd : ~d by auto from hs
+    have hnd2 : ~d2 by lra from hd, hnd
+    have hr : ~c2 /\ p2 by lra from hxq, hc2, hp2
+    by lra from hnd2, hr
+  case 4 x q:
+    fix o c p d e o2 c2 p2 d2 e2
+    rewrite VSTEP, MODEL
+    assume h hm
+    by lra from hm
   case 5:
-    fix o s p d e o2 s2 p2 d2 e2
-    rewrite VSTEP
-    assume h hd hs hp hd2
-    have hn : ~(s /\ p) by auto from h
-    by lra from hn, hs, hp
+    fix o c p d e o2 c2 p2 d2 e2
+    rewrite VSTEP, MODEL
+    assume h hm
+    by lra from hm
   case 6:
-    fix o s p d e o2 s2 p2 d2 e2
-    rewrite VSTEP
-    assume h hd hs hp hd2
-    by auto from h
+    fix o c p d e o2 c2 p2 d2 e2
+    rewrite VSTEP, MODEL
+    assume h hm hs
+    have hno : !j:num. ~o j by auto from h
+    have hnex : (?j:num. o j) ==> F
+    proof
+      assume he
+      obtain j hj from he
+      have hn : ~(o j) by exact hno
+      by lra from hj, hn
+    qed
+    have hncp : ~(~c /\ p) by auto from h
+    have hcp : ~c /\ p by lra from hs, hnex
+    by lra from hncp, hcp
   case 7:
-    fix o s p d e o2 s2 p2 d2 e2
-    rewrite VSTEP
-    assume h hd hs hp hd2
-    have he : d2 = d by auto from h
-    by lra from he, hd, hd2
+    fix o c p d e o2 c2 p2 d2 e2
+    rewrite VSTEP, MODEL
+    assume h hm
+    by lra from hm
   case 8:
-    fix o s p d e o2 s2 p2 d2 e2
-    rewrite VSTEP
-    assume h hd hs hp hd2
-    have he : d2 = d by auto from h
-    by lra from he, hd, hd2
+    fix o c p d e o2 c2 p2 d2 e2
+    rewrite VSTEP, MODEL
+    assume h hm hs
+    have ho : o2 = o by auto from h
+    have hc : c2 = c by auto from h
+    have hp : p2 = p by auto from h
+    have hd : d2 = d by auto from h
+    rewrite ho, hc, hp, hd
+    by exact hs
   case 9:
-    fix o s p d e o2 s2 p2 d2 e2
-    rewrite VSTEP
-    assume h hd hs hp hd2
+    fix o c p d e o2 c2 p2 d2 e2
+    rewrite VSTEP, MODEL
+    assume h hm
+    by lra from hm
+  case 10:
+    fix o c p d e o2 c2 p2 d2 e2
+    rewrite VSTEP, MODEL
+    assume h hm hs
     have hdd : d by auto from h
-    by lra from hdd, hd
+    have hnd : ~d by auto from hs
+    by lra from hdd, hnd
   end
 qed
 
--- No model archives a task in a station in a round only a person closes.
--- Archiving hides nothing from the view; refused all the same, as the
--- delete is, so the person finds it where it was.
-theorem MODEL_ARCHIVES_NO_ROUND : !o s p d e o2 s2 p2 d2 e2. VSTEP VMARCH o s p d e o2 s2 p2 d2 e2 ==> ~(s /\ p)
+-- No model archives a task in a round only a person closes, in any state
+-- but one that closes the work. Archiving hides nothing from the view;
+-- refused all the same, as the delete is, so the person finds it where it
+-- was.
+theorem MODEL_ARCHIVES_NO_ROUND : !o c p d e o2 c2 p2 d2 e2. VSTEP VMARCH o c p d e o2 c2 p2 d2 e2 ==> ~(~c /\ p)
 proof
-  fix o s p d e o2 s2 p2 d2 e2
+  fix o c p d e o2 c2 p2 d2 e2
   rewrite VSTEP
   assume h
   by auto from h
@@ -1179,11 +1288,11 @@ qed
 
 -- A restored task is in the view as soon as it is restored, whatever was
 -- edited while it was deleted: nothing has to be raised for it.
-theorem RESTORED_IS_SHOWN : !o s p d e o2 s2 p2 d2 e2. VSTEP VRESTORE o s p d e o2 s2 p2 d2 e2 ==> s2 ==> p2 ==> (~d2 /\ ((?k:num. o2 k) \/ (s2 /\ p2)))
+theorem RESTORED_IS_SHOWN : !o c p d e o2 c2 p2 d2 e2. VSTEP VRESTORE o c p d e o2 c2 p2 d2 e2 ==> ~c2 ==> p2 ==> (~d2 /\ ((?k:num. o2 k) \/ (~c2 /\ p2)))
 proof
-  fix o s p d e o2 s2 p2 d2 e2
+  fix o c p d e o2 c2 p2 d2 e2
   rewrite VSTEP
-  assume h hs hp
+  assume h hc hp
   have hd : ~d2 by auto from h
-  by lra from hd, hs, hp
+  by lra from hd, hc, hp
 qed

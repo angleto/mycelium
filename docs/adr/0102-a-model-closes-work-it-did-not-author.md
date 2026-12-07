@@ -94,9 +94,14 @@ the server acts as it: no door gives it a token, a scope or a task, and no
 listing or picker offers it (`identities.refuse_workspace_runtime`, called
 by `ai_assistants.rotate_secret`, `update_assistant` and the binding of an
 assignee or a participant); the database holds the same line, a CHECK on
-its scope and a trigger on `agent_tokens` (migration 0063). The seventh
+its scope and a trigger on `agent_tokens` (migration 0063), and a trigger
+on deleting it refuses any session that names a caller, a person and the
+system included: the runtime goes only with its workspace, or with its
+owner when a person or the system deletes them, never by a model. The
+migrations, which name no caller, are not judged. The seventh
 verification of task b871a510 found its owner could rotate it a secret,
-widen its scope and assign it work. Read from the
+widen its scope and assign it work; the ninth, that any session could
+delete it. Read from the
 run, so a reassignment after the move does not change whose work it was.
 The worker a move names is checked to be the caller's own and open, whether
 or not agents must hold what they move. A model's move out of a state that
@@ -155,20 +160,44 @@ it through the operation `tasks.decide`: REST `POST /tasks/decisions`, the
 MCP tool `task_decide` (reserved to a person: a model calling it is
 refused, `task.decision_person_only`), the CLI (`mycelium task decide
 wontfix <id...> -m <reason>`) and the web (on the task's page, and on a
-selection of tasks). The service refuses anyone but a person speaking for
-themselves (`human_api` with no subject: not a model, not a person relayed
-through Telegram), and the database refuses it too: a trigger on each table
+selection of tasks). The service refuses any caller but one the server
+classes as a person speaking for themselves (`human_api` with no subject:
+not an agent's token, not a person relayed through Telegram; see Limits
+for what that class cannot tell apart), and the database refuses it too: a
+trigger on each table
 admits a row only when the decider is the identity of the person the
 session acts for (`caller_person_identity`, read from
 `app.current_actor_kind` and `app.current_user`), the tasks only together
 with their decision in the same transaction and workspace, and the
-application role may insert but neither update nor delete either table. A
-model that writes a decision by SQL is refused as one that asks the
-operation. A model closing a task as `wontfix` names the decision
-(`decision_id`); the server checks that it exists in the workspace, is of
-kind `wontfix`, was decided by a person, and lists this task
-(`decision_not_found`, `decision_of_another_kind`,
-`decision_not_a_persons`, `decision_not_about_the_task`).
+application role may insert but neither delete either table nor update any
+column but the revocation. A model that writes a decision by SQL is refused
+as one that asks the operation.
+
+A decision is about the round each task was in when the person decided:
+`person_decision_tasks.work_round` is read by the database from the task
+when the row is written, whatever the insert names. A reopen starts a new
+round (`tasks.work_round`), and a decision of an earlier round closes
+nothing in it: the ninth verification of this decision found a `wontfix`
+decision outliving the person's reopen of the task, so the work the person
+had asked for again could be closed on the words that had dropped it. A
+person may revoke a decision once, through `tasks.revoke_decision` (REST
+`POST /tasks/decisions/revoke`, the MCP tool `task_revoke_decision`, the
+CLI `mycelium task revoke-decision <id>`, the web on the task's page):
+reserved to a person as deciding is, by the service and by the database (a
+trigger on `person_decisions` admits only the setting of `revoked_at`,
+dates it with the transaction and records the person whose session writes
+it, and refuses a second revocation or its undoing). A revoked decision
+closes nothing.
+
+A model closing a task as `wontfix` names the decision (`decision_id`);
+the server checks that it exists in the workspace, is of kind `wontfix`,
+was decided by a person, is not revoked, lists this task, and was taken in
+the round the task is in now (`decision_not_found`,
+`decision_of_another_kind`, `decision_not_a_persons`, `decision_revoked`,
+`decision_not_about_the_task`, `decision_of_another_round`). `Close.sym`
+models the evidence: a model's close on a decision is taken only on a live
+decision of the current round, a reopen retires every earlier decision,
+and a revocation is never undone (`theory/README.md`, slice 4).
 
 Until the eighth verification the decision was a person's comment, read
 for the `@` naming the task in the person's own words, outside quotes and
@@ -253,9 +282,20 @@ its own is left alone.
 - Work done without a lease leaves no trace, so it makes nobody an author.
   ADR-0063 asks for the lease before the work; this rule inherits its
   coverage.
-- A decision is final as recorded: there is no edit and no withdrawal. A
-  person who changes their mind reopens the task an agent closed under it;
-  a decision nobody cited stays on record and closes nothing by itself.
+- A decision is not edited: a person who changes their mind revokes it,
+  and may decide again. A revocation does not undo a close already made
+  under the decision; the person reopens that task, which retires every
+  decision about it. A decision nobody cited stays on record and closes
+  nothing by itself.
+- The server tells a person from a model by how the call arrives, and
+  `human_api` with no subject is a person: the web, and a token or CLI
+  login the person uses themselves. A model driving the person's own
+  credentials is in that class too: an MCP server over stdio started with
+  the person's token, a CLI login left unlocked where a model runs
+  commands. Through those doors a model is taken for the person, and can
+  decide, revoke and close as the person (task 6568cd4d). The rule binds
+  the models the server can tell apart; it does not make a person's
+  credentials safe to hand to one.
 - A comment or a note is not a person's decision, whatever it says. A
   person who wrote "drop @abcd1234" in a comment has to record the
   decision as well.

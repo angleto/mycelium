@@ -84,11 +84,17 @@ def test_waiting_lists_escalations_and_rounds_a_person_closes(monkeypatch) -> No
                 "round_is_a_persons": False,
                 "is_archived": True,
             },
-        ]
+        ],
+        "total": 3,
+        "next_cursor": "abc",
+        "truncated": True,
     }
     monkeypatch.setattr(tasks_cmd, "client", _stub_client(seen, answer))
-    res = runner.invoke(app, ["task", "waiting"])
+    res = runner.invoke(app, ["task", "waiting", "--limit", "2", "--cursor", "prev"])
     assert res.exit_code == 0, res.output
     assert seen[0]["path"] == "/tasks/waiting-for-person"
+    assert seen[0]["params"] == {"limit": "2", "cursor": "prev"}
     assert "round is a person's to close" in res.output
     assert "budget" in res.output and "(archived)" in res.output
+    # The page says how many there are and how to read the next one.
+    assert "2 of 3 waiting" in res.output and "--cursor abc" in res.output

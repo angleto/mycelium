@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
 import { api, errMessage, workspaceHeader } from '../api/client'
-import { decideWontfix } from '../lib/decisions'
+import { decideWontfix, revokeDecision } from '../lib/decisions'
 import { fmtDateTime } from '../lib/tz'
 import type { components } from '../shared'
 
@@ -294,7 +294,9 @@ export function EscalationThreshold({
 }
 
 // A person's decision that tasks are not to be done (docs/adr/0102): the
-// page offers it and lists those taken; the server refuses it to an agent.
+// page offers it, lists those taken, and lets the person revoke one that is
+// still live; the server refuses both to an agent. A decision is about the
+// round the task was in when it was taken: a reopen retires it.
 export function TaskDecisions({ taskId, onChanged }: { taskId: string; onChanged: () => void }) {
   const { t } = useTranslation()
   const [rows, setRows] = useState<Decision[]>([])
@@ -318,6 +320,19 @@ export function TaskDecisions({ taskId, onChanged }: { taskId: string; onChanged
       live = false
     }
   }, [taskId, tick])
+
+  async function onRevoke(id: string) {
+    setBusy(true)
+    const got = await revokeDecision(id)
+    setBusy(false)
+    if (got.error) {
+      setErr(got.error)
+      return
+    }
+    setErr(null)
+    setTick((n) => n + 1)
+    onChanged()
+  }
 
   async function onDecide(e: FormEvent) {
     e.preventDefault()
@@ -343,6 +358,21 @@ export function TaskDecisions({ taskId, onChanged }: { taskId: string; onChanged
           {rows.map((d) => (
             <li key={d.id} data-testid="decision-row">
               {fmtDateTime(d.created_at)} · {t('decision.wontfix')} · {d.reason}
+              {d.revoked_at ? (
+                <span className="hint">
+                  {' · '}
+                  {t('decision.revoked', { when: fmtDateTime(d.revoked_at) })}
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  className="btn--sm"
+                  disabled={busy}
+                  onClick={() => void onRevoke(d.id)}
+                >
+                  {t('decision.revoke')}
+                </button>
+              )}
             </li>
           ))}
         </ul>
@@ -367,28 +397,57 @@ export function TaskDecisions({ taskId, onChanged }: { taskId: string; onChanged
 }
 
 // Every task waiting for the person: an escalation open on it, or a round
-// in a checking station only the person may close. Read from the server
-// each time, never kept here.
+// only the person may close, in any state but one that closes the work.
+// Read from the server each time, never kept here: oldest first, a page at
+// a time, with how many there are in all.
 export function WaitingForPerson({ refresh }: { refresh: number }) {
   const { t } = useTranslation()
   const [rows, setRows] = useState<Waiting[]>([])
+  const [total, setTotal] = useState(0)
+  const [next, setNext] = useState<string | null>(null)
+  const [err, setErr] = useState<string | null>(null)
 
   useEffect(() => {
     let live = true
     void api
       .GET('/tasks/waiting-for-person', { params: { header: workspaceHeader() } })
-      .then(({ data }) => {
-        if (live && data) setRows(data.tasks)
+      .then(({ data, error }) => {
+        if (!live) return
+        if (error) setErr(errMessage(error))
+        else if (data) {
+          setErr(null)
+          setRows(data.tasks)
+          setTotal(data.total)
+          setNext(data.next_cursor ?? null)
+        }
       })
     return () => {
       live = false
     }
   }, [refresh])
 
-  if (rows.length === 0) return null
+  async function more() {
+    if (!next) return
+    const { data, error } = await api.GET('/tasks/waiting-for-person', {
+      params: { header: workspaceHeader(), query: { cursor: next } },
+    })
+    if (error) {
+      setErr(errMessage(error))
+      return
+    }
+    setRows((r) => [...r, ...data.tasks])
+    setTotal(data.total)
+    setNext(data.next_cursor ?? null)
+  }
+
+  if (rows.length === 0 && !err) return null
   return (
     <section className="waitingforperson card" data-testid="waiting-for-person">
       <h2>{t('escalation.waitingList')}</h2>
+      {err && <p className="error">{err}</p>}
+      <p className="hint" data-testid="waiting-count">
+        {t('escalation.waitingCount', { shown: rows.length, total })}
+      </p>
       <ul>
         {rows.map((w) => (
           <li key={w.task_id} data-testid="waiting-row">
@@ -402,6 +461,11 @@ export function WaitingForPerson({ refresh }: { refresh: number }) {
           </li>
         ))}
       </ul>
+      {next && (
+        <button type="button" className="btn--sm" onClick={() => void more()}>
+          {t('escalation.waitingMore')}
+        </button>
+      )}
     </section>
   )
 }

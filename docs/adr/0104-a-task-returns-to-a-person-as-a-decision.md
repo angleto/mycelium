@@ -73,31 +73,46 @@ The mark carries the reason, the agent's proposal, what the server measured
 - `scope`: `tasks.escalate`, the agent's own call with reason `scope` (cut,
   split or drop) or `spec`. It ends the caller's possession.
 
-**What waits for a person is read, not kept.** A task in a checking
-station in a round a model worked in whose principal nobody could name
-(ADR-0102, `task_leases.round_needs_person`) is closed by no model; the
-person has to see it. That is not an escalation and nothing stores it:
+**What waits for a person is read, not kept.** A task in a round a model
+worked in whose principal nobody could name (ADR-0102,
+`task_leases.round_needs_person`) is closed by no model; the person has to
+see it, in whatever state it is but one that closes the work (only a
+person closes the work in such a round, so a task in such a state waits
+for nobody). That is not an escalation and nothing stores it:
 `escalations.waiting_for_a_person` lists every live task of the workspace
-with an escalation open or in such a station in such a round, archived
-tasks included, computed from the escalations and the moves each time it
-is read (`tasks.waiting_for_person`: REST `GET /tasks/waiting-for-person`,
-MCP `tasks_waiting_for_person`, the CLI `task waiting`, and the tasks page
-of the web). The task's own escalation state says it too
+with an escalation open or in such a round, archived tasks included,
+computed from the escalations and the moves each time it is read
+(`tasks.waiting_for_person`: REST `GET /tasks/waiting-for-person`, MCP
+`tasks_waiting_for_person`, the CLI `task waiting`, and the tasks page of
+the web). It is read a page at a time, oldest task first (a task that
+waits is never pushed off the first page by tasks that came to wait after
+it), with `total`, the count over all pages, `next_cursor` for the next
+page and `truncated` when there is one; the CLI prints the count and the
+command for the next page, and the web shows the count and a button for
+more. The eighth correction listed the round only while the task sat in a
+checking station; the ninth verification found a model's move out of the
+station taking it off the list, and the list unbounded. The task's own escalation state says it too
 (`round_is_a_persons`). The sixth correction stored it as an escalation
 with reason `unattributed`, kept in step with every move, edit of the
 workflow, delete and restore; the seventh and eighth verifications each
 found a write that left the row out of step (a restore, an edit of the
 workflow while the task was deleted). A view has nothing to keep in step.
-What can still take such a task from in front of the person is a delete
-or an archive, and the trigger `tasks_waiting_guard` refuses both to a
-model while the task is in such a station in such a round
-(`task_round_needs_person`, a SQL function over the moves: an index scan
-on `task_moves(task_id, work_round)`, measured at about 11 microseconds
-per call over a million moves); its refusal is `task.close_needs_person`.
-`theory/Escalate.sym` proves that the view contains every such task not
-deleted, whatever was raised, resolved, moved, edited or restored
-(`ROUND_STAYS_IN_FRONT_OF_THE_PERSON`), and that only a person's delete
-takes one out (`HIDDEN_ONLY_BY_A_PERSON`).
+What could still take such a task from in front of the person is a
+delete, an archive, a move into a state that closes the work, or a reopen
+into a new round, and the trigger `tasks_waiting_guard` refuses each to a
+model while the task is in such a round out of a state that closes the
+work (`task_round_needs_person`, a SQL function over the moves: an index
+scan on `task_moves(task_id, work_round)`); its refusal is
+`task.close_needs_person`. A model's other moves keep the task in the
+round, and the moves of a round are only ever added to. Measured with
+EXPLAIN ANALYZE on a workspace of 20,000 tasks and 100,000 moves, the
+function costs about 14 microseconds a call and is called for every task
+of the workspace, so a page of the list and its count take about 300 ms
+each (2,000 tasks: about 30 ms). `theory/Escalate.sym` proves that the
+view contains every such task not deleted, whatever was raised, resolved,
+moved, edited or restored (`ROUND_STAYS_IN_FRONT_OF_THE_PERSON`), and that
+no step a model can take, nor a restore, takes one out
+(`HIDDEN_ONLY_BY_A_PERSON`).
 
 **An escalation is one reason.** Several may be open together, at most one
 per task and reason (`uq_task_escalations_open` on `task_id` and `reason`,
@@ -207,3 +222,8 @@ many send-backs as that leaves before an escalation stops it.
   a person's session (ADR-0084): writes through either are not refused.
 - An agent that splits a task by creating new ones, without dropping this
   one, is not detected; `scope` is the agent's to raise.
+- The list of what waits for a person scans every task of the workspace
+  and calls `task_round_needs_person` on each, about 14 microseconds a
+  task: about 300 ms for a page at 20,000 tasks. The function is not
+  inlined by the planner, so no index narrows the scan to the rounds that
+  need a person.

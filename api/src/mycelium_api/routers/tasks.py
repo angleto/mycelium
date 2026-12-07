@@ -136,6 +136,9 @@ bind_route(
 # A person's decision about tasks (migration 0063, docs/adr/0102).
 bind_route(router, "POST", "/decisions", "tasks.decide", name="task_decide")
 bind_route(router, "GET", "/decisions", "tasks.decisions", name="task_decisions")
+bind_route(
+    router, "POST", "/decisions/revoke", "tasks.revoke_decision", name="task_revoke_decision"
+)
 bind_route(router, "POST", "/escalate", "tasks.escalate", name="escalate_task")
 bind_route(
     router, "POST", "/escalation/resolve", "tasks.resolve_escalation", name="resolve_escalation"

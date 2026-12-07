@@ -295,7 +295,12 @@ async def test_a_restored_task_in_a_round_only_a_person_closes_is_in_front_of_th
         checker,
         report=CheckReport(cause=FailureCause.implementation),
     )
-    async with o.session(checker_session) as s:  # type: ignore[attr-defined]
+    # Adapted in the ninth correction: a model no longer deletes a task in a
+    # round only a person closes, in any state (the ninth verification found
+    # this very delete taking the round off the person's view). The person
+    # deletes it; what this test measures, the task shown once restored
+    # after the workflow changed under it, is unchanged.
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
         await tasks_svc.soft_delete_task(
             s,
             org_id=o.org,

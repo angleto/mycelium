@@ -782,3 +782,398 @@ proof
     end
   end
 qed
+
+
+-- ----- A person's decision as evidence (ninth verification of b871a510) -----
+--
+-- Claim: a model closes a task into a state that asks for a person's
+-- decision (close_evidence = person_decision, wontfix) only on a decision
+-- that a person took about this task in the round the task is in now, and
+-- that no person revoked. A reopen retires every decision taken before
+-- it; a revocation is never undone.
+--
+-- The ninth verification found a decision outliving the reopen of the task
+-- by the person: the decision said nothing of the round, and closed the
+-- new round's work too.
+--
+-- One task, as above. The task: EV r ex dr rv, where
+--   r   the round of its work (tasks.work_round): a reopen starts the next
+--   ex  the decisions about it (person_decision_tasks, by decision)
+--   dr  the round each was taken in (person_decision_tasks.work_round),
+--       read by the database from the task when the person decides
+--       (trigger person_decision_tasks_with_their_decision), whatever the
+--       insert names
+--   rv  revoked (person_decisions.revoked_at)
+datatype ev = EV num (num -> bool) (num -> num) (num -> bool)
+
+-- What changes it:
+--   EDECIDE d   a person decides d about it (person_decisions.decide). A
+--               person's act alone: the service refuses any other caller,
+--               and the database refuses the row to any session that is
+--               not the deciding person's own, so no model takes this step
+--   EREVOKE d   a person revokes d (person_decisions.revoke), once: a person's
+--               act alone, by the service and by the database (trigger
+--               person_decisions_revoked_by_a_person)
+--   EREOPEN     the task leaves a state that ends the work (tasks.set_state,
+--               reopens): by anyone
+--   EOTHER      any other move or edit: by anyone
+--   EWONTFIX d  a model closes it on d (task_leases.assert_may_close,
+--               person_decisions.check_for_close): taken only on a decision
+--               about the task, not revoked, of its current round
+datatype eop = EDECIDE num | EREVOKE num | EREOPEN | EOTHER | EWONTFIX num
+
+datatype eops = ENIL | ECONS eop eops
+
+define RD : ev -> num
+  RD (EV r ex dr rv) = r
+end
+
+define EX : ev -> num -> bool
+  EX (EV r ex dr rv) = ex
+end
+
+define DR : ev -> num -> num
+  DR (EV r ex dr rv) = dr
+end
+
+define RV : ev -> num -> bool
+  RV (EV r ex dr rv) = rv
+end
+
+define ESTEP : eop -> ev -> ev -> bool
+  ESTEP (EDECIDE d) a b = (~EX a d /\ RD b = RD a /\ EX b d /\ DR b d = RD a /\ ~RV b d /\ (!j:num. ~(j = d) ==> (EX b j = EX a j /\ DR b j = DR a j /\ RV b j = RV a j)))
+  ESTEP (EREVOKE d) a b = (EX a d /\ ~RV a d /\ RD b = RD a /\ EX b d /\ DR b d = DR a d /\ RV b d /\ (!j:num. ~(j = d) ==> (EX b j = EX a j /\ DR b j = DR a j /\ RV b j = RV a j)))
+  ESTEP EREOPEN a b = (RD b = SUC (RD a) /\ (!j:num. EX b j = EX a j /\ DR b j = DR a j /\ RV b j = RV a j))
+  ESTEP EOTHER a b = (RD b = RD a /\ (!j:num. EX b j = EX a j /\ DR b j = DR a j /\ RV b j = RV a j))
+  ESTEP (EWONTFIX d) a b = (EX a d /\ ~RV a d /\ DR a d = RD a /\ RD b = RD a /\ (!j:num. EX b j = EX a j /\ DR b j = DR a j /\ RV b j = RV a j))
+end
+
+define ERUN : eops -> ev -> ev -> bool
+  ERUN ENIL a b = (a = b)
+  ERUN (ECONS x xs) a b = (?m:ev. ESTEP x a m /\ ERUN xs m b)
+end
+
+-- Every decision was taken in a round the task has reached, and only a
+-- decision taken is revoked.
+define EINV : ev -> bool
+  EINV (EV r ex dr rv) = (!d:num. (ex d ==> dr d <= r) /\ (rv d ==> ex d))
+end
+
+theorem EINV_AT : !a. EINV a = (!d:num. (EX a d ==> DR a d <= RD a) /\ (RV a d ==> EX a d))
+proof
+  fix a
+  induction a using EV_INDUCT
+  case 1 r ex dr rv:
+    simp [EINV, EX, DR, RD, RV]
+  end
+qed
+
+-- A task is created with no decision about it.
+theorem ECREATE_OK : EINV (EV 0 (\j:num. F) (\j:num. 0) (\j:num. F))
+proof
+  rewrite EINV
+  fix n
+  split
+  case left:
+    assume h
+    by arith
+  case right:
+    assume h
+    by exact h
+  end
+qed
+
+theorem ESTEP_KEEPS : !x a b. EINV a ==> ESTEP x a b ==> EINV b
+proof
+  fix x
+  induction x using EOP_INDUCT
+  case 1 k:
+    fix a b
+    rewrite ESTEP, EINV_AT
+    assume hi hs
+    fix j
+    have hall : !i:num. ~(i = k) ==> (EX b i = EX a i /\ DR b i = DR a i /\ RV b i = RV a i) by auto from hs
+    have hr : RD b = RD a by lra from hs
+    cases hjk : j = k
+    case pos:
+      rewrite hjk
+      have hdr : DR b k = RD a by lra from hs
+      have hex : EX b k by lra from hs
+      split
+      case left:
+        assume _
+        by arith from hdr, hr
+      case right:
+        assume _
+        by exact hex
+      end
+    case neg:
+      have hij : (EX a j ==> DR a j <= RD a) /\ (RV a j ==> EX a j) by exact hi
+      have hx : ~(j = k) ==> (EX b j = EX a j /\ DR b j = DR a j /\ RV b j = RV a j) by exact hall
+      have he : EX b j = EX a j /\ DR b j = DR a j /\ RV b j = RV a j by lra from hx, hjk
+      split
+      case left:
+        assume hb
+        have ha : EX a j by lra from he, hb
+        have hle : DR a j <= RD a by lra from hij, ha
+        have hd : DR b j = DR a j by lra from he
+        by arith from hle, hd, hr
+      case right:
+        by lra from he, hij
+      end
+    end
+  case 2 k:
+    fix a b
+    rewrite ESTEP, EINV_AT
+    assume hi hs
+    fix j
+    have hall : !i:num. ~(i = k) ==> (EX b i = EX a i /\ DR b i = DR a i /\ RV b i = RV a i) by auto from hs
+    have hr : RD b = RD a by lra from hs
+    cases hjk : j = k
+    case pos:
+      rewrite hjk
+      have hik : (EX a k ==> DR a k <= RD a) /\ (RV a k ==> EX a k) by exact hi
+      have hea : EX a k by lra from hs
+      have hle : DR a k <= RD a by lra from hik, hea
+      have hdr : DR b k = DR a k by lra from hs
+      have hex : EX b k by lra from hs
+      split
+      case left:
+        assume _
+        by arith from hle, hdr, hr
+      case right:
+        assume _
+        by exact hex
+      end
+    case neg:
+      have hij : (EX a j ==> DR a j <= RD a) /\ (RV a j ==> EX a j) by exact hi
+      have hx : ~(j = k) ==> (EX b j = EX a j /\ DR b j = DR a j /\ RV b j = RV a j) by exact hall
+      have he : EX b j = EX a j /\ DR b j = DR a j /\ RV b j = RV a j by lra from hx, hjk
+      split
+      case left:
+        assume hb
+        have ha : EX a j by lra from he, hb
+        have hle : DR a j <= RD a by lra from hij, ha
+        have hd : DR b j = DR a j by lra from he
+        by arith from hle, hd, hr
+      case right:
+        by lra from he, hij
+      end
+    end
+  case 3:
+    fix a b
+    rewrite ESTEP, EINV_AT
+    assume hi hs
+    fix j
+    have hall : !i:num. EX b i = EX a i /\ DR b i = DR a i /\ RV b i = RV a i by auto from hs
+    have hr : RD b = SUC (RD a) by lra from hs
+    have hij : (EX a j ==> DR a j <= RD a) /\ (RV a j ==> EX a j) by exact hi
+    have he : EX b j = EX a j /\ DR b j = DR a j /\ RV b j = RV a j by exact hall
+    split
+    case left:
+      assume hb
+      have ha : EX a j by lra from he, hb
+      have hle : DR a j <= RD a by lra from hij, ha
+      have hd : DR b j = DR a j by lra from he
+      by arith from hle, hd, hr
+    case right:
+      by lra from he, hij
+    end
+  case 4:
+    fix a b
+    rewrite ESTEP, EINV_AT
+    assume hi hs
+    fix j
+    have hall : !i:num. EX b i = EX a i /\ DR b i = DR a i /\ RV b i = RV a i by auto from hs
+    have hr : RD b = RD a by lra from hs
+    have hij : (EX a j ==> DR a j <= RD a) /\ (RV a j ==> EX a j) by exact hi
+    have he : EX b j = EX a j /\ DR b j = DR a j /\ RV b j = RV a j by exact hall
+    split
+    case left:
+      assume hb
+      have ha : EX a j by lra from he, hb
+      have hle : DR a j <= RD a by lra from hij, ha
+      have hd : DR b j = DR a j by lra from he
+      by arith from hle, hd, hr
+    case right:
+      by lra from he, hij
+    end
+  case 5 k:
+    fix a b
+    rewrite ESTEP, EINV_AT
+    assume hi hs
+    fix j
+    have hall : !i:num. EX b i = EX a i /\ DR b i = DR a i /\ RV b i = RV a i by auto from hs
+    have hr : RD b = RD a by lra from hs
+    have hij : (EX a j ==> DR a j <= RD a) /\ (RV a j ==> EX a j) by exact hi
+    have he : EX b j = EX a j /\ DR b j = DR a j /\ RV b j = RV a j by exact hall
+    split
+    case left:
+      assume hb
+      have ha : EX a j by lra from he, hb
+      have hle : DR a j <= RD a by lra from hij, ha
+      have hd : DR b j = DR a j by lra from he
+      by arith from hle, hd, hr
+    case right:
+      by lra from he, hij
+    end
+  end
+qed
+
+theorem ERUN_KEEPS : !xs a b. EINV a ==> ERUN xs a b ==> EINV b
+proof
+  fix xs
+  induction xs using EOPS_INDUCT
+  case 1:
+    fix a b
+    rewrite ERUN
+    assume ha h
+    have e : EINV b = EINV a by rewrite h
+    rewrite e
+    by exact ha
+  case 2 x xs ih:
+    fix a b
+    rewrite ERUN
+    assume ha h
+    obtain m hm from h
+    have hs : EINV a ==> ESTEP x a m ==> EINV m by apply ESTEP_KEEPS
+    have hr : EINV m ==> ERUN xs m b ==> EINV b by apply ih
+    by auto from hs, hr, hm, ha
+  end
+qed
+
+-- The claim, at the step: a model's close on a decision is taken only on
+-- one about the task, not revoked, of the round the task is in.
+theorem WONTFIX_ONLY_ON_A_LIVE_DECISION_OF_THIS_ROUND : !d a b. ESTEP (EWONTFIX d) a b ==> (EX a d /\ ~RV a d /\ DR a d = RD a)
+proof
+  fix d a b
+  rewrite ESTEP
+  assume h
+  by lra from h
+qed
+
+-- A reopen retires every decision taken before it: right after one, no
+-- decision about the task is of the round it is in.
+theorem REOPEN_LEAVES_NO_DECISION_OF_THE_ROUND : !d a b. EINV a ==> ESTEP EREOPEN a b ==> EX b d ==> DR b d < RD b
+proof
+  fix d a b
+  rewrite ESTEP, EINV_AT
+  assume hi hr hexb
+  have hall : !i:num. EX b i = EX a i /\ DR b i = DR a i /\ RV b i = RV a i by auto from hr
+  have he : EX b d = EX a d /\ DR b d = DR a d /\ RV b d = RV a d by exact hall
+  have hid : (EX a d ==> DR a d <= RD a) /\ (RV a d ==> EX a d) by exact hi
+  have hrd : RD b = SUC (RD a) by lra from hr
+  have hexa : EX a d by lra from he, hexb
+  have hle : DR a d <= RD a by lra from hid, hexa
+  have hda : DR b d = DR a d by lra from he
+  by arith from hle, hda, hrd
+qed
+
+-- So no decision taken before the reopen closes the task after it.
+theorem REOPEN_RETIRES_THE_DECISIONS : !d a b c. EINV a ==> ESTEP EREOPEN a b ==> ~ESTEP (EWONTFIX d) b c
+proof
+  fix d a b c
+  assume hi hr
+  have hx : EINV a ==> ESTEP EREOPEN a b ==> EX b d ==> DR b d < RD b by apply REOPEN_LEAVES_NO_DECISION_OF_THE_ROUND
+  have he : EX b d ==> DR b d < RD b by lra from hx, hi, hr
+  cases hq : DR b d = RD b
+  case pos:
+    cases hb : EX b d
+    case pos:
+      have hlt : DR b d < RD b by lra from he, hb
+      have hbad : RD b < RD b by arith from hlt, hq
+      have hirr : ~(RD b < RD b) by apply NUM_LT_IRREFL
+      rewrite ESTEP
+      by lra from hbad, hirr
+    case neg:
+      rewrite ESTEP
+      by lra from hb
+    end
+  case neg:
+    rewrite ESTEP
+    by lra from hq
+  end
+qed
+
+-- A revocation is never undone, by any step.
+theorem REVOKED_STAYS_REVOKED : !x a b d. EINV a ==> ESTEP x a b ==> RV a d ==> RV b d
+proof
+  fix x
+  induction x using EOP_INDUCT
+  case 1 k:
+    fix a b d
+    rewrite ESTEP, EINV_AT
+    assume hi hs hrv
+    have hall : !i:num. ~(i = k) ==> (EX b i = EX a i /\ DR b i = DR a i /\ RV b i = RV a i) by auto from hs
+    have hid : (EX a d ==> DR a d <= RD a) /\ (RV a d ==> EX a d) by exact hi
+    have hexa : EX a d by lra from hid, hrv
+    cases hdk : d = k
+    case pos:
+      have hnk : ~EX a k by lra from hs
+      have hek : EX a d = EX a k by rewrite hdk
+      by lra from hek, hexa, hnk
+    case neg:
+      have hx : ~(d = k) ==> (EX b d = EX a d /\ DR b d = DR a d /\ RV b d = RV a d) by exact hall
+      by lra from hx, hdk, hrv
+    end
+  case 2 k:
+    fix a b d
+    rewrite ESTEP, EINV_AT
+    assume hi hs hrv
+    have hall : !i:num. ~(i = k) ==> (EX b i = EX a i /\ DR b i = DR a i /\ RV b i = RV a i) by auto from hs
+    cases hdk : d = k
+    case pos:
+      rewrite hdk
+      by lra from hs
+    case neg:
+      have hx : ~(d = k) ==> (EX b d = EX a d /\ DR b d = DR a d /\ RV b d = RV a d) by exact hall
+      by lra from hx, hdk, hrv
+    end
+  case 3:
+    fix a b d
+    rewrite ESTEP
+    assume hi hs hrv
+    have hall : !i:num. EX b i = EX a i /\ DR b i = DR a i /\ RV b i = RV a i by auto from hs
+    have he : EX b d = EX a d /\ DR b d = DR a d /\ RV b d = RV a d by exact hall
+    by lra from he, hrv
+  case 4:
+    fix a b d
+    rewrite ESTEP
+    assume hi hs hrv
+    have hall : !i:num. EX b i = EX a i /\ DR b i = DR a i /\ RV b i = RV a i by auto from hs
+    have he : EX b d = EX a d /\ DR b d = DR a d /\ RV b d = RV a d by exact hall
+    by lra from he, hrv
+  case 5 k:
+    fix a b d
+    rewrite ESTEP
+    assume hi hs hrv
+    have hall : !i:num. EX b i = EX a i /\ DR b i = DR a i /\ RV b i = RV a i by auto from hs
+    have he : EX b d = EX a d /\ DR b d = DR a d /\ RV b d = RV a d by exact hall
+    by lra from he, hrv
+  end
+qed
+
+-- A revoked decision closes nothing, whatever happens after the revocation.
+theorem REVOKED_CLOSES_NOTHING : !xs a b d c. EINV a ==> ERUN xs a b ==> RV a d ==> ~ESTEP (EWONTFIX d) b c
+proof
+  fix xs
+  induction xs using EOPS_INDUCT
+  case 1:
+    fix a b d c
+    rewrite ERUN
+    assume hi he hrv
+    have e : RV b d = RV a d by rewrite he
+    have hrb : RV b d by lra from e, hrv
+    rewrite ESTEP
+    by lra from hrb
+  case 2 x xs ih:
+    fix a b d c
+    rewrite ERUN
+    assume hi hr hrv
+    obtain m hm from hr
+    have hk : EINV a ==> ESTEP x a m ==> EINV m by apply ESTEP_KEEPS
+    have hst : EINV a ==> ESTEP x a m ==> RV a d ==> RV m d by apply REVOKED_STAYS_REVOKED
+    have hih : EINV m ==> ERUN xs m b ==> RV m d ==> ~ESTEP (EWONTFIX d) b c by apply ih
+    by auto from hk, hst, hih, hm, hi, hrv
+  end
+qed

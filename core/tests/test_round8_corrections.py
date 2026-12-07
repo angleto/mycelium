@@ -206,22 +206,43 @@ async def test_a_model_does_not_purge_a_round_only_a_person_closes(_embedder: No
     assert [(t.id, t.is_archived) for t, _, _ in shown] == [(task_id, True)]
 
 
-async def test_a_task_out_of_the_station_is_a_model_s_to_archive(_embedder: None) -> None:
-    """Only the station is guarded: the same round out of a station hides
-    nothing from the view, and a model archives it."""
+async def test_a_round_out_of_the_station_is_still_no_model_s_to_archive(
+    _embedder: None,
+) -> None:
+    """Out of the station the round is still the person's (ninth
+    verification of f17b0650): a model's archive is refused. Once a person
+    closed the work nothing waits, and a model archives it."""
     o = await _org()
     task_id = await o.task()
     await _run_moves_into_station(o, task_id, None)
     await o.move(PERSON, task_id, "working")
     bot, _ = await _assistant_session(o, "bot")
+
+    async def archive() -> None:
+        async with o.session(bot) as s:  # type: ignore[attr-defined]
+            await tasks_svc.archive_task(
+                s,
+                org_id=o.org,
+                actor_id=o.user,
+                task_id=task_id,
+                expected_version=await o.version(task_id),
+            )
+
+    with pytest.raises(ConflictError) as exc:
+        await archive()
+    assert exc.value.code == MessageCode.TASK_CLOSE_NEEDS_PERSON
+    await o.move(PERSON, task_id, "checking")
+    await o.move(PERSON, task_id, "closed")
+    # The same write after the refused one returns the new version: before
+    # the ninth correction it returned the task's id there (the ORM's
+    # synchronisation in concurrency.optimistic_update), and the revision
+    # written from it failed.
+    before = await o.version(task_id)
     async with o.session(bot) as s:  # type: ignore[attr-defined]
-        await tasks_svc.archive_task(
-            s,
-            org_id=o.org,
-            actor_id=o.user,
-            task_id=task_id,
-            expected_version=await o.version(task_id),
+        after = await tasks_svc.archive_task(
+            s, org_id=o.org, actor_id=o.user, task_id=task_id, expected_version=before
         )
+    assert after == before + 1
 
 
 # ----- the workspace runtime -------------------------------------------------
@@ -263,14 +284,25 @@ async def test_a_runtime_is_inserted_only_for_an_assistant_with_no_token(
     an assistant no token names; the token then is refused. A token cannot
     name an assistant before its row exists (the foreign key), so the
     insert's own check is the line kept if that key is ever deferred."""
+    import os
+
+    import sqlalchemy as sa
+
     from mycelium_core.services import agent_tokens as tokens_svc
 
     o = await _org()
-    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
-        await s.execute(
-            text("DELETE FROM ai_assistants WHERE is_workspace_runtime AND org_id = :o"),
-            {"o": o.org},
-        )
+    # Room for a second runtime: the old one goes as a migration would take
+    # it, from the owner's connection, which arms no caller; no session of
+    # the application deletes it (trigger of migration 0063).
+    engine = sa.create_engine(os.environ["MYCELIUM_DATABASE_URL_SYNC"], future=True)
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                sa.text("DELETE FROM ai_assistants WHERE is_workspace_runtime AND org_id = :o"),
+                {"o": o.org},
+            )
+    finally:
+        engine.dispose()
     fresh = uuid.uuid4()
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
         await s.execute(

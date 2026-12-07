@@ -5,8 +5,9 @@
 // field is sent as no limit; the workflow's threshold is saved through its
 // own endpoint. A round only the person may close shows as such, with no
 // decision to take on it. A person's decision that a task is not to be done
-// goes to its own endpoint (docs/adr/0102), and the list of tasks waiting
-// for the person shows both kinds.
+// goes to its own endpoint (docs/adr/0102), and a live one may be revoked
+// there; the list of tasks waiting for the person shows both kinds, oldest
+// first, a page at a time with the total.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act } from 'react'
@@ -37,14 +38,18 @@ const resolved = {
 }
 let state: Record<string, unknown> = {}
 let decisions: Record<string, unknown> = { decisions: [] }
-let waiting: Record<string, unknown> = { tasks: [] }
-const GET = vi.fn((path: string) =>
+const nothingWaits = { tasks: [], total: 0, next_cursor: null, truncated: false }
+let waiting: Record<string, unknown> = nothingWaits
+let waitingNext: Record<string, unknown> = nothingWaits
+const GET = vi.fn((path: string, opts?: { params?: { query?: { cursor?: string } } }) =>
   Promise.resolve({
     data:
       path === '/tasks/decisions'
         ? decisions
         : path === '/tasks/waiting-for-person'
-          ? waiting
+          ? opts?.params?.query?.cursor
+            ? waitingNext
+            : waiting
           : state,
   }),
 )
@@ -152,7 +157,7 @@ describe('TaskEscalation', () => {
     const cards = Array.from(host.querySelectorAll('[data-testid="escalation-open"]'))
     expect(cards.map((c) => c.getAttribute('data-reason'))).toEqual(['scope', 'budget'])
     const round = host.querySelector('[data-testid="escalation-round"]')
-    expect(round?.textContent).toContain('no agent can close, delete or archive it')
+    expect(round?.textContent).toContain('no agent can close, reopen, delete or archive it')
     expect(round?.querySelector('form')).toBeNull()
     type(cards[0].querySelector('textarea')!, 'Split it.')
     await act(async () => {
@@ -235,6 +240,7 @@ describe('TaskDecisions', () => {
           reason: 'Superseded by the new importer.',
           decided_by_identity_id: 'i-1',
           created_at: '2026-12-07T10:00:00Z',
+          revoked_at: null,
           task_ids: ['t-1', 't-2'],
         },
       ],
@@ -245,7 +251,7 @@ describe('TaskDecisions', () => {
     const rows = host.querySelectorAll('[data-testid="decision-row"]')
     expect(rows).toHaveLength(1)
     expect(rows[0].textContent).toContain('Superseded by the new importer.')
-    const button = host.querySelector('button')!
+    const button = host.querySelector<HTMLButtonElement>('button[type="submit"]')!
     expect(button.disabled).toBe(true)
     type(host.querySelector('textarea')!, ' Not needed any more. ')
     await act(async () => {
@@ -255,6 +261,46 @@ describe('TaskDecisions', () => {
     expect(POST).toHaveBeenCalledWith('/tasks/decisions', {
       params: { header: { 'X-Workspace-Id': 'ws-1' } },
       body: { kind: 'wontfix', task_ids: ['t-1'], reason: 'Not needed any more.' },
+    })
+    expect(changed).toHaveBeenCalled()
+  })
+
+  it('revokes a live decision, and shows a revoked one as such', async () => {
+    decisions = {
+      decisions: [
+        {
+          id: 'd-1',
+          kind: 'wontfix',
+          reason: 'Superseded.',
+          decided_by_identity_id: 'i-1',
+          created_at: '2026-12-07T10:00:00Z',
+          revoked_at: null,
+          task_ids: ['t-1'],
+        },
+        {
+          id: 'd-0',
+          kind: 'wontfix',
+          reason: 'Not now.',
+          decided_by_identity_id: 'i-1',
+          created_at: '2026-12-06T10:00:00Z',
+          revoked_at: '2026-12-06T12:00:00Z',
+          task_ids: ['t-1'],
+        },
+      ],
+    }
+    const changed = vi.fn()
+    act(() => root.render(<TaskDecisions taskId="t-1" onChanged={changed} />))
+    await flush()
+    const rows = host.querySelectorAll('[data-testid="decision-row"]')
+    expect(rows[1].textContent).toContain('revoked')
+    expect(rows[1].querySelector('button')).toBeNull()
+    await act(async () => {
+      rows[0].querySelector('button')!.click()
+    })
+    await flush()
+    expect(POST).toHaveBeenCalledWith('/tasks/decisions/revoke', {
+      params: { header: { 'X-Workspace-Id': 'ws-1' } },
+      body: { decision_id: 'd-1' },
     })
     expect(changed).toHaveBeenCalled()
   })
@@ -279,6 +325,9 @@ describe('WaitingForPerson', () => {
           is_archived: false,
         },
       ],
+      total: 2,
+      next_cursor: null,
+      truncated: false,
     }
     act(() =>
       root.render(
@@ -296,8 +345,46 @@ describe('WaitingForPerson', () => {
     expect(rows[0].querySelector('a')?.getAttribute('href')).toBe('/tasks/t-1')
   })
 
+  it('pages oldest first and says how many there are', async () => {
+    const row = (id: string) => ({
+      task_id: id,
+      title: id,
+      reasons: ['scope'],
+      round_is_a_persons: false,
+      is_archived: false,
+    })
+    waiting = { tasks: [row('t-1')], total: 2, next_cursor: 'c-1', truncated: true }
+    waitingNext = { tasks: [row('t-2')], total: 2, next_cursor: null, truncated: false }
+    act(() =>
+      root.render(
+        <MemoryRouter>
+          <WaitingForPerson refresh={0} />
+        </MemoryRouter>,
+      ),
+    )
+    await flush()
+    expect(host.querySelector('[data-testid="waiting-count"]')?.textContent).toContain('1 of 2')
+    const more = Array.from(host.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Show more'),
+    )!
+    await act(async () => {
+      more.click()
+    })
+    await flush()
+    expect(GET).toHaveBeenLastCalledWith('/tasks/waiting-for-person', {
+      params: { header: { 'X-Workspace-Id': 'ws-1' }, query: { cursor: 'c-1' } },
+    })
+    const rows = Array.from(host.querySelectorAll('[data-testid="waiting-row"]'))
+    expect(rows.map((r) => r.querySelector('a')?.textContent)).toEqual(['t-1', 't-2'])
+    expect(host.querySelector('[data-testid="waiting-count"]')?.textContent).toContain('2 of 2')
+    expect(
+      Array.from(host.querySelectorAll('button')).some((b) => b.textContent?.includes('Show more')),
+    ).toBe(false)
+    waitingNext = nothingWaits
+  })
+
   it('shows nothing when nothing waits', async () => {
-    waiting = { tasks: [] }
+    waiting = nothingWaits
     act(() =>
       root.render(
         <MemoryRouter>

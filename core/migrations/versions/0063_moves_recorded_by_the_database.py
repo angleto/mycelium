@@ -16,7 +16,11 @@ check can say about its authors (sixth verification of tasks b871a510 and
     when the row is written: a trigger refuses any change of the flag, and
     an insert that sets it for an assistant a token already names (eighth
     verification: an assistant holding a live token was made the runtime
-    by one UPDATE).
+    by one UPDATE). Nor is it deleted: a trigger refuses a DELETE aimed at
+    it to every session that armed a caller, a person and the system
+    included, and the delete its workspace or owner cascades to a model;
+    a migration, which arms none, may (ninth verification: the application
+    role deleted it by SQL).
 
 ``agent_runs.principal_identity_id``
     Who a run acts for, fixed when it starts (``agent_runtime.start_run``):
@@ -49,7 +53,6 @@ check can say about its authors (sixth verification of tasks b871a510 and
     that person's own identity in the workspace; the application role may
     insert and read them, never update or delete them.
 
-Revision ID: 0063
 Revision ID: 0063
 Revises: 0062
 Create Date: 2026-12-07
@@ -123,6 +126,11 @@ def upgrade() -> None:
     )
     op.execute(_REFUSE_RUNTIME_KEY)
     op.execute(_RUNTIME_FIXED)
+    op.execute(_RUNTIME_KEPT)
+    op.execute(
+        "CREATE TRIGGER trg_ai_assistants_workspace_runtime_kept BEFORE DELETE ON ai_assistants "
+        "FOR EACH ROW EXECUTE FUNCTION ai_assistants_workspace_runtime_kept()"
+    )
     op.execute(
         "CREATE TRIGGER trg_ai_assistants_workspace_runtime_fixed "
         "BEFORE INSERT OR UPDATE OF is_workspace_runtime ON ai_assistants "
@@ -190,6 +198,8 @@ def _create_person_decisions() -> None:
             server_default=sa.text("now()"),
             nullable=False,
         ),
+        sa.Column("revoked_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("revoked_by_identity_id", PG_UUID(as_uuid=True), nullable=True),
         sa.PrimaryKeyConstraint("id", name=op.f(f"pk_{_PD}")),
         sa.ForeignKeyConstraint(
             ["org_id"],
@@ -203,6 +213,12 @@ def _create_person_decisions() -> None:
             name=op.f(f"fk_{_PD}_decided_by_identity_id_identities"),
             ondelete="SET NULL",
         ),
+        sa.ForeignKeyConstraint(
+            ["revoked_by_identity_id"],
+            ["identities.id"],
+            name=op.f(f"fk_{_PD}_revoked_by_identity_id_identities"),
+            ondelete="SET NULL",
+        ),
         sa.CheckConstraint("kind IN ('wontfix')", name=op.f(f"ck_{_PD}_kind_known")),
         sa.CheckConstraint("length(btrim(reason)) > 0", name=op.f(f"ck_{_PD}_reason_given")),
     )
@@ -212,6 +228,9 @@ def _create_person_decisions() -> None:
         sa.Column("org_id", PG_UUID(as_uuid=True), nullable=False),
         sa.Column("decision_id", PG_UUID(as_uuid=True), nullable=False),
         sa.Column("task_id", PG_UUID(as_uuid=True), nullable=False),
+        # The task's round when the person decided: the decision is about
+        # that work, and a reopen starts other work it says nothing about.
+        sa.Column("work_round", sa.Integer(), nullable=False),
         sa.PrimaryKeyConstraint("decision_id", "task_id", name=op.f(f"pk_{_PDT}")),
         sa.ForeignKeyConstraint(
             ["org_id"],
@@ -249,15 +268,22 @@ def _create_person_decisions() -> None:
         op.execute(f"ALTER TABLE {t} FORCE ROW LEVEL SECURITY")
         op.execute(f"CREATE POLICY p_{t} ON {t} USING ({_ORG_PRED}) WITH CHECK ({_ORG_PRED})")
         create_owner_session_policy(op.get_bind(), t)
-        # Written once and kept: no update, no delete by the application.
+        # Written once and kept: no delete by the application, and no update
+        # but a decision's revocation.
         op.execute(f"GRANT SELECT, INSERT ON TABLE {t} TO mycelium_app")
+    op.execute(f"GRANT UPDATE (revoked_at) ON TABLE {_PD} TO mycelium_app")
     op.execute(_CALLER_IS_PERSON)
     op.execute("GRANT EXECUTE ON FUNCTION caller_person_identity(uuid) TO mycelium_app")
     op.execute(_DECISION_BY_A_PERSON)
     op.execute(_DECISION_TASK_BY_ITS_PERSON)
+    op.execute(_DECISION_REVOKED_BY_A_PERSON)
     op.execute(
         f"CREATE TRIGGER trg_{_PD}_by_a_person BEFORE INSERT ON {_PD} "
         "FOR EACH ROW EXECUTE FUNCTION person_decisions_by_a_person()"
+    )
+    op.execute(
+        f"CREATE TRIGGER trg_{_PD}_revoked_by_a_person BEFORE UPDATE ON {_PD} "
+        "FOR EACH ROW EXECUTE FUNCTION person_decisions_revoked_by_a_person()"
     )
     op.execute(
         f"CREATE TRIGGER trg_{_PDT}_by_its_person BEFORE INSERT ON {_PDT} "
@@ -304,20 +330,52 @@ $fn$
 
 # A task joins a decision only from the session of the person who decided,
 # in the transaction that wrote the decision, and from the decision's own
-# workspace: nobody adds a task to a decision a person already made.
+# workspace: nobody adds a task to a decision a person already made. The
+# round recorded is the task's own at that moment, whatever the insert
+# names: the decision is about the work of that round.
 _DECISION_TASK_BY_ITS_PERSON = """
 CREATE FUNCTION person_decision_tasks_by_its_person() RETURNS trigger
 LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
+DECLARE
+    rnd integer;
 BEGIN
-    IF NOT EXISTS (
-        SELECT 1 FROM person_decisions d JOIN tasks t ON t.id = NEW.task_id
-         WHERE d.id = NEW.decision_id
-           AND d.org_id = NEW.org_id AND t.org_id = NEW.org_id
-           AND d.created_at = now()
-           AND d.decided_by_identity_id = caller_person_identity(NEW.org_id)) THEN
+    SELECT t.work_round INTO rnd
+      FROM person_decisions d JOIN tasks t ON t.id = NEW.task_id
+     WHERE d.id = NEW.decision_id
+       AND d.org_id = NEW.org_id AND t.org_id = NEW.org_id
+       AND d.created_at = now()
+       AND d.decided_by_identity_id = caller_person_identity(NEW.org_id);
+    IF NOT FOUND THEN
         RAISE EXCEPTION 'a decision''s tasks are written with it, by the person who decides'
             USING ERRCODE = 'insufficient_privilege';
     END IF;
+    NEW.work_round := rnd;
+    RETURN NEW;
+END
+$fn$
+"""
+
+# A decision is revoked once, by a person of its workspace, and never
+# restored: the revocation is dated by the transaction and names the
+# person whose session writes it. The application may update no column but
+# revoked_at (the grant); any other update is the foreign keys emptying an
+# identity that is gone, which is not judged.
+_DECISION_REVOKED_BY_A_PERSON = """
+CREATE FUNCTION person_decisions_revoked_by_a_person() RETURNS trigger
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
+DECLARE
+    me uuid;
+BEGIN
+    IF NEW.revoked_at IS NOT DISTINCT FROM OLD.revoked_at THEN
+        RETURN NEW;
+    END IF;
+    me := caller_person_identity(OLD.org_id);
+    IF me IS NULL OR OLD.revoked_at IS NOT NULL OR NEW.revoked_at IS NULL THEN
+        RAISE EXCEPTION 'a decision is revoked once, by a person'
+            USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    NEW.revoked_at := now();
+    NEW.revoked_by_identity_id := me;
     RETURN NEW;
 END
 $fn$
@@ -365,6 +423,27 @@ BEGIN
             USING ERRCODE = 'check_violation';
     END IF;
     RETURN NEW;
+END
+$fn$
+"""
+
+
+# The runtime stays as long as its workspace. A DELETE aimed at it (the
+# trigger at depth 1) is refused to every session that armed a caller kind;
+# one its workspace's or its owner's delete cascades to (depth above 1)
+# only to a model, which deleting those is not its to do either. A session
+# that armed nothing (a migration, the owner's maintenance) is not judged.
+_RUNTIME_KEPT = """
+CREATE FUNCTION ai_assistants_workspace_runtime_kept() RETURNS trigger
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
+BEGIN
+    IF OLD.is_workspace_runtime
+       AND coalesce(current_setting('app.current_actor_kind', true), '') <> ''
+       AND (pg_trigger_depth() = 1 OR caller_is_model()) THEN
+        RAISE EXCEPTION 'the workspace runtime is deleted only with its workspace'
+            USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    RETURN OLD;
 END
 $fn$
 """
@@ -424,6 +503,7 @@ def downgrade() -> None:
     op.drop_table(_PDT)
     op.drop_table(_PD)
     op.execute("DROP FUNCTION person_decision_tasks_by_its_person()")
+    op.execute("DROP FUNCTION person_decisions_revoked_by_a_person()")
     op.execute("DROP FUNCTION person_decisions_by_a_person()")
     op.execute("DROP FUNCTION caller_person_identity(uuid)")
     op.execute("DROP TRIGGER trg_tasks_record_move ON tasks")
@@ -442,6 +522,8 @@ def downgrade() -> None:
     op.drop_column("agent_runs", "principal_identity_id")
     op.execute("DROP TRIGGER trg_agent_tokens_refuse_workspace_runtime ON agent_tokens")
     op.execute("DROP FUNCTION agent_tokens_refuse_workspace_runtime()")
+    op.execute("DROP TRIGGER trg_ai_assistants_workspace_runtime_kept ON ai_assistants")
+    op.execute("DROP FUNCTION ai_assistants_workspace_runtime_kept()")
     op.execute("DROP TRIGGER trg_ai_assistants_workspace_runtime_fixed ON ai_assistants")
     op.execute("DROP FUNCTION ai_assistants_workspace_runtime_fixed()")
     op.drop_constraint(

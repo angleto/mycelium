@@ -14,9 +14,10 @@ from __future__ import annotations
 import uuid
 from typing import Any, NoReturn
 
-from sqlalchemy import select, update
+from sqlalchemy import inspect, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import DeclarativeBase
+from sqlalchemy.orm.attributes import set_committed_value
 
 from mycelium_core.errors import ConflictError, UnprocessableError
 from mycelium_core.i18n import MessageCode
@@ -51,6 +52,17 @@ async def optimistic_update(
     )
     if nulled:
         raise UnprocessableError(MessageCode.FIELD_NOT_NULLABLE, field=nulled[0])
+    # The row's columns this write sets, read back by the database, and
+    # copied onto the instance the session holds, if any: callers read the
+    # task they hold after the write. The ORM's own synchronisation did the
+    # same, but after a write a trigger refused, the next run of this
+    # statement on the same connection returned the row's id where the
+    # version belongs, and the revision written from it failed (measured in
+    # the ninth correction of task f17b0650; why the ORM does so was not
+    # established). Reading the columns by name, with the synchronisation
+    # off, does not depend on their order.
+    mapper = inspect(model)
+    written = [table.c.version, *(table.c[k] for k in values if k in table.c and k != "version")]
     stmt = (
         update(model)
         .where(
@@ -58,7 +70,8 @@ async def optimistic_update(
             table.c.version == expected_version,
         )
         .values(**values, version=table.c.version + 1)
-        .returning(table.c.version)
+        .returning(*written)
+        .execution_options(synchronize_session=False)
     )
     result = await session.execute(stmt)
     row = result.first()
@@ -72,7 +85,12 @@ async def optimistic_update(
             await session.execute(select(table.c.version).where(table.c.id == pk))
         ).scalar_one_or_none()
         raise_stale_version(current)
-    return int(row[0])
+    fresh = row._mapping
+    held = session.sync_session.identity_map.get(session.identity_key(model, pk))
+    if held is not None:
+        for col in written:
+            set_committed_value(held, mapper.get_property_by_column(col).key, fresh[col])
+    return int(fresh[table.c.version])
 
 
 def raise_stale_version(current: int | None) -> NoReturn:

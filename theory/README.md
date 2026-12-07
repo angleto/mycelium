@@ -225,9 +225,9 @@ code's trigger records it.
 What the model leaves out, each a limit of the claim rather than of the
 proof: a worker is a number, so the same model behind two workers is two
 workers (docs/adr/0102); work done without a lease is not work to the model
-either; and the lease itself (rule 1 of the guard) and the evidence a
-closing state asks for are not modelled, because the claim does not depend
-on them. The step relation is the code read by hand, as in the other slices.
+either; and the lease itself (rule 1 of the guard) is not modelled, because
+the claim does not depend on it. The step relation is the code read by hand,
+as in the other slices.
 
 The claim is safety only: the guard refuses everyone who worked. That it
 refuses no one else (a reopen lets an earlier author check the new round)
@@ -237,6 +237,32 @@ what covers that direction. Three changes to the model each stop the proof:
 the guard reading only the handoff and not the leases, the round advancing
 on every move instead of on a reopen, and a lease recording no station
 stamp (every lease read as taken in a station).
+
+A second part of the slice models the evidence a closing state that asks
+for a person's decision needs (`EV`, `ESTEP`): a model closes such a task
+only on a decision about it that no person revoked, taken in the round the
+task is in now (`WONTFIX_ONLY_ON_A_LIVE_DECISION_OF_THIS_ROUND`). The
+invariant is that every decision was taken in a round the task has reached
+and that only a decision taken is revoked (`EINV`, `ESTEP_KEEPS`,
+`ERUN_KEEPS`); from it, a reopen retires every decision taken before it
+(`REOPEN_LEAVES_NO_DECISION_OF_THE_ROUND`, `REOPEN_RETIRES_THE_DECISIONS`),
+and a revocation is never undone, so a revoked decision closes nothing
+whatever happens after it (`REVOKED_STAYS_REVOKED`,
+`REVOKED_CLOSES_NOTHING`). Deciding and revoking are a person's acts alone,
+by the service and by the database, so the model has no step of a model's
+that takes them. The ninth verification of task b871a510 found a decision
+outliving the person's reopen of the task: the decision recorded no round.
+
+| operation | code (2.6, task b871a510) | the model |
+|---|---|---|
+| a person decides | `services/person_decisions.py`, `decide`; trigger on `person_decision_tasks` reads the round from the task (migration 0063) | `EDECIDE` |
+| a person revokes, once | `services/person_decisions.py`, `revoke`; trigger `person_decisions_revoked_by_a_person` | `EREVOKE` |
+| a reopen | `services/tasks.py`, `set_state`, `reopens` | `EREOPEN` |
+| a model closes on a decision | `services/task_leases.py`, `assert_may_close`; `services/person_decisions.py`, `check_for_close` | `EWONTFIX` |
+
+Dropping the round from the close's condition (`DR a d = RD a` in
+`EWONTFIX`) stops `REOPEN_RETIRES_THE_DECISIONS`; letting a revoke step
+clear the revocation of another decision stops `REVOKED_STAYS_REVOKED`.
 
 ## Slice 5: a task returns to a person (`Escalate.sym`, task f17b0650)
 
@@ -310,10 +336,12 @@ stops the proof (`MSTEP_IDLE` and everything after it), and so does
 removing it from an agent's send-back or from its purge; granting a
 model's take without the budget's bound stops `NO_OVERRUN`.
 
-An agent's move to another project that takes the task out of a checking
-station without closing it is a send-back (`MHOME x t` with `x`, `BK` 1):
-the eighth verification of task f17b0650 looped a task four times through
-a project whose workflow has no station, and nothing was counted.
+A move to another project that takes the task out of a checking station
+without closing it is a send-back, by an agent (`MHOME x t` with `x`, `BK`
+1) or by a person (`PHOME x t` with `x`): the eighth verification of task
+f17b0650 looped a task four times through a project whose workflow has no
+station, and nothing was counted; the ninth found the slice counting
+nothing for a person's move, which the code counts.
 
 A third claim is about what waits for a person
 (`ROUND_STAYS_IN_FRONT_OF_THE_PERSON`). An escalation is one reason,
@@ -321,23 +349,29 @@ several may be open together, one per reason, and resolving one leaves the
 others as they were (`RES_LEAVES_THE_OTHERS`). A round only a person may
 close is no escalation: the list of tasks waiting for a person is computed
 from the open escalations and the moves whenever it is read, so a task not
-deleted, in a checking station, in such a round is in it whatever was
-raised, resolved, moved, edited or restored. What can still take it out is
-a delete, and from such a task only a person's delete does
-(`HIDDEN_ONLY_BY_A_PERSON`); a model's archive is refused too
-(`MODEL_ARCHIVES_NO_ROUND`), and a restored task is listed at once
+deleted, in any state but one that closes the work, in such a round is in
+it whatever was raised, resolved, moved, edited or restored. No step a
+model can take, nor a restore, takes a task in the list out of it
+(`HIDDEN_ONLY_BY_A_PERSON`): a model's move neither closes the work nor
+reopens the task into a new round, and a model's delete or archive is
+refused (`MODEL_ARCHIVES_NO_ROUND`); a restored task is listed at once
 (`RESTORED_IS_SHOWN`). The seventh correction kept the round as an
 `unattributed` escalation in step with every write, and the eighth
 verification found writes that left it out of step (a restore, an edit of
-the workflow while the task was deleted, a model's archive).
+the workflow while the task was deleted, a model's archive). The eighth
+correction listed the round only in a checking station; the ninth
+verification found a model's move out of the station taking it off the
+list, the theorem having looked at the delete alone.
 
 | operation | code (2.6, task f17b0650) | the view |
 |---|---|---|
 | a reason raised, a reason resolved | `services/escalations.py`, `_raise`, `resolve` | read (`RES_LEAVES_THE_OTHERS`) |
-| a move, an edit of the workflow, a reopen, a change of project | `services/tasks.py`, `set_state`, `realign_state`; `services/workflow.py`, `update_workflow` | read, nothing to keep |
-| a model's delete, soft delete or archive of a task in a station in a round only a person closes | trigger `tasks_waiting_guard` (migration 0062), `task_round_needs_person` | refused (`HIDDEN_ONLY_BY_A_PERSON`, `MODEL_ARCHIVES_NO_ROUND`) |
+| a model's move or change of project | `services/tasks.py`, `set_state`, `realign_state`; trigger `tasks_waiting_guard` refuses, in a round only a person closes out of a state that closes the work, a move into one and a reopen | `VMSET`, kept in the list (`HIDDEN_ONLY_BY_A_PERSON`) |
+| a person's move, an edit of the workflow (a person's alone), a reopen by a person | `services/tasks.py`, `set_state`; `services/workflow.py`, `update_workflow` | `VPSET`, read, nothing to keep |
+| a model's delete, soft delete or archive of a task in a round only a person closes, in any state but one that closes the work | trigger `tasks_waiting_guard` (migration 0062), `task_round_needs_person` | refused (`HIDDEN_ONLY_BY_A_PERSON`, `MODEL_ARCHIVES_NO_ROUND`) |
 | a person's delete or archive | `services/tasks.py`, `_set` | the person's decision; archived tasks stay listed |
 | a restore | `services/tasks.py`, `restore_task` | listed at once (`RESTORED_IS_SHOWN`) |
 
-Letting a model delete such a task (dropping `~(s /\ p)` from `VMDEL`)
-stops `HIDDEN_ONLY_BY_A_PERSON`.
+Letting a model delete such a task (dropping `~(~c /\ p)` from `VMDEL`),
+or letting a model's move close the work or start a new round (dropping
+`~x /\ q` from `VMSET`), stops `HIDDEN_ONLY_BY_A_PERSON`.

@@ -17,3 +17,16 @@ export async function decideWontfix(
   if (error) return { error: errMessage(error) }
   return { decision: data }
 }
+
+// A person withdraws a decision (docs/adr/0102): once, and for good. A
+// revoked decision closes nothing; the server refuses it to an agent.
+export async function revokeDecision(
+  decisionId: string,
+): Promise<{ decision?: Decision; error?: string }> {
+  const { data, error } = await api.POST('/tasks/decisions/revoke', {
+    params: { header: workspaceHeader() },
+    body: { decision_id: decisionId },
+  })
+  if (error) return { error: errMessage(error) }
+  return { decision: data }
+}

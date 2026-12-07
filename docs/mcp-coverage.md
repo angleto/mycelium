@@ -54,7 +54,7 @@ handles (see the generated `tasks` section below). An agent never needs to
 over-fetch the org table and filter in its head.
 
 <!-- BEGIN GENERATED: mcp tool inventory (scripts/gen_mcp_coverage.py) -->
-**346 tools across 19 domains.** This inventory is generated from the live registry by `scripts/gen_mcp_coverage.py` — do not edit by hand; run `make mcp-coverage` to refresh. The one-line summary is each tool's first docstring line, so it cannot drift from the code.
+**347 tools across 19 domains.** This inventory is generated from the live registry by `scripts/gen_mcp_coverage.py` — do not edit by hand; run `make mcp-coverage` to refresh. The one-line summary is each tool's first docstring line, so it cannot drift from the code.
 
 ### search (3)
 
@@ -399,7 +399,7 @@ over-fetch the org table and filter in its head.
 | `update_project` | Edit a project. Only the given fields are changed; a project can |
 | `update_tag` | Rename / recolor / set status of a tag (status: active\|archived). |
 
-### tasks (66)
+### tasks (67)
 
 | Tool | Summary |
 |---|---|
@@ -459,6 +459,7 @@ over-fetch the org table and filter in its head.
 | `task_lease_renew` | Push the deadline out on a lease you hold, for work that outlasts |
 | `task_leases_list` | Who holds what, and until when. This is how a session sees its |
 | `task_pull` | Take the next unheld task in a workflow state, atomically. |
+| `task_revoke_decision` | A person withdraws a decision they or another person took: from now |
 | `tasks_waiting_for_person` | Every task of the workspace that waits for a person: those with an |
 | `unassign_task` | Unassign a user from a task. |
 | `uncheck_item` | Un-tick a checklist item (clears ``done_at`` / ``done_by``). |

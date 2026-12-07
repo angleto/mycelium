@@ -12,8 +12,12 @@ the act has no text to misread.
 
 The database holds the same line as the service: a decision and its tasks
 are written only by a session acting as a person, for that person
-(``person_decisions_by_a_person``), and neither is updated or deleted by
-the application afterwards.
+(``person_decisions_by_a_person``), and neither is deleted by the
+application afterwards. A decision is about the work of the round each task
+was in when the person decided (``person_decision_tasks.work_round``, set
+by the database): a reopen starts other work, which it does not decide.
+A person may revoke it, once (``revoked_at``); a revoked decision closes
+nothing (ninth verification of task b871a510).
 """
 
 from __future__ import annotations
@@ -22,7 +26,7 @@ import datetime as dt
 import enum
 import uuid
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, String, Text
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Integer, String, Text
 from sqlalchemy import text as sql_text
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -58,6 +62,11 @@ class PersonDecision(UUIDPKMixin, OrgScopedMixin, Base):
     created_at: Mapped[dt.datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=sql_text("now()")
     )
+    # When a person revoked it, and who; set by the database, never undone.
+    revoked_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_by_identity_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("identities.id", ondelete="SET NULL"), nullable=True
+    )
 
 
 class PersonDecisionTask(OrgScopedMixin, Base):
@@ -76,3 +85,5 @@ class PersonDecisionTask(OrgScopedMixin, Base):
         primary_key=True,
         index=True,
     )
+    # The task's round when the person decided (set by the database).
+    work_round: Mapped[int] = mapped_column(Integer, nullable=False)

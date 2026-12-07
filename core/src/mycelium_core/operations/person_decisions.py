@@ -24,6 +24,9 @@ class DecisionOut(BaseModel):
     reason: str = Field(description="Why, in the person's words.")
     decided_by_identity_id: uuid.UUID | None
     created_at: dt.datetime
+    revoked_at: dt.datetime | None = Field(
+        None, description="When a person revoked it: from then on it closes nothing."
+    )
     task_ids: list[uuid.UUID]
 
 
@@ -34,6 +37,7 @@ def _out(d: svc.Decision) -> DecisionOut:
         reason=d.row.reason,
         decided_by_identity_id=d.row.decided_by_identity_id,
         created_at=d.row.created_at,
+        revoked_at=d.row.revoked_at,
         task_ids=d.task_ids,
     )
 
@@ -55,8 +59,9 @@ class DecideIn(BaseModel):
 async def decide(ctx: OpCtx, p: DecideIn) -> DecisionOut:
     """A person decides about a set of tasks, with the reason: wontfix, they
     are not to be done. An agent checking one of them may then close it as
-    wontfix citing this decision's id. A person's act: no agent credential
-    reaches it."""
+    wontfix citing this decision's id, in the round the task is in now: a
+    reopen ends what the decision covers. A person's act: no agent
+    credential reaches it."""
     d = await svc.decide(
         ctx.session,
         org_id=ctx.org_id,
@@ -91,3 +96,25 @@ async def decisions(ctx: OpCtx, p: DecisionsIn) -> DecisionsOut:
         ctx.session, org_id=ctx.org_id, actor_id=ctx.actor_id, task_id=p.task_id
     )
     return DecisionsOut(decisions=[_out(d) for d in rows])
+
+
+class RevokeDecisionIn(BaseModel):
+    decision_id: uuid.UUID
+
+
+@operation(
+    "tasks.revoke_decision",
+    domain=TASKS,
+    kind=Kind.WRITE,
+    access=HUMAN_ONLY,
+    params=RevokeDecisionIn,
+    result=DecisionOut,
+)
+async def revoke_decision(ctx: OpCtx, p: RevokeDecisionIn) -> DecisionOut:
+    """A person withdraws a decision they or another person took: from now
+    on no agent closes a task citing it. Once, and not undone. A person's
+    act: no agent credential reaches it."""
+    d = await svc.revoke(
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.actor_id, decision_id=p.decision_id
+    )
+    return _out(d)

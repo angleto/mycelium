@@ -2354,7 +2354,12 @@ async def test_each_reason_waits_on_its_own(_embedder: None) -> None:
     await o.take(AGENT, task_id, checker)
     await o.release(AGENT, task_id, checker)
 
+    # Out of the station the round is still the person's (ninth
+    # verification of f17b0650); it ends when a person closes the work.
     await o.move(PERSON, task_id, "working")
+    assert (await shown()).round_is_a_persons is True
+    await o.move(PERSON, task_id, "checking")
+    await o.move(PERSON, task_id, "closed")
     assert (await shown()).round_is_a_persons is False
 
 
@@ -2397,14 +2402,14 @@ async def test_work_nobody_can_be_named_for_makes_no_worker_its_author(_embedder
     assert bystander not in row.author_worker_ids
 
 
-async def test_a_station_that_stops_being_one_takes_the_round_off_the_view(
+async def test_a_round_waits_for_the_person_in_any_state_until_a_person_closes_it(
     _embedder: None,
 ) -> None:
-    """A round only a person closes waits for them exactly while the task
-    sits in a checking station. A person's edit of the workflow that makes
-    the station a plain state moves no task, yet the task is out of the
-    station: it leaves the view; made a station again, it is back, with no
-    row for anything to keep in step (eighth verification of f17b0650)."""
+    """A round only a person closes waits for them in any state but one that
+    closes the work: a person's edit making the station a plain state keeps
+    it on the view (the eighth correction took it off, and the ninth
+    verification found the round gone from the person's sight once the task
+    left the station). A person closing the work takes it off."""
     from mycelium_core.models.workflow import WorkflowState
     from mycelium_core.services import escalations as escalations_svc
 
@@ -2452,8 +2457,11 @@ async def test_a_station_that_stops_being_one_takes_the_round_off_the_view(
         return task_id in {t.id for t, _, _ in waiting}
 
     assert await flag(True)
-    assert not await flag(False)
-    assert await flag(True)
+    assert await flag(False)
+    await o.move(PERSON, task_id, "closed")
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        waiting = await escalations_svc.waiting_for_a_person(s, org_id=o.org, actor_id=o.user)
+    assert task_id not in {t.id for t, _, _ in waiting}
 
 
 async def test_the_workspace_runtime_is_nobody_s_to_assign_list_or_mint_for(

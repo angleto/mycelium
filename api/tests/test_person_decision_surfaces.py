@@ -45,7 +45,7 @@ async def test_rest_records_a_person_s_decision_and_refuses_an_agent_s() -> None
             got = (await c.get("/tasks/decisions", headers=cli, params={"task_id": tid})).json()
             assert [d["id"] for d in got["decisions"]] == [decision["id"]] * n
         waiting = (await c.get("/tasks/waiting-for-person", headers=cli)).json()
-        assert waiting == {"tasks": []}
+        assert waiting == {"tasks": [], "total": 0, "next_cursor": None, "truncated": False}
 
 
 async def test_mcp_reads_decisions_and_does_not_record_one() -> None:
@@ -90,4 +90,4 @@ async def test_mcp_reads_decisions_and_does_not_record_one() -> None:
         got = await tools["task_decisions"](token="", org_id="", task_id=tid)
         assert [d["reason"] for d in got["decisions"]] == ["not needed"]
         waiting = await tools["tasks_waiting_for_person"](token="", org_id="")
-        assert waiting == {"tasks": []}
+        assert waiting == {"tasks": [], "total": 0, "next_cursor": None, "truncated": False}

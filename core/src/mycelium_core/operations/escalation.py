@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_core.models.escalation import EscalationReason, TaskEscalation
 from mycelium_core.operations import Kind, OpCtx, operation
+from mycelium_core.operations.paging import decode_cursor, invalid, page
 from mycelium_core.services import escalations as svc
 
 TASKS = "tasks"
@@ -64,10 +65,10 @@ class EscalationStateOut(BaseModel):
     task_id: uuid.UUID
     waiting: bool = Field(description="An escalation is open: no agent moves or takes the task.")
     round_is_a_persons: bool = Field(
-        description="The task is in a checking station in a round only a person may "
-        "close: an agent whose principal nobody named worked in it. Agents may check the "
-        "work and send it back, not close, delete or archive it. Read from the moves "
-        "every time, never stored."
+        description="The task is in a round only a person may close, in a state that does "
+        "not close the work: an agent whose principal nobody named worked in it. Agents may "
+        "check the work and send it back, not close, reopen, delete or archive it. Read from "
+        "the moves every time, never stored."
     )
     escalations: list[EscalationOut] = Field(description="Newest first.")
     failures: int = Field(description="Send-backs from a checking station since it last came back.")
@@ -110,6 +111,9 @@ async def escalations(ctx: OpCtx, p: TaskEscalationsIn) -> EscalationStateOut:
 
 class WaitingIn(BaseModel):
     limit: int = Field(default=100, ge=1, le=500)
+    cursor: str | None = Field(
+        None, description="The next_cursor the previous page gave; none starts at the oldest."
+    )
 
 
 class WaitingTaskOut(BaseModel):
@@ -117,13 +121,29 @@ class WaitingTaskOut(BaseModel):
     title: str
     reasons: list[str] = Field(description="The escalations open on it, newest first.")
     round_is_a_persons: bool = Field(
-        description="In a checking station in a round only a person may close."
+        description="In a round only a person may close, in a state that does not close the "
+        "work: no model closes, reopens, deletes or archives it."
     )
     is_archived: bool
 
 
 class WaitingOut(BaseModel):
-    tasks: list[WaitingTaskOut] = Field(description="Most recently changed first.")
+    tasks: list[WaitingTaskOut] = Field(description="Oldest task first.")
+    total: int = Field(description="How many tasks wait for a person, over every page.")
+    next_cursor: str | None = Field(
+        None, description="Pass it as cursor for the next page; none when this is the last."
+    )
+    truncated: bool = Field(description="More tasks wait than this page lists.")
+
+
+def _after(cursor: str | None) -> tuple[dt.datetime, uuid.UUID] | None:
+    if cursor is None:
+        return None
+    try:
+        at, tid = decode_cursor(cursor)
+        return dt.datetime.fromisoformat(at), uuid.UUID(tid)
+    except (ValueError, TypeError) as exc:
+        raise invalid("tasks.waiting_for_person", "cursor") from exc
 
 
 @operation(
@@ -136,12 +156,22 @@ class WaitingOut(BaseModel):
 )
 async def waiting_for_person(ctx: OpCtx, p: WaitingIn) -> WaitingOut:
     """Every task of the workspace that waits for a person: those with an
-    escalation open, and those in a checking station in a round only a
-    person may close. The second is read from the task's moves at every
-    call, so it is listed for as long as it is true, whoever moved, edited
-    the workflow, or restored the task."""
+    escalation open, and those in a round only a person may close, in any
+    state but one that closes the work. The second is read from the task's
+    moves at every call, so it is listed for as long as it is true, whoever
+    moved, edited the workflow, or restored the task. Oldest first, a page
+    at a time: total says how many there are, next_cursor fetches the
+    next page."""
     rows = await svc.waiting_for_a_person(
-        ctx.session, org_id=ctx.org_id, actor_id=ctx.actor_id, limit=p.limit
+        ctx.session,
+        org_id=ctx.org_id,
+        actor_id=ctx.actor_id,
+        limit=p.limit + 1,
+        after=_after(p.cursor),
+    )
+    items, next_cursor, truncated = page(rows, p.limit, lambda r: [r[0].created_at, r[0].id])
+    total = await svc.count_waiting_for_a_person(
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.actor_id
     )
     return WaitingOut(
         tasks=[
@@ -152,8 +182,11 @@ async def waiting_for_person(ctx: OpCtx, p: WaitingIn) -> WaitingOut:
                 round_is_a_persons=person,
                 is_archived=t.is_archived,
             )
-            for t, reasons, person in rows
-        ]
+            for t, reasons, person in items
+        ],
+        total=total,
+        next_cursor=next_cursor,
+        truncated=truncated,
     )
 
 

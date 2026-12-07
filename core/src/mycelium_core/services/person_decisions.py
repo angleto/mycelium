@@ -15,7 +15,7 @@ import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.errors import DomainError, ForbiddenError
@@ -74,15 +74,16 @@ async def decide(
         raise _invalid("no_tasks")
     if len(wanted) > TASKS_MAX:
         raise _invalid("too_many_tasks")
-    found = set(
-        (
+    found = {
+        tid: rnd
+        for tid, rnd in (
             await session.execute(
-                select(Task.id).where(
+                select(Task.id, Task.work_round).where(
                     Task.id.in_(wanted), Task.org_id == org_id, Task.deleted_at.is_(None)
                 )
             )
-        ).scalars()
-    )
+        ).tuples()
+    }
     if len(found) != len(wanted):
         raise _invalid("task_not_found")
     me = await workers_svc.caller_identity(
@@ -91,8 +92,11 @@ async def decide(
     row = PersonDecision(org_id=org_id, decided_by_identity_id=me, kind=kind.value, reason=text)
     session.add(row)
     await session.flush()
+    # The round each task is in now; the database sets the same, whatever
+    # an insert names.
     session.add_all(
-        PersonDecisionTask(org_id=org_id, decision_id=row.id, task_id=t) for t in wanted
+        PersonDecisionTask(org_id=org_id, decision_id=row.id, task_id=t, work_round=found[t])
+        for t in wanted
     )
     await session.flush()
     await audit.log(
@@ -135,6 +139,43 @@ async def about_task(
     return [Decision(row=r, task_ids=await _tasks_of(session, r.id)) for r in rows]
 
 
+async def revoke(
+    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, decision_id: uuid.UUID
+) -> Decision:
+    """A person withdraws a decision: from now on it closes nothing. Once,
+    and never undone; refused to anyone but a person acting with their own
+    credential, as the decision itself is."""
+    await require_role(session, org_id, actor_id, Role.member)
+    caller = await caller_svc.current(session)
+    if not caller.is_person:
+        raise ForbiddenError(MessageCode.PERSON_DECISION_PERSON_ONLY)
+    row = (
+        await session.execute(
+            select(PersonDecision)
+            .where(PersonDecision.id == decision_id, PersonDecision.org_id == org_id)
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        raise _invalid("decision_not_found")
+    if row.revoked_at is not None:
+        raise _invalid("already_revoked")
+    # The database dates it and names the person whose session writes it
+    # (trigger person_decisions_revoked_by_a_person).
+    row.revoked_at = func.now()
+    await session.flush()
+    await session.refresh(row)
+    await audit.log(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        entity="person_decision",
+        entity_id=row.id,
+        action="revoke",
+    )
+    return Decision(row=row, task_ids=await _tasks_of(session, row.id))
+
+
 async def check_for_close(
     session: AsyncSession,
     *,
@@ -145,8 +186,10 @@ async def check_for_close(
     refuse: Callable[[str], Exception],
 ) -> PersonDecision:
     """The decision a close cites, or the close refused: it is of this
-    workspace, of the kind the close asks, written by a person, and lists
-    this task."""
+    workspace, of the kind the close asks, written by a person, not
+    revoked, and lists this task in the round the task is in now: a decision
+    taken before a reopen is about work the reopen set aside (ninth
+    verification of task b871a510)."""
     dec = (
         await session.execute(
             select(PersonDecision).where(
@@ -165,14 +208,21 @@ async def check_for_close(
     ).scalar_one_or_none()
     if decider != IdentityKind.user:
         raise refuse("decision_not_a_persons")
+    if dec.revoked_at is not None:
+        raise refuse("decision_revoked")
     listed = (
         await session.execute(
-            select(PersonDecisionTask.task_id).where(
+            select(PersonDecisionTask.work_round, Task.work_round)
+            .join(Task, Task.id == PersonDecisionTask.task_id)
+            .where(
                 PersonDecisionTask.decision_id == decision_id,
                 PersonDecisionTask.task_id == task_id,
             )
         )
-    ).scalar_one_or_none()
+    ).one_or_none()
     if listed is None:
         raise refuse("decision_not_about_the_task")
+    decided_in, now_in = listed
+    if decided_in != now_in:
+        raise refuse("decision_of_another_round")
     return dec

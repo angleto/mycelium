@@ -1108,10 +1108,12 @@ export interface paths {
         /**
          * Tasks Waiting For Person
          * @description Every task of the workspace that waits for a person: those with an
-         *     escalation open, and those in a checking station in a round only a
-         *     person may close. The second is read from the task's moves at every
-         *     call, so it is listed for as long as it is true, whoever moved, edited
-         *     the workflow, or restored the task.
+         *     escalation open, and those in a round only a person may close, in any
+         *     state but one that closes the work. The second is read from the task's
+         *     moves at every call, so it is listed for as long as it is true, whoever
+         *     moved, edited the workflow, or restored the task. Oldest first, a page
+         *     at a time: total says how many there are, next_cursor fetches the
+         *     next page.
          */
         get: operations["tasks_waiting_for_person_tasks_waiting_for_person_get"];
         put?: never;
@@ -1140,10 +1142,33 @@ export interface paths {
          * Task Decide
          * @description A person decides about a set of tasks, with the reason: wontfix, they
          *     are not to be done. An agent checking one of them may then close it as
-         *     wontfix citing this decision's id. A person's act: no agent credential
-         *     reaches it.
+         *     wontfix citing this decision's id, in the round the task is in now: a
+         *     reopen ends what the decision covers. A person's act: no agent
+         *     credential reaches it.
          */
         post: operations["task_decide_tasks_decisions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/tasks/decisions/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Task Revoke Decision
+         * @description A person withdraws a decision they or another person took: from now
+         *     on no agent closes a task citing it. Once, and not undone. A person's
+         *     act: no agent credential reaches it.
+         */
+        post: operations["task_revoke_decision_tasks_decisions_revoke_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -11489,6 +11514,11 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            /**
+             * Revoked At
+             * @description When a person revoked it: from then on it closes nothing.
+             */
+            revoked_at?: string | null;
             /** Task Ids */
             task_ids: string[];
         };
@@ -12240,7 +12270,7 @@ export interface components {
             waiting: boolean;
             /**
              * Round Is A Persons
-             * @description The task is in a checking station in a round only a person may close: an agent whose principal nobody named worked in it. Agents may check the work and send it back, not close, delete or archive it. Read from the moves every time, never stored.
+             * @description The task is in a round only a person may close, in a state that does not close the work: an agent whose principal nobody named worked in it. Agents may check the work and send it back, not close, reopen, delete or archive it. Read from the moves every time, never stored.
              */
             round_is_a_persons: boolean;
             /**
@@ -18238,6 +18268,14 @@ export interface components {
             /** Summary */
             summary?: string | null;
         };
+        /** RevokeDecisionIn */
+        RevokeDecisionIn: {
+            /**
+             * Decision Id
+             * Format: uuid
+             */
+            decision_id: string;
+        };
         /**
          * RotateSigningSecretIn
          * @description The new signing secret, in the BODY.
@@ -20300,9 +20338,24 @@ export interface components {
         WaitingOut: {
             /**
              * Tasks
-             * @description Most recently changed first.
+             * @description Oldest task first.
              */
             tasks: components["schemas"]["WaitingTaskOut"][];
+            /**
+             * Total
+             * @description How many tasks wait for a person, over every page.
+             */
+            total: number;
+            /**
+             * Next Cursor
+             * @description Pass it as cursor for the next page; none when this is the last.
+             */
+            next_cursor?: string | null;
+            /**
+             * Truncated
+             * @description More tasks wait than this page lists.
+             */
+            truncated: boolean;
         };
         /** WaitingTaskOut */
         WaitingTaskOut: {
@@ -20320,7 +20373,7 @@ export interface components {
             reasons: string[];
             /**
              * Round Is A Persons
-             * @description In a checking station in a round only a person may close.
+             * @description In a round only a person may close, in a state that does not close the work: no model closes, reopens, deletes or archives it.
              */
             round_is_a_persons: boolean;
             /** Is Archived */
@@ -22981,6 +23034,8 @@ export interface operations {
         parameters: {
             query?: {
                 limit?: number;
+                /** @description The next_cursor the previous page gave; none starts at the oldest. */
+                cursor?: string | null;
             };
             header: {
                 "x-workspace-id": string;
@@ -23064,6 +23119,44 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["DecideIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DecisionOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    task_revoke_decision_tasks_decisions_revoke_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RevokeDecisionIn"];
             };
         };
         responses: {

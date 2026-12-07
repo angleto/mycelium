@@ -43,9 +43,13 @@ person, and what stops the agents meanwhile.
     Whether a model whose principal nobody named worked in the round, so
     only a person may close it: the one definition the services read
     (``task_leases.round_needs_person``) and the trigger on ``tasks`` reads.
-    A task in a checking station in such a round is not deleted, archived
-    or soft-deleted by a model: the round would be gone from the person's
-    view without anyone deciding it (eighth verification of task f17b0650).
+    A task in such a round, in any state but one that closes the work, is
+    not deleted, archived or soft-deleted by a model: the round would be gone
+    from the person's view without anyone deciding it (eighth and ninth
+    verifications of task f17b0650; the eighth correction held it only in a
+    checking station, and a checker sent the work back and then deleted
+    it). A state that closes the work is left out because in such a round
+    only a person reaches one: no model closes it.
 
 Revision ID: 0062
 Revises: 0061
@@ -211,8 +215,13 @@ $fn$
 
 # A round only a person may close: a model's move, not out of a checking
 # station, holding nothing, for a principal nobody named, in this round of
-# the task (``task_leases.round_needs_person`` reads this function). SQL and
-# STABLE, so the planner inlines it where a query asks it per row.
+# the task (``task_leases.round_needs_person`` reads this function). Not
+# inlined by the planner (its SET search_path forbids it, and a body with a
+# subquery is not inlined either): each row calls it, an index scan on
+# task_moves(task_id, work_round). Measured with EXPLAIN ANALYZE on the test
+# database, a workspace of 20,000 tasks and 100,000 moves: about 14
+# microseconds a call, so listing what waits for a person scans the
+# workspace's tasks in about 300 ms (2,000 tasks: about 30 ms).
 _ROUND_NEEDS_PERSON = """
 CREATE FUNCTION task_round_needs_person(task uuid, round integer) RETURNS boolean
 LANGUAGE sql STABLE SET search_path = public, pg_temp AS $fn$
@@ -228,10 +237,13 @@ $fn$
 
 # The message carries the escalation's reason after a fixed prefix, which
 # the application reads back into its refusal (``db._refusal_from_trigger``).
-# A task in a checking station in a round only a person may close is not
-# deleted or archived by a model, though it may move it: the round would
-# leave the person's view (``escalations.waiting_for_a_person``) with nobody
-# having decided it.
+# A task in a round only a person may close, in any state but one that
+# closes the work, stays in that round and out of such a state for every
+# model's write: a model does not delete it, archive it, move it into a
+# state that closes the work, or reopen it into a new round (leaving a
+# terminal state starts one). Any of these took the round off the person's
+# view (``escalations.waiting_for_a_person``) with nobody having decided
+# it; a model's other moves keep it there.
 _GUARD_TASKS = """
 CREATE FUNCTION tasks_waiting_guard() RETURNS trigger
 LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
@@ -244,7 +256,8 @@ BEGIN
     IF TG_OP = 'UPDATE'
        AND NEW.state_id IS NOT DISTINCT FROM OLD.state_id
        AND NEW.deleted_at IS NOT DISTINCT FROM OLD.deleted_at
-       AND NEW.is_archived IS NOT DISTINCT FROM OLD.is_archived THEN
+       AND NEW.is_archived IS NOT DISTINCT FROM OLD.is_archived
+       AND NEW.work_round IS NOT DISTINCT FROM OLD.work_round THEN
         RETURN NEW;
     END IF;
     SELECT e.reason INTO why
@@ -253,9 +266,12 @@ BEGIN
     IF why IS NULL
        AND (TG_OP = 'DELETE'
             OR (NEW.deleted_at IS NOT NULL AND OLD.deleted_at IS NULL)
-            OR (NEW.is_archived AND NOT OLD.is_archived))
-       AND EXISTS (SELECT 1 FROM workflow_states s
-                    WHERE s.id = OLD.state_id AND s.checks_work)
+            OR (NEW.is_archived AND NOT OLD.is_archived)
+            OR NEW.work_round IS DISTINCT FROM OLD.work_round
+            OR EXISTS (SELECT 1 FROM workflow_states s
+                        WHERE s.id = NEW.state_id AND s.closes_work))
+       AND NOT EXISTS (SELECT 1 FROM workflow_states s
+                        WHERE s.id = OLD.state_id AND s.closes_work)
        AND task_round_needs_person(OLD.id, OLD.work_round) THEN
         why := 'round_needs_person';
     END IF;
