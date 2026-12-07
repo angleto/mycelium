@@ -255,6 +255,8 @@ class MessageCode(enum.StrEnum):
     NOTIFICATION_CHANNEL_NOT_LINKED = "notification.channel_not_linked"
     NOTIFICATION_NO_REACHABLE_CHANNEL = "notification.no_reachable_channel"
     NOTIFICATION_SELF_QUOTA = "notification.self_quota"
+    NOTIFICATION_PUSH_SUBSCRIPTION_INVALID = "notification.push_subscription_invalid"
+    NOTIFICATION_PUSH_ENDPOINT_TAKEN = "notification.push_endpoint_taken"
     USER_TIMEZONE_INVALID = "user.timezone_invalid"
     USER_DAY_START_INVALID = "user.day_start_invalid"
     EXECUTOR_NOT_FOUND = "executor.not_found"
@@ -899,6 +901,14 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "The {channel} channel cannot be enabled before it is linked: "
             "link it first, and its destination will come from the link"
         ),
+        MessageCode.NOTIFICATION_PUSH_SUBSCRIPTION_INVALID: (
+            "This browser subscription cannot be used: its address is not one of the "
+            "push services this server delivers to, or its keys are malformed"
+        ),
+        MessageCode.NOTIFICATION_PUSH_ENDPOINT_TAKEN: (
+            "This browser subscription belongs to another person: unsubscribe it in "
+            "the browser and subscribe again"
+        ),
         MessageCode.USER_TIMEZONE_INVALID: "Invalid timezone: {detail}",
         MessageCode.USER_DAY_START_INVALID: (
             "Invalid day start: must be 0..1439 minutes after midnight (got {detail})"
@@ -1377,6 +1387,14 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
     # notifications); any code missing from this table falls back to the
     # English template via ``render``.
     "it": {
+        MessageCode.NOTIFICATION_PUSH_SUBSCRIPTION_INVALID: (
+            "Questa iscrizione del browser non si può usare: il suo indirizzo non è di un "
+            "servizio push a cui questo server consegna, o le sue chiavi non sono valide"
+        ),
+        MessageCode.NOTIFICATION_PUSH_ENDPOINT_TAKEN: (
+            "Questa iscrizione del browser appartiene a un'altra persona: annullala nel "
+            "browser e iscriviti di nuovo"
+        ),
         MessageCode.INGEST_CONNECTOR_NOT_PUSH: (
             "Questo connettore legge da una fonte: non ha una chiave da rinnovare"
         ),

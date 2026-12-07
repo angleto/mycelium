@@ -12,8 +12,8 @@ is against a way that fetch could be turned on the server or its network:
 - **https only**, and the id must be a plain URL with a path: no userinfo, no
   fragment, no dot segments, bounded length (``is_client_id_url``).
 - **Only global addresses.** The name is resolved once, and EVERY address it
-  resolves to must be globally routable (``ipaddress.is_global``, with IPv4-
-  mapped IPv6 unwrapped first): no loopback, private, link-local (cloud
+  resolves to must be globally routable (``outbound_http.resolve_public``,
+  the check every outbound caller shares): no loopback, private, link-local (cloud
   metadata at 169.254.169.254), carrier-grade NAT, multicast or reserved
   range. One bad address refuses the name, because which one a client
   library would pick is not ours to predict.
@@ -69,7 +69,7 @@ from urllib.parse import unquote, urlsplit, urlunsplit
 import httpx
 
 from mycelium_core.oauth.redirects import RedirectPolicy, RedirectUriError, parse_authority
-from mycelium_core.outbound_http import is_global_address
+from mycelium_core.outbound_http import OutboundRefused, resolve_public
 
 MAX_CLIENT_ID_LENGTH = 2048
 MAX_DOCUMENT_BYTES = 16 * 1024
@@ -319,11 +319,10 @@ class MetadataFetcher:
     async def _fetch(self, client_id: str, policy: RedirectPolicy) -> tuple[ClientMetadata, float]:
         parts = urlsplit(client_id)
         host = parts.hostname or ""
-        addresses = await self._resolve(host, 443)
-        if not addresses:
-            raise self._refuse(client_id, "no address")
-        if not all(is_global_address(a) for a in addresses):
-            raise self._refuse(client_id, f"non-public address among {addresses}")
+        try:
+            addresses = await resolve_public(host, 443, resolve=self._resolve)
+        except OutboundRefused as exc:
+            raise self._refuse(client_id, exc.reason) from exc
         ip = addresses[0].split("%", 1)[0]
         netloc = f"[{ip}]" if ":" in ip else ip
         pinned = urlunsplit(("https", netloc, parts.path, parts.query, ""))

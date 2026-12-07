@@ -9398,7 +9398,8 @@ async def set_notification_pref(
             channel=NotificationChannelKind(channel),
             enabled=enabled,
         )
-        return {"channel": p.channel.value, "enabled": p.enabled, "target": p.target}
+        target = await notif_svc.proved_destination(s, user_id=user, channel=p.channel)
+        return {"channel": p.channel.value, "enabled": p.enabled, "target": target or ""}
 
 
 @mcp.tool()

@@ -3401,16 +3401,23 @@ class NotificationPrefOut(BaseModel):
 
 
 class PushSubscriptionKeys(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     p256dh: str = Field(max_length=256)
     auth: str = Field(max_length=256)
 
 
 class PushSubscriptionIn(BaseModel):
     """A browser PushManager subscription in its ``toJSON()`` shape:
-    endpoint + encryption keys. ``expirationTime`` is ignored."""
+    endpoint + encryption keys, registered for the CALLER. ``expirationTime``
+    is accepted and ignored. Any other key is refused, not ignored: there is
+    no ``user_id`` to name, and a client sending one must learn so."""
+
+    model_config = ConfigDict(extra="forbid")
 
     endpoint: str = Field(max_length=2048)
     keys: PushSubscriptionKeys
+    expirationTime: float | None = None  # the browser's field name
 
 
 class PushUnsubscribeIn(BaseModel):

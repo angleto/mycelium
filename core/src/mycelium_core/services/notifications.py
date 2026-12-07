@@ -17,7 +17,7 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -39,14 +39,14 @@ from mycelium_core.models.notification import (
 from mycelium_core.models.push_subscription import PushSubscription
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_collaborator import TaskCollaborator
-from mycelium_core.models.telegram import TelegramLink
 from mycelium_core.models.user import User
 from mycelium_core.models.workflow import WorkflowState
 from mycelium_core.notification_channel import NotificationSender, get_sender
+from mycelium_core.push_endpoints import endpoint_refusal
 from mycelium_core.services import audit
 from mycelium_core.services import recurrence as recurrence_svc
 from mycelium_core.services import tasks as tasks_svc
-from mycelium_core.services.notifications_webpush import WebPushGone
+from mycelium_core.services.notifications_webpush import WebPushGone, WebPushRefused
 from mycelium_core.services.rbac import require_role
 from mycelium_core.timewindow import DEFAULT_DAY_START_MINUTE, day_start_anchor, resolve_tz
 
@@ -63,36 +63,45 @@ class DispatchResult:
     suppressed: int = 0
 
 
-async def _proved_destination(
+async def proved_destination(
     session: AsyncSession, *, user_id: uuid.UUID, channel: NotificationChannelKind
 ) -> str | None:
-    """Where ``channel`` reaches ``user_id``, read from an identity that
-    person proved, or ``None`` when the channel has no such identity yet.
+    """Where ``channel`` reaches ``user_id`` NOW, read from an identity that
+    person proved, or ``None`` when the channel has no such identity.
 
-    The destination is never taken from a request. It used to be, and then a
-    preference was only as trustworthy as whoever last wrote it: a member could
-    point a colleague's reminders at their own address, and any caller holding
-    the write scope, an agent included, could send the person's notifications
-    to a chat or a mailbox nobody verified (found 2026-11-27, pinned in
-    api/tests/test_notification_pref_ownership.py). Each channel now has
-    exactly one source:
+    The destination is never taken from a request, and never from a copy: it
+    is read here at the moment of sending, so it is whatever the person has
+    proved at that moment. It used to be taken from the request, and then a
+    member could point a colleague's reminders at their own address (found
+    2026-11-27, pinned in api/tests/test_notification_pref_ownership.py). It
+    then became a copy stored on the preference at the time it was written,
+    and the copy outlived the link it was taken from: after an unlink, or a
+    relink to another chat, or the chat moving to another person, the
+    notifications kept going to the old chat in every workspace whose
+    preference nobody rewrote (task fcdd05c4). Each channel has exactly one
+    source:
 
     - email: the account address, proved at signup and never changed by any
       route;
     - telegram: the chat bound by the link flow, which proves control of the
-      chat by redeeming a one-time code from inside it;
-    - webpush: nothing, the targets are the device subscriptions.
+      chat by redeeming a one-time code from inside it. Read through
+      ``telegram_chat_of_member`` (migration 0064), which answers only for a
+      member of the session's workspace: the link is the person's and its
+      row is visible only to its person, while the sender is the worker;
+    - webpush: ``""``, the targets are the person's device subscriptions,
+      which only the person registers (``services.push_subscriptions``).
 
     What this does not cover: an account whose mailbox is compromised, and a
     linked chat later handed to someone else. Both are the identity provider's
     failure, not one this layer can see."""
     if channel is NotificationChannelKind.email:
-        return (await session.execute(select(User.email).where(User.id == user_id))).scalar_one()
+        email = (
+            await session.execute(select(User.email).where(User.id == user_id))
+        ).scalar_one_or_none()
+        return email or None
     if channel is NotificationChannelKind.telegram:
         chat_id = (
-            await session.execute(
-                select(TelegramLink.chat_id).where(TelegramLink.user_id == user_id)
-            )
+            await session.execute(text("SELECT telegram_chat_of_member(:u)"), {"u": user_id})
         ).scalar_one_or_none()
         return None if chat_id is None else str(chat_id)
     return ""
@@ -108,19 +117,14 @@ async def set_pref(
 ) -> NotificationPref:
     """Turn one of the ACTOR's own channels on or off in this workspace.
 
-    There is no way to name another person: a preference decides where that
+    There is no way to name another person: a preference decides whether that
     person is reached, so it is theirs to set and nobody else's, whatever their
-    role. The destination is derived, see ``_proved_destination``. Enabling a
-    channel that has no proved destination is refused rather than stored
-    enabled-and-empty, which dispatch would skip in silence."""
+    role. There is no destination either, see ``proved_destination``. Enabling
+    a channel that has no proved destination is refused rather than stored
+    enabled, which dispatch would then fail on every send."""
     await require_role(session, org_id, actor_id, Role.member)
-    target = await _proved_destination(session, user_id=actor_id, channel=channel)
-    if target is None:
-        if enabled:
-            raise UnprocessableError(
-                MessageCode.NOTIFICATION_CHANNEL_NOT_LINKED, channel=channel.value
-            )
-        target = ""
+    if enabled and await proved_destination(session, user_id=actor_id, channel=channel) is None:
+        raise UnprocessableError(MessageCode.NOTIFICATION_CHANNEL_NOT_LINKED, channel=channel.value)
     pref = (
         await session.execute(
             select(NotificationPref).where(
@@ -136,12 +140,10 @@ async def set_pref(
             user_id=actor_id,
             channel=channel,
             enabled=enabled,
-            target=target,
         )
         session.add(pref)
     else:
         pref.enabled = enabled
-        pref.target = target
         pref.version += 1
     await session.flush()
     return pref
@@ -162,6 +164,34 @@ async def list_prefs(
         .scalars()
         .all()
     )
+
+
+async def reachable_channels(
+    session: AsyncSession, *, org_id: uuid.UUID, user_id: uuid.UUID
+) -> list[NotificationChannelKind]:
+    """The channels on which a notification to ``user_id`` in this workspace
+    would arrive now: enabled, and with a destination the person has proved
+    (for web push, at least one device of theirs subscribed here)."""
+    out: list[NotificationChannelKind] = []
+    for p in await list_prefs(session, org_id=org_id, user_id=user_id):
+        if not p.enabled:
+            continue
+        if p.channel is NotificationChannelKind.webpush:
+            has_push = (
+                await session.execute(
+                    select(PushSubscription.id)
+                    .where(
+                        PushSubscription.org_id == org_id,
+                        PushSubscription.user_id == user_id,
+                    )
+                    .limit(1)
+                )
+            ).first() is not None
+            if has_push:
+                out.append(p.channel)
+        elif await proved_destination(session, user_id=user_id, channel=p.channel):
+            out.append(p.channel)
+    return out
 
 
 #: A person's own notifications (``notify_self``) per channel per rolling
@@ -204,17 +234,7 @@ async def notify_self(
     Refused when no channel can reach the caller (so the caller learns
     nothing would arrive) and past ``SELF_NOTIFY_PER_HOUR`` on any channel."""
     await require_role(session, org_id, actor_id, Role.member)
-    has_push = (
-        await session.execute(
-            select(PushSubscription.id).where(PushSubscription.user_id == actor_id).limit(1)
-        )
-    ).first() is not None
-    channels = [
-        p.channel
-        for p in await list_prefs(session, org_id=org_id, user_id=actor_id)
-        if p.enabled
-        and (p.target if p.channel is not NotificationChannelKind.webpush else has_push)
-    ]
+    channels = await reachable_channels(session, org_id=org_id, user_id=actor_id)
     if not channels:
         raise UnprocessableError(MessageCode.NOTIFICATION_NO_REACHABLE_CHANNEL)
     since = dt.datetime.now(tz=dt.UTC) - dt.timedelta(hours=1)
@@ -365,6 +385,34 @@ async def enqueue(
     return n
 
 
+async def _prune_subscription(session: AsyncSession, sub: PushSubscription) -> None:
+    """Delete a device row; its owner row goes with the last one, in the same
+    statement (trigger ``trg_push_subscriptions_release_owner``), whoever the
+    session is: the worker sees no owner row but the person's."""
+    await session.delete(sub)
+    await session.flush()
+
+
+async def live_members(session: AsyncSession, *, org_id: uuid.UUID) -> set[uuid.UUID]:
+    """The members of the workspace who can still act on what they are told:
+    an active account with a membership here. A deactivated user cannot log
+    in, and an ex-member has no access to the workspace a notification is
+    about. Scoped through ``memberships`` and not through a bare
+    ``users.is_active`` scan on purpose: ``users`` carries no RLS policy, so
+    the unscoped form is a platform-wide read."""
+    return set(
+        (
+            await session.execute(
+                select(Membership.user_id)
+                .join(User, User.id == Membership.user_id)
+                .where(Membership.org_id == org_id, User.is_active.is_(True))
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+
 async def _dispatch_webpush(
     session: AsyncSession,
     sender: NotificationSender,
@@ -413,7 +461,17 @@ async def _dispatch_webpush(
         return False
     delivered = 0
     last_error = ""
+    hosts = get_settings().webpush_push_service_hosts
     for sub in subs:
+        # Asked here as well as by the sender, so the rule holds whichever
+        # sender is wired: a row that names no push service (written before
+        # registration checked it, or by a host since removed from the list)
+        # is never handed to one, and is pruned.
+        refusal = endpoint_refusal(sub.endpoint, hosts)
+        if refusal is not None:
+            logger.warning("web push subscription %s pruned: %s", sub.id, refusal)
+            await _prune_subscription(session, sub)
+            continue
         target = json.dumps(
             {"endpoint": sub.endpoint, "keys": {"p256dh": sub.p256dh, "auth": sub.auth}}
         )
@@ -425,8 +483,8 @@ async def _dispatch_webpush(
                 body=n.body,
             )
             delivered += 1
-        except WebPushGone:
-            await session.delete(sub)  # endpoint permanently gone -> prune
+        except (WebPushGone, WebPushRefused):
+            await _prune_subscription(session, sub)  # gone, or not a push service
         except Exception as exc:  # transient: keep the row, record + retry later
             last_error = str(exc)
     if delivered > 0:
@@ -501,13 +559,22 @@ async def dispatch_pending(
             .scalars()
             .all()
         )
+    # Re-validate the RECIPIENT at send time too. A notification is queued
+    # for a member, and may wait (a reminder until its ``fire_at``, a failed
+    # send until its retry); a person removed from the workspace or
+    # deactivated meanwhile is no longer someone the workspace tells
+    # anything, whatever path queued it.
+    members = await live_members(session, org_id=org_id)
     sent = failed = suppressed = 0
     for n in rows:
-        if n.task_id is not None and n.task_id in ineligible_task_ids:
-            # Task no longer eligible: drop the queued notification instead
-            # of firing it late. Deleting (vs. holding) is safe because a
-            # later scan re-creates the reminder only if the task returns to
-            # an active state and the moment is still in window.
+        if (n.task_id is not None and n.task_id in ineligible_task_ids) or (
+            n.user_id not in members
+        ):
+            # Task no longer eligible, or recipient no longer a member: drop
+            # the queued notification instead of firing it late. Deleting
+            # (vs. holding) is safe because a later scan re-creates the
+            # reminder only if the task returns to an active state, for a
+            # member, and the moment is still in window.
             await session.delete(n)
             suppressed += 1
             continue
@@ -527,14 +594,23 @@ async def dispatch_pending(
                 )
             )
         ).scalar_one_or_none()
-        if pref is None or not pref.enabled or not pref.target:
+        if pref is None or not pref.enabled:
             n.status = NotificationStatus.failed
             n.last_error = "no enabled channel pref"
             n.attempts += 1
             failed += 1
             continue
+        # Read now, from what the recipient has proved now: never a copy
+        # taken when the preference was written (see ``proved_destination``).
+        target = await proved_destination(session, user_id=n.user_id, channel=n.channel)
+        if not target:
+            n.status = NotificationStatus.failed
+            n.last_error = "channel not linked"
+            n.attempts += 1
+            failed += 1
+            continue
         try:
-            await snd.send(channel=n.channel, target=pref.target, title=n.title, body=n.body)
+            await snd.send(channel=n.channel, target=target, title=n.title, body=n.body)
             n.status = NotificationStatus.sent
             n.sent_at = now
             sent += 1
@@ -913,31 +989,12 @@ async def scan_reminders(
         .all()
     )
     ctx_cache: dict[uuid.UUID, tuple[dt.tzinfo, int, str]] = {}
-    # Users with at least one browser push subscription: a webpush pref has
-    # no per-pref target (the targets are the subscriptions), so it counts
-    # as a usable channel only when the user has subscribed a device.
-    users_with_push = set((await session.execute(select(PushSubscription.user_id))).scalars().all())
+    # The channels each recipient can be reached on, resolved once per
+    # recipient: several tasks share their people.
+    reachable_by_user: dict[uuid.UUID, list[NotificationChannelKind]] = {}
     # Members who can still act on what they are reminded about, computed
-    # ONCE here rather than per recipient: the loop below is already
-    # nested and does an N+1 through ``list_prefs``.
-    #
-    # A reminder is a nudge to do something. A deactivated user cannot log
-    # in to do it, and an ex-member has no access to the workspace the task
-    # lives in, so the mail is undeliverable in the sense that matters.
-    # Scoped through ``memberships`` and not through a bare
-    # ``users.is_active`` scan on purpose -- ``users`` carries no RLS
-    # policy, so the unscoped form is a platform-wide read.
-    live_members = set(
-        (
-            await session.execute(
-                select(Membership.user_id)
-                .join(User, User.id == Membership.user_id)
-                .where(Membership.org_id == org_id, User.is_active.is_(True))
-            )
-        )
-        .scalars()
-        .all()
-    )
+    # ONCE here rather than per recipient (``live_members``).
+    members = await live_members(session, org_id=org_id)
     # Deep-link base for the task reference appended to every reminder body
     # (telegram/email render it clickable; the service worker opens it on a
     # webpush notification click). The SPA routes a single task at /tasks/<id>.
@@ -992,24 +1049,19 @@ async def scan_reminders(
             ).one_or_none()
             if ident is not None and ident.kind == IdentityKind.user and ident.user_id is not None:
                 recipients.add(ident.user_id)
-        # ``recipients & live_members``: the owner, the collaborators and a
+        # ``recipients & members``: the owner, the collaborators and a
         # human assignee are all users, and any of the three can have been
         # deactivated or removed since the task was written. Whoever is left
         # gets the reminder; when nobody is, the task's deadline stops being
         # watched, which is a real gap and the reason the pickers refuse to
         # create this state in the first place.
-        for uid in sorted(recipients & live_members, key=str):
-            prefs = [
-                p
-                for p in await list_prefs(session, org_id=org_id, user_id=uid)
-                if p.enabled
-                and (
-                    uid in users_with_push
-                    if p.channel == NotificationChannelKind.webpush
-                    else bool(p.target)
+        for uid in sorted(recipients & members, key=str):
+            if uid not in reachable_by_user:
+                reachable_by_user[uid] = await reachable_channels(
+                    session, org_id=org_id, user_id=uid
                 )
-            ]
-            if not prefs:
+            channels = reachable_by_user[uid]
+            if not channels:
                 continue
             tz, day_start_minute, language = await _user_reminder_ctx(
                 session, user_id=uid, cache=ctx_cache
@@ -1066,24 +1118,22 @@ async def scan_reminders(
                 # Per-reminder channel selection: NULL channels = the
                 # recipient's default (all usable prefs); a set list restricts
                 # this reminder to those channels (intersected with usable).
-                eff_prefs = (
-                    prefs
+                eff_channels = (
+                    channels
                     if not rchannels
-                    else [p for p in prefs if p.channel.value in set(rchannels)]
+                    else [c for c in channels if c.value in set(rchannels)]
                 )
-                for p in eff_prefs:
+                for channel in eff_channels:
                     await enqueue(
                         session,
                         org_id=org_id,
                         actor_id=actor_id,
                         user_id=uid,
-                        channel=p.channel,
+                        channel=channel,
                         kind="reminder",
                         title=rtitle,
                         body=reminder_body,
-                        dedupe_key=(
-                            f"reminder:{t.id}:{uid}:{p.channel.value}:{fire_at.isoformat()}"
-                        ),
+                        dedupe_key=(f"reminder:{t.id}:{uid}:{channel.value}:{fire_at.isoformat()}"),
                         fire_at=fire_at,
                         # Gate this reminder on the task's live state at
                         # dispatch: a reminder held until ``fire_at`` must be

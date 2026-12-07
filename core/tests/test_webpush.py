@@ -17,6 +17,22 @@ from mycelium_core.services import tasks as tasks_svc
 from mycelium_core.services.auth import signup
 from mycelium_core.services.notifications_webpush import WebPushGone
 
+# Keys of the shape a browser hands out (RFC 8291): a P-256 point, 16 bytes.
+P256DH = "BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM"
+AUTH = "tBHItJI5svbpez7KI4CCXg"
+P256DH_2 = "BOrLqbzrnwbBQGgOrPMvpmBxFpUu6jo4p7Z1Hh9m3D8MbJgMIg4GikGL0B2qr4qOGZSXzJ6Pq7KnYlStyrLDLcw"
+AUTH_2 = "AAECAwQFBgcICQoLDA0ODw"
+
+
+def _ep(name: str) -> str:
+    """A subscription endpoint on a push service this server delivers to."""
+    return f"https://fcm.googleapis.com/fcm/send/{name}-{uuid.uuid4().hex[:8]}"
+
+
+def _person(org: uuid.UUID, user: uuid.UUID):  # type: ignore[no-untyped-def]
+    """A person's own session: only a person registers a device."""
+    return tenant_session(str(org), str(user), actor_kind="human_api")
+
 
 class FakeWebPushSender:
     """Records webpush sends by endpoint; raises WebPushGone for any
@@ -48,39 +64,27 @@ async def _org() -> tuple[uuid.UUID, uuid.UUID]:
 
 async def test_subscription_upsert_idempotent_and_delete() -> None:
     org, user = await _org()
-    async with tenant_session(str(org), str(user)) as s:
+    ep1 = _ep("ep1")
+    async with _person(org, user) as s:
         await push_svc.upsert_subscription(
-            s,
-            org_id=org,
-            actor_id=user,
-            user_id=user,
-            endpoint="https://p/ep1",
-            p256dh="k1",
-            auth="a1",
+            s, org_id=org, actor_id=user, endpoint=ep1, p256dh=P256DH, auth=AUTH
         )
         # same endpoint -> refresh keys, not a second row
         await push_svc.upsert_subscription(
-            s,
-            org_id=org,
-            actor_id=user,
-            user_id=user,
-            endpoint="https://p/ep1",
-            p256dh="k2",
-            auth="a2",
+            s, org_id=org, actor_id=user, endpoint=ep1, p256dh=P256DH_2, auth=AUTH_2
         )
         subs = await push_svc.list_subscriptions(s, org_id=org, user_id=user)
         assert len(subs) == 1
-        assert subs[0].p256dh == "k2"
-        assert await push_svc.delete_subscription(
-            s, org_id=org, actor_id=user, user_id=user, endpoint="https://p/ep1"
-        )
+        assert subs[0].p256dh == P256DH_2
+        assert await push_svc.delete_subscription(s, org_id=org, actor_id=user, endpoint=ep1)
         assert len(await push_svc.list_subscriptions(s, org_id=org, user_id=user)) == 0
 
 
 async def test_webpush_dispatch_fans_out_and_prunes_gone() -> None:
     org, user = await _org()
-    fake = FakeWebPushSender(gone={"https://p/dead"})
-    async with tenant_session(str(org), str(user)) as s:
+    live1, live2, dead = _ep("live1"), _ep("live2"), _ep("dead")
+    fake = FakeWebPushSender(gone={dead})
+    async with _person(org, user) as s:
         await nf.set_pref(
             s,
             org_id=org,
@@ -88,9 +92,9 @@ async def test_webpush_dispatch_fans_out_and_prunes_gone() -> None:
             channel=NotificationChannelKind.webpush,
             enabled=True,
         )
-        for ep in ("https://p/live1", "https://p/live2", "https://p/dead"):
+        for ep in (live1, live2, dead):
             await push_svc.upsert_subscription(
-                s, org_id=org, actor_id=user, user_id=user, endpoint=ep, p256dh="k", auth="a"
+                s, org_id=org, actor_id=user, endpoint=ep, p256dh=P256DH, auth=AUTH
             )
         await nf.enqueue(
             s,
@@ -106,12 +110,12 @@ async def test_webpush_dispatch_fans_out_and_prunes_gone() -> None:
         # one notification, delivered to >=1 live device -> counts as sent
         assert res.sent == 1
         assert res.failed == 0
-        assert set(fake.sent) == {"https://p/live1", "https://p/live2"}
+        assert set(fake.sent) == {live1, live2}
         # the dead endpoint was pruned
         remaining = {
             x.endpoint for x in await push_svc.list_subscriptions(s, org_id=org, user_id=user)
         }
-        assert remaining == {"https://p/live1", "https://p/live2"}
+        assert remaining == {live1, live2}
 
 
 async def test_webpush_dispatch_fails_without_subscriptions() -> None:
@@ -143,7 +147,7 @@ async def test_webpush_dispatch_fails_without_subscriptions() -> None:
 
 async def test_scan_includes_webpush_only_with_subscription() -> None:
     org, user = await _org()
-    async with tenant_session(str(org), str(user)) as s:
+    async with _person(org, user) as s:
         # webpush enabled but no device yet; disable the default email pref so
         # only webpush is in play.
         await nf.set_pref(
@@ -167,12 +171,6 @@ async def test_scan_includes_webpush_only_with_subscription() -> None:
         assert await nf.scan_reminders(s, org_id=org, actor_id=user, within_days=1) == 0
         # subscribe a device -> webpush becomes a usable channel
         await push_svc.upsert_subscription(
-            s,
-            org_id=org,
-            actor_id=user,
-            user_id=user,
-            endpoint="https://p/ep",
-            p256dh="k",
-            auth="a",
+            s, org_id=org, actor_id=user, endpoint=_ep("ep"), p256dh=P256DH, auth=AUTH
         )
         assert await nf.scan_reminders(s, org_id=org, actor_id=user, within_days=1) >= 1

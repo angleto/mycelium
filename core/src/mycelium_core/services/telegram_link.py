@@ -34,11 +34,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.config import get_settings
 from mycelium_core.db import admin_session, deadline, tenant_session
-from mycelium_core.errors import DomainError
+from mycelium_core.errors import DomainError, ForbiddenError
 from mycelium_core.i18n import MessageCode, render
 from mycelium_core.models.note import NoteKind, NoteStatus
 from mycelium_core.models.telegram import TelegramLink, TelegramLinkCode, TelegramUpdate
 from mycelium_core.services import attachments as att_svc
+from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import notes as notes_svc
 from mycelium_core.services import tasks as tasks_svc
 from mycelium_core.telegram_client import get_telegram_api
@@ -74,6 +75,11 @@ class IssuedLinkCode:
     bot_username: str
 
 
+async def _person_only(session: AsyncSession) -> None:
+    if not (await caller_svc.current(session)).is_person:
+        raise ForbiddenError(MessageCode.AGENT_PERSON_ONLY)
+
+
 async def create_link_code(
     session: AsyncSession,
     *,
@@ -93,6 +99,11 @@ async def create_link_code(
     do not have a DB session in hand (e.g. the bootstrap CLI)."""
     from mycelium_core.telegram_client import telegram_deep_link
 
+    # Whoever redeems the code becomes the person's Telegram destination, so
+    # minting it is registering one: the person's act, never an agent's (an
+    # agent that minted a code and redeemed it from its own chat would
+    # receive the person's notifications, task fcdd05c4).
+    await _person_only(session)
     if not bot_username:
         raise DomainError(MessageCode.TELEGRAM_NOT_CONFIGURED)
     now = datetime.datetime.now(tz=datetime.UTC)
@@ -163,7 +174,9 @@ async def get_link_status(session: AsyncSession, *, user_id: uuid.UUID) -> LinkS
 
 async def unlink(session: AsyncSession, *, user_id: uuid.UUID) -> bool:
     """Remove the user's Telegram link. Returns True iff a row was
-    deleted (a no-op on a non-linked user is not an error)."""
+    deleted (a no-op on a non-linked user is not an error). The person's
+    act, like linking."""
+    await _person_only(session)
     row = (
         await session.execute(select(TelegramLink).where(TelegramLink.user_id == user_id))
     ).scalar_one_or_none()
@@ -222,8 +235,8 @@ async def handle_webhook_update(payload: dict[str, object]) -> UpdateOutcome:
 
     - ``/start <code>``: redeem the code via the SECURITY DEFINER
       function; on success, the link row is upserted atomically and
-      we sync the user's telegram notification pref to target the
-      new chat.
+      the user's telegram notification pref is switched on in the
+      workspace that issued the code (its destination is the link).
     - Any other message from a linked chat: route into the user's
       default workspace as a Note (or a Task when prefixed with
       ``/task``).
@@ -284,9 +297,7 @@ async def handle_webhook_update(payload: dict[str, object]) -> UpdateOutcome:
         linked_user_id = row.out_user_id
         linked_org_id = row.out_org_id
         async with tenant_session(str(linked_org_id), str(linked_user_id)) as ts:
-            await sync_pref_from_link(
-                ts, org_id=linked_org_id, user_id=linked_user_id, chat_id=chat_id
-            )
+            await sync_pref_from_link(ts, org_id=linked_org_id, user_id=linked_user_id)
         return UpdateOutcome(
             reply_text=render(MessageCode.TELEGRAM_LINKED),
             user_id=linked_user_id,

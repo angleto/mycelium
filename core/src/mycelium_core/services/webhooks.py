@@ -35,7 +35,6 @@ import asyncio
 import datetime
 import hashlib
 import hmac
-import ipaddress
 import json
 import logging
 import uuid
@@ -61,7 +60,7 @@ from mycelium_core.outbound_http import (
     OutboundRefused,
     PublicOnlyTransport,
     Resolve,
-    is_global_address,
+    resolve_public,
     system_resolve,
 )
 from mycelium_core.services import audit
@@ -200,21 +199,15 @@ async def assert_safe_destination(url: str, *, resolve: Resolve = system_resolve
     host = parts.hostname
     if not host:
         raise UnprocessableError(MessageCode.WEBHOOK_URL_INVALID, detail="missing host")
-    # A bare IP literal is classified directly (no DNS).
     try:
-        ipaddress.ip_address(host)
-        literals = [host]
-    except ValueError:
-        try:
-            literals = await resolve(host, parts.port or 443)
-        except OSError as exc:
-            raise UnprocessableError(
-                MessageCode.WEBHOOK_URL_INVALID, detail=f"cannot resolve host: {exc}"
-            ) from exc
-    if not literals or not all(is_global_address(a) for a in literals):
+        await resolve_public(host, parts.port or 443, resolve=resolve)
+    except OutboundRefused as exc:
+        # The reason may name an address: logged, and the person is told only
+        # that the destination is not a public one.
+        _log.info("webhook destination refused at create: %s", exc.reason)
         raise UnprocessableError(
-            MessageCode.WEBHOOK_URL_INVALID, detail="resolves to a non-public address"
-        )
+            MessageCode.WEBHOOK_URL_INVALID, detail="does not resolve to public addresses only"
+        ) from exc
 
 
 # --- sender seam ------------------------------------------------------------

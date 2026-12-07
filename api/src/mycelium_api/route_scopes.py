@@ -539,8 +539,11 @@ ROUTE_SCOPES: dict[tuple[str, str], object] = {
     ("POST", "/notifications/dispatch"): "notifications:send",
     ("GET", "/notifications/prefs"): "notifications:read",
     ("PUT", "/notifications/prefs"): "notifications:write",
-    ("POST", "/notifications/push/subscribe"): "notifications:send",
-    ("POST", "/notifications/push/unsubscribe"): "notifications:write",
+    # A device subscription is a destination of the person's notifications,
+    # produced by a browser the person is using: an agent credential that
+    # registered one of its own would receive them all (task fcdd05c4).
+    ("POST", "/notifications/push/subscribe"): HUMAN_ONLY,
+    ("POST", "/notifications/push/unsubscribe"): HUMAN_ONLY,
     ("GET", "/notifications/push/vapid-public-key"): "notifications:read",
     ("POST", "/notifications/recurrences"): "tasks:write",
     ("POST", "/notifications/recurrences/spawn-due"): "tasks:write",

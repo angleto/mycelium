@@ -80,7 +80,7 @@ async def get_status(
 @router.delete("/link", status_code=status.HTTP_204_NO_CONTENT)
 async def unlink(ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")]) -> None:
     await svc.unlink(ctx.session, user_id=ctx.user_id)
-    await disable_pref_on_unlink(ctx.session, user_id=ctx.user_id)
+    await disable_pref_on_unlink(ctx.session, org_id=ctx.org_id, user_id=ctx.user_id)
 
 
 @router.post(

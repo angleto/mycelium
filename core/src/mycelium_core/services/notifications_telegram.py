@@ -4,22 +4,19 @@ Implements ``NotificationSender`` for the existing dispatch loop in
 ``services.notifications``. Two halves:
 
 - **Outgoing send**: ``TelegramNotificationSender`` interprets the
-  ``target`` field of ``NotificationPref`` as the Telegram ``chat_id``
-  (BigInt, persisted as string in the existing schema). The actual
-  HTTP call goes through the injectable ``TelegramApi`` Protocol so
-  tests run against a recording fake. Other channels are delegated
-  to a wrapped sender (an injected email/log/test sender), so the
-  dispatcher pipeline stays a single seam rather than fanning into
-  per-channel branches inside ``dispatch_pending``.
-- **Pref auto-population on link**: ``sync_pref_from_link`` upserts
-  ``NotificationPref(channel=telegram)`` with the linked chat_id as
-  the target the moment the user redeems a code. The user can later
-  toggle ``enabled`` from the SPA without re-doing the link dance.
-  Mirrors how the existing ``set_pref`` API behaves but is invoked
-  server-side at link time (the user does not have to manually copy
-  their chat_id into a settings form: they could not even discover
-  it from Telegram's UI). When the user unlinks, the pref is
-  disabled (not deleted) so a relink restores it.
+  ``target`` it is handed as the Telegram ``chat_id``. The dispatcher reads
+  it at send time from the recipient's link
+  (``notifications.proved_destination``). The actual HTTP call goes through
+  the injectable ``TelegramApi`` Protocol so tests run against a recording
+  fake. Other channels are delegated to a wrapped sender (an injected
+  email/log/test sender), so the dispatcher pipeline stays a single seam
+  rather than fanning into per-channel branches inside ``dispatch_pending``.
+- **Pref switched on at link**: ``sync_pref_from_link`` enables the
+  telegram preference in the workspace that issued the code, the moment the
+  user redeems it, so linking is enough to start receiving. When the user
+  unlinks, the preference of that workspace is switched off. Neither stores
+  a destination: the chat is the link's, read when a notification is sent,
+  so an unlink or a relink takes effect in every workspace at once.
 """
 
 from __future__ import annotations
@@ -90,57 +87,53 @@ async def sync_pref_from_link(
     *,
     org_id: uuid.UUID,
     user_id: uuid.UUID,
-    chat_id: int,
 ) -> NotificationPref:
-    """Upsert the user's telegram NotificationPref with the linked
-    chat_id as the target. Called by the link service the moment a
-    ``/start <code>`` succeeds. Idempotent: a second call with the
-    same chat_id is a no-op; a re-link to a different chat updates
-    the target and bumps the version."""
+    """Enable the user's telegram preference in ``org_id``, the workspace
+    that issued the redeemed code. Called by the link service the moment a
+    ``/start <code>`` succeeds. Idempotent."""
     pref = (
         await session.execute(
             select(NotificationPref).where(
+                NotificationPref.org_id == org_id,
                 NotificationPref.user_id == user_id,
                 NotificationPref.channel == NotificationChannelKind.telegram,
             )
         )
     ).scalar_one_or_none()
-    target = str(chat_id)
     if pref is None:
         pref = NotificationPref(
             org_id=org_id,
             user_id=user_id,
             channel=NotificationChannelKind.telegram,
             enabled=True,
-            target=target,
         )
         session.add(pref)
-    elif pref.target != target or not pref.enabled:
-        pref.target = target
+    elif not pref.enabled:
         pref.enabled = True
         pref.version += 1
     await session.flush()
     return pref
 
 
-async def disable_pref_on_unlink(session: AsyncSession, *, user_id: uuid.UUID) -> None:
-    """Soft-disable the user's telegram pref on unlink: clear the
-    target so a future link refreshes it cleanly, but keep the row
-    (a relink will toggle ``enabled`` back). Idempotent on a
-    non-existent pref (an unlink without a prior link is a no-op)."""
+async def disable_pref_on_unlink(
+    session: AsyncSession, *, org_id: uuid.UUID, user_id: uuid.UUID
+) -> None:
+    """Switch the user's telegram preference off in ``org_id`` on unlink,
+    keeping the row (a relink switches it back on). The preferences of the
+    person's other workspaces stay as they are and reach nothing until a
+    chat is linked again: their destination is the link, read at send time.
+    Idempotent on a non-existent pref."""
     pref = (
         await session.execute(
             select(NotificationPref).where(
+                NotificationPref.org_id == org_id,
                 NotificationPref.user_id == user_id,
                 NotificationPref.channel == NotificationChannelKind.telegram,
             )
         )
     ).scalar_one_or_none()
-    if pref is None:
-        return
-    if pref.enabled or pref.target:
+    if pref is not None and pref.enabled:
         pref.enabled = False
-        pref.target = ""
         pref.version += 1
         await session.flush()
 

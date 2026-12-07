@@ -1,0 +1,250 @@
+"""A notification destination belongs to one identity, and is read when sent
+(task fcdd05c4, docs/adr/0105).
+
+``push_endpoint_owners``
+    Whose a browser push endpoint is, across every workspace: the endpoint is
+    the key, so it has one owner. Row-level security shows a person their own
+    rows only (keyed on ``app.current_user``, and like ``telegram_links`` not
+    FORCEd, so a definer running as the owner sees every row); the
+    application inserts, reads and deletes, never updates. Until now an
+    endpoint registered in a workspace was reassigned to whoever registered
+    it last, and nothing related the rows of two workspaces.
+
+``push_subscriptions``
+    A foreign key from (endpoint, user) to the endpoint's owner, so a
+    subscription of a second person to the same endpoint is refused in any
+    workspace, by the database, whatever the session can see; ``endpoint``
+    must be https; and the application may update only the keys (``p256dh``,
+    ``auth``, ``updated_at``), never whose the row is or where it points.
+    A trigger deletes the endpoint's owner row with its last subscription,
+    whoever deletes it (the worker pruning a dead endpoint included). Rows
+    that break the rules are deleted first: an endpoint that is not
+    https (the verification of 2026-12-06 stored
+    ``http://169.254.169.254/...``), and, for an endpoint already held by two
+    people, the rows of everyone but its earliest registrant.
+
+``notification_prefs``
+    ``target`` is dropped. It was a copy of the destination taken when the
+    preference was written, and it outlived the identity it was copied from:
+    after an unlink or a relink the copy kept the old chat in every workspace
+    whose preference nobody rewrote. The destination is now read at send
+    time (``services.notifications.proved_destination``). The application may
+    update only ``enabled``, ``version`` and ``updated_at``: a preference
+    never changes person, workspace or channel. ``provision_organization``
+    seeds the owner's e-mail preference without it.
+
+``telegram_chat_of_member(user)``
+    The chat a person linked, for a member of the session's workspace, NULL
+    otherwise. The link row is visible to its own person only, and the
+    sender is the worker; SECURITY DEFINER reads it on the worker's behalf,
+    still bound to the workspace's memberships (FORCE RLS binds the owner in a
+    definer called by the application).
+
+Downgrade restores the column, filled from the same proved sources (what
+0040 left there), the old function and grants, and drops the owner table.
+
+Revision ID: 0064
+Revises: 0063
+Create Date: 2026-12-07
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+
+import sqlalchemy as sa
+from alembic import op
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
+
+from mycelium_core.migration_rls import create_owner_session_policy
+
+revision: str = "0064"
+down_revision: str | None = "0063"
+branch_labels: str | Sequence[str] | None = None
+depends_on: str | Sequence[str] | None = None
+
+_O = "push_endpoint_owners"
+_USER_PRED = "user_id = (NULLIF(current_setting('app.current_user', true), ''))::uuid"
+
+# Exported so a test runs the exact statements on planted rows.
+DELETE_NOT_HTTPS = "DELETE FROM push_subscriptions WHERE endpoint NOT LIKE 'https://%'"
+BACKFILL_OWNERS = f"""
+INSERT INTO {_O} (endpoint, user_id, created_at)
+SELECT DISTINCT ON (endpoint) endpoint, user_id, created_at
+  FROM push_subscriptions
+ ORDER BY endpoint, created_at, id
+ON CONFLICT (endpoint) DO NOTHING
+"""
+DELETE_SHARED = f"""
+DELETE FROM push_subscriptions AS s
+ WHERE NOT EXISTS (
+   SELECT 1 FROM {_O} AS o WHERE o.endpoint = s.endpoint AND o.user_id = s.user_id
+ )
+"""
+STATEMENTS = (DELETE_NOT_HTTPS, BACKFILL_OWNERS, DELETE_SHARED)
+
+_TELEGRAM_CHAT_OF_MEMBER = """
+CREATE FUNCTION public.telegram_chat_of_member(p_user uuid) RETURNS bigint
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$
+      SELECT l.chat_id
+        FROM telegram_links AS l
+       WHERE l.user_id = p_user
+         AND EXISTS (
+           SELECT 1 FROM memberships AS m
+            WHERE m.user_id = p_user
+              AND m.org_id = (NULLIF(current_setting('app.current_org', true), ''))::uuid
+         )
+    $$;
+"""
+
+# The owner row goes with the endpoint's last subscription, in the statement
+# that deletes it, whoever deletes it: the person unsubscribing, the worker
+# pruning a dead endpoint, a workspace or a person deleted. The owner table is
+# not FORCEd, so this definer, running as the owner, sees the row whoever the
+# session is (the application role stays bound by the policy, as every role
+# that does not own the table is). The foreign key refuses the DELETE while
+# another workspace still holds a subscription to the endpoint; then the row
+# stays, it is still that person's device.
+_RELEASE_OWNER = f"""
+CREATE FUNCTION public.push_subscriptions_release_owner() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$
+    BEGIN
+      BEGIN
+        DELETE FROM {_O} WHERE endpoint = OLD.endpoint AND user_id = OLD.user_id;
+      EXCEPTION WHEN foreign_key_violation THEN
+        NULL;
+      END;
+      RETURN OLD;
+    END
+    $$;
+"""
+
+_PROVISION = """
+CREATE OR REPLACE FUNCTION public.provision_organization(p_name text, p_user_id uuid) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$
+DECLARE
+  v_org uuid := gen_random_uuid();
+  v_prev_org text := current_setting('app.current_org', true);
+  v_prev_user text := current_setting('app.current_user', true);
+BEGIN
+  PERFORM set_config('app.current_org', v_org::text, true);
+  PERFORM set_config('app.current_user', p_user_id::text, true);
+  INSERT INTO organizations (id, name) VALUES (v_org, p_name);
+  INSERT INTO memberships (org_id, user_id, role)
+    VALUES (v_org, p_user_id, 'owner');
+  PERFORM create_default_workflow(v_org);
+  PERFORM create_default_calendar(v_org);
+  -- Seed an enabled email channel so reminders and notifications reach the
+  -- owner out of the box; its destination is the account address, read when
+  -- a notification is sent. Idempotent; never clobbers an existing pref.
+  INSERT INTO notification_prefs (org_id, user_id, channel, enabled)
+  SELECT v_org, p_user_id, 'email', true
+    FROM users u
+   WHERE u.id = p_user_id AND u.email <> ''
+  ON CONFLICT (org_id, user_id, channel) DO NOTHING;
+  -- Restore caller's GUCs so a nested call (e.g. signup inside an
+  -- outer tenant_session) does not leave app.current_org/_user
+  -- pointing at the new org for the rest of the caller's transaction.
+  PERFORM set_config('app.current_org', coalesce(v_prev_org, ''), true);
+  PERFORM set_config('app.current_user', coalesce(v_prev_user, ''), true);
+  RETURN v_org;
+END
+$$;
+"""
+
+_PROVISION_WITH_TARGET = _PROVISION.replace(
+    "INSERT INTO notification_prefs (org_id, user_id, channel, enabled)\n"
+    "  SELECT v_org, p_user_id, 'email', true\n",
+    "INSERT INTO notification_prefs (org_id, user_id, channel, enabled, target)\n"
+    "  SELECT v_org, p_user_id, 'email', true, u.email\n",
+)
+
+
+def upgrade() -> None:
+    op.create_table(
+        _O,
+        sa.Column("endpoint", sa.String(2048), nullable=False),
+        sa.Column("user_id", PG_UUID(as_uuid=True), nullable=False),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()
+        ),
+        sa.PrimaryKeyConstraint("endpoint", name=op.f(f"pk_{_O}")),
+        sa.UniqueConstraint("endpoint", "user_id", name=f"uq_{_O}_endpoint_user_id"),
+        sa.ForeignKeyConstraint(
+            ["user_id"], ["users.id"], name=op.f(f"fk_{_O}_user_id_users"), ondelete="CASCADE"
+        ),
+    )
+    op.create_index(op.f(f"ix_{_O}_user_id"), _O, ["user_id"])
+    # Not FORCE: the owner reads it only in the release trigger below, and
+    # the application role is bound by the policy regardless.
+    op.execute(f"ALTER TABLE {_O} ENABLE ROW LEVEL SECURITY")
+    op.execute(f"CREATE POLICY p_{_O}_self ON {_O} USING ({_USER_PRED}) WITH CHECK ({_USER_PRED})")
+    create_owner_session_policy(op.get_bind(), _O)
+    op.execute(f"GRANT SELECT, INSERT, DELETE ON TABLE {_O} TO mycelium_app")
+
+    for statement in STATEMENTS:
+        op.execute(statement)
+    op.create_foreign_key(
+        "fk_push_subscriptions_endpoint_owner",
+        "push_subscriptions",
+        _O,
+        ["endpoint", "user_id"],
+        ["endpoint", "user_id"],
+    )
+    op.create_check_constraint(
+        "ck_push_subscriptions_endpoint_https", "push_subscriptions", "endpoint LIKE 'https://%'"
+    )
+    op.execute("REVOKE UPDATE ON TABLE push_subscriptions FROM mycelium_app")
+    op.execute(
+        "GRANT UPDATE (p256dh, auth, updated_at) ON TABLE push_subscriptions TO mycelium_app"
+    )
+
+    op.execute(_PROVISION)
+    op.drop_column("notification_prefs", "target")
+    op.execute("REVOKE UPDATE ON TABLE notification_prefs FROM mycelium_app")
+    op.execute(
+        "GRANT UPDATE (enabled, version, updated_at) ON TABLE notification_prefs TO mycelium_app"
+    )
+
+    op.execute(_RELEASE_OWNER)
+    op.execute("REVOKE ALL ON FUNCTION public.push_subscriptions_release_owner() FROM PUBLIC")
+    op.execute(
+        "CREATE TRIGGER trg_push_subscriptions_release_owner AFTER DELETE ON push_subscriptions "
+        "FOR EACH ROW EXECUTE FUNCTION push_subscriptions_release_owner()"
+    )
+
+    op.execute(_TELEGRAM_CHAT_OF_MEMBER)
+    op.execute("REVOKE ALL ON FUNCTION public.telegram_chat_of_member(uuid) FROM PUBLIC")
+    op.execute("GRANT EXECUTE ON FUNCTION public.telegram_chat_of_member(uuid) TO mycelium_app")
+
+
+def downgrade() -> None:
+    op.execute("DROP FUNCTION public.telegram_chat_of_member(uuid)")
+    op.execute("DROP TRIGGER trg_push_subscriptions_release_owner ON push_subscriptions")
+    op.execute("DROP FUNCTION public.push_subscriptions_release_owner()")
+    op.execute("GRANT UPDATE ON TABLE notification_prefs TO mycelium_app")
+    op.add_column(
+        "notification_prefs",
+        sa.Column("target", sa.String(320), nullable=False, server_default=""),
+    )
+    op.execute(
+        "UPDATE notification_prefs AS p SET target = u.email FROM users AS u "
+        "WHERE u.id = p.user_id AND p.channel = 'email'"
+    )
+    op.execute(
+        "UPDATE notification_prefs AS p SET target = l.chat_id::text FROM telegram_links AS l "
+        "WHERE l.user_id = p.user_id AND p.channel = 'telegram'"
+    )
+    op.execute(_PROVISION_WITH_TARGET)
+    op.execute("GRANT UPDATE ON TABLE push_subscriptions TO mycelium_app")
+    op.drop_constraint("ck_push_subscriptions_endpoint_https", "push_subscriptions", type_="check")
+    op.drop_constraint(
+        "fk_push_subscriptions_endpoint_owner", "push_subscriptions", type_="foreignkey"
+    )
+    op.drop_table(_O)

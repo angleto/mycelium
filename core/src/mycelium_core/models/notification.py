@@ -151,7 +151,12 @@ class NotificationPref(TimestampMixin, VersionMixin, Base):
         nullable=False,
     )
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
-    target: Mapped[str] = mapped_column(String(320), nullable=False, server_default="")
+    # No destination column: where a channel reaches the person is read at
+    # send time from an identity the person proved (the account address, the
+    # linked Telegram chat, the person's device subscriptions), see
+    # ``services.notifications.proved_destination``. A stored copy went stale
+    # on an unlink or a relink and kept sending to a chat that was no longer
+    # the person's (migration 0064).
 
 
 class TaskRecurrence(TimestampMixin, VersionMixin, Base):

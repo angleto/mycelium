@@ -31,9 +31,13 @@ from mycelium_core.services import push_subscriptions as push_svc
 router = APIRouter(prefix="/notifications", tags=["notifications"])
 
 
-def _pref_out(p: NotificationPref) -> NotificationPrefOut:
+async def _pref_out(ctx: TenantCtx, p: NotificationPref) -> NotificationPrefOut:
+    """``target`` is where the channel reaches the person now, read from what
+    they proved (``svc.proved_destination``); empty when nothing is linked,
+    and for web push, whose targets are the devices."""
+    target = await svc.proved_destination(ctx.session, user_id=p.user_id, channel=p.channel)
     return NotificationPrefOut(
-        user_id=p.user_id, channel=p.channel, enabled=p.enabled, target=p.target
+        user_id=p.user_id, channel=p.channel, enabled=p.enabled, target=target or ""
     )
 
 
@@ -74,7 +78,7 @@ async def set_pref(
         channel=body.channel,
         enabled=body.enabled,
     )
-    return _pref_out(p)
+    return await _pref_out(ctx, p)
 
 
 @router.get("/prefs", response_model=list[NotificationPrefOut])
@@ -82,7 +86,7 @@ async def list_prefs(
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
 ) -> list[NotificationPrefOut]:
     rows = await svc.list_prefs(ctx.session, org_id=ctx.org_id, user_id=ctx.user_id)
-    return [_pref_out(p) for p in rows]
+    return [await _pref_out(ctx, p) for p in rows]
 
 
 @router.get("/push/vapid-public-key", response_model=VapidPublicKeyOut)
@@ -102,7 +106,6 @@ async def push_subscribe(
         ctx.session,
         org_id=ctx.org_id,
         actor_id=ctx.user_id,
-        user_id=ctx.user_id,
         endpoint=body.endpoint,
         p256dh=body.keys.p256dh,
         auth=body.keys.auth,
@@ -118,7 +121,6 @@ async def push_unsubscribe(
         ctx.session,
         org_id=ctx.org_id,
         actor_id=ctx.user_id,
-        user_id=ctx.user_id,
         endpoint=body.endpoint,
     )
 

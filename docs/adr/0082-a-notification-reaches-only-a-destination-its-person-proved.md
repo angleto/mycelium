@@ -1,6 +1,8 @@
 # ADR-0082: A notification reaches only a destination its person proved
 
-Status: Accepted (2026-11-27, Angelo). Relates to: ADR-0026 (Telegram channel),
+Status: Accepted (2026-11-27, Angelo). Amended by ADR-0105 (proposed
+2026-12-07): the destination is read at send time, and web push devices are
+registered only by the person. Relates to: ADR-0026 (Telegram channel),
 ADR-0072 (caller classes), ADR-0068 (operation registry).
 
 This record decides who may write a notification preference and where its
