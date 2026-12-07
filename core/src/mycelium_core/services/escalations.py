@@ -11,14 +11,24 @@ a prompt, so the server counts and an agent cannot talk itself past them:
 - ``budget``: what the task's possessions cost reached its budget
   (:func:`after_spend`, read after every move and release that ends one);
 - ``scope``: an agent would cut, split or drop the task without a person's
-  written decision, and says so (:func:`escalate`).
+  written decision, and says so (:func:`escalate`);
+- ``unattributed``: the task reached a checking station in a round only a
+  person may close (:func:`sync_unattributed`).
 
-While an escalation is open no model moves the task, takes it, or is handed
-it by the queue (:func:`assert_not_waiting`, :func:`waiting`), and only a
-person resolves it (:func:`resolve`), with what they decided; a person
-moving the task into a state that ends the work resolves it too, the move
-being the decision. An agent that escalates writes a proposal: the decision
-comes back to the person with the option already worked out.
+An escalation is one reason. Several may be open together, one per reason,
+and resolving one leaves the others open: a person answering one question
+does not answer another, nor hide a round that is theirs to close (seventh
+verification of task f17b0650).
+
+While an escalation that stops the models is open no model moves the task,
+takes it, or is handed it by the queue (:func:`assert_not_waiting`,
+:func:`waiting`), and only a person resolves it (:func:`resolve`), with what
+they decided; a person moving the task into a state that ends the work
+resolves every open one, the move being the decision. ``unattributed``
+stops no model and nobody resolves it: it is open exactly while the task is
+in a checking station in such a round, and ends with the round. An agent
+that escalates writes a proposal: the decision comes back to the person with
+the option already worked out.
 """
 
 from __future__ import annotations
@@ -67,8 +77,9 @@ def _proposal(text: str | None) -> str | None:
 
 
 def waiting() -> ColumnElement[bool]:
-    """Whether the task has an open escalation that stops the models, as a
-    clause correlated on ``Task``: what the queue skips."""
+    """Whether the task has an open escalation of a reason that stops the
+    models, as a clause correlated on ``Task``: what the queue skips, and
+    what the triggers of migration 0062 read."""
     return exists().where(
         TaskEscalation.task_id == Task.id,
         TaskEscalation.resolved_at.is_(None),
@@ -76,11 +87,35 @@ def waiting() -> ColumnElement[bool]:
     )
 
 
+async def open_all(session: AsyncSession, *, task_id: uuid.UUID) -> list[TaskEscalation]:
+    """The task's open escalations, one per reason: those that stop the
+    models first, then newest first."""
+    rows = (
+        await session.execute(
+            select(TaskEscalation)
+            .where(TaskEscalation.task_id == task_id, TaskEscalation.resolved_at.is_(None))
+            .order_by(TaskEscalation.raised_at.desc(), TaskEscalation.id.desc())
+        )
+    ).scalars()
+    return sorted(rows, key=lambda e: not EscalationReason(e.reason).stops_models)
+
+
 async def open_for(session: AsyncSession, *, task_id: uuid.UUID) -> TaskEscalation | None:
+    """The open escalation that weighs most on the task, or None: one that
+    stops the models before one that does not."""
+    found = await open_all(session, task_id=task_id)
+    return found[0] if found else None
+
+
+async def _open_of(
+    session: AsyncSession, *, task_id: uuid.UUID, reason: EscalationReason
+) -> TaskEscalation | None:
     return (
         await session.execute(
             select(TaskEscalation).where(
-                TaskEscalation.task_id == task_id, TaskEscalation.resolved_at.is_(None)
+                TaskEscalation.task_id == task_id,
+                TaskEscalation.reason == reason.value,
+                TaskEscalation.resolved_at.is_(None),
             )
         )
     ).scalar_one_or_none()
@@ -120,39 +155,11 @@ async def _raise(
     detail: dict[str, Any],
     worker_id: uuid.UUID | None,
 ) -> TaskEscalation:
-    """Open an escalation, or return the one already open: a task waits for
-    one decision at a time, and a second reason found meanwhile is written
-    into the open one's detail rather than lost. An open escalation that
-    stops nothing (``unattributed``) gives way to one that stops the models:
-    it takes the new reason, and keeps the old one in its detail."""
-    existing = await open_for(session, task_id=task_id)
-    if (
-        existing is not None
-        and reason.stops_models
-        and not EscalationReason(existing.reason).stops_models
-    ):
-        also = list(existing.detail.get("also", []))
-        also.append({"reason": existing.reason})
-        existing.reason = reason.value
-        existing.proposal = proposal
-        existing.worker_id = worker_id
-        existing.detail = {**detail, "also": also}
-        await session.flush()
-        await audit.log(
-            session,
-            org_id=org_id,
-            actor_id=actor_id,
-            entity="task",
-            entity_id=task_id,
-            action="escalate",
-            diff={"escalation_id": str(existing.id), "reason": reason.value, **detail},
-        )
-        return existing
+    """Open an escalation of this reason, or return the one of this reason
+    already open. Another reason open meanwhile is left as it is: each
+    reason is its own question, answered on its own (``resolve``)."""
+    existing = await _open_of(session, task_id=task_id, reason=reason)
     if existing is not None:
-        also = list(existing.detail.get("also", []))
-        also.append({"reason": reason.value, **detail})
-        existing.detail = {**existing.detail, "also": also}
-        await session.flush()
         return existing
     caller = await caller_svc.current(session)
     work_round = (
@@ -191,14 +198,15 @@ async def _raise(
 
 async def failures_since_last(session: AsyncSession, *, task_id: uuid.UUID) -> int:
     """Send-backs from a checking station since the task last came back to
-    a person (any reason) or, once that was resolved, since the person
-    decided; since it was created when it never came back. A send-back a
-    person makes while the task waits is counted until they decide, and not
-    after: the decision is what the agents carry on from
-    (theory/Escalate.sym, PRES)."""
+    a person (any reason that stops the models) or, once that was resolved,
+    since the person decided; since it was created when it never came back.
+    A send-back a person makes while the task waits is counted until they
+    decide, and not after: the decision is what the agents carry on from
+    (theory/Escalate.sym, PRES). ``unattributed`` restarts no count: it
+    stops nobody and nobody decides it, it only ends with the round."""
     last = (
         select(func.max(func.coalesce(TaskEscalation.resolved_at, TaskEscalation.raised_at)))
-        .where(TaskEscalation.task_id == task_id)
+        .where(TaskEscalation.task_id == task_id, TaskEscalation.reason.in_(STOPPING_REASONS))
         .scalar_subquery()
     )
     return int(
@@ -442,31 +450,39 @@ async def after_spend(
     )
 
 
-async def after_unattributed(
+async def sync_unattributed(
     session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, task_id: uuid.UUID
 ) -> TaskEscalation | None:
-    """Tell the person when the task has reached a checking station in a
-    round only a person may close (``task_leases.round_needs_person``): a
-    model whose principal nobody named worked in it, so no model checks it.
-    Called after a move into a station. Returns the escalation, or None when
-    the round is not such a round.
+    """Keep ``unattributed`` open exactly while the task sits in a checking
+    station in a round only a person may close
+    (``task_leases.round_needs_person``: a model whose principal nobody
+    named worked in it, so no model checks it). Called after every change
+    of the task's state and of its state's flags. Returns the escalation
+    open now, or None.
 
-    Without it the task sat in the station, handed to no checker by the
-    queue and refused to every model by the close, and nothing told the
-    person (sixth verification of tasks b871a510 and f17b0650)."""
+    Opened, it tells the person: without it the task sat in the station,
+    handed to no checker by the queue and refused to every model by the
+    close, and nothing told the person (sixth verification of tasks
+    b871a510 and f17b0650). Nobody resolves it, so answering another
+    question cannot hide it (seventh verification of task f17b0650): it
+    ends with the round, when a person closes the task or the task leaves
+    the station, whoever moves it out (``end_unattributed``)."""
+    from mycelium_core.models.workflow import WorkflowState
     from mycelium_core.services import task_leases as leases_svc
 
-    needs_person = (
-        await session.execute(select(leases_svc.round_needs_person()).where(Task.id == task_id))
-    ).scalar_one()
-    if not needs_person:
+    in_station, needs_person, state_name = (
+        await session.execute(
+            select(WorkflowState.checks_work, leases_svc.round_needs_person(), WorkflowState.name)
+            .select_from(Task)
+            .join(WorkflowState, WorkflowState.id == Task.state_id)
+            .where(Task.id == task_id)
+        )
+    ).one()
+    if not (in_station and needs_person):
+        await end_unattributed(
+            session, org_id=org_id, actor_id=actor_id, task_id=task_id, state_name=state_name
+        )
         return None
-    existing = await open_for(session, task_id=task_id)
-    if existing is not None and EscalationReason.unattributed.value in (
-        existing.reason,
-        *(a.get("reason") for a in existing.detail.get("also", [])),
-    ):
-        return existing
     return await _raise(
         session,
         org_id=org_id,
@@ -549,17 +565,32 @@ async def resolve(
     actor_id: uuid.UUID,
     task_id: uuid.UUID,
     resolution: str,
+    reason: EscalationReason | None = None,
 ) -> TaskEscalation:
-    """A person's decision on the task waiting for one. Only a person: the
-    escalation exists because the agents may not decide this."""
+    """A person's decision on one reason the task waits for: ``reason``, or
+    the only one open. Only a person: the escalation exists because the
+    agents may not decide this. The other reasons stay open, each its own
+    question; with several open and none named the decision is refused
+    (``reason_ambiguous``) rather than given to one the person did not mean.
+    ``unattributed`` is not decided: it ends with the round
+    (``sync_unattributed``), so it is refused (``ends_with_the_round``)."""
     await require_role(session, org_id, actor_id, Role.member)
     caller = await _require_person(session)
     text = resolution.strip()
     if not text:
         raise _invalid("resolution_missing")
-    esc = await open_for(session, task_id=task_id)
-    if esc is None:
+    if reason is EscalationReason.unattributed:
+        raise _invalid("ends_with_the_round")
+    found = [
+        e
+        for e in await open_all(session, task_id=task_id)
+        if EscalationReason(e.reason).stops_models and (reason is None or e.reason == reason.value)
+    ]
+    if not found:
         raise _invalid("not_waiting")
+    if len(found) > 1:
+        raise _invalid("reason_ambiguous")
+    esc = found[0]
     return await _close(
         session, org_id=org_id, actor_id=actor_id, esc=esc, resolution=text, caller=caller
     )
@@ -601,12 +632,39 @@ async def resolve_by_move(
     into_state: str,
 ) -> TaskEscalation | None:
     """A person moving a waiting task into a state that ends the work has
-    decided: the move is the resolution. Any other move by a person leaves
-    the task waiting, and a model's is refused before it gets here."""
+    decided every question open on it: the move is the resolution of each.
+    Any other move by a person leaves the task waiting, and a model's is
+    refused before it gets here. Returns the last one closed."""
     caller = await caller_svc.current(session)
     if not caller.is_person:
         return None
-    esc = await open_for(session, task_id=task_id)
+    closed = None
+    for esc in await open_all(session, task_id=task_id):
+        closed = await _close(
+            session,
+            org_id=org_id,
+            actor_id=actor_id,
+            esc=esc,
+            resolution=f"moved to {into_state}",
+            caller=caller,
+        )
+    return closed
+
+
+async def end_unattributed(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    task_id: uuid.UUID,
+    state_name: str,
+) -> TaskEscalation | None:
+    """End the task's open ``unattributed`` escalation, if any, because its
+    round ended: the task is no longer in a checking station, closed by a
+    person or moved out by whoever moved it. Written as ended by the mover,
+    with the state the task reached: nobody decided it, the round is over.
+    Returns it, or None when none was open."""
+    esc = await _open_of(session, task_id=task_id, reason=EscalationReason.unattributed)
     if esc is None:
         return None
     return await _close(
@@ -614,8 +672,8 @@ async def resolve_by_move(
         org_id=org_id,
         actor_id=actor_id,
         esc=esc,
-        resolution=f"moved to {into_state}",
-        caller=caller,
+        resolution=f"the round ended: moved to {state_name}",
+        caller=await caller_svc.current(session),
     )
 
 

@@ -20,7 +20,7 @@ import enum
 import uuid
 from typing import Any
 
-from sqlalchemy import Boolean, ForeignKey, Index, String, Text
+from sqlalchemy import Boolean, CheckConstraint, ForeignKey, Index, String, Text
 from sqlalchemy import Enum as SAEnum
 from sqlalchemy import false as sql_false
 from sqlalchemy.dialects.postgresql import JSONB
@@ -73,6 +73,12 @@ class AiAssistant(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Bas
             "org_id",
             unique=True,
             postgresql_where="is_workspace_runtime",
+        ),
+        # The runtime has no scope; nor a token (the trigger of migration
+        # 0063 on ``agent_tokens``): nothing outside the server acts as it.
+        CheckConstraint(
+            "NOT is_workspace_runtime OR scope = '[]'::jsonb",
+            name="workspace_runtime_unscoped",
         ),
     )
 

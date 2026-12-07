@@ -68,15 +68,32 @@ the fifth only tells the person.
   not bound by the budget, which bounds the agents.
 - `scope`: `tasks.escalate`, the agent's own call with reason `scope` (cut,
   split or drop) or `spec`. It ends the caller's possession.
-- `unattributed`: the task reached a checking station in a round a model
+- `unattributed`: the task sits in a checking station in a round a model
   worked in whose principal nobody could name, so no model may close it
-  (ADR-0102, `escalations.after_unattributed`). It stops no move: the
+  (ADR-0102, `escalations.sync_unattributed`). It stops no move: the
   models may still check the work and send it back, and the triggers and
-  `escalations.waiting` leave it out. A reason that stops the models,
-  found while it is open, takes its place and keeps it in the detail, so
-  the task never waits for a person while the models carry on. Found by
-  the sixth verification of tasks b871a510 and f17b0650: such a task sat
-  in the station, handed to no checker, and nothing told the person.
+  `escalations.waiting` leave it out. Nobody resolves it: it is open
+  exactly while the task is in such a station in such a round, and ends
+  with the round, when a person closes the task or the task leaves the
+  station, whoever moves it, a person's edit making the state a plain one
+  included (`workflow.update_workflow`). A person asking to resolve it is
+  refused (`ends_with_the_round`). Found by the sixth verification of
+  tasks b871a510 and f17b0650: such a task sat in the station, handed to
+  no checker, and nothing told the person.
+
+**An escalation is one reason.** Several may be open together, at most one
+per task and reason (`uq_task_escalations_open` on `task_id` and `reason`,
+migration 0062), and resolving one leaves the others open: the person
+answers one question at a time, naming the reason (`tasks.resolve_escalation`
+takes `reason`, which may be left out when only one is open; with several
+open and none named the call is refused, `reason_ambiguous`). A reason
+raised again while open is the same escalation. A task waits while any
+reason that stops the models is open. The seventh verification of task
+f17b0650 found one escalation per task, replaced by the next reason: a
+reason that stops the models took the place of `unattributed`, and once
+the person resolved it nothing open told them the round was theirs to
+close. `theory/Escalate.sym` proves that no resolution of another reason
+hides such a round (`ROUND_STAYS_IN_FRONT_OF_THE_PERSON`).
 
 **An agent that escalates writes a proposal.** On the send-back that
 escalates, `report.proposal` is required of a model and refused on any
@@ -92,7 +109,8 @@ change of `state_id`, `deleted_at` or `is_archived`, and any delete), on
 `task_leases` (an insert, or an update that moves the deadline, changes the
 holder or the task, or revives a released row; ending a possession is not
 judged), migration 0062, refuse the write when the task has
-an open escalation and the session's caller is a model, read from the
+an open escalation of a reason that stops the models and the session's
+caller is a model, read from the
 settings every app session arms (`app.current_actor_kind`,
 `app.current_actor_subject`) as `services.caller` reads them. A row
 trigger fires on the rows a cascade touches, so the purge of a project or

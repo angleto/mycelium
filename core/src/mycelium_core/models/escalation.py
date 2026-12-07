@@ -5,8 +5,10 @@ An escalation is a mark on the task, not a state of its workflow: the
 workflow is configuration, and a state the server moved tasks into would
 have to exist, under one name, in every workflow of every project. While a
 task has an open escalation no model moves it, takes it or is handed it by
-the queue, and only a person closes the escalation. Several escalations of
-one task follow each other; at most one is open (``uq_task_escalations_open``).
+the queue, and only a person closes the escalation. An escalation is one
+reason: several reasons of one task may be open together, at most one per
+reason (``uq_task_escalations_open``), and resolving one leaves the others
+open, so an answer to one question never hides another.
 """
 
 from __future__ import annotations
@@ -40,7 +42,9 @@ class EscalationReason(enum.StrEnum):
     the round and the task reached a checking station, so no model can
     close it: only a person does. It stops nothing (``stops_models``): the
     models may still check the work and send it back, and the person is
-    told that the close is theirs."""
+    told that the close is theirs. Nobody resolves it: it ends with the
+    round, when a person closes the task or the task leaves the checking
+    station (``escalations.end_unattributed``)."""
 
     rounds = "rounds"
     budget = "budget"
@@ -66,15 +70,19 @@ class TaskEscalation(UUIDPKMixin, OrgScopedMixin, Base):
             "reason IN ('rounds', 'budget', 'spec', 'scope', 'unattributed')",
             name="reason_known",
         ),
-        # Resolved means a person resolved it, with what they decided.
+        # Resolved means someone ended it, with what was decided: the
+        # person, or for ``unattributed`` whoever's move ended the round.
         CheckConstraint(
             "(resolved_at IS NULL) = (resolved_by_identity_id IS NULL) "
             "AND (resolved_at IS NULL) = (resolution IS NULL)",
             name="resolution_whole",
         ),
+        # One open escalation per task and reason: several reasons wait
+        # together, and resolving one leaves the others open.
         Index(
             "uq_task_escalations_open",
             "task_id",
+            "reason",
             unique=True,
             postgresql_where=sql_text("resolved_at IS NULL"),
         ),

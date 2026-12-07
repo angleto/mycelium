@@ -1228,14 +1228,21 @@ def escalate(
 def resolve(
     task_id: str = typer.Argument(..., autocompletion=complete_task_id),
     resolution: str = typer.Argument(..., help="What you decided."),
+    reason: str | None = typer.Option(
+        None,
+        "--reason",
+        help="The reason decided (rounds, budget, spec, scope); needed when several are open.",
+    ),
 ) -> None:
-    """Decide on a task waiting for a person. A person's act: from an
-    unlocked terminal (mycelium auth unlock), not with an agent token."""
+    """Decide on one reason a task waits for a person; the others stay open.
+    A person's act: from an unlocked terminal (mycelium auth unlock), not
+    with an agent token."""
     with client() as c:
         full = _resolve_task(c, task_id)
-        get_json(
-            c.post("/tasks/escalation/resolve", json={"task_id": full, "resolution": resolution})
-        )
+        body: dict[str, Any] = {"task_id": full, "resolution": resolution}
+        if reason is not None:
+            body["reason"] = reason
+        get_json(c.post("/tasks/escalation/resolve", json=body))
     success(f"{short_id(full)} resolved.")
 
 

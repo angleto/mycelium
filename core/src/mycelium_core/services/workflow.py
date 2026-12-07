@@ -515,6 +515,7 @@ async def update_workflow(
     if sum(1 for s in states if s.is_initial) != 1:
         raise DomainError(MessageCode.WORKFLOW_INVALID)
     existing = {s.id: s for s in await get_states(session, workflow_id)}
+    was_station = {sid: st.checks_work for sid, st in existing.items()}
     keep_ids = {s.id for s in states if s.id is not None}
     # Drop removed states only when no task references them.
     for sid in existing:
@@ -598,6 +599,27 @@ async def update_workflow(
     # such rather than as the dead end it may also cause.
     _assert_every_state_finishes(states, transitions)
     await session.flush()
+    # A state that stops or starts being a checking station moves no task,
+    # yet a task in it leaves or enters the station: the escalation that is
+    # open while it sits in one in a round only a person closes follows.
+    flipped = [
+        sid for sid in keep_ids if sid in existing and existing[sid].checks_work != was_station[sid]
+    ]
+    if flipped:
+        from mycelium_core.services import escalations as escalations_svc
+
+        for task_id in (
+            (
+                await session.execute(
+                    select(Task.id).where(Task.state_id.in_(flipped), Task.deleted_at.is_(None))
+                )
+            )
+            .scalars()
+            .all()
+        ):
+            await escalations_svc.sync_unattributed(
+                session, org_id=org_id, actor_id=actor_id, task_id=task_id
+            )
     await audit.log(
         session,
         org_id=org_id,

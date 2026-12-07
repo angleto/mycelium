@@ -275,13 +275,14 @@ and a renewal past it ends the possession. The third verification measured
 | any of the agent's moves on a waiting task, a take or a renewal included | migration 0062, the triggers; `services/escalations.py`, `assert_not_waiting` for the readable refusal, asked by `task_leases._admit` for every take and renewal; `pull` skips the task | refused (`MSTEP_IDLE`) |
 | a person's send-back or move on a waiting task | `services/tasks.py`, `set_state` | kept (`WAIT_KEEPS`) |
 | a person moving the task to another project, giving a project another workflow, or changing a threshold | `services/workflow.py`, `set_project_workflow`; `services/escalations.py`, `set_threshold` | kept (`HOME_KEEPS`) |
-| the resolution, or a person's move into a state that ends the work | `services/escalations.py`, `resolve`, `resolve_by_move` | kept, and the count starts again (`RES_KEEPS`) |
+| the resolution of one reason, or a person's move into a state that ends the work | `services/escalations.py`, `resolve`, `resolve_by_move` | kept, and the count starts again; the task still waits while another reason that stops the models is open (`RES_KEEPS`) |
 | any sequence of them from creation | | holds (`RUN_KEEPS`, `CREATE_OK`) |
 
 The count starts again at the resolution, not at the escalation: a person's
 send-back while the task waits is counted until they decide and not after,
 which is what `failures_since_last` reads (the latest of each escalation's
-resolution or, while it is open, its raising).
+resolution or, while it is open, its raising, over the reasons that stop
+the models).
 
 The bound is the highest threshold, not the task's own: the second
 verification of task f17b0650 found that the first version of this slice
@@ -308,3 +309,28 @@ from an agent's move to another project, or from its deleting the task,
 stops the proof (`MSTEP_IDLE` and everything after it), and so does
 removing it from an agent's send-back or from its purge; granting a
 model's take without the budget's bound stops `NO_OVERRUN`.
+
+A third claim is about the reasons (`ROUND_STAYS_IN_FRONT_OF_THE_PERSON`).
+An escalation is one reason, several may be open together, one per reason,
+and resolving one leaves the others as they were (`RES_LEAVES_THE_OTHERS`).
+Whatever was raised, resolved, moved or edited since the task was created,
+a task in a checking station in a round only a person may close has
+`unattributed` open, so the person sees it; a person resolving another
+reason does not take it away (`RES_HIDES_NO_ROUND`), and it ends only when
+the task leaves the station or the round ends (`UNATTRIBUTED_ENDS_WITH_THE_ROUND`).
+`unattributed` stops no model (`UNATTRIBUTED_STOPS_NOTHING`). The seventh
+verification of task f17b0650 found the escalation one per task: a reason
+that stops the models took the place of `unattributed`, and once the person
+resolved it nothing open said the round was theirs.
+
+| operation on the reasons | code (2.6, task f17b0650) | the person is told |
+|---|---|---|
+| a reason that stops the models, raised | `services/escalations.py`, `_raise` | kept (`RSTEP_SHOWN`) |
+| a person resolving one reason; `unattributed` refused | `services/escalations.py`, `resolve` | kept (`RES_HIDES_NO_ROUND`) |
+| a move into a station, a move out of one | `services/escalations.py`, `sync_unattributed`, after every change of state in `services/tasks.py`, `set_state`, `realign_state` | kept |
+| a person's move into a state that ends the work | `services/escalations.py`, `resolve_by_move` | kept |
+| a person's edit making the task's state a station or not | `services/workflow.py`, `update_workflow`, then `sync_unattributed` | kept |
+| any sequence of them from creation | | holds (`RRUN_SHOWN`) |
+
+Removing `sync_unattributed` after an edit of the workflow, or letting a
+resolution close `unattributed`, stops `RSTEP_SHOWN`.

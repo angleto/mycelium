@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterator
+from typing import Any
 
 import pytest
 from _fake_embedder import FakeEmbedder
@@ -1703,6 +1704,12 @@ async def test_a_task_named_in_a_quote_is_not_the_persons_decision(_embedder: No
         f"> > Shall I drop @{code}?\n> no idea\n\nNot yet.",
         # A quote in a footnote, as the web renders it (GFM).
         f"Not yet.[^1]\n\n[^1]: > Shall I drop @{code}?",
+        # A footnote, referenced or not, whatever its label's case, its
+        # paragraph continued lazily, inside a list item: never the decision.
+        f"Drop it.[^1]\n\n[^1]: Decided: @{code} goes.",
+        f"Not yet.\n\n[^note]: @{code} perhaps",
+        f"Not yet.[^A]\n\n[^a]: maybe\n@{code} later",
+        f"- [^x]: drop @{code}\n\nNot yet.",
     ):
         quoted = await _comment(o, PERSON, elsewhere, body)
         with pytest.raises(DomainError) as exc:
@@ -1713,7 +1720,7 @@ async def test_a_task_named_in_a_quote_is_not_the_persons_decision(_embedder: No
             "> Shall I drop it?\n\nYes, drop @{code}.",
             "> Shall I drop it?\n- yes, drop @{code}",
             "> Shall I drop it?\n# Drop @{code}",
-            "Drop it.[^1]\n\n[^1]: Decided: @{code} goes.",
+            "Not yet.[^1]\n\n[^1]: Decided in the meeting.\n\nSo: drop @{code}.",
         )
     ):
         if n:
@@ -2237,15 +2244,18 @@ async def test_the_worker_a_move_names_is_the_callers_whatever_the_setting(
         settings.task_lease_required_for_agents = True
 
 
-async def test_an_escalation_that_stops_nothing_gives_way_to_one_that_does(
-    _embedder: None,
-) -> None:
-    """``unattributed`` tells the person the close is theirs and stops no
-    model; a reason that stops the models found meanwhile takes its place,
-    and keeps it in the detail, so the task is not left open to the models
-    while it waits for that decision."""
+async def test_each_reason_waits_on_its_own(_embedder: None) -> None:
+    """An escalation is one reason. ``unattributed`` stays open beside a
+    reason that stops the models; a person resolves one reason at a time,
+    never ``unattributed``, and naming none with several open is refused;
+    ``unattributed`` ends with the round, when the task leaves the station
+    (seventh verification of task f17b0650)."""
+    from mycelium_core.errors import DomainError
     from mycelium_core.models.escalation import EscalationReason
     from mycelium_core.services import escalations as escalations_svc
+
+    def reasons(rows: list[Any]) -> set[str]:
+        return {r.reason for r in rows}
 
     o = await _org()
     task_id = await o.task()
@@ -2264,12 +2274,73 @@ async def test_an_escalation_that_stops_nothing_gives_way_to_one_that_does(
             worker_id=checker,
         )
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
-        esc = await escalations_svc.open_for(s, task_id=task_id)
-    assert esc is not None and esc.reason == EscalationReason.scope.value
-    assert esc.detail["also"] == [{"reason": EscalationReason.unattributed.value}]
+        first = await escalations_svc.open_for(s, task_id=task_id)
+        both = await escalations_svc.open_all(s, task_id=task_id)
+        await escalations_svc.set_budget(
+            s, org_id=o.org, actor_id=o.user, task_id=task_id, tokens=0, credits=None, seconds=None
+        )
+    assert first is not None and first.reason == EscalationReason.scope.value
+    assert reasons(both) == {"scope", "unattributed"}
+    assert all("also" not in r.detail for r in both)
     with pytest.raises(ConflictError) as exc:
         await o.take(AGENT, task_id, checker)
     assert exc.value.code == MessageCode.TASK_ESCALATED
+
+    async def resolve(reason: EscalationReason | None) -> None:
+        async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+            await escalations_svc.resolve(
+                s, org_id=o.org, actor_id=o.user, task_id=task_id, resolution="ok", reason=reason
+            )
+
+    for named, why in (
+        (None, "reason_ambiguous"),
+        (EscalationReason.unattributed, "ends_with_the_round"),
+    ):
+        with pytest.raises(DomainError) as refused:
+            await resolve(named)
+        assert refused.value.params["reason"] == why
+    await resolve(EscalationReason.scope)
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        assert reasons(await escalations_svc.open_all(s, task_id=task_id)) == {
+            "budget",
+            "unattributed",
+        }
+        await escalations_svc.set_budget(
+            s,
+            org_id=o.org,
+            actor_id=o.user,
+            task_id=task_id,
+            tokens=None,
+            credits=None,
+            seconds=None,
+        )
+    await resolve(None)
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        left = await escalations_svc.open_all(s, task_id=task_id)
+    assert reasons(left) == {"unattributed"}
+    # What every surface reads: the task does not wait, the escalation shows.
+    from mycelium_core.operations import OpCtx
+    from mycelium_core.operations import escalation as escalation_ops
+
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        shown = await escalation_ops.escalations(
+            OpCtx(session=s, org_id=o.org, actor_id=o.user),
+            escalation_ops.TaskEscalationsIn(task_id=task_id),
+        )
+    assert shown.waiting is False
+    assert [e.reason for e in shown.escalations if e.resolved_at is None] == ["unattributed"]
+    with pytest.raises(DomainError) as refused:
+        await resolve(None)
+    assert refused.value.params["reason"] == "not_waiting"
+    # It stops nothing: the checker takes the task again.
+    await o.take(AGENT, task_id, checker)
+    await o.release(AGENT, task_id, checker)
+
+    await o.move(PERSON, task_id, "working")
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        assert await escalations_svc.open_all(s, task_id=task_id) == []
+        ended = await s.get(type(left[0]), left[0].id)
+    assert ended is not None and ended.resolution == "the round ended: moved to working"
 
 
 async def test_work_nobody_can_be_named_for_makes_no_worker_its_author(_embedder: None) -> None:
@@ -2309,3 +2380,120 @@ async def test_work_nobody_can_be_named_for_makes_no_worker_its_author(_embedder
         ).scalar_one()
     assert row.author_worker_ids == [] and row.authors_known is False
     assert bystander not in row.author_worker_ids
+
+
+async def test_a_station_that_stops_being_one_ends_the_round_s_escalation(
+    _embedder: None,
+) -> None:
+    """``unattributed`` is open exactly while the task sits in a checking
+    station in a round only a person closes. A person's edit of the
+    workflow that makes the station a plain state moves no task, yet the
+    task is out of the station: the escalation ends; made a station again,
+    it is open again."""
+    from mycelium_core.models.escalation import EscalationReason
+    from mycelium_core.models.workflow import WorkflowState
+    from mycelium_core.services import escalations as escalations_svc
+
+    o = await _org()
+    task_id = await o.task()
+    await o.move(PERSON, task_id, "working")
+    await _run_moves(o, task_id, "checking", None)
+
+    async def flag(station: bool) -> list[str]:
+        async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+            rows = (
+                (
+                    await s.execute(
+                        select(WorkflowState).where(WorkflowState.id.in_(list(o.states.values())))
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            await wf_svc.update_workflow(
+                s,
+                org_id=o.org,
+                actor_id=o.user,
+                workflow_id=rows[0].workflow_id,
+                name="edited",
+                states=[
+                    wf_svc.StateEdit(
+                        id=r.id,
+                        name=r.name,
+                        ord=r.ord,
+                        is_initial=r.is_initial,
+                        is_terminal=r.is_terminal,
+                        checks_work=station if r.name == "checking" else None,
+                    )
+                    for r in sorted(rows, key=lambda r: r.ord)
+                ],
+                transitions=[
+                    ("queued", "working"),
+                    ("working", "checking"),
+                    ("checking", "closed"),
+                ],
+            )
+        async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+            return [e.reason for e in await escalations_svc.open_all(s, task_id=task_id)]
+
+    assert await flag(True) == [EscalationReason.unattributed.value]
+    assert await flag(False) == []
+    assert await flag(True) == [EscalationReason.unattributed.value]
+
+
+async def test_the_workspace_runtime_is_nobody_s_to_assign_list_or_mint_for(
+    _embedder: None,
+) -> None:
+    """The runtime is the server's: no task is assigned to it, no picker or
+    listing offers it, and the database refuses it a token and a scope
+    whatever door writes them (seventh verification of task b871a510)."""
+    from sqlalchemy import text
+    from sqlalchemy.exc import DBAPIError
+
+    from mycelium_core.errors import DomainError
+    from mycelium_core.models.identity import Identity
+    from mycelium_core.services import actors as actors_svc
+    from mycelium_core.services import agent_tokens as tokens_svc
+    from mycelium_core.services import ai_assistants as assistants_svc
+    from mycelium_core.services import identities as identities_svc
+
+    o = await _org()
+    task_id = await o.task()
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        runtime = await identities_svc.workspace_runtime(s, org_id=o.org, owner_id=o.user)
+        ident = (await s.execute(select(Identity).where(Identity.id == runtime))).scalar_one()
+        assistant_id = ident.ai_assistant_id
+        handle = ident.handle
+        listed = await assistants_svc.list_assistants(s, org_id=o.org, user_id=o.user)
+        actors = await actors_svc.list_actors(s, org_id=o.org, limit=500)
+        handles = await identities_svc.list_handles(s, org_id=o.org, limit=500)
+        bindable = await identities_svc.identity_is_bindable(s, org_id=o.org, identity_id=runtime)
+    assert assistant_id is not None
+    assert assistant_id not in {a.id for a in listed}
+    assert handle not in {a.handle for a in actors}
+    assert handle not in handles
+    assert not bindable
+    for values in ({"assignee_id": runtime}, {"assignee_handle": handle}):
+        with pytest.raises(DomainError) as exc:
+            async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+                await tasks_svc.update_task(
+                    s,
+                    org_id=o.org,
+                    actor_id=o.user,
+                    task_id=task_id,
+                    expected_version=await o.version(task_id),
+                    values=values,
+                )
+        assert exc.value.code == MessageCode.AI_ASSISTANT_WORKSPACE_RUNTIME, values
+
+    with pytest.raises(DBAPIError, match="takes no token"):
+        async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+            await tokens_svc.mint(
+                s, org_id=o.org, actor_id=o.user, name="runtime", assistant_id=assistant_id
+            )
+    with pytest.raises(DBAPIError, match="workspace_runtime_unscoped"):
+        async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+            await s.execute(
+                text("UPDATE ai_assistants SET scope = '[\"tasks:read\"]'::jsonb WHERE id = :a"),
+                {"a": assistant_id},
+            )

@@ -113,9 +113,43 @@ describe('TaskEscalation', () => {
     await flush()
     expect(POST).toHaveBeenCalledWith('/tasks/escalation/resolve', {
       params: { header: { 'X-Workspace-Id': 'ws-1' } },
-      body: { task_id: 't-1', resolution: 'Split it.' },
+      body: { task_id: 't-1', resolution: 'Split it.', reason: 'scope' },
     })
     expect(changed).toHaveBeenCalled()
+  })
+
+  it('shows each open reason on its own, and offers no decision on unattributed', async () => {
+    const unattributed = {
+      ...open,
+      id: 'e-2',
+      reason: 'unattributed',
+      proposal: null,
+      worker_id: null,
+    }
+    state = {
+      task_id: 't-1',
+      waiting: true,
+      escalations: [open, unattributed],
+      failures: 0,
+      threshold: 3,
+      budget: { tokens: null, credits: null, seconds: null },
+      spent: { tokens: null, credits: null, seconds: null },
+    }
+    act(() => root.render(<TaskEscalation taskId="t-1" version={1} onChanged={() => {}} />))
+    await flush()
+    const cards = Array.from(host.querySelectorAll('[data-testid="escalation-open"]'))
+    expect(cards.map((c) => c.getAttribute('data-reason'))).toEqual(['scope', 'unattributed'])
+    expect(cards[1].querySelector('form')).toBeNull()
+    expect(cards[1].textContent).toContain('it ends when you close the task')
+    type(cards[0].querySelector('textarea')!, 'Split it.')
+    await act(async () => {
+      cards[0].querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true }))
+    })
+    await flush()
+    expect(POST).toHaveBeenCalledWith('/tasks/escalation/resolve', {
+      params: { header: { 'X-Workspace-Id': 'ws-1' } },
+      body: { task_id: 't-1', resolution: 'Split it.', reason: 'scope' },
+    })
   })
 
   it('sends an empty budget field as no limit', async () => {

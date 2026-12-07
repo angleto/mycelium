@@ -146,6 +146,32 @@ async def test_the_count_starts_again_after_the_task_came_back(_embedder: None) 
     assert all(e.resolved_at is not None for e in st.escalations)
 
 
+async def test_a_round_only_a_person_closes_does_not_start_the_count_again(
+    _embedder: None,
+) -> None:
+    """``unattributed`` stops nobody and nobody decides it: raised after a
+    send-back, it leaves the send-back counted (the count starts again at a
+    person's decision on a reason that stops the models)."""
+    o = await _org()
+    await _threshold(o, 3)
+    task_id = await o.task()
+    author, checker = await o.worker("author"), await o.worker("checker")
+    await o.move(PERSON, task_id, "working")
+    await _round(o, task_id, author, checker, report=SENT_BACK)
+    assert (await _state(o, task_id)).failures == 1
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        s.add(
+            TaskEscalation(
+                org_id=o.org,
+                task_id=task_id,
+                reason=EscalationReason.unattributed.value,
+                detail={},
+                work_round=0,
+            )
+        )
+    assert (await _state(o, task_id)).failures == 1
+
+
 async def test_the_threshold_is_a_person_s_setting_of_the_workflow(_embedder: None) -> None:
     o = await _org()
     assert (await _state(o, await o.task())).threshold == 3
@@ -372,6 +398,23 @@ async def test_a_person_closing_a_waiting_task_has_decided(_embedder: None) -> N
     await o.move(PERSON, task_id, "closed")
     st = await _state(o, task_id)
     assert st.escalations[0].resolution == "moved to closed"
+
+
+async def test_a_person_closing_a_task_decides_every_reason_open(_embedder: None) -> None:
+    """Several reasons open together, each its own escalation: the person's
+    close is the decision on all of them."""
+    o = await _org()
+    task_id, _, _ = await _waiting(o, threshold=1)
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        await esc_svc.set_budget(
+            s, org_id=o.org, actor_id=o.user, task_id=task_id, tokens=0, credits=None, seconds=None
+        )
+    st = await _state(o, task_id)
+    assert {e.reason for e in st.escalations if e.resolved_at is None} == {"rounds", "budget"}
+    await o.move(PERSON, task_id, "checking")
+    await o.move(PERSON, task_id, "closed")
+    st = await _state(o, task_id)
+    assert all(e.resolution == "moved to closed" for e in st.escalations)
 
 
 async def test_no_model_deletes_archives_or_rehomes_a_waiting_task(_embedder: None) -> None:

@@ -358,6 +358,7 @@ class MessageCode(enum.StrEnum):
     CAPABILITY_TOKEN_INVALID = "capability_token.invalid"  # noqa: S105 (message code, not a secret)
     CAPABILITY_TOKEN_SCOPE = "capability_token.scope"  # noqa: S105 (message code, not a secret)
     AI_ASSISTANT_NOT_FOUND = "ai_assistant.not_found"
+    AI_ASSISTANT_WORKSPACE_RUNTIME = "ai_assistant.workspace_runtime"
     AI_ASSISTANT_INVALID_SCOPE = "ai_assistant.invalid_scope"
     AI_ASSISTANT_BINDING_TOO_WIDE = "ai_assistant.binding_too_wide"
     NOTE_MATURITY_INVALID = "note.maturity_invalid"
@@ -1030,6 +1031,9 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "escalates. reason_is_the_servers: rounds and budget are counted by the server; "
             "an agent escalates for scope or spec. not_waiting: the task has no open "
             "escalation. resolution_missing: a resolution says what the person decided. "
+            "reason_ambiguous: several reasons are open; name the one decided. "
+            "ends_with_the_round: unattributed is not decided, it ends when a person "
+            "closes the task or the task leaves the checking station. "
             "budget_negative: a budget is zero or more"
         ),
         MessageCode.TASK_ESCALATION_PERSON_ONLY: (
@@ -1204,6 +1208,11 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         ),
         MessageCode.AGENT_TOKEN_NOT_FOUND: "Agent token not found",
         MessageCode.AI_ASSISTANT_NOT_FOUND: "AI assistant not found",
+        MessageCode.AI_ASSISTANT_WORKSPACE_RUNTIME: (
+            "The workspace runtime is the server's own: a run of a task bound to no "
+            "assistant acts for it. It takes no token, no scope and no task, so nothing "
+            "outside the server acts as it"
+        ),
         MessageCode.AI_ASSISTANT_INVALID_SCOPE: ("Unknown scope key: {key}"),
         MessageCode.AI_ASSISTANT_BINDING_TOO_WIDE: (
             "A credential that reaches every workspace is offered only for the "

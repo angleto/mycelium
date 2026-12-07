@@ -8,11 +8,13 @@ description. This revision types the four ways a task comes back to a
 person, and what stops the agents meanwhile.
 
 ``task_escalations``
-    One row per time the task came back: the reason (rounds, budget, spec,
-    scope, unattributed), the proposal the agent wrote, what the server measured, who
-    raised it, and the person's resolution. At most one open per task
-    (partial unique index). Row-level security binds a row to its
-    workspace, FORCE, like every table of tenant data.
+    One row per time the task came back for a reason (rounds, budget,
+    spec, scope, unattributed): the proposal the agent wrote, what the
+    server measured, who raised it, and the person's resolution. Several
+    reasons may be open together, at most one open per task and reason
+    (partial unique index), and resolving one leaves the others open.
+    Row-level security binds a row to its workspace, FORCE, like every
+    table of tenant data.
 
 ``workflow_defs.escalate_after_failures``
     How many send-backs from a checking station since the task last came
@@ -148,7 +150,7 @@ def upgrade() -> None:
     op.create_index(
         "uq_task_escalations_open",
         _T,
-        ["task_id"],
+        ["task_id", "reason"],
         unique=True,
         postgresql_where=sa.text("resolved_at IS NULL"),
     )

@@ -62,14 +62,25 @@ workflow or project takes closed work back to a state that does not end it.
 
 **A person changing the workflow is a reconfiguration, not an escape.**
 When the realignment that reopens the work was caused by a person or the
-system (a workflow edited, made the default, given to the project), the
-reopen is recorded with cause `reconfiguration`, and the rate leaves that
-close out, from the work closed and from the work reopened: the person
-changed what "closed" means, which says nothing about the check. A reopen
-by a move, and a realignment a model caused by moving the task to another
-project, have cause `reopen` and are counted. Decided by the coordinator of
-the sixth verification of task 17559804; before it, every realignment that
-reopened work counted against the check that had closed it.
+system, the reopen is recorded with cause `reconfiguration`, and the rate
+leaves that close out, from the work closed and from the work reopened: the
+person changed what "closed" means, which says nothing about the check. The
+reconfigurations are:
+
+- a workflow edited, or made the default (`workflow.update_workflow`,
+  `set_default_workflow`);
+- a project given another workflow (`workflow.set_project_workflow`);
+- the task moved by a person to a project whose workflow is another
+  (`tag_assignment.set_structural`, cause `project_moved` in the audit
+  row).
+
+A reopen by a move, and a realignment a model caused by moving the task to
+another project, have cause `reopen` and are counted: only a person edits a
+workflow, and a model's move of the task is work, not configuration.
+Decided by the coordinator of the sixth verification of task 17559804, and
+the person's move of project listed by the seventh; before the sixth, every
+realignment that reopened work counted against the check that had closed
+it.
 
 **The rate is a query** (`verifications.escape_rates`, operation
 `tasks.escape_rates`): per configuration (checker class, model, provider,

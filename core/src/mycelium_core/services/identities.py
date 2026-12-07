@@ -268,7 +268,33 @@ async def require_bindable_identity(
                 handle=ident.handle,
                 kind=str(ident.kind),
             )
+    await refuse_workspace_runtime(session, assistant_id=ident.ai_assistant_id)
     return ident
+
+
+async def refuse_workspace_runtime(
+    session: AsyncSession, *, assistant_id: uuid.UUID | None
+) -> None:
+    """Refuse anything that would let the workspace runtime act from outside
+    the server: a token (``ai_assistants.rotate_secret``), a scope
+    (``ai_assistants.update_assistant``), a task or a participation
+    (``require_bindable_identity``). The one check every such door calls;
+    the database holds the same line (migration 0063: a CHECK on its scope,
+    a trigger on ``agent_tokens``).
+
+    The runtime is who a run of a task bound to no assistant acts for
+    (:func:`workspace_runtime`). A bearer of its token, or an assistant
+    reached through it, would act as the principal of every such run
+    (seventh verification of task b871a510)."""
+    if assistant_id is None:
+        return
+    runtime = (
+        await session.execute(
+            select(AiAssistant.is_workspace_runtime).where(AiAssistant.id == assistant_id)
+        )
+    ).scalar_one_or_none()
+    if runtime:
+        raise DomainError(MessageCode.AI_ASSISTANT_WORKSPACE_RUNTIME)
 
 
 async def require_assistant_runnable(session: AsyncSession, *, ident: Identity) -> Identity:
@@ -300,10 +326,10 @@ async def identity_is_bindable(
     ).scalar_one_or_none()
     if ident is None:
         return False
-    if not await _subject_is_active(session, ident=ident):
+    try:
+        await require_bindable_identity(session, org_id=org_id, ident=ident)
+    except DomainError:
         return False
-    if ident.kind == IdentityKind.user and ident.user_id is not None:
-        return await _is_member(session, org_id=org_id, user_id=ident.user_id)
     return True
 
 
@@ -499,7 +525,7 @@ async def list_handles(session: AsyncSession, *, org_id: uuid.UUID, limit: int =
     The ``or_`` spells out ``require_bindable_identity`` in SQL, and the
     two arms must stay in step: a user handle counts only when the user
     is active AND still a member; an assistant handle only when it is
-    active. Exactly one FK is set (CHECK constraint), so the other arm
+    active and not the workspace runtime. Exactly one FK is set (CHECK constraint), so the other arm
     is NULL and drops out, and a dangling identity with neither subject
     readable fails closed.
     """
@@ -520,7 +546,10 @@ async def list_handles(session: AsyncSession, *, org_id: uuid.UUID, limit: int =
                     Identity.org_id == org_id,
                     or_(
                         and_(User.is_active.is_(True), Membership.user_id.is_not(None)),
-                        AiAssistant.is_active.is_(True),
+                        and_(
+                            AiAssistant.is_active.is_(True),
+                            AiAssistant.is_workspace_runtime.is_(False),
+                        ),
                     ),
                 )
                 .order_by(Identity.handle)

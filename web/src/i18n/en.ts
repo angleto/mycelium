@@ -675,6 +675,8 @@ export const en = {
     resolution: 'Your decision',
     resolutionHint: 'What the agents carry on from',
     resolve: 'Decide',
+    endsWithRound: 'Nobody decides this: it ends when you close the task, or when it leaves the checking station.',
+    yoursToClose: 'Yours to close',
     count: 'Sent back {{failures}} times since it last came back; it returns to a person at {{threshold}}.',
     spent: 'Spent: {{spent}}. Budget: {{budget}}.',
     nothing: 'none',

@@ -16,11 +16,12 @@
 -- The task: ESC f w t, where
 --   f  the send-backs from a checking station since the task last came
 --      back or was last resolved (escalations.failures_since_last)
---   w  an escalation that stops the models is open
---      (task_escalations.resolved_at IS NULL, escalations.waiting). One
---      with reason unattributed only tells the person that the close is
---      theirs (task b871a510): it stops no move and leaves w as it is, and
---      a reason that stops the models takes its place (escalations._raise)
+--   w  a reason that stops the models is open (escalations.waiting, the
+--      triggers of migration 0062): an escalation is one reason, several
+--      may be open together, and w is whether any of them is (WAITS, at
+--      the end). The reason unattributed only tells the person that the
+--      close is theirs (task b871a510): it stops no move and leaves w as
+--      it is, and it is open beside the others, never in their place
 --   t  the threshold of the task's effective workflow, which a move to
 --      another project may change (wf.effective_workflow_for_task)
 
@@ -53,8 +54,10 @@ datatype mop = MBACK bool | MMOVE bool | MESC | MHIDE | MPURGE | MHOME num
 --            escalation already open absorbs any reason it finds
 --   PMOVE b  any other move, or a budget set (escalations.set_budget); b:
 --            the budget is reached
---   PRES     the resolution, or a move into a state that ends the work
---            (escalations.resolve, resolve_by_move)
+--   PRES     the resolution of one reason, or a move into a state that
+--            ends the work (escalations.resolve, resolve_by_move): the
+--            count starts again, and the task still waits when another
+--            reason that stops the models is open (RRES, at the end)
 --   PHOME t  moving it to another project, or changing a workflow's
 --            threshold or a project's workflow (workflow.set_project_workflow,
 --            escalations.set_threshold)
@@ -102,7 +105,7 @@ end
 define PSTEP : num -> pop -> esc -> esc -> bool
   PSTEP n (PBACK s) a b = ((WT a ==> (CT b = SUC (CT a) /\ WT b /\ TH b = TH a)) /\ (~WT a ==> BACK s a b))
   PSTEP n (PMOVE x) a b = ((WT a ==> b = a) /\ (~WT a ==> SPEND x a b))
-  PSTEP n PRES a b = (CT b = 0 /\ ~WT b /\ TH b = TH a)
+  PSTEP n PRES a b = (CT b = 0 /\ TH b = TH a)
   PSTEP n (PHOME t) a b = (t <= n /\ CT b = CT a /\ WT b = WT a /\ TH b = t)
 end
 
@@ -950,4 +953,232 @@ proof
   have hb : HINV bud b by lra from hk, h0, hr
   have hx : HINV bud b = ((HL b /\ HM b) ==> SP b + GR b <= bud) by apply HINV_AT
   by lra from hx, hb, hl, hm
+qed
+
+
+-- The reasons (seventh verification of task f17b0650). An escalation is one
+-- reason, and several may be open together, one per reason
+-- (uq_task_escalations_open on task and reason): w above is whether any
+-- reason that stops the models is open. Resolving one leaves the others as
+-- they are, so a person answering one question neither ends the wait for
+-- another nor hides a round only a person may close.
+--
+-- The reasons open: o, a set of numbers. 0 is unattributed (task b871a510),
+-- which stops no model; every other number is a reason that does (rounds,
+-- budget, spec, scope), and w is ?k. ~(k = 0) /\ o k. The task: s, it sits
+-- in a checking station; p, the work of its round was done by a model
+-- whose principal nobody named, so only a person may close it
+-- (task_leases.round_needs_person). The person is told when
+-- (s /\ p) ==> o 0: a task in a station in such a round has unattributed
+-- open.
+--
+-- What changes the reasons open:
+--   RRAISE k  a reason that stops the models raised, by the server or an
+--             agent (escalations._raise): one already open stays as it is
+--   RRES k    a person resolves the open reason k (escalations.resolve);
+--             unattributed is refused (ends_with_the_round)
+--   RIN q     a move into a checking station, whose round needs a person
+--             when q (escalations.sync_unattributed, after every move)
+--   ROUT      a move to a state that is not a station, which ends the round
+--             the station checks (sync_unattributed)
+--   RPEND     a person's move into a state that ends the work: every reason
+--             is resolved (escalations.resolve_by_move)
+--   RFLIP c   a person's edit of the workflow makes the task's state a
+--             station or not, as c says, and moves no task
+--             (workflow.update_workflow, sync_unattributed)
+datatype rop = RRAISE num | RRES num | RIN bool | ROUT | RPEND | RFLIP bool
+
+datatype rops = RNIL | RCONS rop rops
+
+define RSTEP : rop -> (num -> bool) -> bool -> bool -> (num -> bool) -> bool -> bool -> bool
+  RSTEP (RRAISE k) o s p o2 s2 p2 = (~(0 = k) /\ (!j:num. o2 j = (j = k \/ o j)) /\ s2 = s /\ p2 = p)
+  RSTEP (RRES k) o s p o2 s2 p2 = (~(0 = k) /\ o k /\ (!j:num. o2 j = (~(j = k) /\ o j)) /\ s2 = s /\ p2 = p)
+  RSTEP (RIN q) o s p o2 s2 p2 = (s2 /\ p2 = q /\ o2 0 = q /\ (!j:num. ~(j = 0) ==> o2 j = o j))
+  RSTEP ROUT o s p o2 s2 p2 = (~s2 /\ ~o2 0 /\ (!j:num. ~(j = 0) ==> o2 j = o j))
+  RSTEP RPEND o s p o2 s2 p2 = (~s2 /\ (!j:num. ~o2 j))
+  RSTEP (RFLIP c) o s p o2 s2 p2 = (s2 = c /\ p2 = p /\ o2 0 = (c /\ p) /\ (!j:num. ~(j = 0) ==> o2 j = o j))
+end
+
+define RRUN : rops -> (num -> bool) -> bool -> bool -> (num -> bool) -> bool -> bool -> bool
+  RRUN RNIL o s p o2 s2 p2 = (o2 = o /\ s2 = s /\ p2 = p)
+  RRUN (RCONS x xs) o s p o2 s2 p2 = (?om:num -> bool. ?sm:bool. ?pm:bool. RSTEP x o s p om sm pm /\ RRUN xs om sm pm o2 s2 p2)
+end
+
+-- Resolving a reason leaves every other reason as it was, unattributed
+-- included.
+theorem RES_LEAVES_THE_OTHERS : !k o s p o2 s2 p2. RSTEP (RRES k) o s p o2 s2 p2 ==> (!j:num. ~(j = k) ==> o2 j = o j)
+proof
+  fix k o s p o2 s2 p2
+  rewrite RSTEP
+  assume h
+  have hall : !j:num. o2 j = (~(j = k) /\ o j) by auto from h
+  fix j
+  assume hj
+  have hx : o2 j = (~(j = k) /\ o j) by exact hall
+  by lra from hx, hj
+qed
+
+-- The claim of the seventh verification: once the person resolved a
+-- reason, a task in a station in a round only a person closes is still in
+-- front of the person.
+theorem RES_HIDES_NO_ROUND : !k o s p o2 s2 p2. ((s /\ p) ==> o 0) ==> RSTEP (RRES k) o s p o2 s2 p2 ==> s2 ==> p2 ==> o2 0
+proof
+  fix k o s p o2 s2 p2
+  rewrite RSTEP
+  assume ha h hs hp
+  have hk : ~(0 = k) by auto from h
+  have hall : !j:num. o2 j = (~(j = k) /\ o j) by auto from h
+  have hj : o2 0 = (~(0 = k) /\ o 0) by exact hall
+  have hss : s2 = s by auto from h
+  have hpp : p2 = p by auto from h
+  by lra from ha, hj, hk, hss, hpp, hs, hp
+qed
+
+-- unattributed ends only with the round: when the task is no longer in a
+-- station, or its round no longer needs a person.
+theorem UNATTRIBUTED_ENDS_WITH_THE_ROUND : !x o s p o2 s2 p2. RSTEP x o s p o2 s2 p2 ==> o 0 ==> ~o2 0 ==> (~s2 \/ ~p2)
+proof
+  fix x
+  induction x using ROP_INDUCT
+  case 1 k:
+    fix o s p o2 s2 p2
+    rewrite RSTEP
+    assume h h0 hn
+    have hall : !j:num. o2 j = (j = k \/ o j) by auto from h
+    have hj : o2 0 = (0 = k \/ o 0) by exact hall
+    by lra from hj, h0, hn
+  case 2 k:
+    fix o s p o2 s2 p2
+    rewrite RSTEP
+    assume h h0 hn
+    have hk : ~(0 = k) by auto from h
+    have hall : !j:num. o2 j = (~(j = k) /\ o j) by auto from h
+    have hj : o2 0 = (~(0 = k) /\ o 0) by exact hall
+    by lra from hj, hk, h0, hn
+  case 3 q:
+    fix o s p o2 s2 p2
+    rewrite RSTEP
+    assume h h0 hn
+    have hq : p2 = q by auto from h
+    have h0q : o2 0 = q by auto from h
+    by lra from hq, h0q, hn
+  case 4:
+    fix o s p o2 s2 p2
+    rewrite RSTEP
+    assume h h0 hn
+    have hs : ~s2 by auto from h
+    by lra from hs
+  case 5:
+    fix o s p o2 s2 p2
+    rewrite RSTEP
+    assume h h0 hn
+    have hs : ~s2 by auto from h
+    by lra from hs
+  case 6 c:
+    fix o s p o2 s2 p2
+    rewrite RSTEP
+    assume h h0 hn
+    have hs2 : s2 = c by auto from h
+    have hp2 : p2 = p by auto from h
+    have h0c : o2 0 = (c /\ p) by auto from h
+    by lra from hs2, hp2, h0c, hn
+  end
+qed
+
+theorem RSTEP_SHOWN : !x o s p o2 s2 p2. ((s /\ p) ==> o 0) ==> RSTEP x o s p o2 s2 p2 ==> ((s2 /\ p2) ==> o2 0)
+proof
+  fix x
+  induction x using ROP_INDUCT
+  case 1 k:
+    fix o s p o2 s2 p2
+    rewrite RSTEP
+    assume ha h
+    have hall : !j:num. o2 j = (j = k \/ o j) by auto from h
+    have hj : o2 0 = (0 = k \/ o 0) by exact hall
+    have hss : s2 = s by auto from h
+    have hpp : p2 = p by auto from h
+    by lra from ha, hj, hss, hpp
+  case 2 k:
+    fix o s p o2 s2 p2
+    assume ha h
+    have hk : ((s /\ p) ==> o 0) ==> RSTEP (RRES k) o s p o2 s2 p2 ==> s2 ==> p2 ==> o2 0 by apply RES_HIDES_NO_ROUND
+    by lra from hk, ha, h
+  case 3 q:
+    fix o s p o2 s2 p2
+    rewrite RSTEP
+    assume ha h
+    have hq : p2 = q by auto from h
+    have h0q : o2 0 = q by auto from h
+    by lra from hq, h0q
+  case 4:
+    fix o s p o2 s2 p2
+    rewrite RSTEP
+    assume ha h
+    have hs : ~s2 by auto from h
+    by lra from hs
+  case 5:
+    fix o s p o2 s2 p2
+    rewrite RSTEP
+    assume ha h
+    have hs : ~s2 by auto from h
+    by lra from hs
+  case 6 c:
+    fix o s p o2 s2 p2
+    rewrite RSTEP
+    assume ha h
+    have hs2 : s2 = c by auto from h
+    have hp2 : p2 = p by auto from h
+    have h0c : o2 0 = (c /\ p) by auto from h
+    by lra from hs2, hp2, h0c
+  end
+qed
+
+theorem RRUN_SHOWN : !xs o s p o2 s2 p2. ((s /\ p) ==> o 0) ==> RRUN xs o s p o2 s2 p2 ==> ((s2 /\ p2) ==> o2 0)
+proof
+  fix xs
+  induction xs using ROPS_INDUCT
+  case 1:
+    fix o s p o2 s2 p2
+    rewrite RRUN
+    assume ha h
+    have ho : o2 = o by auto from h
+    have hs : s2 = s by auto from h
+    have hp : p2 = p by auto from h
+    rewrite ho, hs, hp
+    by exact ha
+  case 2 x xs ih:
+    fix o s p o2 s2 p2
+    rewrite RRUN
+    assume ha h
+    obtain om h1 from h
+    obtain sm h2 from h1
+    obtain pm hm from h2
+    have hs : ((s /\ p) ==> o 0) ==> RSTEP x o s p om sm pm ==> ((sm /\ pm) ==> om 0) by apply RSTEP_SHOWN
+    have hr : ((sm /\ pm) ==> om 0) ==> RRUN xs om sm pm o2 s2 p2 ==> ((s2 /\ p2) ==> o2 0) by apply ih
+    by lra from hs, hr, hm, ha
+  end
+qed
+
+-- The claim: whatever was raised, resolved, moved or edited since the task
+-- was created with nothing open outside a station, a task in a station in
+-- a round only a person closes has unattributed open, so the person sees
+-- it, and no resolution of another reason took it away.
+theorem ROUND_STAYS_IN_FRONT_OF_THE_PERSON : !xs p o2 s2 p2. RRUN xs (\j:num. F) F p o2 s2 p2 ==> s2 ==> p2 ==> o2 0
+proof
+  fix xs p o2 s2 p2
+  assume h hs hp
+  have hk : ((F /\ p) ==> (\j:num. F) 0) ==> RRUN xs (\j:num. F) F p o2 s2 p2 ==> ((s2 /\ p2) ==> o2 0) by exact RRUN_SHOWN
+  have h0 : (F /\ p) ==> (\j:num. F) 0 by simp
+  by lra from hk, h0, h, hs, hp
+qed
+
+-- unattributed stops no model: with it alone open, no reason that stops
+-- the models is.
+theorem UNATTRIBUTED_STOPS_NOTHING : !o. (!k:num. ~(k = 0) ==> ~o k) ==> (?k:num. ~(k = 0) /\ o k) ==> F
+proof
+  fix o
+  assume h he
+  obtain k hk from he
+  have hn : ~(k = 0) ==> ~o k by exact h
+  by lra from hn, hk
 qed

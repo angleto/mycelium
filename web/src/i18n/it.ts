@@ -674,6 +674,8 @@ export const it: Catalog = {
     resolution: 'La tua decisione',
     resolutionHint: 'Ciò da cui gli agenti ripartono',
     resolve: 'Decidi',
+    endsWithRound: 'Nessuno lo decide: finisce quando chiudi il task, o quando esce dalla stazione di verifica.',
+    yoursToClose: 'Chiusura tua',
     count: "Rimandato indietro {{failures}} volte dall'ultimo ritorno; torna a una persona a {{threshold}}.",
     spent: 'Speso: {{spent}}. Budget: {{budget}}.',
     nothing: 'niente',

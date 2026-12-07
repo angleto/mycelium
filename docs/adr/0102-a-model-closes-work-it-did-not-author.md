@@ -89,7 +89,14 @@ when it started (`agent_runs.principal_identity_id`, `agent_runtime.
 start_run`): the assistant the task was assigned to, or, for a task bound to
 none (the scheduler's ordinary dispatch of an `llm_agent` task, ADR-0028),
 the workspace's own runtime, an assistant with no scope and no token
-created once per workspace (`identities.workspace_runtime`). Read from the
+created once per workspace (`identities.workspace_runtime`). Nothing outside
+the server acts as it: no door gives it a token, a scope or a task, and no
+listing or picker offers it (`identities.refuse_workspace_runtime`, called
+by `ai_assistants.rotate_secret`, `update_assistant` and the binding of an
+assignee or a participant); the database holds the same line, a CHECK on
+its scope and a trigger on `agent_tokens` (migration 0063). The seventh
+verification of task b871a510 found its owner could rotate it a secret,
+widen its scope and assign it work. Read from the
 run, so a reassignment after the move does not change whose work it was.
 The worker a move names is checked to be the caller's own and open, whether
 or not agents must hold what they move. A model's move out of a state that
@@ -148,10 +155,15 @@ chip is not naming it; the text is read by the extractor and resolver the
 projection of references uses). A block quote in the comment is not its
 own text: the lines a quote spans, as the web renders the comment
 (CommonMark with GFM footnotes, `md_anchor.parse_rendered`: inside a list
-item, inside a footnote, nested, continued lazily), are left out before the
-`@` is looked for, because a person answering an agent quotes the agent's
-question, and an `@` there names what the agent asked about. A list or a
-heading right after a quote is not in it. Any other comment is refused
+item, nested, continued lazily), are left out before the `@` is looked
+for, because a person answering an agent quotes the agent's question, and
+an `@` there names what the agent asked about. A list or a heading right
+after a quote is not in it. Nor is a footnote: every definition is left
+out whole, referenced or not, whatever its label
+(`md_anchor.footnote_definition_lines`), because the renderers do not agree
+on which they show (the web pairs `[^A]` with `[^a]`, the server's parser
+does not, seventh verification) and a decision has to be read the same
+everywhere; it is written in the body. Any other comment is refused
 (`decision_not_about_the_task`), a comment on a note that names the task
 included. The verification of this decision closed a task as `wontfix`
 citing "ok, thanks" on an unrelated one; the second and third closed one
@@ -260,7 +272,7 @@ its own is left alone.
   have had: the task's assistant, or the workspace's runtime. A workspace
   with no owner gets no runtime, and its unassigned runs, if any, act for
   nobody: their rounds are a person's to close.
-- A footnote definition nothing refers to is not rendered, and is not
-  parsed either: a quote in it counts as the person's own text.
+- A decision written only in a footnote is not read as one: the server
+  leaves every footnote out, also where the web would show it.
 - Migration 0060's downgrade keeps the arcs and the rewritten descriptions:
   removing an arc a task may have crossed would break its history.

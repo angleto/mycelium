@@ -438,7 +438,7 @@ over-fetch the org table and filter in its head.
 | `remove_item` | Remove an item from the task's checklist. |
 | `replace_in_comment` | Anchored edit inside ONE comment: replace occurrences of the |
 | `replace_in_task_description` | Anchored edit inside ``task.description``: replace occurrences of |
-| `resolve_escalation` | A person's decision on a task waiting for one; the agents may take it |
+| `resolve_escalation` | A person's decision on one reason a task waits for; once no reason |
 | `restore_comment` | Undo a ``delete_comment``: the comment (or withdrawn suggestion) |
 | `restore_comment_revision` | Revert a comment's BODY to a past revision. Only the body is |
 | `restore_task` | Restore a soft-deleted task. |

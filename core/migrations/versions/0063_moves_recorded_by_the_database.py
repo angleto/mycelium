@@ -8,7 +8,11 @@ check can say about its authors (sixth verification of tasks b871a510 and
     dispatch of an ``llm_agent`` task). One per workspace at most (partial
     unique index). Created here for every workspace that has an owner, and
     by ``identities.workspace_runtime`` for one created later. Its identity
-    comes from the insert trigger every assistant has.
+    comes from the insert trigger every assistant has. Nothing outside the
+    server acts as it: a CHECK keeps its scope empty and a trigger on
+    ``agent_tokens`` refuses it a token, the same line
+    ``identities.refuse_workspace_runtime`` holds for every door (seventh
+    verification of task b871a510).
 
 ``agent_runs.principal_identity_id``
     Who a run acts for, fixed when it starts (``agent_runtime.start_run``):
@@ -96,6 +100,18 @@ def upgrade() -> None:
                          ORDER BY created_at, user_id LIMIT 1) m ON true
         """
     )
+    op.create_check_constraint(
+        op.f("ck_ai_assistants_workspace_runtime_unscoped"),
+        "ai_assistants",
+        "NOT is_workspace_runtime OR scope = '[]'::jsonb",
+    )
+    op.execute(_REFUSE_RUNTIME_KEY)
+    op.execute(
+        "CREATE TRIGGER trg_agent_tokens_refuse_workspace_runtime "
+        "BEFORE INSERT OR UPDATE OF assistant_id ON agent_tokens "
+        "FOR EACH ROW WHEN (NEW.assistant_id IS NOT NULL) "
+        "EXECUTE FUNCTION agent_tokens_refuse_workspace_runtime()"
+    )
     op.execute(
         """
         UPDATE agent_runs r
@@ -130,6 +146,25 @@ def upgrade() -> None:
         "FOR EACH ROW WHEN (NEW.state_id IS DISTINCT FROM OLD.state_id) "
         "EXECUTE FUNCTION tasks_record_move()"
     )
+
+
+# A token bound to the workspace runtime would let its bearer act as the
+# principal of every run of a task bound to no assistant. The assistant row
+# is read in the writer's tenant session, where the token's own assistant is
+# visible: a token is minted in the workspace of its assistant.
+_REFUSE_RUNTIME_KEY = """
+CREATE FUNCTION agent_tokens_refuse_workspace_runtime() RETURNS trigger
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
+BEGIN
+    IF EXISTS (SELECT 1 FROM ai_assistants a
+                WHERE a.id = NEW.assistant_id AND a.is_workspace_runtime) THEN
+        RAISE EXCEPTION 'the workspace runtime takes no token'
+            USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+END
+$fn$
+"""
 
 
 # The caller's class as ``services.caller.classify`` computes it, except a
@@ -191,6 +226,11 @@ def downgrade() -> None:
         op.f("fk_agent_runs_principal_identity_id_identities"), "agent_runs", type_="foreignkey"
     )
     op.drop_column("agent_runs", "principal_identity_id")
+    op.execute("DROP TRIGGER trg_agent_tokens_refuse_workspace_runtime ON agent_tokens")
+    op.execute("DROP FUNCTION agent_tokens_refuse_workspace_runtime()")
+    op.drop_constraint(
+        op.f("ck_ai_assistants_workspace_runtime_unscoped"), "ai_assistants", type_="check"
+    )
     op.execute("DELETE FROM ai_assistants WHERE is_workspace_runtime")
     op.drop_index("uq_ai_assistants_workspace_runtime", table_name="ai_assistants")
     op.drop_column("ai_assistants", "is_workspace_runtime")

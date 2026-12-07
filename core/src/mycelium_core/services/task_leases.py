@@ -775,7 +775,7 @@ def _not_my_round(holder: Holder) -> Any:
     if holder.worker_id is None:
         return true()
     # Nor a round no model may close: the person is told instead
-    # (``escalations.after_unattributed``).
+    # (``escalations.sync_unattributed``).
     return and_(~round_author(holder.worker_id), ~round_needs_person())
 
 
@@ -1441,7 +1441,7 @@ def round_needs_person() -> ColumnElement[bool]:
     be shown not to be its author. Read by the close
     (:func:`assert_may_close`, ``task.close_needs_person``), by the queue
     (:func:`pull`), by the escalation that tells the person
-    (``escalations.after_unattributed``) and by the record of a check
+    (``escalations.sync_unattributed``) and by the record of a check
     (``verifications.round_authors``)."""
     return exists().where(
         and_(
@@ -1572,21 +1572,33 @@ async def _names_task_with_at(session: AsyncSession, text: str, task_id: uuid.UU
 
 def _own_words(body: str) -> str:
     """The text of a comment without its block quotes, as the web renders
-    them (``md_anchor.parse_rendered``: CommonMark with GFM footnotes): a
-    quote at the top, inside a list item, inside a footnote or nested in
-    another, with the lines a quoted paragraph continues onto. Every line a quote spans is left out;
-    a list or a heading right after a quote is not in it. A quote is
-    somebody else's words, most often the agent's question the person is
-    answering, and an ``@`` in it names what the agent asked about, not what
-    the person decided (fourth and fifth verifications of task b871a510:
-    reading it line by line missed a quote inside a list, and took a list
-    or a heading after a quote for part of it; the sixth, a quote in a
-    footnote, which the editor's parser has no notion of)."""
-    from mycelium_core.services.md_anchor import normalise_line_endings, parse_rendered
+    them (``md_anchor.parse_rendered``: CommonMark with GFM footnotes), and
+    without its footnote definitions. A quote at the top, inside a list
+    item or nested in another, with the lines a quoted paragraph continues
+    onto: every line a quote spans is left out; a list or a heading right
+    after a quote is not in it. A quote is somebody else's words, most
+    often the agent's question the person is answering, and an ``@`` in it
+    names what the agent asked about, not what the person decided (fourth
+    and fifth verifications of task b871a510: reading it line by line
+    missed a quote inside a list, and took a list or a heading after a
+    quote for part of it).
+
+    A footnote definition is left out whole, referenced or not, whatever
+    its label (``md_anchor.footnote_definition_lines``): the renderers do
+    not agree on which definitions they show, nor on what is in them (the
+    sixth verification found a quote in a footnote, the seventh a footnote
+    the web pairs with its reference without regard to case and the
+    server's parser drops). Failing closed, a decision is written in the
+    body, never in a footnote."""
+    from mycelium_core.services.md_anchor import (
+        footnote_definition_lines,
+        normalise_line_endings,
+        parse_rendered,
+    )
 
     norm = normalise_line_endings(body)
     lines = norm.split("\n")
-    quoted: set[int] = set()
+    quoted = footnote_definition_lines(norm)
     for token in parse_rendered(norm):
         if token.type == "blockquote_open" and token.map is not None:
             quoted.update(range(token.map[0], token.map[1]))

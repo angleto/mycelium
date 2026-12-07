@@ -1134,8 +1134,9 @@ export interface paths {
         put?: never;
         /**
          * Resolve Escalation
-         * @description A person's decision on a task waiting for one; the agents may take it
-         *     again afterwards. A person's act: no agent credential reaches it.
+         * @description A person's decision on one reason a task waits for; once no reason
+         *     that stops the agents is open, they may take it again. A person's act:
+         *     no agent credential reaches it.
          */
         post: operations["resolve_escalation_tasks_escalation_resolve_post"];
         delete?: never;
@@ -12081,7 +12082,7 @@ export interface components {
             task_id: string;
             /**
              * Reason
-             * @description rounds, budget, spec, scope or unattributed. unattributed stops no agent: only a person can close the round.
+             * @description rounds, budget, spec, scope or unattributed. One escalation per reason; several may be open together. unattributed stops no agent and nobody resolves it: only a person can close the round, and it ends when the task is closed or leaves the checking station.
              */
             reason: string;
             /**
@@ -12123,7 +12124,7 @@ export interface components {
             task_id: string;
             /**
              * Waiting
-             * @description An escalation is open: no agent moves or takes the task.
+             * @description An escalation that stops the agents is open (any reason but unattributed): no agent moves or takes the task.
              */
             waiting: boolean;
             /**
@@ -18021,6 +18022,11 @@ export interface components {
              * @description What the person decided.
              */
             resolution: string;
+            /**
+             * Reason
+             * @description The reason decided; may be left out when only one is open. The others stay open.
+             */
+            reason?: ("rounds" | "budget" | "spec" | "scope") | null;
         };
         /**
          * RevisionOut

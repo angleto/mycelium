@@ -1679,13 +1679,13 @@ async def set_state(
         if verification is not None
         else None
     )
-    if old_state_id != state_id and into_station:
-        escalation = (
-            await _escalations.after_unattributed(
-                session, org_id=org_id, actor_id=actor_id, task_id=task_id
-            )
-            or escalation
+    if old_state_id != state_id:
+        # Open while the task sits in a station in a round only a person
+        # closes, ended when it leaves (``escalations.sync_unattributed``).
+        unattributed = await _escalations.sync_unattributed(
+            session, org_id=org_id, actor_id=actor_id, task_id=task_id
         )
+        escalation = escalation or unattributed
     if old_state_id != state_id and (now_terminal or closes_work):
         await _escalations.resolve_by_move(
             session,
@@ -1874,10 +1874,7 @@ async def realign_state(
                 else _verifications.ReopenCause.reconfiguration
             ),
         )
-    if target.checks_work:
-        await _escalations.after_unattributed(
-            session, org_id=org_id, actor_id=actor_id, task_id=task_id
-        )
+    await _escalations.sync_unattributed(session, org_id=org_id, actor_id=actor_id, task_id=task_id)
     await audit.log(
         session,
         org_id=org_id,

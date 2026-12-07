@@ -9,9 +9,83 @@ import type { components } from '../shared'
 // send-backs and spend counted against the workflow's threshold and the
 // task's budget. The resolution and the budget are a person's: the server
 // refuses both to an agent, so the page offers them and the server decides.
+// An escalation is one reason and several may be open: each is decided on
+// its own, and ``unattributed`` is not decided at all, it ends with the
+// round (the person closes the task, or it leaves the checking station).
 
 type State = components['schemas']['EscalationStateOut']
 type Budget = components['schemas']['TaskBudgetOut']
+type Escalation = components['schemas']['EscalationOut']
+type Decided = 'rounds' | 'budget' | 'spec' | 'scope'
+
+function OpenEscalation({
+  taskId,
+  esc,
+  onResolved,
+}: {
+  taskId: string
+  esc: Escalation
+  onResolved: () => void
+}) {
+  const { t } = useTranslation()
+  const [resolution, setResolution] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const endsWithRound = esc.reason === 'unattributed'
+
+  async function onResolve(e: FormEvent) {
+    e.preventDefault()
+    setBusy(true)
+    const { error } = await api.POST('/tasks/escalation/resolve', {
+      params: { header: workspaceHeader() },
+      body: { task_id: taskId, resolution: resolution.trim(), reason: esc.reason as Decided },
+    })
+    setBusy(false)
+    if (error) {
+      setErr(errMessage(error))
+      return
+    }
+    setResolution('')
+    onResolved()
+  }
+
+  return (
+    <div className="card" data-testid="escalation-open" data-reason={esc.reason}>
+      {err && <p className="error">{err}</p>}
+      <p>
+        <span className="badge badge--warn">
+          {t(endsWithRound ? 'escalation.yoursToClose' : 'escalation.waiting')}
+        </span>{' '}
+        {t(`escalation.reasons.${esc.reason}`, { defaultValue: esc.reason })}
+      </p>
+      <p className="hint">{fmtDateTime(esc.raised_at)}</p>
+      {esc.proposal && (
+        <>
+          <h3>{t('escalation.proposal')}</h3>
+          <p data-testid="escalation-proposal">{esc.proposal}</p>
+        </>
+      )}
+      {endsWithRound ? (
+        <p className="hint">{t('escalation.endsWithRound')}</p>
+      ) : (
+        <form onSubmit={(e) => void onResolve(e)}>
+          <label>
+            {t('escalation.resolution')}
+            <textarea
+              rows={2}
+              value={resolution}
+              placeholder={t('escalation.resolutionHint')}
+              onChange={(e) => setResolution(e.target.value)}
+            />
+          </label>
+          <button type="submit" disabled={busy || resolution.trim() === ''}>
+            {t('escalation.resolve')}
+          </button>
+        </form>
+      )}
+    </div>
+  )
+}
 
 function amount(v: number | string | null | undefined): string {
   return v === null || v === undefined ? '' : String(v)
@@ -34,7 +108,6 @@ export function TaskEscalation({
   const { t } = useTranslation()
   const [st, setSt] = useState<State | null>(null)
   const [err, setErr] = useState<string | null>(null)
-  const [resolution, setResolution] = useState('')
   const [budget, setBudget] = useState({ tokens: '', credits: '', seconds: '' })
   const [busy, setBusy] = useState(false)
   const [tick, setTick] = useState(0)
@@ -65,19 +138,7 @@ export function TaskEscalation({
     }
   }, [taskId, version, tick])
 
-  async function onResolve(e: FormEvent) {
-    e.preventDefault()
-    setBusy(true)
-    const { error } = await api.POST('/tasks/escalation/resolve', {
-      params: { header: workspaceHeader() },
-      body: { task_id: taskId, resolution: resolution.trim() },
-    })
-    setBusy(false)
-    if (error) {
-      setErr(errMessage(error))
-      return
-    }
-    setResolution('')
+  function onResolved() {
     setTick((n) => n + 1)
     onChanged()
   }
@@ -105,7 +166,7 @@ export function TaskEscalation({
   }
 
   if (st === null) return err ? <p className="error">{err}</p> : null
-  const open = st.waiting ? st.escalations.find((x) => x.resolved_at === null) : undefined
+  const open = st.escalations.filter((x) => x.resolved_at === null)
   const past = st.escalations.filter((x) => x.resolved_at !== null)
   const spend = (b: Budget) =>
     [
@@ -120,35 +181,9 @@ export function TaskEscalation({
     <section className="taskescalation">
       <h2>{t('escalation.title')}</h2>
       {err && <p className="error">{err}</p>}
-      {open && (
-        <div className="card" data-testid="escalation-open">
-          <p>
-            <span className="badge badge--warn">{t('escalation.waiting')}</span>{' '}
-            {t(`escalation.reasons.${open.reason}`, { defaultValue: open.reason })}
-          </p>
-          <p className="hint">{fmtDateTime(open.raised_at)}</p>
-          {open.proposal && (
-            <>
-              <h3>{t('escalation.proposal')}</h3>
-              <p data-testid="escalation-proposal">{open.proposal}</p>
-            </>
-          )}
-          <form onSubmit={(e) => void onResolve(e)}>
-            <label>
-              {t('escalation.resolution')}
-              <textarea
-                rows={2}
-                value={resolution}
-                placeholder={t('escalation.resolutionHint')}
-                onChange={(e) => setResolution(e.target.value)}
-              />
-            </label>
-            <button type="submit" disabled={busy || resolution.trim() === ''}>
-              {t('escalation.resolve')}
-            </button>
-          </form>
-        </div>
-      )}
+      {open.map((x) => (
+        <OpenEscalation key={x.id} taskId={taskId} esc={x} onResolved={onResolved} />
+      ))}
       <p data-testid="escalation-count">
         {t('escalation.count', { failures: st.failures, threshold: st.threshold })}
       </p>

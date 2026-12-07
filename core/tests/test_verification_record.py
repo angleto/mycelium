@@ -437,17 +437,18 @@ async def test_a_reopen_is_written_on_the_check_that_closed(_embedder: None) -> 
     assert [(r.work_round, r.reopened_at is None) for r in rows] == [(0, False), (1, True)]
 
 
-@pytest.mark.parametrize("by_a_model", [False, True])
-async def test_a_reopen_by_a_change_of_workflow_is_written_too(
-    _embedder: None, by_a_model: bool
-) -> None:
+@pytest.mark.parametrize("mover", ["person_default", "person_project", "model_project"])
+async def test_a_reopen_by_a_change_of_workflow_is_written_too(_embedder: None, mover: str) -> None:
     """Work a check closed into a state that closes it without ending the
     workflow (shipped, then deployed) comes back when a person makes the
     default a workflow without that state: the task is realigned into its
     initial state, which reopens the round, and the check that closed it
     says so (second verification of 17559804): as a reconfiguration when a
-    person changed the workflow, as a reopen when a model moved the task to
-    a project with another workflow (only a person edits a workflow)."""
+    person changed the workflow, the default or the task's project, as a
+    reopen when a model moved the task to a project with another workflow
+    (only a person edits a workflow; seventh verification of 17559804)."""
+    by_a_model = mover == "model_project"
+    by_project = mover != "person_default"
 
     async def workflow(
         name: str,
@@ -535,10 +536,10 @@ async def test_a_reopen_by_a_change_of_workflow_is_written_too(
             wf_svc.StateSpec(name="done", ord=1, is_terminal=True),
         ],
         [("queued", "done")],
-        default=not by_a_model,
+        default=not by_project,
     )
-    if by_a_model:
-        async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+    if by_project:
+        async with o.session(AGENT if by_a_model else PERSON) as s:  # type: ignore[attr-defined]
             await tasks_svc.attach_tag(
                 s, org_id=o.org, actor_id=o.user, task_id=task_id, tag_id=projects[0]
             )
@@ -553,7 +554,7 @@ async def test_a_reopen_by_a_change_of_workflow_is_written_too(
                 .limit(1)
             )
         ).scalar_one()
-    assert diff["cause"] == ("project_moved" if by_a_model else "default_workflow_changed")
+    assert diff["cause"] == ("project_moved" if by_project else "default_workflow_changed")
     assert diff["reopens_verification_id"] == str(closed.id)
     # A person changed the workflow: a reconfiguration, recorded, and left out
     # of the rate of escaped defects, closed and reopened alike (sixth

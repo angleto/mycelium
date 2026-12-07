@@ -29,8 +29,10 @@ class EscalationOut(BaseModel):
     task_id: uuid.UUID
     reason: str = Field(
         description=(
-            "rounds, budget, spec, scope or unattributed. unattributed stops no "
-            "agent: only a person can close the round."
+            "rounds, budget, spec, scope or unattributed. One escalation per reason; "
+            "several may be open together. unattributed stops no agent and nobody "
+            "resolves it: only a person can close the round, and it ends when the "
+            "task is closed or leaves the checking station."
         )
     )
     proposal: str | None = Field(description="What the agent proposes the person decide.")
@@ -62,7 +64,10 @@ class TaskBudgetOut(BaseModel):
 
 class EscalationStateOut(BaseModel):
     task_id: uuid.UUID
-    waiting: bool = Field(description="An escalation is open: no agent moves or takes the task.")
+    waiting: bool = Field(
+        description="An escalation that stops the agents is open (any reason but "
+        "unattributed): no agent moves or takes the task."
+    )
     escalations: list[EscalationOut] = Field(description="Newest first.")
     failures: int = Field(description="Send-backs from a checking station since it last came back.")
     threshold: int = Field(description="Send-backs that bring it back (the workflow's).")
@@ -88,7 +93,10 @@ async def escalations(ctx: OpCtx, p: TaskEscalationsIn) -> EscalationStateOut:
     )
     return EscalationStateOut(
         task_id=p.task_id,
-        waiting=any(e.resolved_at is None for e in st.escalations),
+        waiting=any(
+            e.resolved_at is None and EscalationReason(e.reason).stops_models
+            for e in st.escalations
+        ),
         escalations=[_out(e) for e in st.escalations],
         failures=st.failures,
         threshold=st.threshold,
@@ -150,6 +158,11 @@ class ResolveIn(BaseModel):
     resolution: str = Field(
         min_length=1, max_length=svc.PROPOSAL_MAX, description="What the person decided."
     )
+    reason: Literal["rounds", "budget", "spec", "scope"] | None = Field(
+        default=None,
+        description="The reason decided; may be left out when only one is open. The "
+        "others stay open.",
+    )
 
 
 @operation(
@@ -161,14 +174,16 @@ class ResolveIn(BaseModel):
     result=EscalationOut,
 )
 async def resolve_escalation(ctx: OpCtx, p: ResolveIn) -> EscalationOut:
-    """A person's decision on a task waiting for one; the agents may take it
-    again afterwards. A person's act: no agent credential reaches it."""
+    """A person's decision on one reason a task waits for; once no reason
+    that stops the agents is open, they may take it again. A person's act:
+    no agent credential reaches it."""
     esc = await svc.resolve(
         ctx.session,
         org_id=ctx.org_id,
         actor_id=ctx.actor_id,
         task_id=p.task_id,
         resolution=p.resolution,
+        reason=EscalationReason(p.reason) if p.reason is not None else None,
     )
     return _out(esc)
 
