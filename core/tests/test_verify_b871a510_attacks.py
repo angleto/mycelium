@@ -1,0 +1,143 @@
+"""Adversarial verification of task b871a510 (docs/adr/0102).
+
+Each test states what the task asks and fails when the delivery does not
+hold it. Written by the verifier, not by the author of the change.
+"""
+
+from __future__ import annotations
+
+import uuid
+
+import pytest
+from sqlalchemy import select
+from test_task_close_check import (
+    AGENT,
+    PERSON,
+    _close,
+    _comment,
+    _embedder,
+    _in_station_checked_by,
+    _Org,
+    _org,
+    _person_identity,
+)
+
+from mycelium_core.errors import ConflictError, DomainError, NotFoundError
+from mycelium_core.models.annotation import Annotation
+from mycelium_core.services import annotations as annotations_svc
+from mycelium_core.services import tasks as tasks_svc
+
+__all__ = ["_embedder"]
+
+
+async def _closed_as(o: _Org, task_id: uuid.UUID) -> str:
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        t = await tasks_svc.get_task(s, org_id=o.org, task_id=task_id)
+    return next(n for n, i in o.states.items() if i == t.state_id)
+
+
+async def test_work_done_without_a_worker_makes_its_credential_an_author(
+    _embedder: None,
+) -> None:
+    """A model omits ``worker_id`` while it does the work (legitimate:
+    ``resolve_holder``), hands the task into the station, then opens a worker
+    and closes it. One credential, one session, no person involved: it closes
+    its own work. On 5ed61229 the close was refused (missing handoff)."""
+    o = await _org()
+    task_id = await o.task()
+    await o.move(PERSON, task_id, "working")
+    await o.take(AGENT, task_id, None)  # type: ignore[arg-type]
+    await o.move(AGENT, task_id, "checking", None)
+    late = await o.worker("late")
+    await o.take(AGENT, task_id, late)
+    with pytest.raises(ConflictError):
+        await o.move(AGENT, task_id, "closed", late)
+
+
+async def test_a_decision_comment_must_be_about_the_task_it_closes(_embedder: None) -> None:
+    """wontfix by a model needs 'a written decision of a person' (comment
+    99308daa). A person's unrelated comment on another task is not a
+    decision about this one."""
+    o = await _org()
+    task_id, unrelated = await o.task(), await o.task()
+    checker = await _in_station_checked_by(o, task_id)
+    chatter = await _comment(o, PERSON, unrelated, "ok, thanks")
+    with pytest.raises(DomainError):
+        await _close(o, task_id, "wontfix", checker, decision_comment_id=chatter)
+
+
+async def test_two_tasks_cannot_each_be_the_duplicate_of_the_other(_embedder: None) -> None:
+    """'duplicated nominando il task che questo duplica': if A is closed as
+    a duplicate of B, B is the original, and closing B as a duplicate of A
+    leaves the work in neither."""
+    o = await _org()
+    a, b = await o.task(), await o.task()
+    checker_a = await _in_station_checked_by(o, a)
+    await _close(o, a, "duplicate", checker_a, duplicate_of=b)
+    checker_b = await _in_station_checked_by(o, b)
+    with pytest.raises(DomainError):
+        await _close(o, b, "duplicate", checker_b, duplicate_of=a)
+
+
+async def test_duplicate_of_a_task_of_another_workspace_is_refused(_embedder: None) -> None:
+    o, other = await _org(), await _org()
+    task_id, foreign = await o.task(), await other.task()
+    checker = await _in_station_checked_by(o, task_id)
+    with pytest.raises(DomainError) as exc:
+        await _close(o, task_id, "duplicate", checker, duplicate_of=foreign)
+    assert exc.value.params == {"reason": "duplicate_of_not_found"}
+
+
+async def test_duplicate_of_a_deleted_task_is_refused(_embedder: None) -> None:
+    o = await _org()
+    task_id, gone = await o.task(), await o.task()
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        await tasks_svc.soft_delete_task(
+            s, org_id=o.org, actor_id=o.user, task_id=gone, expected_version=await o.version(gone)
+        )
+    checker = await _in_station_checked_by(o, task_id)
+    with pytest.raises(DomainError) as exc:
+        await _close(o, task_id, "duplicate", checker, duplicate_of=gone)
+    assert exc.value.params == {"reason": "duplicate_of_not_found"}
+
+
+async def test_a_decision_from_another_workspace_is_refused(_embedder: None) -> None:
+    o, other = await _org(), await _org()
+    task_id, foreign_task = await o.task(), await other.task()
+    foreign = await _comment(other, PERSON, foreign_task, "drop it")
+    checker = await _in_station_checked_by(o, task_id)
+    with pytest.raises(DomainError) as exc:
+        await _close(o, task_id, "wontfix", checker, decision_comment_id=foreign)
+    assert exc.value.params == {"reason": "not_a_comment"}
+
+
+async def test_a_deleted_decision_is_refused(_embedder: None) -> None:
+    o = await _org()
+    task_id = await o.task()
+    dec = await _comment(o, PERSON, task_id, "drop it")
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        v = (await s.execute(select(Annotation.version).where(Annotation.id == dec))).scalar_one()
+        await annotations_svc.soft_delete(
+            s, org_id=o.org, actor_id=o.user, annotation_id=dec, expected_version=v
+        )
+    checker = await _in_station_checked_by(o, task_id)
+    with pytest.raises(DomainError) as exc:
+        await _close(o, task_id, "wontfix", checker, decision_comment_id=dec)
+    assert exc.value.params == {"reason": "deleted"}
+    assert await _closed_as(o, task_id) == "checking"
+
+
+async def test_a_verifier_of_another_workspace_is_refused(_embedder: None) -> None:
+    o, other = await _org(), await _org()
+    task_id = await o.task()
+    foreign_person = await _person_identity(other)
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        with pytest.raises((NotFoundError, DomainError)):
+            await tasks_svc.set_verifier(
+                s,
+                org_id=o.org,
+                actor_id=o.user,
+                task_id=task_id,
+                expected_version=await o.version(task_id),
+                verifier_id=foreign_person,
+            )
