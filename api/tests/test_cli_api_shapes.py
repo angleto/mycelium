@@ -39,6 +39,8 @@ PINNED: dict[str, str] = {
     "/sessions": "object",
     "/tags": "array",
     "/tasks": "array",
+    "/tasks/checks": "array",
+    "/tasks/escape-rates": "array",
     "/tasks/workers": "array",
     "/time/entries": "array",
     "/time/report": "array",
