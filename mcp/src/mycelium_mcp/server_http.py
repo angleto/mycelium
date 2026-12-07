@@ -159,9 +159,9 @@ class _NoStandaloneStream:
 
 def make_mcp_app() -> Starlette:
     """Build the streamable-http Starlette app + bearer auth middleware.
-    Idempotent: re-invoking returns a fresh app sharing the same FastMCP
-    instance + tool registry (the in-process session manager is created
-    lazily on first ``streamable_http_app()`` call)."""
+    Re-invoking returns a fresh app sharing the same FastMCP instance and
+    tool registry, with a session manager of its own that its lifespan
+    runs."""
     from mcp.server.transport_security import TransportSecuritySettings
 
     # Inner FastMCP route at '/' so when this app is mounted at '/mcp'
@@ -196,7 +196,16 @@ def make_mcp_app() -> Starlette:
     # and a replay surface here. The REST surface already authenticates per
     # request; this brings MCP in line.
     gateway.settings.stateless_http = True
+    # One session manager per app, and the app's lifespan runs that one. The
+    # SDK builds the manager once per FastMCP instance and its lifespan runs
+    # whichever the instance holds, and a manager runs once only: a second
+    # app in the same process (the API's mounted one and a test's own, in one
+    # pytest run) entered the lifespan of a manager already run, and failed
+    # depending on which test came first.
+    gateway._session_manager = None
     app = gateway.streamable_http_app()
+    manager = gateway.session_manager
+    app.router.lifespan_context = lambda _app: manager.run()
     # Starlette wraps the last one added outermost: bearer auth runs first.
     app.add_middleware(_NoStandaloneStream)
     app.add_middleware(_BearerAuthMiddleware)
