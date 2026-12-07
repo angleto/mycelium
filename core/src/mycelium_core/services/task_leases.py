@@ -1141,6 +1141,19 @@ async def _close_evidence(
             return record
         if duplicate_of == task_id:
             raise _refuse_evidence("duplicate_of_itself")
+        # Both rows for this transaction before the original's state is
+        # read: two checkers closing A as a duplicate of B and B of A, each
+        # reading the other still in its station, closed both (second
+        # verification of task b871a510). Taken in the order of their ids,
+        # the one order every such pair of closes agrees on, so the second
+        # waits for the first rather than the two deadlocking; it then reads
+        # the original as the first left it.
+        await session.execute(
+            select(Task.id)
+            .where(Task.id.in_((task_id, duplicate_of)))
+            .order_by(Task.id)
+            .with_for_update(of=Task)
+        )
         found = (
             await session.execute(
                 select(WorkflowState.closes_work, WorkflowState.close_evidence)

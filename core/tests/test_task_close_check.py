@@ -1697,6 +1697,58 @@ async def test_the_record_keeps_the_decision_as_it_read_at_the_close(_embedder: 
 # ----- the original of a duplicate holds the work (verification of b871a510)
 
 
+async def test_two_concurrent_duplicates_of_each_other_close_one(_embedder: None) -> None:
+    """Two checkers close A as a duplicate of B and B as a duplicate of A, in
+    two transactions open at once. The first holds both rows until it
+    commits; the second waits for them, then reads A closed as a duplicate,
+    and is refused: one task keeps the work."""
+    import asyncio
+
+    o = await _org()
+    a, b = await o.task(), await o.task()
+    checker_a = await _in_station_checked_by(o, a)
+    checker_b = await _in_station_checked_by(o, b)
+    va, vb = await o.version(a), await o.version(b)
+    first_moved = asyncio.Event()
+
+    async def first() -> None:
+        async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+            await tasks_svc.set_state(
+                s,
+                org_id=o.org,
+                actor_id=o.user,
+                task_id=a,
+                expected_version=va,
+                state_id=o.states["duplicate"],
+                worker_id=checker_a,
+                duplicate_of=b,
+            )
+            first_moved.set()
+            # Long enough for the second to reach the rows and wait on them.
+            await asyncio.sleep(0.5)
+
+    async def second() -> str:
+        await first_moved.wait()
+        try:
+            async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+                await tasks_svc.set_state(
+                    s,
+                    org_id=o.org,
+                    actor_id=o.user,
+                    task_id=b,
+                    expected_version=vb,
+                    state_id=o.states["duplicate"],
+                    worker_id=checker_b,
+                    duplicate_of=a,
+                )
+        except DomainError as exc:
+            return str(exc.params.get("reason"))
+        return "closed"
+
+    _, outcome = await asyncio.gather(first(), second())
+    assert outcome == "duplicate_of_closed"
+
+
 async def test_a_duplicate_names_an_original_that_holds_the_work(_embedder: None) -> None:
     """A task closed as wontfix holds no work, so nothing is its duplicate
     (the mutual duplicate is test_two_tasks_cannot_each_be_the_duplicate_of_

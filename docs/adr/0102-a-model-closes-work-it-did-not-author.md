@@ -79,7 +79,9 @@ guard), `duplicate_of` (the task this one duplicates: another live task of
 the workspace that holds the work, so not itself in a state that closes
 work asking for anything but the check; two tasks closed as each other's
 duplicate left the work in neither, found by the verification of this
-decision), or `person_decision` (a comment written by a person, by the
+decision; the original's state is read with both rows locked in the order
+of their ids, since two concurrent closes each read the other still open),
+or `person_decision` (a comment written by a person, by the
 proof of ADR-0066: a user identity as author, every write of it from a
 person's credential, the author a member, and about this task). A comment
 is about the task when it is written on the task, or names the task with
