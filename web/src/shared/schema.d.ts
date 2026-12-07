@@ -1028,6 +1028,53 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/tasks/checks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Task Checks
+         * @description The checks of one task, oldest first: who checked it, with which model,
+         *     whose work it was, the outcome, the commit and the acceptance commands
+         *     with their exit codes, why a failed one failed, what it cost, and
+         *     whether the work it closed was reopened afterwards.
+         */
+        get: operations["task_checks_tasks_checks_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/tasks/escape-rates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Check Escape Rates
+         * @description How many defects escape the check, per configuration of the check: of
+         *     the work each closed, the share reopened afterwards. A configuration is
+         *     who checked (person or model), the model and provider, and whether that
+         *     model is one the work was written with. A reopen is the escape this
+         *     counts; a defect fixed under another task is not seen.
+         */
+        get: operations["check_escape_rates_tasks_escape_rates_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/tasks/digest": {
         parameters: {
             query?: never;
@@ -9775,6 +9822,22 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         /**
+         * AcceptanceCommand
+         * @description One acceptance command the checker ran, and how it exited.
+         */
+        AcceptanceCommand: {
+            /**
+             * Command
+             * @description The command as run.
+             */
+            command: string;
+            /**
+             * Exit Code
+             * @description Its exit code; 0 is success.
+             */
+            exit_code: number;
+        };
+        /**
          * ActorOut
          * @description One row of the directory. The kind discriminator lets the
          *     picker render a kind-aware glyph (user / assistant) and the SPA
@@ -10665,6 +10728,81 @@ export interface components {
         CapabilityRevokeOut: {
             /** Revoked */
             revoked: boolean;
+        };
+        /** CheckOut */
+        CheckOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Task Id
+             * Format: uuid
+             */
+            task_id: string;
+            /** Work Round */
+            work_round: number;
+            /** Outcome */
+            outcome: string;
+            /** From State Id */
+            from_state_id: string | null;
+            /** Into State Id */
+            into_state_id: string | null;
+            /** Checker Class */
+            checker_class: string;
+            /** Checker Identity Id */
+            checker_identity_id: string | null;
+            /** Worker Id */
+            worker_id: string | null;
+            /** Model */
+            model: string | null;
+            /** Provider */
+            provider: string | null;
+            /** Author Worker Ids */
+            author_worker_ids: string[];
+            /** Author Models */
+            author_models: string[];
+            /** Sha */
+            sha: string | null;
+            /** Commands */
+            commands: {
+                [key: string]: unknown;
+            }[];
+            /** Cause */
+            cause: string | null;
+            /** Cost Tokens */
+            cost_tokens: number | null;
+            /** Cost Credits */
+            cost_credits: string | null;
+            /** Held Seconds */
+            held_seconds: number | null;
+            /**
+             * Recorded At
+             * Format: date-time
+             */
+            recorded_at: string;
+            /** Reopened At */
+            reopened_at: string | null;
+        };
+        /**
+         * CheckReport
+         * @description What a checker reports with the move that ends its check: what it
+         *     checked, what it ran, and, when it sends the work back, why.
+         */
+        CheckReport: {
+            /**
+             * Sha
+             * @description The commit checked, 7 to 64 lowercase hex characters.
+             */
+            sha?: string | null;
+            /**
+             * Commands
+             * @description The acceptance commands run, in order, with their exit codes.
+             */
+            commands?: components["schemas"]["AcceptanceCommand"][];
+            /** @description Why the check failed, sending the work back: spec (the acceptance is ambiguous or contradictory), implementation, gate (tests, types, lint), or tool (the check could not run). Required of an agent that sends work back; refused on a close. */
+            cause?: components["schemas"]["FailureCause"] | null;
         };
         /**
          * CheckVerdict
@@ -11772,6 +11910,38 @@ export interface components {
             /** Context */
             context?: string | null;
         };
+        /** EscapeRateOut */
+        EscapeRateOut: {
+            /**
+             * Checker Class
+             * @description person, model or system.
+             */
+            checker_class: string;
+            /** Model */
+            model: string | null;
+            /** Provider */
+            provider: string | null;
+            /**
+             * Same Model
+             * @description Whether the checker's model is one the work was written with. Null where the checker or an author declared no model.
+             */
+            same_model: boolean | null;
+            /**
+             * Closed
+             * @description Work this configuration closed.
+             */
+            closed: number;
+            /**
+             * Reopened
+             * @description Of it, reopened afterwards.
+             */
+            reopened: number;
+            /**
+             * Rate
+             * @description reopened / closed.
+             */
+            rate: number | null;
+        };
         /**
          * EsitoCommittenteIn
          * @description Buyer-side EsitoCommittente (ADR-0011 v1.1): EC01 accepts the
@@ -11941,6 +12111,19 @@ export interface components {
             /** Expected Version */
             expected_version: number;
         };
+        /**
+         * FailureCause
+         * @description Why a check failed, as the checker classifies it.
+         *
+         *     ``spec``: the acceptance is ambiguous or contradicts itself, so no
+         *     implementation could pass it; a person has to decide what was meant.
+         *     ``implementation``: the work does not do what the acceptance asks.
+         *     ``gate``: a gate the work has to pass (tests, types, lint) fails.
+         *     ``tool``: the check could not run (an instrument, a service, the
+         *     environment), which says nothing about the work.
+         * @enum {string}
+         */
+        FailureCause: "spec" | "implementation" | "gate" | "tool";
         /** FeasibleTaskOut */
         FeasibleTaskOut: {
             /**
@@ -16875,6 +17058,23 @@ export interface components {
             /** Html */
             html: string;
         };
+        /**
+         * PossessionCost
+         * @description What the possession a move ends cost its holder, as the holder
+         *     reports it. The time it was held the server measures itself.
+         */
+        PossessionCost: {
+            /**
+             * Tokens
+             * @description Model tokens spent.
+             */
+            tokens?: number | null;
+            /**
+             * Credits
+             * @description Credits spent.
+             */
+            credits?: number | string | null;
+        };
         /** ProjectCreateIn */
         ProjectCreateIn: {
             /** Name */
@@ -19230,6 +19430,8 @@ export interface components {
             duplicate_of?: string | null;
             /** Decision Comment Id */
             decision_comment_id?: string | null;
+            report?: components["schemas"]["CheckReport"] | null;
+            cost?: components["schemas"]["PossessionCost"] | null;
         };
         /** TaskTimeReportOut */
         TaskTimeReportOut: {
@@ -19879,6 +20081,10 @@ export interface components {
             operation_id?: string | null;
             /** Join Key */
             join_key?: string | null;
+            /** Model */
+            model?: string | null;
+            /** Provider */
+            provider?: string | null;
         };
         /** WorkerOut */
         WorkerOut: {
@@ -19900,6 +20106,10 @@ export interface components {
             closed_at: string | null;
             /** Session Id */
             session_id?: string | null;
+            /** Model */
+            model?: string | null;
+            /** Provider */
+            provider?: string | null;
         };
         /** WorkflowCreateIn */
         WorkflowCreateIn: {
@@ -22176,6 +22386,80 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TaskVerifierOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    task_checks_tasks_checks_get: {
+        parameters: {
+            query: {
+                /** @description The task whose checks are listed. */
+                task_id: string;
+            };
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CheckOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    check_escape_rates_tasks_escape_rates_get: {
+        parameters: {
+            query?: {
+                /** @description Count only checks recorded from this instant on. ISO-8601 with a UTC offset. */
+                since?: string | null;
+            };
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EscapeRateOut"][];
                 };
             };
             /** @description Validation Error */

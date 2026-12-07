@@ -24,6 +24,7 @@ import { ConnectionsPanel } from '../components/ConnectionsPanel'
 import { WrittenBacklinksPanel } from '../components/WrittenBacklinksPanel'
 import { RevisionsPanel } from '../components/RevisionsPanel'
 import { TaskTimer } from '../components/TaskTimer'
+import { TaskChecks } from '../components/TaskChecks'
 import { CopyIdButton } from '../components/CopyIdButton'
 import { FocusHereButton } from '../components/FocusHereButton'
 import { PinButton } from '../components/PinButton'
@@ -1517,6 +1518,8 @@ export function TaskDetailRoute({
           </button>
         </div>
       </section>
+
+      <TaskChecks taskId={id} version={task.version} />
 
       <h2>{t('coord.title')}</h2>
       <CoordinationPanel
