@@ -1562,3 +1562,29 @@ async def test_the_queue_of_a_station_skips_the_round_s_author(_embedder: None) 
             s, org_id=o.org, actor_id=o.user, state_id=o.states["checking"], worker_id=other
         )
     assert task.id == task_id
+
+
+# ----- work held with no worker (verification of b871a510) ----------------
+
+
+async def test_work_without_a_worker_binds_only_its_own_credential(_embedder: None) -> None:
+    """A lease with no worker makes an author of the workers its credential
+    opens (``round_author``, test_verify_b871a510_attacks), and of nobody
+    else: another credential's worker checks it, and so does any worker
+    after a person held the task with no worker, a person having no token."""
+    o = await _org()
+    task_id = await o.task()
+    await o.move(PERSON, task_id, "working")
+    await o.take(AGENT, task_id, None)  # type: ignore[arg-type]
+    await o.move(AGENT, task_id, "checking", None)
+    other = await o.worker("other", REST_AGENT)
+    await o.take(REST_AGENT, task_id, other)
+    await o.move(REST_AGENT, task_id, "closed", other)
+
+    by_person = await o.task()
+    await o.move(PERSON, by_person, "working")
+    await o.take(PERSON, by_person, None)  # type: ignore[arg-type]
+    await o.move(PERSON, by_person, "checking")
+    checker = await o.worker("checker")
+    await o.take(AGENT, by_person, checker)
+    await o.move(AGENT, by_person, "closed", checker)

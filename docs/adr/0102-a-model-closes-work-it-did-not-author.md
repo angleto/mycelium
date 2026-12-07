@@ -44,7 +44,14 @@ at the take for the reason ADR-0072 reads the station flag at entry).
 
 A worker is an **author** of the round if it handed the task into the
 station it is in, or if it held a lease on the task in this round outside a
-station. `task_leases.round_author` is that predicate, one SQL clause. The
+station, or if a lease taken in this round outside a station with no worker
+was taken with the credential the worker was opened with
+(`task_leases.holder_token_id` against `agent_workers.opened_by_token_id`).
+The last clause came from the verification of this decision: without it an
+agent could work with no worker (`resolve_holder` admits it), hand the task
+in, open a worker on the same credential and close its own work, which
+ADR-0072's guard refused for the missing handoff. A person's lease carries
+no token and makes no worker an author. `task_leases.round_author` is that predicate, one SQL clause. The
 close and the station queue of `pull` both use it, so a worker is not
 offered work it could not close.
 
@@ -102,8 +109,9 @@ its own is left alone.
   excludes the round's authors, and only at a station.
 - `theory/Close.sym` proves, for every configuration and every reachable
   situation, that a model's close is taken only from a station, with no
-  person as verifier, by a worker that did none of the round's work (work
-  read as holding the task outside a station since the last reopen).
+  person as verifier, by a worker that did none of the round's work and
+  whose credential did none of it with no worker (work read as holding the
+  task outside a station since the last reopen).
 
 ## Alternatives rejected
 

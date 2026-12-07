@@ -140,8 +140,9 @@ predecessor, 3 tasks already past their initial state and held back.
 
 Claim: in every situation a task can reach, a move by a model into a state
 that closes work is taken only from a checking station, by a worker that did
-none of the work of the current round and did not hand the task in, and
-with no person as the task's verifier (`MODEL_CLOSES_ONLY_OTHERS_WORK`).
+none of the work of the current round, whose credential did none of it with
+no worker, and that did not hand the task in, and with no person as the
+task's verifier (`MODEL_CLOSES_ONLY_OTHERS_WORK`).
 
 "The work of the current round" is a ghost the code does not have: the
 workers that held the task outside a station since it last reopened. The
@@ -149,13 +150,21 @@ guard reads records instead (a round counter on the task, the round and a
 station stamp on each lease), and the theorem is that the records cover the
 ghost (`INV`: whoever worked in this round has a lease row of this round
 taken outside a station), so refusing the authors the records show refuses
-everyone who worked. The station flags are not fixed: a person may change
+everyone who worked. Work held with no worker is a ghost of its own, keyed by
+the credential (`wc`, the lease rows `lc`): the verification of task b871a510
+found that the first version of this slice gave every lease a worker, and so
+proved nothing about an agent that worked with none, handed the task in, then
+opened a worker on the same credential and closed it, which the code
+accepted. Each worker's credential is fixed when it opens (`cr`, universally
+quantified). The station flags are not fixed: a person may change
 them at any step (`FLAG`), which is why a lease stamps them when taken.
 
 | operation | code (2.6, task b871a510) | the invariant |
 |---|---|---|
-| a lease | `services/task_leases.py`, `_insert_lease` | kept (`TAKE_KEEPS`) |
-| a move by a model, with the guard | `services/tasks.py`, `set_state` and `reopens`; `services/task_leases.py`, `assert_may_close` and `round_author` | kept (`MOVED_KEEPS`) |
+| a lease under a worker | `services/task_leases.py`, `_insert_lease` | kept (`TAKE_KEEPS`) |
+| a lease with no worker, under the credential | `services/task_leases.py`, `resolve_holder`, `_insert_lease` | kept (`TAKEC_KEEPS`) |
+| a move by a model, with the guard | `services/tasks.py`, `set_state` and `reopens`; `services/task_leases.py`, `assert_may_close`, `round_author`, `release_on_transition` | kept (`MOVED_KEEPS`) |
+| a move by a model naming no worker, which closes nothing | `services/task_leases.py`, `assert_may_close` (rule 1) | kept (`MOVED_KEEPS`, `NO_WORKER_NO_CLOSE`) |
 | a move by a person or the system, a realignment | `services/tasks.py`, `set_state`, `realign_state` | kept (`MOVED_KEEPS`) |
 | the verifier, by a person or by a model | `services/tasks.py`, `set_verifier` | kept (`SAMEBUT_KEEPS`) |
 | the station flags rewritten | `services/workflow.py`, `update_workflow` | kept (`SAMEBUT_KEEPS`) |

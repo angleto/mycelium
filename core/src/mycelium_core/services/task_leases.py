@@ -58,6 +58,7 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from mycelium_core.config import get_settings
 from mycelium_core.errors import ConflictError, DomainError, ForbiddenError, NotFoundError
@@ -1029,6 +1030,15 @@ def round_author(worker_id: uuid.UUID | SQLColumnExpression[uuid.UUID]) -> Colum
     is its author all the same, which is the hole the handoff requirement
     was closing before this replaced it.
 
+    A lease taken with no worker (``resolve_holder`` admits it) is held by
+    the credential, and makes an author of every worker that credential
+    opens: an agent that did the work without a worker, handed it in, then
+    opened one and closed it was closing its own work (found by the
+    verification of task b871a510; refused on 5ed61229 for the missing
+    handoff, accepted on 33642115). The credential is the token, the one
+    thing both rows carry (``holder_token_id``, ``opened_by_token_id``): a
+    person's lease has no token and makes no worker an author.
+
     What it cannot see: work done without ever taking the task. An agent
     credential cannot move a task it does not hold, so such work reaches the
     station through a person, and its author is invisible here. The same
@@ -1037,12 +1047,21 @@ def round_author(worker_id: uuid.UUID | SQLColumnExpression[uuid.UUID]) -> Colum
     # taken (``TaskLease.in_station``), not what the state is now: a person
     # flagging a working state as a station later must not turn the work
     # done in it into checking.
+    closer = aliased(AgentWorker, name="closer")
+    closer_token = select(closer.opened_by_token_id).where(closer.id == worker_id).scalar_subquery()
     held_in_this_round = exists().where(
         and_(
             TaskLease.task_id == Task.id,
-            TaskLease.holder_worker_id == worker_id,
             TaskLease.work_round == Task.work_round,
             TaskLease.in_station.is_(False),
+            or_(
+                TaskLease.holder_worker_id == worker_id,
+                and_(
+                    TaskLease.holder_worker_id.is_(None),
+                    TaskLease.holder_token_id.is_not(None),
+                    TaskLease.holder_token_id == closer_token,
+                ),
+            ),
         )
     )
     # ``IS NOT DISTINCT FROM``, not ``=``: the column is NULL on most tasks,

@@ -1,7 +1,8 @@
 -- Slice 4 of the core theory of Mycelium (task b871a510): who closes work.
 --
 -- Claim: no move by a model into a state that closes work is taken unless
--- the closer did none of the work of the current round and the task has no
+-- the closer did none of the work of the current round, neither under its
+-- worker nor under its credential with no worker, and the task has no
 -- person as its verifier, in every situation a task can reach and for every
 -- configuration.
 --
@@ -13,138 +14,162 @@
 --   en : num -> bool         the states that end the work, closing it or
 --                            being final: leaving one for a state that is
 --                            not one is a reopen (services/tasks.py, reopens)
+--   cr : num -> num          the credential each worker was opened with
+--                            (agent_workers.opened_by_token_id): fixed when
+--                            the worker opens, so a function of the worker
 -- The station flags are NOT fixed: a person may flag or unflag a state at
 -- any time (FLAG), which is why the code stamps them on the lease.
 --
--- The task: SYS s r hb vp l w st, where
+-- The task: SYS s r hb vp l w st lc wc, where
 --   s   its state
 --   r   its round (tasks.work_round)
 --   hb  the worker that handed it into its station (handed_over_by)
 --   vp  its verifier is a person (tasks.verifier_id names a user)
---   l   the lease rows: l k q f, worker k took a lease in round q, in a
---       station when f (task_leases.work_round, task_leases.in_station)
+--   l   the lease rows taken under a worker: l k q f, worker k took a lease
+--       in round q, in a station when f (task_leases.work_round,
+--       task_leases.in_station)
 --   w   NOT in the code: the workers that did work in the current round,
 --       i.e. held the task outside a station since it last reopened. It is
 --       the meaning the code's records have to implement, and nothing in
 --       the guard reads it.
 --   st  the station flags (workflow_states.checks_work)
+--   lc  the lease rows taken with no worker (resolve_holder admits it):
+--       lc c q f, credential c (task_leases.holder_token_id) took one in
+--       round q, in a station when f
+--   wc  NOT in the code: the credentials that did work in the current round
+--       with no worker
 
-datatype sys = SYS num num (num -> bool) bool (num -> num -> bool -> bool) (num -> bool) (num -> bool)
+datatype sys = SYS num num (num -> bool) bool (num -> num -> bool -> bool) (num -> bool) (num -> bool) (num -> num -> bool -> bool) (num -> bool)
 
 -- The operations (2.6, task b871a510):
 --   TAKE k      a lease by worker k (task_leases._insert_lease)
+--   TAKEC c     a lease by credential c with no worker (the same insert)
 --   MSET k t    a move by a model, worker k, into t (tasks.set_state with
 --               task_leases.assert_may_close)
+--   MSETC t     a move by a model naming no worker: it closes nothing, the
+--               guard asking for the worker's lease
 --   PSET t      a move by a person or the system into t
 --   PVER v      a person sets the verifier (v: it is a person)
 --   MVER v      a model sets it (tasks.set_verifier)
 --   FLAG g      a person rewrites the station flags (workflow editor)
-datatype op = TAKE num | MSET num num | PSET num | PVER bool | MVER bool | FLAG (num -> bool)
+datatype op = TAKE num | TAKEC num | MSET num num | MSETC num | PSET num | PVER bool | MVER bool | FLAG (num -> bool)
 
 datatype ops = ONIL | OCONS op ops
 
 define S : sys -> num
-  S (SYS s r hb vp l w st) = s
+  S (SYS s r hb vp l w st lc wc) = s
 end
 
 define RND : sys -> num
-  RND (SYS s r hb vp l w st) = r
+  RND (SYS s r hb vp l w st lc wc) = r
 end
 
 define HB : sys -> num -> bool
-  HB (SYS s r hb vp l w st) = hb
+  HB (SYS s r hb vp l w st lc wc) = hb
 end
 
 define VP : sys -> bool
-  VP (SYS s r hb vp l w st) = vp
+  VP (SYS s r hb vp l w st lc wc) = vp
 end
 
 define LS : sys -> num -> num -> bool -> bool
-  LS (SYS s r hb vp l w st) = l
+  LS (SYS s r hb vp l w st lc wc) = l
 end
 
 define WK : sys -> num -> bool
-  WK (SYS s r hb vp l w st) = w
+  WK (SYS s r hb vp l w st lc wc) = w
 end
 
 define ST : sys -> num -> bool
-  ST (SYS s r hb vp l w st) = st
+  ST (SYS s r hb vp l w st lc wc) = st
+end
+
+define LC : sys -> num -> num -> bool -> bool
+  LC (SYS s r hb vp l w st lc wc) = lc
+end
+
+define WC : sys -> num -> bool
+  WC (SYS s r hb vp l w st lc wc) = wc
 end
 
 -- The guard's author predicate (task_leases.round_author): handed the task
 -- into its station, or held it in this round in a state that was not a
--- station when the lease was taken.
-define AUTH : sys -> num -> bool
-  AUTH (SYS s r hb vp l w st) k = (hb k \/ l k r F)
+-- station when the lease was taken, under the worker or, with no worker,
+-- under the worker's credential.
+define AUTH : (num -> num) -> sys -> num -> bool
+  AUTH cr (SYS s r hb vp l w st lc wc) k = (hb k \/ l k r F \/ lc (cr k) r F)
 end
 
 -- A move into t: the round advances on a reopen, and only then does the
 -- work of the round start empty. Leases, verifier and flags are untouched.
 define MOVED : (num -> bool) -> sys -> sys -> num -> bool
-  MOVED en (SYS s r hb vp l w st) b t = (S b = t /\ VP b = vp /\ ST b = st /\ LS b = l /\ ((en s /\ ~en t) ==> (RND b = SUC r /\ WK b = (\j:num. F))) /\ (~(en s /\ ~en t) ==> (RND b = r /\ WK b = w)))
+  MOVED en (SYS s r hb vp l w st lc wc) b t = (S b = t /\ VP b = vp /\ ST b = st /\ LS b = l /\ LC b = lc /\ ((en s /\ ~en t) ==> (RND b = SUC r /\ WK b = (\j:num. F) /\ WC b = (\j:num. F))) /\ (~(en s /\ ~en t) ==> (RND b = r /\ WK b = w /\ WC b = wc)))
 end
 
 -- Everything but the verifier, or the flags, kept.
 define SAMEBUT : sys -> sys -> bool
-  SAMEBUT (SYS s r hb vp l w st) b = (S b = s /\ RND b = r /\ LS b = l /\ WK b = w)
+  SAMEBUT (SYS s r hb vp l w st lc wc) b = (S b = s /\ RND b = r /\ LS b = l /\ WK b = w /\ LC b = lc /\ WC b = wc)
 end
 
--- A lease row records its worker, the task's round and the station flag of
+-- A lease row records its holder, the task's round and the station flag of
 -- the task's state, as the insert reads them; a lease taken outside a
 -- station is work.
-define STEP : (num -> num -> bool) -> (num -> bool) -> (num -> bool) -> op -> sys -> sys -> bool
-  STEP tr cw en (TAKE k) a b = (S b = S a /\ RND b = RND a /\ VP b = VP a /\ ST b = ST a /\ LS b = (\j:num. \q:num. \f:bool. LS a j q f \/ (j = k /\ q = RND a /\ (f ==> ST a (S a)) /\ (ST a (S a) ==> f))) /\ WK b = (\j:num. WK a j \/ (j = k /\ ~ST a (S a))))
-  STEP tr cw en (MSET k t) a b = (tr (S a) t /\ (cw t ==> (ST a (S a) /\ ~VP a /\ ~AUTH a k)) /\ MOVED en a b t /\ HB b = (\j:num. j = k /\ ST a t /\ ~en t))
-  STEP tr cw en (PSET t) a b = (tr (S a) t /\ MOVED en a b t /\ HB b = (\j:num. F))
-  STEP tr cw en (PVER v) a b = (SAMEBUT a b /\ VP b = v /\ ST b = ST a)
-  STEP tr cw en (MVER v) a b = ((VP a ==> v) /\ SAMEBUT a b /\ VP b = v /\ ST b = ST a)
-  STEP tr cw en (FLAG g) a b = (SAMEBUT a b /\ VP b = VP a /\ ST b = g)
+define STEP : (num -> num -> bool) -> (num -> bool) -> (num -> bool) -> (num -> num) -> op -> sys -> sys -> bool
+  STEP tr cw en cr (TAKE k) a b = (S b = S a /\ RND b = RND a /\ VP b = VP a /\ ST b = ST a /\ LC b = LC a /\ WC b = WC a /\ LS b = (\j:num. \q:num. \f:bool. LS a j q f \/ (j = k /\ q = RND a /\ (f ==> ST a (S a)) /\ (ST a (S a) ==> f))) /\ WK b = (\j:num. WK a j \/ (j = k /\ ~ST a (S a))))
+  STEP tr cw en cr (TAKEC c) a b = (S b = S a /\ RND b = RND a /\ VP b = VP a /\ ST b = ST a /\ LS b = LS a /\ WK b = WK a /\ LC b = (\j:num. \q:num. \f:bool. LC a j q f \/ (j = c /\ q = RND a /\ (f ==> ST a (S a)) /\ (ST a (S a) ==> f))) /\ WC b = (\j:num. WC a j \/ (j = c /\ ~ST a (S a))))
+  STEP tr cw en cr (MSET k t) a b = (tr (S a) t /\ (cw t ==> (ST a (S a) /\ ~VP a /\ ~AUTH cr a k)) /\ MOVED en a b t /\ HB b = (\j:num. j = k /\ ST a t /\ ~en t))
+  STEP tr cw en cr (MSETC t) a b = (tr (S a) t /\ ~cw t /\ MOVED en a b t /\ HB b = (\j:num. F))
+  STEP tr cw en cr (PSET t) a b = (tr (S a) t /\ MOVED en a b t /\ HB b = (\j:num. F))
+  STEP tr cw en cr (PVER v) a b = (SAMEBUT a b /\ VP b = v /\ ST b = ST a)
+  STEP tr cw en cr (MVER v) a b = ((VP a ==> v) /\ SAMEBUT a b /\ VP b = v /\ ST b = ST a)
+  STEP tr cw en cr (FLAG g) a b = (SAMEBUT a b /\ VP b = VP a /\ ST b = g)
 end
 
--- The records cover the work: whoever worked in this round has a lease row
--- of this round taken outside a station.
+-- The records cover the work: whoever worked in this round, under a worker
+-- or under a credential with no worker, has a lease row of this round taken
+-- outside a station.
 define INV : sys -> bool
-  INV (SYS s r hb vp l w st) = (!k. w k ==> l k r F)
+  INV (SYS s r hb vp l w st lc wc) = ((!k. w k ==> l k r F) /\ (!c. wc c ==> lc c r F))
 end
 
--- The four definitions above read through the accessors, for a state not
+-- The definitions above read through the accessors, for a state not
 -- written as SYS.
-theorem AUTH_AT : !a k. AUTH a k = (HB a k \/ LS a k (RND a) F)
+theorem AUTH_AT : !cr a k. AUTH cr a k = (HB a k \/ LS a k (RND a) F \/ LC a (cr k) (RND a) F)
 proof
-  fix a
+  fix cr a
   induction a using SYS_INDUCT
-  case 1 s r hb vp l w st:
+  case 1 s r hb vp l w st lc wc:
     fix k
-    simp [AUTH, HB, LS, RND]
+    simp [AUTH, HB, LS, LC, RND]
   end
 qed
 
-theorem INV_AT : !a. INV a = (!k. WK a k ==> LS a k (RND a) F)
+theorem INV_AT : !a. INV a = ((!k. WK a k ==> LS a k (RND a) F) /\ (!c. WC a c ==> LC a c (RND a) F))
 proof
   fix a
   induction a using SYS_INDUCT
-  case 1 s r hb vp l w st:
-    simp [INV, WK, LS, RND]
+  case 1 s r hb vp l w st lc wc:
+    simp [INV, WK, LS, WC, LC, RND]
   end
 qed
 
-theorem MOVED_AT : !en a b t. MOVED en a b t = (S b = t /\ VP b = VP a /\ ST b = ST a /\ LS b = LS a /\ ((en (S a) /\ ~en t) ==> (RND b = SUC (RND a) /\ WK b = (\j:num. F))) /\ (~(en (S a) /\ ~en t) ==> (RND b = RND a /\ WK b = WK a)))
+theorem MOVED_AT : !en a b t. MOVED en a b t = (S b = t /\ VP b = VP a /\ ST b = ST a /\ LS b = LS a /\ LC b = LC a /\ ((en (S a) /\ ~en t) ==> (RND b = SUC (RND a) /\ WK b = (\j:num. F) /\ WC b = (\j:num. F))) /\ (~(en (S a) /\ ~en t) ==> (RND b = RND a /\ WK b = WK a /\ WC b = WC a)))
 proof
   fix en a
   induction a using SYS_INDUCT
-  case 1 s r hb vp l w st:
+  case 1 s r hb vp l w st lc wc:
     fix b t
-    simp [MOVED, S, VP, ST, LS, RND, WK]
+    simp [MOVED, S, VP, ST, LS, LC, RND, WK, WC]
   end
 qed
 
-theorem SAMEBUT_AT : !a b. SAMEBUT a b = (S b = S a /\ RND b = RND a /\ LS b = LS a /\ WK b = WK a)
+theorem SAMEBUT_AT : !a b. SAMEBUT a b = (S b = S a /\ RND b = RND a /\ LS b = LS a /\ WK b = WK a /\ LC b = LC a /\ WC b = WC a)
 proof
   fix a
   induction a using SYS_INDUCT
-  case 1 s r hb vp l w st:
+  case 1 s r hb vp l w st lc wc:
     fix b
-    simp [SAMEBUT, S, RND, LS, WK]
+    simp [SAMEBUT, S, RND, LS, WK, LC, WC]
   end
 qed
 
@@ -156,27 +181,30 @@ proof
   rewrite MOVED_AT, INV_AT
   assume ha h
   have hl : LS b = LS a by auto from h
+  have hlc : LC b = LC a by auto from h
   cases hr : en (S a) /\ ~en t
   case pos:
-    have hi : (en (S a) /\ ~en t) ==> (RND b = SUC (RND a) /\ WK b = (\j:num. F)) by auto from h
-    have hx : RND b = SUC (RND a) /\ WK b = (\j:num. F)
+    have hi : (en (S a) /\ ~en t) ==> (RND b = SUC (RND a) /\ WK b = (\j:num. F) /\ WC b = (\j:num. F)) by auto from h
+    have hx : RND b = SUC (RND a) /\ WK b = (\j:num. F) /\ WC b = (\j:num. F)
     proof
       apply hi
       by exact hr
     qed
     have hw : WK b = (\j:num. F) by auto from hx
-    rewrite hw
+    have hwc : WC b = (\j:num. F) by auto from hx
+    rewrite hw, hwc
     by simp
   case neg:
-    have hi : ~(en (S a) /\ ~en t) ==> (RND b = RND a /\ WK b = WK a) by auto from h
-    have hx : RND b = RND a /\ WK b = WK a
+    have hi : ~(en (S a) /\ ~en t) ==> (RND b = RND a /\ WK b = WK a /\ WC b = WC a) by auto from h
+    have hx : RND b = RND a /\ WK b = WK a /\ WC b = WC a
     proof
       apply hi
       by exact hr
     qed
     have h1 : RND b = RND a by auto from hx
     have hw : WK b = WK a by auto from hx
-    rewrite h1, hl, hw
+    have hwc : WC b = WC a by auto from hx
+    rewrite h1, hl, hw, hlc, hwc
     by exact ha
   end
 qed
@@ -189,74 +217,130 @@ proof
   have h1 : RND b = RND a by auto from h
   have hl : LS b = LS a by auto from h
   have hw : WK b = WK a by auto from h
-  rewrite h1, hl, hw
+  have hlc : LC b = LC a by auto from h
+  have hwc : WC b = WC a by auto from h
+  rewrite h1, hl, hw, hlc, hwc
   by exact ha
 qed
 
 -- A lease taken outside a station is recorded as such, in this round.
-theorem TAKE_KEEPS : !tr cw en k a b. INV a ==> STEP tr cw en (TAKE k) a b ==> INV b
+theorem TAKE_KEEPS : !tr cw en cr k a b. INV a ==> STEP tr cw en cr (TAKE k) a b ==> INV b
 proof
-  fix tr cw en k a b
+  fix tr cw en cr k a b
   rewrite STEP, INV_AT
   assume ha h
   have h1 : RND b = RND a by auto from h
   have hl : LS b = (\j:num. \q:num. \f:bool. LS a j q f \/ (j = k /\ q = RND a /\ (f ==> ST a (S a)) /\ (ST a (S a) ==> f))) by auto from h
   have hw : WK b = (\j:num. WK a j \/ (j = k /\ ~ST a (S a))) by auto from h
-  rewrite h1, hl, hw
+  have hlc : LC b = LC a by auto from h
+  have hwc : WC b = WC a by auto from h
+  have hac : !c. WC a c ==> LC a c (RND a) F by auto from ha
+  have hak : !j. WK a j ==> LS a j (RND a) F by auto from ha
+  rewrite h1, hl, hw, hlc, hwc
   simp
-  fix j
-  assume hj
-  cases h from hj
+  split
   case left:
-    left
-    apply ha
-    by exact h
+    fix j
+    assume hj
+    cases h from hj
+    case left:
+      left
+      apply hak
+      by exact h
+    case right:
+      right
+      by simp [h]
+    end
   case right:
-    right
-    by simp [h]
+    by exact hac
+  end
+qed
+
+-- The same, for a lease with no worker, under its credential.
+theorem TAKEC_KEEPS : !tr cw en cr c a b. INV a ==> STEP tr cw en cr (TAKEC c) a b ==> INV b
+proof
+  fix tr cw en cr c a b
+  rewrite STEP, INV_AT
+  assume ha h
+  have h1 : RND b = RND a by auto from h
+  have hl : LC b = (\j:num. \q:num. \f:bool. LC a j q f \/ (j = c /\ q = RND a /\ (f ==> ST a (S a)) /\ (ST a (S a) ==> f))) by auto from h
+  have hw : WC b = (\j:num. WC a j \/ (j = c /\ ~ST a (S a))) by auto from h
+  have hls : LS b = LS a by auto from h
+  have hwk : WK b = WK a by auto from h
+  have hac : !j. WC a j ==> LC a j (RND a) F by auto from ha
+  have hak : !k. WK a k ==> LS a k (RND a) F by auto from ha
+  rewrite h1, hl, hw, hls, hwk
+  simp
+  split
+  case left:
+    by exact hak
+  case right:
+    fix j
+    assume hj
+    cases h from hj
+    case left:
+      left
+      apply hac
+      by exact h
+    case right:
+      right
+      by simp [h]
+    end
   end
 qed
 
 -- Every step keeps it, for every configuration.
-theorem STEP_KEEPS : !o tr cw en a b. INV a ==> STEP tr cw en o a b ==> INV b
+theorem STEP_KEEPS : !o tr cw en cr a b. INV a ==> STEP tr cw en cr o a b ==> INV b
 proof
   fix o
   induction o using OP_INDUCT
   case 1 k:
-    fix tr cw en a b
+    fix tr cw en cr a b
     assume ha h
-    have hk : INV a ==> STEP tr cw en (TAKE k) a b ==> INV b by apply TAKE_KEEPS
+    have hk : INV a ==> STEP tr cw en cr (TAKE k) a b ==> INV b by apply TAKE_KEEPS
     by auto from hk, ha, h
-  case 2 k t:
-    fix tr cw en a b
+  case 2 c:
+    fix tr cw en cr a b
+    assume ha h
+    have hk : INV a ==> STEP tr cw en cr (TAKEC c) a b ==> INV b by apply TAKEC_KEEPS
+    by auto from hk, ha, h
+  case 3 k t:
+    fix tr cw en cr a b
     rewrite STEP
     assume ha h
     have hm : MOVED en a b t by auto from h
     have hk : INV a ==> MOVED en a b t ==> INV b by apply MOVED_KEEPS
     by auto from hk, ha, hm
-  case 3 t:
-    fix tr cw en a b
+  case 4 t:
+    fix tr cw en cr a b
     rewrite STEP
     assume ha h
     have hm : MOVED en a b t by auto from h
     have hk : INV a ==> MOVED en a b t ==> INV b by apply MOVED_KEEPS
     by auto from hk, ha, hm
-  case 4 v:
-    fix tr cw en a b
+  case 5 t:
+    fix tr cw en cr a b
+    rewrite STEP
+    assume ha h
+    have hm : MOVED en a b t by auto from h
+    have hk : INV a ==> MOVED en a b t ==> INV b by apply MOVED_KEEPS
+    by auto from hk, ha, hm
+  case 6 v:
+    fix tr cw en cr a b
     rewrite STEP
     assume ha h
     have hm : SAMEBUT a b by auto from h
     have hk : INV a ==> SAMEBUT a b ==> INV b by apply SAMEBUT_KEEPS
     by auto from hk, ha, hm
-  case 5 v:
-    fix tr cw en a b
+  case 7 v:
+    fix tr cw en cr a b
     rewrite STEP
     assume ha h
     have hm : SAMEBUT a b by auto from h
     have hk : INV a ==> SAMEBUT a b ==> INV b by apply SAMEBUT_KEEPS
     by auto from hk, ha, hm
-  case 6 g:
-    fix tr cw en a b
+  case 8 g:
+    fix tr cw en cr a b
     rewrite STEP
     assume ha h
     have hm : SAMEBUT a b by auto from h
@@ -265,73 +349,81 @@ proof
   end
 qed
 
-define RUN : (num -> num -> bool) -> (num -> bool) -> (num -> bool) -> ops -> sys -> sys -> bool
-  RUN tr cw en ONIL a b = (a = b)
-  RUN tr cw en (OCONS o os) a b = (?m:sys. STEP tr cw en o a m /\ RUN tr cw en os m b)
+define RUN : (num -> num -> bool) -> (num -> bool) -> (num -> bool) -> (num -> num) -> ops -> sys -> sys -> bool
+  RUN tr cw en cr ONIL a b = (a = b)
+  RUN tr cw en cr (OCONS o os) a b = (?m:sys. STEP tr cw en cr o a m /\ RUN tr cw en cr os m b)
 end
 
-theorem RUN_KEEPS : !os tr cw en a b. INV a ==> RUN tr cw en os a b ==> INV b
+theorem RUN_KEEPS : !os tr cw en cr a b. INV a ==> RUN tr cw en cr os a b ==> INV b
 proof
   fix os
   induction os using OPS_INDUCT
   case 1:
-    fix tr cw en a b
+    fix tr cw en cr a b
     rewrite RUN
     assume ha h
     have e : INV b = INV a by rewrite h
     rewrite e
     by exact ha
   case 2 o os ih:
-    fix tr cw en a b
+    fix tr cw en cr a b
     rewrite RUN
     assume ha h
     obtain m hm from h
-    have hs : INV a ==> STEP tr cw en o a m ==> INV m by apply STEP_KEEPS
-    have hr : INV m ==> RUN tr cw en os m b ==> INV b by apply ih
+    have hs : INV a ==> STEP tr cw en cr o a m ==> INV m by apply STEP_KEEPS
+    have hr : INV m ==> RUN tr cw en cr os m b ==> INV b by apply ih
     by auto from hs, hr, hm, ha
   end
 qed
 
 -- A task is created with no lease, no work, no handoff and no verifier, in
 -- round 0, in whatever state and under whatever flags.
-theorem CREATE_OK : !s st. INV (SYS s 0 (\j:num. F) F (\j:num. \q:num. \f:bool. F) (\j:num. F) st)
+theorem CREATE_OK : !s st. INV (SYS s 0 (\j:num. F) F (\j:num. \q:num. \f:bool. F) (\j:num. F) st (\j:num. \q:num. \f:bool. F) (\j:num. F))
 proof
   fix s st
   simp [INV]
 qed
 
 -- What the guard asks of a model's close, read through the accessors.
-theorem GUARD : !tr cw en k t a b. STEP tr cw en (MSET k t) a b ==> cw t ==> (ST a (S a) /\ ~VP a /\ ~(HB a k \/ LS a k (RND a) F))
+theorem GUARD : !tr cw en cr k t a b. STEP tr cw en cr (MSET k t) a b ==> cw t ==> (ST a (S a) /\ ~VP a /\ ~(HB a k \/ LS a k (RND a) F \/ LC a (cr k) (RND a) F))
 proof
-  fix tr cw en k t a b
+  fix tr cw en cr k t a b
   rewrite STEP, AUTH_AT
-  assume h hc
-  by auto from h, hc
+  assume hs hc
+  by auto from hs, hc
+qed
+
+-- A model naming no worker closes nothing.
+theorem NO_WORKER_NO_CLOSE : !tr cw en cr t a b. STEP tr cw en cr (MSETC t) a b ==> ~cw t
+proof
+  fix tr cw en cr t a b
+  rewrite STEP
+  assume hs
+  by auto from hs
 qed
 
 -- The claim. In every situation a task can reach from its creation, a move
 -- by a model into a state that closes work is taken only from a station,
--- by a worker that did none of the work of the current round and did not
--- hand the task in, and with no person as the task's verifier.
-theorem MODEL_CLOSES_ONLY_OTHERS_WORK : !os tr cw en s0 st0 a k t b. RUN tr cw en os (SYS s0 0 (\j:num. F) F (\j:num. \q:num. \f:bool. F) (\j:num. F) st0) a ==> STEP tr cw en (MSET k t) a b ==> cw t ==> (ST a (S a) /\ ~VP a /\ ~WK a k /\ ~HB a k)
+-- by a worker that did none of the work of the current round, whose
+-- credential did none of it with no worker, and that did not hand the task
+-- in, and with no person as the task's verifier.
+theorem MODEL_CLOSES_ONLY_OTHERS_WORK : !os tr cw en cr s0 st0 a k t b. RUN tr cw en cr os (SYS s0 0 (\j:num. F) F (\j:num. \q:num. \f:bool. F) (\j:num. F) st0 (\j:num. \q:num. \f:bool. F) (\j:num. F)) a ==> STEP tr cw en cr (MSET k t) a b ==> cw t ==> (ST a (S a) /\ ~VP a /\ ~WK a k /\ ~WC a (cr k) /\ ~HB a k)
 proof
-  fix os tr cw en s0 st0 a k t b
+  fix os tr cw en cr s0 st0 a k t b
   assume hr hs hc
-  have hi0 : INV (SYS s0 0 (\j:num. F) F (\j:num. \q:num. \f:bool. F) (\j:num. F) st0) by apply CREATE_OK
-  have hk : INV (SYS s0 0 (\j:num. F) F (\j:num. \q:num. \f:bool. F) (\j:num. F) st0) ==> RUN tr cw en os (SYS s0 0 (\j:num. F) F (\j:num. \q:num. \f:bool. F) (\j:num. F) st0) a ==> INV a by apply RUN_KEEPS
+  have hi0 : INV (SYS s0 0 (\j:num. F) F (\j:num. \q:num. \f:bool. F) (\j:num. F) st0 (\j:num. \q:num. \f:bool. F) (\j:num. F)) by apply CREATE_OK
+  have hk : INV (SYS s0 0 (\j:num. F) F (\j:num. \q:num. \f:bool. F) (\j:num. F) st0 (\j:num. \q:num. \f:bool. F) (\j:num. F)) ==> RUN tr cw en cr os (SYS s0 0 (\j:num. F) F (\j:num. \q:num. \f:bool. F) (\j:num. F) st0 (\j:num. \q:num. \f:bool. F) (\j:num. F)) a ==> INV a by apply RUN_KEEPS
   have ha : INV a by auto from hk, hi0, hr
-  have hg0 : STEP tr cw en (MSET k t) a b ==> cw t ==> (ST a (S a) /\ ~VP a /\ ~(HB a k \/ LS a k (RND a) F)) by apply GUARD
-  have hg : ST a (S a) /\ ~VP a /\ ~(HB a k \/ LS a k (RND a) F) by auto from hg0, hs, hc
-  have hw : WK a k ==> LS a k (RND a) F
+  have hg0 : STEP tr cw en cr (MSET k t) a b ==> cw t ==> (ST a (S a) /\ ~VP a /\ ~(HB a k \/ LS a k (RND a) F \/ LC a (cr k) (RND a) F)) by apply GUARD
+  have hg : ST a (S a) /\ ~VP a /\ ~(HB a k \/ LS a k (RND a) F \/ LC a (cr k) (RND a) F) by auto from hg0, hs, hc
+  have hia0 : INV a ==> ((!j. WK a j ==> LS a j (RND a) F) /\ (!c. WC a c ==> LC a c (RND a) F))
   proof
-    have hk3 : INV a ==> WK a k ==> LS a k (RND a) F
-    proof
-      rewrite INV_AT
-      assume hi hk2
-      apply hi
-      by exact hk2
-    qed
-    by auto from hk3, ha
+    rewrite INV_AT
+    assume hi
+    by exact hi
   qed
-  by lra from hg, hw
+  have hia : (!j. WK a j ==> LS a j (RND a) F) /\ (!c. WC a c ==> LC a c (RND a) F) by auto from hia0, ha
+  have hw : WK a k ==> LS a k (RND a) F by auto from hia
+  have hwc : WC a (cr k) ==> LC a (cr k) (RND a) F by auto from hia
+  by lra from hg, hw, hwc
 qed
