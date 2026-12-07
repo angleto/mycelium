@@ -214,6 +214,15 @@ async def test_a_worker_records_the_model_it_declares(_embedder: None) -> None:
             s, org_id=o.org, actor_id=o.user, operation_id="op-1", model="other"
         )
         assert again.id == w.id and again.model == "claude-opus-5-5"
+        # Nor names one where the first attempt named none: the checks the
+        # worker made meanwhile would move into that model's rate.
+        anonymous = await workers_svc.open_worker(
+            s, org_id=o.org, actor_id=o.user, operation_id="op-2"
+        )
+        named = await workers_svc.open_worker(
+            s, org_id=o.org, actor_id=o.user, operation_id="op-2", model="m", provider="p"
+        )
+        assert named.id == anonymous.id and (named.model, named.provider) == (None, None)
         bare = await workers_svc.open_worker(s, org_id=o.org, actor_id=o.user, model="   ")
         assert bare.model is None
 
@@ -425,6 +434,83 @@ async def test_a_reopen_is_written_on_the_check_that_closed(_embedder: None) -> 
     await o.move(AGENT, task_id, "closed", second)
     rows = await o.checks(task_id)
     assert [(r.work_round, r.reopened_at is None) for r in rows] == [(0, False), (1, True)]
+
+
+async def test_a_reopen_by_a_change_of_workflow_is_written_too(_embedder: None) -> None:
+    """Work a check closed into a state that closes it without ending the
+    workflow (shipped, then deployed) comes back when a person makes the
+    default a workflow without that state: the task is realigned into its
+    initial state, which reopens the round, and the check that closed it
+    says so (second verification of 17559804)."""
+
+    async def workflow(name: str, states: list[wf_svc.StateSpec], arcs: list[tuple[str, str]]):
+        async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+            w = await wf_svc.create_workflow(
+                s,
+                org_id=o.org,
+                actor_id=o.user,
+                name=f"{name}-{uuid.uuid4().hex[:8]}",
+                states=states,
+                transitions=arcs,
+            )
+            await wf_svc.set_default_workflow(s, org_id=o.org, actor_id=o.user, workflow_id=w.id)
+            rows = (
+                (await s.execute(select(WorkflowState).where(WorkflowState.workflow_id == w.id)))
+                .scalars()
+                .all()
+            )
+        return {row.name: row.id for row in rows}
+
+    o = await _org()
+    shipping = _Org(
+        o.org,
+        o.user,
+        await workflow(
+            "shipping",
+            [
+                wf_svc.StateSpec(name="queued", ord=0, is_initial=True),
+                wf_svc.StateSpec(name="working", ord=1),
+                wf_svc.StateSpec(name="checking", ord=2, checks_work=True),
+                wf_svc.StateSpec(name="shipped", ord=3, closes_work=True),
+                wf_svc.StateSpec(name="deployed", ord=4, is_terminal=True),
+            ],
+            [
+                ("queued", "working"),
+                ("working", "checking"),
+                ("checking", "working"),
+                ("checking", "shipped"),
+                ("shipped", "deployed"),
+            ],
+        ),
+    )
+    task_id = await shipping.task()
+    author, checker = await shipping.worker("a"), await shipping.worker("c")
+    await shipping.author_hands_in(task_id, author)
+    await shipping.take(task_id, checker)
+    await shipping.move(AGENT, task_id, "shipped", checker, report=REPORT)
+    [closed] = await shipping.checks(task_id)
+    assert closed.outcome == "done" and closed.reopened_at is None
+    await workflow(
+        "plain",
+        [
+            wf_svc.StateSpec(name="queued", ord=0, is_initial=True),
+            wf_svc.StateSpec(name="done", ord=1, is_terminal=True),
+        ],
+        [("queued", "done")],
+    )
+    [reopened] = await shipping.checks(task_id)
+    assert reopened.id == closed.id and reopened.reopened_at is not None
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        diff = (
+            await s.execute(
+                select(ActivityLog.diff)
+                .where(ActivityLog.entity_id == task_id, ActivityLog.action == "set_state")
+                .order_by(ActivityLog.ts.desc(), ActivityLog.id.desc())
+                .limit(1)
+            )
+        ).scalar_one()
+    assert diff["cause"] == "default_workflow_changed"
+    assert diff["reopens_verification_id"] == str(closed.id)
 
 
 # ----- the rate of escaped defects ----------------------------------------

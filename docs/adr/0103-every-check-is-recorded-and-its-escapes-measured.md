@@ -31,7 +31,9 @@ configuration the others are compared with.
 The row holds what the server sees and what the checker says, kept apart:
 
 - seen: the caller's class, identity and worker; the model and provider the
-  worker declared (`agent_workers.model`, `.provider`, new); the authors of
+  worker declared when it was opened (`agent_workers.model`, `.provider`,
+  new; a retry of the opening with the same `operation_id` never writes
+  them, so a worker cannot name a model after the checks it made); the authors of
   the round by the close guard's own predicate (`task_leases.round_author`,
   now taking a column so the list and the guard are one statement) and
   their declared models; the time the checker held the task;
@@ -51,7 +53,9 @@ told it recorded something that was not written would count on it.
 
 **A reopen is written on the check that closed the round**
 (`reopened_at`, `reopened_by_identity_id`), and the move's audit row names
-it (`reopens_verification_id`).
+it (`reopens_verification_id`), whoever made the move: a person's or an
+agent's `set_state`, and the system's `realign_state` when a change of
+workflow or project takes closed work back to a state that does not end it.
 
 **The rate is a query** (`verifications.escape_rates`, operation
 `tasks.escape_rates`): per configuration (checker class, model, provider,

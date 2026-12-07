@@ -1796,7 +1796,7 @@ async def realign_state(
     """
     task = await get_task(session, org_id=org_id, task_id=task_id, include_deleted=True)
     # Read now: the writes below expire the ORM copy.
-    version, state_id = task.version, task.state_id
+    version, state_id, round_before = task.version, task.state_id, task.work_round
     workflow = await wf.effective_workflow_for_task(session, org_id, task_id)
     if await wf.state_in_workflow(session, workflow.id, state_id):
         return False
@@ -1814,6 +1814,10 @@ async def realign_state(
         reason=LeaseRelease.preempted,
         require_holder=False,
     )
+    reopening = reopens(
+        was_ending=old.is_terminal or old.closes_work,
+        now_ending=target.is_terminal or target.closes_work,
+    )
     new_version = await optimistic_update(
         session,
         Task,
@@ -1822,17 +1826,25 @@ async def realign_state(
         values={
             "state_id": target.id,
             "handed_over_by_worker_id": None,
-            **(
-                {"work_round": Task.work_round + 1}
-                if reopens(
-                    was_ending=old.is_terminal or old.closes_work,
-                    now_ending=target.is_terminal or target.closes_work,
-                )
-                else {}
-            ),
+            **({"work_round": Task.work_round + 1} if reopening else {}),
         },
     )
     _task_search.mark_task_dirty(session, task_id)
+    # A reopen is a reopen whoever caused it: the work a check closed came
+    # back, and the record of that check says so, or the rate of escaped
+    # defects misses every reopen a change of workflow made (second
+    # verification of task 17559804).
+    reopened = None
+    if reopening:
+        caller = await caller_svc.current(session)
+        reopened = await _verifications.mark_reopened(
+            session,
+            task_id=task_id,
+            closed_round=round_before,
+            by_identity_id=await workers_svc.caller_identity(
+                session, org_id=org_id, actor_id=actor_id, token_id=caller.token_id
+            ),
+        )
     await audit.log(
         session,
         org_id=org_id,
@@ -1840,7 +1852,12 @@ async def realign_state(
         entity="task",
         entity_id=task_id,
         action="set_state",
-        diff={"from_state_id": str(old.id), "state_id": str(target.id), "cause": cause},
+        diff={
+            "from_state_id": str(old.id),
+            "state_id": str(target.id),
+            "cause": cause,
+            **({"reopens_verification_id": str(reopened)} if reopened is not None else {}),
+        },
     )
     await _log_task_revision(
         session,

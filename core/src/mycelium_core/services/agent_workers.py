@@ -164,8 +164,11 @@ async def open_worker(
     ``model`` and ``provider`` are what the session says it runs on
     (migration 0061), recorded so that the checks it makes can be counted
     per model (``services.verifications``). Declared, not proven, and kept
-    as written; a retry that names them where the first attempt did not
-    fills them in, and never changes one already written.
+    as written when the worker is opened: a retry with the same
+    ``operation_id`` never writes them, not even where the first attempt
+    named none. A worker that checked work without a model and named one
+    afterwards would move checks already recorded into that model's rate
+    (second verification of task 17559804).
 
     ``join_key`` is the key an agent host's session was opened with
     (docs/adr/0078); presented, the worker joins that session, which is how
@@ -233,9 +236,6 @@ async def open_worker(
             changed = False
             if session_id is not None and existing.session_id != session_id:
                 existing.session_id = session_id
-                changed = True
-            if existing.model is None and _declared(model, 128) is not None:
-                existing.model, existing.provider = _declared(model, 128), _declared(provider, 64)
                 changed = True
             if changed:
                 existing.version += 1
