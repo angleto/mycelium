@@ -54,7 +54,7 @@ handles (see the generated `tasks` section below). An agent never needs to
 over-fetch the org table and filter in its head.
 
 <!-- BEGIN GENERATED: mcp tool inventory (scripts/gen_mcp_coverage.py) -->
-**338 tools across 19 domains.** This inventory is generated from the live registry by `scripts/gen_mcp_coverage.py` — do not edit by hand; run `make mcp-coverage` to refresh. The one-line summary is each tool's first docstring line, so it cannot drift from the code.
+**343 tools across 19 domains.** This inventory is generated from the live registry by `scripts/gen_mcp_coverage.py` — do not edit by hand; run `make mcp-coverage` to refresh. The one-line summary is each tool's first docstring line, so it cannot drift from the code.
 
 ### search (3)
 
@@ -399,7 +399,7 @@ over-fetch the org table and filter in its head.
 | `update_project` | Edit a project. Only the given fields are changed; a project can |
 | `update_tag` | Rename / recolor / set status of a tag (status: active\|archived). |
 
-### tasks (58)
+### tasks (63)
 
 | Tool | Summary |
 |---|---|
@@ -418,6 +418,7 @@ over-fetch the org table and filter in its head.
 | `delete_comment` | Soft-delete a comment -- the inverse of ``add_comment`` (author or |
 | `delete_task` | Soft-delete a task (recoverable via restore_task). |
 | `download_attachment_capability` | Mint ONE short-TTL capability token that downloads EVERY attachment |
+| `escalate_task` | Send a task back to a person as a decision, with your proposal. Use it |
 | `get_comment` | Read ONE comment by id: random access into a long work diary |
 | `get_comment_revision` | Single comment-revision lookup; 404 if the id does not belong to |
 | `get_task` | Read one task with its full attribute set (for editing). Includes |
@@ -437,15 +438,19 @@ over-fetch the org table and filter in its head.
 | `remove_item` | Remove an item from the task's checklist. |
 | `replace_in_comment` | Anchored edit inside ONE comment: replace occurrences of the |
 | `replace_in_task_description` | Anchored edit inside ``task.description``: replace occurrences of |
+| `resolve_escalation` | A person's decision on a task waiting for one; the agents may take it |
 | `restore_comment` | Undo a ``delete_comment``: the comment (or withdrawn suggestion) |
 | `restore_comment_revision` | Revert a comment's BODY to a past revision. Only the body is |
 | `restore_task` | Restore a soft-deleted task. |
 | `restore_task_revision` | Revert a task's restorable content fields to a past revision. |
+| `set_escalation_threshold` | How many times a workflow's tasks may be sent back from a checking |
 | `set_task_assignee` | Set or clear who should work on the task (docs/adr/0028 D2). |
+| `set_task_budget` | What a task's possessions may cost before it comes back to a person: |
 | `set_task_owner` | Reassign accountability for a task (docs/adr/0028 D2). The owner |
 | `set_task_verifier` | Name who checks this task's work when it reaches the checking station |
 | `task_checks` | The checks of one task, oldest first: who checked it, with which model, |
 | `task_decline` | Member: decline an offered task (lightweight: notify the offerer |
+| `task_escalations` | Whether the task is waiting for a person's decision, and why: its |
 | `task_lease_acquire` | Take possession of one named task. |
 | `task_lease_preempt` | Owner: take a held task back, freeing it for anybody to pick up. |
 | `task_lease_release` | Hand a task back without moving it: you are stopping work on |

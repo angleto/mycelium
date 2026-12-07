@@ -1,0 +1,374 @@
+"""A task returned to a person as a decision (task f17b0650, docs/adr/0104).
+
+One test per criterion of the task: (a) the send-backs reach the workflow's
+threshold, (b) the budget is spent, (c) a check blames the specification,
+(d) an agent would cut, split or drop the task; and its acceptance: an agent
+neither closes nor takes a task that waits, and only a person ends the wait.
+"""
+
+from __future__ import annotations
+
+import uuid
+from decimal import Decimal
+
+import pytest
+from sqlalchemy import select
+from test_verification_record import (  # type: ignore[import-not-found]
+    AGENT,
+    PERSON,
+    _embedder,
+    _Org,
+    _org,
+)
+
+from mycelium_core.errors import ConflictError, DomainError, ForbiddenError, NotFoundError
+from mycelium_core.i18n import MessageCode
+from mycelium_core.models.escalation import EscalationReason, TaskEscalation
+from mycelium_core.models.task_lease import TaskLease
+from mycelium_core.models.verification import FailureCause
+from mycelium_core.models.workflow import WorkflowState
+from mycelium_core.services import escalations as esc_svc
+from mycelium_core.services import task_leases as leases_svc
+from mycelium_core.services import workflow_io as wf_io
+from mycelium_core.services.verifications import CheckReport, PossessionCost
+
+__all__ = ["_embedder"]
+
+SENT_BACK = CheckReport(cause=FailureCause.implementation)
+
+
+def _back(
+    proposal: str | None = None, cause: FailureCause = FailureCause.implementation
+) -> CheckReport:
+    return CheckReport(cause=cause, proposal=proposal)
+
+
+async def _workflow(o: _Org) -> uuid.UUID:
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        return (
+            await s.execute(
+                select(WorkflowState.workflow_id).where(WorkflowState.id == o.states["closed"])
+            )
+        ).scalar_one()
+
+
+async def _threshold(o: _Org, failures: int, who: dict[str, str] = PERSON) -> None:
+    async with o.session(who) as s:  # type: ignore[attr-defined]
+        await esc_svc.set_threshold(
+            s, org_id=o.org, actor_id=o.user, workflow_id=await _workflow(o), failures=failures
+        )
+
+
+async def _state(o: _Org, task_id: uuid.UUID) -> esc_svc.State:
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        return await esc_svc.state_of(s, org_id=o.org, actor_id=o.user, task_id=task_id)
+
+
+async def _open(o: _Org, task_id: uuid.UUID) -> TaskEscalation | None:
+    return next((e for e in (await _state(o, task_id)).escalations if e.resolved_at is None), None)
+
+
+async def _resolve(o: _Org, task_id: uuid.UUID, who: dict[str, str] = PERSON) -> None:
+    async with o.session(who) as s:  # type: ignore[attr-defined]
+        await esc_svc.resolve(
+            s, org_id=o.org, actor_id=o.user, task_id=task_id, resolution="carry on"
+        )
+
+
+async def _round(
+    o: _Org, task_id: uuid.UUID, author: uuid.UUID, checker: uuid.UUID, **extra: object
+) -> None:
+    """The author hands the work in, the checker sends it back."""
+    await o.take(task_id, author)
+    await o.move(AGENT, task_id, "checking", author)
+    await o.take(task_id, checker)
+    await o.move(AGENT, task_id, "working", checker, **extra)
+
+
+async def _waiting(o: _Org, threshold: int = 2) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
+    """A task whose work was sent back ``threshold`` times, waiting."""
+    await _threshold(o, threshold)
+    task_id = await o.task()
+    author, checker = await o.worker("author"), await o.worker("checker")
+    await o.move(PERSON, task_id, "working")
+    for _ in range(threshold - 1):
+        await _round(o, task_id, author, checker, report=SENT_BACK)
+    await _round(o, task_id, author, checker, report=_back("split it in two"))
+    return task_id, author, checker
+
+
+# ----- (a) the send-backs reach the workflow's threshold -------------------
+
+
+async def test_the_send_back_that_reaches_the_threshold_returns_the_task(_embedder: None) -> None:
+    """With the workflow's threshold at 2, the first send-back is ordinary
+    and refuses a proposal; the second asks the agent for one, and with it
+    the task waits for a person, the count and the threshold recorded."""
+    o = await _org()
+    await _threshold(o, 2)
+    task_id = await o.task()
+    author, checker = await o.worker("author"), await o.worker("checker")
+    await o.move(PERSON, task_id, "working")
+    with pytest.raises(DomainError) as exc:
+        await _round(o, task_id, author, checker, report=_back("too early"))
+    assert exc.value.params == {"reason": "proposal_not_asked"}
+    await o.move(AGENT, task_id, "working", checker, report=SENT_BACK)
+    assert await _open(o, task_id) is None
+
+    await o.take(task_id, author)
+    await o.move(AGENT, task_id, "checking", author)
+    await o.take(task_id, checker)
+    with pytest.raises(DomainError) as exc:
+        await o.move(AGENT, task_id, "working", checker, report=SENT_BACK)
+    assert exc.value.params == {"reason": "proposal_missing"}
+    await o.move(AGENT, task_id, "working", checker, report=_back("split it in two"))
+    esc = await _open(o, task_id)
+    assert esc is not None
+    assert esc.reason == EscalationReason.rounds
+    assert esc.proposal == "split it in two"
+    assert (esc.detail["failures"], esc.detail["threshold"]) == (2, 2)
+
+
+async def test_the_count_starts_again_after_the_task_came_back(_embedder: None) -> None:
+    """A person resolves it and the agents carry on: the send-backs before
+    the escalation are not counted again, nor one the person made while the
+    task waited (counted until they decided, as theory/Escalate.sym has it)."""
+    o = await _org()
+    task_id, author, checker = await _waiting(o, threshold=2)
+    await o.move(PERSON, task_id, "checking")
+    await o.move(PERSON, task_id, "working")
+    assert (await _state(o, task_id)).failures == 1
+    await _resolve(o, task_id)
+    assert (await _state(o, task_id)).failures == 0
+    await _round(o, task_id, author, checker, report=SENT_BACK)
+    st = await _state(o, task_id)
+    assert (st.failures, st.threshold) == (1, 2)
+    assert all(e.resolved_at is not None for e in st.escalations)
+
+
+async def test_the_threshold_is_a_person_s_setting_of_the_workflow(_embedder: None) -> None:
+    o = await _org()
+    assert (await _state(o, await o.task())).threshold == 3
+    with pytest.raises(ForbiddenError):
+        await _threshold(o, 10, who=AGENT)
+    with pytest.raises(DomainError):
+        await _threshold(o, 0)
+    # It travels with the workflow's document.
+    await _threshold(o, 5)
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        doc = await wf_io.export_workflow(s, workflow_id=await _workflow(o))
+    assert wf_io.to_json(doc)["escalate_after_failures"] == 5
+
+
+# ----- (b) the budget is spent ---------------------------------------------
+
+
+async def test_a_task_whose_budget_is_spent_returns_to_a_person(_embedder: None) -> None:
+    """Only a person sets the budget. The move that reports the spend that
+    reaches it returns the task, with what was spent against what was
+    allowed."""
+    o = await _org()
+    task_id = await o.task()
+    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        with pytest.raises(ForbiddenError):
+            await esc_svc.set_budget(
+                s,
+                org_id=o.org,
+                actor_id=o.user,
+                task_id=task_id,
+                tokens=10**9,
+                credits=None,
+                seconds=None,
+            )
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        await esc_svc.set_budget(
+            s,
+            org_id=o.org,
+            actor_id=o.user,
+            task_id=task_id,
+            tokens=1000,
+            credits=None,
+            seconds=None,
+        )
+    author = await o.worker("author")
+    await o.move(PERSON, task_id, "working")
+    await o.take(task_id, author)
+    await o.move(AGENT, task_id, "checking", author, cost=PossessionCost(tokens=600))
+    assert await _open(o, task_id) is None
+    checker = await o.worker("checker")
+    await o.take(task_id, checker)
+    await o.move(
+        AGENT, task_id, "working", checker, report=SENT_BACK, cost=PossessionCost(tokens=500)
+    )
+    esc = await _open(o, task_id)
+    assert esc is not None and esc.reason == EscalationReason.budget
+    assert esc.detail["over"]["tokens"] == {"spent": 1100, "budget": 1000}
+
+
+async def test_a_budget_set_below_the_spend_returns_the_task_at_once(_embedder: None) -> None:
+    o = await _org()
+    task_id = await o.task()
+    author = await o.worker("author")
+    await o.move(PERSON, task_id, "working")
+    await o.take(task_id, author)
+    await o.move(AGENT, task_id, "checking", author, cost=PossessionCost(credits=Decimal("2.5")))
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        await esc_svc.set_budget(
+            s,
+            org_id=o.org,
+            actor_id=o.user,
+            task_id=task_id,
+            tokens=None,
+            credits=Decimal("2"),
+            seconds=None,
+        )
+    esc = await _open(o, task_id)
+    assert esc is not None and esc.reason == EscalationReason.budget
+
+
+# ----- (c) a check blames the specification --------------------------------
+
+
+async def test_a_check_that_blames_the_specification_returns_the_task(_embedder: None) -> None:
+    """The first send-back, below any threshold: cause spec returns the task
+    on its own, and the agent says how it would read the acceptance."""
+    o = await _org()
+    task_id = await o.task()
+    author, checker = await o.worker("author"), await o.worker("checker")
+    await o.move(PERSON, task_id, "working")
+    await o.take(task_id, author)
+    await o.move(AGENT, task_id, "checking", author)
+    await o.take(task_id, checker)
+    with pytest.raises(DomainError) as exc:
+        await o.move(AGENT, task_id, "working", checker, report=_back(cause=FailureCause.spec))
+    assert exc.value.params == {"reason": "proposal_missing"}
+    await o.move(
+        AGENT,
+        task_id,
+        "working",
+        checker,
+        report=_back("read 'fast' as p95 under 200 ms", cause=FailureCause.spec),
+    )
+    esc = await _open(o, task_id)
+    assert esc is not None and esc.reason == EscalationReason.spec
+
+
+# ----- (d) an agent would cut, split or drop the task ----------------------
+
+
+async def test_an_agent_escalates_scope_with_a_proposal_and_lets_go(_embedder: None) -> None:
+    """The agent does not drop the task: it sends it back with a proposal,
+    and its hold ends. Only scope and spec are an agent's to raise."""
+    o = await _org()
+    task_id = await o.task()
+    worker = await o.worker("author")
+    await o.move(PERSON, task_id, "working")
+    await o.take(task_id, worker)
+    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        with pytest.raises(DomainError) as exc:
+            await esc_svc.escalate(
+                s,
+                org_id=o.org,
+                actor_id=o.user,
+                task_id=task_id,
+                reason=EscalationReason.rounds,
+                proposal="x",
+                worker_id=worker,
+            )
+        assert exc.value.params == {"reason": "reason_is_the_servers"}
+    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        await esc_svc.escalate(
+            s,
+            org_id=o.org,
+            actor_id=o.user,
+            task_id=task_id,
+            reason=EscalationReason.scope,
+            proposal="drop the export half; nobody uses it",
+            worker_id=worker,
+        )
+    esc = await _open(o, task_id)
+    assert esc is not None and esc.reason == EscalationReason.scope
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        assert await leases_svc.live_lease(s, task_id=task_id) is None
+        released = (
+            await s.execute(select(TaskLease.release_reason).where(TaskLease.task_id == task_id))
+        ).scalar_one()
+    assert released == "explicit"
+
+
+# ----- the acceptance: no agent closes or takes a task that waits ----------
+
+
+async def test_no_agent_moves_takes_or_is_handed_a_waiting_task(_embedder: None) -> None:
+    """An agent holding the task when it comes back (a person set a budget
+    already spent) can no longer move it; nobody takes it or is handed it
+    by the queue; an agent cannot resolve it. After a person does, the
+    agents carry on."""
+    o = await _org()
+    task_id = await o.task()
+    worker = await o.worker("author")
+    await o.move(PERSON, task_id, "working")
+    await o.take(task_id, worker)
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        await esc_svc.set_budget(
+            s, org_id=o.org, actor_id=o.user, task_id=task_id, tokens=0, credits=None, seconds=None
+        )
+    assert await _open(o, task_id) is not None
+    with pytest.raises(ConflictError) as exc:
+        await o.move(AGENT, task_id, "checking", worker)
+    assert exc.value.code is MessageCode.TASK_ESCALATED
+    with pytest.raises(ConflictError) as exc:
+        await o.take(task_id, worker)
+    assert exc.value.code is MessageCode.TASK_ESCALATED
+    # The queue: a waiting task nobody holds is the only one in "working"
+    # besides the held one, and nobody is handed it.
+    unheld, _, _ = await _waiting(o, threshold=1)
+    other = await o.worker("other")
+    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        with pytest.raises(NotFoundError):
+            await leases_svc.pull(
+                s,
+                org_id=o.org,
+                actor_id=o.user,
+                state_id=o.states["working"],
+                worker_id=other,
+                exclude_own_handoffs=False,
+            )
+    await _resolve(o, unheld)
+    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        pulled, _ = await leases_svc.pull(
+            s,
+            org_id=o.org,
+            actor_id=o.user,
+            state_id=o.states["working"],
+            worker_id=other,
+            exclude_own_handoffs=False,
+        )
+    assert pulled.id == unheld
+    with pytest.raises(ForbiddenError):
+        await _resolve(o, task_id, who=AGENT)
+
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        await esc_svc.set_budget(
+            s,
+            org_id=o.org,
+            actor_id=o.user,
+            task_id=task_id,
+            tokens=None,
+            credits=None,
+            seconds=None,
+        )
+    await _resolve(o, task_id)
+    await o.move(AGENT, task_id, "checking", worker)
+
+
+async def test_a_person_closing_a_waiting_task_has_decided(_embedder: None) -> None:
+    """The move into a state that ends the work is the person's decision;
+    any other move by them leaves the task waiting."""
+    o = await _org()
+    task_id, _, _ = await _waiting(o, threshold=1)
+    await o.move(PERSON, task_id, "checking")
+    assert await _open(o, task_id) is not None
+    await o.move(PERSON, task_id, "closed")
+    st = await _state(o, task_id)
+    assert st.escalations[0].resolution == "moved to closed"

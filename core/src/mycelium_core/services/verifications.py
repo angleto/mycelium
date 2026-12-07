@@ -80,6 +80,14 @@ class CheckReport(BaseModel):
         "check could not run). Required of an agent that sends work back; refused on a close.",
     )
 
+    proposal: str | None = Field(
+        default=None,
+        max_length=8000,
+        description="What the checker proposes a person decide, when this send-back returns "
+        "the task to a person: the one that reaches the workflow's threshold of send-backs, "
+        "or one with cause spec. Required of an agent then; refused on any other move.",
+    )
+
     @field_validator("sha")
     @classmethod
     def _sha(cls, v: str | None) -> str | None:

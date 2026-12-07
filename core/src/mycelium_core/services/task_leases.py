@@ -78,6 +78,7 @@ from mycelium_core.services import annotations as annotations_svc
 from mycelium_core.services import audit, readiness
 from mycelium_core.services import body_references as body_references_svc
 from mycelium_core.services import caller as caller_svc
+from mycelium_core.services import escalations as escalations_svc
 from mycelium_core.services.rbac import require_role
 from mycelium_core.services.reference_extract import extract_references
 
@@ -508,6 +509,8 @@ async def acquire(
     task = await _lock_task(session, task_id)
     if task is None:
         raise NotFoundError(MessageCode.TASK_NOT_FOUND)
+    # A task waiting for a person's decision is not taken by a model.
+    await escalations_svc.assert_not_waiting(session, task_id=task_id)
 
     existing = await live_lease(session, task_id=task_id)
     if existing is not None:
@@ -672,6 +675,8 @@ async def pull(
                 Task.deleted_at.is_(None),
                 Task.is_archived.is_(False),
                 _unheld(now),
+                # Nobody is handed a task waiting for a person's decision.
+                ~escalations_svc.waiting(),
             )
             .order_by(Task.priority.asc(), Task.created_at.desc(), Task.id.asc())
             .limit(1)
@@ -857,6 +862,12 @@ async def release(
         action="release",
         diff={"task_id": str(task_id), "reason": reason.value},
     )
+    if require_holder:
+        # The possession ended here counts against the task's budget. The
+        # transition hook's release is counted by the move that made it.
+        await escalations_svc.after_spend(
+            session, org_id=org_id, actor_id=actor_id, task_id=task_id, worker_id=worker_id
+        )
     return lease
 
 

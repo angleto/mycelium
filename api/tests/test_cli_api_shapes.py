@@ -40,6 +40,7 @@ PINNED: dict[str, str] = {
     "/tags": "array",
     "/tasks": "array",
     "/tasks/checks": "array",
+    "/tasks/escalations": "object",
     "/tasks/escape-rates": "array",
     "/tasks/workers": "array",
     "/time/entries": "array",

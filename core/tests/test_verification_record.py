@@ -457,7 +457,7 @@ async def test_the_escape_rate_is_a_query_over_the_record(_embedder: None) -> No
     t = await o.task()
     await o.author_hands_in(t, author)
     await o.take(t, other)
-    await o.move(AGENT, t, "working", other, report=CheckReport(cause=FailureCause.spec))
+    await o.move(AGENT, t, "working", other, report=CheckReport(cause=FailureCause.implementation))
 
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
         rates = await ver_svc.escape_rates(s, org_id=o.org, actor_id=o.user)

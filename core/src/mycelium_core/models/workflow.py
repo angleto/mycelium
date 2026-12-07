@@ -41,7 +41,10 @@ class CloseEvidence(enum.StrEnum):
 
 class WorkflowDefinition(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base):
     __tablename__ = "workflow_defs"
-    __table_args__ = (UniqueConstraint("org_id", "name"),)
+    __table_args__ = (
+        UniqueConstraint("org_id", "name"),
+        CheckConstraint("escalate_after_failures >= 1", name="escalate_after_failures_positive"),
+    )
 
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     is_default: Mapped[bool] = mapped_column(nullable=False, server_default=text("false"))
@@ -49,6 +52,13 @@ class WorkflowDefinition(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMix
     # SPA's workflow editor and surfaced to MCP agents so they can
     # reason about a task's workflow without inferring from name.
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # How many times the work of one task may be sent back from a checking
+    # station before the task comes back to a person (migration 0062,
+    # ``escalations.after_check``). Typed here rather than written in a
+    # prompt: the server counts, not the agent.
+    escalate_after_failures: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("3")
+    )
 
 
 class WorkflowState(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base):

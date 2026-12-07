@@ -1289,6 +1289,7 @@ class WorkflowDocIn(BaseModel):
     version: int
     name: str
     description: str | None = None
+    escalate_after_failures: int | None = None
     states: list[WorkflowDocStateIn] = Field(default_factory=list)
     transitions: list[WorkflowDocTransitionIn] = Field(default_factory=list)
 
@@ -1298,6 +1299,9 @@ class WorkflowOut(BaseModel):
     name: str
     description: str | None = None
     is_default: bool
+    # Send-backs from a checking station that return a task to a person
+    # (docs/adr/0104).
+    escalate_after_failures: int = 3
     version: int
 
 

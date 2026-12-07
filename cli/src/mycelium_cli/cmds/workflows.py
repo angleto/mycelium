@@ -99,3 +99,19 @@ def export(
         file = f"workflow-{_slug(str(name))}.json"
     Path(file).write_text(payload, encoding="utf-8")
     success(f"exported to {file}")
+
+
+@app.command("threshold")
+def threshold(
+    workflow: str = typer.Argument(..., help="Workflow id or id prefix."),
+    failures: int = typer.Argument(..., min=1, max=100, help="Send-backs that escalate."),
+) -> None:
+    """How many times a task of this workflow may be sent back from a
+    checking station before it comes back to a person (docs/adr/0104). A
+    person's act, from an unlocked terminal (mycelium auth unlock)."""
+    with client() as c:
+        full = resolve_id(c, workflow, endpoint="/workflows", kind="workflow")
+        got = get_json(
+            c.post("/tasks/escalation-threshold", json={"workflow_id": full, "failures": failures})
+        )
+    success(f"workflow {full[:8]}: a task comes back after {got['failures']} send-backs.")

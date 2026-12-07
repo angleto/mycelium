@@ -1,0 +1,552 @@
+"""A task returned to a person as a decision (task f17b0650, docs/adr/0104).
+
+Four things send a task back to a person, typed here rather than written in
+a prompt, so the server counts and an agent cannot talk itself past them:
+
+- ``rounds``: the work was sent back from a checking station as many times
+  as the task's workflow allows (``escalate_after_failures``) since the task
+  last came back (:func:`after_check`);
+- ``spec``: a check sent the work back with cause ``spec``, the acceptance
+  being ambiguous or contradictory (:func:`after_check`);
+- ``budget``: what the task's possessions cost reached its budget
+  (:func:`after_spend`, read after every move and release that ends one);
+- ``scope``: an agent would cut, split or drop the task without a person's
+  written decision, and says so (:func:`escalate`).
+
+While an escalation is open no model moves the task, takes it, or is handed
+it by the queue (:func:`assert_not_waiting`, :func:`waiting`), and only a
+person resolves it (:func:`resolve`), with what they decided; a person
+moving the task into a state that ends the work resolves it too, the move
+being the decision. An agent that escalates writes a proposal: the decision
+comes back to the person with the option already worked out.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import uuid
+from dataclasses import dataclass
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import ColumnElement, exists, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from mycelium_core.errors import ConflictError, DomainError, ForbiddenError, NotFoundError
+from mycelium_core.i18n import MessageCode
+from mycelium_core.models.escalation import EscalationReason, TaskEscalation
+from mycelium_core.models.membership import Role
+from mycelium_core.models.task import Task
+from mycelium_core.models.task_lease import TaskLease
+from mycelium_core.models.verification import FailureCause, Verification, VerificationOutcome
+from mycelium_core.services import agent_workers as workers_svc
+from mycelium_core.services import audit
+from mycelium_core.services import caller as caller_svc
+from mycelium_core.services import workflow as wf
+from mycelium_core.services.rbac import require_role
+
+PROPOSAL_MAX = 8000
+_EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
+
+
+def _invalid(reason: str) -> DomainError:
+    return DomainError(MessageCode.TASK_ESCALATION_INVALID, reason=reason)
+
+
+def _proposal(text: str | None) -> str | None:
+    if text is None:
+        return None
+    text = text.strip()
+    if len(text) > PROPOSAL_MAX:
+        raise _invalid("proposal_too_long")
+    return text or None
+
+
+def waiting() -> ColumnElement[bool]:
+    """Whether the task has an open escalation, as a clause correlated on
+    ``Task``: what the queue skips."""
+    return exists().where(TaskEscalation.task_id == Task.id, TaskEscalation.resolved_at.is_(None))
+
+
+async def open_for(session: AsyncSession, *, task_id: uuid.UUID) -> TaskEscalation | None:
+    return (
+        await session.execute(
+            select(TaskEscalation).where(
+                TaskEscalation.task_id == task_id, TaskEscalation.resolved_at.is_(None)
+            )
+        )
+    ).scalar_one_or_none()
+
+
+async def assert_not_waiting(session: AsyncSession, *, task_id: uuid.UUID) -> None:
+    """Refuse a model's move or take of a task waiting for a person. A
+    person and the system are not stopped: the person is who it waits for."""
+    if not (await caller_svc.current(session)).is_model:
+        return
+    esc = await open_for(session, task_id=task_id)
+    if esc is not None:
+        raise ConflictError(MessageCode.TASK_ESCALATED, reason=esc.reason)
+
+
+async def _raise(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    task_id: uuid.UUID,
+    reason: EscalationReason,
+    proposal: str | None,
+    detail: dict[str, Any],
+    worker_id: uuid.UUID | None,
+) -> TaskEscalation:
+    """Open an escalation, or return the one already open: a task waits for
+    one decision at a time, and a second reason found meanwhile is written
+    into the open one's detail rather than lost."""
+    existing = await open_for(session, task_id=task_id)
+    if existing is not None:
+        also = list(existing.detail.get("also", []))
+        also.append({"reason": reason.value, **detail})
+        existing.detail = {**existing.detail, "also": also}
+        await session.flush()
+        return existing
+    caller = await caller_svc.current(session)
+    work_round = (
+        await session.execute(select(Task.work_round).where(Task.id == task_id))
+    ).scalar_one()
+    esc = TaskEscalation(
+        org_id=org_id,
+        task_id=task_id,
+        reason=reason.value,
+        proposal=proposal,
+        detail=detail,
+        work_round=work_round,
+        raised_by_identity_id=await workers_svc.caller_identity(
+            session, org_id=org_id, actor_id=actor_id, token_id=caller.token_id
+        ),
+        worker_id=worker_id,
+    )
+    session.add(esc)
+    await session.flush()
+    await audit.log(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        entity="task",
+        entity_id=task_id,
+        action="escalate",
+        diff={"escalation_id": str(esc.id), "reason": reason.value, **detail},
+    )
+    return esc
+
+
+async def failures_since_last(session: AsyncSession, *, task_id: uuid.UUID) -> int:
+    """Send-backs from a checking station since the task last came back to
+    a person (any reason) or, once that was resolved, since the person
+    decided; since it was created when it never came back. A send-back a
+    person makes while the task waits is counted until they decide, and not
+    after: the decision is what the agents carry on from
+    (theory/Escalate.sym, PRES)."""
+    last = (
+        select(func.max(func.coalesce(TaskEscalation.resolved_at, TaskEscalation.raised_at)))
+        .where(TaskEscalation.task_id == task_id)
+        .scalar_subquery()
+    )
+    return int(
+        (
+            await session.execute(
+                select(func.count())
+                .select_from(Verification)
+                .where(
+                    Verification.task_id == task_id,
+                    Verification.outcome == VerificationOutcome.todo.value,
+                    Verification.recorded_at > func.coalesce(last, _EPOCH),
+                )
+            )
+        ).scalar_one()
+    )
+
+
+async def after_check(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    task_id: uuid.UUID,
+    verification: Verification,
+    proposal: str | None,
+    worker_id: uuid.UUID | None,
+) -> TaskEscalation | None:
+    """Escalate on the check just recorded, when it is the send-back that
+    reaches the workflow's threshold or one that blames the specification.
+    An agent sending the work back that far writes the proposal the person
+    decides on; without one the move is refused (``proposal_missing``)."""
+    proposal = _proposal(proposal)
+    if verification.outcome != VerificationOutcome.todo.value:
+        if proposal is not None:
+            raise _invalid("proposal_not_asked")
+        return None
+    workflow = await wf.effective_workflow_for_task(session, org_id, task_id)
+    threshold = workflow.escalate_after_failures
+    failures = await failures_since_last(session, task_id=task_id)
+    reason: EscalationReason | None = None
+    if verification.cause == FailureCause.spec.value:
+        reason = EscalationReason.spec
+    elif failures >= threshold:
+        reason = EscalationReason.rounds
+    if reason is None:
+        if proposal is not None:
+            raise _invalid("proposal_not_asked")
+        return None
+    if proposal is None and (await caller_svc.current(session)).is_model:
+        raise _invalid("proposal_missing")
+    return await _raise(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        task_id=task_id,
+        reason=reason,
+        proposal=proposal,
+        detail={
+            "failures": failures,
+            "threshold": threshold,
+            "verification_id": str(verification.id),
+        },
+        worker_id=worker_id,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class Spend:
+    tokens: int
+    credits: Decimal
+    seconds: int
+
+
+async def spent(session: AsyncSession, *, task_id: uuid.UUID) -> Spend:
+    """What every ended possession of the task cost: the tokens and credits
+    its holders reported, and the seconds the server measured. A possession
+    still held is counted when it ends."""
+    tokens, credits, seconds = (
+        await session.execute(
+            select(
+                func.coalesce(func.sum(TaskLease.cost_tokens), 0),
+                func.coalesce(func.sum(TaskLease.cost_credits), 0),
+                func.coalesce(
+                    func.sum(func.extract("epoch", TaskLease.released_at - TaskLease.acquired_at)),
+                    0,
+                ),
+            ).where(TaskLease.task_id == task_id, TaskLease.released_at.is_not(None))
+        )
+    ).one()
+    return Spend(tokens=int(tokens), credits=Decimal(credits), seconds=int(seconds))
+
+
+def _exhausted(task: Task, spend: Spend) -> dict[str, Any] | None:
+    over: dict[str, Any] = {}
+    if task.budget_tokens is not None and spend.tokens >= task.budget_tokens:
+        over["tokens"] = {"spent": spend.tokens, "budget": task.budget_tokens}
+    if task.budget_credits is not None and spend.credits >= task.budget_credits:
+        over["credits"] = {"spent": str(spend.credits), "budget": str(task.budget_credits)}
+    if task.budget_seconds is not None and spend.seconds >= task.budget_seconds:
+        over["seconds"] = {"spent": spend.seconds, "budget": task.budget_seconds}
+    return over or None
+
+
+async def after_spend(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    task_id: uuid.UUID,
+    worker_id: uuid.UUID | None,
+    proposal: str | None = None,
+    ends_work: bool = False,
+) -> TaskEscalation | None:
+    """Escalate when the task's spend has reached its budget, after a move
+    or a release ended a possession. A move that ends the work escalates
+    nothing: there is nothing left to spend on."""
+    if ends_work:
+        return None
+    task = (await session.execute(select(Task).where(Task.id == task_id))).scalar_one()
+    if task.budget_tokens is None and task.budget_credits is None and task.budget_seconds is None:
+        return None
+    over = _exhausted(task, await spent(session, task_id=task_id))
+    if over is None:
+        return None
+    return await _raise(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        task_id=task_id,
+        reason=EscalationReason.budget,
+        proposal=_proposal(proposal),
+        detail={"over": over},
+        worker_id=worker_id,
+    )
+
+
+async def escalate(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    task_id: uuid.UUID,
+    reason: EscalationReason,
+    proposal: str,
+    worker_id: uuid.UUID | None = None,
+) -> TaskEscalation:
+    """Send the task back to a person, with a proposal: the agent would cut,
+    split or drop it (``scope``), or finds its acceptance ambiguous or
+    contradictory (``spec``). Ends the caller's own possession of it, since
+    nothing more is to be done until the person decides. The thresholds
+    (``rounds``, ``budget``) are the server's to raise, not a caller's."""
+    from mycelium_core.models.task_lease import LeaseRelease
+    from mycelium_core.services import task_leases as leases_svc
+
+    await require_role(session, org_id, actor_id, Role.member)
+    if reason not in (EscalationReason.scope, EscalationReason.spec):
+        raise _invalid("reason_is_the_servers")
+    text = _proposal(proposal)
+    if text is None:
+        raise _invalid("proposal_missing")
+    task = await leases_svc._lock_task(session, task_id)
+    if task is None or task.org_id != org_id or task.deleted_at is not None:
+        raise NotFoundError(MessageCode.TASK_NOT_FOUND)
+    if await open_for(session, task_id=task_id) is not None:
+        raise ConflictError(MessageCode.TASK_ESCALATED, reason="already_waiting")
+    lease = await leases_svc.live_lease(session, task_id=task_id)
+    if lease is not None:
+        holder = await leases_svc.resolve_holder(
+            session, org_id=org_id, actor_id=actor_id, worker_id=worker_id
+        )
+        if holder.holds(lease):
+            await leases_svc.release(
+                session,
+                org_id=org_id,
+                actor_id=actor_id,
+                task_id=task_id,
+                reason=LeaseRelease.explicit,
+                worker_id=worker_id,
+            )
+    return await _raise(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        task_id=task_id,
+        reason=reason,
+        proposal=text,
+        detail={},
+        worker_id=worker_id,
+    )
+
+
+async def _require_person(session: AsyncSession) -> caller_svc.Caller:
+    caller = await caller_svc.current(session)
+    if not caller.is_person:
+        raise ForbiddenError(MessageCode.TASK_ESCALATION_PERSON_ONLY)
+    return caller
+
+
+async def resolve(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    task_id: uuid.UUID,
+    resolution: str,
+) -> TaskEscalation:
+    """A person's decision on the task waiting for one. Only a person: the
+    escalation exists because the agents may not decide this."""
+    await require_role(session, org_id, actor_id, Role.member)
+    caller = await _require_person(session)
+    text = resolution.strip()
+    if not text:
+        raise _invalid("resolution_missing")
+    esc = await open_for(session, task_id=task_id)
+    if esc is None:
+        raise _invalid("not_waiting")
+    return await _close(
+        session, org_id=org_id, actor_id=actor_id, esc=esc, resolution=text, caller=caller
+    )
+
+
+async def _close(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    esc: TaskEscalation,
+    resolution: str,
+    caller: caller_svc.Caller,
+) -> TaskEscalation:
+    esc.resolved_at = (await session.execute(select(func.now()))).scalar_one()
+    esc.resolved_by_identity_id = await workers_svc.caller_identity(
+        session, org_id=org_id, actor_id=actor_id, token_id=caller.token_id
+    )
+    esc.resolution = resolution
+    await session.flush()
+    await audit.log(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        entity="task",
+        entity_id=esc.task_id,
+        action="resolve_escalation",
+        diff={"escalation_id": str(esc.id), "reason": esc.reason},
+    )
+    return esc
+
+
+async def resolve_by_move(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    task_id: uuid.UUID,
+    into_state: str,
+) -> TaskEscalation | None:
+    """A person moving a waiting task into a state that ends the work has
+    decided: the move is the resolution. Any other move by a person leaves
+    the task waiting, and a model's is refused before it gets here."""
+    caller = await caller_svc.current(session)
+    if not caller.is_person:
+        return None
+    esc = await open_for(session, task_id=task_id)
+    if esc is None:
+        return None
+    return await _close(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        esc=esc,
+        resolution=f"moved to {into_state}",
+        caller=caller,
+    )
+
+
+async def set_budget(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    task_id: uuid.UUID,
+    tokens: int | None,
+    credits: Decimal | None,
+    seconds: int | None,
+) -> Task:
+    """Set what the task may cost; None clears a limit. A person's act: a
+    budget an agent could raise would bound nothing. A budget set at or
+    below what was already spent sends the task back at once."""
+    await require_role(session, org_id, actor_id, Role.member)
+    await _require_person(session)
+    task = (
+        await session.execute(
+            select(Task).where(Task.id == task_id, Task.org_id == org_id, Task.deleted_at.is_(None))
+        )
+    ).scalar_one_or_none()
+    if task is None:
+        raise NotFoundError(MessageCode.TASK_NOT_FOUND)
+    if any(v is not None and v < 0 for v in (tokens, credits, seconds)):
+        raise _invalid("budget_negative")
+    task.budget_tokens, task.budget_credits, task.budget_seconds = tokens, credits, seconds
+    await session.flush()
+    await audit.log(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        entity="task",
+        entity_id=task_id,
+        action="set_budget",
+        diff={
+            "tokens": tokens,
+            "credits": str(credits) if credits is not None else None,
+            "seconds": seconds,
+        },
+    )
+    await after_spend(session, org_id=org_id, actor_id=actor_id, task_id=task_id, worker_id=None)
+    return task
+
+
+@dataclass(frozen=True, slots=True)
+class State:
+    escalations: list[TaskEscalation]
+    threshold: int
+    failures: int
+    budget_tokens: int | None
+    budget_credits: Decimal | None
+    budget_seconds: int | None
+    spend: Spend
+
+
+async def state_of(
+    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, task_id: uuid.UUID
+) -> State:
+    """Everything that decides whether the task comes back to a person:
+    its escalations, newest first, the send-backs counted against the
+    workflow's threshold, and its budget against what it spent."""
+    await require_role(session, org_id, actor_id, Role.member)
+    task = (
+        await session.execute(
+            select(Task).where(Task.id == task_id, Task.org_id == org_id, Task.deleted_at.is_(None))
+        )
+    ).scalar_one_or_none()
+    if task is None:
+        raise NotFoundError(MessageCode.TASK_NOT_FOUND)
+    rows = (
+        await session.execute(
+            select(TaskEscalation)
+            .where(TaskEscalation.task_id == task_id)
+            .order_by(TaskEscalation.raised_at.desc(), TaskEscalation.id.desc())
+        )
+    ).scalars()
+    workflow = await wf.effective_workflow_for_task(session, org_id, task_id)
+    return State(
+        escalations=list(rows),
+        threshold=workflow.escalate_after_failures,
+        failures=await failures_since_last(session, task_id=task_id),
+        budget_tokens=task.budget_tokens,
+        budget_credits=task.budget_credits,
+        budget_seconds=task.budget_seconds,
+        spend=await spent(session, task_id=task_id),
+    )
+
+
+async def set_threshold(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    workflow_id: uuid.UUID,
+    failures: int,
+) -> int:
+    """Set how many send-backs bring a workflow's task back to a person. The
+    workflow governs the agents, so editing it is an admin's and a person's
+    act, as every other edit of it (``workflow._require_not_a_model``)."""
+    from mycelium_core.models.workflow import WorkflowDefinition
+
+    await require_role(session, org_id, actor_id, Role.admin)
+    await _require_person(session)
+    if failures < 1:
+        raise _invalid("threshold_below_one")
+    definition = (
+        await session.execute(
+            select(WorkflowDefinition).where(
+                WorkflowDefinition.id == workflow_id, WorkflowDefinition.org_id == org_id
+            )
+        )
+    ).scalar_one_or_none()
+    if definition is None:
+        raise NotFoundError(MessageCode.WORKFLOW_NOT_FOUND)
+    before = definition.escalate_after_failures
+    definition.escalate_after_failures = failures
+    await session.flush()
+    await audit.log(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        entity="workflow",
+        entity_id=workflow_id,
+        action="set_escalation_threshold",
+        diff={"from": before, "to": failures},
+    )
+    return failures

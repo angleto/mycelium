@@ -185,3 +185,38 @@ what covers that direction. Three changes to the model each stop the proof:
 the guard reading only the handoff and not the leases, the round advancing
 on every move instead of on a reopen, and a lease recording no station
 stamp (every lease read as taken in a station).
+
+## Slice 5: a task returns to a person (`Escalate.sym`, task f17b0650)
+
+Claim: no task stays in an agents' loop past its workflow's threshold n (at
+least 1). Whatever agents and people did to a task since it was created, a
+run of agents' moves from there holds at most n send-backs together with
+those already counted, and none at all if the task waits for a person
+(`AGENT_LOOP_BOUNDED`). The invariant is that a task that does not wait has
+counted fewer than n (`INV`); the send-back that reaches n, one with a spec
+cause, an agent's own escalation and a possession that reaches the budget
+all leave the task waiting, and no agent's move is enabled on a waiting task
+(`WAITING_STOPS_AGENTS`).
+
+| operation | code (2.6, task f17b0650) | the invariant |
+|---|---|---|
+| a send-back by an agent, or by a person on a task that does not wait | `services/escalations.py`, `after_check`, `failures_since_last`; `services/tasks.py`, `set_state` | kept (`BACK_KEEPS`) |
+| any other move, or a budget set, that may reach the budget | `services/escalations.py`, `after_spend`, `set_budget`; `services/task_leases.py`, `release` | kept (`SPEND_KEEPS`) |
+| an agent's own escalation, for scope or spec | `services/escalations.py`, `escalate` | kept (`STEP_KEEPS`) |
+| an agent's move on a waiting task | `services/escalations.py`, `assert_not_waiting`, in `set_state` and `acquire`; `pull` skips the task | refused (`MSTEP_IDLE`) |
+| a person's send-back or move on a waiting task | `services/tasks.py`, `set_state` | kept (`STEP_KEEPS`) |
+| the resolution, or a person's move into a state that ends the work | `services/escalations.py`, `resolve`, `resolve_by_move` | kept, and the count starts again (`STEP_KEEPS`) |
+| any sequence of them from creation | | holds (`RUN_KEEPS`, `CREATE_OK`) |
+
+The count starts again at the resolution, not at the escalation: a person's
+send-back while the task waits is counted until they decide and not after,
+which is what `failures_since_last` reads (the latest of each escalation's
+resolution or, while it is open, its raising).
+
+What the model leaves out: the threshold is fixed for the run, while a person
+may change it in the workflow (raising it lets agents run longer, which is
+the person's decision; the claim bounds a run under one threshold); the
+budget is a boolean per move, not the sums the code adds; and the proposal
+the code requires of an agent is not modelled, because the bound does not
+depend on it. Removing the wait guard from an agent's send-back stops the
+proof (`MSTEP_IDLE` and everything after it).

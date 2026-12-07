@@ -403,7 +403,7 @@ _CREDITS_OPTION = typer.Option(None, "--credits", min=0.0, help="Credits it cost
 
 
 def _check_report(
-    sha: str | None, ran: list[str] | None, cause: str | None
+    sha: str | None, ran: list[str] | None, cause: str | None, proposal: str | None = None
 ) -> dict[str, Any] | None:
     """The report of a check from the options, or None when none was given.
     The shape is the server's to check; only EXIT:COMMAND is parsed here."""
@@ -417,7 +417,9 @@ def _check_report(
         if not sep or exit_code is None or not command.strip():
             raise CLIError(f"--ran takes EXIT:COMMAND, as 0:make test; got {item!r}.")
         commands.append({"command": command.strip(), "exit_code": exit_code})
-    report: dict[str, Any] = {k: v for k, v in (("sha", sha), ("cause", cause)) if v is not None}
+    report: dict[str, Any] = {
+        k: v for k, v in (("sha", sha), ("cause", cause), ("proposal", proposal)) if v is not None
+    }
     if commands:
         report["commands"] = commands
     return report or None
@@ -485,6 +487,12 @@ def to(
     sha: str | None = _SHA_OPTION,
     ran: list[str] | None = _RAN_OPTION,
     cause: str | None = _CAUSE_OPTION,
+    proposal: str | None = typer.Option(
+        None,
+        "--proposal",
+        help="What you propose a person decide, when this send-back returns the task to a "
+        "person: the one that reaches the workflow's threshold, or one with cause spec.",
+    ),
     tokens: int | None = _TOKENS_OPTION,
     credits: float | None = _CREDITS_OPTION,
 ) -> None:
@@ -504,7 +512,7 @@ def to(
         worker=worker,
         duplicate_of=duplicate_of,
         decision=decision,
-        report=_check_report(sha, ran, cause),
+        report=_check_report(sha, ran, cause, proposal),
         cost=_cost(tokens, credits),
     )
 
@@ -1163,3 +1171,92 @@ def _parse_due(spec: str | None) -> dt.date | None:
 
 def _truncate(s: str, n: int) -> str:
     return s if len(s) <= n else s[: n - 1] + "…"
+
+
+# ----- a task returned to a person as a decision (docs/adr/0104) ----------
+
+
+@app.command()
+def escalation(task_id: str = typer.Argument(..., autocompletion=complete_task_id)) -> None:
+    """Whether the task waits for a person's decision, and why: its
+    escalations with the proposal and the resolution, the send-backs counted
+    against the workflow's threshold, and the budget against what it spent."""
+    with client() as c:
+        full = _resolve_task(c, task_id)
+        st = get_json(c.get("/tasks/escalations", params={"task_id": full}))
+    if json_mode():
+        emit_json(st)
+        return
+    out().print(
+        f"{'waiting for a person' if st['waiting'] else 'not waiting'}; "
+        f"send-backs {st['failures']} of {st['threshold']}"
+    )
+    budget, spent = st["budget"], st["spent"]
+    for key in ("tokens", "credits", "seconds"):
+        if budget.get(key) is not None:
+            out().print(f"  {key}: {spent.get(key)} of {budget[key]}")
+    for e in st["escalations"]:
+        state = f"resolved: {e['resolution']}" if e.get("resolved_at") else "open"
+        out().print(f"{e['raised_at'][:16]}  {e['reason']:<7} {state}")
+        if e.get("proposal"):
+            out().print(f"    proposal: {e['proposal']}")
+
+
+@app.command()
+def escalate(
+    task_id: str = typer.Argument(..., autocompletion=complete_task_id),
+    reason: str = typer.Argument(..., help="scope (cut, split or drop it) or spec."),
+    proposal: str = typer.Option(..., "--proposal", help="What you propose the person decide."),
+    worker: str | None = _WORKER_OPTION,
+) -> None:
+    """Send a task back to a person as a decision, with a proposal, instead
+    of cutting, splitting or dropping it yourself, or when its acceptance is
+    ambiguous. Your hold on it ends; no agent takes it until a person
+    resolves it."""
+    raw_worker = worker_cmd.current_worker(worker)
+    worker_id = worker_cmd.parse_worker(raw_worker) if raw_worker is not None else None
+    with client() as c:
+        full = _resolve_task(c, task_id)
+        body: dict[str, Any] = {"task_id": full, "reason": reason, "proposal": proposal}
+        if worker_id is not None:
+            body["worker_id"] = worker_id
+        get_json(c.post("/tasks/escalate", json=body))
+    success(f"{short_id(full)} waits for a person's decision.")
+
+
+@app.command()
+def resolve(
+    task_id: str = typer.Argument(..., autocompletion=complete_task_id),
+    resolution: str = typer.Argument(..., help="What you decided."),
+) -> None:
+    """Decide on a task waiting for a person. A person's act: from an
+    unlocked terminal (mycelium auth unlock), not with an agent token."""
+    with client() as c:
+        full = _resolve_task(c, task_id)
+        get_json(
+            c.post("/tasks/escalation/resolve", json={"task_id": full, "resolution": resolution})
+        )
+    success(f"{short_id(full)} resolved.")
+
+
+@app.command()
+def budget(
+    task_id: str = typer.Argument(..., autocompletion=complete_task_id),
+    tokens: int | None = typer.Option(None, "--tokens", min=0, help="Model tokens."),
+    credits: float | None = typer.Option(None, "--credits", min=0.0, help="Credits."),
+    seconds: int | None = typer.Option(None, "--seconds", min=0, help="Seconds held."),
+) -> None:
+    """Set what the task may cost before it comes back to a person; every
+    limit not given is cleared. A person's act, from an unlocked terminal."""
+    with client() as c:
+        full = _resolve_task(c, task_id)
+        got = get_json(
+            c.post(
+                "/tasks/budget",
+                json={"task_id": full, "tokens": tokens, "credits": credits, "seconds": seconds},
+            )
+        )
+    if json_mode():
+        emit_json(got)
+        return
+    success(f"{short_id(full)} budget: {got}")

@@ -5,8 +5,10 @@ pins: ``pin_task`` / ``unpin_task`` keep a task at hand for the person the
 credential acts for; ``list_tasks(pinned=true)`` reads them back.
 ``set_task_verifier`` names who checks a task's work (docs/adr/0102).
 ``task_checks`` and ``check_escape_rates`` read the record of verification
-(docs/adr/0103). And ``work_digest``: what happened on a client's or
-project's tasks in a window.
+(docs/adr/0103). ``task_escalations``, ``escalate_task``,
+``resolve_escalation``, ``set_task_budget`` and ``set_escalation_threshold``
+return a task to a person as a decision (docs/adr/0104). And ``work_digest``:
+what happened on a client's or project's tasks in a window.
 """
 
 from __future__ import annotations
@@ -23,6 +25,15 @@ TOOLS: dict[str, Any] = {
     "set_task_verifier": bind_tool(mcp, op_ctx, "tasks.set_verifier", name="set_task_verifier"),
     "task_checks": bind_tool(mcp, op_ctx, "tasks.checks", name="task_checks"),
     "check_escape_rates": bind_tool(mcp, op_ctx, "tasks.escape_rates", name="check_escape_rates"),
+    "task_escalations": bind_tool(mcp, op_ctx, "tasks.escalations", name="task_escalations"),
+    "escalate_task": bind_tool(mcp, op_ctx, "tasks.escalate", name="escalate_task"),
+    "resolve_escalation": bind_tool(
+        mcp, op_ctx, "tasks.resolve_escalation", name="resolve_escalation"
+    ),
+    "set_task_budget": bind_tool(mcp, op_ctx, "tasks.set_budget", name="set_task_budget"),
+    "set_escalation_threshold": bind_tool(
+        mcp, op_ctx, "tasks.set_escalation_threshold", name="set_escalation_threshold"
+    ),
     # Lean: an event carries a dozen optional fields and most are empty on
     # any one kind (a comment has no duration, a time entry no reply_to).
     "work_digest": bind_tool(

@@ -78,6 +78,7 @@ from mycelium_core.models.email import (
     EmailResponderJob,
 )
 from mycelium_core.models.entity_revision import EntityRevision
+from mycelium_core.models.escalation import EscalationReason, TaskEscalation
 from mycelium_core.models.event_outbox import EventOutbox
 from mycelium_core.models.executor import Executor, ExecutorKind
 from mycelium_core.models.garden_graph_snapshot import GardenGraphSnapshot
@@ -278,6 +279,7 @@ __all__ = [
     "EmailVerificationToken",
     "EmbedderProviderKind",
     "EntityRevision",
+    "EscalationReason",
     "EventOutbox",
     "ExecKind",
     "Executor",
@@ -384,6 +386,7 @@ __all__ = [
     "TaskChecklistItem",
     "TaskCollaborator",
     "TaskDependency",
+    "TaskEscalation",
     "TaskHandoff",
     "TaskIndexPointer",
     "TaskLease",

@@ -289,6 +289,9 @@ class MessageCode(enum.StrEnum):
     TASK_CLOSE_EVIDENCE_INVALID = "task.close_evidence_invalid"
     TASK_VERIFIER_PERSON_ONLY = "task.verifier_person_only"
     TASK_CHECK_REPORT_INVALID = "task.check_report_invalid"
+    TASK_ESCALATED = "task.escalated"
+    TASK_ESCALATION_INVALID = "task.escalation_invalid"
+    TASK_ESCALATION_PERSON_ONLY = "task.escalation_person_only"
     WORKFLOW_PERSON_ONLY = "workflow.person_only"
     WORKER_NOT_FOUND = "worker.not_found"
     WORKER_NEEDS_CREDENTIAL = "worker.needs_credential"
@@ -993,6 +996,25 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "station names why, as spec, implementation, gate or tool. cause_on_close: a "
             "close has no cause. cost_without_possession: a cost is reported only by the "
             "worker whose possession the move or the release ends"
+        ),
+        MessageCode.TASK_ESCALATED: (
+            "This task is waiting for a person's decision ({reason}), and no agent moves "
+            "it or takes it until a person resolves it. Read its escalation "
+            "(task_escalations) and leave it"
+        ),
+        MessageCode.TASK_ESCALATION_INVALID: (
+            "This escalation cannot be written as asked ({reason}). proposal_missing: an "
+            "agent sending a task back to a person writes what it proposes the person "
+            "decide. proposal_not_asked: a proposal goes only on a move or a call that "
+            "escalates. reason_is_the_servers: rounds and budget are counted by the server; "
+            "an agent escalates for scope or spec. not_waiting: the task has no open "
+            "escalation. resolution_missing: a resolution says what the person decided. "
+            "budget_negative: a budget is zero or more"
+        ),
+        MessageCode.TASK_ESCALATION_PERSON_ONLY: (
+            "Only a person resolves an escalation or sets a task's budget: the escalation "
+            "is the decision the agents may not take, and a budget an agent could raise "
+            "would bound nothing"
         ),
         MessageCode.TASK_VERIFIER_PERSON_ONLY: (
             "A person is this task's verifier, and only a person removes or replaces "

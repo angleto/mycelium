@@ -122,6 +122,22 @@ bind_route(router, "POST", "/verifier", "tasks.set_verifier", name="set_task_ver
 # ``check_escape_rates``.
 bind_route(router, "GET", "/checks", "tasks.checks", name="task_checks")
 bind_route(router, "GET", "/escape-rates", "tasks.escape_rates", name="check_escape_rates")
+# A task returned to a person as a decision (docs/adr/0104): its state, an
+# agent's escalation, a person's resolution and budget, and a workflow's
+# threshold of send-backs. MCP tools of the same names.
+bind_route(router, "GET", "/escalations", "tasks.escalations", name="task_escalations")
+bind_route(router, "POST", "/escalate", "tasks.escalate", name="escalate_task")
+bind_route(
+    router, "POST", "/escalation/resolve", "tasks.resolve_escalation", name="resolve_escalation"
+)
+bind_route(router, "POST", "/budget", "tasks.set_budget", name="set_task_budget")
+bind_route(
+    router,
+    "POST",
+    "/escalation-threshold",
+    "tasks.set_escalation_threshold",
+    name="set_escalation_threshold",
+)
 # What happened on a client's or project's tasks in a window, the MCP tool
 # ``work_digest`` on the other side. Declared here, at import, so it is
 # registered before ``GET /{task_id}`` and is never read as a task id.

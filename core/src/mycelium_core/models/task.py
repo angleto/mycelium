@@ -11,6 +11,8 @@ from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
     Date,
     DateTime,
     ForeignKey,
@@ -74,6 +76,14 @@ class Necessity(enum.StrEnum):
 
 class Task(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base):
     __tablename__ = "tasks"
+    __table_args__ = (
+        CheckConstraint(
+            "(budget_tokens IS NULL OR budget_tokens >= 0) "
+            "AND (budget_credits IS NULL OR budget_credits >= 0) "
+            "AND (budget_seconds IS NULL OR budget_seconds >= 0)",
+            name="budget_not_negative",
+        ),
+    )
 
     title: Mapped[str] = mapped_column(String(300), nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -133,6 +143,14 @@ class Task(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base):
         nullable=True,
     )
     estimate_effort_h: Mapped[Decimal | None] = mapped_column(Numeric(8, 2), nullable=True)
+    # What the task's possessions may cost before it comes back to a person
+    # (migration 0062, ``escalations.after_spend``): model tokens and
+    # credits as their holders report them, and seconds held as the server
+    # measures them, summed over every lease of the task. NULL: no limit.
+    # Set by a person only (``tasks.set_budget``).
+    budget_tokens: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    budget_credits: Mapped[Decimal | None] = mapped_column(Numeric(14, 4), nullable=True)
+    budget_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
     parent_task_id: Mapped[uuid.UUID | None] = mapped_column(
         PG_UUID(as_uuid=True),
         ForeignKey("tasks.id", ondelete="SET NULL"),

@@ -242,13 +242,13 @@ async def test_mcp_writes_and_reads_the_record() -> None:
             expected_version=task["version"],
             state_id=states["todo"]["id"],
             worker_id=worker,
-            report={"cause": "spec", "sha": SHA},
+            report={"cause": "tool", "sha": SHA},
             cost={"tokens": 10},
         )
         rows = await tools_tasks.TOOLS["task_checks"](token="", org_id="", task_id=tid)
         rates = await tools_tasks.TOOLS["check_escape_rates"](token="", org_id="")
     assert [(x["outcome"], x["cause"], x["model"], x["cost_tokens"]) for x in rows] == [
-        ("todo", "spec", "model-c", 10)
+        ("todo", "tool", "model-c", 10)
     ]
     assert rates == []
 

@@ -37,6 +37,7 @@ from mycelium_core.services import annotations as _annotations
 from mycelium_core.services import audit, lifecycle, outbound_events, tag_assignment, text_patch
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import entity_revisions as _revisions
+from mycelium_core.services import escalations as _escalations
 from mycelium_core.services import identities as identities_svc
 from mycelium_core.services import task_search as _task_search
 from mycelium_core.services import verifications as _verifications
@@ -1550,6 +1551,8 @@ async def set_state(
         and (closes_work or not now_terminal)
     )
     caller = await caller_svc.current(session)
+    # A task waiting for a person's decision is not moved by a model.
+    await _escalations.assert_not_waiting(session, task_id=task_id)
     outcome = (
         _verifications.outcome_of(closes_work=closes_work, close_evidence=evidence)
         if ends_check
@@ -1658,6 +1661,43 @@ async def set_state(
         if outcome is not None and checked is not None
         else None
     )
+    escalation = (
+        await _escalations.after_check(
+            session,
+            org_id=org_id,
+            actor_id=actor_id,
+            task_id=task_id,
+            verification=verification,
+            proposal=checked.proposal if checked is not None else None,
+            worker_id=worker_id,
+        )
+        if verification is not None
+        else None
+    )
+    if old_state_id != state_id and (now_terminal or closes_work):
+        await _escalations.resolve_by_move(
+            session,
+            org_id=org_id,
+            actor_id=actor_id,
+            task_id=task_id,
+            into_state=(
+                await session.execute(
+                    select(WorkflowState.name).where(WorkflowState.id == state_id)
+                )
+            ).scalar_one(),
+        )
+    if ended is not None:
+        escalation = (
+            await _escalations.after_spend(
+                session,
+                org_id=org_id,
+                actor_id=actor_id,
+                task_id=task_id,
+                worker_id=worker_id,
+                ends_work=now_terminal or closes_work,
+            )
+            or escalation
+        )
     reopened = (
         await _verifications.mark_reopened(
             session, task_id=task_id, closed_round=round_before, by_identity_id=checker_identity_id
@@ -1684,6 +1724,7 @@ async def set_state(
             **({"check": check} if check is not None else {}),
             **({"verification_id": str(verification.id)} if verification is not None else {}),
             **({"reopens_verification_id": str(reopened)} if reopened is not None else {}),
+            **({"escalation_id": str(escalation.id)} if escalation is not None else {}),
         },
     )
     await _log_task_revision(

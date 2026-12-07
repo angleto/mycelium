@@ -160,7 +160,12 @@ _INSTRUCTIONS_BODY = (
     "request): then you leave the close to them. The move out of the station records "
     "your check: pass report (sha, the acceptance commands with exit codes, and a cause "
     "when you send it back: spec, implementation, gate or tool) and cost, and open your "
-    "worker with model and provider. "
+    "worker with model and provider. A task comes back to a PERSON as a decision, and "
+    "then no agent moves or takes it until a person resolves it: when its work has been "
+    "sent back as many times as its workflow allows, when a check blames the "
+    "specification (the move that does it carries a proposal in report), when its "
+    "budget is spent, or when you would cut, split or drop it, which you never do "
+    "yourself: escalate_task with your proposal. task_escalations says why a task waits. "
     "Your DURABLE, shareable memory lives here: write "
     "facts/decisions/an index with memory_write on channel 'agent'; durable PROCEDURES "
     "live as protected notes. Your EPHEMERAL working memory stays with you, the caller "
@@ -2099,6 +2104,11 @@ async def set_task_state(
     check could not run)}. Sending work back, ``cause`` is required.
     ``cost``: {tokens, credits} that your possession of the task, which
     this move ends, cost you; the time the server measures itself.
+
+    A send-back that returns the task to a person (the one that reaches its
+    workflow's threshold of send-backs, or one with cause spec) carries
+    ``report.proposal``: what you propose the person decide. A task waiting
+    for a person (task_escalations) is not moved by an agent.
     """
     async with _tenant(token, org_id) as (s, org, user):
         version = await tasks.set_state(
