@@ -5182,7 +5182,12 @@ async def email_to_task(
     message_id: str,
     project_tag_id: str | None = None,
 ) -> dict[str, Any]:
-    """Create a task from a message, with a source link."""
+    """Create a task from a message, with a source link.
+
+    A message becomes one task at most: calling again answers with the task
+    the first call made (the tags and project passed are not applied to it),
+    and a task in the trash is refused with ``email.task_in_trash`` -- restore
+    it instead."""
     async with _tenant(token, org_id) as (s, org, user):
         task_id = await email_svc.email_to_task(
             s,
@@ -5202,7 +5207,12 @@ async def email_to_note(
     tag_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     """Create a note from a message (WS-3), with a back-link. The account's
-    default tags are applied automatically; ``tag_ids`` adds more."""
+    default tags are applied automatically; ``tag_ids`` adds more.
+
+    A message becomes one note at most: calling again answers with the note
+    the first call made, as it is now (``tag_ids`` is not applied to it), and
+    a note in the trash is refused with ``email.note_in_trash`` -- restore it
+    instead."""
     async with _tenant(token, org_id) as (s, org, user):
         note_id = await email_svc.email_to_note(
             s,

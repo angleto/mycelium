@@ -1,0 +1,359 @@
+"""An email becomes at most one note and at most one task (task 638b8b73).
+
+``email_to_note`` and ``email_to_task`` used to create a fresh note (task)
+on every call and then overwrite the message's back-link with it: a second
+click, a retried request or an agent repeating a tool call left an orphan
+behind and repointed the email at the newest copy. Two concurrent calls
+did not duplicate, but the loser failed with a version conflict instead of
+being answered.
+
+The identity of what an email became is the message's own back-link
+column, and the database holds it two ways: the call locks the message row
+before reading the link, so a concurrent caller waits and is answered with
+the winner's id, and a trigger (migration 0070) refuses any UPDATE that
+moves a link from one target to another, whatever path writes it.
+
+The same shape, found by the inventory, in ``promote_note_to_task``: its
+refusal of a second promotion read ``promoted_at`` without a lock, so two
+concurrent promotions each made a task. The note is now locked, and a
+partial unique index holds one ``promoted_from`` link per note.
+
+Observed on 8d8d3452, before the correction (services reverted, trigger
+and index absent: 8 of the 14 email tests and both promotion tests
+failed): the sequential tests returned a second id
+(``assert second == first``); in the concurrent ones the second caller
+raised ``ConflictError`` ("Stale version write"); the trashed-target tests
+made a new note (task) instead of refusing; the trigger test found the
+overwrite accepted; the concurrent promotion was not refused and made a
+second task; and a second ``promoted_from`` link was accepted. The purge,
+other-workspace and failure-then-retry tests passed then too: they guard the
+correction against refusing more than it should.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import uuid
+from collections.abc import Awaitable, Callable
+
+import pytest
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.exc import DBAPIError, IntegrityError
+
+from mycelium_core.db import admin_session, tenant_session
+from mycelium_core.email_connector import FetchedMessage, OutgoingMessage
+from mycelium_core.errors import ConflictError, DomainError, NotFoundError
+from mycelium_core.i18n import MessageCode
+from mycelium_core.models.email import EmailMessage, EmailProvider
+from mycelium_core.models.note import Note, NoteKind
+from mycelium_core.models.note_link import NoteTaskLink
+from mycelium_core.models.task import Task
+from mycelium_core.services import email as svc
+from mycelium_core.services import note_links
+from mycelium_core.services import notes as notes_svc
+from mycelium_core.services import tasks as tasks_svc
+from mycelium_core.services.auth import signup
+
+KINDS = ("note", "task")
+
+
+class FakeConnector:
+    def __init__(self, messages: list[FetchedMessage]) -> None:
+        self.messages = messages
+
+    async def fetch(self, *, limit: int = 50) -> list[FetchedMessage]:
+        return self.messages[:limit]
+
+    async def send(self, message: OutgoingMessage) -> str:  # pragma: no cover - unused
+        return "<sent@mycelium>"
+
+
+def _fetched(subject: str) -> FetchedMessage:
+    pid = uuid.uuid4().hex
+    return FetchedMessage(
+        provider_message_id=pid,
+        from_addr="alice@example.test",
+        to_addrs=["me@example.test"],
+        received_at=dt.datetime(2026, 1, 12, 9, 0, tzinfo=dt.UTC),
+        thread_id=None,
+        message_id=f"<{pid}@example.test>",
+        subject=subject,
+        body_text=f"body of {subject}",
+    )
+
+
+async def _workspace() -> tuple[uuid.UUID, uuid.UUID]:
+    async with admin_session() as s:
+        a = await signup(
+            s,
+            email=f"{uuid.uuid4().hex[:10]}@example.test",
+            password="pw-strong-123",
+            org_name="EM",
+        )
+    return a.org_id, a.user_id
+
+
+async def _message(org: uuid.UUID, user: uuid.UUID, subject: str) -> uuid.UUID:
+    async with tenant_session(str(org), str(user)) as s:
+        acc = await svc.create_account(
+            s,
+            org_id=org,
+            actor_id=user,
+            provider=EmailProvider.imap_generic,
+            email_address=f"{uuid.uuid4().hex[:8]}@example.test",
+            secret="pw",
+            imap_host="imap.example.test",
+            smtp_host="smtp.example.test",
+        )
+        await svc.sync_account(
+            s,
+            org_id=org,
+            actor_id=user,
+            account_id=acc.id,
+            connector=FakeConnector([_fetched(subject)]),
+        )
+        return (
+            await s.execute(select(EmailMessage.id).where(EmailMessage.subject == subject))
+        ).scalar_one()
+
+
+def _derive(kind: str) -> Callable[..., Awaitable[uuid.UUID]]:
+    return svc.email_to_note if kind == "note" else svc.email_to_task
+
+
+async def _call(kind: str, org: uuid.UUID, user: uuid.UUID, mid: uuid.UUID) -> uuid.UUID:
+    async with tenant_session(str(org), str(user)) as s:
+        return await _derive(kind)(s, org_id=org, actor_id=user, message_id=mid)
+
+
+async def _link(org: uuid.UUID, user: uuid.UUID, mid: uuid.UUID, kind: str) -> uuid.UUID | None:
+    col = EmailMessage.linked_note_id if kind == "note" else EmailMessage.linked_task_id
+    async with tenant_session(str(org), str(user)) as s:
+        return (await s.execute(select(col).where(EmailMessage.id == mid))).scalar_one()
+
+
+async def _count(org: uuid.UUID, user: uuid.UUID, kind: str, title: str) -> int:
+    model = Note if kind == "note" else Task
+    async with tenant_session(str(org), str(user)) as s:
+        return int(
+            (
+                await s.execute(select(func.count()).select_from(model).where(model.title == title))
+            ).scalar_one()
+        )
+
+
+def _subject() -> str:
+    return f"Contract {uuid.uuid4().hex[:8]}"
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_a_repeated_call_answers_with_the_first_target(kind: str) -> None:
+    org, user = await _workspace()
+    subject = _subject()
+    mid = await _message(org, user, subject)
+
+    first = await _call(kind, org, user, mid)
+    second = await _call(kind, org, user, mid)
+
+    assert second == first
+    assert await _link(org, user, mid, kind) == first
+    assert await _count(org, user, kind, subject) == 1
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_a_concurrent_call_waits_and_is_answered_with_the_winner(kind: str) -> None:
+    org, user = await _workspace()
+    subject = _subject()
+    mid = await _message(org, user, subject)
+
+    async with tenant_session(str(org), str(user)) as s:
+        winner = await _derive(kind)(s, org_id=org, actor_id=user, message_id=mid)
+        # The second caller starts while the first transaction is still
+        # open: it has to wait for it, not race it.
+        loser = asyncio.create_task(_call(kind, org, user, mid))
+        await asyncio.sleep(0.5)
+        assert not loser.done(), "the second call did not wait for the first"
+    assert await loser == winner
+    assert await _link(org, user, mid, kind) == winner
+    assert await _count(org, user, kind, subject) == 1
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_a_failure_after_the_call_leaves_nothing_and_the_retry_creates_one(
+    kind: str,
+) -> None:
+    org, user = await _workspace()
+    subject = _subject()
+    mid = await _message(org, user, subject)
+
+    class _Boom(Exception):
+        pass
+
+    with pytest.raises(_Boom):
+        async with tenant_session(str(org), str(user)) as s:
+            await _derive(kind)(s, org_id=org, actor_id=user, message_id=mid)
+            raise _Boom
+
+    assert await _link(org, user, mid, kind) is None
+    assert await _count(org, user, kind, subject) == 0
+    created = await _call(kind, org, user, mid)
+    assert await _link(org, user, mid, kind) == created
+    assert await _count(org, user, kind, subject) == 1
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_a_trashed_target_is_refused_and_a_restored_one_answered(kind: str) -> None:
+    org, user = await _workspace()
+    subject = _subject()
+    mid = await _message(org, user, subject)
+    first = await _call(kind, org, user, mid)
+
+    async with tenant_session(str(org), str(user)) as s:
+        if kind == "note":
+            v = (await s.execute(select(Note.version).where(Note.id == first))).scalar_one()
+            await notes_svc.soft_delete_note(
+                s, org_id=org, actor_id=user, note_id=first, expected_version=int(v)
+            )
+        else:
+            v = (await s.execute(select(Task.version).where(Task.id == first))).scalar_one()
+            await tasks_svc.soft_delete_task(
+                s, org_id=org, actor_id=user, task_id=first, expected_version=int(v)
+            )
+
+    with pytest.raises(ConflictError) as exc:
+        await _call(kind, org, user, mid)
+    expected = (
+        MessageCode.EMAIL_NOTE_IN_TRASH if kind == "note" else MessageCode.EMAIL_TASK_IN_TRASH
+    )
+    assert exc.value.code == expected
+    assert await _count(org, user, kind, subject) == 1
+
+    async with tenant_session(str(org), str(user)) as s:
+        if kind == "note":
+            v = (await s.execute(select(Note.version).where(Note.id == first))).scalar_one()
+            await notes_svc.restore_note(
+                s, org_id=org, actor_id=user, note_id=first, expected_version=int(v)
+            )
+        else:
+            v = (await s.execute(select(Task.version).where(Task.id == first))).scalar_one()
+            await tasks_svc.restore_task(
+                s, org_id=org, actor_id=user, task_id=first, expected_version=int(v)
+            )
+    assert await _call(kind, org, user, mid) == first
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_a_purged_target_frees_the_email_for_a_new_one(kind: str) -> None:
+    org, user = await _workspace()
+    subject = _subject()
+    mid = await _message(org, user, subject)
+    first = await _call(kind, org, user, mid)
+
+    # The bin's purge is a hard DELETE; the back-link's ON DELETE SET NULL
+    # is what tells a later call that nothing is left to answer with.
+    async with tenant_session(str(org), str(user)) as s:
+        model = Note if kind == "note" else Task
+        gone = await s.execute(delete(model).where(model.id == first))
+        assert gone.rowcount == 1
+    assert await _link(org, user, mid, kind) is None
+
+    again = await _call(kind, org, user, mid)
+    assert again != first
+    assert await _link(org, user, mid, kind) == again
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_another_workspace_neither_sees_the_email_nor_its_target(kind: str) -> None:
+    org, user = await _workspace()
+    other_org, other_user = await _workspace()
+    subject = _subject()
+    mid = await _message(org, user, subject)
+    first = await _call(kind, org, user, mid)
+
+    with pytest.raises(NotFoundError):
+        await _call(kind, other_org, other_user, mid)
+    assert await _count(other_org, other_user, kind, subject) == 0
+    assert await _link(org, user, mid, kind) == first
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_the_database_refuses_to_move_a_link_to_another_target(kind: str) -> None:
+    """The trigger, reached without the service: a path written later that
+    skips the lock still cannot repoint the email. Clearing a link (the
+    purge's SET NULL) and setting one on a free email stay allowed."""
+    org, user = await _workspace()
+    mid = await _message(org, user, _subject())
+    first = await _call(kind, org, user, mid)
+    other = await _call(kind, org, user, await _message(org, user, _subject()))
+    col = "linked_note_id" if kind == "note" else "linked_task_id"
+
+    with pytest.raises(DBAPIError, match="email_messages"):
+        async with tenant_session(str(org), str(user)) as s:
+            await s.execute(update(EmailMessage).where(EmailMessage.id == mid).values({col: other}))
+    assert await _link(org, user, mid, kind) == first
+
+    async with tenant_session(str(org), str(user)) as s:
+        await s.execute(update(EmailMessage).where(EmailMessage.id == mid).values({col: None}))
+        await s.execute(update(EmailMessage).where(EmailMessage.id == mid).values({col: first}))
+        # Writing the same value is not a move.
+        await s.execute(
+            update(EmailMessage)
+            .where(EmailMessage.id == mid)
+            .values({col: getattr(EmailMessage, col)})
+        )
+    assert await _link(org, user, mid, kind) == first
+
+
+async def test_two_concurrent_promotions_of_a_note_make_one_task() -> None:
+    """The same defect found by the inventory, in ``promote_note_to_task``:
+    a repeated promotion was refused only once the first had committed, so
+    two concurrent ones each made a task and a ``promoted_from`` link. The
+    second now waits for the first and gets the refusal a later call gets."""
+    org, user = await _workspace()
+    async with tenant_session(str(org), str(user)) as s:
+        note = await notes_svc.create_note(
+            s, org_id=org, actor_id=user, kind=NoteKind.text, title="seed", text="grow me"
+        )
+        nid = note.id
+
+    async def _promote() -> uuid.UUID:
+        async with tenant_session(str(org), str(user)) as s:
+            task, _ = await note_links.promote_note_to_task(
+                s, org_id=org, actor_id=user, note_id=nid
+            )
+            return task.id
+
+    async with tenant_session(str(org), str(user)) as s:
+        await note_links.promote_note_to_task(s, org_id=org, actor_id=user, note_id=nid)
+        loser = asyncio.create_task(_promote())
+        await asyncio.sleep(0.5)
+    with pytest.raises(DomainError) as exc:
+        await loser
+    assert exc.value.code == MessageCode.NOTE_PROMOTED_READONLY
+    async with tenant_session(str(org), str(user)) as s:
+        links = (
+            await s.execute(
+                select(func.count())
+                .select_from(NoteTaskLink)
+                .where(NoteTaskLink.note_id == nid, NoteTaskLink.kind == "promoted_from")
+            )
+        ).scalar_one()
+    assert links == 1
+
+
+async def test_the_database_holds_one_promotion_per_note() -> None:
+    """The partial unique index (migration 0070), reached without the
+    service: a second ``promoted_from`` link of one note is refused."""
+    org, user = await _workspace()
+    async with tenant_session(str(org), str(user)) as s:
+        note = await notes_svc.create_note(
+            s, org_id=org, actor_id=user, kind=NoteKind.text, title="seed", text="grow me"
+        )
+        nid = note.id
+        await note_links.promote_note_to_task(s, org_id=org, actor_id=user, note_id=nid)
+    with pytest.raises(IntegrityError, match="uq_note_task_link_one_promotion"):
+        async with tenant_session(str(org), str(user)) as s:
+            other = await tasks_svc.create_task(s, org_id=org, actor_id=user, title="second")
+            s.add(NoteTaskLink(org_id=org, note_id=nid, task_id=other.id, kind="promoted_from"))
+            await s.flush()

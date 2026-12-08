@@ -25,10 +25,12 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     String,
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -120,7 +122,16 @@ class NoteNoteLink(UUIDPKMixin, OrgScopedMixin, Base):
 
 class NoteTaskLink(UUIDPKMixin, OrgScopedMixin, Base):
     __tablename__ = "note_task_link"
-    __table_args__ = (UniqueConstraint("note_id", "task_id", "kind", name="uq_note_task_link"),)
+    __table_args__ = (
+        UniqueConstraint("note_id", "task_id", "kind", name="uq_note_task_link"),
+        # A note is promoted into one task at most (migration 0070).
+        Index(
+            "uq_note_task_link_one_promotion",
+            "note_id",
+            unique=True,
+            postgresql_where=text("kind = 'promoted_from'"),
+        ),
+    )
 
     note_id: Mapped[uuid.UUID] = mapped_column(
         PG_UUID(as_uuid=True),

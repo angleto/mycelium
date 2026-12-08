@@ -28,7 +28,7 @@ from mycelium_core.email_connector import (
     OutgoingMessage,
     connector_for,
 )
-from mycelium_core.errors import DomainError, NotFoundError
+from mycelium_core.errors import ConflictError, DomainError, NotFoundError
 from mycelium_core.google_api import GoogleApiClient, google_api_client
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.email import (
@@ -41,8 +41,9 @@ from mycelium_core.models.email import (
 )
 from mycelium_core.models.membership import Role
 from mycelium_core.models.memory_blob import BlobSource
-from mycelium_core.models.note import NoteKind
+from mycelium_core.models.note import Note, NoteKind
 from mycelium_core.models.tag import Tag, TagKind
+from mycelium_core.models.task import Task
 from mycelium_core.services import audit, tag_assignment
 from mycelium_core.services import memory as memory_svc
 from mycelium_core.services import notes as notes_svc
@@ -667,6 +668,43 @@ async def get_thread_for_message(
     return await get_thread(session, org_id=org_id, thread_id=msg.thread_id)
 
 
+async def _lock_message(session: AsyncSession, *, message_id: uuid.UUID) -> EmailMessage:
+    """The message, locked until the transaction ends.
+
+    The lock is what makes "read the link, create only if it is empty"
+    one step: a concurrent call for the same message waits here and then
+    reads the link the first call wrote, instead of creating a second
+    target and failing on the version. ``populate_existing`` because a
+    message already in the session would otherwise keep the link it was
+    loaded with. The trigger of migration 0070 holds the same rule for a
+    writer that skips this.
+    """
+    m = (
+        await session.execute(
+            select(EmailMessage)
+            .where(EmailMessage.id == message_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if m is None:
+        raise NotFoundError(MessageCode.EMAIL_MESSAGE_NOT_FOUND)
+    return m
+
+
+async def _refuse_trashed(
+    session: AsyncSession, model: type[Note] | type[Task], target_id: uuid.UUID
+) -> None:
+    deleted_at = (
+        await session.execute(select(model.deleted_at).where(model.id == target_id))
+    ).scalar_one_or_none()
+    if deleted_at is None:
+        return
+    if model is Note:
+        raise ConflictError(MessageCode.EMAIL_NOTE_IN_TRASH, note_id=str(target_id))
+    raise ConflictError(MessageCode.EMAIL_TASK_IN_TRASH, task_id=str(target_id))
+
+
 async def email_to_task(
     session: AsyncSession,
     *,
@@ -685,9 +723,15 @@ async def email_to_task(
     mailbox's client + project, and a caller naming a second project (or
     a client the project contradicts) is refused with a stable code
     instead of landing on whichever tag the junction happened to yield.
+
+    A message becomes one task at most, exactly as it becomes one note at
+    most: see :func:`email_to_note` for the rule and its reasons.
     """
     await require_role(session, org_id, actor_id, Role.member)
-    msg = await get_message(session, org_id=org_id, message_id=message_id)
+    msg = await _lock_message(session, message_id=message_id)
+    if msg.linked_task_id is not None:
+        await _refuse_trashed(session, Task, msg.linked_task_id)
+        return msg.linked_task_id
     structural = await tag_assignment.resolve_structural(
         session,
         org_id=org_id,
@@ -746,9 +790,30 @@ async def email_to_note(
     client) and then have the mailbox's real client attached on top,
     which GUARANTEED two client tags on every note from a client-bound
     mailbox; the pair below is now the note's whole structural state.
+
+    A message becomes one note at most (task 638b8b73). A repeated call
+    answers with the note the first one made, unchanged: the tags it passes
+    are not applied (tagging an existing note is the note's own operation),
+    and the note is not rewritten from the email. The email row never
+    changes after sync, so a difference between the two can only be an
+    edit somebody made to the note, which is theirs to keep. A note in the
+    trash is refused with ``EMAIL_NOTE_IN_TRASH`` rather than answered or
+    replaced: its id would read as absent, and a second note would become a
+    duplicate the moment the first is restored. A purged note leaves the
+    link NULL (``ON DELETE SET NULL``), and the next call makes a new one.
+
+    The identity is the message row, (account, provider message id), not
+    the RFC ``Message-ID`` header: that header is optional and written by
+    the sender, so keying on it would let a crafted email answer with the
+    note of another. The cost is stated rather than hidden: the same email
+    in two mailboxes of one workspace, or synced again after its account was
+    deleted and re-added, is two messages and may become two notes.
     """
     await require_role(session, org_id, actor_id, Role.member)
-    msg = await get_message(session, org_id=org_id, message_id=message_id)
+    msg = await _lock_message(session, message_id=message_id)
+    if msg.linked_note_id is not None:
+        await _refuse_trashed(session, Note, msg.linked_note_id)
+        return msg.linked_note_id
     structural = await tag_assignment.resolve_structural(
         session,
         org_id=org_id,

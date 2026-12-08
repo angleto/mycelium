@@ -1,0 +1,111 @@
+"""What an email or a note became is written once (task 638b8b73).
+
+``email_messages_link_written_once()`` and ``trg_email_messages_link_written_once``
+    ``email_messages.linked_note_id`` and ``linked_task_id`` say which note
+    and which task the message was turned into. ``email_to_note`` and
+    ``email_to_task`` used to create a fresh target on every call and
+    overwrite the link with it, leaving the earlier one orphaned. The
+    service now locks the message and answers with the target it already
+    has; this trigger is what holds the same line for a path that does not:
+    a link may be set on a message that has none, and cleared (the
+    ``ON DELETE SET NULL`` of a purged target), but never moved from one
+    target to another. Because the target is created in the same
+    transaction that writes the link, the refused UPDATE rolls the would-be
+    duplicate back with it.
+
+``uq_note_task_link_one_promotion``
+    A note is promoted into one task at most: ``promote_note_to_task``
+    marks the note read-only and ``promoted_task_id_for_note`` reads the
+    link with ``scalar_one_or_none``. The refusal of a second promotion was
+    a read of ``notes.promoted_at`` taken before any lock, so two concurrent
+    promotions both passed it and each made a task. The service now locks
+    the note; the partial unique index is the database's own statement of
+    the rule.
+
+    The index is built plainly rather than CONCURRENTLY: it covers only the
+    ``promoted_from`` rows and takes the lock an ordinary build takes. If a
+    note already carries two promotions the build would fail on a
+    constraint name; the check before it fails instead with the count and
+    the query that lists them, because which of the two tasks is the
+    promotion is a person's decision, not a migration's.
+
+What this does NOT cover: a writer that clears a link and sets another in
+two statements (the trigger sees two allowed moves; only the service's
+lock and its reading of the link keep that from happening), and a note made
+from an email by any path other than these two calls (``create_note`` with
+the email's text pasted in is a new note, as it should be).
+
+Revision ID: 0070
+Revises: 0063
+Create Date: 2026-12-08
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+
+import sqlalchemy as sa
+from alembic import op
+
+revision: str = "0070"
+down_revision: str | None = "0063"
+branch_labels: str | Sequence[str] | None = None
+depends_on: str | Sequence[str] | None = None
+
+_LINK_WRITTEN_ONCE = """
+CREATE FUNCTION email_messages_link_written_once() RETURNS trigger
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
+BEGIN
+    IF OLD.linked_note_id IS NOT NULL AND NEW.linked_note_id IS NOT NULL
+       AND NEW.linked_note_id <> OLD.linked_note_id THEN
+        RAISE EXCEPTION 'email_messages.linked_note_id is written once: % already became note %',
+            OLD.id, OLD.linked_note_id
+            USING ERRCODE = 'check_violation';
+    END IF;
+    IF OLD.linked_task_id IS NOT NULL AND NEW.linked_task_id IS NOT NULL
+       AND NEW.linked_task_id <> OLD.linked_task_id THEN
+        RAISE EXCEPTION 'email_messages.linked_task_id is written once: % already became task %',
+            OLD.id, OLD.linked_task_id
+            USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+END
+$fn$
+"""
+
+_DUPLICATED_NOTES = (
+    "SELECT note_id FROM note_task_link WHERE kind = 'promoted_from' "
+    "GROUP BY note_id HAVING count(*) > 1"
+)
+
+
+def upgrade() -> None:
+    op.execute("SET LOCAL lock_timeout = '10s'")
+    op.execute(_LINK_WRITTEN_ONCE)
+    op.execute(
+        "CREATE TRIGGER trg_email_messages_link_written_once "
+        "BEFORE UPDATE OF linked_note_id, linked_task_id ON email_messages "
+        "FOR EACH ROW EXECUTE FUNCTION email_messages_link_written_once()"
+    )
+    duplicated = op.get_bind().execute(sa.text(_DUPLICATED_NOTES)).scalars().all()
+    if duplicated:
+        raise RuntimeError(
+            f"{len(duplicated)} note(s) carry more than one 'promoted_from' link, so "
+            "uq_note_task_link_one_promotion cannot be built. Which task is the promotion "
+            f"is a person's call: list the notes with `{_DUPLICATED_NOTES}`, keep one link "
+            "per note, and run the migration again"
+        )
+    op.create_index(
+        "uq_note_task_link_one_promotion",
+        "note_task_link",
+        ["note_id"],
+        unique=True,
+        postgresql_where=sa.text("kind = 'promoted_from'"),
+    )
+
+
+def downgrade() -> None:
+    op.execute("SET LOCAL lock_timeout = '10s'")
+    op.drop_index("uq_note_task_link_one_promotion", table_name="note_task_link")
+    op.execute("DROP TRIGGER trg_email_messages_link_written_once ON email_messages")
+    op.execute("DROP FUNCTION email_messages_link_written_once()")
