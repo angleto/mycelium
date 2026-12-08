@@ -223,6 +223,12 @@ class EmailResponderJob(UUIDPKMixin, OrgScopedMixin, TimestampMixin, Base):
     )
     status: Mapped[str] = mapped_column(String(16), nullable=False, server_default="pending")
     draft_reply: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # When the membership of ``user_id`` in the job's workspace ended: from
+    # then the draft is deleted content, purged after the retention window
+    # (docs/adr/0106). NULL while they are a member.
+    membership_ended_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     origin_model_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     sent_id: Mapped[str | None] = mapped_column(String(998), nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)

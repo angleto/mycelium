@@ -104,6 +104,13 @@ takes from the conversation the turns of a job that goes, so a workspace
 deleted takes its turns too. The worker purges what is deleted after the
 retention window (docs/adr/0106).
 
+``telegram_assistant_jobs.membership_ended_at`` and
+``email_responder_jobs.membership_ended_at``: when the membership of the
+job's user in the job's workspace ended, which makes the reply and the
+draft deleted content; a membership made again clears it. A trigger on
+``memberships`` keeps them; the backfill marks the jobs of users who are no
+longer members as ended now.
+
 ``notifications.subject_task_id``: the task a notification's text quotes
 (a coordination offer, claim, decline or handoff), which dispatch does not
 read, unlike ``task_id``; backfilled from ``dedupe_key``. The erasure deletes
@@ -255,6 +262,23 @@ def upgrade() -> None:
         " FOR EACH ROW EXECUTE FUNCTION telegram_binding_changed()"
     )
     op.execute(_JOB_GONE)
+    for table in ("telegram_assistant_jobs", "email_responder_jobs"):
+        op.add_column(
+            table, sa.Column("membership_ended_at", sa.DateTime(timezone=True), nullable=True)
+        )
+        op.create_index(
+            f"ix_{table}_membership_ended_at",
+            table,
+            ["membership_ended_at"],
+            postgresql_where=sa.text("membership_ended_at IS NOT NULL"),
+        )
+    op.execute(_BACKFILL_MEMBERSHIPS)
+    op.execute(_MEMBERSHIP_CHANGED)
+    op.execute(
+        "CREATE TRIGGER trg_memberships_outputs_follow"
+        " AFTER INSERT OR DELETE ON memberships"
+        " FOR EACH ROW EXECUTE FUNCTION membership_outputs_follow()"
+    )
     op.execute(
         "CREATE TRIGGER trg_telegram_assistant_jobs_take_their_turns"
         " AFTER DELETE ON telegram_assistant_jobs"
@@ -792,10 +816,53 @@ $$
 """
 
 
+# What a member wrote through the assistant and the email responder in a
+# workspace is theirs there: a membership that ends makes it deleted content,
+# one made again valid again. The jobs of users who are no longer members
+# ended before this revision, at a moment nobody recorded: from now.
+_BACKFILL_MEMBERSHIPS = """
+UPDATE telegram_assistant_jobs j SET membership_ended_at = now()
+WHERE NOT EXISTS (
+  SELECT 1 FROM memberships m WHERE m.org_id = j.org_id AND m.user_id = j.user_id
+);
+UPDATE email_responder_jobs j SET membership_ended_at = now()
+WHERE NOT EXISTS (
+  SELECT 1 FROM memberships m WHERE m.org_id = j.org_id AND m.user_id = j.user_id
+);
+"""
+
+_MEMBERSHIP_CHANGED = """
+CREATE FUNCTION membership_outputs_follow() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    UPDATE telegram_assistant_jobs SET membership_ended_at = now()
+     WHERE org_id = OLD.org_id AND user_id = OLD.user_id AND membership_ended_at IS NULL;
+    UPDATE email_responder_jobs SET membership_ended_at = now()
+     WHERE org_id = OLD.org_id AND user_id = OLD.user_id AND membership_ended_at IS NULL;
+  ELSE
+    UPDATE telegram_assistant_jobs SET membership_ended_at = NULL
+     WHERE org_id = NEW.org_id AND user_id = NEW.user_id AND membership_ended_at IS NOT NULL;
+    UPDATE email_responder_jobs SET membership_ended_at = NULL
+     WHERE org_id = NEW.org_id AND user_id = NEW.user_id AND membership_ended_at IS NOT NULL;
+  END IF;
+  RETURN NULL;
+END;
+$$
+"""
+
+
 def downgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '10s'")
     op.drop_index("ix_notifications_subject_task_id", table_name="notifications")
     op.drop_column("notifications", "subject_task_id")
+    op.execute("DROP TRIGGER trg_memberships_outputs_follow ON memberships")
+    op.execute("DROP FUNCTION membership_outputs_follow()")
+    for table in ("telegram_assistant_jobs", "email_responder_jobs"):
+        op.drop_index(f"ix_{table}_membership_ended_at", table_name=table)
+        op.drop_column(table, "membership_ended_at")
     op.execute(
         "DROP TRIGGER trg_telegram_assistant_jobs_take_their_turns ON telegram_assistant_jobs"
     )

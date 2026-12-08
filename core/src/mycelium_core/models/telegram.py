@@ -196,6 +196,11 @@ class TelegramAssistantJob(UUIDPKMixin, OrgScopedMixin, TimestampMixin, Base):
     unbound_at: Mapped[datetime.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # When the user's membership of the job's workspace ended: from then the
+    # reply is deleted content, likewise purged (docs/adr/0106).
+    membership_ended_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     started_at: Mapped[datetime.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )

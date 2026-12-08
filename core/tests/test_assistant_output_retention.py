@@ -24,10 +24,12 @@ from test_note_erasure_derivatives import _org, owner  # type: ignore[import-not
 
 from mycelium_core.db import tenant_session
 from mycelium_core.models.email import EmailMessage, EmailProvider, EmailResponderJob
+from mycelium_core.models.membership import Membership, Role
 from mycelium_core.models.telegram import TelegramAssistantJob
 from mycelium_core.services import assistant as assistant_svc
 from mycelium_core.services import auth, retention, telegram_link
 from mycelium_core.services import email as email_svc
+from mycelium_core.services import memberships as memberships_svc
 
 _ = owner  # fixture
 
@@ -321,3 +323,86 @@ async def test_a_deleted_user_leaves_nothing_of_theirs(db: sa.Engine) -> None:
             ).first()
             is None
         )
+
+
+# --- a membership that ends -------------------------------------------------
+
+
+async def _joined(org: uuid.UUID, owner_id: uuid.UUID, member: uuid.UUID) -> None:
+    async with tenant_session(str(org), str(owner_id)) as s:
+        s.add(Membership(org_id=org, user_id=member, role=Role.member))
+        await s.flush()
+
+
+async def _member_with_outputs(
+    db: sa.Engine,
+) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID, uuid.UUID, str, str, list[tuple[str, uuid.UUID]]]:
+    """A workspace, a member of it who also has a workspace of their own, and
+    in each a reply (with its turns) and a draft of the member's: the
+    marker ``w`` in the shared workspace, ``h`` in the member's own."""
+    org, owner_id = await _org()
+    home, member = await _org()
+    await _joined(org, owner_id, member)
+    chat = _chat()
+    _link(db, member, chat)
+    w, h = uuid.uuid4().hex, uuid.uuid4().hex
+    jobs = [
+        ("telegram_assistant_jobs", await _reply(org, member, chat, w)),
+        ("email_responder_jobs", await _draft(org, member, "drafted", w)),
+    ]
+    await _reply(home, member, chat, h)
+    await _draft(home, member, "drafted", h)
+    assert len(_found(db, w)) == 4 and len(_found(db, h)) == 4
+    return org, owner_id, home, member, w, h, jobs
+
+
+async def _remove(org: uuid.UUID, owner_id: uuid.UUID, member: uuid.UUID) -> None:
+    async with tenant_session(str(org), str(owner_id)) as s:
+        await memberships_svc.remove_member(s, org_id=org, actor_id=owner_id, target_user_id=member)
+
+
+def _age_jobs(db: sa.Engine, member: uuid.UUID, by: dt.timedelta) -> None:
+    """Every job of the member, in every workspace, as if the time passed:
+    a job the trigger marked where it should not is purged too."""
+    with db.begin() as c:
+        for table in ("telegram_assistant_jobs", "email_responder_jobs"):
+            c.execute(
+                text(
+                    f"UPDATE {table} SET membership_ended_at = membership_ended_at - :by"  # noqa: S608
+                    " WHERE user_id = :u"
+                ),
+                {"by": by, "u": member},
+            )
+
+
+async def test_a_removed_members_replies_and_drafts_go_90_days_after_the_removal(
+    db: sa.Engine,
+) -> None:
+    """A member removed from a workspace: their replies (with their turns)
+    and their drafts there are deleted content, kept 90 days from the
+    removal, then purged. What they wrote in their own workspace stays."""
+    org, owner_id, home, member, w, h, _jobs = await _member_with_outputs(db)
+    await _remove(org, owner_id, member)
+    await _purge(org, owner_id)
+    assert len(_found(db, w)) == 4, "purged before 90 days"
+    _age_jobs(db, member, _YOUNG)
+    await _purge(org, owner_id)
+    assert len(_found(db, w)) == 4, "purged before 90 days"
+    _age_jobs(db, member, _OLD - _YOUNG)
+    await _purge(org, owner_id)
+    await _purge(home, member)
+    assert _found(db, w) == []
+    assert len(_found(db, h)) == 4, "the member's own workspace was touched"
+
+
+async def test_a_member_who_joins_again_finds_their_replies_and_drafts_valid(
+    db: sa.Engine,
+) -> None:
+    org, owner_id, _home, member, w, _h, jobs = await _member_with_outputs(db)
+    await _remove(org, owner_id, member)
+    await _joined(org, owner_id, member)
+    _age_jobs(db, member, _OLD)
+    for table, job in jobs:
+        _age(db, table, job, "created_at", _OLD)
+    await _purge(org, owner_id)
+    assert len(_found(db, w)) == 4
