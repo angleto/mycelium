@@ -20,6 +20,7 @@ from mycelium_worker import (
     fuel_retention,
     garden,
     main,
+    memory_access,
     oauth_sweep,
     reminders,
     source_sync,
@@ -77,6 +78,9 @@ def test_always_on_jobs_present_regardless_of_garden(monkeypatch: pytest.MonkeyP
         # docs/adr/0097: a pull connector and its "Sync now" are served by
         # this loop alone; without it a request waits forever, quietly.
         source_sync.run_forever,
+        # docs/adr/0110: searches only append accesses; this fold is what
+        # moves them into the blob counters, and the queue grows without it.
+        memory_access.run_forever,
     )
     for enabled in (False, True):
         jobs = _jobs_with(garden_loop_enabled=enabled, monkeypatch=monkeypatch)

@@ -124,6 +124,7 @@ from mycelium_core.models.link_proposal import LinkProposal, LinkProposalExposur
 from mycelium_core.models.mcp_connection import McpConnection, McpConnectionStatus
 from mycelium_core.models.membership import Membership, Role
 from mycelium_core.models.memory_blob import BlobSource, MemoryBlob, Tier
+from mycelium_core.models.memory_blob_access import MemoryBlobAccess
 from mycelium_core.models.note import (
     Note,
     NoteKind,
@@ -330,6 +331,7 @@ __all__ = [
     "McpConnectionStatus",
     "Membership",
     "MemoryBlob",
+    "MemoryBlobAccess",
     "Necessity",
     "Note",
     "NoteCoactivity",

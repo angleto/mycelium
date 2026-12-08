@@ -31,6 +31,7 @@ from mycelium_worker import (
     fuel_retention,
     garden,
     google_calendar,
+    memory_access,
     note_search_backfill,
     oauth_sweep,
     payment_connectors,
@@ -70,6 +71,8 @@ def _enabled_jobs() -> list[Callable[[], Awaitable[None]]]:
        windows -- hygiene, so NOT gated on the garden loop);
      - written-reference drift repair (ADR-0073: re-projects bodies whose
        projection does not match the text; no model, so NOT gated either);
+     - access-counter fold (ADR-0110: moves the accesses searches recorded
+       into the blob counters; no model, NOT gated);
      - embedding backfill (both tiers, per-org hosted via resolver);
      - pull connectors (docs/adr/0097): reads the external sources people
        connected, when due or asked (no-op without a pull connector).
@@ -97,6 +100,7 @@ def _enabled_jobs() -> list[Callable[[], Awaitable[None]]]:
         revisions_summary.run_forever,
         fuel_retention.run_forever,
         body_references.run_forever,
+        memory_access.run_forever,
         embedding_migration.run_forever,
         source_sync.run_forever,
         # One-shot, not gated on webhooks_enabled (ADR-0090).

@@ -39,7 +39,7 @@ from mycelium_core.models.membership import Role
 from mycelium_core.models.memory_blob import BlobSource, MemoryBlob, MemoryBlobTag
 from mycelium_core.models.tag import Tag, TagKind
 from mycelium_core.models.task_tag import TaskTag
-from mycelium_core.services import audit, billing, taxonomy
+from mycelium_core.services import audit, billing, memory_access, taxonomy
 from mycelium_core.services.chunker import Chunker
 from mycelium_core.services.rbac import require_role
 from mycelium_core.services.retrieval.stages.rerank import RerankOutcome
@@ -1281,8 +1281,19 @@ async def recompute_tier(
     Never deletes: a rare blob is demoted to cold, still queryable
     (ADR-0016 invariant)."""
     ref = now or dt.datetime.now(tz=dt.UTC)
+    # The decay decides on the access counters, so they are made exact first:
+    # the accesses searches recorded since the last fold move into the rows
+    # (docs/adr/0110). The fold writes with SQL, so the select re-reads the
+    # rows rather than trusting objects already in the session.
+    await memory_access.fold_all(session, org_id=org_id)
     blobs = list(
-        (await session.execute(select(MemoryBlob).where(MemoryBlob.org_id == org_id)))
+        (
+            await session.execute(
+                select(MemoryBlob)
+                .where(MemoryBlob.org_id == org_id)
+                .execution_options(populate_existing=True)
+            )
+        )
         .scalars()
         .all()
     )

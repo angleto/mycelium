@@ -29,6 +29,7 @@ from mycelium_core.embedder import embedder_available
 from mycelium_core.models.memory_blob import MemoryBlob
 from mycelium_core.models.tag import Tag
 from mycelium_core.services import memory as svc
+from mycelium_core.services import memory_access
 
 router = APIRouter(prefix="/memory", tags=["memory"])
 
@@ -42,12 +43,15 @@ _RECALL_SNIPPET_CHARS = 500
 
 def _blob_out(
     b: MemoryBlob,
+    access_count: int,
     tags: list[Tag] | None = None,
     snippet_chars: int | None = None,
 ) -> MemoryBlobOut:
     """Project a memory blob; ``snippet_chars`` caps ``text``, None means
     whole. A cut body SAYS it was cut (``text_truncated`` + ``text_chars``)
-    so a reader never mistakes a snippet for a memory that ends there."""
+    so a reader never mistakes a snippet for a memory that ends there.
+    ``access_count`` is the exact one (``memory_access.access_counts``): the
+    column alone lags the accesses not yet folded."""
     text = b.text or ""
     truncated = snippet_chars is not None and len(text) > snippet_chars
     return MemoryBlobOut(
@@ -61,7 +65,7 @@ def _blob_out(
         summary=b.summary,
         model_id=b.model_id,
         dim=b.dim,
-        access_count=b.access_count,
+        access_count=access_count,
         cluster_id=b.cluster_id,
         created_by=b.created_by,
         origin_model_id=b.origin_model_id,
@@ -89,7 +93,8 @@ async def write_blob(
         channel_key=body.channel_key,
     )
     tagmap = await svc.tags_by_blob(ctx.session, blob_ids=[blob.id])
-    return _blob_out(blob, tagmap.get(blob.id))
+    counts = await memory_access.access_counts(ctx.session, org_id=ctx.org_id, blobs=[blob])
+    return _blob_out(blob, counts[blob.id], tagmap.get(blob.id))
 
 
 @router.post("/search", response_model=list[MemoryHitOut])
@@ -112,9 +117,17 @@ async def search(
         created_by=body.created_by,
     )
     tagmap = await svc.tags_by_blob(ctx.session, blob_ids=[h.blob.id for h in hits])
+    counts = await memory_access.access_counts(
+        ctx.session, org_id=ctx.org_id, blobs=[h.blob for h in hits]
+    )
     return [
         MemoryHitOut(
-            blob=_blob_out(h.blob, tagmap.get(h.blob.id), snippet_chars=_RECALL_SNIPPET_CHARS),
+            blob=_blob_out(
+                h.blob,
+                counts[h.blob.id],
+                tagmap.get(h.blob.id),
+                snippet_chars=_RECALL_SNIPPET_CHARS,
+            ),
             rrf=h.rrf,
             chunk_index=h.chunk_index,
             chunk_snippet=h.chunk_snippet,
@@ -199,7 +212,8 @@ async def get_blob(
 ) -> MemoryBlobOut:
     blob = await svc.get_blob(ctx.session, org_id=ctx.org_id, blob_id=blob_id)
     tagmap = await svc.tags_by_blob(ctx.session, blob_ids=[blob.id])
-    return _blob_out(blob, tagmap.get(blob.id))
+    counts = await memory_access.access_counts(ctx.session, org_id=ctx.org_id, blobs=[blob])
+    return _blob_out(blob, counts[blob.id], tagmap.get(blob.id))
 
 
 @router.delete("/blobs/{blob_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -247,7 +261,8 @@ async def consolidate(
         operation_id=body.operation_id,
     )
     tagmap = await svc.tags_by_blob(ctx.session, blob_ids=[blob.id])
-    return _blob_out(blob, tagmap.get(blob.id))
+    counts = await memory_access.access_counts(ctx.session, org_id=ctx.org_id, blobs=[blob])
+    return _blob_out(blob, counts[blob.id], tagmap.get(blob.id))
 
 
 @router.post("/blobs/{blob_id}/tags", status_code=status.HTTP_204_NO_CONTENT)

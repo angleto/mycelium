@@ -890,6 +890,16 @@ class Settings(BaseSettings):
     retrieval_trace_retention_days: int = 90
     search_click_retention_days: int = 365
     fuel_retention_interval_seconds: int = 86400
+    # docs/adr/0110: how often the worker folds the accesses searches
+    # recorded (``memory_blob_accesses``) into the blob counters. A reader
+    # gets exact counts whatever this is (pending rows are added on read, and
+    # the tier recompute folds first), so the interval only bounds how long
+    # the queue grows and how long a row of a deleted blob outlives it.
+    memory_access_fold_interval_seconds: int = 60
+    # Access rows folded per transaction: one fold transaction locks at most
+    # this many distinct blob rows, so a writer of a blob waits for at most
+    # one batch.
+    memory_access_fold_batch: int = 5000
     # ADR-0073: how often the worker compares every body with its
     # written-reference projection and re-projects what differs. Correctness
     # maintenance with no model call, so it runs in every deployment, not

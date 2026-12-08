@@ -103,3 +103,39 @@ async def test_f6_api_flow(_embedder: None) -> None:
             json={"project_id": proj, "query": "x", "operation_id": "q3"},
         )
         assert cross.status_code == 403
+
+
+async def test_api_access_count_includes_accesses_not_yet_folded(_embedder: None) -> None:
+    """Searches record accesses for a later fold (docs/adr/0110); what the API
+    shows is already exact: the write counts one, each search returning the
+    blob one more, with no fold in between."""
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://t") as c:
+        a = (
+            await c.post(
+                "/auth/signup",
+                json={"email": _email(), "password": "pw-strong-123", "workspace_name": "A"},
+            )
+        ).json()
+        h = {"Authorization": f"Bearer {a['token']}", "X-Workspace-Id": a["workspace_id"]}
+        proj = str(uuid.uuid4())
+        w = await c.post(
+            "/memory/blobs",
+            headers=h,
+            json={"project_id": proj, "text": "the quarterly harbour audit", "operation_id": "w1"},
+        )
+        assert w.status_code == 200
+        blob_id = w.json()["id"]
+        assert w.json()["access_count"] == 1
+        for i in range(3):
+            found = await c.post(
+                "/memory/search",
+                headers=h,
+                json={"project_id": proj, "query": "harbour audit", "operation_id": f"q{i}"},
+            )
+            assert found.status_code == 200
+            [hit] = [x for x in found.json() if x["blob"]["id"] == blob_id]
+            assert hit["blob"]["access_count"] == 2 + i
+        got = await c.get(f"/memory/blobs/{blob_id}", headers=h)
+        assert got.status_code == 200
+        assert got.json()["access_count"] == 4
