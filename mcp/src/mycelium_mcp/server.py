@@ -200,9 +200,9 @@ _INSTRUCTIONS_BODY = (
     "even when a person asked for it: the acts reserved to a person (deciding that "
     "tasks will not be done, resolving an escalation, approving or rejecting "
     "generated text, editing a workflow, correcting time, erasing a note) are "
-    "PROPOSED by their tools, not done. The call answers 'pending' with a "
+    "PROPOSED by their tools, not done. The call answers with status pending and a "
     "confirm_url: give the person that link, they confirm in the web app, and the "
-    "act runs then as theirs; read where it stands with confirmation_status."
+    "act runs then as theirs; read where it stands with 'confirmation_status'."
 )
 
 #: The registry surface (stdio / the test suite): every tool is a tool.
