@@ -143,10 +143,8 @@ async def test_mcp_escalates_and_does_not_resolve() -> None:
         assert esc["reason"] == "scope"
         st = await tools["task_escalations"](token="", org_id="", task_id=tid)
         assert st["waiting"] is True
-        refused = await _call(
-            tools["resolve_escalation"], token="", org_id="", task_id=tid, resolution="ok"
-        )
-        assert refused == "task.escalation_person_only"
+        # Resolving is a person's act, not a tool on any transport (task 6568cd4d).
+        assert "resolve_escalation" not in tools
         again = await _call(task_lease_acquire, token="", org_id="", task_id=tid, worker_id=worker)
         assert again == "task.escalated"
 

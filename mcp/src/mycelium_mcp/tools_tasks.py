@@ -5,15 +5,16 @@ pins: ``pin_task`` / ``unpin_task`` keep a task at hand for the person the
 credential acts for; ``list_tasks(pinned=true)`` reads them back.
 ``set_task_verifier`` names who checks a task's work (docs/adr/0102).
 ``task_checks`` and ``check_escape_rates`` read the record of verification
-(docs/adr/0103). ``task_escalations``, ``escalate_task``,
-``resolve_escalation``, ``set_task_budget`` and ``set_escalation_threshold``
-return a task to a person as a decision, and ``tasks_waiting_for_person``
-lists every task waiting for one (docs/adr/0104). ``task_decide`` is a
-person's decision that a set of tasks is not to be done, which
-``task_decisions`` reads back and an agent cites to close one, in the round
-the person decided in, until a person revokes it (``task_revoke_decision``;
-docs/adr/0102). And ``work_digest``:
-what happened on a client's or project's tasks in a window.
+(docs/adr/0103). ``task_escalations`` and ``escalate_task`` return a task to
+a person as a decision, and ``tasks_waiting_for_person`` lists every task
+waiting for one (docs/adr/0104). ``task_decisions`` reads back a person's
+decisions that a set of tasks is not to be done, which an agent cites to
+close one (docs/adr/0102). And ``work_digest``: what happened on a client's
+or project's tasks in a window.
+
+What the person answers is not a tool: recording or revoking a decision,
+resolving an escalation, setting a budget or a threshold. Each is a person's
+act and REST only (``operations.PERSON_ONLY_WHY``).
 """
 
 from __future__ import annotations
@@ -34,19 +35,8 @@ TOOLS: dict[str, Any] = {
     "tasks_waiting_for_person": bind_tool(
         mcp, op_ctx, "tasks.waiting_for_person", name="tasks_waiting_for_person"
     ),
-    "task_decide": bind_tool(mcp, op_ctx, "tasks.decide", name="task_decide"),
     "task_decisions": bind_tool(mcp, op_ctx, "tasks.decisions", name="task_decisions"),
-    "task_revoke_decision": bind_tool(
-        mcp, op_ctx, "tasks.revoke_decision", name="task_revoke_decision"
-    ),
     "escalate_task": bind_tool(mcp, op_ctx, "tasks.escalate", name="escalate_task"),
-    "resolve_escalation": bind_tool(
-        mcp, op_ctx, "tasks.resolve_escalation", name="resolve_escalation"
-    ),
-    "set_task_budget": bind_tool(mcp, op_ctx, "tasks.set_budget", name="set_task_budget"),
-    "set_escalation_threshold": bind_tool(
-        mcp, op_ctx, "tasks.set_escalation_threshold", name="set_escalation_threshold"
-    ),
     # Lean: an event carries a dozen optional fields and most are empty on
     # any one kind (a comment has no duration, a time entry no reply_to).
     "work_digest": bind_tool(

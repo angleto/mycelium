@@ -2,7 +2,8 @@
 
 Imported at the end of ``server.py``, like the garden's. For now the review
 inbox of proposed facts (ADR-0071); the older kg tools are still hand-written
-in ``server.py``.
+in ``server.py``. Approving or rejecting a fact is a person's act, and REST
+only (``operations.PERSON_ONLY_WHY``).
 """
 
 from __future__ import annotations
@@ -15,6 +16,4 @@ from mycelium_mcp.server import mcp
 
 TOOLS: dict[str, Any] = {
     "kg_review_pending": bind_tool(mcp, op_ctx, "kg.review.pending", name="kg_review_pending"),
-    "kg_review_approve": bind_tool(mcp, op_ctx, "kg.review.approve", name="kg_review_approve"),
-    "kg_review_reject": bind_tool(mcp, op_ctx, "kg.review.reject", name="kg_review_reject"),
 }

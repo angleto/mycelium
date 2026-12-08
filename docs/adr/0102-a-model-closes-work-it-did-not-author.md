@@ -347,13 +347,14 @@ a model's settings and from a person's.
   nothing by itself.
 - The server tells a person from a model by how the call arrives, and
   `human_api` with no subject is a person: the web, and a token or CLI
-  login the person uses themselves. A model driving the person's own
-  credentials is in that class too: an MCP server over stdio started with
-  the person's token, a CLI login left unlocked where a model runs
-  commands. Through those doors a model is taken for the person, and can
-  decide, revoke and close as the person (task 6568cd4d). The rule binds
-  the models the server can tell apart; it does not make a person's
-  credentials safe to hand to one.
+  login the person uses themselves. An MCP server over stdio started with
+  the person's token was in that class until migration 0074, and is now a
+  model (`human_stdio`, ADR-0066 amendment of 2026-12-08, task 6568cd4d).
+  A CLI login left unlocked where a model runs commands still is: through
+  that door a model is taken for the person, and can decide, revoke and
+  close as the person (ADR-0112, proposed). The rule binds the models the
+  server can tell apart; it does not make a person's credentials safe to
+  hand to one.
 - A comment or a note is not a person's decision, whatever it says. A
   person who wrote "drop @abcd1234" in a comment has to record the
   decision as well.

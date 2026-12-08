@@ -53,13 +53,12 @@ from mycelium_core.embedder import (
 )
 from mycelium_core.errors import DomainError, jsonable_params
 from mycelium_core.i18n import MessageCode
-from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_core.models.billing import CostBasis
 from mycelium_core.services import billing
 from mycelium_mcp.op_tools import TOOL_OPERATIONS
 from mycelium_mcp.server import _INSTRUCTIONS_BODY, _PRINCIPAL, _scope_permits
 from mycelium_mcp.server import mcp as _registry
-from mycelium_mcp.tool_scopes import TOOL_SCOPES, UNMAPPED, required_scope_for_call
+from mycelium_mcp.tool_scopes import UNMAPPED, required_scope_for_call
 
 _log = logging.getLogger("mycelium.mcp.gateway")
 
@@ -395,8 +394,6 @@ _PREFIX_ARGS: dict[str, tuple[str, ...]] = {
     # set_task_state: the task a closing move names as the original
     # (docs/adr/0102).
     "duplicate_of": ("task",),
-    # task_decide: the tasks a person's decision is about, element by element.
-    "task_ids": ("task",),
     "note_id": ("note",),
     "parent_note_id": ("note",),
     # extract_cluster_pattern: a list of notes, expanded element by element.
@@ -429,9 +426,6 @@ _PREFIX_ARGS: dict[str, tuple[str, ...]] = {
 #: its parent is another annotation) is left alone for the same reason.
 _PREFIX_ARGS_BY_KIND: dict[str, tuple[str, dict[str, tuple[str, ...]]]] = {
     "resource_id": ("kind", {"task_description": ("task",)}),
-    # garden_proposal_decide / _reopen (ADR-0075): a synthesis is a note; a
-    # link proposal and a fact are kinds resolve_prefix cannot reach.
-    "id": ("kind", {"synthesis": ("note",)}),
     # connections (ADR-0077): each end names its kind beside its id.
     "this_id": ("this_kind", {"note": ("note",), "task": ("task",)}),
     "that_id": ("that_kind", {"note": ("note",), "task": ("task",)}),
@@ -895,18 +889,9 @@ async def describe_tools(names: list[str], minimal: bool = True) -> list[dict[st
             continue
         if not _scope_permits(name):
             # Don't hand out the schema of a tool this assistant can't call
-            # (task c19f2f63, enabler B). Same two readings as the execute
-            # envelope: "scope denied" invites a request for a bigger scope,
-            # which for a HUMAN_ONLY tool is a request nobody can grant.
+            # (task c19f2f63, enabler B).
             out.append(
-                {
-                    "name": name,
-                    "error": (
-                        "not callable by an assistant credential; a person can do it"
-                        if TOOL_SCOPES.get(name) is HUMAN_ONLY
-                        else "scope denied; not permitted by this assistant's scope"
-                    ),
-                }
+                {"name": name, "error": "scope denied; not permitted by this assistant's scope"}
             )
             continue
         schema = _strip_auth(tool.parameters)
@@ -949,37 +934,15 @@ async def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> An
     # sole path to a concrete tool over the HTTP transport, so this is the
     # security chokepoint. Deny BEFORE validating args / running, so a forbidden
     # call leaks neither the arg schema nor any side effect. A bare token holds
-    # every scope key but is still refused a tool reserved to a person; only a
-    # person's own session passes everything. The concrete args are
+    # every scope key; an act reserved to a person is not a tool on this
+    # surface at all (``tool_scopes``). The concrete args are
     # passed so an argument-dependent tool (DYNAMIC_TOOL_SCOPES, e.g. the
     # text_block / list_attachments kind multiplexers) is gated on the scope its
     # SPECIFIC call needs, not a single coarse key.
     args = dict(arguments or {})
     if not _scope_permits(name, args):
         req = required_scope_for_call(name, args)
-        # Two refusals that must not read the same, because they imply
-        # opposite next actions. "your scope is too small" tells an agent to
-        # ask for a key; HUMAN_ONLY means no key exists, so the same wording
-        # would send it to ask for something nobody can grant, and it would
-        # ask again.
-        #
-        # ``req`` is also not JSON-serialisable here: it is a sentinel, so a
-        # branch that only handled UNMAPPED would put an enum member in the
-        # envelope. That is the failure mode of a refusal path -- it is the
-        # path nobody exercises until it matters.
-        if req is HUMAN_ONLY:
-            return {
-                "error": {
-                    "code": MessageCode.MCP_SCOPE_DENIED.value,
-                    "detail": (
-                        "this tool is not callable by an assistant credential; "
-                        "a person can do it from the app"
-                    ),
-                    "tool": name,
-                    "required_scope": None,
-                    "scope_would_not_help": True,
-                }
-            }
+        # UNMAPPED is a sentinel, not JSON: the envelope says None for it.
         return {
             "error": {
                 "code": MessageCode.MCP_SCOPE_DENIED.value,

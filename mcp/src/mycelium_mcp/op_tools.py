@@ -200,7 +200,13 @@ def bind_tool(
         ),
         structured_output=False,
     )(tool)
-    tool_scopes.TOOL_SCOPES[name] = None if op.access is ops.META else op.access
+    access = op.access
+    if access is ops.META:
+        tool_scopes.TOOL_SCOPES[name] = None
+    elif isinstance(access, str | frozenset):
+        tool_scopes.TOOL_SCOPES[name] = access
+    else:  # HUMAN_ONLY: REST-only by its access, refused above
+        raise RuntimeError(f"{op_id}: access {access!r} has no scope on this surface")
     TOOL_OPERATIONS[name] = op_id
     if fixed:
         TOOL_FIXED[name] = frozenset(fixed)

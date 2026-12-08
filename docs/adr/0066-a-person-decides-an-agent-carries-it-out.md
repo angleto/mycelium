@@ -185,9 +185,12 @@ they wrote.
 
 **Limits.**
 
-- The limit stated above still holds: a person's session token, handed by
-  hand to an agent on stdio, cannot be told apart from the person, and here
-  it could also write the suggestion.
+- The limit stated above held until the amendment of 2026-12-08: a
+  person's session token, handed by hand to an agent on stdio, could not
+  be told apart from the person, and could also write the suggestion.
+  Since then a suggestion or comment written over stdio is recorded as
+  `human_stdio`, and `person_who_wrote` refuses it like one written with
+  an agent token.
 - In a workspace with several people, a suggestion one person leaves for
   another to weigh can now be integrated by an agent, as soon as the agent
   judges that it holds. The UI already allowed the author to accept it
@@ -197,3 +200,81 @@ they wrote.
   close the gap, and it is not built.
 - A protected note still refuses every write made with an assistant's
   credential, this one included.
+
+## Amendment (2026-12-08, task 6568cd4d): stdio is a model holding a person's token
+
+The amendment of 2026-11-13 left one door open, and said so: a person's
+session reached everything "on REST or on the stdio transport". On stdio the
+person's session token is an argument the MCP client passes on every call,
+and the client is a model: it chooses each call, and nothing on the transport
+shows the person chose it. The session was opened as `human_api` with no
+subject, a person, so through stdio a model decided that tasks would not be
+done, revoked decisions, resolved escalations, approved generated text and
+closed work without the check of ADR-0102, as the person; and the database's
+own guard on a task waiting for a person (`caller_is_model()`) let it write.
+
+**Decision.**
+
+- The stdio transport opens its sessions as `human_stdio`, a kind of the
+  mediated class (`services.caller`), like `human_telegram`: the credential is
+  a person's, the calls are a model's. Every guard that asks whether the
+  caller is a model now says yes, in the service and in the database.
+  Migration 0074 adds the kind and computes a caller's class in SQL in one
+  function, `caller_class()`, which `caller_is_model()` and the two recorders
+  of `task_moves` now ask; a test compares it with `classify` on every kind
+  the CHECK admits.
+- No MCP caller is a person, on either transport: over HTTP the transport
+  accepts only an agent token (`server_http`), whatever flow issued it, a
+  person's OAuth consent included, and over stdio a model holds the
+  person's. So an act reserved to a person is not an MCP tool at all. An
+  operation declared `HUMAN_ONLY` is REST-only by that declaration, and the
+  registry refuses to bind it as a tool (`operations.PERSON_ONLY_WHY`); the
+  MCP scope map holds no `HUMAN_ONLY` value any more. The 29 tools that were
+  always refused to every caller but a person, or reached only over stdio
+  as the person, are removed: the 17 registry operations declared
+  `HUMAN_ONLY` (deciding and revoking a decision about tasks, resolving an
+  escalation, a task's budget and threshold, approving, rejecting and
+  removing generated text and facts, deciding and reopening a proposal,
+  accepting, rejecting and recording the showing of a link proposal,
+  choosing a reference's target, reverting a delegated decision); accepting
+  and rejecting a suggestion; the five workflow writers; pausing and resuming
+  a timer and correcting and deleting a time entry, which the service
+  refuses to every caller that is not a person; and the GDPR erasure of a
+  note. The person does them in the web app, over REST, and some from a
+  terminal unlocked with `mycelium auth unlock` (ADR-0084). The server's
+  instructions say so, and the refusals a model still meets on REST name
+  where a person makes the act.
+- What an agent does on a person's behalf stays a tool: carrying out a
+  person's written decision (`accept_suggestion_on_decision`,
+  `garden_review_approve_on_decision`, a close citing `task_decisions`).
+- A model on stdio has no credential of its own, so it opens no worker,
+  takes, renews and gives back no task, and starts and stops no timer
+  (`worker.needs_credential`, `task.lease.needs_worker`,
+  `time.worker_required`): a close from stdio passes the rule of ADR-0102
+  only as a Telegram turn does, which is never. The stdio entry point does
+  not list those tools (`tool_scopes.NEEDS_OWN_CREDENTIAL`). An agent
+  that does task work connects over HTTP at `/mcp` with an agent token, as
+  the refusal of an agent token on stdio already told it.
+
+**Consequences.**
+
+- A person who used a person-only tool over stdio, by asking the model to,
+  does it in the app. The model was the one acting before, so what is lost
+  is an act a model made in the person's name, not one the person made.
+- A suggestion written over stdio is a model's: an agent accepts it only on
+  a person's comment (the amendment of 2026-11-26 asks every write to the
+  suggestion to be the person's own).
+- The evaluation harness's person approves, rejects and erases through the
+  operation the REST route runs, in a session opened as the person's own;
+  their reads still go through the stdio path, which reads what the person
+  reads.
+
+**Limits.**
+
+- `NEEDS_OWN_CREDENTIAL` is written by hand. A test calls each of its tools
+  over stdio and fails on one that is not refused; a new tool bound to the
+  caller's own worker that nobody adds there is listed on stdio and refused
+  on every call.
+- The terminal a person unlocks (ADR-0084) still opens a person's session,
+  and a model that reads its file, or types into its pane, acts as the
+  person. That path is ADR-0112's, proposed and not decided here.

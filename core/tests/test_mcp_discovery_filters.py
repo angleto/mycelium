@@ -15,6 +15,7 @@ from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.models.tag import TagKind
 from mycelium_core.services import tasks as tasks_svc
 from mycelium_core.services import taxonomy as taxonomy_svc
+from mycelium_core.services import time_tracking as time_svc
 from mycelium_core.services import workflow as workflow_svc
 from mycelium_core.services.auth import signup
 from mycelium_mcp.server import (
@@ -30,7 +31,6 @@ from mycelium_mcp.server import (
     list_running_timers,
     list_task_relations,
     list_tasks,
-    start_timer,
 )
 
 
@@ -141,9 +141,12 @@ async def test_org_wide_edge_lists_are_bounded() -> None:
 
 
 async def test_list_running_timers_defaults_to_caller() -> None:
-    token, org, _oid, _uid = await _signup("disc-timers")
+    token, org, oid, uid = await _signup("disc-timers")
     task = await create_task(token=token, org_id=org, title="tracked")
-    await start_timer(token=token, org_id=org, task_id=task["id"])
+    # The person starts their timer in the app: over stdio the caller is a
+    # model with no worker of its own, which starts none (task 6568cd4d).
+    async with tenant_session(org, str(uid), actor_kind="human_api") as s:
+        await time_svc.start_timer(s, org_id=oid, actor_id=uid, task_id=uuid.UUID(task["id"]))
     # No user_id / handle: the caller's own running timers.
     mine = await list_running_timers(token=token, org_id=org)
     assert len(mine) == 1

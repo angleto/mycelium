@@ -3,6 +3,14 @@
 Imported at the end of ``server.py`` so the tools land on the same registry
 the gateway dispatches. Each line names the tool, the operation it exposes,
 and, where existing readers expect one, the envelope around the answer.
+
+A person's acts on the garden are not tools: approving, rejecting or removing
+generated text, deciding or reopening a proposal, accepting, rejecting or
+recording the showing of a link proposal, choosing a reference's target, and
+reverting a delegated decision. They are REST only
+(``operations.PERSON_ONLY_WHY``). An agent carries out a person's decision on
+generated text with ``garden_review_approve_on_decision`` and
+``garden_review_reject_on_decision``, citing the comment the person wrote.
 """
 
 from __future__ import annotations
@@ -36,12 +44,8 @@ _BINDINGS: tuple[tuple[str, str, Any], ...] = (
     ("graph_walk", "garden.walk.reading_set", None),
     ("suggest_note_links", "garden.link_suggestions", _suggestions),
     ("list_written_backlinks", "garden.references.backlinks", None),
-    ("choose_reference_target", "garden.references.choose", None),
     ("propose_note_link", "garden.link_proposals.submit", None),
     ("list_link_proposals", "garden.link_proposals.queue", None),
-    ("record_link_proposals_shown", "garden.link_proposals.shown", None),
-    ("accept_link_proposal", "garden.link_proposals.accept", None),
-    ("reject_link_proposal", "garden.link_proposals.reject", None),
     ("garden_link_proposer_precision", "garden.link_proposals.precision", None),
     # proposals
     ("garden_classify", "garden.classify", None),
@@ -50,8 +54,6 @@ _BINDINGS: tuple[tuple[str, str, Any], ...] = (
     # review of generated text
     ("garden_review_pending", "garden.review.pending", _under("pending")),
     ("garden_review_rejected", "garden.review.rejected", _under("rejected")),
-    ("garden_review_approve", "garden.review.approve", None),
-    ("garden_review_reject", "garden.review.reject", None),
     ("garden_review_approve_on_decision", "garden.review.approve_on_decision", None),
     ("garden_review_reject_on_decision", "garden.review.reject_on_decision", None),
     ("note_restore_source", "garden.review.restore_source", None),
@@ -64,8 +66,6 @@ _BINDINGS: tuple[tuple[str, str, Any], ...] = (
     ("garden_review_revise", "garden.review.revise", None),
     # one listing and the same verbs for every kind of proposal (ADR-0075)
     ("garden_proposals", "garden.proposals.list", None),
-    ("garden_proposal_decide", "garden.proposals.decide", None),
-    ("garden_proposal_reopen", "garden.proposals.reopen", None),
     ("note_history", "garden.note_history", None),
     # the names the hand-written tools had, now registry operations
     ("extract_cluster_pattern", "garden.synthesize.pattern", None),
@@ -73,9 +73,7 @@ _BINDINGS: tuple[tuple[str, str, Any], ...] = (
     ("garden_delegation_policy", "garden.delegation.policy", None),
     ("garden_delegated_decide", "garden.delegation.decide", None),
     ("garden_delegated_decisions", "garden.delegation.decisions", _under("decisions")),
-    ("garden_delegated_revert", "garden.delegation.revert", None),
     ("garden_delegation_stats", "garden.delegation.stats", _under("kinds")),
-    ("garden_review_remove", "garden.review.remove", None),
     # what the classifier learned
     ("garden_learning_telemetry", "garden.learning.telemetry", None),
     ("garden_learning_rollback", "garden.learning.rollback", None),

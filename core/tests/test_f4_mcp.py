@@ -1,5 +1,11 @@
 """F4 MCP co-equality (DB-backed): the timer, manual entries and the
-report reuse the same service layer as REST (docs/adr/0001)."""
+report reuse the same service layer as REST (docs/adr/0001).
+
+Over the stdio transport the caller is a model holding the person's session
+token (task 6568cd4d): it reads and reports, and adds a finished entry that
+records a model wrote it (docs/adr/0089); it starts no timer, having no
+worker of its own; and pausing, correcting and deleting an entry are a
+person's, not tools at all."""
 
 from __future__ import annotations
 
@@ -8,21 +14,21 @@ import uuid
 import pytest
 
 from mycelium_core.db import admin_session
-from mycelium_core.errors import DomainError, NotFoundError
+from mycelium_core.errors import UnprocessableError
+from mycelium_core.i18n import MessageCode
 from mycelium_core.services.auth import signup
+from mycelium_mcp import server
 from mycelium_mcp.server import (
     add_time_entry,
     create_task,
-    delete_time_entry,
     get_time_entry,
     list_time_entries,
     start_timer,
-    stop_timer,
     time_report,
 )
 
 
-async def test_mcp_time_tracking() -> None:
+async def test_mcp_time_tracking_over_stdio() -> None:
     async with admin_session() as s:
         r = await signup(
             s,
@@ -33,32 +39,25 @@ async def test_mcp_time_tracking() -> None:
     token, org = r.token, str(r.org_id)
 
     t = await create_task(token=token, org_id=org, title="MCP timed")
-    e1 = await start_timer(token=token, org_id=org, task_id=t["id"])
-    assert e1["ended_at"] is None and e1["parallel"] is False
-    # The same task can't be double-tracked simultaneously.
-    with pytest.raises(DomainError):
-        await start_timer(token=token, org_id=org, task_id=t["id"], parallel=True)
-    stopped = await stop_timer(token=token, org_id=org)
-    assert stopped["id"] == e1["id"] and stopped["ended_at"] is not None
+    with pytest.raises(UnprocessableError) as refused:
+        await start_timer(token=token, org_id=org, task_id=t["id"])
+    assert refused.value.code == MessageCode.TIMER_WORKER_REQUIRED
 
-    await add_time_entry(
+    added = await add_time_entry(
         token=token,
         org_id=org,
         task_id=t["id"],
         started_at="2026-01-12T09:00:00+00:00",
         duration_seconds=1800,
     )
+    got = await get_time_entry(token=token, org_id=org, entry_id=added["id"])
+    assert got["entered_by_kind"] == "human_stdio"
     rows = await list_time_entries(token=token, org_id=org)
-    assert len(rows) == 2
+    assert len(rows) == 1
 
     rep = await time_report(token=token, org_id=org, group_by="task")
     trow = next(r for r in rep if r["key"] == t["id"])
     assert trow["seconds"] >= 1800
 
-    # MCP parity for DELETE /time/entries/{id}: delete the stopped
-    # entry; it is gone (get -> not found), one entry remains.
-    d = await delete_time_entry(token=token, org_id=org, entry_id=stopped["id"])
-    assert d == {"entry_id": stopped["id"], "deleted": True}
-    with pytest.raises(NotFoundError):
-        await get_time_entry(token=token, org_id=org, entry_id=stopped["id"])
-    assert len(await list_time_entries(token=token, org_id=org)) == 1
+    for name in ("pause_timer", "resume_timer", "update_time_entry", "delete_time_entry"):
+        assert not hasattr(server, name), name

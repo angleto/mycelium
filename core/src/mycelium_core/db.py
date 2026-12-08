@@ -319,10 +319,11 @@ def get_sessionmaker() -> async_sessionmaker[AsyncSession]:
 
 # Closed set of actor kinds; mirrored at the DB level by the
 # ``ck_activity_log_actor_kind`` and ``entity_revision`` CHECK constraints
-# (baseline 0001; ``ingest_connector`` added by migration 0045). Kept as a
-# plain string rather than an Enum so it stays a string at the GUC boundary:
-# human_direct, human_api, human_telegram, agent_run, mcp_token, system,
-# issuer_api_key, payment_connector, ingest_connector.
+# (baseline 0001; ``ingest_connector`` added by migration 0045,
+# ``human_stdio`` by 0074). Kept as a plain string rather than an Enum so it
+# stays a string at the GUC boundary: human_direct, human_api,
+# human_telegram, human_stdio, agent_run, mcp_token, system, issuer_api_key,
+# payment_connector, ingest_connector.
 ActorKind = str
 
 

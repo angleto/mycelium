@@ -6,12 +6,14 @@ Every concrete MCP tool (the ~250 dispatched behind the gateway's
 (self-identity / liveness / discovery) that must always be callable so an
 agent can bootstrap and find out what it may do.
 
-Two values are not a key. A ``frozenset`` means ANY ONE of those keys is
-enough, the shape ``route_scopes`` already uses. ``HUMAN_ONLY`` means no
-scope reaches it: authenticated, and never callable by a caller carrying a
-scope list. The REST map has had that value since enabler B; this one did
-not, so the property "an agent may propose and may not dispose" was not
-expressible on this surface at all.
+A ``frozenset`` is not a key: it means ANY ONE of those keys is enough, the
+shape ``route_scopes`` already uses. There is no ``HUMAN_ONLY`` value here,
+unlike the REST map: no caller of this surface is a person (an agent token
+over HTTP, a model holding the person's session token over stdio), so an act
+reserved to a person is not a tool at all, and never advertised to a caller
+that every call of it would refuse (``operations.PERSON_ONLY_WHY``; task
+6568cd4d). Until 2026-12-08 such tools were listed here as ``HUMAN_ONLY``,
+refused over HTTP and reached over stdio as the person.
 
 The exception is a handful of tools whose required key depends on a call
 ARGUMENT (a ``kind`` discriminator): those live in ``DYNAMIC_TOOL_SCOPES``
@@ -19,8 +21,8 @@ below with a per-call resolver instead of a single static key. A tool is in
 exactly one of the two maps.
 
 FAIL-CLOSED: a tool absent from this map is DENIED to a *scoped* assistant.
-A bare agent token holds every key but never a ``HUMAN_ONLY`` tool; only a
-person's session on stdio reaches everything -- see ``server._scope_permits``.
+A bare agent token holds every key, and so does the stdio transport, which
+has no scope gate on a direct call -- see ``server._scope_permits``.
 The ``test_mcp_scope_enforcement`` drift guard asserts this map stays in
 lockstep with the live registry, so a newly added @mcp.tool() that lacks an
 entry here fails CI rather than silently defaulting open or shut.
@@ -36,8 +38,6 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from mycelium_core.mcp_scopes import HUMAN_ONLY, SurfaceGate
-
 # Sentinel distinct from ``None``: ``None`` = META (allowed), a missing key
 # = UNMAPPED (denied, fail-closed).
 UNMAPPED: object = object()
@@ -49,7 +49,7 @@ UNMAPPED: object = object()
 # same shape deliberately: an operation that costs an any-of on one surface
 # and a single key on the other is the drift this pair of files exists to
 # prevent.
-TOOL_SCOPES: dict[str, str | frozenset[str] | SurfaceGate | None] = {
+TOOL_SCOPES: dict[str, str | frozenset[str] | None] = {
     "help": None,
     "ping": None,
     "whoami": None,
@@ -105,14 +105,10 @@ TOOL_SCOPES: dict[str, str | frozenset[str] | SurfaceGate | None] = {
     # "agents execute and PROPOSE, never impose". It was costing the same
     # key as proposing, on both surfaces, so whoever proposed disposed.
     #
-    # Accepting SPLICES the proposed text into the note part's body or the
-    # task description, which makes it the only whole-document decision
-    # primitive there is. Rejecting is the disposal of somebody else's
-    # decision, not the withdrawal of one's own: an agent still retracts
-    # its own pending proposal with ``delete_comment``, which stays on
-    # ``comments:write``. So the pair goes behind the fence without taking
-    # away an agent's ability to undo its own mistake (task ce3b244b).
-    "accept_suggestion": HUMAN_ONLY,
+    # Accepting or rejecting a suggestion on one's own judgement is a
+    # person's act and not a tool (task ce3b244b; ``server``). An agent
+    # still retracts its own pending proposal with ``delete_comment``.
+    #
     # Carrying out a decision a PERSON took, not taking one: the service
     # refuses unless the cited comment was written with that person's own
     # credential, names this suggestion, and postdates it. So an agent
@@ -132,7 +128,6 @@ TOOL_SCOPES: dict[str, str | frozenset[str] | SurfaceGate | None] = {
     "prepend_to_comment": "comments:write",
     "propose_suggestion": "comments:write",
     "propose_suggestion_instructions": "comments:write",
-    "reject_suggestion": HUMAN_ONLY,
     "replace_in_comment": "comments:write",
     "resolve_annotation": "comments:write",
     "restore_comment": "comments:write",
@@ -187,7 +182,6 @@ TOOL_SCOPES: dict[str, str | frozenset[str] | SurfaceGate | None] = {
     "memory_channel_create": "memory:admin",
     "memory_channel_delete": "memory:admin",
     "memory_channel_update": "memory:admin",
-    "gdpr_erase_note": "memory:delete",
     "memory_delete_blob": "memory:delete",
     "memory_erase": "memory:delete",
     "memory_channels_list": "memory:read",
@@ -366,12 +360,8 @@ TOOL_SCOPES: dict[str, str | frozenset[str] | SurfaceGate | None] = {
     "time_report": "time:read",
     "time_report_by_task": "time:read",
     "add_time_entry": "time:log",
-    "delete_time_entry": "time:write",
-    "pause_timer": "time:write",
-    "resume_timer": "time:write",
     "start_timer": "time:write",
     "stop_timer": "time:write",
-    "update_time_entry": "time:write",
     "list_workflows": "workflows:read",
     "workflow_states": "workflows:read",
     "workflow_transitions": "workflows:read",
@@ -380,14 +370,7 @@ TOOL_SCOPES: dict[str, str | frozenset[str] | SurfaceGate | None] = {
     # would not cover the other, so it takes the workflow one and the task
     # read is gated by the tenant guard like every other task read.
     "task_workflow": "workflows:read",
-    # Writing a workflow is a person's act: it decides where an agent's work
-    # needs another worker's check (``workflow._require_not_a_model``).
-    "create_workflow": HUMAN_ONLY,
-    "delete_workflow": HUMAN_ONLY,
-    "set_default_workflow": HUMAN_ONLY,
-    "set_project_workflow": HUMAN_ONLY,
     "set_task_state": "tasks:state",
-    "update_workflow": HUMAN_ONLY,
 }
 
 
@@ -462,6 +445,31 @@ DYNAMIC_TOOL_SCOPES: dict[str, tuple[Callable[[dict[str, Any]], str | None], fro
 }
 
 
+#: The tools a model reaches only with a credential of its own. A worker is
+#: bound to the token that opens it (``agent_workers.open_worker``), and a
+#: model takes, renews and gives back a task, and starts and stops a timer,
+#: only under its worker (``task_leases``, ``time_tracking._timer_worker``).
+#: The stdio transport carries the person's session token and no token of its
+#: own, so every call of these is refused there (``worker.needs_credential``,
+#: ``task.lease.needs_worker``, ``task.lease.not_held``,
+#: ``time.worker_required``), and its entry point does not list them
+#: (``main``). Written by hand: a new tool bound to the caller's own worker
+#: belongs here, and a test calls each of these over stdio and fails on one
+#: that is not refused.
+NEEDS_OWN_CREDENTIAL: frozenset[str] = frozenset(
+    {
+        "worker_open",
+        "worker_close",
+        "task_pull",
+        "task_lease_acquire",
+        "task_lease_renew",
+        "task_lease_release",
+        "start_timer",
+        "stop_timer",
+    }
+)
+
+
 def required_scope(tool_name: str) -> str | None | object:
     """The scope key ``tool_name`` needs, ``None`` if it is META (always
     allowed), or the ``UNMAPPED`` sentinel if the tool is not in the map
@@ -492,17 +500,9 @@ def required_keys(tool_name: str) -> frozenset[str] | None:
     is a bare key or an any-of set. A tool absent from the map raises
     KeyError rather than answering "no keys": absent means UNMAPPED, and the
     fail-closed decision belongs to the caller that can also see
-    DYNAMIC_TOOL_SCOPES.
-
-    ``None`` now carries TWO meanings and the caller must not read them as
-    one: a META tool every scope reaches, and a HUMAN_ONLY tool no scope
-    reaches. They agree on the question this function answers -- "which keys
-    satisfy it" is "none" either way -- and disagree on everything a caller
-    does next, so a caller that decides access, or that tells a user which
-    key to ask for, reads ``TOOL_SCOPES`` directly instead. Only the
-    readers that merely enumerate keys use this."""
+    DYNAMIC_TOOL_SCOPES. ``None`` is a META tool, which every scope reaches."""
     required = TOOL_SCOPES[tool_name]
-    if required is None or required is HUMAN_ONLY:
+    if required is None:
         return None
     if isinstance(required, frozenset):
         return required

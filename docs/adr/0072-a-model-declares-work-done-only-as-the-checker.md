@@ -217,8 +217,8 @@ accepts any handoff as before. A value written in that window into a state
 that is not a station survives the migration's cleanup, and becomes evidence
 if a person flags that state later. The window lasts as long as the rollout.
 
-The stdio MCP transport opens its session as `human_api` with no subject,
-because only a person's session token may open it. It is a person to this
-predicate, and so are its calls, although an MCP client is a model choosing
-them. That applies to every act reserved to a person, not only to this
-close, so it is left to its own decision.
+The stdio MCP transport is a model to this predicate since migration 0074
+(`human_stdio`, ADR-0066 amendment of 2026-12-08): only a person's session
+token opens it, but an MCP client chooses every call. A terminal unlocked
+with a person's session (ADR-0084) is still a person to it; ADR-0112
+proposes how to treat it.

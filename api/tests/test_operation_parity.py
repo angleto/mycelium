@@ -231,7 +231,8 @@ def test_every_operation_documents_itself() -> None:
 
 def test_writing_or_judging_generated_text_stays_a_persons_act() -> None:
     """The fence of ADR-0043 now lives in one declaration, so it is asserted
-    on the declaration and on both derived maps."""
+    on the declaration and on both surfaces: REST reserves it to a person,
+    and MCP, where no caller is a person, does not have it (task 6568cd4d)."""
     for op_id in (
         "garden.review.approve",
         "garden.review.reject",
@@ -239,10 +240,11 @@ def test_writing_or_judging_generated_text_stays_a_persons_act() -> None:
         "kg.review.reject",
     ):
         assert ops.get(op_id).access is HUMAN_ONLY
+        assert ops.get(op_id).only == "rest"
     for tool in ("garden_review_approve", "garden_review_reject"):
-        assert tool_scopes.TOOL_SCOPES[tool] is HUMAN_ONLY
+        assert tool not in tool_scopes.TOOL_SCOPES
     for tool in ("kg_review_approve", "kg_review_reject"):
-        assert tool_scopes.TOOL_SCOPES[tool] is HUMAN_ONLY
+        assert tool not in tool_scopes.TOOL_SCOPES
     create_app()
     for path in (
         "/garden/review/approve",
@@ -861,7 +863,6 @@ UNBOUND_ROUTES: frozenset[tuple[str, str]] = frozenset(
 
 UNBOUND_TOOLS: frozenset[str] = frozenset(
     {
-        "accept_suggestion",
         "accept_suggestion_on_decision",
         "add_annotation",
         "add_checklist_item",
@@ -909,7 +910,6 @@ UNBOUND_TOOLS: frozenset[str] = frozenset(
         "create_tag",
         "create_task",
         "create_task_note",
-        "create_workflow",
         "delete_annotation",
         "delete_attachment",
         "delete_budget",
@@ -919,8 +919,6 @@ UNBOUND_TOOLS: frozenset[str] = frozenset(
         "delete_note",
         "delete_note_part",
         "delete_task",
-        "delete_time_entry",
-        "delete_workflow",
         "derive_task_from_note",
         "dispatch_approve",
         "dispatch_deny",
@@ -940,7 +938,6 @@ UNBOUND_TOOLS: frozenset[str] = frozenset(
         "executor_delete",
         "executor_update",
         "executors_list",
-        "gdpr_erase_note",
         "get_comment",
         "get_comment_revision",
         "get_invoice",
@@ -1022,7 +1019,6 @@ UNBOUND_TOOLS: frozenset[str] = frozenset(
         "move_task_to_project",
         "patch_note_part_body_capability",
         "patch_text_block_capability",
-        "pause_timer",
         "ping",
         "prepend_note_part",
         "prepend_to_comment",
@@ -1036,7 +1032,6 @@ UNBOUND_TOOLS: frozenset[str] = frozenset(
         "recompute_schedule",
         "record_task_artifact",
         "reject_email_draft",
-        "reject_suggestion",
         "remove_dependency",
         "remove_holiday",
         "remove_item",
@@ -1059,12 +1054,10 @@ UNBOUND_TOOLS: frozenset[str] = frozenset(
         "restore_note_revision",
         "restore_task",
         "restore_task_revision",
-        "resume_timer",
         "run_command",
         "scan_reminders",
         "search",
         "send_email",
-        "set_default_workflow",
         "set_email_auto_draft_replies",
         "set_email_default_tags",
         "set_email_ingest_to_memory",
@@ -1075,7 +1068,6 @@ UNBOUND_TOOLS: frozenset[str] = frozenset(
         "set_note_part_body_capability",
         "set_note_part_body_instructions",
         "set_notification_pref",
-        "set_project_workflow",
         "set_tag_scope",
         "set_task_assignee",
         "set_task_client",
@@ -1121,8 +1113,6 @@ UNBOUND_TOOLS: frozenset[str] = frozenset(
         "update_project",
         "update_tag",
         "update_task",
-        "update_time_entry",
-        "update_workflow",
         "upload_attachment",
         "upload_attachment_capability",
         "upload_attachment_instructions",

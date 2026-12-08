@@ -13,7 +13,6 @@ import uuid
 
 from httpx import ASGITransport, AsyncClient
 from test_verification_record_surfaces import (  # type: ignore[import-not-found]
-    _call,
     _cli_token,
     _owner,
     _task,
@@ -77,16 +76,9 @@ async def test_mcp_reads_decisions_and_does_not_record_one() -> None:
         raw = (await tokens_svc.mint(s, org_id=su.org_id, actor_id=su.user_id, name="a")).raw
 
     tools = tools_tasks.TOOLS
+    # Deciding and revoking are a person's acts, not tools (task 6568cd4d).
+    assert "task_decide" not in tools and "task_revoke_decision" not in tools
     async with as_agent(raw):
-        refused = await _call(
-            tools["task_decide"],
-            token="",
-            org_id="",
-            kind="wontfix",
-            task_ids=[tid],
-            reason="an agent's own decision",
-        )
-        assert refused == "task.decision_person_only", refused
         got = await tools["task_decisions"](token="", org_id="", task_id=tid)
         assert [d["reason"] for d in got["decisions"]] == ["not needed"]
         waiting = await tools["tasks_waiting_for_person"](token="", org_id="")

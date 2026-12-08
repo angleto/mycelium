@@ -181,6 +181,16 @@ def _adapter(tp: Any) -> TypeAdapter[Any]:
 
 REGISTRY: dict[str, Operation] = {}
 
+#: Why an operation reserved to a person is not an MCP tool. Declaring
+#: ``access=HUMAN_ONLY`` declares this too, so the reason is read where the
+#: access is, and no person's act can be bound as a tool that every caller of
+#: that surface is refused.
+PERSON_ONLY_WHY = (
+    "a person's act, and no MCP caller is a person: over HTTP the caller holds an "
+    "agent token, and over stdio a model chooses every call made with the person's "
+    "session token (docs/adr/0066, amendment of 2026-12-08)"
+)
+
 
 def _check_access(op_id: str, access: Access) -> None:
     if access is HUMAN_ONLY or access is META:
@@ -204,7 +214,9 @@ def operation(
 ) -> Callable[[Callable[[OpCtx, Any], Awaitable[Any]]], Callable[[OpCtx, Any], Awaitable[Any]]]:
     """Declare an operation. Refused at import, not at call time: an
     unknown domain or scope key, a duplicate id, a one-surface operation
-    with no reason, or a non-async function."""
+    with no reason, a person's act declared for MCP, or a non-async
+    function. ``access=HUMAN_ONLY`` makes the operation REST-only, for
+    :data:`PERSON_ONLY_WHY`."""
 
     def register(
         fn: Callable[[OpCtx, Any], Awaitable[Any]],
@@ -217,6 +229,14 @@ def operation(
             raise ValueError(f"operation {op_id}: id must start with its domain {domain!r}")
         if (only is None) != (why is None):
             raise ValueError(f"operation {op_id}: 'only' and 'why' go together")
+        surface, reason = only, why
+        if access is HUMAN_ONLY:
+            if only is not None:
+                raise ValueError(
+                    f"operation {op_id}: a person's act is REST-only by its access; "
+                    "it declares no surface of its own"
+                )
+            surface, reason = "rest", PERSON_ONLY_WHY
         if not inspect.iscoroutinefunction(fn):
             raise ValueError(f"operation {op_id}: must be an async function")
         _check_access(op_id, access)
@@ -228,8 +248,8 @@ def operation(
             params=params,
             result=result,
             fn=fn,
-            only=only,
-            why=why,
+            only=surface,
+            why=reason,
         )
         return fn
 
@@ -274,6 +294,7 @@ __all__ = [
     "DOMAINS",
     "META",
     "OPERATION_MODULES",
+    "PERSON_ONLY_WHY",
     "REGISTRY",
     "Access",
     "Gate",

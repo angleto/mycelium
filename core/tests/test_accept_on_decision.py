@@ -353,15 +353,17 @@ async def test_a_decided_suggestion_still_needs_write_on_the_document() -> None:
     assert await _description(w, task_id) == "ship on friday"
 
 
-def test_the_agent_reaches_this_tool_and_still_not_the_plain_accept() -> None:
-    from mycelium_mcp.server import _PRINCIPAL_SCOPE, _scope_permits
+async def test_the_agent_reaches_this_tool_and_still_not_the_plain_accept() -> None:
+    from mycelium_mcp.server import _PRINCIPAL_SCOPE, _scope_permits, mcp
 
     tok = _PRINCIPAL_SCOPE.set(["comments:write", "notes:write"])
     try:
         assert _scope_permits("accept_suggestion_on_decision")
-        assert not _scope_permits("accept_suggestion")
     finally:
         _PRINCIPAL_SCOPE.reset(tok)
+    # The plain accept is a person's, and not a tool at all (task 6568cd4d).
+    listed = {t.name for t in await mcp.list_tools()}
+    assert "accept_suggestion" not in listed and "reject_suggestion" not in listed
 
 
 # ── the suggestion is its own decision (ADR-0066 amendment, 2026-11-26) ────

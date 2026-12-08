@@ -868,7 +868,8 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         # not exist, and the CLI read it as a login problem.
         MessageCode.AGENT_PERSON_ONLY: (
             "This request is reserved to a person, and an agent's credential is not "
-            "one: neither is the CLI's token. Make it from the web app, or from a "
+            "one: neither is the CLI's token, nor a person's session a model calls with "
+            "(the MCP stdio transport). Make it from the web app, or from a "
             "terminal unlocked with: mycelium auth unlock"
         ),
         MessageCode.AGENT_WORKSPACE_MISMATCH: ("This credential belongs to another workspace"),
@@ -1042,7 +1043,8 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.PERSON_DECISION_PERSON_ONLY: (
             "Only a person records a decision about tasks, with their own credential: it "
             "is what lets an agent close them as not to be done, which an agent does not "
-            "decide. Ask the person"
+            "decide. Ask the person, who records it in the web app or from a terminal "
+            "unlocked with: mycelium auth unlock"
         ),
         MessageCode.PERSON_DECISION_INVALID: (
             "This decision cannot be recorded as asked ({reason}). reason_missing: say why. "
@@ -1059,7 +1061,8 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.TASK_ESCALATION_PERSON_ONLY: (
             "Only a person resolves an escalation or sets a task's budget: the escalation "
             "is the decision the agents may not take, and a budget an agent could raise "
-            "would bound nothing"
+            "would bound nothing. Ask the person, who does it in the web app or from a "
+            "terminal unlocked with: mycelium auth unlock"
         ),
         MessageCode.TASK_VERIFIER_PERSON_ONLY: (
             "A person is this task's verifier, and only a person removes or replaces "

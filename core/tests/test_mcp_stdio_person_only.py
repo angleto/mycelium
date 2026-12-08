@@ -1,11 +1,14 @@
-"""The stdio transport is a person's: an agent token does not open it.
+"""Only a person's session token opens the stdio transport: an agent token
+does not.
 
-stdio has no scope gate on a direct tool call and opens its session as
-``human_api``, so whoever opens it acts as a person. The token decoder it
-used accepts an agent token too, and a bare agent token on stdio reached
+stdio has no scope gate on a direct tool call. The token decoder it used
+accepts an agent token too, and a bare agent token on stdio reached
 ``accept_suggestion`` and changed a task's text, recorded as a person's
 decision (verification of task f34a0292, 2026-11-16). Agent tokens connect
-over HTTP at /mcp, where they are confined.
+over HTTP at /mcp, where they are confined. The person's token, in turn,
+opens a model's session (``human_stdio``, task 6568cd4d): an MCP client
+chooses every call, so the person's acts are refused here too, and are not
+tools (``test_caller_kind_stdio``).
 """
 
 from __future__ import annotations
