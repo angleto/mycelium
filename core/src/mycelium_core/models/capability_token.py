@@ -77,21 +77,24 @@ class CapabilityToken(UUIDPKMixin, OrgScopedMixin, TimestampMixin, Base):
         DateTime(timezone=True), nullable=True
     )
     # The CREDENTIAL that minted this grant, or NULL when a person's own
-    # bearer did. Without it the grant was a snapshot of an authority
-    # nobody could re-check: the scope gate returns early for a capability
-    # because "it carries its own action/resource authorization", which is
-    # true of the action and false of the AUTHORITY behind it.
+    # bearer did -- or when the agent token that did has since been deleted
+    # (SET NULL keeps the grant on record). Which of the two is told by
+    # ``minted_by_agent``, the fact this reference cannot keep.
     #
-    # With it the capability is a DELEGATION of a live authority: the gate
-    # resolves this token and applies ITS scope to the route, so revoking
-    # the agent token revokes every capability it minted and narrowing an
-    # assistant's scope narrows them too. That is what SEC-09 asks for --
-    # authorization re-evaluated per request, never frozen into a grant.
+    # With them the capability is a DELEGATION of a live authority:
+    # ``capability_usable`` (migration 0067) honours it only while its
+    # person and its minter have been live without a break since the mint,
+    # and the app-level gate applies the minter's scope to the route. So
+    # revoking the agent token, deactivating or deleting its assistant,
+    # narrowing the assistant's scope or removing the person from the
+    # workspace takes down every grant made before, and reactivating does
+    # not bring them back.
     minted_by_agent_token_id: Mapped[uuid.UUID | None] = mapped_column(
         PG_UUID(as_uuid=True),
         ForeignKey("agent_tokens.id", ondelete="SET NULL"),
         nullable=True,
     )
+    minted_by_agent: Mapped[bool] = mapped_column(nullable=False, default=False)
 
 
 __all__ = ["CapabilityToken"]

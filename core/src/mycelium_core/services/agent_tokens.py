@@ -29,14 +29,13 @@ import secrets
 import uuid
 from dataclasses import dataclass
 
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.db import admin_session, deadline
 from mycelium_core.errors import NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.agent_token import AgentToken, WorkspaceBinding
-from mycelium_core.models.ai_assistant import AiAssistant
 from mycelium_core.models.membership import Role
 from mycelium_core.services import audit, personal_workspace
 from mycelium_core.services.rbac import require_role
@@ -291,25 +290,11 @@ async def _call_authenticate_fn(
     row = result.first()
     if row is None or row[0] is None:
         return None
-    # The SECURITY DEFINER function gates a token bound to an
-    # ``is_active=false`` assistant by returning no row, so by the time
-    # we get here either the assistant is active or there is no
-    # assistant binding (legacy bare token).
-    raw_scope = row[5]
-    assistant_scope: list[str] | None
-    if raw_scope is None:
-        # No assistant binding (legacy bare token) -> no per-tool restriction.
-        # This is the ONLY value that may mean "full access".
-        assistant_scope = None
-    elif isinstance(raw_scope, list):
-        assistant_scope = [str(s) for s in raw_scope]
-    else:
-        # A bound assistant whose scope column is malformed (not a JSONB list).
-        # Fail CLOSED -- deny-all -- rather than reusing the None sentinel,
-        # which would silently upgrade a corrupt row to full access. Mirrors
-        # ``AiAssistant.scope_list()``, which already treats a non-list as no
-        # scopes.
-        assistant_scope = []
+    # The SECURITY DEFINER function refuses a token whose authority is not
+    # live (``agent_token_authority_since``, migration 0067), so by the time
+    # we get here either the assistant is active or there is no assistant
+    # binding (legacy bare token).
+    assistant_scope = assistant_scope_from_column(row[5])
     try:
         binding = WorkspaceBinding(str(row[6]))
     except ValueError:
@@ -329,68 +314,24 @@ async def _call_authenticate_fn(
     )
 
 
-@dataclass(frozen=True, slots=True)
-class MinterAuthority:
-    """What a minting credential may still do.
+def assistant_scope_from_column(raw: object) -> list[str] | None:
+    """Read an assistant's ``scope`` column as the per-route restriction it is.
 
-    ``scope is None`` means a bare token: bound to no assistant, so no
-    per-route restriction. A LIST is the assistant's scope, possibly
-    empty (deny-all, the fail-closed reading of a malformed column).
+    ``None`` (no assistant bound: a legacy bare token, or a grant no
+    assistant stands behind) is the ONLY value that means "no restriction".
+    A list restricts. A bound assistant whose column is malformed (not a JSON
+    list) fails CLOSED, to the empty list, rather than reusing the None
+    sentinel, which would silently upgrade a corrupt row to full access;
+    ``AiAssistant.scope_list()`` reads it the same way.
 
-    Returned inside an object rather than as a bare ``list | None``
-    because the CALLER has a third case to tell apart -- the credential
-    is gone -- and the bare shape invites conflating "gone" with "bare".
-    Those two must not agree: one means no restriction, the other means
-    the authority behind this grant no longer exists.
-    """
-
-    scope: list[str] | None
-
-
-async def minter_authority(session: AsyncSession, token_id: uuid.UUID) -> MinterAuthority | None:
-    """The live authority of the agent token that minted a grant, or None
-    when that credential no longer authorises anything -- revoked,
-    expired, or bound to a deactivated assistant.
-
-    Used to apply a MINTING credential's authority to a capability it
-    handed on (task 1428a184), where the raw token is not available:
-    only the id recorded on the grant.
-
-    Takes the caller's TENANT session on purpose. These tables are
-    org-scoped and a no-tenant session is fail-closed on them, so the
-    same lookup run there would find nothing and -- if None meant "no
-    restriction" -- read as full access. A security check that fails open
-    because of WHERE it ran is the worst kind, because it passes review.
-
-    Fails CLOSED on a malformed scope column, the same reading
-    ``authenticate`` uses: a second normalisation of one column is how
-    two answers to one question come to disagree.
-    """
-    row = (
-        await session.execute(
-            select(AiAssistant.scope, AgentToken.assistant_id)
-            .outerjoin(AiAssistant, AgentToken.assistant_id == AiAssistant.id)
-            .where(
-                AgentToken.id == token_id,
-                AgentToken.revoked_at.is_(None),
-                # The reading authenticate_agent_token makes: NULL never
-                # expires, and the deadline is compared on the database's
-                # clock. Comparing NULL alone made a never-expiring minter
-                # read as expired, so every grant it handed on was refused.
-                or_(AgentToken.expires_at.is_(None), AgentToken.expires_at > func.now()),
-            )
-        )
-    ).first()
-    if row is None:
-        return None  # revoked, expired, or gone: authorises nothing
-    raw_scope, assistant_id = row
-    if assistant_id is None:
-        return MinterAuthority(scope=None)  # bare token
-    if raw_scope is None:
-        return MinterAuthority(scope=None)
-    if isinstance(raw_scope, list):
-        return MinterAuthority(scope=[str(x) for x in raw_scope])
-    return MinterAuthority(scope=[])
+    One reading for both callers, the bearer's authentication and a
+    capability's minter, because a second normalisation of one column is
+    how two answers to one question come to disagree."""
+    if raw is None:
+        return None
+    if isinstance(raw, list):
+        return [str(s) for s in raw]
+    return []
 
 
 __all__ = [
@@ -398,11 +339,10 @@ __all__ = [
     "RAW_PREFIX",
     "AuthenticatedAgent",
     "MintResult",
-    "MinterAuthority",
+    "assistant_scope_from_column",
     "authenticate",
     "is_agent_token",
     "list_tokens",
     "mint",
-    "minter_authority",
     "revoke",
 ]

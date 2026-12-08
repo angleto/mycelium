@@ -29,6 +29,7 @@ from mycelium_core.models.agent_token import AgentToken
 from mycelium_core.models.capability_token import CapabilityToken
 from mycelium_core.models.membership import Role
 from mycelium_core.services import audit
+from mycelium_core.services.agent_tokens import assistant_scope_from_column
 from mycelium_core.services.rbac import require_role
 
 # Discriminator prefix. Distinct from ``mycelium_at_`` (agent tokens) so the
@@ -175,6 +176,16 @@ class AuthenticatedCapability:
     action: str
     resource_kind: str
     resource_id: uuid.UUID
+    # Whether an agent credential minted the grant. Its LIVENESS is already
+    # decided by the time this object exists (``capability_usable``, migration
+    # 0067); what is left for the caller is the route, which only the
+    # app-level gate knows, so the minter's scope rides along.
+    minted_by_agent: bool = False
+    # The minter's assistant scope, or None when no assistant stands behind
+    # the grant (a person's, or a bare token's). Same reading as
+    # ``agent_tokens.authenticate``: None is no per-route restriction, a list
+    # restricts, a malformed column is the empty list.
+    minter_scope: list[str] | None = None
 
 
 async def mint(
@@ -228,6 +239,7 @@ async def mint(
         resource_id=resource_id,
         expires_at=expires_at,
         minted_by_agent_token_id=minted_by,
+        minted_by_agent=minted_by is not None,
     )
     session.add(row)
     await session.flush()
@@ -272,7 +284,11 @@ async def authenticate(
     session: AsyncSession | None = None,
 ) -> AuthenticatedCapability | None:
     """Resolve a raw capability token to its principal + resource
-    constraint, or ``None`` if unknown / expired / already consumed.
+    constraint, or ``None`` if it is not usable: unknown, expired, consumed,
+    revoked, or the authority that minted it has not been live without a
+    break since the mint (the person active and a member above guest, the
+    minting agent credential unrevoked, unexpired and its assistant active;
+    ``capability_usable``, migration 0067).
 
     Does NOT consume: the caller stamps ``consumed_at`` via
     :func:`consume` only after the guarded operation succeeds, so a
@@ -294,7 +310,8 @@ async def _call_authenticate_fn(
     result = await session.execute(
         text(
             "SELECT out_token_id, out_user_id, out_org_id, out_action, "
-            "out_resource_kind, out_resource_id "
+            "out_resource_kind, out_resource_id, out_minted_by_agent, "
+            "out_minter_assistant_scope "
             "FROM authenticate_capability_token(:h)"
         ),
         {"h": token_hash},
@@ -309,6 +326,8 @@ async def _call_authenticate_fn(
         action=row[3],
         resource_kind=row[4],
         resource_id=row[5],
+        minted_by_agent=bool(row[6]),
+        minter_scope=assistant_scope_from_column(row[7]),
     )
 
 

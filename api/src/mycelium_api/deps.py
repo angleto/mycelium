@@ -101,23 +101,11 @@ async def enforce_route_scope(
     token = credentials.credentials
     if capability_tokens.is_capability_token(token):
         # A capability carries its own ACTION and RESOURCE, checked where it
-        # is redeemed. It does not carry the AUTHORITY behind them, and this
-        # gate used to return here on the strength of a comment that said it
-        # did.
-        #
-        # What that left: a scoped assistant mints a capability, and the
-        # credential it hands on authenticates on a branch where
-        # ``assistant_scope`` is absent, so ``require_agent_scope`` returns
-        # at its first line and every per-route check passes. The grant was
-        # decided once, at mint, and frozen -- which is the ambient
-        # authority SEC-09 forbids, not a narrow delegation.
-        #
-        # So the gate resolves the credential that MINTED it and applies
-        # that credential's scope to this route. The capability becomes a
-        # delegation of a LIVE authority: revoke the agent token and every
-        # capability it minted stops working; narrow the assistant's scope
-        # and they narrow with it. A capability a person minted records no
-        # agent token and is unaffected.
+        # is redeemed, and is usable only while the authority that minted it
+        # has been live since the mint (``capability_usable``, migration
+        # 0067). What only this gate can add is the ROUTE: a grant an agent
+        # credential minted is confined to that credential's current scope,
+        # and never reaches a route reserved to a person.
         await _gate_minted_capability(request, token)
         return
     if not agent_tokens_svc.is_agent_token(token):
@@ -173,42 +161,21 @@ async def _gate_minted_capability(request: Request, token: str) -> None:
     otherwise speak, and a security check that depends on two things
     running in the right order is the kind that stops running.
 
-    Silent on every failure to resolve, because this gate must not be the
-    thing that turns a bad capability into a new error shape: an unknown,
-    expired, consumed or revoked token is refused by the redemption
-    dependency, with the message that path already has.
+    Silent when the token does not authenticate, because this gate must not
+    be the thing that turns a bad capability into a new error shape: an
+    unknown, expired, consumed or revoked token, or one whose minter's
+    authority lapsed, is refused by the redemption dependency with the
+    message that path already has. Whether the minter is LIVE is not
+    decided here: ``authenticate`` returns nothing for a grant whose
+    authority lapsed, so there is no second copy of that rule to drift.
     """
     princ = await capability_tokens.authenticate(token)
-    if princ is None:
-        return
-    # Inside a TENANT session for the capability's own org. ``authenticate``
-    # crossed the boundary through the SECURITY DEFINER lookup and told us
-    # which org this grant belongs to; everything after is ordinary,
-    # RLS-checked reading. A no-tenant session is fail-closed on these
-    # tables, so doing it there would find nothing and read as "no
-    # restriction" -- a check that fails open because of where it ran.
-    async with tenant_session(str(princ.org_id), str(princ.user_id)) as s:
-        minted_by = (
-            await s.execute(
-                text("SELECT minted_by_agent_token_id FROM capability_tokens WHERE id = :i"),
-                {"i": princ.token_id},
-            )
-        ).scalar()
-        if minted_by is None:
-            return  # minted by a person's own bearer: nothing to inherit
-        authority = await agent_tokens_svc.minter_authority(s, minted_by)
-    if authority is None:
-        # The credential behind this grant is revoked, expired or gone.
-        # Refused, and the distinction from the branch above is the whole
-        # point: "no minter recorded" means a person made it and there is
-        # nothing to inherit; "minter gone" means the authority this grant
-        # delegates no longer exists. Reading them the same way is how a
-        # revoked agent token would keep acting through what it handed out.
-        raise ForbiddenError(MessageCode.AGENT_SCOPE_DENIED)
+    if princ is None or not princ.minted_by_agent:
+        return  # not usable (refused downstream), or a person's own grant
     # The minter is an agent credential, so the grant is one too: confined
     # to the minter's scope list, and never to a route reserved to a person,
     # whether or not the minter has an assistant bound.
-    _confine_agent(request, authority.scope, own_token_id=None)
+    _confine_agent(request, princ.minter_scope, own_token_id=None)
 
 
 def require_agent_scope(claims: dict[str, Any], scope_key: str | frozenset[str]) -> None:

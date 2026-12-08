@@ -11,8 +11,8 @@ What that left, measurably: ``require_agent_scope`` begins
 ``{}`` for a capability, so on that branch EVERY per-route scope check
 passes. A scoped assistant that minted one had converted its restricted
 identity into a credential on which the restriction does not run. The
-grant was decided once, at mint, and frozen -- the ambient authority
-SEC-09 forbids.
+grant was decided once, at mint, and frozen: ambient authority, where
+authorization must be re-evaluated on every request.
 
 The fix records the minting credential on the grant and applies ITS scope
 at redemption, so the two properties below hold together: what the minter
@@ -212,7 +212,12 @@ async def test_revoking_the_minter_revokes_what_it_delegated() -> None:
             headers={"Authorization": f"Bearer {cap}", "Content-Type": "text/markdown"},
             content=b"la delega di una credenziale ritirata",
         )
-        assert r.status_code == 403, r.text
+        # Refused as a capability that no longer authenticates, the answer
+        # the revoked bearer itself gets: whether the minter is live is
+        # decided where the grant is authenticated (migration 0067), not by
+        # the route gate, which answered 403 here before.
+        assert r.status_code == 401, r.text
+        assert r.json()["code"] == "capability_token.invalid", r.text
 
 
 async def test_a_grant_minted_by_a_bare_token_is_refused_a_person_only_route() -> None:
