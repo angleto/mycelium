@@ -1,0 +1,49 @@
+name: theory
+
+# Every theorem in theory/ is checked by the pinned Symbolum release
+# (theory/symbolum.pin). A theorem that stops being proved fails the run.
+#
+# It runs on a push that touches theory/, where a broken proof is written,
+# and as a job of CI (ci.yml), which gates every release. Before this the
+# check ran only when someone remembered to, so a theorem re-run "after" a
+# change went stale without anyone seeing it (task 74342213).
+#
+# The checker rebuilds Symbolum's chain per document, about two and a half
+# minutes each, so the job is slow and runs only where it can fail.
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - "theory/**"
+      - ".github/workflows/theory.yml"
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: "Commit to check (empty: the triggering ref)"
+        required: false
+        type: string
+        default: ""
+
+jobs:
+  theory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: the pinned Symbolum release, cached by its pin
+        uses: actions/cache@v4
+        with:
+          path: ~/symbolum
+          key: symbolum-${{ hashFiles('theory/symbolum.pin') }}
+      - name: every theorem is proved
+        run: |
+          SYMBOLUM_HOME=$(theory/fetch.sh "$HOME/symbolum")
+          export SYMBOLUM_HOME
+          theory/check.sh

@@ -76,6 +76,13 @@ jobs:
           fi
           python3 scripts/commit_intent.py --range "$base..HEAD"
 
+  # The theory under theory/ is part of what a release claims, so a theorem
+  # that no longer holds blocks it like a failing test (theory.yml).
+  theory:
+    uses: ./.github/workflows/theory.yml
+    with:
+      ref: ${{ inputs.ref }}
+
   quality:
     runs-on: ubuntu-latest
     steps:

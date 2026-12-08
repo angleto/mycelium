@@ -35,9 +35,14 @@ own, as slice 2 does for two additions that check the same graph.
 ## Checking
 
 ```sh
-export SYMBOLUM_HOME=/path/to/symbolum-7.0.9    # an unpacked distribution
-theory/check.sh                                 # every theorem, with its price
+export SYMBOLUM_HOME=$(theory/fetch.sh ~/.cache/symbolum)   # the pinned release, verified
+theory/check.sh                                             # every theorem, with its price
 ```
+
+The release is pinned, with its digest, in `symbolum.pin`. CI runs the same
+two lines (`.github/workflows/theory.yml`), on every push that touches
+`theory/` and as a job of every release. A document written in forms a later
+Symbolum introduced moves the pin in the same commit.
 
 For writing proofs, `theory/warm.py serve` keeps one checker alive and
 `theory/warm.py check FILE` answers in seconds; see its docstring.
