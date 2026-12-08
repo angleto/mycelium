@@ -33,11 +33,13 @@ from mycelium_core.security import decode_token_async
 from mycelium_core.services import agent_tokens as agent_tokens_svc
 from mycelium_core.services import (
     capability_tokens,
+    economics,
     ingest_connectors,
     ingest_oauth,
     issuer_api_keys,
 )
 from mycelium_core.services.auth import assert_token_not_revoked
+from mycelium_core.services.economics import EconomicGrant
 from mycelium_core.services.rbac import _RANK, get_role
 
 # auto_error=False: the scheme is published to OpenAPI (so Swagger shows
@@ -1193,3 +1195,10 @@ async def tenant_admin_ctx(
     if not admin_mode_active(user, x_admin_mode):
         raise ForbiddenError(MessageCode.CHANNEL_ADMIN_ONLY)
     return ctx
+
+
+async def economic_grant(ctx: TenantCtx) -> EconomicGrant | None:
+    """The caller's economic grant in this workspace, or ``None``: what an
+    answer that carries an economic value (a rate, a cost, a budget) passes to
+    ``Economic.of``. The rule is ``services.economics``; this only asks it."""
+    return await economics.grant_if_reader(ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id)

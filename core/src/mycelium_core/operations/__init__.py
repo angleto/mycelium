@@ -41,6 +41,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mycelium_core.errors import UnprocessableError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.mcp_scopes import HUMAN_ONLY, VALID_SCOPE_KEYS, SurfaceGate
+from mycelium_core.services import economics
+from mycelium_core.services.economics import EconomicGrant
 
 
 class Kind(enum.Enum):
@@ -71,13 +73,14 @@ Surface = Literal["rest", "mcp"]
 #: Domains an operation may declare. Grows as domains move onto the
 #: registry; ``search_tools`` reads a bound tool's domain from here.
 DOMAINS: frozenset[str] = frozenset(
-    {"connections", "garden", "kg", "notes", "notifications", "sessions", "tasks"}
+    {"billing", "connections", "garden", "kg", "notes", "notifications", "sessions", "tasks"}
 )
 
 #: The modules that declare operations. Importing one registers its
 #: operations; :func:`load_all` imports every one, which is what a parity
 #: check needs before it can say what is unbound.
 OPERATION_MODULES: tuple[str, ...] = (
+    "mycelium_core.operations.billing",
     "mycelium_core.operations.connections",
     "mycelium_core.operations.escalation",
     "mycelium_core.operations.person_decisions",
@@ -121,6 +124,14 @@ class OpCtx:
         if key not in VALID_SCOPE_KEYS:
             raise ValueError(f"unknown scope key {key!r}")
         return self.scope is None or key in self.scope
+
+    async def economic_grant(self) -> EconomicGrant | None:
+        """The caller's economic grant, or ``None``: what an answer carrying
+        an economic value passes to ``Economic.of`` (docs/adr/0109). The
+        rule is ``services.economics``; this only asks it."""
+        return await economics.grant_if_reader(
+            self.session, org_id=self.org_id, actor_id=self.actor_id
+        )
 
 
 @dataclass(frozen=True)

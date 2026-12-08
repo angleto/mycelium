@@ -44,6 +44,7 @@ from mycelium_core.models.note_tag import NoteTag
 from mycelium_core.models.tag import Tag
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_tag import TaskTag
+from mycelium_core.services.economics import EconomicGrant
 
 # Coalescing window: an open web revision absorbs further keystrokes
 # only while the last edit lies within this gap. Past the gap, the
@@ -593,6 +594,27 @@ async def seal_idle(
     )
     result = await session.execute(stmt)
     return int(getattr(result, "rowcount", 0) or 0)
+
+
+#: Snapshot keys that are economic data (docs/adr/0109): a task's cost is
+#: the owner's, and a snapshot is a free mapping no type can mark, so the
+#: readers withhold these keys by name. The surface sweep
+#: (``api/tests/test_economic_sweep.py``) seeds a cost and looks for it in
+#: every answer, which is what catches a key added to the snapshot and
+#: missing here.
+ECONOMIC_SNAPSHOT_KEYS: frozenset[str] = frozenset({"monetary_cost"})
+
+
+def visible_snapshot(
+    snapshot: dict[str, Any] | None, grant: EconomicGrant | None
+) -> dict[str, Any]:
+    """A revision's snapshot as the caller may read it: whole with the
+    economic grant, the economic keys withheld (``None``) without."""
+    snap = dict(snapshot or {})
+    if grant is None:
+        for k in ECONOMIC_SNAPSHOT_KEYS & snap.keys():
+            snap[k] = None
+    return snap
 
 
 async def list_revisions(

@@ -7,7 +7,8 @@
 // decision to take on it. A person's decision that a task is not to be done
 // goes to its own endpoint (docs/adr/0102), and a live one may be revoked
 // there; the list of tasks waiting for the person shows both kinds, oldest
-// first, a page at a time with the total.
+// first, a page at a time with the total. The budget form is the owner's
+// (docs/adr/0109): anyone else is offered none and sends nothing.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act } from 'react'
@@ -64,6 +65,11 @@ vi.mock('../api/client', async (orig) => {
   }
 })
 
+const reads = { economics: true as boolean | null }
+vi.mock('../auth/useReadsEconomics', () => ({
+  useReadsEconomics: () => reads.economics,
+}))
+
 const { TaskEscalation, EscalationThreshold, TaskDecisions, WaitingForPerson } = await import(
   './TaskEscalation'
 )
@@ -79,6 +85,7 @@ beforeEach(async () => {
   root = createRoot(host)
   GET.mockClear()
   POST.mockClear()
+  reads.economics = true
 })
 
 afterEach(() => {
@@ -210,6 +217,25 @@ describe('TaskEscalation', () => {
       params: { header: { 'X-Workspace-Id': 'ws-1' } },
       body: { task_id: 't-1', tokens: 8000, credits: null, seconds: null },
     })
+  })
+
+  it('offers no budget form to anyone but the owner', async () => {
+    reads.economics = false
+    state = {
+      task_id: 't-1',
+      waiting: false,
+      escalations: [],
+      failures: 0,
+      threshold: 3,
+      budget: { tokens: null, credits: null, seconds: null },
+      spent: { tokens: null, credits: null, seconds: 120 },
+    }
+    act(() => root.render(<TaskEscalation taskId="t-1" version={1} onChanged={() => {}} />))
+    await flush()
+    expect(host.querySelector('[data-testid="escalation-count"]')).not.toBeNull()
+    expect(host.querySelectorAll('form')).toHaveLength(0)
+    expect(host.textContent).not.toContain(i18n.t('escalation.setBudget'))
+    expect(POST).not.toHaveBeenCalled()
   })
 })
 

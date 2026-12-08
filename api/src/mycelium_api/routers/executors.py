@@ -11,7 +11,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, status
 
-from mycelium_api.deps import TenantCtx, tenant_ctx
+from mycelium_api.deps import TenantCtx, economic_grant, tenant_ctx
 from mycelium_api.schemas import (
     ExecutorCreateIn,
     ExecutorOut,
@@ -20,11 +20,12 @@ from mycelium_api.schemas import (
 )
 from mycelium_core.models.executor import Executor
 from mycelium_core.services import executors as svc
+from mycelium_core.services.economics import Economic, EconomicGrant
 
 router = APIRouter(prefix="/executors", tags=["executors"])
 
 
-def _out(e: Executor) -> ExecutorOut:
+def _out(e: Executor, *, grant: EconomicGrant | None) -> ExecutorOut:
     return ExecutorOut(
         id=e.id,
         kind=e.kind,
@@ -34,8 +35,8 @@ def _out(e: Executor) -> ExecutorOut:
         provider=e.provider,
         model_id=e.model_id,
         max_parallel=e.max_parallel,
-        credit_budget=e.credit_budget,
-        credit_rate_per_hour=e.credit_rate_per_hour,
+        credit_budget=Economic.of(grant, e.credit_budget),
+        credit_rate_per_hour=Economic.of(grant, e.credit_rate_per_hour),
         enabled=e.enabled,
         capability_tags=list(e.capability_tags or []),
         version=e.version,
@@ -47,7 +48,8 @@ async def list_executors(
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
 ) -> list[ExecutorOut]:
     rows = await svc.list_executors(ctx.session, org_id=ctx.org_id)
-    return [_out(e) for e in rows]
+    grant = await economic_grant(ctx)
+    return [_out(e, grant=grant) for e in rows]
 
 
 @router.post("", response_model=ExecutorOut)
@@ -71,7 +73,7 @@ async def create_executor(
         enabled=body.enabled,
         capability_tags=body.capability_tags,
     )
-    return _out(row)
+    return _out(row, grant=await economic_grant(ctx))
 
 
 @router.patch("/{executor_id}", response_model=VersionOut)

@@ -175,11 +175,6 @@ export const en = {
         explain:
           'Share of the embeddable corpus carrying a dense vector. Below the floor, semantic search has decayed toward keyword-only: the backfill stalled or the embedder is down.',
       },
-      autonomous_spend_today: {
-        label: 'Autonomous spend today',
-        explain:
-          'Credits the autonomous jobs (distillation, re-embedding) spent today against the daily cap. Lower is calmer; at the cap the metabolism pauses until tomorrow. Empty until you set a cap or while the kill switch is off.',
-      },
       trace_backlog: {
         label: 'Trace backlog',
         explain:

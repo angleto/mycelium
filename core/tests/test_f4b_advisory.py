@@ -836,7 +836,7 @@ async def test_budget_consumption_excludes_inactive() -> None:
             task_id=gone.id,
             expected_version=gone.version,
         )
-        c = await budgets.consumption(s, org_id=org, budget_id=b.id)
+        c = await budgets.consumption(s, org_id=org, actor_id=user, budget_id=b.id)
     assert c.consumed == Decimal(80)
     assert c.residual == Decimal(120)
     assert c.task_count == 2
@@ -881,4 +881,4 @@ async def test_advisory_multi_project_within_org_not_isolation_breach() -> None:
             await advisory.errands(s, org_id=other.org_id, actor_id=other.user_id, location="brico")
             == []
         )
-        assert await budgets.list_budgets(s, org_id=other.org_id) == []
+        assert await budgets.list_budgets(s, org_id=other.org_id, actor_id=other.user_id) == []

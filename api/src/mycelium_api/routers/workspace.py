@@ -15,7 +15,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Response, status
 from sqlalchemy import select
 
-from mycelium_api.deps import TenantCtx, current_user_id, tenant_ctx
+from mycelium_api.deps import TenantCtx, current_user_id, economic_grant, tenant_ctx
 from mycelium_api.schemas import (
     MemberAddIn,
     MemberOut,
@@ -52,6 +52,7 @@ from mycelium_core.services.auth import (
     set_workspace_personal,
     set_workspace_status,
 )
+from mycelium_core.services.economics import Economic
 from mycelium_core.services.rbac import ensure_role, get_role
 
 router = APIRouter(prefix="/workspaces", tags=["workspaces"])
@@ -108,6 +109,10 @@ async def get_my_workspace(
         ctx.session, ctx.org_id
     )
     settings_out.attachment_max_bytes_ceiling = get_settings().attachment_max_bytes_ceiling
+    grant = await economic_grant(ctx)
+    settings_out.autonomous_daily_credit_cap = Economic.of(
+        grant, float((org.settings or {}).get(autonomous_budget.DAILY_CAP_KEY, 0.0))
+    )
     return WorkspaceOut(
         id=org.id,
         name=org.name,
@@ -116,6 +121,7 @@ async def get_my_workspace(
         my_role=my_role,
         status=org.status,
         personal=org.personal_owner_id is not None,
+        reads_economics=grant is not None,
     )
 
 

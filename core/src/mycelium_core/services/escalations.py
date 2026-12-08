@@ -52,9 +52,10 @@ from mycelium_core.models.task import Task
 from mycelium_core.models.task_lease import TaskLease
 from mycelium_core.models.verification import FailureCause, Verification, VerificationOutcome
 from mycelium_core.services import agent_workers as workers_svc
-from mycelium_core.services import audit
+from mycelium_core.services import audit, economics
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import workflow as wf
+from mycelium_core.services.economics import EconomicGrant
 from mycelium_core.services.rbac import require_role
 
 PROPOSAL_MAX = 8000
@@ -311,6 +312,23 @@ class Spend:
     tokens: int
     credits: Decimal
     seconds: int
+
+
+#: What a budget escalation's ``detail`` says that is the owner's
+#: (docs/adr/0109): the tokens and credits spent against their limits.
+#: Seconds are time, which every member reads.
+_ECONOMIC_OVER_KEYS = frozenset({"tokens", "credits"})
+
+
+def visible_detail(detail: dict[str, Any], grant: EconomicGrant | None) -> dict[str, Any]:
+    """An escalation's measured detail as the caller may read it: whole with
+    the economic grant; without it the tokens and credits of a budget
+    escalation are withheld (``None``), and that they were over is kept,
+    which is the reason the person is asked."""
+    if grant is not None or not isinstance(detail.get("over"), dict):
+        return detail
+    over = {k: (None if k in _ECONOMIC_OVER_KEYS else v) for k, v in detail["over"].items()}
+    return {**detail, "over": over}
 
 
 async def spent(session: AsyncSession, *, task_id: uuid.UUID) -> Spend:
@@ -745,8 +763,17 @@ async def set_budget(
 ) -> Task:
     """Set what the task may cost; None clears a limit. A person's act: a
     budget an agent could raise would bound nothing. A budget set at or
-    below what was already spent sends the task back at once."""
-    await require_role(session, org_id, actor_id, Role.member)
+    below what was already spent sends the task back at once.
+
+    Every limit is replaced, the tokens and credits included, so any call
+    writes them: it is the owner's (docs/adr/0109), asked first."""
+    await economics.grant_to_write(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        entity="task_budget",
+        written=economics.ECONOMIC_INPUTS["task_budget"],
+    )
     await _require_person(session)
     task = (
         await session.execute(

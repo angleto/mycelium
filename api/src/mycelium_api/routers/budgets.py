@@ -60,7 +60,10 @@ async def create_budget(
 async def list_budgets(
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
 ) -> list[BudgetOut]:
-    return [_out(b) for b in await svc.list_budgets(ctx.session, org_id=ctx.org_id)]
+    return [
+        _out(b)
+        for b in await svc.list_budgets(ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id)
+    ]
 
 
 @router.get("/budgets/{budget_id}", response_model=BudgetOut)
@@ -68,7 +71,11 @@ async def get_budget(
     budget_id: uuid.UUID,
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
 ) -> BudgetOut:
-    return _out(await svc.get_budget(ctx.session, org_id=ctx.org_id, budget_id=budget_id))
+    return _out(
+        await svc.get_budget(
+            ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, budget_id=budget_id
+        )
+    )
 
 
 @router.patch("/budgets/{budget_id}", response_model=VersionOut)
@@ -107,7 +114,9 @@ async def consumption(
     budget_id: uuid.UUID,
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
 ) -> ConsumptionOut:
-    c = await svc.consumption(ctx.session, org_id=ctx.org_id, budget_id=budget_id)
+    c = await svc.consumption(
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, budget_id=budget_id
+    )
     return ConsumptionOut(
         budget_id=c.budget_id,
         amount=c.amount,

@@ -602,8 +602,11 @@ async def prioritize_within_budget(
     """Deterministic constrained selection (ADR-0014): must-have first
     in priority order, then a value-density greedy fill of the residual.
     Same input -> same plan, with an explicit excluded list."""
-    await require_role(session, org_id, actor_id, Role.member)
-    budget: Budget = await get_budget(session, org_id=org_id, budget_id=budget_id)
+    # A plan within a budget answers with its amount and each task's cost:
+    # the owner's (docs/adr/0109).
+    budget: Budget = await get_budget(
+        session, org_id=org_id, actor_id=actor_id, budget_id=budget_id
+    )
     tasks = list(
         (
             await session.execute(

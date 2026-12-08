@@ -174,11 +174,6 @@ export const it: Catalog = {
         explain:
           'Quota del corpus embeddabile con un vettore denso. Sotto la soglia, la ricerca semantica è degradata a sola parola-chiave: il backfill è fermo o l’embedder è giù.',
       },
-      autonomous_spend_today: {
-        label: 'Spesa autonoma oggi',
-        explain:
-          'Crediti spesi oggi dai job autonomi (distillazione, re-embedding) rispetto al tetto giornaliero. Più basso = più tranquillo; al tetto il metabolismo si ferma fino a domani. Vuoto finché non imposti un tetto o mentre l’interruttore è spento.',
-      },
       trace_backlog: {
         label: 'Arretrato delle tracce',
         explain:

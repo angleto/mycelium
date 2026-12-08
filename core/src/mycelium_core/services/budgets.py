@@ -21,10 +21,9 @@ from mycelium_core.concurrency import optimistic_update
 from mycelium_core.errors import DomainError, NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.budget import Budget, BudgetPeriod
-from mycelium_core.models.membership import Role
 from mycelium_core.models.task import Task
 from mycelium_core.services import audit
-from mycelium_core.services.rbac import require_role
+from mycelium_core.services.economics import EconomicGrant, require_owner
 
 _UPDATABLE = frozenset(
     {
@@ -49,11 +48,24 @@ class Consumption:
     task_count: int
 
 
-async def get_budget(session: AsyncSession, *, org_id: uuid.UUID, budget_id: uuid.UUID) -> Budget:
+async def _load_budget(
+    session: AsyncSession, *, grant: EconomicGrant, org_id: uuid.UUID, budget_id: uuid.UUID
+) -> Budget:
+    """The budget, for whoever holds the grant: an amount of money and its
+    period are the owner's (docs/adr/0109)."""
+    grant.covers(org_id)
     b = (await session.execute(select(Budget).where(Budget.id == budget_id))).scalar_one_or_none()
     if b is None:
         raise NotFoundError(MessageCode.BUDGET_NOT_FOUND)
     return b
+
+
+async def get_budget(
+    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, budget_id: uuid.UUID
+) -> Budget:
+    """One budget, for the owner (``services.economics``)."""
+    grant = await require_owner(session, org_id=org_id, actor_id=actor_id)
+    return await _load_budget(session, grant=grant, org_id=org_id, budget_id=budget_id)
 
 
 async def create_budget(
@@ -69,7 +81,7 @@ async def create_budget(
     currency: str = "EUR",
     category: str | None = None,
 ) -> Budget:
-    await require_role(session, org_id, actor_id, Role.member)
+    await require_owner(session, org_id=org_id, actor_id=actor_id)
     if period_end < period_start or amount < 0:
         raise DomainError(MessageCode.DOMAIN_ERROR)
     b = Budget(
@@ -95,7 +107,11 @@ async def create_budget(
     return b
 
 
-async def list_budgets(session: AsyncSession, *, org_id: uuid.UUID) -> list[Budget]:
+async def list_budgets(
+    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID
+) -> list[Budget]:
+    """The budgets, for the owner (``services.economics``)."""
+    await require_owner(session, org_id=org_id, actor_id=actor_id)
     return list(
         (await session.execute(select(Budget).order_by(Budget.period_start.desc(), Budget.name)))
         .scalars()
@@ -112,10 +128,10 @@ async def update_budget(
     expected_version: int,
     values: dict[str, Any],
 ) -> int:
+    grant = await require_owner(session, org_id=org_id, actor_id=actor_id)
     if not values or set(values) - _UPDATABLE:
         raise DomainError(MessageCode.DOMAIN_ERROR)
-    await require_role(session, org_id, actor_id, Role.member)
-    await get_budget(session, org_id=org_id, budget_id=budget_id)
+    await _load_budget(session, grant=grant, org_id=org_id, budget_id=budget_id)
     new_version = await optimistic_update(
         session,
         Budget,
@@ -142,8 +158,8 @@ async def delete_budget(
     actor_id: uuid.UUID,
     budget_id: uuid.UUID,
 ) -> None:
-    await require_role(session, org_id, actor_id, Role.member)
-    b = await get_budget(session, org_id=org_id, budget_id=budget_id)
+    grant = await require_owner(session, org_id=org_id, actor_id=actor_id)
+    b = await _load_budget(session, grant=grant, org_id=org_id, budget_id=budget_id)
     await session.delete(b)
     await session.flush()
     await audit.log(
@@ -157,11 +173,13 @@ async def delete_budget(
 
 
 async def consumption(
-    session: AsyncSession, *, org_id: uuid.UUID, budget_id: uuid.UUID
+    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, budget_id: uuid.UUID
 ) -> Consumption:
     """Deterministic: sum monetary_cost of active (not deleted, not
-    archived) tasks attached to the budget; residual = amount - consumed."""
-    b = await get_budget(session, org_id=org_id, budget_id=budget_id)
+    archived) tasks attached to the budget; residual = amount - consumed.
+    For the owner (``services.economics``)."""
+    grant = await require_owner(session, org_id=org_id, actor_id=actor_id)
+    b = await _load_budget(session, grant=grant, org_id=org_id, budget_id=budget_id)
     total, count = (
         await session.execute(
             select(

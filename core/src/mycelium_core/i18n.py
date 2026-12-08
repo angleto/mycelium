@@ -625,7 +625,9 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.EMAIL_SYNC_FAILED: "Email sync failed: {detail}",
         MessageCode.EMAIL_DRAFT_NOT_FOUND: "Email draft not found",
         MessageCode.EMAIL_DRAFT_NOT_READY: "Email draft is not ready to send",
-        MessageCode.INSUFFICIENT_CREDITS: ("Insufficient credits: need {needed}, have {balance}"),
+        MessageCode.INSUFFICIENT_CREDITS: (
+            "Not enough credits for this operation; the workspace owner sees the balance"
+        ),
         MessageCode.RATE_CARD_NOT_FOUND: ("No active rate card for model {model_id}"),
         MessageCode.MEMORY_NOT_FOUND: "Memory blob not found",
         MessageCode.KG_FACT_NOT_FOUND: "Knowledge-graph fact not found",

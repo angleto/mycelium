@@ -68,6 +68,7 @@ from mycelium_core.operations.notes_views import (
 from mycelium_core.operations.notes_views import (
     TagBrief as TagBrief,
 )
+from mycelium_core.services.economics import Economic
 from mycelium_core.services.verifications import CheckReport, PossessionCost
 
 
@@ -301,7 +302,13 @@ class WorkspaceSettings(BaseModel):
     # the daily system-spend cap (0 = unlimited) that pause the autonomous
     # garden sweep + embedding backfill without touching user actions.
     autonomous_jobs_enabled: bool = True
-    autonomous_daily_credit_cap: float = 0.0
+    # The cap is an amount of credits, so the owner's (docs/adr/0109): null
+    # for anyone else. A bare number read from the settings bag is withheld
+    # (see ``_withhold_bare_cap``); ``GET /workspaces/me`` puts the value
+    # back through the caller's grant.
+    autonomous_daily_credit_cap: Economic[float] = Field(
+        default_factory=lambda: Economic.of(None, None)
+    )
     # ADR-0076 phase B: the garden decisions handed over to assistants.
     # Empty by default: every decision is the person's.
     garden_delegation: list[str] = Field(default_factory=list)
@@ -312,6 +319,14 @@ class WorkspaceSettings(BaseModel):
     # current cap and bound its input. Placeholders here; never the bag.
     attachment_max_bytes: int = 0
     attachment_max_bytes_ceiling: int = 0
+
+    @field_validator("autonomous_daily_credit_cap", mode="before")
+    @classmethod
+    def _withhold_bare_cap(cls, v: object) -> object:
+        """Fail closed: the settings bag stores a bare number, and a bare
+        number reaching this field without a grant is withheld rather than
+        published. Only ``Economic.of(grant, value)`` shows it."""
+        return v if isinstance(v, Economic) else Economic.of(None, None)
 
 
 class WorkspaceOut(BaseModel):
@@ -334,6 +349,11 @@ class WorkspaceOut(BaseModel):
     # The owner's personal workspace (docs/adr/0101): only its owner is a
     # member and no account-wide credential reaches it.
     personal: bool = False
+    # Whether the caller, as the request acts (the "act as" lever, admin
+    # mode), reads the workspace's economic data (docs/adr/0100, 0109). The
+    # server's answer, which the web app reads instead of deducing it from
+    # ``my_role``: a mirror of the rule in the client is a second copy of it.
+    reads_economics: bool = False
 
 
 class MemberOut(BaseModel):
@@ -645,11 +665,12 @@ class ClientOut(BaseModel):
     sdi_code: str | None
     pec: str | None
     invoice_series: str | None
-    payment_iban: str | None
+    # The owner's (docs/adr/0109): null for anyone else.
+    payment_iban: Economic[str]
     description: str | None
     default_billable: bool
-    hourly_rate: Decimal | None
-    agent_hourly_rate: Decimal | None
+    hourly_rate: Economic[Decimal]
+    agent_hourly_rate: Economic[Decimal]
     currency: str
     timezone: str | None
     default_payment_conditions_code: str | None
@@ -685,7 +706,8 @@ class ProjectOut(BaseModel):
     # serialising it as a legal ``null`` is what let the SPA build
     # client-less project pickers; it now fails loudly instead.
     client_tag_id: uuid.UUID
-    budget: Decimal | None
+    # The owner's (docs/adr/0109): null for anyone else.
+    budget: Economic[Decimal]
     color: str | None
     description: str | None
 
@@ -1016,7 +1038,7 @@ class TaskOut(BaseModel):
     executor_kind: ExecKind
     estimate_effort_h: Decimal | None
     required_capabilities: list[str] = Field(default_factory=list)
-    monetary_cost: Decimal | None
+    monetary_cost: Economic[Decimal]  # the owner's (docs/adr/0109), else null
     location: str | None
     necessity: Necessity
     index_scope: IndexScope
@@ -1415,7 +1437,7 @@ class RecomputeOut(BaseModel):
     count: int
     # Projections so policies are comparable (docs/adr/0025).
     makespan_minutes: int
-    projected_credit_cost: Decimal
+    projected_credit_cost: Economic[Decimal]  # the owner's (docs/adr/0109), else null
     policy: SchedulePolicy
     # Count of llm tasks with no admissible executor (P2 dispatch gaps).
     unassignable_count: int = 0
@@ -1439,7 +1461,7 @@ class ScheduleOut(BaseModel):
     slack_minutes: int | None
     on_logical_critical_path: bool
     # Projected LLM credit cost (docs/adr/0025, P1).
-    projected_cost: Decimal
+    projected_cost: Economic[Decimal]  # the owner's (docs/adr/0109), else null
     # No estimate: the duration is unknown and the task was placed as a point.
     estimate_missing: bool = False
     # The dates depend on an unknown duration: they are the earliest possible.
@@ -1471,8 +1493,8 @@ class ExecutorOut(BaseModel):
     provider: str | None
     model_id: str | None
     max_parallel: int
-    credit_budget: Decimal | None
-    credit_rate_per_hour: Decimal
+    credit_budget: Economic[Decimal]  # the owner's (docs/adr/0109), else null
+    credit_rate_per_hour: Economic[Decimal]  # the owner's (docs/adr/0109), else null
     enabled: bool
     capability_tags: list[str] = Field(default_factory=list)
     version: int
@@ -1520,7 +1542,7 @@ class AgentRunOut(BaseModel):
     executor_id: uuid.UUID | None
     status: AgentRunStatus
     steps: int
-    credits_spent: Decimal
+    credits_spent: Economic[Decimal]  # the owner's (docs/adr/0109), else null
     started_at: datetime.datetime | None
     ended_at: datetime.datetime | None
     error: str | None
@@ -1661,7 +1683,7 @@ class DispatchRequestOut(BaseModel):
     executor_id: uuid.UUID | None = None
     executor_name: str | None = None
     status: DispatchStatus
-    projected_credit_cost: Decimal
+    projected_credit_cost: Economic[Decimal]  # the owner's (docs/adr/0109), else null
     agent_run_id: uuid.UUID | None = None
     requested_at: datetime.datetime
     decided_at: datetime.datetime | None = None
@@ -1696,7 +1718,7 @@ class DispatchTickOut(BaseModel):
     skipped: int
     failed: int
     projected_makespan_minutes: int
-    projected_credit_cost: Decimal
+    projected_credit_cost: Economic[Decimal]  # the owner's (docs/adr/0109), else null
 
 
 # --- F4: time tracking (FR-5, docs/adr/0002) ---
@@ -1786,7 +1808,7 @@ class TimeEntryOut(BaseModel):
     executor_kind: ExecKind
     billable: bool
     parallel: bool
-    rate_snapshot: Decimal | None
+    rate_snapshot: Economic[Decimal]  # the owner's (docs/adr/0109), else null
     currency: str
     memo: str | None
     # Provenance: the work note this time was logged in (Proposal A),
@@ -1815,7 +1837,7 @@ class ReportRowOut(BaseModel):
     label: str | None
     seconds: int
     billable_seconds: int
-    amount: Decimal
+    amount: Economic[Decimal]  # the owner's (docs/adr/0109), else null
     currency: str
 
 
@@ -2151,7 +2173,7 @@ class UsageOut(BaseModel):
     basis: CostBasis
     units_in: Decimal
     units_out: Decimal
-    credits: Decimal
+    credits: Economic[Decimal]  # the owner's (docs/adr/0109), else null
 
 
 class LedgerOut(BaseModel):

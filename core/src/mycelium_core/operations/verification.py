@@ -17,7 +17,9 @@ from typing import Any
 from pydantic import AwareDatetime, BaseModel, Field
 
 from mycelium_core.operations import Kind, OpCtx, operation
+from mycelium_core.services import economics
 from mycelium_core.services import verifications as svc
+from mycelium_core.services.economics import Economic
 
 TASKS = "tasks"
 
@@ -53,8 +55,9 @@ class CheckOut(BaseModel):
     decision_id: uuid.UUID | None = Field(
         default=None, description="The person's decision a wontfix close carried out."
     )
-    cost_tokens: int | None
-    cost_credits: Decimal | None
+    # What the possession cost: the owner's (docs/adr/0109), null for anyone else.
+    cost_tokens: Economic[int]
+    cost_credits: Economic[Decimal]
     held_seconds: int | None
     recorded_at: dt.datetime
     reopened_at: dt.datetime | None
@@ -80,7 +83,20 @@ async def checks(ctx: OpCtx, p: TaskChecksIn) -> list[CheckOut]:
     rows = await svc.list_for_task(
         ctx.session, org_id=ctx.org_id, actor_id=ctx.actor_id, task_id=p.task_id
     )
-    return [CheckOut.model_validate(r, from_attributes=True) for r in rows]
+    grant = await ctx.economic_grant()
+    return [_check_out(r, grant) for r in rows]
+
+
+_ECONOMIC_CHECK_FIELDS = frozenset({"cost_tokens", "cost_credits"})
+
+
+def _check_out(r: Any, grant: economics.EconomicGrant | None) -> CheckOut:
+    plain = {f: getattr(r, f) for f in CheckOut.model_fields if f not in _ECONOMIC_CHECK_FIELDS}
+    return CheckOut(
+        **plain,
+        cost_tokens=Economic.of(grant, r.cost_tokens),
+        cost_credits=Economic.of(grant, r.cost_credits),
+    )
 
 
 class EscapeRatesIn(BaseModel):

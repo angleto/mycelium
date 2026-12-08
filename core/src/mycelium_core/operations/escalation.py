@@ -20,7 +20,9 @@ from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_core.models.escalation import EscalationReason, TaskEscalation
 from mycelium_core.operations import Kind, OpCtx, operation
 from mycelium_core.operations.paging import decode_cursor, invalid, page
+from mycelium_core.services import economics
 from mycelium_core.services import escalations as svc
+from mycelium_core.services.economics import Economic
 
 TASKS = "tasks"
 
@@ -47,8 +49,10 @@ class EscalationOut(BaseModel):
     resolution: str | None
 
 
-def _out(e: TaskEscalation) -> EscalationOut:
-    return EscalationOut.model_validate(e, from_attributes=True)
+def _out(e: TaskEscalation, grant: economics.EconomicGrant | None) -> EscalationOut:
+    out = EscalationOut.model_validate(e, from_attributes=True)
+    out.detail = svc.visible_detail(out.detail, grant)
+    return out
 
 
 class TaskEscalationsIn(BaseModel):
@@ -56,8 +60,10 @@ class TaskEscalationsIn(BaseModel):
 
 
 class TaskBudgetOut(BaseModel):
-    tokens: int | None
-    credits: Decimal | None
+    # Tokens and credits are the owner's (docs/adr/0109), null for anyone else;
+    # seconds are time, which every member reads.
+    tokens: Economic[int]
+    credits: Economic[Decimal]
     seconds: int | None
 
 
@@ -93,18 +99,23 @@ async def escalations(ctx: OpCtx, p: TaskEscalationsIn) -> EscalationStateOut:
     st = await svc.state_of(
         ctx.session, org_id=ctx.org_id, actor_id=ctx.actor_id, task_id=p.task_id
     )
+    grant = await ctx.economic_grant()
     return EscalationStateOut(
         task_id=p.task_id,
         waiting=any(e.resolved_at is None for e in st.escalations),
         round_is_a_persons=await svc.round_is_a_persons(ctx.session, task_id=p.task_id),
-        escalations=[_out(e) for e in st.escalations],
+        escalations=[_out(e, grant) for e in st.escalations],
         failures=st.failures,
         threshold=st.threshold,
         budget=TaskBudgetOut(
-            tokens=st.budget_tokens, credits=st.budget_credits, seconds=st.budget_seconds
+            tokens=Economic.of(grant, st.budget_tokens),
+            credits=Economic.of(grant, st.budget_credits),
+            seconds=st.budget_seconds,
         ),
         spent=TaskBudgetOut(
-            tokens=st.spend.tokens, credits=st.spend.credits, seconds=st.spend.seconds
+            tokens=Economic.of(grant, st.spend.tokens),
+            credits=Economic.of(grant, st.spend.credits),
+            seconds=st.spend.seconds,
         ),
     )
 
@@ -231,7 +242,7 @@ async def escalate(ctx: OpCtx, p: EscalateIn) -> EscalationOut:
         proposal=p.proposal,
         worker_id=p.worker_id,
     )
-    return _out(esc)
+    return _out(esc, await ctx.economic_grant())
 
 
 class ResolveIn(BaseModel):
@@ -266,7 +277,7 @@ async def resolve_escalation(ctx: OpCtx, p: ResolveIn) -> EscalationOut:
         resolution=p.resolution,
         reason=EscalationReason(p.reason) if p.reason is not None else None,
     )
-    return _out(esc)
+    return _out(esc, await ctx.economic_grant())
 
 
 class SetBudgetIn(BaseModel):
@@ -300,8 +311,11 @@ async def set_budget(ctx: OpCtx, p: SetBudgetIn) -> TaskBudgetOut:
         credits=p.credits,
         seconds=p.seconds,
     )
+    grant = await ctx.economic_grant()
     return TaskBudgetOut(
-        tokens=task.budget_tokens, credits=task.budget_credits, seconds=task.budget_seconds
+        tokens=Economic.of(grant, task.budget_tokens),
+        credits=Economic.of(grant, task.budget_credits),
+        seconds=task.budget_seconds,
     )
 
 

@@ -27,19 +27,16 @@ from __future__ import annotations
 import datetime
 import json
 import uuid
-from collections.abc import Sequence
 from decimal import Decimal
-from typing import Annotated, Any, Literal, NamedTuple
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
 
 from mycelium_api.deps import TenantCtx, tenant_ctx
 from mycelium_core.config import get_settings
 from mycelium_core.errors import NotFoundError
 from mycelium_core.i18n import MessageCode
-from mycelium_core.models.invoice import Invoice, InvoiceState
 from mycelium_core.models.membership import Role
 from mycelium_core.models.payment_connector import (
     AUTOMATION_MODES,
@@ -386,67 +383,12 @@ _DERIVED_EVENT_FIELDS = frozenset(
 )
 
 
-class _LinkedDrafts(NamedTuple):
-    """Which of the documents a page of events composed are still drafts, and
-    which of those are still SHADOW drafts.
-
-    The two are not the same question and the row needs both: a retry settles
-    any draft, while re-shooting only makes sense while the document is still a
-    comparison artefact. ``promote_dry_run`` clears ``dry_run`` on the invoice,
-    so a promoted document is a plain draft and must stop offering it.
-    """
-
-    drafts: frozenset[uuid.UUID]
-    shadow_drafts: frozenset[uuid.UUID]
-    #: Drafts on which nothing has been spent yet: no fiscal number, no file
-    #: name, no frozen XML. Those three being NULL is what makes a document
-    #: safe to delete and re-derive. And nobody has changed it since the
-    #: connector composed it: recomposing would destroy that edit unseen.
-    recomposable_drafts: frozenset[uuid.UUID]
-
-
-#: A module-level empty value so the projection can be called without a page
-#: lookup (a single-row route, a test) without a mutable-looking default.
-_NO_LINKED_DRAFTS = _LinkedDrafts(frozenset(), frozenset(), frozenset())
-
-
-async def _draft_invoice_ids(
-    ctx: TenantCtx, rows: Sequence[PaymentConnectorEvent]
-) -> _LinkedDrafts:
-    """Read in one statement for the whole page, not one query per row. RLS
-    scopes it to the tenant, so an id belonging to another org simply does not
-    come back."""
-    ids = {r.invoice_id for r in rows if r.invoice_id is not None}
-    if not ids:
-        return _NO_LINKED_DRAFTS
-    found = (
-        await ctx.session.execute(
-            select(
-                Invoice.id,
-                Invoice.dry_run,
-                Invoice.number,
-                Invoice.nome_file,
-                Invoice.xml,
-                Invoice.version,
-                Invoice.composed_version,
-            ).where(Invoice.id.in_(ids), Invoice.state == InvoiceState.draft)
-        )
-    ).all()
-    return _LinkedDrafts(
-        frozenset(r[0] for r in found),
-        frozenset(r[0] for r in found if r[1]),
-        frozenset(
-            r[0] for r in found if r[2] is None and r[3] is None and r[4] is None and r[5] == r[6]
-        ),
-    )
-
-
 def _event_out(
     row: PaymentConnectorEvent,
     *,
     provider: str,
     role: Role,
-    linked: _LinkedDrafts = _NO_LINKED_DRAFTS,
+    linked: svc.LinkedDrafts = svc.NO_LINKED_DRAFTS,
 ) -> PaymentConnectorEventOut:
     counterpart = svc.counterpart_of(row, provider=provider)
     return PaymentConnectorEventOut(
@@ -479,26 +421,16 @@ def _event_out(
 async def _assert_in_issuer(
     ctx: TenantCtx, issuer_profile_id: uuid.UUID, connector_id: uuid.UUID
 ) -> str:
-    """The nested connector must belong to the path's issuer profile. 404 on a
-    mismatch, never 403: the surface must not confirm a connector under another
-    issuer.
-
-    Returns the connector's ``provider``: every route already runs this check,
-    and the event projection needs to know whose dialect the stored payloads
-    are in. Reading it here costs nothing (the same row, one more column) and
-    saves a second query on the two routes that project events.
-    """
-    found = (
-        await ctx.session.execute(
-            select(PaymentConnector.provider).where(
-                PaymentConnector.id == connector_id,
-                PaymentConnector.issuer_profile_id == issuer_profile_id,
-            )
-        )
-    ).scalar_one_or_none()
-    if found is None:
-        raise NotFoundError(MessageCode.PAYMENT_CONNECTOR_NOT_FOUND)
-    return found
+    """The connector's provider, through the service's owner check (which
+    comes before the lookup, so the answer never tells a member whether the
+    issuer or the connector exists)."""
+    return await svc.connector_in_issuer(
+        ctx.session,
+        org_id=ctx.org_id,
+        actor_id=ctx.user_id,
+        issuer_profile_id=issuer_profile_id,
+        connector_id=connector_id,
+    )
 
 
 # --- endpoints -------------------------------------------------------------
@@ -527,7 +459,7 @@ async def list_connectors(
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
 ) -> list[PaymentConnectorOut]:
     rows = await svc.list_connectors(
-        ctx.session, org_id=ctx.org_id, issuer_profile_id=issuer_profile_id
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, issuer_profile_id=issuer_profile_id
     )
     return [_out(r) for r in rows]
 
@@ -694,6 +626,7 @@ async def list_events(
     rows: list[PaymentConnectorEvent] = await svc.list_events(
         ctx.session,
         org_id=ctx.org_id,
+        actor_id=ctx.user_id,
         connector_id=connector_id,
         status=event_status,
         limit=limit,
@@ -703,7 +636,9 @@ async def list_events(
     # merely settle a document this event already produced -- a distinction the
     # operator cannot make from the row otherwise, and the one that turns
     # "retry" into "file the pre-fix draft as it stands".
-    linked = await _draft_invoice_ids(ctx, rows)
+    linked = await svc.linked_drafts(
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, rows=rows
+    )
     return [_event_out(r, provider=provider, role=ctx.role, linked=linked) for r in rows]
 
 
@@ -728,6 +663,7 @@ async def list_deliveries(
     rows: list[PaymentWebhookDelivery] = await svc.list_deliveries(
         ctx.session,
         org_id=ctx.org_id,
+        actor_id=ctx.user_id,
         connector_id=connector_id,
         outcome=outcome,
         refused_only=refused_only,
@@ -855,7 +791,12 @@ async def recompose_event(
         event_id=event_id,
     )
     return _event_out(
-        row, provider=provider, role=ctx.role, linked=await _draft_invoice_ids(ctx, [row])
+        row,
+        provider=provider,
+        role=ctx.role,
+        linked=await svc.linked_drafts(
+            ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, rows=[row]
+        ),
     )
 
 
@@ -892,7 +833,9 @@ async def reshoot_dry_run_xml(
         row,
         provider=provider,
         role=ctx.role,
-        linked=await _draft_invoice_ids(ctx, [row]),
+        linked=await svc.linked_drafts(
+            ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, rows=[row]
+        ),
     )
 
 
@@ -933,18 +876,17 @@ async def promote_dry_run(
     the ledger.
     """
     ensure_role(ctx.role, Role.owner)
-    await _assert_in_issuer(ctx, issuer_profile_id, connector_id)
     # Scoped by connector, like every other by-event route here: an event id
     # from another connector must read as absent, not as forbidden.
-    event = (
-        await ctx.session.execute(
-            select(PaymentConnectorEvent).where(
-                PaymentConnectorEvent.id == event_id,
-                PaymentConnectorEvent.connector_id == connector_id,
-            )
-        )
-    ).scalar_one_or_none()
-    if event is None or event.invoice_id is None:
+    event = await svc.get_event(
+        ctx.session,
+        org_id=ctx.org_id,
+        actor_id=ctx.user_id,
+        issuer_profile_id=issuer_profile_id,
+        connector_id=connector_id,
+        event_id=event_id,
+    )
+    if event.invoice_id is None:
         raise NotFoundError(MessageCode.PAYMENT_CONNECTOR_EVENT_NOT_FOUND)
     inv = await svc.promote_dry_run(
         ctx.session,
@@ -980,17 +922,14 @@ async def event_payload(
     delivery ledger, which records what we turned AWAY, is attacker-controlled
     and therefore keeps a digest and never the body.
     """
-    await _assert_in_issuer(ctx, issuer_profile_id, connector_id)
-    row = (
-        await ctx.session.execute(
-            select(PaymentConnectorEvent).where(
-                PaymentConnectorEvent.id == event_id,
-                PaymentConnectorEvent.connector_id == connector_id,
-            )
-        )
-    ).scalar_one_or_none()
-    if row is None:
-        raise NotFoundError(MessageCode.PAYMENT_CONNECTOR_EVENT_NOT_FOUND)
+    row = await svc.get_event(
+        ctx.session,
+        org_id=ctx.org_id,
+        actor_id=ctx.user_id,
+        issuer_profile_id=issuer_profile_id,
+        connector_id=connector_id,
+        event_id=event_id,
+    )
     return Response(
         content=json.dumps(row.payload, indent=2, ensure_ascii=False, sort_keys=True),
         media_type="application/json",
@@ -1013,16 +952,15 @@ async def download_dry_run_xml(
     This is the artefact a parallel run exists to produce: download it and diff
     it against what the incumbent provider filed for the same payment.
     """
-    await _assert_in_issuer(ctx, issuer_profile_id, connector_id)
-    row = (
-        await ctx.session.execute(
-            select(PaymentConnectorEvent).where(
-                PaymentConnectorEvent.id == event_id,
-                PaymentConnectorEvent.connector_id == connector_id,
-            )
-        )
-    ).scalar_one_or_none()
-    if row is None or row.dry_run_xml is None:
+    row = await svc.get_event(
+        ctx.session,
+        org_id=ctx.org_id,
+        actor_id=ctx.user_id,
+        issuer_profile_id=issuer_profile_id,
+        connector_id=connector_id,
+        event_id=event_id,
+    )
+    if row.dry_run_xml is None:
         raise NotFoundError(MessageCode.PAYMENT_CONNECTOR_EVENT_NOT_FOUND)
     return Response(
         content=row.dry_run_xml,
@@ -1054,5 +992,7 @@ async def retry_event(
         row,
         provider=provider,
         role=ctx.role,
-        linked=await _draft_invoice_ids(ctx, [row]),
+        linked=await svc.linked_drafts(
+            ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, rows=[row]
+        ),
     )

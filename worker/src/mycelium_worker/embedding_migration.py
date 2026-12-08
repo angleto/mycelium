@@ -23,6 +23,7 @@ from mycelium_core.models.membership import Membership, Role
 from mycelium_core.models.organization import Organization
 from mycelium_core.services import autonomous_budget
 from mycelium_core.services import embedding_migration as svc
+from mycelium_core.services.economics import system_grant
 
 _log = logging.getLogger("mycelium.worker.embedding_migration")
 
@@ -68,7 +69,11 @@ async def run_once(batch_size: int = 50) -> int:
             async with tenant_session(str(org_id), str(owner), actor_kind="system") as s:
                 # WS-F5: re-embedding is autonomous spend; skip a workspace
                 # whose kill-switch is off or daily cap is reached.
-                bstatus = await autonomous_budget.status(s, org_id=org_id)
+                bstatus = await autonomous_budget.status(
+                    s,
+                    grant=system_grant(org_id, purpose="autonomous budget gate"),
+                    org_id=org_id,
+                )
                 if bstatus.paused:
                     _log.info("embedding backfill paused org=%s reason=%s", org_id, bstatus.reason)
                     continue

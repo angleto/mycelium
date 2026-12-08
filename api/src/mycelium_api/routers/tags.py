@@ -27,7 +27,8 @@ from mycelium_core.errors import DomainError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.membership import Role
 from mycelium_core.models.tag import Tag, TagKind
-from mycelium_core.services import taxonomy
+from mycelium_core.services import economics, taxonomy
+from mycelium_core.services.economics import Economic, EconomicGrant
 from mycelium_core.services.rbac import ensure_role
 from mycelium_core.services.taxonomy import ClientInput
 
@@ -201,7 +202,7 @@ async def create_project(
     return _out(tag)
 
 
-def _client_out(t: Tag, p: object) -> ClientOut:
+def _client_out(t: Tag, p: object, grant: EconomicGrant | None) -> ClientOut:
     return ClientOut(
         id=t.id,
         name=t.name,
@@ -222,11 +223,11 @@ def _client_out(t: Tag, p: object) -> ClientOut:
         sdi_code=p.sdi_code,  # type: ignore[attr-defined]
         pec=p.pec,  # type: ignore[attr-defined]
         invoice_series=p.invoice_series,  # type: ignore[attr-defined]
-        payment_iban=p.payment_iban,  # type: ignore[attr-defined]
+        payment_iban=Economic.of(grant, p.payment_iban),  # type: ignore[attr-defined]
         description=p.description,  # type: ignore[attr-defined]
         default_billable=p.default_billable,  # type: ignore[attr-defined]
-        hourly_rate=p.hourly_rate,  # type: ignore[attr-defined]
-        agent_hourly_rate=p.agent_hourly_rate,  # type: ignore[attr-defined]
+        hourly_rate=Economic.of(grant, p.hourly_rate),  # type: ignore[attr-defined]
+        agent_hourly_rate=Economic.of(grant, p.agent_hourly_rate),  # type: ignore[attr-defined]
         currency=p.currency,  # type: ignore[attr-defined]
         timezone=p.timezone,  # type: ignore[attr-defined]
         default_payment_conditions_code=p.default_payment_conditions_code,  # type: ignore[attr-defined]
@@ -237,14 +238,14 @@ def _client_out(t: Tag, p: object) -> ClientOut:
     )
 
 
-def _project_out(t: Tag, p: object) -> ProjectOut:
+def _project_out(t: Tag, p: object, grant: EconomicGrant | None) -> ProjectOut:
     return ProjectOut(
         id=t.id,
         name=t.name,
         status=t.status,
         version=t.version,
         client_tag_id=p.client_tag_id,  # type: ignore[attr-defined]
-        budget=p.budget,  # type: ignore[attr-defined]
+        budget=Economic.of(grant, p.budget),  # type: ignore[attr-defined]
         color=t.color,
         description=p.description,  # type: ignore[attr-defined]
     )
@@ -286,7 +287,8 @@ async def list_clients(
         recent=recent,
         include_archived=include_archived,
     )
-    return [_client_out(t, p) for t, p in rows]
+    grant = await economics.grant_if_reader(ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id)
+    return [_client_out(t, p, grant) for t, p in rows]
 
 
 @router.get("/projects", response_model=list[ProjectOut])
@@ -320,7 +322,8 @@ async def list_projects(
         recent=recent,
         client_tag_id=client_tag_id,
     )
-    return [_project_out(t, p) for t, p in rows]
+    grant = await economics.grant_if_reader(ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id)
+    return [_project_out(t, p, grant) for t, p in rows]
 
 
 @router.patch("/clients/{tag_id}", status_code=204)

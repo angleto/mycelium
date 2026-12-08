@@ -14,6 +14,7 @@ from mycelium_core.models.organization import Organization
 from mycelium_core.services import autonomous_budget as ab
 from mycelium_core.services import billing
 from mycelium_core.services.auth import signup
+from mycelium_core.services.economics import system_grant
 
 
 async def _org() -> tuple[uuid.UUID, uuid.UUID]:
@@ -87,7 +88,7 @@ async def test_status_kill_switch_cap_and_user_spend_excluded() -> None:
     now = datetime.datetime.now(datetime.UTC)
     async with tenant_session(str(org), str(user)) as s:
         # Default: enabled, no cap -> never paused.
-        st = await ab.status(s, org_id=org, now=now)
+        st = await ab.status(s, grant=system_grant(org, purpose="test"), org_id=org, now=now)
         assert st.paused is False
         assert st.cap is None
         # Today: 5 credits of system spend; 100 of user spend (must not count).
@@ -100,7 +101,7 @@ async def test_status_kill_switch_cap_and_user_spend_excluded() -> None:
             .where(Organization.id == org)
             .values(settings={ab.DAILY_CAP_KEY: 10})
         )
-        st = await ab.status(s, org_id=org, now=now)
+        st = await ab.status(s, grant=system_grant(org, purpose="test"), org_id=org, now=now)
         assert st.paused is False
         assert st.spent_today == Decimal(5)
         assert st.cap == Decimal(10)
@@ -110,7 +111,7 @@ async def test_status_kill_switch_cap_and_user_spend_excluded() -> None:
             .where(Organization.id == org)
             .values(settings={ab.DAILY_CAP_KEY: 3})
         )
-        st = await ab.status(s, org_id=org, now=now)
+        st = await ab.status(s, grant=system_grant(org, purpose="test"), org_id=org, now=now)
         assert st.paused is True
         assert st.reason == "budget_exceeded"
         # Kill-switch off -> paused regardless of cap.
@@ -119,7 +120,7 @@ async def test_status_kill_switch_cap_and_user_spend_excluded() -> None:
             .where(Organization.id == org)
             .values(settings={ab.ENABLED_KEY: False, ab.DAILY_CAP_KEY: 3})
         )
-        st = await ab.status(s, org_id=org, now=now)
+        st = await ab.status(s, grant=system_grant(org, purpose="test"), org_id=org, now=now)
         assert st.paused is True
         assert st.reason == "kill_switch"
         assert st.enabled is False
