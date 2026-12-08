@@ -21,8 +21,10 @@ a push service.
   the query below and in any other by the database
   (``push_endpoint_owners``, see the model). It used to be reassigned to
   whoever registered it last.
-- **Only a push service.** ``push_endpoints.endpoint_refusal``; the send
-  checks it again and connects only to public addresses.
+- **Only a push service, in one spelling.** ``push_endpoints``: the endpoint
+  is stored as ``canonical_endpoint`` writes it, so the owner key compares
+  devices rather than spellings; ``endpoint_refusal`` names the hosts, and
+  the send checks it again and connects only to public addresses.
 """
 
 from __future__ import annotations
@@ -32,7 +34,7 @@ import binascii
 import uuid
 from collections.abc import Sequence
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -42,7 +44,7 @@ from mycelium_core.errors import ConflictError, ForbiddenError, UnprocessableErr
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.membership import Role
 from mycelium_core.models.push_subscription import PushEndpointOwner, PushSubscription
-from mycelium_core.push_endpoints import endpoint_refusal
+from mycelium_core.push_endpoints import EndpointRefused, canonical_endpoint, endpoint_refusal
 from mycelium_core.services import audit
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services.rbac import require_role
@@ -51,6 +53,10 @@ from mycelium_core.services.rbac import require_role
 # auth secret 16 bytes. Anything else fails at encryption time, on every send.
 _P256DH_BYTES = 65
 _AUTH_BYTES = 16
+
+# The foreign key from a subscription to its endpoint's owner: the one
+# integrity failure that means "this device is another person's".
+_OWNER_FK = "fk_push_subscriptions_endpoint_owner"
 
 
 def _b64url(value: str) -> bytes | None:
@@ -77,6 +83,34 @@ async def _person_only(session: AsyncSession) -> None:
         raise ForbiddenError(MessageCode.AGENT_PERSON_ONLY)
 
 
+def _violated_constraint(exc: IntegrityError) -> str | None:
+    """The name of the constraint the database reported, read from the
+    driver's exception (asyncpg carries ``constraint_name``, psycopg
+    ``diag.constraint_name``) along the cause chain."""
+    seen: BaseException | None = exc
+    while seen is not None:
+        name = getattr(seen, "constraint_name", None)
+        if name is None:
+            name = getattr(getattr(seen, "diag", None), "constraint_name", None)
+        if isinstance(name, str):
+            return name
+        seen = getattr(seen, "orig", None) or seen.__cause__
+    return None
+
+
+def _registrable(endpoint: str) -> str:
+    """``endpoint`` in its one spelling when it is a push service's, else
+    422. The spelling is what is stored and compared: two spellings of one
+    device must meet on the owner key."""
+    try:
+        canonical = canonical_endpoint(endpoint)
+    except EndpointRefused as exc:
+        raise UnprocessableError(MessageCode.NOTIFICATION_PUSH_SUBSCRIPTION_INVALID) from exc
+    if endpoint_refusal(canonical, get_settings().webpush_push_service_hosts) is not None:
+        raise UnprocessableError(MessageCode.NOTIFICATION_PUSH_SUBSCRIPTION_INVALID)
+    return canonical
+
+
 async def upsert_subscription(
     session: AsyncSession,
     *,
@@ -85,57 +119,71 @@ async def upsert_subscription(
     endpoint: str,
     p256dh: str,
     auth: str,
-) -> PushSubscription:
+) -> uuid.UUID:
     """Register one of the CALLER's devices in this workspace, or refresh its
-    keys when the same device registers again."""
+    keys when the same device registers again; returns the row's id.
+
+    One statement decides, so two registrations of the same device at once
+    (two tabs) both succeed: the second waits on the first's row and updates
+    its keys. The update applies only to a row of the caller; a row of
+    another member here comes back empty, and a device another person owns
+    in another workspace fails the foreign key to its owner. Both are 409.
+    Any other integrity failure is a fault of ours, and is raised as one."""
     await require_role(session, org_id, actor_id, Role.member)
     await _person_only(session)
-    if endpoint_refusal(
-        endpoint, get_settings().webpush_push_service_hosts
-    ) is not None or not _keys_valid(p256dh, auth):
+    endpoint = _registrable(endpoint)
+    if not _keys_valid(p256dh, auth):
         raise UnprocessableError(MessageCode.NOTIFICATION_PUSH_SUBSCRIPTION_INVALID)
-    row = (
-        await session.execute(
-            select(PushSubscription).where(
-                PushSubscription.org_id == org_id,
-                PushSubscription.endpoint == endpoint,
+    try:
+        async with session.begin_nested():
+            # No arbiter named: the endpoint is keyed twice (its primary key
+            # and the (endpoint, user) key the foreign key below points at),
+            # and a concurrent insert of the same row meets either one first.
+            # Naming only the primary key let the second tab of one person
+            # fail on the other key. Whichever it meets, the endpoint has an
+            # owner, and the foreign key decides whether it is the caller.
+            await session.execute(
+                pg_insert(PushEndpointOwner)
+                .values(endpoint=endpoint, user_id=actor_id)
+                .on_conflict_do_nothing()
             )
-        )
-    ).scalar_one_or_none()
-    if row is not None and row.user_id != actor_id:
-        raise ConflictError(MessageCode.NOTIFICATION_PUSH_ENDPOINT_TAKEN)
-    if row is None:
-        try:
-            async with session.begin_nested():
+            insert = pg_insert(PushSubscription).values(
+                id=uuid.uuid4(),
+                org_id=org_id,
+                user_id=actor_id,
+                endpoint=endpoint,
+                p256dh=p256dh,
+                auth=auth,
+            )
+            row_id = (
                 await session.execute(
-                    pg_insert(PushEndpointOwner)
-                    .values(endpoint=endpoint, user_id=actor_id)
-                    .on_conflict_do_nothing(index_elements=["endpoint"])
+                    insert.on_conflict_do_update(
+                        constraint="uq_push_subscriptions_org_endpoint",
+                        set_={
+                            "p256dh": insert.excluded.p256dh,
+                            "auth": insert.excluded.auth,
+                            "updated_at": func.now(),
+                        },
+                        where=PushSubscription.user_id == actor_id,
+                    ).returning(PushSubscription.id)
                 )
-                row = PushSubscription(
-                    org_id=org_id, user_id=actor_id, endpoint=endpoint, p256dh=p256dh, auth=auth
-                )
-                session.add(row)
-                await session.flush()
-        except IntegrityError as exc:
-            # The endpoint is another person's in some workspace this session
-            # cannot see (the foreign key to its owner), or a concurrent
-            # registration of the same endpoint here won the unique key.
+            ).scalar_one_or_none()
+    except IntegrityError as exc:
+        if _violated_constraint(exc) == _OWNER_FK:
             raise ConflictError(MessageCode.NOTIFICATION_PUSH_ENDPOINT_TAKEN) from exc
-    else:
-        row.p256dh = p256dh
-        row.auth = auth
-        await session.flush()
+        raise
+    if row_id is None:
+        raise ConflictError(MessageCode.NOTIFICATION_PUSH_ENDPOINT_TAKEN)
     await audit.log(
         session,
         org_id=org_id,
         actor_id=actor_id,
         entity="push_subscription",
-        entity_id=row.id,
+        entity_id=row_id,
         action="subscribe",
         diff={},
     )
-    return row
+    return row_id
 
 
 async def list_subscriptions(
@@ -168,6 +216,10 @@ async def delete_subscription(
     or a stale row). Returns True if a row was deleted."""
     await require_role(session, org_id, actor_id, Role.member)
     await _person_only(session)
+    try:
+        endpoint = canonical_endpoint(endpoint)
+    except EndpointRefused:
+        return False
     row = (
         await session.execute(
             select(PushSubscription).where(

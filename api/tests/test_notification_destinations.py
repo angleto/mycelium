@@ -305,6 +305,32 @@ async def test_push_subscribe_refuses_malformed_keys_and_extra_fields() -> None:
 # --- web push: whose it is ----------------------------------------------------
 
 
+async def test_one_person_registering_one_device_at_once_always_succeeds() -> None:
+    """Several tabs of one browser register at the same moment. Every one is
+    the same person's device: never a 409, one row, one owner."""
+    import asyncio
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        a = await _signup(c)
+        org = a["workspace_id"]
+        codes = []
+        for _ in range(12):
+            ep = _ep()
+            replies = await asyncio.gather(
+                *(
+                    c.post(
+                        "/notifications/push/subscribe",
+                        headers=_h(a["token"], org),
+                        json={"endpoint": ep, "keys": KEYS},
+                    )
+                    for _ in range(4)
+                )
+            )
+            codes.append(tuple(r.status_code for r in replies))
+    assert all(set(x) == {204} for x in codes), codes
+    assert len(await _subs(org)) == 12
+
+
 async def test_a_member_cannot_take_another_members_endpoint() -> None:
     ep = _ep()
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
@@ -325,6 +351,103 @@ async def test_a_member_cannot_take_another_members_endpoint() -> None:
     assert r.json()["code"] == "notification.push_endpoint_taken"
     # Still A's, with A's keys.
     assert await _subs(org) == [(ep, uuid.UUID(a["user_id"]), AUTH)]
+
+
+# Spellings of one device: the client sends each to the same resource, or
+# RFC 3986 makes it equivalent, or (last three) it has no single reading and
+# is refused. Whatever B writes, A's device stays A's alone.
+def _spellings(ep: str) -> tuple[str, ...]:
+    head, token = ep.rsplit("/", 1)
+    return (
+        ep.replace("https://fcm.", "HTTPS://FCM."),
+        ep.replace(".com/", ".com:443/"),
+        ep.replace(".com/", ".com:/"),
+        ep + "?",
+        ep + "#",
+        f"{head}/%{ord(token[0]):02x}{token[1:]}",
+        ep.replace("/send/", "/%73end/"),
+        ep.replace("/send/", "/send//"),
+        ep.replace("/send/", "/x/../send/"),
+        ep.replace("fcm.", "ｆcm."),  # noqa: RUF001 -- the fullwidth f is the attack
+    )
+
+
+async def test_no_spelling_of_another_members_endpoint_is_registered() -> None:
+    ep = _ep()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        a, b, org = await _team(c)
+        first = await c.post(
+            "/notifications/push/subscribe",
+            headers=_h(a["token"], org),
+            json={"endpoint": ep.replace("https://fcm.", "HTTPS://FCM."), "keys": KEYS},
+        )
+        verdicts = {}
+        for spelling in _spellings(ep):
+            r = await c.post(
+                "/notifications/push/subscribe",
+                headers=_h(b["token"], org),
+                json={"endpoint": spelling, "keys": {"p256dh": P256DH, "auth": OTHER_AUTH}},
+            )
+            verdicts[spelling] = r.status_code
+        # A's own other spellings refresh A's one row.
+        again = await c.post(
+            "/notifications/push/subscribe",
+            headers=_h(a["token"], org),
+            json={"endpoint": ep.replace(".com/", ".com:443/") + "#", "keys": KEYS},
+        )
+    assert first.status_code == 204, first.text
+    assert again.status_code == 204, again.text
+    assert all(v in (409, 422) for v in verdicts.values()), verdicts
+    assert [v for v in verdicts.values() if v == 409], verdicts
+    # Stored once, in its one spelling, as A's.
+    assert await _subs(org) == [(ep, uuid.UUID(a["user_id"]), AUTH)]
+
+
+async def test_a_device_is_removed_by_any_spelling_of_it() -> None:
+    ep = _ep()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        a = await _signup(c)
+        org = a["workspace_id"]
+        await c.post(
+            "/notifications/push/subscribe",
+            headers=_h(a["token"], org),
+            json={"endpoint": ep, "keys": KEYS},
+        )
+        r = await c.post(
+            "/notifications/push/unsubscribe",
+            headers=_h(a["token"], org),
+            json={"endpoint": ep.replace("https://fcm.", "HTTPS://FCM.") + "?"},
+        )
+    assert r.status_code == 204, r.text
+    assert await _subs(org) == []
+
+
+async def test_an_integrity_failure_other_than_the_owner_is_not_reported_as_taken(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only the foreign key to the endpoint's owner means "another person's
+    device". Here the database CHECK fails (a spelling that is not the
+    canonical one reaches it): that is a fault of ours, raised as one, never
+    a 409 that sends the browser to subscribe again."""
+    from sqlalchemy.exc import IntegrityError
+
+    from mycelium_core.services import push_subscriptions as push_svc
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        a = await _signup(c)
+    org, user = uuid.UUID(a["workspace_id"]), uuid.UUID(a["user_id"])
+    monkeypatch.setattr(push_svc, "_registrable", lambda endpoint: endpoint)
+    with pytest.raises(IntegrityError, match="ck_push_subscriptions_endpoint_canonical"):
+        async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
+            await push_svc.upsert_subscription(
+                s,
+                org_id=org,
+                actor_id=user,
+                endpoint=_ep().replace(".com/", ".com:443/"),
+                p256dh=P256DH,
+                auth=AUTH,
+            )
+    assert await _subs(str(org)) == []
 
 
 async def test_an_endpoint_is_one_persons_across_workspaces() -> None:

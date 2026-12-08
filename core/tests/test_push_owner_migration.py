@@ -1,7 +1,8 @@
 """Migration 0064 on rows the old rules let anyone store: an endpoint that is
-not https, and one endpoint held by two people in two workspaces.
+not https, one endpoint held by two people in two workspaces, and one
+endpoint written in several spellings.
 
-The statements the migration runs are run here on planted rows, inside a
+The steps the migration runs are run here on planted rows, inside a
 transaction that drops the new constraints first (the rows could not exist
 otherwise) and is rolled back at the end.
 """
@@ -22,6 +23,8 @@ from mycelium_core.services.auth import signup
 
 _ROOT = Path(__file__).resolve().parents[2]
 
+Planted = tuple[uuid.UUID, uuid.UUID, str, dt.datetime]
+
 
 def _migration() -> ModuleType:
     path = next((_ROOT / "core" / "migrations" / "versions").glob("0064_*.py"))
@@ -40,15 +43,12 @@ async def _person() -> tuple[uuid.UUID, uuid.UUID]:
     return r.org_id, r.user_id
 
 
-async def test_rows_that_break_the_rules_are_removed_and_each_endpoint_gets_one_owner() -> None:
+def _migrate(
+    planted: list[Planted], users: list[uuid.UUID]
+) -> tuple[list[tuple[uuid.UUID, str, uuid.UUID]], dict[str, uuid.UUID]]:
+    """Plant the rows, run the migration's data steps, and read back the
+    subscriptions (org, endpoint, user) and owners of ``users``."""
     m = _migration()
-    org_a, a = await _person()
-    org_b, b = await _person()
-    shared = f"https://fcm.googleapis.com/fcm/send/{uuid.uuid4().hex}"
-    own_b = f"https://fcm.googleapis.com/fcm/send/{uuid.uuid4().hex}"
-    metadata = f"http://169.254.169.254/latest/{uuid.uuid4().hex}"
-    early = dt.datetime(2026, 1, 1, tzinfo=dt.UTC)
-    late = dt.datetime(2026, 6, 1, tzinfo=dt.UTC)
     engine = sa.create_engine(get_settings().database_url_sync)
     try:
         with engine.connect() as conn:
@@ -58,15 +58,10 @@ async def test_rows_that_break_the_rules_are_removed_and_each_endpoint_gets_one_
                     sa.text(
                         "ALTER TABLE push_subscriptions "
                         "DROP CONSTRAINT fk_push_subscriptions_endpoint_owner, "
-                        "DROP CONSTRAINT ck_push_subscriptions_ck_push_subscriptions_endpoint_https"
+                        "DROP CONSTRAINT ck_push_subscriptions_endpoint_canonical"
                     )
                 )
-                for org, user, ep, at in (
-                    (org_a, a, shared, early),
-                    (org_b, b, shared, late),
-                    (org_b, b, own_b, late),
-                    (org_a, a, metadata, early),
-                ):
+                for org, user, ep, at in planted:
                     conn.execute(
                         sa.text(
                             "INSERT INTO push_subscriptions "
@@ -75,27 +70,76 @@ async def test_rows_that_break_the_rules_are_removed_and_each_endpoint_gets_one_
                         ),
                         {"o": org, "u": user, "e": ep, "t": at},
                     )
+                m.canonicalize_endpoints(conn)
                 for statement in m.STATEMENTS:
                     conn.execute(sa.text(statement))
                 subs = conn.execute(
                     sa.text(
-                        "SELECT endpoint, user_id FROM push_subscriptions "
-                        "WHERE user_id IN (:a, :b) ORDER BY endpoint"
+                        "SELECT org_id, endpoint, user_id FROM push_subscriptions "
+                        "WHERE user_id = ANY(:u)"
                     ),
-                    {"a": a, "b": b},
+                    {"u": users},
                 ).all()
-                owners = dict(
-                    conn.execute(
-                        sa.text(
-                            "SELECT endpoint, user_id FROM push_endpoint_owners "
-                            "WHERE endpoint IN (:s, :o, :m)"
-                        ),
-                        {"s": shared, "o": own_b, "m": metadata},
-                    ).all()
-                )
+                owners = conn.execute(
+                    sa.text(
+                        "SELECT endpoint, user_id FROM push_endpoint_owners WHERE user_id = ANY(:u)"
+                    ),
+                    {"u": users},
+                ).all()
             finally:
                 tx.rollback()
     finally:
         engine.dispose()
-    assert sorted((e, u) for e, u in subs) == sorted([(shared, a), (own_b, b)])
+    return sorted((o, e, u) for o, e, u in subs), {e: u for e, u in owners}
+
+
+def _at(day: int) -> dt.datetime:
+    return dt.datetime(2026, 1, day, tzinfo=dt.UTC)
+
+
+async def test_rows_that_break_the_rules_are_removed_and_each_endpoint_gets_one_owner() -> None:
+    org_a, a = await _person()
+    org_b, b = await _person()
+    shared = f"https://fcm.googleapis.com/fcm/send/{uuid.uuid4().hex}"
+    own_b = f"https://fcm.googleapis.com/fcm/send/{uuid.uuid4().hex}"
+    metadata = f"http://169.254.169.254/latest/{uuid.uuid4().hex}"
+    subs, owners = _migrate(
+        [
+            (org_a, a, shared, _at(1)),
+            (org_b, b, shared, _at(20)),
+            (org_b, b, own_b, _at(20)),
+            (org_a, a, metadata, _at(1)),
+        ],
+        [a, b],
+    )
+    assert subs == sorted([(org_a, shared, a), (org_b, own_b, b)])
     assert owners == {shared: a, own_b: b}
+
+
+async def test_spellings_of_one_endpoint_become_one_and_the_earliest_row_is_kept() -> None:
+    """Step 1 rewrites every row in the one spelling and deletes the rows that
+    have none; step 2 keeps a workspace's earliest row where two spellings
+    meet; step 3 gives the endpoint to its earliest registrant everywhere."""
+    org_a, a = await _person()
+    org_b, b = await _person()
+    token = uuid.uuid4().hex
+    canonical = f"https://fcm.googleapis.com/fcm/send/{token}"
+    other = f"https://fcm.googleapis.com/fcm/send/{uuid.uuid4().hex}"
+    subs, owners = _migrate(
+        [
+            # One workspace, two people, two spellings: A registered first.
+            (org_a, a, f"HTTPS://FCM.googleapis.com/fcm/send/{token}", _at(1)),
+            (org_a, b, f"https://fcm.googleapis.com:443/fcm/send/{token}", _at(2)),
+            # A's same device in A's second workspace, a third spelling: kept.
+            (org_b, a, f"https://fcm.googleapis.com/fcm/send/{token}?", _at(3)),
+            # Same person, same workspace, two spellings: the earliest stays.
+            (org_b, b, other.replace("/send/", "/%73end/"), _at(4)),
+            (org_b, b, other + "#", _at(5)),
+            # A spelling with no single reading: deleted.
+            (org_b, b, canonical.replace("/send/", "/send//"), _at(6)),
+            (org_b, b, canonical + "#frag", _at(6)),
+        ],
+        [a, b],
+    )
+    assert subs == sorted([(org_a, canonical, a), (org_b, canonical, a), (org_b, other, b)])
+    assert owners == {canonical: a, other: b}

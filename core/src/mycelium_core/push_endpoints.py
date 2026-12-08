@@ -10,7 +10,10 @@ worker send each of the person's notifications to the cloud metadata address
 - the endpoint is an ``https`` URL on the default port, with no credentials in
   it, on a host of a push service this deployment delivers to
   (``Settings.webpush_push_service_hosts``). The browsers in use hand out
-  endpoints on four services, named in :data:`DEFAULT_PUSH_SERVICE_HOSTS`;
+  endpoints on four services, named in :data:`DEFAULT_PUSH_SERVICE_HOSTS`.
+  It is stored in one spelling (:func:`canonical_endpoint`), because the
+  endpoint is also the key of whose device it is, and two spellings of one
+  device would be two owners of it;
 - the connection goes only to public addresses, checked after resolution and
   pinned for the connection, with no redirect followed
   (``outbound_http.PublicOnlyTransport``, which every outbound caller shares).
@@ -29,8 +32,12 @@ the identity that registered it: the database's ``push_endpoint_owners``).
 from __future__ import annotations
 
 import ipaddress
+import re
+import string
 from collections.abc import Iterable, Sequence
 from urllib.parse import urlsplit
+
+import httpx
 
 #: The push services of the browsers in use (2026-12): Chrome, Edge-on-Android,
 #: Opera, Brave, Samsung Internet (FCM); Firefox (Mozilla autopush); Safari
@@ -84,40 +91,163 @@ def _host_allowed(host: str, hosts: Sequence[str]) -> bool:
     return False
 
 
+class EndpointRefused(ValueError):
+    """The endpoint is not a URL this server stores or delivers to; the
+    message says why, for the log."""
+
+
+# The characters a path segment keeps as they are: RFC 3986 ``pchar`` minus
+# the percent sign. A query keeps only ``unreserved``. Everything else is
+# percent-encoded, and a percent-encoding of a character the part keeps is
+# decoded, so a part has one spelling for each sequence of bytes a server
+# decodes from it.
+_UNRESERVED = frozenset(string.ascii_letters + string.digits + "-._~")
+_PATH_KEEPS = _UNRESERVED | frozenset("!$&'()*+,;=:@")
+_HEX = frozenset(string.hexdigits)
+_HOST = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+\Z")
+_HTTPS_PORT = 443
+
+
+def _canonical_part(text: str, keeps: frozenset[str]) -> str:
+    out: list[str] = []
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if ch == "%":
+            pair = text[i + 1 : i + 3]
+            if len(pair) != 2 or not set(pair) <= _HEX:
+                raise EndpointRefused("malformed percent-encoding")
+            decoded = chr(int(pair, 16))
+            out.append(decoded if decoded in keeps else "%" + pair.upper())
+            i += 3
+            continue
+        if ch not in keeps:
+            raise EndpointRefused("character outside the URL alphabet")
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _canonical_path(path: str) -> str:
+    if not path:
+        return "/"
+    segments = [_canonical_part(seg, _PATH_KEEPS) for seg in path.split("/")]
+    # A dot segment is removed by the client before sending (httpx does), and
+    # an empty segment is collapsed by many servers: either would give one
+    # resource two spellings. A push service hands out neither.
+    for i, seg in enumerate(segments[1:], start=1):
+        if seg in (".", ".."):
+            raise EndpointRefused("dot segment in the path")
+        if seg == "" and i != len(segments) - 1:
+            raise EndpointRefused("empty segment in the path")
+    return "/".join(segments)
+
+
+def _canonical_query(query: str) -> str:
+    # One ``name=value`` pair, the shape WNS hands out (``/w/?token=...``).
+    # More pairs would let order, repetition and empty pairs spell one
+    # resource many ways, and no push service in use needs them.
+    name, sep, value = query.partition("=")
+    if not sep or not name or not value:
+        raise EndpointRefused("query is not one name=value pair")
+    return _canonical_part(name, _UNRESERVED) + "=" + _canonical_part(value, _UNRESERVED)
+
+
+# The form :func:`canonical_endpoint` returns, as a POSIX-style regular
+# expression both Python's ``re`` and PostgreSQL read the same way: the
+# database refuses a stored endpoint that does not match it
+# (``ck_push_subscriptions_endpoint_canonical``, migration 0064), so a row
+# written by any path is in the one spelling the owner key compares. The
+# percent-encodings listed are those of characters the part may not hold as
+# themselves; any other encoding is a second spelling. Pinned against the
+# function by ``core/tests/test_push_endpoint_canonical.py``.
+_PATH_PCT = r"%(?:[01][0-9A-F]|2[0235F]|3[CEF]|5[B-E]|60|7[B-DF]|[89A-F][0-9A-F])"
+_QUERY_PCT = r"%(?:[01][0-9A-F]|2[0-9A-CF]|3[A-F]|40|5[B-E]|60|7[B-DF]|[89A-F][0-9A-F])"
+_SEGMENT = r"(?:[A-Za-z0-9._~!$&'()*+,;=:@-]|" + _PATH_PCT + r")+"
+_QUERY_PART = r"(?:[A-Za-z0-9._~-]|" + _QUERY_PCT + r")+"
+CANONICAL_ENDPOINT_PATTERN = (
+    r"^https://[a-z0-9-]+(?:\.[a-z0-9-]+)+"
+    r"(?:/|(?:/(?!\.\.?(?:/|\?|$))" + _SEGMENT + r")+/?)"
+    r"(?:\?" + _QUERY_PART + "=" + _QUERY_PART + r")?$"
+)
+#: The database's CHECK on ``push_subscriptions.endpoint``, as SQL.
+CANONICAL_ENDPOINT_CHECK = "endpoint ~ '" + CANONICAL_ENDPOINT_PATTERN.replace("'", "''") + "'"
+
+
+def canonical_endpoint(endpoint: str) -> str:
+    """The one spelling of a push endpoint, or :class:`EndpointRefused`.
+
+    An endpoint is the key of whose it is (``push_endpoint_owners``), so two
+    spellings of one push resource would be two owners of one device: every
+    spelling the client sends to the same resource has to come out as the
+    same string here. Scheme and host are lowercased; the https port, written
+    or empty, is dropped; an empty query or fragment is dropped, a fragment
+    with content is refused; percent-encoding is decoded where the character
+    may stand as itself and written with upper-case digits elsewhere; dot and
+    empty path segments are refused. A host must be ASCII: nothing is
+    IDNA-mapped, so a Unicode spelling of a listed host is refused rather
+    than folded onto it. The result must read back unchanged through httpx,
+    the client that sends, so the string stored is the request sent.
+
+    The database holds every stored endpoint to this form
+    (``ck_push_subscriptions_endpoint_canonical``). Which hosts are push
+    services is :func:`endpoint_refusal`'s question, not this one's.
+    """
+    if len(endpoint) > MAX_ENDPOINT_LENGTH:
+        raise EndpointRefused("too long")
+    if any(ord(ch) <= 0x20 or ord(ch) == 0x7F or ch == "\\" for ch in endpoint):
+        raise EndpointRefused("control character, space or backslash")
+    try:
+        parts = urlsplit(endpoint)
+        port = parts.port
+    except ValueError as exc:
+        raise EndpointRefused("not a URL") from exc
+    if parts.scheme != "https":
+        raise EndpointRefused("not https")
+    if parts.username is not None or parts.password is not None or "@" in parts.netloc:
+        raise EndpointRefused("credentials in the URL")
+    if port not in (None, _HTTPS_PORT):
+        raise EndpointRefused("not the https port")
+    host = parts.hostname or ""
+    if not _HOST.match(host):
+        raise EndpointRefused("not a host name")
+    if parts.fragment:
+        raise EndpointRefused("fragment")
+    canonical = f"https://{host}{_canonical_path(parts.path)}"
+    if parts.query:
+        canonical += "?" + _canonical_query(parts.query)
+    if len(canonical) > MAX_ENDPOINT_LENGTH:
+        raise EndpointRefused("too long")
+    try:
+        sent = str(httpx.URL(canonical))
+    except httpx.InvalidURL as exc:
+        raise EndpointRefused("not a URL the client sends") from exc
+    if sent != canonical:
+        raise EndpointRefused("the client would send another URL")
+    return canonical
+
+
 def endpoint_refusal(endpoint: str, hosts: Sequence[str]) -> str | None:
     """``None`` when ``endpoint`` is a URL of an allowed push service, else
     why not. The reason is for the log; the person is told only that the
     subscription is not one this server delivers to."""
-    if len(endpoint) > MAX_ENDPOINT_LENGTH:
-        return "too long"
-    if any(ord(ch) <= 0x20 or ord(ch) == 0x7F or ch == "\\" for ch in endpoint):
-        return "control character, space or backslash"
     try:
-        parts = urlsplit(endpoint)
-        port = parts.port
-    except ValueError:
-        return "not a URL"
-    if parts.scheme != "https":
-        return "not https"
-    if parts.username is not None or parts.password is not None or "@" in parts.netloc:
-        return "credentials in the URL"
-    if port not in (None, 443):
-        return "not the https port"
-    host = (parts.hostname or "").lower()
-    if not host:
-        return "no host"
-    if host.endswith(".") or _is_ip_literal(host):
-        return "not a push service host"
-    if parts.fragment:
-        return "fragment"
-    if not _host_allowed(host, hosts):
+        canonical = canonical_endpoint(endpoint)
+    except EndpointRefused as exc:
+        return str(exc)
+    host = urlsplit(canonical).hostname or ""
+    if _is_ip_literal(host) or not _host_allowed(host, hosts):
         return "not a push service host"
     return None
 
 
 __all__ = [
+    "CANONICAL_ENDPOINT_CHECK",
+    "CANONICAL_ENDPOINT_PATTERN",
     "DEFAULT_PUSH_SERVICE_HOSTS",
     "MAX_ENDPOINT_LENGTH",
+    "EndpointRefused",
+    "canonical_endpoint",
     "endpoint_refusal",
     "normalise_hosts",
 ]

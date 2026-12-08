@@ -34,6 +34,7 @@ from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from mycelium_core.models.base import Base, OrgScopedMixin, TimestampMixin, UUIDPKMixin
+from mycelium_core.push_endpoints import CANONICAL_ENDPOINT_CHECK
 
 
 class PushEndpointOwner(Base):
@@ -70,7 +71,9 @@ class PushSubscription(UUIDPKMixin, OrgScopedMixin, TimestampMixin, Base):
             ["push_endpoint_owners.endpoint", "push_endpoint_owners.user_id"],
             name="fk_push_subscriptions_endpoint_owner",
         ),
-        CheckConstraint("endpoint LIKE 'https://%'", name="ck_push_subscriptions_endpoint_https"),
+        # The one spelling of the endpoint (push_endpoints.canonical_endpoint):
+        # the owner key compares strings.
+        CheckConstraint(CANONICAL_ENDPOINT_CHECK, name="endpoint_canonical"),
     )
 
     user_id: Mapped[uuid.UUID] = mapped_column(

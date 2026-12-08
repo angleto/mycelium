@@ -14,14 +14,32 @@
     A foreign key from (endpoint, user) to the endpoint's owner, so a
     subscription of a second person to the same endpoint is refused in any
     workspace, by the database, whatever the session can see; ``endpoint``
-    must be https; and the application may update only the keys (``p256dh``,
-    ``auth``, ``updated_at``), never whose the row is or where it points.
-    A trigger deletes the endpoint's owner row with its last subscription,
-    whoever deletes it (the worker pruning a dead endpoint included). Rows
-    that break the rules are deleted first: an endpoint that is not
-    https (the verification of 2026-12-06 stored
-    ``http://169.254.169.254/...``), and, for an endpoint already held by two
-    people, the rows of everyone but its earliest registrant.
+    must already be in its one spelling (``push_endpoints.canonical_endpoint``,
+    checked by ``ck_push_subscriptions_endpoint_canonical``), since the owner
+    key compares strings and two spellings of one device would be two owners;
+    and the application may update only the keys (``p256dh``, ``auth``,
+    ``updated_at``), never whose the row is or where it points. A trigger
+    deletes the endpoint's owner row with its last subscription, whoever
+    deletes it (the worker pruning a dead endpoint included).
+
+    The rows already stored are brought to the rules before the constraints
+    are added, in this order:
+
+    1. Every endpoint is rewritten in its one spelling. A row with no such
+       spelling is deleted: not https (the verification of 2026-12-06 stored
+       ``http://169.254.169.254/...``), credentials, a port other than 443,
+       a fragment, a dot or empty path segment, a query other than one
+       ``name=value`` pair. None of these could be delivered: the send
+       refuses them.
+    2. Collisions the rewrite brings out within one workspace (two rows that
+       were two spellings of one endpoint) keep the earliest registered row,
+       by ``created_at`` then ``id``, and the later ones are deleted, whoever
+       they belong to. The person whose row goes is not notified; their
+       browser registers again on the next visit to the web app, and gets
+       409 if the endpoint is someone else's.
+    3. Each endpoint's owner is its earliest registrant across every
+       workspace, and the rows of everyone else for that endpoint are
+       deleted, collisions brought out by step 1 across workspaces included.
 
 ``notification_prefs``
     ``target`` is dropped. It was a copy of the destination taken when the
@@ -57,6 +75,11 @@ from alembic import op
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 
 from mycelium_core.migration_rls import create_owner_session_policy
+from mycelium_core.push_endpoints import (
+    CANONICAL_ENDPOINT_CHECK,
+    EndpointRefused,
+    canonical_endpoint,
+)
 
 revision: str = "0064"
 down_revision: str | None = "0063"
@@ -66,8 +89,44 @@ depends_on: str | Sequence[str] | None = None
 _O = "push_endpoint_owners"
 _USER_PRED = "user_id = (NULLIF(current_setting('app.current_user', true), ''))::uuid"
 
-# Exported so a test runs the exact statements on planted rows.
-DELETE_NOT_HTTPS = "DELETE FROM push_subscriptions WHERE endpoint NOT LIKE 'https://%'"
+
+def canonicalize_endpoints(conn: sa.Connection) -> None:
+    """Steps 1 and 2 of the docstring: every stored endpoint in its one
+    spelling, the earliest row kept where two rows of a workspace meet.
+    Exported, like the statements below, so a test runs it on planted rows.
+    The table is small (one row per browser per workspace), read once."""
+    rows = conn.execute(
+        sa.text("SELECT id, org_id, endpoint FROM push_subscriptions ORDER BY created_at, id")
+    ).all()
+    kept: set[tuple[object, str]] = set()
+    doomed: list[object] = []
+    rewrites: list[dict[str, object]] = []
+    for row_id, org_id, endpoint in rows:
+        try:
+            canonical = canonical_endpoint(endpoint)
+        except EndpointRefused:
+            doomed.append(row_id)
+            continue
+        if (org_id, canonical) in kept:
+            doomed.append(row_id)
+            continue
+        kept.add((org_id, canonical))
+        if canonical != endpoint:
+            rewrites.append({"id": row_id, "endpoint": canonical})
+    # Deletes first: a survivor's new spelling may be a deleted row's old one.
+    if doomed:
+        conn.execute(
+            sa.text("DELETE FROM push_subscriptions WHERE id = ANY(:ids)"), {"ids": doomed}
+        )
+    if rewrites:
+        conn.execute(
+            sa.text("UPDATE push_subscriptions SET endpoint = :endpoint WHERE id = :id"),
+            rewrites,
+        )
+
+
+# Exported so a test runs the exact statements on planted rows, after
+# :func:`canonicalize_endpoints`.
 BACKFILL_OWNERS = f"""
 INSERT INTO {_O} (endpoint, user_id, created_at)
 SELECT DISTINCT ON (endpoint) endpoint, user_id, created_at
@@ -81,7 +140,7 @@ DELETE FROM push_subscriptions AS s
    SELECT 1 FROM {_O} AS o WHERE o.endpoint = s.endpoint AND o.user_id = s.user_id
  )
 """
-STATEMENTS = (DELETE_NOT_HTTPS, BACKFILL_OWNERS, DELETE_SHARED)
+STATEMENTS = (BACKFILL_OWNERS, DELETE_SHARED)
 
 _TELEGRAM_CHAT_OF_MEMBER = """
 CREATE FUNCTION public.telegram_chat_of_member(p_user uuid) RETURNS bigint
@@ -188,6 +247,7 @@ def upgrade() -> None:
     create_owner_session_policy(op.get_bind(), _O)
     op.execute(f"GRANT SELECT, INSERT, DELETE ON TABLE {_O} TO mycelium_app")
 
+    canonicalize_endpoints(op.get_bind())
     for statement in STATEMENTS:
         op.execute(statement)
     op.create_foreign_key(
@@ -198,7 +258,9 @@ def upgrade() -> None:
         ["endpoint", "user_id"],
     )
     op.create_check_constraint(
-        "ck_push_subscriptions_endpoint_https", "push_subscriptions", "endpoint LIKE 'https://%'"
+        op.f("ck_push_subscriptions_endpoint_canonical"),
+        "push_subscriptions",
+        CANONICAL_ENDPOINT_CHECK,
     )
     op.execute("REVOKE UPDATE ON TABLE push_subscriptions FROM mycelium_app")
     op.execute(
@@ -243,7 +305,9 @@ def downgrade() -> None:
     )
     op.execute(_PROVISION_WITH_TARGET)
     op.execute("GRANT UPDATE ON TABLE push_subscriptions TO mycelium_app")
-    op.drop_constraint("ck_push_subscriptions_endpoint_https", "push_subscriptions", type_="check")
+    op.drop_constraint(
+        op.f("ck_push_subscriptions_endpoint_canonical"), "push_subscriptions", type_="check"
+    )
     op.drop_constraint(
         "fk_push_subscriptions_endpoint_owner", "push_subscriptions", type_="foreignkey"
     )
