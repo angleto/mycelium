@@ -6,7 +6,7 @@ Status: Accepted (2026-06-29)
 
 mycelium's retrieval is a strong hybrid (dense + lexical RRF, rerank, the
 "micelio" note graph with PPR/Leiden/walk, humus). What it lacked, and what
-the open-source field (Cognee, Zep/Graphiti) wins on, is two things:
+a memory system is expected to offer, is two things:
 
 1. **LLM-extracted entity/relation facts** in a typed, queryable knowledge
    graph — so cross-entity multi-hop questions ("which projects did X and Y
@@ -74,7 +74,7 @@ Multi-hop / as-of query is exposed over MCP: `kg_extract`, `kg_entities`,
 
 ## Consequences
 
-- Closes the two gaps where Cognee/Graphiti/Zep led (entity-relation KG +
+- Closes the two gaps named in the Context (entity-relation KG +
   bi-temporal), on mycelium's own substrate — no Neo4j, no new infra; reuses
   RLS, metering, review-gating, audit, identity provenance.
 - Consistent with the system's philosophy: demote/invalidate, never destroy;
