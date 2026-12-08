@@ -42,7 +42,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from mycelium_core.ai_providers import LLMProvider
-from mycelium_core.errors import DomainError, NotFoundError
+from mycelium_core.errors import ConflictError, DomainError, NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.kg import (
     KG_ENTITY_TYPES,
@@ -52,7 +52,8 @@ from mycelium_core.models.kg import (
     KgNoteExtraction,
 )
 from mycelium_core.models.membership import Role
-from mycelium_core.services import audit
+from mycelium_core.models.note import Note
+from mycelium_core.services import audit, note_derivation
 from mycelium_core.services import notes as notes_svc
 from mycelium_core.services.identities import ensure_for_user
 from mycelium_core.services.llm_resolver import MeteredLLM, resolve_llm
@@ -259,8 +260,9 @@ async def _link_entity_source(
     source_note_id: uuid.UUID,
 ) -> None:
     """Record that ``source_note_id`` is a provenance of ``entity_id`` (the GDPR
-    erase handle for edge-less entities, migration 0069). Idempotent on
-    (org, entity, note) so re-extraction never duplicates the link."""
+    erase handle for edge-less entities, ``kg_entity_source`` of the baseline
+    schema). Idempotent on (org, entity, note) so re-extraction never
+    duplicates the link."""
     await session.execute(
         pg_insert(KgEntitySource)
         .values(org_id=org_id, entity_id=entity_id, source_note_id=source_note_id)
@@ -288,7 +290,7 @@ async def add_fact(
     responsibility.
 
     Idempotency keys the OPEN-ended fact only (``invalidated_at IS NULL AND
-    valid_to IS NULL``), mirroring ``uq_kg_edge_current`` (migration 0068): a
+    valid_to IS NULL``), mirroring ``uq_kg_edge_current`` (baseline schema): a
     superseded (closed) row no longer shadows a re-assertion of the same triple,
     and an explicitly-windowed historical fact is always inserted (never deduped
     against the live one). Use ``supersede_fact``/``invalidate_fact`` to change
@@ -357,6 +359,9 @@ class _Reading:
 
     model_id: str
     parsed: dict[str, Any]
+    # The body the model was given: the write checks that the note still
+    # reads as this before it writes a fact from it (services.note_derivation).
+    body: str
     # False when the answer held no JSON object with an entities or
     # relations list: an empty graph and an unreadable answer are different
     # outcomes, and only the first one is a successful read.
@@ -415,7 +420,7 @@ async def _read_note(
     understood = isinstance(parsed.get("entities"), list) or isinstance(
         parsed.get("relations"), list
     )
-    return _Reading(model_id=res.model_id, parsed=parsed, understood=understood)
+    return _Reading(model_id=res.model_id, parsed=parsed, body=body, understood=understood)
 
 
 async def _write_reading(
@@ -427,7 +432,13 @@ async def _write_reading(
     reading: _Reading,
     autonomous: bool,
 ) -> ExtractionResult:
-    """Persist what a reading states as entities and facts."""
+    """Persist what a reading states as entities and facts.
+
+    Before the first write, the note is held and compared with the body the
+    model read: an erasure that committed while the model was reading (of
+    the note, or of parts merged into it) leaves nothing for this to write
+    from (services.note_derivation)."""
+    await note_derivation.hold_sources(session, read={note_id: reading.body})
     parsed = reading.parsed
     identity_id = await _actor_identity_id(session, org_id, actor_id)
 
@@ -540,7 +551,7 @@ async def _write_reading(
     entity_ids.update(e.id for e in by_key.values())
     # Record note provenance for EVERY resolved entity (incl. ones that appear
     # only in entities[] with no relation -> no edge), so a GDPR erase can reach
-    # them later (migration 0069). Idempotent.
+    # them later (``kg_entity_source``, baseline schema). Idempotent.
     for ent in by_key.values():
         await _link_entity_source(session, org_id=org_id, entity_id=ent.id, source_note_id=note_id)
     await session.flush()
@@ -581,18 +592,31 @@ async def extract_facts(
     whoever asked, and only entities a fact uses are created. An answer with no JSON in it yields an
     empty extraction here; the unattended pass, which must tell the two
     apart, calls :func:`read_autonomously` instead. ``llm`` is an explicit
-    test/override injection (decomposition pattern)."""
-    reading = await _read_note(
-        session, org_id=org_id, actor_id=actor_id, note_id=note_id, llm=llm, attempt=None
-    )
-    return await _write_reading(
-        session,
-        org_id=org_id,
-        actor_id=actor_id,
-        note_id=note_id,
-        reading=reading,
-        autonomous=autonomous,
-    )
+    test/override injection (decomposition pattern).
+
+    A note whose text changed while the model was reading it (an edit, or an
+    erasure of parts merged into it) is read once more: the reading was of a
+    text the note no longer has, and the person asked for the facts of the
+    note. The second reading is a new call, metered on the new text. A note
+    that changes again within that window is refused as a stale read."""
+
+    async def _once() -> ExtractionResult:
+        reading = await _read_note(
+            session, org_id=org_id, actor_id=actor_id, note_id=note_id, llm=llm, attempt=None
+        )
+        return await _write_reading(
+            session,
+            org_id=org_id,
+            actor_id=actor_id,
+            note_id=note_id,
+            reading=reading,
+            autonomous=autonomous,
+        )
+
+    try:
+        return await _once()
+    except ConflictError:
+        return await _once()
 
 
 async def invalidate_fact(
@@ -907,8 +931,6 @@ async def list_proposed_facts(
     ``(created_at, id)``. Fetch ``limit + 1`` to learn whether a next page
     exists. A proposed fact appears here and nowhere else: every other read
     withholds it."""
-    from mycelium_core.models.note import Note
-
     await require_role(session, org_id, actor_id, Role.member)
     subj = aliased(KgEntity)
     obj = aliased(KgEntity)
@@ -968,9 +990,9 @@ async def erase_by_source(
     to erasure overrides invalidate-not-delete -- drop the note's entity
     provenance links, and delete every entity then left with NO remaining
     provenance AND no remaining facts (so an edge-less extracted entity is
-    reached too, migration 0069). This is the ONLY sanctioned delete path: it
-    opts in via the ``app.kg_allow_erase`` GUC so the immutability triggers
-    (migration 0068) permit the deletion (a casual app DELETE is still refused).
+    reached too, ``kg_entity_source``). This is the ONLY sanctioned delete path:
+    it opts in via the ``app.kg_allow_erase`` GUC so the immutability triggers
+    (baseline schema) permit the deletion (a casual app DELETE is still refused).
     Returns the number of facts erased. The caller owns the authorization."""
     await require_role(session, org_id, actor_id, Role.member)
     await session.execute(text("SELECT set_config('app.kg_allow_erase', 'on', true)"))
@@ -1515,7 +1537,17 @@ async def read_autonomously(
     if await _taken_elsewhere(session, org_id=org_id, pending=pending):
         return None
 
-    async def _failed(model_id: str | None) -> ExtractionOutcome:
+    async def _failed(model_id: str | None) -> ExtractionOutcome | None:
+        # A note erased while the model was reading it has nothing to record
+        # the read against (the ledger's foreign key), and is not read again.
+        # Held, so an erasure that has not committed yet waits for this.
+        gone = (
+            await session.execute(
+                select(Note.id).where(Note.id == pending.note_id).with_for_update(key_share=True)
+            )
+        ).scalar_one_or_none() is None
+        if gone:
+            return None
         await _record_read(
             session,
             org_id=org_id,
@@ -1564,6 +1596,16 @@ async def read_autonomously(
                 reading=reading,
                 autonomous=True,
             )
+    except NotFoundError:
+        # Erased while the model was reading it: there is no note to record
+        # the read against, and the debit of the call stays.
+        return None
+    except ConflictError:
+        # Changed while the model was reading it: the reading is of a text
+        # the note no longer has, and the new text has a new parts signature,
+        # which the next pass lists as a read still to do.
+        _log.info("kg autonomous read stale org=%s note=%s", org_id, pending.note_id)
+        return await _failed(reading.model_id)
     except Exception:
         _log.exception("kg autonomous write failed org=%s note=%s", org_id, pending.note_id)
         return await _failed(reading.model_id)

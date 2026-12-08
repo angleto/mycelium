@@ -47,14 +47,28 @@ out of.
 the reference the note came from as a tombstone with no content, so a
 connector delivering the same reference again does not bring the note back.
 
+``email_messages.erased_at``: the copy of a message a note was made from
+becomes a tombstone when the note is erased (no content, the provider's id
+kept), so the next sync does not store it again.
+
+``activity_log_open_erasure(notes, parts)`` and
 ``activity_log_redact_erasure(erasure)`` (SECURITY DEFINER)
     The log is append-only and the application holds no UPDATE on it. A row
     about an erased note (its subject, or a mention in its ``diff``) can hold
-    the note's text: the edit of a part logs the fields it changed. This
-    function replaces the ``diff`` of those rows with a marker, and only of
-    those: it takes the id of the ``gdpr_erase`` row the erasure wrote, reads
-    the erased note and part ids from it, and refuses when any of them still
-    exists. The append-only trigger lets an UPDATE through only inside it,
+    the note's text: the edit of a part logs the fields it changed. The
+    redaction replaces the ``diff`` of those rows with a marker, and only of
+    those. The application can write any row it likes into the log, so the
+    ids are not taken on its word: the erasure declares them to
+    ``activity_log_open_erasure`` before it deletes anything, which checks
+    that they are notes and parts of the caller's workspace and records them
+    against the current transaction in ``activity_log_erasure_pending`` (no
+    grant to the application). ``activity_log_redact_erasure`` then takes the
+    ``gdpr_erase`` row the erasure wrote, and refuses unless the row was
+    written in this transaction, every id in it is a whole uuid, none of
+    them exists any more, and they are exactly the ones declared; it
+    consumes the declaration, so a second call is refused. A row is matched
+    by an id as a whole value: its subject, or a quoted uuid in its
+    ``diff``. The append-only trigger lets an UPDATE through only inside it,
     only on ``diff``, and only to the marker; a DELETE is refused as before.
 
 Revision ID: 0065
@@ -176,15 +190,24 @@ def upgrade() -> None:
         "ALTER TABLE ingest_items DROP CONSTRAINT ck_ingest_items_ck_ingest_items_last_outcome"
     )
     op.execute(_LAST_OUTCOME.format(extra=", 'erased'"))
+    op.add_column(
+        "email_messages", sa.Column("erased_at", sa.DateTime(timezone=True), nullable=True)
+    )
+    op.execute(_PENDING)
+    op.execute(f"ALTER TABLE {_P} ENABLE ROW LEVEL SECURITY")
+    op.execute(f"ALTER TABLE {_P} FORCE ROW LEVEL SECURITY")
+    op.execute(f"CREATE POLICY p_{_P} ON {_P} USING ({_ORG_PRED}) WITH CHECK ({_ORG_PRED})")
+    create_owner_session_policy(op.get_bind(), _P)
     op.execute(_APPEND_ONLY)
     op.execute("DROP TRIGGER trg_activity_log_append_only ON activity_log")
     op.execute(
         "CREATE TRIGGER trg_activity_log_append_only BEFORE DELETE OR UPDATE ON activity_log "
         "FOR EACH ROW EXECUTE FUNCTION activity_log_append_only()"
     )
-    op.execute(_REDACT)
-    op.execute(f"REVOKE ALL ON FUNCTION {_REDACT_SIG} FROM PUBLIC")
-    op.execute(f"GRANT EXECUTE ON FUNCTION {_REDACT_SIG} TO mycelium_app")
+    for body, sig in ((_OPEN, _OPEN_SIG), (_REDACT, _REDACT_SIG)):
+        op.execute(body)
+        op.execute(f"REVOKE ALL ON FUNCTION {sig} FROM PUBLIC")
+        op.execute(f"GRANT EXECUTE ON FUNCTION {sig} TO mycelium_app")
 
 
 _LAST_OUTCOME = (
@@ -221,12 +244,71 @@ END
 $$
 """
 
+_P = "activity_log_erasure_pending"
+
+# What an erasure declared before deleting, per transaction. Owned by the
+# owner with no grant to the application: only the two functions below write
+# and read it. A transaction that rolls back takes its rows with it; one that
+# commits without redacting leaves rows under an xact id that never recurs.
+_PENDING = f"""
+CREATE TABLE {_P} (
+    xact xid8 NOT NULL DEFAULT pg_current_xact_id(),
+    org_id uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    kind text NOT NULL CHECK (kind IN ('note', 'part')),
+    entity_id uuid NOT NULL,
+    PRIMARY KEY (xact, kind, entity_id)
+)
+"""
+
+_OPEN_SIG = "activity_log_open_erasure(uuid[], uuid[])"
+
+_OPEN = f"""
+CREATE FUNCTION activity_log_open_erasure(p_notes uuid[], p_parts uuid[]) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $fn$
+DECLARE
+  v_org uuid := NULLIF(current_setting('app.current_org', true), '')::uuid;
+  v_notes uuid[] := ARRAY(SELECT DISTINCT x FROM unnest(coalesce(p_notes, '{{}}')) x);
+  v_parts uuid[] := ARRAY(SELECT DISTINCT x FROM unnest(coalesce(p_parts, '{{}}')) x);
+BEGIN
+  IF v_org IS NULL OR cardinality(v_notes) = 0 THEN
+    RAISE EXCEPTION 'an erasure names at least one note of the workspace'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF EXISTS (SELECT 1 FROM {_P} WHERE xact = pg_current_xact_id()) THEN
+    RAISE EXCEPTION 'an erasure is already open in this transaction'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF (SELECT count(*) FROM notes WHERE id = ANY(v_notes) AND org_id = v_org)
+       <> cardinality(v_notes)
+     OR (SELECT count(*) FROM (
+           SELECT id FROM note_part WHERE id = ANY(v_parts) AND org_id = v_org
+           UNION
+           SELECT id FROM note_part_trash WHERE id = ANY(v_parts) AND org_id = v_org
+         ) found) <> cardinality(v_parts)
+  THEN
+    RAISE EXCEPTION 'an erasure names a note or a part this workspace does not hold'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  INSERT INTO {_P} (org_id, kind, entity_id)
+  SELECT v_org, 'note', x FROM unnest(v_notes) x
+  UNION ALL
+  SELECT v_org, 'part', x FROM unnest(v_parts) x;
+END
+$fn$
+"""
+
 _REDACT_SIG = "activity_log_redact_erasure(uuid)"
 
-# Restricted to one erasure: the ids come from the ``gdpr_erase`` row of the
-# caller's workspace, not from the caller, and every one of them must be gone
-# already. That row keeps its ids: it holds no content, and it is the record
-# that the erasure happened.
+# A quoted uuid in a ``diff`` rendered as text: an id as a whole JSON string,
+# value or key. A uuid inside a longer string is not one.
+_QUOTED_UUID = '"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})"'
+
+# The ids come from the ``gdpr_erase`` row of the caller's workspace, and are
+# taken only when they are exactly what this transaction declared before it
+# deleted them. That row keeps its ids: it holds no content, and it is the
+# record that the erasure happened.
 _REDACT = f"""
 CREATE FUNCTION activity_log_redact_erasure(p_erasure uuid) RETURNS integer
     LANGUAGE plpgsql SECURITY DEFINER
@@ -234,29 +316,61 @@ CREATE FUNCTION activity_log_redact_erasure(p_erasure uuid) RETURNS integer
     AS $fn$
 DECLARE
   v_org uuid := NULLIF(current_setting('app.current_org', true), '')::uuid;
-  v_ids text[];
+  v_diff jsonb;
+  v_ts timestamptz;
+  v_notes uuid[];
+  v_parts uuid[];
+  v_all uuid[];
   v_n integer;
 BEGIN
-  SELECT ARRAY(
-           SELECT jsonb_array_elements_text(coalesce(a.diff -> 'notes', '[]'::jsonb))
-           UNION
-           SELECT jsonb_array_elements_text(coalesce(a.diff -> 'parts', '[]'::jsonb))
-         )
-    INTO v_ids
+  SELECT a.diff, a.ts INTO v_diff, v_ts
     FROM activity_log a
    WHERE a.id = p_erasure AND a.org_id = v_org
      AND a.entity = 'note' AND a.action = 'gdpr_erase';
-  IF v_ids IS NULL OR cardinality(v_ids) = 0 THEN
+  IF NOT FOUND THEN
     RAISE EXCEPTION 'no erasure % in this workspace', p_erasure
       USING ERRCODE = 'check_violation';
   END IF;
-  IF EXISTS (SELECT 1 FROM notes WHERE id::text = ANY(v_ids))
-     OR EXISTS (SELECT 1 FROM note_part WHERE id::text = ANY(v_ids))
-     OR EXISTS (SELECT 1 FROM note_part_trash WHERE id::text = ANY(v_ids))
+  BEGIN
+    v_notes := ARRAY(
+      SELECT DISTINCT x::uuid
+        FROM jsonb_array_elements_text(coalesce(v_diff -> 'notes', '[]'::jsonb)) x
+       ORDER BY 1);
+    v_parts := ARRAY(
+      SELECT DISTINCT x::uuid
+        FROM jsonb_array_elements_text(coalesce(v_diff -> 'parts', '[]'::jsonb)) x
+       ORDER BY 1);
+  EXCEPTION WHEN invalid_text_representation OR invalid_parameter_value THEN
+    RAISE EXCEPTION 'erasure % names something that is not an id', p_erasure
+      USING ERRCODE = 'check_violation';
+  END;
+  IF cardinality(v_notes) = 0 THEN
+    RAISE EXCEPTION 'no erasure % in this workspace', p_erasure
+      USING ERRCODE = 'check_violation';
+  END IF;
+  v_all := v_notes || v_parts;
+  IF EXISTS (SELECT 1 FROM notes WHERE id = ANY(v_all))
+     OR EXISTS (SELECT 1 FROM note_part WHERE id = ANY(v_all))
+     OR EXISTS (SELECT 1 FROM note_part_trash WHERE id = ANY(v_all))
   THEN
     RAISE EXCEPTION 'erasure % names a note or a part that still exists', p_erasure
       USING ERRCODE = 'check_violation';
   END IF;
+  IF v_ts <> now()
+     OR v_notes IS DISTINCT FROM ARRAY(
+          SELECT entity_id FROM {_P}
+           WHERE xact = pg_current_xact_id() AND org_id = v_org AND kind = 'note'
+           ORDER BY 1)
+     OR v_parts IS DISTINCT FROM ARRAY(
+          SELECT entity_id FROM {_P}
+           WHERE xact = pg_current_xact_id() AND org_id = v_org AND kind = 'part'
+           ORDER BY 1)
+  THEN
+    RAISE EXCEPTION 'erasure % is not the one this transaction declared and deleted',
+      p_erasure
+      USING ERRCODE = 'check_violation';
+  END IF;
+  DELETE FROM {_P} WHERE xact = pg_current_xact_id();
   PERFORM set_config('app.activity_log_redact', 'on', true);
   UPDATE activity_log l
      SET diff = '{_REDACTED}'::jsonb
@@ -264,8 +378,10 @@ BEGIN
      AND l.diff IS NOT NULL
      AND l.diff <> '{_REDACTED}'::jsonb
      AND NOT (l.entity = 'note' AND l.action = 'gdpr_erase')
-     AND (l.entity_id::text = ANY(v_ids)
-          OR EXISTS (SELECT 1 FROM unnest(v_ids) i WHERE strpos(l.diff::text, i) > 0));
+     AND (l.entity_id = ANY(v_all)
+          OR EXISTS (
+            SELECT 1 FROM regexp_matches(l.diff::text, '{_QUOTED_UUID}', 'g') m
+             WHERE m[1]::uuid = ANY(v_all)));
   GET DIAGNOSTICS v_n = ROW_COUNT;
   PERFORM set_config('app.activity_log_redact', '', true);
   RETURN v_n;
@@ -334,6 +450,9 @@ ON CONFLICT DO NOTHING
 def downgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '10s'")
     op.execute(f"DROP FUNCTION {_REDACT_SIG}")
+    op.execute(f"DROP FUNCTION {_OPEN_SIG}")
+    op.execute(f"DROP TABLE {_P}")
+    op.drop_column("email_messages", "erased_at")
     op.execute("DROP TRIGGER trg_activity_log_append_only ON activity_log")
     op.execute(
         "CREATE TRIGGER trg_activity_log_append_only BEFORE DELETE OR UPDATE ON activity_log "

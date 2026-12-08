@@ -1,11 +1,12 @@
 """The erasure of a note, and of everything written from it (docs/adr/0106).
 
-``gdpr_erase_note`` is the one implementation behind every surface (REST
-``POST /notes/{id}/erase``, MCP ``gdpr_erase_note``). It is a person's act:
-an agent's credential, a person's words turned into calls by a model, the
-CLI's token and the server acting on its own are refused
-(``agent.person_only``). It erases the note and its *closure*: what the
-note's content went into, followed until nothing new is found.
+``gdpr_erase_note`` is the one implementation of the erasure (REST
+``POST /notes/{id}/erase`` and the web app; MCP refuses it on every
+transport, task 6568cd4d). It is a person's act: an agent's credential, a
+person's words turned into calls by a model, the CLI's token and the server
+acting on its own are refused (``agent.person_only``). It erases the note and
+its *closure*: what the note's content went into, followed until nothing new
+is found.
 
 - A note a model wrote from a note of the closure (``note_derivation``,
   recorded by the generator in the transaction that created it, and refused
@@ -13,10 +14,12 @@ note's content went into, followed until nothing new is found.
 - The parts merged out of a note of the closure into another note
   (``merged_from_note_id``, kept by the merge and by the part bin). The note
   that holds them (the *host*) stays, without them.
-- Everything generated from a host: the notes a model wrote from it and the
-  facts extracted from it. Nothing records whether a generation over the
-  host came before or after the merge, so all of it goes; it is generated
-  again from what is left.
+- Everything generated from a host: the notes a model wrote from it, the
+  facts extracted from it and the memory blobs that cite it. Nothing
+  records whether a generation over the host came before or after the
+  merge, so all of it goes; it is generated again from what is left. The
+  search blobs of the host's own parts stay: they hold the text of those
+  parts, which stays too.
 
 For every note of the closure: its parts and their search blobs, every blob
 that cites it or one of its parts (whatever else the blob cites), its facts
@@ -27,9 +30,13 @@ closure, and the parts themselves, live or in the part bin.
 
 Around the closure: the row of the reference a connector delivered the note
 from becomes a tombstone (no content, ``erased``), so a re-delivery writes
-nothing; and the rows of the activity log about an erased note or part get a
-marker in place of their ``diff`` (``activity_log_redact_erasure``, the one
-UPDATE the append-only log allows).
+nothing; the copy of the email message a note was made from becomes a
+tombstone too (no content, ``erased_at``), and the blobs ingested from it and
+the replies drafted from it go; and the rows of the activity log about an
+erased note or part get a marker in place of their ``diff``. The database
+redacts the log, from the ids this transaction declared before deleting them
+(``activity_log_open_erasure``) and has since deleted
+(``activity_log_redact_erasure``): the one UPDATE the append-only log allows.
 
 What it does not reach is written in the ADR: text a person copied by hand
 and the task a person promoted from the note, which are the person's own
@@ -37,11 +44,11 @@ acts; the upstream a connector or a mailbox took the note from.
 
 Concurrency. The source and every note found are locked FOR UPDATE before
 what was written from them is read. A generation holds its sources with
-KEY SHARE before reading them (``note_derivation.hold_sources``) and the
-derivation row's foreign key takes the same lock, so either the erasure
-waits for the generation and finds its note, or the generation waits for
-the erasure and fails on the source that is gone (or reads a host without
-the parts that went).
+KEY SHARE when it writes, and checks that they still read as what it read
+(``note_derivation.hold_sources``), so either the erasure waits for the
+generation and finds what it wrote, or the generation finds the source gone
+or its text changed and writes nothing. The erasure never waits for a model
+call.
 """
 
 from __future__ import annotations
@@ -51,13 +58,14 @@ import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from sqlalchemy import delete, select, text, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.db import index_maintenance_scope
 from mycelium_core.errors import ForbiddenError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.attachment import Attachment
+from mycelium_core.models.email import EmailMessage, EmailResponderJob
 from mycelium_core.models.ingest_connector import IngestItem, IngestOutcome
 from mycelium_core.models.kg import KgEdge
 from mycelium_core.models.membership import Role
@@ -79,7 +87,7 @@ class Reach(enum.Enum):
     CASCADE = "cascade"
     # The foreign key empties the reference, so the erasure deals with the
     # row itself before the note goes: deletes a blob citing a part or a fact,
-    # turns a connector's reference into a tombstone.
+    # turns a connector's reference or an email message into a tombstone.
     ERASED = "erased"
     # The record of a generation, read to find the closure.
     DERIVATION = "derivation"
@@ -101,7 +109,7 @@ REFERENCES_TO_A_NOTE: tuple[tuple[str, str, Reach], ...] = (
     ("blob_sources", "part_id", Reach.ERASED),
     ("body_reference_source", "note_part_id", Reach.CASCADE),
     ("comments", "note_part_id", Reach.CASCADE),
-    ("email_messages", "linked_note_id", Reach.REFERENCE),
+    ("email_messages", "linked_note_id", Reach.ERASED),
     ("ingest_items", "note_id", Reach.ERASED),
     ("kg_edge", "source_note_id", Reach.ERASED),
     ("kg_entity_source", "source_note_id", Reach.CASCADE),
@@ -152,6 +160,8 @@ class NoteErasure:
     host_note_ids: tuple[uuid.UUID, ...]
     # The connectors' references the note came from, now tombstones.
     ingest_item_ids: tuple[uuid.UUID, ...]
+    # The email messages a note of the closure was made from, now tombstones.
+    email_message_ids: tuple[uuid.UUID, ...]
     # Rows of the activity log whose ``diff`` became the marker.
     activity_rows_redacted: int
 
@@ -239,6 +249,50 @@ async def _closure(session: AsyncSession, source_id: uuid.UUID) -> _Closure:
     )
 
 
+async def _bury_email_messages(
+    session: AsyncSession, *, note_ids: list[uuid.UUID]
+) -> list[uuid.UUID]:
+    """Turn the messages these notes were made from into tombstones; return
+    their ids.
+
+    The row stays: with no row, the next sync would find the provider's id
+    unknown and store the message again, with the text the person erased.
+    Everything it held of the message goes, and so does every reply a model
+    drafted from it. What stays is what the sync needs to recognise it (the
+    account, the provider's id) and when it was received."""
+    ids = list(
+        (
+            await session.execute(
+                update(EmailMessage)
+                .where(EmailMessage.linked_note_id.in_(note_ids))
+                .values(
+                    linked_note_id=None,
+                    erased_at=func.now(),
+                    subject=None,
+                    body_text=None,
+                    snippet=None,
+                    from_addr="",
+                    to_addrs="",
+                    thread_id=None,
+                    message_id=None,
+                    in_reply_to=None,
+                    raw_size=None,
+                    version=EmailMessage.version + 1,
+                )
+                .returning(EmailMessage.id)
+                .execution_options(synchronize_session=False)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if ids:
+        await session.execute(
+            delete(EmailResponderJob).where(EmailResponderJob.message_id.in_(ids))
+        )
+    return sorted(ids, key=str)
+
+
 async def gdpr_erase_note(
     session: AsyncSession,
     *,
@@ -281,9 +335,23 @@ async def gdpr_erase_note(
         .all()
     )
     foreign_parts = (closure.merged_parts | closure.merged_trashed_parts) - own_parts
-    citations = [("note", str(n)) for n in erased_ids] + [
-        ("note_part", str(p)) for p in sorted(own_parts | foreign_parts, key=str)
-    ]
+    part_ids = sorted(own_parts | foreign_parts, key=str)
+    # Declared to the database before anything is deleted: the redaction of
+    # the log at the end takes these ids, and only these, once they are gone.
+    await session.execute(
+        text("SELECT activity_log_open_erasure(CAST(:notes AS uuid[]), CAST(:parts AS uuid[]))"),
+        {"notes": [str(n) for n in erased_ids], "parts": [str(p) for p in part_ids]},
+    )
+    # The email messages the notes were made from become tombstones before
+    # the blobs ingested from them are looked up: the UPDATE waits for a sync
+    # still writing such a blob (``email.ingest_account_to_memory`` holds the
+    # rows it ingests), so the lookup below finds it.
+    message_ids = await _bury_email_messages(session, note_ids=erased_ids)
+    citations = (
+        [("note", str(n)) for n in [*erased_ids, *host_ids]]
+        + [("note_part", str(p)) for p in part_ids]
+        + [("email_message", str(m)) for m in message_ids]
+    )
     # Outside the request's project perimeter: a blob takes the project of
     # the note it was written from, and under the request's perimeter the
     # provenance would go and the blob, with the text, would stay.
@@ -305,7 +373,7 @@ async def gdpr_erase_note(
     for nid in [*erased_ids, *host_ids]:
         await kg_svc.erase_by_source(session, org_id=org_id, actor_id=actor_id, source_note_id=nid)
     if foreign_parts:
-        part_ids = sorted(foreign_parts, key=str)
+        foreign = sorted(foreign_parts, key=str)
         await session.execute(
             text(
                 """
@@ -319,10 +387,10 @@ async def gdpr_erase_note(
                   )
                 """
             ),
-            {"hosts": [str(h) for h in host_ids], "parts": [str(p) for p in part_ids]},
+            {"hosts": [str(h) for h in host_ids], "parts": [str(p) for p in foreign]},
         )
-        await session.execute(delete(NotePart).where(NotePart.id.in_(part_ids)))
-        await session.execute(delete(NotePartTrash).where(NotePartTrash.id.in_(part_ids)))
+        await session.execute(delete(NotePart).where(NotePart.id.in_(foreign)))
+        await session.execute(delete(NotePartTrash).where(NotePartTrash.id.in_(foreign)))
     # What the classifier cached about a note is read from its text, and a
     # pending job would only fail on the note that is gone.
     await session.execute(
@@ -378,7 +446,6 @@ async def gdpr_erase_note(
     # Every blob citing them went above, so this finds none left.
     await trash.purge_rows(session, task_ids=[], note_ids=erased_ids)
     await session.flush()
-    part_ids = sorted(own_parts | foreign_parts, key=str)
     erasure_row = await audit.log(
         session,
         org_id=org_id,
@@ -394,10 +461,12 @@ async def gdpr_erase_note(
             "attachments": len(attachment_ids),
             "kg_facts": len(fact_ids),
             "ingest_items": len(item_ids),
+            "email_messages": len(message_ids),
         },
     )
-    # The rows about what went: ids are read from the row just written, by
-    # the database, which refuses when any of them still exists.
+    # The rows about what went: the database takes the ids from the row just
+    # written, and refuses unless they are exactly the ones declared above in
+    # this transaction and none of them exists any more.
     redacted = (
         await session.execute(
             text("SELECT activity_log_redact_erasure(:row)"), {"row": erasure_row}
@@ -412,5 +481,6 @@ async def gdpr_erase_note(
         kg_fact_ids=tuple(sorted(fact_ids, key=str)),
         host_note_ids=tuple(host_ids),
         ingest_item_ids=tuple(sorted(item_ids, key=str)),
+        email_message_ids=tuple(message_ids),
         activity_rows_redacted=int(redacted),
     )

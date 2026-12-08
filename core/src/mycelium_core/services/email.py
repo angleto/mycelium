@@ -545,10 +545,17 @@ async def ingest_account_to_memory(
                 .where(
                     EmailMessage.account_id == account_id,
                     EmailMessage.is_bulk.is_(False),
+                    EmailMessage.erased_at.is_(None),
                     not_ingested,
                 )
                 .order_by(EmailMessage.received_at.desc())
                 .limit(cap)
+                # Held until the blobs are written: an erasure of a note made
+                # from one of these messages turns it into a tombstone with an
+                # UPDATE, which waits for this, and then deletes the blob
+                # written here (services.note_erasure). An erasure that holds
+                # the row first leaves it out of this list once it commits.
+                .with_for_update(read=True)
             )
         )
         .scalars()
@@ -619,7 +626,7 @@ async def list_messages(
     account_id: uuid.UUID | None = None,
     linked: bool | None = None,
 ) -> list[EmailMessage]:
-    stmt = select(EmailMessage)
+    stmt = select(EmailMessage).where(EmailMessage.erased_at.is_(None))
     if account_id is not None:
         stmt = stmt.where(EmailMessage.account_id == account_id)
     if linked is True:
@@ -634,7 +641,13 @@ async def get_message(
     session: AsyncSession, *, org_id: uuid.UUID, message_id: uuid.UUID
 ) -> EmailMessage:
     m = (
-        await session.execute(select(EmailMessage).where(EmailMessage.id == message_id))
+        await session.execute(
+            select(EmailMessage).where(
+                EmailMessage.id == message_id,
+                # A tombstone (docs/adr/0106) is not a message any more.
+                EmailMessage.erased_at.is_(None),
+            )
+        )
     ).scalar_one_or_none()
     if m is None:
         raise NotFoundError(MessageCode.EMAIL_MESSAGE_NOT_FOUND)
@@ -899,6 +912,7 @@ async def enqueue_pending_drafts(
                 .where(
                     EmailMessage.account_id == account_id,
                     EmailMessage.is_bulk.is_(False),
+                    EmailMessage.erased_at.is_(None),
                     not_jobbed,
                 )
                 .order_by(EmailMessage.received_at.desc())

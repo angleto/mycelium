@@ -65,6 +65,7 @@ from mycelium_core.services.eval_workspace import (
     Workspace,
     resolve_unit_blobs,
 )
+from mycelium_core.services.note_erasure import NoteErasure, gdpr_erase_note
 from mycelium_mcp import gateway
 from mycelium_mcp.server import _PRINCIPAL, _PRINCIPAL_SCOPE
 
@@ -100,6 +101,15 @@ class ScenarioActor:
     # denies out-of-scope tools; when None and the token is bound to a scoped
     # assistant, that assistant's stored scope is used automatically.
     scope: list[str] | None = None
+
+
+async def _erase_as_the_person(human: ScenarioActor, note_id: uuid.UUID) -> NoteErasure:
+    """The erasure as ``POST /notes/{id}/erase`` makes it: the service, in a
+    session opened as the person's own (``human_api``, no subject)."""
+    async with tenant_session(str(human.org_id), str(human.user_id), actor_kind="human_api") as s:
+        return await gdpr_erase_note(
+            s, org_id=human.org_id, actor_id=human.user_id, note_id=note_id
+        )
 
 
 @dataclasses.dataclass
@@ -791,11 +801,13 @@ async def run_erasure(
                 derived_blobs = await blobmap.resolve_note(atom_id)
 
             # The erasure is a person's act (docs/adr/0106): the agent asks
-            # and is refused, then the person erases.
+            # and is refused, then the person erases where a person does,
+            # the web app or REST, which call the service in the person's
+            # session. MCP refuses it on every transport (task 6568cd4d).
             await runner.call(agent, "gdpr_erase_note", {"note_id": ref["note_id"]})
             agent_refused = runner.steps[-1].error_code == "agent.person_only"
-            erased = await runner.call(human, "gdpr_erase_note", {"note_id": ref["note_id"]})
-            erase_ok = agent_refused and isinstance(erased, dict) and "error" not in erased
+            erased = await _erase_as_the_person(human, uuid.UUID(ref["note_id"]))
+            erase_ok = agent_refused and bool(erased.note_ids)
             erased_units[target_unit] = (erase_ok, derived_blobs)
 
         post = await runner.search(agent, q.query_text, project_id=project_id)

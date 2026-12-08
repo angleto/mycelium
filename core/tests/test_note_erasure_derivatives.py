@@ -46,7 +46,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from mycelium_core.ai_providers import LLMResult, set_llm_override
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.embedder import set_embedder_override
-from mycelium_core.errors import DomainError, ForbiddenError, NotFoundError
+from mycelium_core.errors import ConflictError, DomainError, ForbiddenError, NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.note import Note, NoteKind
 from mycelium_core.models.note_derivation import NoteDerivation
@@ -471,16 +471,13 @@ class _SlowLLM:
         )
 
 
-@pytest.mark.parametrize("through_a_host", [False, True], ids=["source", "host"])
-async def test_an_erasure_waits_for_a_generation_in_flight(
-    owner: sa.Engine, through_a_host: bool
-) -> None:
-    """A distillation that has read its source and is waiting for the model
-    when the erasure starts: the erasure waits, then erases what it wrote.
-    Through a host: the distillation reads a note holding parts merged out of
-    the source, and the host survives the erasure, so no foreign key fails
-    the generation; only the lock taken before the read keeps the text it
-    read from outliving the erasure."""
+async def _source_and_target(
+    through_a_host: bool,
+) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID, uuid.UUID, str]:
+    """(org, user, source, the note a generation reads, marker). Through a
+    host: the generation reads a note holding parts merged out of the
+    source, and the host survives the erasure, so no foreign key fails the
+    generation; only the comparison of what it read with what is there."""
     org, user = await _org()
     m = _marker()
     async with tenant_session(str(org), str(user)) as s:
@@ -493,6 +490,24 @@ async def test_an_erasure_waits_for_a_generation_in_flight(
             await parts_svc.merge_notes(
                 s, org_id=org, actor_id=user, source_note_id=src, target_note_id=target
             )
+    return org, user, src, target, m
+
+
+@pytest.mark.parametrize("through_a_host", [False, True], ids=["source", "host"])
+async def test_an_erasure_does_not_wait_for_a_model_reading_and_its_reading_is_dropped(
+    owner: sa.Engine, through_a_host: bool
+) -> None:
+    """A distillation that has read its source and is waiting for the model
+    when the erasure starts: the erasure does not wait for the model, and
+    the distillation, once the model answers, finds its source gone or its
+    text changed and writes nothing.
+
+    The first version held the source from before the read, so the erasure
+    waited for the model call; that held the person's erasure behind a call
+    of seconds or minutes, and behind a knowledge-graph extraction in flight
+    it did not return until the extraction did (independent verification of
+    6e7f9c0e)."""
+    org, user, src, target, m = await _source_and_target(through_a_host)
     llm = _SlowLLM()
 
     async def generate() -> uuid.UUID:
@@ -500,16 +515,49 @@ async def test_an_erasure_waits_for_a_generation_in_flight(
             res = await decomp.distill_note(s, org_id=org, actor_id=user, note_id=target, llm=llm)
         return res.distilled_note_id
 
+    gen = asyncio.create_task(generate())
+    await llm.reading.wait()
+    async with _person(org, user) as s:
+        erased = await asyncio.wait_for(
+            note_erasure.gdpr_erase_note(s, org_id=org, actor_id=user, note_id=src), timeout=20
+        )
+    assert erased.host_note_ids == ((target,) if through_a_host else ())
+    llm.answer.set()
+    with pytest.raises(NotFoundError if not through_a_host else ConflictError):
+        await asyncio.wait_for(gen, timeout=30)
+    assert _where(owner, m) == []
+
+
+@pytest.mark.parametrize("through_a_host", [False, True], ids=["source", "host"])
+async def test_an_erasure_waits_for_a_generation_that_holds_its_sources(
+    owner: sa.Engine, through_a_host: bool
+) -> None:
+    """A distillation that has held its source and written, and has not
+    committed yet, when the erasure starts: the erasure waits for the commit,
+    then finds the distillation and erases it."""
+    org, user, src, target, m = await _source_and_target(through_a_host)
+    written = asyncio.Event()
+    commit = asyncio.Event()
+
+    async def generate() -> uuid.UUID:
+        async with tenant_session(str(org), str(user)) as s:
+            res = await decomp.distill_note(
+                s, org_id=org, actor_id=user, note_id=target, distilled_text=f"atom of {m}"
+            )
+            written.set()
+            await commit.wait()
+        return res.distilled_note_id
+
     async def erase() -> note_erasure.NoteErasure:
         async with _person(org, user) as s:
             return await note_erasure.gdpr_erase_note(s, org_id=org, actor_id=user, note_id=src)
 
     gen = asyncio.create_task(generate())
-    await llm.reading.wait()
+    await written.wait()
     era = asyncio.create_task(erase())
     await asyncio.sleep(1.0)
     assert not era.done(), "the erasure did not wait for the generation"
-    llm.answer.set()
+    commit.set()
     atom = await gen
     erased = await asyncio.wait_for(era, timeout=30)
     assert atom in erased.derived_note_ids

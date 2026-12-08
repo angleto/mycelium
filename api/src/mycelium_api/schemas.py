@@ -2858,6 +2858,9 @@ class NoteEraseOut(BaseModel):
     #: Connector references the note came from, kept as tombstones so a
     #: re-delivery does not bring it back.
     ingest_item_ids: list[uuid.UUID]
+    #: Email messages a note was made from, kept as tombstones with no
+    #: content so the next sync does not store them again.
+    email_message_ids: list[uuid.UUID]
     activity_rows_redacted: int
 
 

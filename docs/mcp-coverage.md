@@ -288,7 +288,7 @@ over-fetch the org table and filter in its head.
 | `derive_task_from_note` | Create a task as a fruit of this note. The note stays alive |
 | `distill_note` | Fungal decomposition (ADR-0034): distil a note's body into a |
 | `email_to_note` | Create a note from a message (WS-3), with a back-link. The account's |
-| `gdpr_erase_note` | GDPR hard-erasure of a note and of everything written from it: the |
+| `gdpr_erase_note` | GDPR hard-erasure of a note and of everything written from it. |
 | `get_note` | Read one note with its ordered ``parts`` (markdown blocks). Each part |
 | `get_note_part` | Read a single note part by id: random access into a long note's |
 | `get_note_part_body_capability` | Mint a single-use ``note_part_body:read`` capability and return a |

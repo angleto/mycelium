@@ -16008,6 +16008,8 @@ export interface components {
             host_note_ids: string[];
             /** Ingest Item Ids */
             ingest_item_ids: string[];
+            /** Email Message Ids */
+            email_message_ids: string[];
             /** Activity Rows Redacted */
             activity_rows_redacted: number;
         };

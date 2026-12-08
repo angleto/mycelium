@@ -136,6 +136,13 @@ class EmailMessage(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Ba
         ForeignKey("notes.id", ondelete="SET NULL"),
         nullable=True,
     )
+    # Set when a note made from this message was erased (docs/adr/0106): the
+    # row stays as a tombstone with no content, so the next sync finds the
+    # provider's id already known and does not bring the message back, and
+    # no view offers it to be made into a note again.
+    erased_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
 
 class EmailAccountDefaultTag(Base):

@@ -96,7 +96,6 @@ from mycelium_core.services import invoice_format as invoice_format_svc
 from mycelium_core.services import kg as kg_svc
 from mycelium_core.services import lookup as lookup_svc
 from mycelium_core.services import memory as memory_svc
-from mycelium_core.services import note_erasure as note_erasure_svc
 from mycelium_core.services import note_links as note_links_svc
 from mycelium_core.services import note_parts as note_parts_svc
 from mycelium_core.services import notes as notes_svc
@@ -7212,38 +7211,21 @@ async def restore_note(
 
 @mcp.tool()
 async def gdpr_erase_note(token: str, org_id: str, note_id: str) -> dict[str, Any]:
-    """GDPR hard-erasure of a note and of everything written from it: the
-    notes a model generated from it (distillations, patterns, seasons,
-    revisions, and what was generated from those), the parts merged out of
-    it into other notes, every memory blob citing any of them, their
-    knowledge-graph facts, revisions, attachments and turns. Works on a note
-    in the bin and on a pending proposal too. Returns the erased ids by kind
-    and the S3 ``audio_ref`` (if any) for the caller/worker to delete
-    out-of-band. Distinct from ``delete_note`` (recoverable soft-delete) and
-    from ``memory_erase`` (memory-only). Reserved to a person: an agent's
-    credential is refused (``agent.person_only``). Member role."""
-    async with _tenant(token, org_id) as (s, org, user):
-        res = await note_erasure_svc.gdpr_erase_note(
-            s,
-            org_id=org,
-            actor_id=user,
-            note_id=uuid.UUID(note_id),
-        )
-        return {
-            "note_id": note_id,
-            "memory_blobs_deleted": res.memory_blobs_deleted,
-            "audio_ref": res.audio_ref,
-            "erased": {
-                "notes": [str(i) for i in res.note_ids],
-                "parts": [str(i) for i in res.part_ids],
-                "memory_blobs": [str(i) for i in res.memory_blob_ids],
-                "attachments": [str(i) for i in res.attachment_ids],
-                "kg_facts": [str(i) for i in res.kg_fact_ids],
-            },
-            "hosts": [str(i) for i in res.host_note_ids],
-            "ingest_tombstones": [str(i) for i in res.ingest_item_ids],
-            "activity_rows_redacted": res.activity_rows_redacted,
-        }
+    """GDPR hard-erasure of a note and of everything written from it.
+    Refused on this surface (``agent.person_only``): the erasure is a
+    person's act, and here the call is chosen by a model. A person erases
+    from the web app or with ``POST /notes/{note_id}/erase``. Distinct from
+    ``delete_note`` (recoverable soft-delete) and from ``memory_erase``
+    (memory-only)."""
+    async with _tenant(token, org_id):
+        # Over HTTP the caller holds an agent token. Over stdio it holds the
+        # person's session token, and the session is opened as the person's
+        # own, but the calls are a model's: the person's words turned into
+        # calls by a model, which docs/adr/0106 refuses. Nothing on the
+        # stdio session tells the two apart yet (task 6568cd4d), so this
+        # surface refuses the erasure on both transports, after the token is
+        # checked, whatever the note.
+        raise ForbiddenError(MessageCode.AGENT_PERSON_ONLY)
 
 
 @mcp.tool()

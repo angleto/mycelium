@@ -34,9 +34,12 @@ from mycelium_core.embedder import (
 from mycelium_core.errors import DomainError, NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.billing import CostBasis
+from mycelium_core.models.email import EmailMessage
 from mycelium_core.models.identity import Identity, IdentityKind
 from mycelium_core.models.membership import Role
 from mycelium_core.models.memory_blob import BlobSource, MemoryBlob, MemoryBlobTag
+from mycelium_core.models.note import Note
+from mycelium_core.models.note_part import NotePart, NotePartTrash
 from mycelium_core.models.tag import Tag, TagKind
 from mycelium_core.models.task_tag import TaskTag
 from mycelium_core.services import audit, billing, taxonomy
@@ -1371,6 +1374,7 @@ async def consolidate(
             raise DomainError(MessageCode.MEMORY_CROSS_SUBJECT)
     cluster_id = uuid.uuid4()
     merged_text = "\n\n".join(sorted((m.text or "") for m in members))
+    await _hold_what_members_cite(session, member_ids=[m.id for m in members])
     consolidated = await write_blob(
         session,
         org_id=org_id,
@@ -1427,6 +1431,76 @@ async def consolidate(
         diff={"members": str(len(members))},
     )
     return consolidated
+
+
+async def _hold_what_members_cite(
+    session: AsyncSession, *, member_ids: Sequence[uuid.UUID]
+) -> None:
+    """Before a concept is written from its members' text: hold the notes
+    and the email messages the members cite, then check the members are all
+    still there.
+
+    The erasure of a note (docs/adr/0106) locks the notes it erases, and
+    turns the messages they were made from into tombstones, before it looks
+    for the blobs citing them. So either this holds first, and the erasure
+    waits for the commit and finds the concept by the provenance it copies
+    from its members; or the erasure holds first, and once it commits a
+    member it deleted is missing here, and nothing is written from its text.
+    Without it, the erasure deleted the members while the concept was being
+    embedded, and the concept was written with their text and, the members
+    gone, with no provenance to find it by."""
+    cited = (
+        await session.execute(
+            select(BlobSource.source_kind, BlobSource.source_id).where(
+                BlobSource.blob_id.in_(list(member_ids)),
+                BlobSource.source_kind.in_(("note", "note_part", "email_message")),
+            )
+        )
+    ).all()
+    by_kind: dict[str, set[uuid.UUID]] = {"note": set(), "note_part": set(), "email_message": set()}
+    for kind, raw in cited:
+        try:
+            by_kind[kind].add(uuid.UUID(raw))
+        except ValueError:
+            continue  # a provenance that names no row holds nothing to wait for
+    note_ids = set(by_kind["note"])
+    if by_kind["note_part"]:
+        parts = list(by_kind["note_part"])
+        note_ids.update(
+            (await session.execute(select(NotePart.note_id).where(NotePart.id.in_(parts))))
+            .scalars()
+            .all()
+        )
+        note_ids.update(
+            (
+                await session.execute(
+                    select(NotePartTrash.note_id).where(NotePartTrash.id.in_(parts))
+                )
+            )
+            .scalars()
+            .all()
+        )
+    if note_ids:
+        await session.execute(
+            select(Note.id)
+            .where(Note.id.in_(sorted(note_ids, key=str)))
+            .order_by(Note.id)
+            .with_for_update(key_share=True)
+        )
+    if by_kind["email_message"]:
+        await session.execute(
+            select(EmailMessage.id)
+            .where(EmailMessage.id.in_(sorted(by_kind["email_message"], key=str)))
+            .order_by(EmailMessage.id)
+            .with_for_update(read=True)
+        )
+    still = (
+        await session.execute(
+            select(func.count()).select_from(MemoryBlob).where(MemoryBlob.id.in_(list(member_ids)))
+        )
+    ).scalar_one()
+    if still != len(set(member_ids)):
+        raise NotFoundError(MessageCode.MEMORY_NOT_FOUND)
 
 
 async def get_blob(
