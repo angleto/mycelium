@@ -661,3 +661,40 @@ stops `TAKE_TTL`; a renewal that moves the start stops `RENEW_TTL`; a take
 with a scope that checks nothing, or checks one direction of the conflict
 only, stops the scope invariant; waiting for a lock not strictly above
 those held stops the lock order.
+
+## Slice 7: where work waits for its start (`Pull.sym`, task 47f6a1d0)
+
+Claim: no model starts a task a dependency holds back, through any door.
+A state may await a start (`workflow_states.awaits_start`, migration 0088);
+starting a task is moving it out of such a state into one that neither
+awaits a start nor is terminal. Through every door that writes a task's
+state, a model that starts a task starts one no dependency holds back
+(`START_RESPECTS_READY`); the doors are a datatype, so a door added to the
+model is a case the proof must cover. Realignment starts nothing
+(`REALIGN_KEEPS_WAITING`), because a same-named state matches only when the
+flag agrees and the initial state always awaits a start, and a workflow
+validation admits has no state that awaits a start and closes work
+(`AWAITS_NEVER_CLOSES`), which is what keeps `REALIGN_NEVER_CLOSES` true. A
+pull from a state that awaits a start hands out only a ready task
+(`PULL_RESPECTS_READY`); keyed on the initial state, as before 0088, it did
+not (`PULL_ON_INITIAL_BREAKS`).
+
+`Ready.sym` is parametric in "has not started" (`iq`): read as "is in a
+state that awaits a start", its theorems are the rule of
+`services/readiness.py` since 0088, unchanged.
+
+| operation | code (2.6, task 47f6a1d0) | the claim |
+|---|---|---|
+| a model's `set_state`, the Telegram turn, `agent_run` (`MSET`) | `services/tasks.py`, `readiness.assert_may_start` | `START_RESPECTS_READY` |
+| the pull, with or without `transition_to` (`PULLT`) | `services/task_leases.py:852`, `:890` | `PULL_RESPECTS_READY`, `START_RESPECTS_READY` |
+| a person's `set_state` (`PSET`) | not stopped (docs/adr/0104) | admits no model |
+| any other write of `tasks.state_id` (`RAW`) | trigger `tasks_start_guard`, migration 0088 | `START_RESPECTS_READY` |
+| realignment (`REALIGN`) | `services/workflow.py`, `counterpart_state` | `REALIGN_KEEPS_WAITING` |
+| saving a workflow | `services/workflow.py`, `_awaits_start`; two CHECK constraints | `AWAITS_NEVER_CLOSES` |
+
+`core/tests/test_awaits_start.py` exercises each against the database. Four
+perturbations of the code each failed it (task 47f6a1d0): the pull keyed
+on `is_initial`, validation admitting a waiting state that closes work,
+`counterpart_state` ignoring the flag, and the start-to-start predicate
+keyed on `is_initial`. Removing "the same flag" from `CP` leaves
+`REALIGN_KEEPS_WAITING` and `START_RESPECTS_READY` unproved.

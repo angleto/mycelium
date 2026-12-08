@@ -46,6 +46,14 @@ class StateIn(BaseModel):
             "person_decision. Omitted, check (new) or kept."
         ),
     )
+    awaits_start: bool | None = Field(
+        None,
+        description=(
+            "A task here has not been started: a dependency that holds it back "
+            "keeps a model from moving it into work. The initial state always does. "
+            "Omitted, it follows is_initial (a new state) or is kept."
+        ),
+    )
 
 
 class StateEditIn(StateIn):
@@ -78,6 +86,7 @@ def _spec(st: StateIn) -> svc.StateSpec:
         closes_work=st.closes_work,
         checks_work=st.checks_work,
         close_evidence=st.close_evidence,
+        awaits_start=st.awaits_start,
     )
 
 
@@ -115,8 +124,8 @@ class WorkflowUpdateIn(BaseModel):
         min_length=1,
         description=(
             "A replace: a state left out is dropped if unused, and a description or "
-            "ord not sent is cleared. closes_work, checks_work, close_evidence omitted "
-            "are kept."
+            "ord not sent is cleared. closes_work, checks_work, close_evidence and "
+            "awaits_start omitted are kept."
         ),
     )
     transitions: list[tuple[str, str]]
@@ -159,6 +168,7 @@ async def update_workflow(ctx: OpCtx, p: WorkflowUpdateIn) -> WorkflowRefOut:
                 closes_work=st.closes_work,
                 checks_work=st.checks_work,
                 close_evidence=st.close_evidence,
+                awaits_start=st.awaits_start,
             )
             for st in p.states
         ],
