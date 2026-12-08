@@ -20,7 +20,6 @@ import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, status
-from sqlalchemy import select
 
 from mycelium_api.deps import TenantCtx, tenant_ctx
 from mycelium_api.schemas import (
@@ -30,8 +29,6 @@ from mycelium_api.schemas import (
     WebhookEndpointOut,
     WebhookEndpointUpdateIn,
 )
-from mycelium_core.errors import NotFoundError
-from mycelium_core.i18n import MessageCode
 from mycelium_core.models.webhook import WebhookDelivery, WebhookEndpoint
 from mycelium_core.services import webhooks as svc
 
@@ -79,19 +76,15 @@ def _create_out(e: WebhookEndpoint, secret: str) -> WebhookEndpointCreateOut:
 async def _assert_in_issuer(
     ctx: TenantCtx, issuer_profile_id: uuid.UUID, endpoint_id: uuid.UUID
 ) -> None:
-    """The nested endpoint_id must belong to the path's issuer profile (RLS
-    already confines to the org). 404 -- never confirm an endpoint elsewhere."""
-    found = (
-        await ctx.session.execute(
-            select(WebhookEndpoint.id).where(
-                WebhookEndpoint.id == endpoint_id,
-                WebhookEndpoint.scope == svc.SCOPE_INVOICES,
-                WebhookEndpoint.issuer_profile_id == issuer_profile_id,
-            )
-        )
-    ).scalar_one_or_none()
-    if found is None:
-        raise NotFoundError(MessageCode.WEBHOOK_ENDPOINT_NOT_FOUND)
+    """The nested endpoint_id must belong to the path's issuer profile, for
+    the owner (the service asks before it looks)."""
+    await svc.invoice_endpoint_in_issuer(
+        ctx.session,
+        org_id=ctx.org_id,
+        actor_id=ctx.user_id,
+        issuer_profile_id=issuer_profile_id,
+        endpoint_id=endpoint_id,
+    )
 
 
 @router.get(
@@ -104,8 +97,8 @@ async def list_endpoints(
 ) -> list[WebhookEndpointOut]:
     """List the issuer's endpoints, newest first (active + revoked; the UI
     distinguishes via ``revoked_at``). No secret is shown."""
-    rows = await svc.list_endpoints(
-        ctx.session, org_id=ctx.org_id, issuer_profile_id=issuer_profile_id
+    rows = await svc.list_invoice_endpoints(
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, issuer_profile_id=issuer_profile_id
     )
     return [_out(e) for e in rows]
 

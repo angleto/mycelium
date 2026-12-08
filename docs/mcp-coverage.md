@@ -54,7 +54,7 @@ handles (see the generated `tasks` section below). An agent never needs to
 over-fetch the org table and filter in its head.
 
 <!-- BEGIN GENERATED: mcp tool inventory (scripts/gen_mcp_coverage.py) -->
-**347 tools across 19 domains.** This inventory is generated from the live registry by `scripts/gen_mcp_coverage.py` — do not edit by hand; run `make mcp-coverage` to refresh. The one-line summary is each tool's first docstring line, so it cannot drift from the code.
+**348 tools across 19 domains.** This inventory is generated from the live registry by `scripts/gen_mcp_coverage.py` — do not edit by hand; run `make mcp-coverage` to refresh. The one-line summary is each tool's first docstring line, so it cannot drift from the code.
 
 ### search (3)
 
@@ -333,11 +333,12 @@ over-fetch the org table and filter in its head.
 | `update_note` | Edit a note's title/body. A blank title is re-derived from the |
 | `update_note_part` | Edit a part's body / title / lang. ``expected_version`` enforces |
 
-### billing (23)
+### billing (24)
 
 | Tool | Summary |
 |---|---|
 | `add_invoice_line` | Add a line to a draft invoice. |
+| `billing_autonomous_budget` | The autonomous jobs' budget today: whether they run, the credits they |
 | `budget_consumption` | Deterministic consumption vs residual for a budget. |
 | `create_budget` | Create a budget envelope (period_kind: month\|quarter\|year\|custom). |
 | `create_invoice` | Create a draft invoice. |

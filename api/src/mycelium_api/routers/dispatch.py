@@ -18,7 +18,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends
 from sqlalchemy import select
 
-from mycelium_api.deps import TenantCtx, tenant_ctx
+from mycelium_api.deps import TenantCtx, economic_grant, tenant_ctx
 from mycelium_api.schemas import (
     DispatchDecisionIn,
     DispatchRequestOut,
@@ -29,11 +29,14 @@ from mycelium_core.models.dispatch_request import DispatchRequest
 from mycelium_core.models.executor import Executor
 from mycelium_core.models.task import Task
 from mycelium_core.services import dispatch_loop as svc
+from mycelium_core.services.economics import Economic, EconomicGrant
 
 router = APIRouter(prefix="/dispatch", tags=["dispatch"])
 
 
-async def _out(ctx: TenantCtx, r: DispatchRequest) -> DispatchRequestOut:
+async def _out(
+    ctx: TenantCtx, r: DispatchRequest, *, grant: EconomicGrant | None
+) -> DispatchRequestOut:
     """Denormalize the task title + executor name for the queue UI
     (RLS-scoped lookups; a missing row just yields empty/None)."""
     title = (
@@ -51,7 +54,7 @@ async def _out(ctx: TenantCtx, r: DispatchRequest) -> DispatchRequestOut:
         executor_id=r.executor_id,
         executor_name=exec_name,
         status=r.status,
-        projected_credit_cost=r.projected_credit_cost,
+        projected_credit_cost=Economic.of(grant, r.projected_credit_cost),
         agent_run_id=r.agent_run_id,
         requested_at=r.requested_at,
         decided_at=r.decided_at,
@@ -69,7 +72,8 @@ async def list_requests(
     carries the task title, the assigned executor name, the projected
     credit cost and the status for the approval UI."""
     rows = await svc.list_requests(ctx.session, org_id=ctx.org_id)
-    return [await _out(ctx, r) for r in rows]
+    grant = await economic_grant(ctx)
+    return [await _out(ctx, r, grant=grant) for r in rows]
 
 
 @router.post("/requests/{request_id}/approve", response_model=DispatchRequestOut)
@@ -91,7 +95,7 @@ async def approve_request(
         request_id=request_id,
         expected_version=body.expected_version,
     )
-    return await _out(ctx, req)
+    return await _out(ctx, req, grant=await economic_grant(ctx))
 
 
 @router.post("/requests/{request_id}/deny", response_model=DispatchRequestOut)
@@ -111,7 +115,7 @@ async def deny_request(
         expected_version=body.expected_version,
         reason=body.reason,
     )
-    return await _out(ctx, req)
+    return await _out(ctx, req, grant=await economic_grant(ctx))
 
 
 @router.post("/tick", response_model=DispatchTickOut)
@@ -138,5 +142,5 @@ async def tick(
         skipped=res.skipped,
         failed=res.failed,
         projected_makespan_minutes=res.projected_makespan_minutes,
-        projected_credit_cost=res.projected_credit_cost,
+        projected_credit_cost=Economic.of(await economic_grant(ctx), res.projected_credit_cost),
     )

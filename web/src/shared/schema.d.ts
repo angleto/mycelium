@@ -4641,6 +4641,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/billing/autonomous-budget": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Billing Autonomous Budget
+         * @description The autonomous jobs' budget today: whether they run, the credits they
+         *     spent since the start of the UTC day and the daily cap. The owner's:
+         *     anyone else is refused with ``economics.owner_only``.
+         */
+        get: operations["billing_autonomous_budget_billing_autonomous_budget_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/llm-provider": {
         parameters: {
             query?: never;
@@ -10106,7 +10128,7 @@ export interface components {
             /** Steps */
             steps: number;
             /** Credits Spent */
-            credits_spent: string;
+            credits_spent: string | null;
             /** Started At */
             started_at: string | null;
             /** Ended At */
@@ -10685,6 +10707,19 @@ export interface components {
          * @enum {string}
          */
         Attention: "working" | "blocked" | "your_turn";
+        /** AutonomousBudgetOut */
+        AutonomousBudgetOut: {
+            /** Enabled */
+            enabled: boolean;
+            /** Paused */
+            paused: boolean;
+            /** Reason */
+            reason: string | null;
+            /** Spent Today */
+            spent_today: string;
+            /** Cap */
+            cap: string | null;
+        };
         /**
          * AutonomousDispatch
          * @description The per-workspace autonomous-dispatch policy (docs/adr/0025 P5,
@@ -11460,7 +11495,7 @@ export interface components {
             /** Billable Seconds */
             billable_seconds: number;
             /** Amount */
-            amount: string;
+            amount: string | null;
             /** Currency */
             currency: string;
             /**
@@ -11792,7 +11827,7 @@ export interface components {
             executor_name?: string | null;
             status: components["schemas"]["DispatchStatus"];
             /** Projected Credit Cost */
-            projected_credit_cost: string;
+            projected_credit_cost: string | null;
             /** Agent Run Id */
             agent_run_id?: string | null;
             /**
@@ -11841,7 +11876,7 @@ export interface components {
             /** Projected Makespan Minutes */
             projected_makespan_minutes: number;
             /** Projected Credit Cost */
-            projected_credit_cost: string;
+            projected_credit_cost: string | null;
         };
         /** DistillationOut */
         DistillationOut: {
@@ -12458,7 +12493,7 @@ export interface components {
             /** Credit Budget */
             credit_budget: string | null;
             /** Credit Rate Per Hour */
-            credit_rate_per_hour: string;
+            credit_rate_per_hour: string | null;
             /** Enabled */
             enabled: boolean;
             /** Capability Tags */
@@ -17990,7 +18025,7 @@ export interface components {
             /** Makespan Minutes */
             makespan_minutes: number;
             /** Projected Credit Cost */
-            projected_credit_cost: string;
+            projected_credit_cost: string | null;
             policy: components["schemas"]["SchedulePolicy"];
             /**
              * Unassignable Count
@@ -18147,7 +18182,7 @@ export interface components {
             /** Billable Seconds */
             billable_seconds: number;
             /** Amount */
-            amount: string;
+            amount: string | null;
             /** Currency */
             currency: string;
         };
@@ -18318,7 +18353,7 @@ export interface components {
             /** On Logical Critical Path */
             on_logical_critical_path: boolean;
             /** Projected Cost */
-            projected_cost: string;
+            projected_cost: string | null;
             /**
              * Estimate Missing
              * @default false
@@ -20274,7 +20309,7 @@ export interface components {
             /** Units Out */
             units_out: string;
             /** Credits */
-            credits: string;
+            credits: string | null;
         };
         /** UserCalendarIn */
         UserCalendarIn: {
@@ -20851,6 +20886,11 @@ export interface components {
              * @default false
              */
             personal?: boolean;
+            /**
+             * Reads Economics
+             * @default false
+             */
+            reads_economics?: boolean;
         };
         /** WorkspacePatchIn */
         WorkspacePatchIn: {
@@ -20882,11 +20922,8 @@ export interface components {
              * @default true
              */
             autonomous_jobs_enabled?: boolean;
-            /**
-             * Autonomous Daily Credit Cap
-             * @default 0
-             */
-            autonomous_daily_credit_cap?: number;
+            /** Autonomous Daily Credit Cap */
+            autonomous_daily_credit_cap?: number | null;
             /** Garden Delegation */
             garden_delegation?: string[];
             /**
@@ -31037,6 +31074,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BalanceOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    billing_autonomous_budget_billing_autonomous_budget_get: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutonomousBudgetOut"];
                 };
             };
             /** @description Validation Error */

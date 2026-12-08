@@ -1,14 +1,13 @@
-import { readsEconomics } from '../lib/workspaceChoice'
 import { useMyWorkspace } from './useMyWorkspace'
-import { useAdminMode, useWorkspaceRole } from './useSession'
 
-/** Whether the person, as they are acting now, reads the workspace's
- * economic data (see `readsEconomics`). `null` while the membership is
- * still loading, so a caller can wait instead of flashing a refusal. */
+/** Whether the person, as they are acting now (the "act as" lever, admin
+ * mode), reads the workspace's economic data. The server's answer from
+ * `/workspaces/me` (docs/adr/0109), never deduced here: a copy of the
+ * rule in the client is a second rule that can drift from the first.
+ * `null` while the answer is loading, so a caller can wait instead of
+ * flashing a refusal. */
 export function useReadsEconomics(): boolean | null {
   const { ws } = useMyWorkspace()
-  const requested = useWorkspaceRole()
-  const adminOn = useAdminMode()
   if (!ws) return null
-  return readsEconomics(ws.my_role ?? 'member', requested, adminOn)
+  return ws.reads_economics ?? false
 }

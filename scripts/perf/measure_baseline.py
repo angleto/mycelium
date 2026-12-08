@@ -30,6 +30,7 @@ import asyncio
 import json
 import os
 import sys
+import uuid
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
@@ -153,6 +154,7 @@ def collect_serializer_samples() -> dict[str, Any]:
     ``list_tasks`` / ``list_notes`` etc. so we can extrapolate against
     realistic list sizes without a live database.
     """
+    from mycelium_core.services.economics import system_grant
     from mycelium_mcp.server import (
         _client,
         _note,
@@ -162,6 +164,9 @@ def collect_serializer_samples() -> dict[str, Any]:
         _task,
         _task_full,
     )
+
+    # Measured as the owner reads them: the largest payload, economic fields in.
+    OWNER_VIEW = system_grant(uuid.UUID(int=0), purpose="payload size baseline")
 
     def make_tag(name: str, kind: str = "generic") -> Any:
         return SimpleNamespace(
@@ -250,7 +255,7 @@ def collect_serializer_samples() -> dict[str, Any]:
     tags_small = [make_tag("backend"), make_tag("perf"), make_tag("ACME", "client")]
 
     task_one = _task(make_task(), tags_small)
-    task_full_one = _task_full(make_task(), tags_small)
+    task_full_one = _task_full(make_task(), tags_small, grant=OWNER_VIEW)
     note_with_transcript = _note(make_note(1500), tags_small, primary_task_id=None)
     note_no_transcript = _note(
         make_note(1500), tags_small, primary_task_id=None, include_transcript=False
@@ -260,8 +265,8 @@ def collect_serializer_samples() -> dict[str, Any]:
     task_picker = _project_fields(task_one, ["title"])
     note_picker = _project_fields(note_no_transcript, ["title", "kind"])
 
-    client_one = _client(make_tag("ACME", "client"), make_client_profile())
-    project_one = _project(make_tag("Website", "project"), make_project_profile())
+    client_one = _client(make_tag("ACME", "client"), make_client_profile(), grant=OWNER_VIEW)
+    project_one = _project(make_tag("Website", "project"), make_project_profile(), grant=OWNER_VIEW)
 
     samples = {
         "task_brief_bytes": _jsize(task_one),

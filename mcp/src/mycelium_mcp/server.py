@@ -86,6 +86,7 @@ from mycelium_core.services import coordination as coordination_svc
 from mycelium_core.services import decomposition as decomposition_svc
 from mycelium_core.services import dependencies, scheduler, tasks, taxonomy, text_patch
 from mycelium_core.services import dispatch_loop as dispatch_loop_svc
+from mycelium_core.services import economics as economics_svc
 from mycelium_core.services import email as email_svc
 from mycelium_core.services import embedding_migration as embedding_svc
 from mycelium_core.services import entity_revisions as revisions_svc
@@ -108,6 +109,7 @@ from mycelium_core.services import task_search as task_search_svc
 from mycelium_core.services import time_tracking as time_svc
 from mycelium_core.services import verifications as verifications_svc
 from mycelium_core.services import workflow as workflow_svc
+from mycelium_core.services.economics import EconomicGrant
 from mycelium_core.services.rbac import get_role
 from mycelium_core.services.taxonomy import ClientInput
 from mycelium_core.services.time_tracking import AgentMode, ReportGroup
@@ -1077,7 +1079,7 @@ async def list_tags(token: str, org_id: str, kind: str | None = None) -> list[di
         return [_tag(t) for t in rows]
 
 
-def _client(t: Tag, p: ClientProfile) -> dict[str, Any]:
+def _client(t: Tag, p: ClientProfile, *, grant: EconomicGrant | None) -> dict[str, Any]:
     # Unset invoicing-card fields (tax_code, pec, ...) are dropped
     # rather than emitted as null: a sparsely-filled client carries only
     # its real columns. The exhaustive key set lives on the REST schema.
@@ -1100,16 +1102,14 @@ def _client(t: Tag, p: ClientProfile) -> dict[str, Any]:
             "pec": p.pec,
             "description": p.description,
             "default_billable": p.default_billable,
-            "hourly_rate": str(p.hourly_rate) if p.hourly_rate is not None else None,
-            "agent_hourly_rate": (
-                str(p.agent_hourly_rate) if p.agent_hourly_rate is not None else None
-            ),
+            "hourly_rate": economics_svc.reveal_str(grant, p.hourly_rate),
+            "agent_hourly_rate": economics_svc.reveal_str(grant, p.agent_hourly_rate),
             "currency": p.currency,
         }
     )
 
 
-def _project(t: Tag, p: ProjectProfile) -> dict[str, Any]:
+def _project(t: Tag, p: ProjectProfile, *, grant: EconomicGrant | None) -> dict[str, Any]:
     return _compact(
         {
             "id": str(t.id),
@@ -1117,7 +1117,7 @@ def _project(t: Tag, p: ProjectProfile) -> dict[str, Any]:
             "status": t.status,
             "version": t.version,
             "client_tag_id": str(p.client_tag_id) if p.client_tag_id else None,
-            "budget": str(p.budget) if p.budget is not None else None,
+            "budget": economics_svc.reveal_str(grant, p.budget),
             "color": t.color,
             "description": p.description,
             "workflow_id": str(p.workflow_id) if p.workflow_id else None,
@@ -1136,9 +1136,10 @@ async def list_clients(
     is the same mistake as offering it in a dropdown. Pass
     ``include_archived`` to resolve a historical reference.
     """
-    async with _tenant(token, org_id) as (s, org, _user):
+    async with _tenant(token, org_id) as (s, org, user):
+        grant = await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
         rows = await taxonomy.list_clients(s, org_id=org, include_archived=include_archived)
-        return [_client(t, p) for t, p in rows]
+        return [_client(t, p, grant=grant) for t, p in rows]
 
 
 @mcp.tool()
@@ -1150,9 +1151,10 @@ async def list_projects(
     Archived projects are excluded by default; ``include_archived``
     brings them back for a historical lookup.
     """
-    async with _tenant(token, org_id) as (s, org, _user):
+    async with _tenant(token, org_id) as (s, org, user):
+        grant = await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
         rows = await taxonomy.list_projects(s, org_id=org, include_archived=include_archived)
-        return [_project(t, p) for t, p in rows]
+        return [_project(t, p, grant=grant) for t, p in rows]
 
 
 @mcp.tool()
@@ -1911,7 +1913,7 @@ async def list_comment_revisions(
     Each row carries the snapshot, who edited, when, and
     ``changed_fields`` (``body`` / ``status`` / ``_create`` / ``_delete``
     / ``_restore``). Feed an id to ``restore_comment_revision``."""
-    async with _tenant(token, org_id) as (s, org, _user):
+    async with _tenant(token, org_id) as (s, org, user):
         # A comment snapshot quotes the document it hangs on
         # (``anchor_quote`` / ``original_text``), so the timeline answers to
         # the comment's perimeter -- which, for a note anchor, is the note's.
@@ -1924,7 +1926,8 @@ async def list_comment_revisions(
             entity_id=uuid.UUID(comment_id),
             limit=limit,
         )
-        return [_revision_payload(r) for r in rows]
+        grant = await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
+        return [_revision_payload(r, grant=grant) for r in rows]
 
 
 @mcp.tool()
@@ -1936,7 +1939,7 @@ async def get_comment_revision(
 ) -> dict[str, Any]:
     """Single comment-revision lookup; 404 if the id does not belong to
     this comment. Read the old body before deciding to restore it."""
-    async with _tenant(token, org_id) as (s, org, _user):
+    async with _tenant(token, org_id) as (s, org, user):
         await annotations_svc.get_annotation(
             s, org_id=org, annotation_id=uuid.UUID(comment_id), include_deleted=True
         )
@@ -1946,7 +1949,9 @@ async def get_comment_revision(
             entity_kind=revisions_svc.ENTITY_KIND_ANNOTATION,
             entity_id=uuid.UUID(comment_id),
         )
-        return _revision_payload(rev)
+        return _revision_payload(
+            rev, grant=await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
+        )
 
 
 @mcp.tool()
@@ -2163,6 +2168,7 @@ def _task_full(
     state: WorkflowState | None = None,
     snippet_chars: int | None = None,
     verifier: tuple[str, str] | None = None,
+    grant: EconomicGrant | None,
 ) -> dict[str, Any]:
     # Full attribute set for editing one task. Unset nullable columns
     # (dates, estimate, cost, location, budget, parent, deleted_at) are
@@ -2204,7 +2210,7 @@ def _task_full(
                 str(t.estimate_effort_h) if t.estimate_effort_h is not None else None
             ),
             "required_capabilities": list(t.required_capabilities or []),
-            "monetary_cost": (str(t.monetary_cost) if t.monetary_cost is not None else None),
+            "monetary_cost": economics_svc.reveal_str(grant, t.monetary_cost),
             "location": t.location,
             "necessity": t.necessity.value,
             # Unconditional here, unlike the lean ``_task``: this is the shape
@@ -2281,7 +2287,8 @@ async def get_task(
       leaves it there for the rest of the session."""
     from mycelium_core.services import identities as identities_svc
 
-    async with _tenant(token, org_id) as (s, org, _user):
+    async with _tenant(token, org_id) as (s, org, user):
+        grant = await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
         t = await tasks.get_task(s, org_id=org, task_id=uuid.UUID(task_id))
         tagmap = await tasks.tags_by_task(s, task_ids=[t.id])
         assignee_handle = (
@@ -2308,6 +2315,7 @@ async def get_task(
             collaborators=collaborators,
             state=state,
             verifier=(verifier.handle, verifier.kind.value) if verifier is not None else None,
+            grant=grant,
         )
 
 
@@ -3205,7 +3213,7 @@ async def remove_dependency(token: str, org_id: str, dependency_id: str) -> dict
 # Appointments are tasks with ``start_at`` + ``duration_minutes``.
 
 
-def _schedule(s: Schedule) -> dict[str, Any]:
+def _schedule(s: Schedule, *, grant: EconomicGrant | None) -> dict[str, Any]:
     return {
         "task_id": str(s.task_id),
         "es": s.es.isoformat() if s.es else None,
@@ -3214,7 +3222,7 @@ def _schedule(s: Schedule) -> dict[str, Any]:
         "lf": s.lf.isoformat() if s.lf else None,
         "slack_minutes": s.slack_minutes,
         "on_logical_critical_path": s.on_logical_critical_path,
-        "projected_cost": str(s.projected_cost),
+        "projected_cost": economics_svc.reveal_str(grant, s.projected_cost),
         "estimate_missing": s.estimate_missing,
         "dates_lower_bound": s.dates_lower_bound,
         "due_margin_minutes": s.due_margin_minutes,
@@ -3476,7 +3484,10 @@ async def recompute_schedule(
         return {
             "count": summary.count,
             "makespan_minutes": summary.makespan_minutes,
-            "projected_credit_cost": str(summary.projected_credit_cost),
+            "projected_credit_cost": economics_svc.reveal_str(
+                await economics_svc.grant_if_reader(s, org_id=org, actor_id=user),
+                summary.projected_credit_cost,
+            ),
             "policy": summary.policy.value,
             "unassignable_count": summary.unassignable_count,
             "unestimated_count": summary.unestimated_count,
@@ -3488,9 +3499,10 @@ async def recompute_schedule(
 @mcp.tool()
 async def get_schedule(token: str, org_id: str, task_id: str) -> dict[str, Any] | None:
     """Read one task's derived schedule row."""
-    async with _tenant(token, org_id) as (s, org, _user):
+    async with _tenant(token, org_id) as (s, org, user):
+        grant = await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
         row = await scheduler.get_schedule(s, org_id=org, task_id=uuid.UUID(task_id))
-        return _schedule(row) if row is not None else None
+        return _schedule(row, grant=grant) if row is not None else None
 
 
 @mcp.tool()
@@ -3498,13 +3510,14 @@ async def list_schedule(
     token: str, org_id: str, project_tag_id: str | None = None
 ) -> list[dict[str, Any]]:
     """List derived schedule rows for a scope."""
-    async with _tenant(token, org_id) as (s, org, _user):
+    async with _tenant(token, org_id) as (s, org, user):
+        grant = await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
         rows = await scheduler.list_schedule(
             s,
             org_id=org,
             project_tag_id=(uuid.UUID(project_tag_id) if project_tag_id else None),
         )
-        return [_schedule(r) for r in rows]
+        return [_schedule(r, grant=grant) for r in rows]
 
 
 # --- Executor registry (docs/adr/0025, P2) ---
@@ -3513,7 +3526,7 @@ async def list_schedule(
 # sudo), mirroring the rate-card / issuer-profile tools.
 
 
-def _executor(e: Executor) -> dict[str, Any]:
+def _executor(e: Executor, *, grant: EconomicGrant | None) -> dict[str, Any]:
     return {
         "id": str(e.id),
         "kind": e.kind.value,
@@ -3523,8 +3536,8 @@ def _executor(e: Executor) -> dict[str, Any]:
         "provider": e.provider,
         "model_id": e.model_id,
         "max_parallel": e.max_parallel,
-        "credit_budget": (str(e.credit_budget) if e.credit_budget is not None else None),
-        "credit_rate_per_hour": str(e.credit_rate_per_hour),
+        "credit_budget": economics_svc.reveal_str(grant, e.credit_budget),
+        "credit_rate_per_hour": economics_svc.reveal_str(grant, e.credit_rate_per_hour),
         "enabled": e.enabled,
         "capability_tags": list(e.capability_tags or []),
         "version": e.version,
@@ -3535,8 +3548,10 @@ def _executor(e: Executor) -> dict[str, Any]:
 async def executors_list(token: str, org_id: str) -> list[dict[str, Any]]:
     """List the workspace executors (humans + llm agents). Member-level
     (the schedule plan must show its assignments)."""
-    async with _tenant(token, org_id) as (s, org, _user):
-        return [_executor(e) for e in await executors_svc.list_executors(s, org_id=org)]
+    async with _tenant(token, org_id) as (s, org, user):
+        grant = await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
+        rows = await executors_svc.list_executors(s, org_id=org)
+        return [_executor(e, grant=grant) for e in rows]
 
 
 @mcp.tool()
@@ -3560,6 +3575,7 @@ async def executor_create(
     must be bound to a workspace member (user_id). Owner-gated in the
     service (effective-role sudo enforced)."""
     async with _tenant(token, org_id) as (s, org, user):
+        grant = await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
         row = await executors_svc.create_executor(
             s,
             org_id=org,
@@ -3576,7 +3592,7 @@ async def executor_create(
             enabled=enabled,
             capability_tags=list(capability_tags or []),
         )
-        return _executor(row)
+        return _executor(row, grant=grant)
 
 
 @mcp.tool()
@@ -3652,14 +3668,14 @@ async def executor_delete(token: str, org_id: str, executor_id: str) -> dict[str
 # mycelium_core.services.agent_runtime; this is a thin wrapper.
 
 
-def _agent_run(r: AgentRun) -> dict[str, Any]:
+def _agent_run(r: AgentRun, *, grant: EconomicGrant | None) -> dict[str, Any]:
     return {
         "id": str(r.id),
         "task_id": str(r.task_id),
         "executor_id": str(r.executor_id) if r.executor_id else None,
         "status": r.status.value,
         "steps": r.steps,
-        "credits_spent": str(r.credits_spent),
+        "credits_spent": economics_svc.reveal_str(grant, r.credits_spent),
         "started_at": r.started_at.isoformat() if r.started_at else None,
         "ended_at": r.ended_at.isoformat() if r.ended_at else None,
         "error": r.error,
@@ -3678,21 +3694,23 @@ async def agent_run_start(token: str, org_id: str, task_id: str) -> dict[str, An
     autonomous loop. Bounded (step/budget caps), killable; every tool
     call confined to actor's effective RBAC."""
     async with _tenant(token, org_id) as (s, org, user):
+        grant = await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
         run = await agent_runtime_svc.start_run(
             s,
             org_id=org,
             actor_id=user,
             task_id=uuid.UUID(task_id),
         )
-        return _agent_run(run)
+        return _agent_run(run, grant=grant)
 
 
 @mcp.tool()
 async def agent_run_get(token: str, org_id: str, run_id: str) -> dict[str, Any]:
     """Read one agent run (member-level, RLS-scoped)."""
-    async with _tenant(token, org_id) as (s, org, _user):
+    async with _tenant(token, org_id) as (s, org, user):
+        grant = await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
         run = await agent_runtime_svc.get_run(s, org_id=org, run_id=uuid.UUID(run_id))
-        return _agent_run(run)
+        return _agent_run(run, grant=grant)
 
 
 @mcp.tool()
@@ -3701,13 +3719,14 @@ async def agent_runs_list(
 ) -> list[dict[str, Any]]:
     """List agent runs (member-level), newest first, optionally filtered
     to one task."""
-    async with _tenant(token, org_id) as (s, org, _user):
+    async with _tenant(token, org_id) as (s, org, user):
+        grant = await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
         rows = await agent_runtime_svc.list_runs(
             s,
             org_id=org,
             task_id=uuid.UUID(task_id) if task_id else None,
         )
-        return [_agent_run(r) for r in rows]
+        return [_agent_run(r, grant=grant) for r in rows]
 
 
 @mcp.tool()
@@ -3716,13 +3735,14 @@ async def agent_run_cancel(token: str, org_id: str, run_id: str) -> dict[str, An
     observes). Idempotent; a terminal run is an error. Owner-gated in
     the service."""
     async with _tenant(token, org_id) as (s, org, user):
+        grant = await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
         run = await agent_runtime_svc.cancel_run(
             s,
             org_id=org,
             actor_id=user,
             run_id=uuid.UUID(run_id),
         )
-        return _agent_run(run)
+        return _agent_run(run, grant=grant)
 
 
 # --- P4: coordination handoffs + contract-net (docs/adr/0025) ---
@@ -3761,12 +3781,13 @@ async def task_offer(token: str, org_id: str, task_id: str) -> dict[str, Any]:
     service (effective-role sudo enforced). The llm_agent 'award' is
     the P2 admission dispatch, not this tool."""
     async with _tenant(token, org_id) as (s, org, user):
+        grant = await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
         task = await coordination_svc.offer_task(
             s, org_id=org, actor_id=user, task_id=uuid.UUID(task_id)
         )
         tagmap = await tasks.tags_by_task(s, task_ids=[task.id])
         state = (await workflow_svc.states_by_ids(s, [task.state_id])).get(task.state_id)
-        return _task_full(task, tagmap.get(task.id, []), state=state)
+        return _task_full(task, tagmap.get(task.id, []), state=state, grant=grant)
 
 
 @mcp.tool()
@@ -3775,12 +3796,13 @@ async def task_claim(token: str, org_id: str, task_id: str) -> dict[str, Any]:
     becomes an assignee, ``offered`` is cleared, the offerer is
     notified. Errors if not offered / already claimed."""
     async with _tenant(token, org_id) as (s, org, user):
+        grant = await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
         task = await coordination_svc.claim_task(
             s, org_id=org, actor_id=user, task_id=uuid.UUID(task_id)
         )
         tagmap = await tasks.tags_by_task(s, task_ids=[task.id])
         state = (await workflow_svc.states_by_ids(s, [task.state_id])).get(task.state_id)
-        return _task_full(task, tagmap.get(task.id, []), state=state)
+        return _task_full(task, tagmap.get(task.id, []), state=state, grant=grant)
 
 
 @mcp.tool()
@@ -3789,12 +3811,13 @@ async def task_decline(token: str, org_id: str, task_id: str) -> dict[str, Any]:
     + audit, no assignment, ``offered`` left set for others). Errors if
     not offered."""
     async with _tenant(token, org_id) as (s, org, user):
+        grant = await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
         task = await coordination_svc.decline_task(
             s, org_id=org, actor_id=user, task_id=uuid.UUID(task_id)
         )
         tagmap = await tasks.tags_by_task(s, task_ids=[task.id])
         state = (await workflow_svc.states_by_ids(s, [task.state_id])).get(task.state_id)
-        return _task_full(task, tagmap.get(task.id, []), state=state)
+        return _task_full(task, tagmap.get(task.id, []), state=state, grant=grant)
 
 
 # --- Possession of a task (migration 0017) -------------------------
@@ -4008,6 +4031,7 @@ async def task_pull(
     task to a different state later RELEASES this lease: work after that
     point needs a new one."""
     async with _tenant(token, org_id) as (s, org, user):
+        grant = await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
         task, lease = await task_leases_svc.pull(
             s,
             org_id=org,
@@ -4022,7 +4046,7 @@ async def task_pull(
         tagmap = await tasks.tags_by_task(s, task_ids=[task.id])
         state = (await workflow_svc.states_by_ids(s, [task.state_id])).get(task.state_id)
         return {
-            "task": _task_full(task, tagmap.get(task.id, []), state=state),
+            "task": _task_full(task, tagmap.get(task.id, []), state=state, grant=grant),
             "lease": _lease(lease, await task_leases_svc.held_by(s, lease)),
         }
 
@@ -4177,13 +4201,13 @@ async def task_leases_list(
 # mirroring the agent-run-start / billing-grant tools.
 
 
-def _dispatch_request(r: DispatchRequest) -> dict[str, Any]:
+def _dispatch_request(r: DispatchRequest, *, grant: EconomicGrant | None) -> dict[str, Any]:
     return {
         "id": str(r.id),
         "task_id": str(r.task_id),
         "executor_id": str(r.executor_id) if r.executor_id else None,
         "status": r.status.value,
-        "projected_credit_cost": str(r.projected_credit_cost),
+        "projected_credit_cost": economics_svc.reveal_str(grant, r.projected_credit_cost),
         "agent_run_id": str(r.agent_run_id) if r.agent_run_id else None,
         "requested_at": r.requested_at.isoformat() if r.requested_at else None,
         "decided_at": r.decided_at.isoformat() if r.decided_at else None,
@@ -4199,9 +4223,10 @@ async def dispatch_requests_list(token: str, org_id: str) -> list[dict[str, Any]
     newest first. Each row is an approval gate for an admitted
     ``llm_agent`` task: status, the assigned executor, the projected
     credit cost, and the started ``agent_run_id`` once dispatched."""
-    async with _tenant(token, org_id) as (s, org, _user):
+    async with _tenant(token, org_id) as (s, org, user):
+        grant = await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
         rows = await dispatch_loop_svc.list_requests(s, org_id=org)
-        return [_dispatch_request(r) for r in rows]
+        return [_dispatch_request(r, grant=grant) for r in rows]
 
 
 @mcp.tool()
@@ -4214,6 +4239,7 @@ async def dispatch_approve(
     service (a dispatch spends credits; effective-role sudo enforced).
     Optimistic concurrency on ``expected_version``."""
     async with _tenant(token, org_id) as (s, org, user):
+        grant = await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
         req = await dispatch_loop_svc.approve_request(
             s,
             org_id=org,
@@ -4221,7 +4247,7 @@ async def dispatch_approve(
             request_id=uuid.UUID(request_id),
             expected_version=expected_version,
         )
-        return _dispatch_request(req)
+        return _dispatch_request(req, grant=grant)
 
 
 @mcp.tool()
@@ -4236,6 +4262,7 @@ async def dispatch_deny(
     an optional short reason. Owner-gated in the service; optimistic
     concurrency on ``expected_version``."""
     async with _tenant(token, org_id) as (s, org, user):
+        grant = await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
         req = await dispatch_loop_svc.deny_request(
             s,
             org_id=org,
@@ -4244,7 +4271,7 @@ async def dispatch_deny(
             expected_version=expected_version,
             reason=reason,
         )
-        return _dispatch_request(req)
+        return _dispatch_request(req, grant=grant)
 
 
 @mcp.tool()
@@ -4270,7 +4297,10 @@ async def dispatch_tick(token: str, org_id: str, policy: str | None = None) -> d
             "skipped": res.skipped,
             "failed": res.failed,
             "projected_makespan_minutes": res.projected_makespan_minutes,
-            "projected_credit_cost": str(res.projected_credit_cost),
+            "projected_credit_cost": economics_svc.reveal_str(
+                await economics_svc.grant_if_reader(s, org_id=org, actor_id=user),
+                res.projected_credit_cost,
+            ),
         }
 
 
@@ -4285,6 +4315,8 @@ def _time_entry(
     ctx: time_svc.TaskContext = _EMPTY_TASK_CTX,
     note_title: str | None = None,
     writer_handle: str | None = None,
+    *,
+    grant: EconomicGrant | None,
 ) -> dict[str, Any]:
     return {
         "id": str(e.id),
@@ -4300,7 +4332,7 @@ def _time_entry(
         "executor_kind": e.executor_kind.value,
         "billable": e.billable,
         "parallel": e.parallel,
-        "rate_snapshot": (str(e.rate_snapshot) if e.rate_snapshot is not None else None),
+        "rate_snapshot": economics_svc.reveal_str(grant, e.rate_snapshot),
         "currency": e.currency,
         "memo": e.memo,
         "note_id": str(e.note_id) if e.note_id else None,
@@ -4317,7 +4349,7 @@ def _time_entry(
     }
 
 
-async def _time_entry_one(s: Any, e: TimeEntry) -> dict[str, Any]:
+async def _time_entry_one(s: Any, e: TimeEntry, *, grant: EconomicGrant | None) -> dict[str, Any]:
     titles = await time_svc.resolve_note_titles(s, [e.note_id])
     note_title = titles.get(e.note_id) if e.note_id is not None else None
     writers = await time_svc.resolve_writer_handles(s, [e.entered_by])
@@ -4326,10 +4358,13 @@ async def _time_entry_one(s: Any, e: TimeEntry) -> dict[str, Any]:
         await time_svc.context_for_entry(s, e),
         note_title,
         writers.get(e.entered_by) if e.entered_by is not None else None,
+        grant=grant,
     )
 
 
-async def _time_entries_many(s: Any, rows: list[TimeEntry]) -> list[dict[str, Any]]:
+async def _time_entries_many(
+    s: Any, rows: list[TimeEntry], *, grant: EconomicGrant | None
+) -> list[dict[str, Any]]:
     ctxs = await time_svc.resolve_task_contexts(s, [e.task_id for e in rows])
     titles = await time_svc.resolve_note_titles(s, [e.note_id for e in rows])
     writers = await time_svc.resolve_writer_handles(s, [e.entered_by for e in rows])
@@ -4339,6 +4374,7 @@ async def _time_entries_many(s: Any, rows: list[TimeEntry]) -> list[dict[str, An
             ctxs.get(e.task_id, _EMPTY_TASK_CTX),
             titles.get(e.note_id) if e.note_id is not None else None,
             writers.get(e.entered_by) if e.entered_by is not None else None,
+            grant=grant,
         )
         for e in rows
     ]
@@ -4379,7 +4415,9 @@ async def start_timer(
             parallel=parallel,
             worker_id=uuid.UUID(worker_id) if worker_id else None,
         )
-        return await _time_entry_one(s, e)
+        return await _time_entry_one(
+            s, e, grant=await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
+        )
 
 
 @mcp.tool()
@@ -4403,7 +4441,9 @@ async def stop_timer(
             memo=memo,
             worker_id=uuid.UUID(worker_id) if worker_id else None,
         )
-        return await _time_entry_one(s, e)
+        return await _time_entry_one(
+            s, e, grant=await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
+        )
 
 
 @mcp.tool()
@@ -4424,7 +4464,9 @@ async def pause_timer(
             actor_id=user,
             task_id=uuid.UUID(task_id) if task_id else None,
         )
-        return await _time_entry_one(s, e)
+        return await _time_entry_one(
+            s, e, grant=await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
+        )
 
 
 @mcp.tool()
@@ -4444,7 +4486,9 @@ async def resume_timer(
             actor_id=user,
             task_id=uuid.UUID(task_id) if task_id else None,
         )
-        return await _time_entry_one(s, e)
+        return await _time_entry_one(
+            s, e, grant=await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
+        )
 
 
 @mcp.tool()
@@ -4480,7 +4524,9 @@ async def add_time_entry(
             memo=memo,
             note_id=uuid.UUID(note_id) if note_id else None,
         )
-        return await _time_entry_one(s, e)
+        return await _time_entry_one(
+            s, e, grant=await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
+        )
 
 
 @mcp.tool()
@@ -4522,7 +4568,9 @@ async def list_time_entries(
             limit=limit,
             offset=offset,
         )
-        entries = await _time_entries_many(s, rows)
+        entries = await _time_entries_many(
+            s, rows, grant=await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
+        )
         return [_project_fields(e, fields) for e in entries]
 
 
@@ -4531,7 +4579,9 @@ async def get_time_entry(token: str, org_id: str, entry_id: str) -> dict[str, An
     """Read one time entry."""
     async with _tenant(token, org_id) as (s, org, user):
         e = await time_svc.get_entry(s, org_id=org, actor_id=user, entry_id=uuid.UUID(entry_id))
-        return await _time_entry_one(s, e)
+        return await _time_entry_one(
+            s, e, grant=await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
+        )
 
 
 @mcp.tool()
@@ -4559,7 +4609,9 @@ async def list_running_timers(
         else:
             target = user
         rows = await time_svc.running_entries(s, org_id=org, actor_id=user, user_id=target)
-        return await _time_entries_many(s, rows)
+        return await _time_entries_many(
+            s, rows, grant=await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
+        )
 
 
 @mcp.tool()
@@ -4655,13 +4707,14 @@ async def time_report(
             project_tag_id=uuid.UUID(project_tag_id) if project_tag_id else None,
             agent_mode=AgentMode(agent_mode),
         )
+        grant = await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
         return [
             {
                 "key": r.key,
                 "label": r.label,
                 "seconds": r.seconds,
                 "billable_seconds": r.billable_seconds,
-                "amount": str(r.amount),
+                "amount": economics_svc.reveal_str(grant, r.amount),
                 "currency": r.currency,
             }
             for r in rows
@@ -4761,15 +4814,17 @@ async def create_budget(
 @mcp.tool()
 async def list_budgets(token: str, org_id: str) -> list[dict[str, Any]]:
     """List budget envelopes."""
-    async with _tenant(token, org_id) as (s, org, _user):
-        return [_budget(b) for b in await budgets_svc.list_budgets(s, org_id=org)]
+    async with _tenant(token, org_id) as (s, org, user):
+        return [_budget(b) for b in await budgets_svc.list_budgets(s, org_id=org, actor_id=user)]
 
 
 @mcp.tool()
 async def budget_consumption(token: str, org_id: str, budget_id: str) -> dict[str, Any]:
     """Deterministic consumption vs residual for a budget."""
-    async with _tenant(token, org_id) as (s, org, _user):
-        c = await budgets_svc.consumption(s, org_id=org, budget_id=uuid.UUID(budget_id))
+    async with _tenant(token, org_id) as (s, org, user):
+        c = await budgets_svc.consumption(
+            s, org_id=org, actor_id=user, budget_id=uuid.UUID(budget_id)
+        )
         return {
             "budget_id": str(c.budget_id),
             "amount": str(c.amount),
@@ -5318,7 +5373,7 @@ async def reject_email_draft(token: str, org_id: str, job_id: str) -> dict[str, 
 # --- F5b: billing / metering (FR-15) ---
 
 
-def _usage(r: UsageRecord) -> dict[str, Any]:
+def _usage(r: UsageRecord, *, grant: EconomicGrant | None) -> dict[str, Any]:
     return {
         "id": str(r.id),
         "operation_id": r.operation_id,
@@ -5327,7 +5382,7 @@ def _usage(r: UsageRecord) -> dict[str, Any]:
         "basis": r.basis.value,
         "units_in": str(r.units_in),
         "units_out": str(r.units_out),
-        "credits": str(r.credits),
+        "credits": economics_svc.reveal_str(grant, r.credits),
     }
 
 
@@ -5381,6 +5436,7 @@ async def meter_usage(
     """Idempotent metered debit (re-running the same operation_id does
     not charge twice)."""
     async with _tenant(token, org_id) as (s, org, user):
+        grant = await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
         record = await billing_svc.meter(
             s,
             org_id=org,
@@ -5392,7 +5448,7 @@ async def meter_usage(
             units_out=Decimal(str(units_out)),
             basis=CostBasis(basis),
         )
-        return _usage(record)
+        return _usage(record, grant=grant)
 
 
 @mcp.tool()
@@ -5433,8 +5489,9 @@ async def list_rate_cards(token: str, org_id: str) -> list[dict[str, Any]]:
 async def list_usage(token: str, org_id: str, limit: int = 100) -> list[dict[str, Any]]:
     """List recent metered usage records."""
     async with _tenant(token, org_id) as (s, org, user):
+        grant = await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
         return [
-            _usage(r)
+            _usage(r, grant=grant)
             for r in await billing_svc.list_usage(s, org_id=org, actor_id=user, limit=limit)
         ]
 
@@ -10430,7 +10487,7 @@ async def clear_done(
         return {"task_id": task_id, "removed": removed}
 
 
-def _revision_payload(rev: Any) -> dict[str, Any]:
+def _revision_payload(rev: Any, *, grant: EconomicGrant | None) -> dict[str, Any]:
     """Serialize an EntityRevision row into the JSON shape returned by
     every revision-flavored MCP tool. ``snapshot`` is already JSON-
     safe (the service coerces Decimal/date/UUID at write time)."""
@@ -10438,7 +10495,7 @@ def _revision_payload(rev: Any) -> dict[str, Any]:
         "id": str(rev.id),
         "entity_kind": rev.entity_kind,
         "entity_id": str(rev.entity_id),
-        "snapshot": rev.snapshot or {},
+        "snapshot": revisions_svc.visible_snapshot(rev.snapshot, grant),
         "changed_fields": list(rev.changed_fields or []),
         "channel": rev.channel,
         "actor_id": str(rev.actor_id) if rev.actor_id else None,
@@ -10469,7 +10526,7 @@ async def list_task_revisions(
     paging. The open-window revision (sealed_at IS NULL) is included
     at the head of the first page when present."""
     cutoff = dt.datetime.fromisoformat(before) if before else None
-    async with _tenant(token, org_id) as (s, org, _user):
+    async with _tenant(token, org_id) as (s, org, user):
         await tasks.get_task(s, org_id=org, task_id=uuid.UUID(task_id), include_deleted=True)
         rows = await revisions_svc.list_revisions(
             s,
@@ -10478,7 +10535,8 @@ async def list_task_revisions(
             limit=limit,
             before=cutoff,
         )
-        return [_revision_payload(r) for r in rows]
+        grant = await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
+        return [_revision_payload(r, grant=grant) for r in rows]
 
 
 @mcp.tool()
@@ -10490,7 +10548,7 @@ async def get_task_revision(
 ) -> dict[str, Any]:
     """Single revision lookup; 404 if the id doesn't belong to this
     task (defense in depth on top of RLS)."""
-    async with _tenant(token, org_id) as (s, org, _user):
+    async with _tenant(token, org_id) as (s, org, user):
         # Same guard as ``list_task_revisions``: the snapshot carries the
         # whole description, so the read answers to the task's perimeter
         # and not to RLS alone. ``include_deleted`` keeps the bin readable,
@@ -10502,7 +10560,9 @@ async def get_task_revision(
             entity_kind=revisions_svc.ENTITY_KIND_TASK,
             entity_id=uuid.UUID(task_id),
         )
-        return _revision_payload(rev)
+        return _revision_payload(
+            rev, grant=await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
+        )
 
 
 @mcp.tool()
@@ -10543,7 +10603,7 @@ async def list_note_revisions(
     """Recovery-history timeline for a note, most recent first.
     Symmetric to ``list_task_revisions``."""
     cutoff = dt.datetime.fromisoformat(before) if before else None
-    async with _tenant(token, org_id) as (s, org, _user):
+    async with _tenant(token, org_id) as (s, org, user):
         await notes_svc.get_note(s, org_id=org, note_id=uuid.UUID(note_id), include_deleted=True)
         rows = await revisions_svc.list_revisions(
             s,
@@ -10552,7 +10612,8 @@ async def list_note_revisions(
             limit=limit,
             before=cutoff,
         )
-        return [_revision_payload(r) for r in rows]
+        grant = await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
+        return [_revision_payload(r, grant=grant) for r in rows]
 
 
 @mcp.tool()
@@ -10564,7 +10625,7 @@ async def get_note_revision(
 ) -> dict[str, Any]:
     """Single note-revision lookup; 404 if the id doesn't belong to
     this note."""
-    async with _tenant(token, org_id) as (s, org, _user):
+    async with _tenant(token, org_id) as (s, org, user):
         # Same guard as ``list_note_revisions``: a revision snapshot carries
         # the note's whole body, so it must not be readable for a note the
         # gate hides. ``include_deleted`` keeps the bin readable, which is
@@ -10576,7 +10637,9 @@ async def get_note_revision(
             entity_kind=revisions_svc.ENTITY_KIND_NOTE,
             entity_id=uuid.UUID(note_id),
         )
-        return _revision_payload(rev)
+        return _revision_payload(
+            rev, grant=await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
+        )
 
 
 @mcp.tool()
@@ -10608,6 +10671,7 @@ async def restore_note_revision(
 # The garden tools are generated from the operation registry (ADR-0068).
 # Imported last: the bindings need this module's registry and tenant opener.
 from mycelium_mcp import (  # noqa: E402,F401
+    tools_billing,
     tools_garden,
     tools_kg,
     tools_notes,

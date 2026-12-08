@@ -8,7 +8,8 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
 
-from mycelium_api.deps import TenantCtx, tenant_ctx
+from mycelium_api.deps import TenantCtx, economic_grant, tenant_ctx
+from mycelium_api.op_routes import bind_route
 from mycelium_api.schemas import (
     BalanceOut,
     ByokFactorIn,
@@ -22,11 +23,12 @@ from mycelium_api.schemas import (
 )
 from mycelium_core.models.billing import CreditLedger, RateCard, UsageRecord
 from mycelium_core.services import billing as svc
+from mycelium_core.services.economics import Economic, EconomicGrant
 
 router = APIRouter(prefix="/billing", tags=["billing"])
 
 
-def _usage_out(r: UsageRecord) -> UsageOut:
+def _usage_out(r: UsageRecord, *, grant: EconomicGrant | None) -> UsageOut:
     return UsageOut(
         id=r.id,
         operation_id=r.operation_id,
@@ -35,7 +37,7 @@ def _usage_out(r: UsageRecord) -> UsageOut:
         basis=r.basis,
         units_in=r.units_in,
         units_out=r.units_out,
-        credits=r.credits,
+        credits=Economic.of(grant, r.credits),
     )
 
 
@@ -94,7 +96,10 @@ async def meter(
         units_out=body.units_out,
         basis=body.basis,
     )
-    return _usage_out(record)
+    # Anyone who meters may not read what it cost: the price and the credits
+    # are the owner's (docs/adr/0109), and a replayed operation_id would
+    # otherwise read another caller's usage.
+    return _usage_out(record, grant=await economic_grant(ctx))
 
 
 @router.get("/ledger", response_model=list[LedgerOut])
@@ -126,7 +131,8 @@ async def usage(
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
 ) -> list[UsageOut]:
     rows = await svc.list_usage(ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, limit=limit)
-    return [_usage_out(r) for r in rows]
+    grant = await economic_grant(ctx)
+    return [_usage_out(r, grant=grant) for r in rows]
 
 
 @router.get("/rate-cards", response_model=list[RateCardOut])
@@ -183,3 +189,14 @@ async def set_byok_factor(
         factor=body.factor,
     )
     return BalanceOut(balance=cfg.byok_fee_factor)
+
+
+# The autonomous jobs' budget (docs/adr/0109): a registry operation, so MCP
+# serves the same answer as ``billing_autonomous_budget``.
+bind_route(
+    router,
+    "GET",
+    "/autonomous-budget",
+    "billing.autonomous_budget",
+    name="billing_autonomous_budget",
+)

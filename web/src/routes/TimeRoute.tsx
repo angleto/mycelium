@@ -10,7 +10,8 @@ import { useTranslation } from 'react-i18next'
 import { api, authFetch, errMessage, workspaceHeader } from '../api/client'
 import { useAdminMode, useSession, useWorkspaceRole } from '../auth/useSession'
 import { useMyWorkspace } from '../auth/useMyWorkspace'
-import { readsEconomics, tracksTime } from '../lib/workspaceChoice'
+import { useReadsEconomics } from '../auth/useReadsEconomics'
+import { tracksTime } from '../lib/workspaceChoice'
 import {
   fmtDateTime,
   fmtClock as fmtClockTz,
@@ -107,7 +108,7 @@ export function TimeRoute() {
   const { ws } = useMyWorkspace()
   const requestedRole = useWorkspaceRole()
   const adminOn = useAdminMode()
-  const readsAll = readsEconomics(ws?.my_role ?? 'member', requestedRole, adminOn)
+  const readsAll = useReadsEconomics() === true
   const canTrack = tracksTime(ws?.my_role ?? 'member', requestedRole, adminOn)
   const groups = readsAll ? GROUPS : GROUPS.filter((g) => g !== 'user')
   // The CHARTS (donut + per-day histogram) are grouped independently

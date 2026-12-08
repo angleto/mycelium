@@ -17,22 +17,23 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends
 
-from mycelium_api.deps import TenantCtx, tenant_ctx
+from mycelium_api.deps import TenantCtx, economic_grant, tenant_ctx
 from mycelium_api.schemas import AgentRunOut
 from mycelium_core.models.agent_run import AgentRun
 from mycelium_core.services import agent_runtime as svc
+from mycelium_core.services.economics import Economic, EconomicGrant
 
 router = APIRouter(tags=["agent-runs"])
 
 
-def _out(r: AgentRun) -> AgentRunOut:
+def _out(r: AgentRun, *, grant: EconomicGrant | None) -> AgentRunOut:
     return AgentRunOut(
         id=r.id,
         task_id=r.task_id,
         executor_id=r.executor_id,
         status=r.status,
         steps=r.steps,
-        credits_spent=r.credits_spent,
+        credits_spent=Economic.of(grant, r.credits_spent),
         started_at=r.started_at,
         ended_at=r.ended_at,
         error=r.error,
@@ -58,7 +59,7 @@ async def start_run(
         actor_id=ctx.user_id,
         task_id=task_id,
     )
-    return _out(run)
+    return _out(run, grant=await economic_grant(ctx))
 
 
 @router.get("/agent-runs", response_model=list[AgentRunOut])
@@ -69,7 +70,8 @@ async def list_runs(
     """List agent runs (member-level), newest first, optionally filtered
     to one task."""
     rows = await svc.list_runs(ctx.session, org_id=ctx.org_id, task_id=task_id)
-    return [_out(r) for r in rows]
+    grant = await economic_grant(ctx)
+    return [_out(r, grant=grant) for r in rows]
 
 
 @router.get("/agent-runs/{run_id}", response_model=AgentRunOut)
@@ -79,7 +81,7 @@ async def get_run(
 ) -> AgentRunOut:
     """Read one agent run (member-level, RLS-scoped)."""
     run = await svc.get_run(ctx.session, org_id=ctx.org_id, run_id=run_id)
-    return _out(run)
+    return _out(run, grant=await economic_grant(ctx))
 
 
 @router.post("/agent-runs/{run_id}/cancel", response_model=AgentRunOut)
@@ -96,4 +98,4 @@ async def cancel_run(
         actor_id=ctx.user_id,
         run_id=run_id,
     )
-    return _out(run)
+    return _out(run, grant=await economic_grant(ctx))

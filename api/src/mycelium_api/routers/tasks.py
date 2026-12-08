@@ -13,6 +13,7 @@ from mycelium_api import idempotency as idem
 from mycelium_api.deps import (
     TenantCtx,
     current_claims,
+    economic_grant,
     require_agent_scope,
     task_attachment_write_ctx,
     task_description_patch_ctx,
@@ -105,6 +106,7 @@ from mycelium_core.services import task_leases as lease_svc
 from mycelium_core.services import task_pins as pins_svc
 from mycelium_core.services import tasks as svc
 from mycelium_core.services import workflow as wf
+from mycelium_core.services.economics import Economic, EconomicGrant
 from mycelium_core.timewindow import split_due
 
 router = APIRouter(prefix="/tasks", tags=["tasks"])
@@ -202,6 +204,8 @@ def _out(
     checklist: list[TaskChecklistItem] | None = None,
     include_description: bool = True,
     verifier: tuple[str, str] | None = None,
+    *,
+    grant: EconomicGrant | None,
 ) -> TaskOut:
     from mycelium_core.models.task import ExecKind
 
@@ -241,7 +245,7 @@ def _out(
         executor_kind=eff_kind,
         estimate_effort_h=t.estimate_effort_h,
         required_capabilities=list(t.required_capabilities or []),
-        monetary_cost=t.monetary_cost,
+        monetary_cost=Economic.of(grant, t.monetary_cost),
         location=t.location,
         necessity=t.necessity,
         index_scope=t.index_scope,
@@ -451,7 +455,13 @@ async def create_task(
         body=body.model_dump(mode="json"),
     )
     if claimed is not None and claimed.replay is not None:
-        return TaskOut.model_validate(claimed.replay)
+        # The stored answer went to this same caller; its economic value is
+        # put back through the caller's grant as it stands now.
+        replay = dict(claimed.replay)
+        replay["monetary_cost"] = Economic.of(
+            await economic_grant(ctx), replay.get("monetary_cost")
+        )
+        return TaskOut.model_validate(replay)
     if body.project_tag_id is not None:
         await require_tag_kind(
             ctx.session, org_id=ctx.org_id, tag_id=body.project_tag_id, kind=TagKind.project
@@ -511,6 +521,7 @@ async def create_task(
         created_by_kind=ck,
         created_by_label=cl,
         verifier=verifiers.get(task.id),
+        grant=await economic_grant(ctx),
     )
     await idem.store_result(ctx.session, claimed, out.model_dump(mode="json"))
     return out
@@ -620,6 +631,7 @@ async def list_tasks(
         else {}
     )
     out: list[TaskOut] = []
+    grant = await economic_grant(ctx)
     for t in rows:
         h, k = idents.get(t.id, (None, None))
         ch, ck, cl = _resolve_creator(t, creators, ctokens)
@@ -636,6 +648,7 @@ async def list_tasks(
                 verifier=verifiers.get(t.id),
                 checklist=items_map.get(t.id, []) if include_checklist else None,
                 include_description=False,
+                grant=grant,
             )
         )
     return out
@@ -977,6 +990,7 @@ async def get_task(
         created_by_label=cl,
         verifier=verifiers.get(task.id),
         checklist=items_map.get(task.id, []),
+        grant=await economic_grant(ctx),
     )
 
 
@@ -1107,6 +1121,7 @@ async def patch_task(
         created_by_label=cl,
         verifier=verifiers.get(task.id),
         checklist=items_map.get(task.id, []),
+        grant=await economic_grant(ctx),
     )
 
 
@@ -1801,6 +1816,7 @@ async def _task_out(ctx: TenantCtx, task: Task) -> TaskOut:
         created_by_label=cl,
         verifier=verifiers.get(task.id),
         checklist=items_map.get(task.id, []),
+        grant=await economic_grant(ctx),
     )
 
 
@@ -1978,7 +1994,7 @@ async def reorder_checklist(
     return [_checklist_item_out(r) for r in rows]
 
 
-def _revision_out(rev: Any, seq: int | None = None) -> RevisionOut:
+def _revision_out(rev: Any, seq: int | None = None, *, grant: EconomicGrant | None) -> RevisionOut:
     """Serialize an EntityRevision ORM row. ``org_id`` is dropped: the
     revision lives in the caller's tenant already (RLS) and the SPA
     doesn't need it on every row. ``seq`` is the revision's 1-based
@@ -1988,7 +2004,7 @@ def _revision_out(rev: Any, seq: int | None = None) -> RevisionOut:
         id=rev.id,
         entity_kind=rev.entity_kind,
         entity_id=rev.entity_id,
-        snapshot=rev.snapshot or {},
+        snapshot=rev_svc.visible_snapshot(rev.snapshot, grant),
         changed_fields=list(rev.changed_fields or []),
         channel=rev.channel,
         actor_id=rev.actor_id,
@@ -2034,7 +2050,8 @@ async def list_task_revisions(
         entity_id=task_id,
         only_ids=[r.id for r in rows],
     )
-    return [_revision_out(r, seq=seqs.get(r.id)) for r in rows]
+    grant = await economic_grant(ctx)
+    return [_revision_out(r, seq=seqs.get(r.id), grant=grant) for r in rows]
 
 
 @router.get("/{task_id}/revisions/{rev_id}", response_model=RevisionOut)
@@ -2054,7 +2071,7 @@ async def get_task_revision(
         entity_kind=rev_svc.ENTITY_KIND_TASK,
         entity_id=task_id,
     )
-    return _revision_out(rev)
+    return _revision_out(rev, grant=await economic_grant(ctx))
 
 
 @router.patch("/{task_id}/revisions/{rev_id}", response_model=RevisionOut)
@@ -2077,7 +2094,7 @@ async def update_task_revision_summary(
         entity_kind=rev_svc.ENTITY_KIND_TASK,
         entity_id=task_id,
     )
-    return _revision_out(rev)
+    return _revision_out(rev, grant=await economic_grant(ctx))
 
 
 @router.post("/{task_id}/revisions/{rev_id}/restore", response_model=VersionOut)

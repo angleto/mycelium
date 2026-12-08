@@ -10,7 +10,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends
 
-from mycelium_api.deps import TenantCtx, tenant_ctx
+from mycelium_api.deps import TenantCtx, economic_grant, tenant_ctx
 from mycelium_api.schemas import (
     RecomputeIn,
     RecomputeOut,
@@ -23,11 +23,12 @@ from mycelium_core.i18n import MessageCode
 from mycelium_core.models.schedule import Schedule
 from mycelium_core.services import scheduler as svc
 from mycelium_core.services import tasks as tasks_svc
+from mycelium_core.services.economics import Economic, EconomicGrant
 
 router = APIRouter(tags=["schedule"])
 
 
-def _out(s: Schedule) -> ScheduleOut:
+def _out(s: Schedule, *, grant: EconomicGrant | None) -> ScheduleOut:
     return ScheduleOut(
         task_id=s.task_id,
         es=s.es,
@@ -36,7 +37,7 @@ def _out(s: Schedule) -> ScheduleOut:
         lf=s.lf,
         slack_minutes=s.slack_minutes,
         on_logical_critical_path=s.on_logical_critical_path,
-        projected_cost=s.projected_cost,
+        projected_cost=Economic.of(grant, s.projected_cost),
         estimate_missing=s.estimate_missing,
         dates_lower_bound=s.dates_lower_bound,
         due_margin_minutes=s.due_margin_minutes,
@@ -66,7 +67,7 @@ async def recompute(
     return RecomputeOut(
         count=summary.count,
         makespan_minutes=summary.makespan_minutes,
-        projected_credit_cost=summary.projected_credit_cost,
+        projected_credit_cost=Economic.of(await economic_grant(ctx), summary.projected_credit_cost),
         policy=summary.policy,
         unassignable_count=summary.unassignable_count,
         unestimated_count=summary.unestimated_count,
@@ -81,7 +82,8 @@ async def list_schedule(
     project_tag_id: uuid.UUID | None = None,
 ) -> list[ScheduleOut]:
     rows = await svc.list_schedule(ctx.session, org_id=ctx.org_id, project_tag_id=project_tag_id)
-    return [_out(s) for s in rows]
+    grant = await economic_grant(ctx)
+    return [_out(s, grant=grant) for s in rows]
 
 
 @router.get("/schedule/{task_id}", response_model=ScheduleOut)
@@ -92,7 +94,7 @@ async def get_schedule(
     row = await svc.get_schedule(ctx.session, org_id=ctx.org_id, task_id=task_id)
     if row is None:
         raise NotFoundError(MessageCode.TASK_NOT_FOUND)
-    return _out(row)
+    return _out(row, grant=await economic_grant(ctx))
 
 
 @router.patch("/tasks/{task_id}/schedule", response_model=VersionOut)

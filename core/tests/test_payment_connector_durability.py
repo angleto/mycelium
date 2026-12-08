@@ -1059,7 +1059,9 @@ async def test_payment_tables_are_isolated_between_orgs() -> None:
     # And the service's own explicit org filter agrees with the policy: B's
     # connector id is simply not found from A.
     async with tenant_session(str(org_a), str(user_a)) as s:
-        assert await svc.list_events(s, org_id=org_a, connector_id=connector_b) == []
+        assert (
+            await svc.list_events(s, org_id=org_a, actor_id=user_a, connector_id=connector_b) == []
+        )
 
 
 #: Every table this subsystem owns. Counted by name rather than through the ORM

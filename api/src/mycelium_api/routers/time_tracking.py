@@ -16,7 +16,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, status
 from starlette.responses import Response
 
-from mycelium_api.deps import TenantCtx, tenant_ctx
+from mycelium_api.deps import TenantCtx, economic_grant, tenant_ctx
 from mycelium_api.schemas import (
     DailyReportRowOut,
     ReportRowOut,
@@ -32,7 +32,9 @@ from mycelium_api.schemas import (
 )
 from mycelium_core.models.task import ExecKind
 from mycelium_core.models.time_entry import TimeEntry
+from mycelium_core.services import economics
 from mycelium_core.services import time_tracking as svc
+from mycelium_core.services.economics import Economic, EconomicGrant
 from mycelium_core.services.time_tracking import AgentMode, ReportGroup, TaskContext
 
 router = APIRouter(tags=["time"])
@@ -45,6 +47,8 @@ def _out(
     ctx: TaskContext = _EMPTY_CTX,
     note_title: str | None = None,
     writer_handle: str | None = None,
+    *,
+    grant: EconomicGrant | None,
 ) -> TimeEntryOut:
     return TimeEntryOut(
         id=e.id,
@@ -60,7 +64,7 @@ def _out(
         executor_kind=e.executor_kind,
         billable=e.billable,
         parallel=e.parallel,
-        rate_snapshot=e.rate_snapshot,
+        rate_snapshot=Economic.of(grant, e.rate_snapshot),
         currency=e.currency,
         memo=e.memo,
         note_id=e.note_id,
@@ -86,6 +90,7 @@ async def _out_one(ctx: TenantCtx, e: TimeEntry) -> TimeEntryOut:
         await svc.context_for_entry(ctx.session, e),
         note_title,
         writers.get(e.entered_by) if e.entered_by is not None else None,
+        grant=await economic_grant(ctx),
     )
 
 
@@ -93,12 +98,14 @@ async def _out_many(ctx: TenantCtx, rows: list[TimeEntry]) -> list[TimeEntryOut]
     ctxs = await svc.resolve_task_contexts(ctx.session, [e.task_id for e in rows])
     titles = await svc.resolve_note_titles(ctx.session, [e.note_id for e in rows])
     writers = await svc.resolve_writer_handles(ctx.session, [e.entered_by for e in rows])
+    grant = await economic_grant(ctx)
     return [
         _out(
             e,
             ctxs.get(e.task_id, _EMPTY_CTX),
             titles.get(e.note_id) if e.note_id is not None else None,
             writers.get(e.entered_by) if e.entered_by is not None else None,
+            grant=grant,
         )
         for e in rows
     ]
@@ -320,13 +327,14 @@ async def report(
         project_tag_id,
         agent_mode,
     )
+    grant = await economic_grant(ctx)
     return [
         ReportRowOut(
             key=r.key,
             label=r.label,
             seconds=r.seconds,
             billable_seconds=r.billable_seconds,
-            amount=r.amount,
+            amount=Economic.of(grant, r.amount),
             currency=r.currency,
         )
         for r in rows
@@ -366,6 +374,7 @@ async def report_daily(
         tz=tz,
         agent_mode=agent_mode,
     )
+    grant = await economic_grant(ctx)
     return [
         DailyReportRowOut(
             day=r.day,
@@ -373,7 +382,7 @@ async def report_daily(
             label=r.label,
             seconds=r.seconds,
             billable_seconds=r.billable_seconds,
-            amount=r.amount,
+            amount=Economic.of(grant, r.amount),
             currency=r.currency,
         )
         for r in rows
@@ -418,6 +427,7 @@ async def report_daily_csv(
     w.writerow(
         ["day", "key", "label", "seconds", "hours", "billable_seconds", "amount", "currency"]
     )
+    grant = await economic_grant(ctx)
     for r in rows:
         w.writerow(
             [
@@ -429,7 +439,7 @@ async def report_daily_csv(
                 # 3600ths of an hour must not pick up a binary rounding tail.
                 f"{(Decimal(r.seconds) / Decimal(3600)).quantize(Decimal('0.01'))}",
                 r.billable_seconds,
-                f"{r.amount}",
+                economics.reveal_str(grant, r.amount) or "",
                 r.currency,
             ]
         )
@@ -519,6 +529,7 @@ async def report_csv(
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(["key", "label", "seconds", "billable_seconds", "amount", "currency"])
+    grant = await economic_grant(ctx)
     for r in rows:
         w.writerow(
             [
@@ -526,7 +537,7 @@ async def report_csv(
                 r.label or "",
                 r.seconds,
                 r.billable_seconds,
-                f"{r.amount}",
+                economics.reveal_str(grant, r.amount) or "",
                 r.currency,
             ]
         )
@@ -588,6 +599,7 @@ async def entries_csv(
             "note_title",
         ]
     )
+    grant = await economic_grant(ctx)
     for e in rows:
         tctx = ctxs.get(e.task_id, _EMPTY_CTX)
         w.writerow(
@@ -600,7 +612,7 @@ async def entries_csv(
                 tctx.client_name or "",
                 tctx.project_name or "",
                 "yes" if e.billable else "no",
-                f"{e.rate_snapshot}" if e.rate_snapshot is not None else "",
+                economics.reveal_str(grant, e.rate_snapshot) or "",
                 e.currency,
                 e.source.value if hasattr(e.source, "value") else str(e.source),
                 e.executor_kind.value
