@@ -118,9 +118,15 @@ async def _show(p: _Person, cid: str, org: str | None = None) -> Any:
 
 
 async def _confirm(p: _Person, cid: str, digest: str, org: str | None = None) -> Any:
+    # The acts proposed here set a budget, whose tokens and credits are the
+    # owner's to write (docs/adr/0109): the person confirms acting as owner.
+    # The web app sends member until an owner switches up, as for every
+    # owner's act, and the refusal says the role the request acted as. A
+    # request asks for at most its membership, so this changes nothing for a
+    # person who is not the owner.
     return await p.c.post(
         "/confirmations/confirm",
-        headers=p.h(org),
+        headers=p.h(org, role="owner"),
         json={"confirmation_id": cid, "params_digest": digest},
     )
 
@@ -374,6 +380,30 @@ async def test_a_person_who_left_the_workspace_does_not_confirm() -> None:
         r = await _confirm(p, prop["confirmation_id"], digest, owner.org)
         assert r.status_code in (401, 403, 404), r.text
         assert (await c.get(f"/notes/{note['id']}", headers=owner.h())).status_code == 200
+
+
+async def test_a_proposal_its_person_could_not_confirm_is_not_made() -> None:
+    """A member proposing a budget: the act is the owner's (docs/adr/0109), so
+    no confirmation of this person could ever run it. The proposal is refused
+    with the act's own refusal and nothing is written for the person to read.
+    Observed failing on the integration of 2.6 at 324e11ad (CI 48176471724):
+    the proposal answered pending, and the sweep of economic writes counted
+    it as accepted for the guest, the member and the accountable member."""
+    async with _client() as c:
+        owner = await _signup(c)
+        p = await _signup(c)
+        async with tenant_session(owner.org, str(owner.user_id), actor_kind="human_api") as s:
+            await members_svc.add_member(
+                s, org_id=uuid.UUID(owner.org), actor_id=owner.user_id, email=p.email, role="member"
+            )
+        task = await _task(owner)
+        with pytest.raises(ForbiddenError) as refused:
+            await TOOLS["set_task_budget"](
+                token=p.token, org_id=owner.org, task_id=task["id"], tokens=1000
+            )
+        assert refused.value.code == MessageCode.ECONOMICS_OWNER_ONLY
+        listed = (await c.get("/confirmations", headers=p.h(owner.org))).json()
+        assert listed["confirmations"] == []
 
 
 # ----- what is confirmed -----------------------------------------------------
