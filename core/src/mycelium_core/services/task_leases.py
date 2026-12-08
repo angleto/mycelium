@@ -1546,7 +1546,7 @@ async def _close_evidence(
         )
         found = (
             await session.execute(
-                select(WorkflowState.closes_work, WorkflowState.close_evidence)
+                select(WorkflowState.closes_work, WorkflowState.close_evidence, Task.is_archived)
                 .select_from(Task)
                 .join(WorkflowState, WorkflowState.id == Task.state_id)
                 .where(Task.id == duplicate_of, Task.org_id == org_id, Task.deleted_at.is_(None))
@@ -1554,6 +1554,15 @@ async def _close_evidence(
         ).one_or_none()
         if found is None:
             raise _refuse_evidence("duplicate_of_not_found")
+        # An archived task is out of every view that lists work by default
+        # (the list, the board, the web's original picker), so a duplicate
+        # naming it sends its reader to work nobody is looking at. Refused
+        # with its own reason rather than as absent: the original exists and
+        # the caller can see it, and the remedy (unarchive it, or name
+        # another) differs from a deleted one's. Accepting it instead would
+        # leave the web unable to offer what the server accepts.
+        if found.is_archived:
+            raise _refuse_evidence("duplicate_of_archived")
         # The original is where the work lives. A task closed as a duplicate,
         # or as a person's decision not to do it, holds none: naming it would
         # leave the work in neither task, and two tasks closed as each

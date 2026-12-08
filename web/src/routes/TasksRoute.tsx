@@ -19,7 +19,7 @@ import { decideAndClose, decideWontfix } from '../lib/decisions'
 import {
   bulkMoves,
   evidenceOf,
-  moveRefusal,
+  sendMove,
   useTaskMoves,
   useTransitionGraph,
 } from '../lib/taskMoves'
@@ -653,14 +653,16 @@ export function TasksRoute() {
       // a refused close leaves neither the decision nor the other closes.
       // The refusal names the task it is about; the selection stays.
       if (bulkCloseReason.trim() === '') return
-      const { error, status } = await decideAndClose(
-        picked.map((x) => ({ task_id: x.id, expected_version: x.version, state_id: target.id })),
-        bulkCloseReason,
+      const outcome = await sendMove(() =>
+        decideAndClose(
+          picked.map((x) => ({ task_id: x.id, expected_version: x.version, state_id: target.id })),
+          bulkCloseReason,
+        ),
       )
-      if (error) {
-        const about = picked.find((x) => x.id === errParam(error, 'task_id')) ?? picked[0]
+      if (!outcome.ok) {
+        const about = picked.find((x) => x.id === errParam(outcome.error, 'task_id')) ?? picked[0]
         setBulkRefusals([
-          t('taskMove.bulkRefused', { title: about.title, reason: moveRefusal(error, status) }),
+          t('taskMove.bulkRefused', { title: about.title, reason: outcome.refusal }),
         ])
         await loadTasks()
         return
@@ -675,19 +677,19 @@ export function TasksRoute() {
     let applied = 0
     const refused: string[] = []
     const kept = new Set<string>()
+    // Each move ends in words whatever happens to its request, so a request
+    // that never answers is one refused task and the loop goes on to the next.
     for (const tk of picked) {
-      const { error, response } = await api.POST('/tasks/{task_id}/state', {
-        params: { header: workspaceHeader(), path: { task_id: tk.id } },
-        body: { expected_version: tk.version, state_id: target.id },
+      const outcome = await sendMove(async () => {
+        const { error, response } = await api.POST('/tasks/{task_id}/state', {
+          params: { header: workspaceHeader(), path: { task_id: tk.id } },
+          body: { expected_version: tk.version, state_id: target.id },
+        })
+        return { error, status: response.status }
       })
-      if (error) {
+      if (!outcome.ok) {
         kept.add(tk.id)
-        refused.push(
-          t('taskMove.bulkRefused', {
-            title: tk.title,
-            reason: moveRefusal(error, response.status),
-          }),
-        )
+        refused.push(t('taskMove.bulkRefused', { title: tk.title, reason: outcome.refusal }))
       } else applied += 1
     }
     // What was refused stays selected, beside its reason.

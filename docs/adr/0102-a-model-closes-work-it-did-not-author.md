@@ -165,7 +165,8 @@ validated, so a wrong `duplicate_of` is refused for everybody.
 **What a closing state asks: `workflow_states.close_evidence`.** An
 attribute of the state, not of its name: `check` (nothing beyond the
 guard), `duplicate_of` (the task this one duplicates: another live task of
-the workspace that holds the work, so not itself in a state that closes
+the workspace that holds the work, so not archived (out of every view that
+lists work, the web's picker of the original included) and not itself in a state that closes
 work asking for anything but the check; two tasks closed as each other's
 duplicate left the work in neither, found by the verification of this
 decision; the original's state is read with both rows locked in the order

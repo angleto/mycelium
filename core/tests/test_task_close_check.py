@@ -2250,6 +2250,38 @@ async def test_a_duplicate_names_an_original_that_holds_the_work(_embedder: None
     await _close(o, task_id, "duplicate", checker, duplicate_of=finished)
 
 
+async def test_an_archived_task_is_not_an_original(_embedder: None) -> None:
+    """An archived task is out of every view that lists work by default, the
+    web's original picker included, so the server refuses it as an original
+    with its own reason, as it refuses a deleted one; unarchived, it is one
+    again."""
+    o = await _org()
+    original = await o.task()
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        await tasks_svc.archive_task(
+            s,
+            org_id=o.org,
+            actor_id=o.user,
+            task_id=original,
+            expected_version=await o.version(original),
+        )
+    task_id = await o.task()
+    checker = await _in_station_checked_by(o, task_id)
+    with pytest.raises(DomainError) as exc:
+        await _close(o, task_id, "duplicate", checker, duplicate_of=original)
+    assert refusal_params(exc.value.params) == {"reason": "duplicate_of_archived"}
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        await tasks_svc.archive_task(
+            s,
+            org_id=o.org,
+            actor_id=o.user,
+            task_id=original,
+            expected_version=await o.version(original),
+            archived=False,
+        )
+    await _close(o, task_id, "duplicate", checker, duplicate_of=original)
+
+
 async def test_the_database_records_every_move_whatever_wrote_it(_embedder: None) -> None:
     """Every change of ``tasks.state_id`` is recorded by the database
     (``trg_tasks_record_move``, migration 0063), so a path written later
@@ -2328,7 +2360,7 @@ async def test_the_worker_a_move_names_is_the_callers_whatever_the_setting(
         settings.task_lease_required_for_agents = True
 
 
-async def test_each_reason_waits_on_itsrefusal_params(_embedder: None) -> None:
+async def test_each_reason_waits_on_its_own(_embedder: None) -> None:
     """An escalation is one reason. A person resolves one reason at a time,
     and naming none with several open is refused. A round only a person may
     close is no escalation: it shows beside them, read from the moves, and

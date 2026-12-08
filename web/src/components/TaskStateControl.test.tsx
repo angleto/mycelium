@@ -76,6 +76,9 @@ const ORIGINAL = {
 }
 
 let refusal: { status: number; body: Record<string, unknown> } | null = null
+// The request never answers: the fetch rejects, as it does with the network
+// down, and openapi-fetch rethrows.
+let unreachable = false
 let decisions: Record<string, unknown>[] = []
 const posts: Array<{ path: string; body: unknown }> = []
 
@@ -98,6 +101,7 @@ const GET = vi.fn((path: string) => {
 })
 const POST = vi.fn((path: string, opts: { body?: unknown }) => {
   posts.push({ path, body: opts.body })
+  if (unreachable) return Promise.reject(new TypeError('Failed to fetch'))
   if (path === '/tasks/decisions') {
     return Promise.resolve({
       data: { id: 'd-new', kind: 'wontfix', reason: 'x', task_ids: ['t-1'] },
@@ -143,6 +147,7 @@ beforeEach(async () => {
   document.body.appendChild(host)
   root = createRoot(host)
   refusal = null
+  unreachable = false
   decisions = []
   posts.length = 0
   GET.mockClear()
@@ -339,6 +344,44 @@ describe('TaskStateControl', () => {
     // Beside the control: in the same wrapper, and named as its description.
     expect(live.parentElement).toBe(select().parentElement)
     expect(select().getAttribute('aria-describedby')).toBe(live.id)
+  })
+
+  // Observed failing against 48e88b94 (verification of task 774fed68): the
+  // move's request was awaited with nothing around it, so a rejection left
+  // the select on the target, disabled, with no message and no reread.
+  it('ends a move whose request never answers: back, enabled, said beside it, reread', async () => {
+    unreachable = true
+    const onMoved = await render({ id: 't-1', version: 3, state_id: S.todo.id, state: 'todo' })
+    await choose(S.doing.id)
+    expect(statePosts()).toHaveLength(1)
+    expect(select().value).toBe(S.todo.id)
+    expect(select().disabled).toBe(false)
+    expect(host.querySelector('[aria-live="polite"]')!.textContent).toBe(
+      i18n.t('taskMove.unreached'),
+    )
+    expect(onMoved).toHaveBeenCalledWith('t-1')
+  })
+
+  it('ends a decide-and-close whose request never answers the same way, in Italian too', async () => {
+    unreachable = true
+    await i18n.changeLanguage('it')
+    const onMoved = await render({ id: 't-1', version: 3, state_id: S.verify.id, state: 'verify' })
+    await choose(S.wontfix.id)
+    type(host.querySelector('textarea')!, 'Nobody needs it any more.')
+    const decide = [...host.querySelectorAll('button')].find(
+      (b) => (b.textContent ?? '') === i18n.t('taskMove.decideAndClose', { state: 'wontfix' }),
+    )!
+    await act(async () => {
+      decide.click()
+    })
+    await flush()
+    expect(posts.map((p) => p.path)).toEqual(['/tasks/decisions/close'])
+    expect(select().value).toBe(S.verify.id)
+    expect(select().disabled).toBe(false)
+    expect(host.querySelector('[aria-live="polite"]')!.textContent).toBe(
+      'La mossa non ha raggiunto il server, o la sua risposta non è tornata: il task mostra lo stato in cui è.',
+    )
+    expect(onMoved).toHaveBeenCalledWith('t-1')
   })
 
   it('cancels the evidence and leaves the task where it is', async () => {
