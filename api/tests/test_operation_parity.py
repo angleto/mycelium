@@ -30,9 +30,30 @@ from mycelium_mcp import tool_scopes
 from mycelium_mcp.op_tools import TOOL_FIXED, TOOL_OPERATIONS
 
 #: Operations that should be reachable on a surface and are not yet, with
-#: what is missing. Empty: every declared operation is bound on every
-#: surface it does not declare itself absent from.
-KNOWN_GAPS: dict[str, str] = {}
+#: what is missing.
+#:
+#: The twelve below were MCP tools written by hand; they became operations
+#: so that one path carries every act reserved to a person (task 6568cd4d).
+#: Their REST routes are still the hand-written ones, which serve the same
+#: service under a contract ``bind_route`` cannot express yet: an id in the
+#: path beside a body, PATCH and DELETE, 204 answers, a richer read model.
+#: Binding them changes what the web app and the CLI call, so it is its own
+#: change.
+_HAND_ROUTE = "REST is the hand-written {route}, whose contract bind_route would change"
+KNOWN_GAPS: dict[str, str] = {
+    "annotations.suggestion.accept": _HAND_ROUTE.format(route="POST /annotations/{id}/accept"),
+    "annotations.suggestion.reject": _HAND_ROUTE.format(route="POST /annotations/{id}/reject"),
+    "time.timer.pause": _HAND_ROUTE.format(route="POST /time/pause"),
+    "time.timer.resume": _HAND_ROUTE.format(route="POST /time/resume"),
+    "time.entry.update": _HAND_ROUTE.format(route="PATCH /time/entries/{id}"),
+    "time.entry.delete": _HAND_ROUTE.format(route="DELETE /time/entries/{id}"),
+    "workflows.create": _HAND_ROUTE.format(route="POST /workflows"),
+    "workflows.update": _HAND_ROUTE.format(route="PATCH /workflows/{id}"),
+    "workflows.delete": _HAND_ROUTE.format(route="DELETE /workflows/{id}"),
+    "workflows.set_default": _HAND_ROUTE.format(route="POST /workflows/{id}/default"),
+    "workflows.set_project": _HAND_ROUTE.format(route="PATCH /projects/{id}/workflow"),
+    "notes.gdpr_erase": _HAND_ROUTE.format(route="POST /notes/{id}/erase"),
+}
 
 
 #: Arguments a tool declares for its own surface only (they shape the answer,

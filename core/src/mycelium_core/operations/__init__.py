@@ -71,7 +71,18 @@ Surface = Literal["rest", "mcp"]
 #: Domains an operation may declare. Grows as domains move onto the
 #: registry; ``search_tools`` reads a bound tool's domain from here.
 DOMAINS: frozenset[str] = frozenset(
-    {"connections", "garden", "kg", "notes", "notifications", "sessions", "tasks"}
+    {
+        "annotations",
+        "connections",
+        "garden",
+        "kg",
+        "notes",
+        "notifications",
+        "sessions",
+        "tasks",
+        "time",
+        "workflows",
+    }
 )
 
 #: The modules that declare operations. Importing one registers its
@@ -87,8 +98,11 @@ OPERATION_MODULES: tuple[str, ...] = (
     "mycelium_core.operations.notifications",
     "mycelium_core.operations.proposals",
     "mycelium_core.operations.sessions",
+    "mycelium_core.operations.suggestions",
     "mycelium_core.operations.tasks",
+    "mycelium_core.operations.time_entries",
     "mycelium_core.operations.verification",
+    "mycelium_core.operations.workflows",
 )
 
 

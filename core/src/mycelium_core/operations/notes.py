@@ -24,6 +24,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_core.models.note import Note
 from mycelium_core.models.tag import Tag
 from mycelium_core.operations import Kind, OpCtx, operation, paging
@@ -443,3 +444,35 @@ async def unpin(ctx: OpCtx, p: NotePinIn) -> NotePinOut:
     note, archived or in the bin, so a pin can always be removed."""
     await pins_svc.unpin(ctx.session, org_id=ctx.org_id, user_id=ctx.actor_id, note_id=p.note_id)
     return NotePinOut(note_id=p.note_id, pinned=False)
+
+
+class NoteEraseIn(BaseModel):
+    note_id: uuid.UUID
+
+
+class NoteErasedOut(BaseModel):
+    note_id: uuid.UUID
+    memory_blobs_deleted: int
+    audio_ref: str | None = Field(
+        description="The stored audio to delete out of band, if the note had one."
+    )
+
+
+@operation(
+    "notes.gdpr_erase",
+    domain=NOTES,
+    kind=Kind.DESTRUCTIVE,
+    access=HUMAN_ONLY,
+    params=NoteEraseIn,
+    result=NoteErasedOut,
+)
+async def gdpr_erase_note(ctx: OpCtx, p: NoteEraseIn) -> NoteErasedOut:
+    """Erase a note for good, under the GDPR: its memory blobs and
+    conversation turns, then the note. Unlike deleting it, nothing can bring
+    it back. A person's act."""
+    res = await notes_svc.gdpr_erase_note(
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.actor_id, note_id=p.note_id
+    )
+    return NoteErasedOut(
+        note_id=p.note_id, memory_blobs_deleted=res.memory_blobs_deleted, audio_ref=res.audio_ref
+    )
