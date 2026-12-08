@@ -9,7 +9,12 @@
     The projects a connector may route into: an explicit list, one row per
     (connector, project). A join table, like ``ingest_connector_tags``, so a
     deleted project leaves the list by the cascade instead of lingering as an
-    id nobody can resolve. FORCE row-level security.
+    id nobody can resolve. FORCE row-level security. Both keys are composite
+    with ``org_id`` (``(project_tag_id, org_id)`` to ``tags``,
+    ``(connector_id, org_id)`` to ``ingest_connectors``), so the table itself
+    refuses a project or a connector of another workspace: row-level security
+    checks only the row's own ``org_id``, and the service's check is one
+    caller's. That needs ``UNIQUE (id, org_id)`` on both parents, added here.
 
 ``ingest_items.routing_*``
     The router's queue and its decision, on the item it decided about:
@@ -17,10 +22,12 @@
     ``skipped``), the reason, the score and the margin, the classifier that
     decided, the project it suggested and the fallback the note was in. The
     queue is the partial index on ``routing_due_at``; the partial index on
-    ``note_id`` is what a person's later move of the note is looked up by.
+    ``note_id`` (every item with a routing state) is what a later move of the
+    note, and the centroid's choice of labels, look the item up by.
 
-``classification_feedback.suggestion_type`` admits ``project``: a person
-moving a note the router routed or kept is recorded there as feedback.
+``classification_feedback.suggestion_type`` admits ``project``: a move of a
+note a routing connector delivered, by anybody but that connector and the
+system, is recorded there as feedback.
 
 Nothing is backfilled: no connector routed before this revision, and the
 notes delivered before it stay where they are.
@@ -69,6 +76,13 @@ def upgrade() -> None:
         sa.Column("routing_enabled", sa.Boolean(), nullable=False, server_default=sa.false()),
     )
 
+    # The targets of the composite keys below. Each is implied by the primary
+    # key, so it never refuses a row; it exists because a foreign key can only
+    # reference a unique set of columns.
+    op.create_unique_constraint("uq_tags_id_org_id", "tags", ["id", "org_id"])
+    op.create_unique_constraint(
+        "uq_ingest_connectors_id_org_id", "ingest_connectors", ["id", "org_id"]
+    )
     op.create_table(
         "ingest_connector_route_projects",
         sa.Column("org_id", PG_UUID(as_uuid=True), nullable=False),
@@ -84,14 +98,14 @@ def upgrade() -> None:
             ondelete="CASCADE",
         ),
         sa.ForeignKeyConstraint(
-            ["connector_id"],
-            ["ingest_connectors.id"],
+            ["connector_id", "org_id"],
+            ["ingest_connectors.id", "ingest_connectors.org_id"],
             name="fk_ingest_connector_route_projects_connector_id",
             ondelete="CASCADE",
         ),
         sa.ForeignKeyConstraint(
-            ["project_tag_id"],
-            ["tags.id"],
+            ["project_tag_id", "org_id"],
+            ["tags.id", "tags.org_id"],
             name="fk_ingest_connector_route_projects_project_tag_id",
             ondelete="CASCADE",
         ),
@@ -183,14 +197,23 @@ def upgrade() -> None:
         "ix_ingest_items_routing_note",
         "ingest_items",
         ["note_id"],
-        postgresql_where=sa.text("routing_state IN ('routed', 'kept')"),
+        postgresql_where=sa.text("routing_state IS NOT NULL"),
     )
 
     _replace_feedback_check(_FEEDBACK_TYPES_NEW)
+    # The router reads the latest project move of each note it compares with
+    # (services.routing_feedback.labelled_by_person).
+    op.create_index(
+        "ix_classification_feedback_project_node",
+        "classification_feedback",
+        ["node_id", sa.text("ts DESC")],
+        postgresql_where=sa.text("suggestion_type = 'project'"),
+    )
 
 
 def downgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '10s'")
+    op.drop_index("ix_classification_feedback_project_node", table_name="classification_feedback")
     op.execute("DELETE FROM classification_feedback WHERE suggestion_type = 'project'")
     _replace_feedback_check(_FEEDBACK_TYPES_OLD)
     op.drop_index("ix_ingest_items_routing_note", table_name="ingest_items")
@@ -217,4 +240,6 @@ def downgrade() -> None:
     ):
         op.drop_column("ingest_items", col)
     op.drop_table("ingest_connector_route_projects")
+    op.drop_constraint("uq_ingest_connectors_id_org_id", "ingest_connectors", type_="unique")
+    op.drop_constraint("uq_tags_id_org_id", "tags", type_="unique")
     op.drop_column("ingest_connectors", "routing_enabled")

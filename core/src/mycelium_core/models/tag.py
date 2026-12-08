@@ -17,6 +17,10 @@ from mycelium_core.models.base import (
     VersionMixin,
 )
 
+#: ``tags.status`` of a tag in use; the other value is ``archived``, which
+#: takes the tag out of the pickers and out of a connector's routing.
+TAG_ACTIVE = "active"
+
 
 class TagKind(enum.StrEnum):
     generic = "generic"
@@ -30,7 +34,12 @@ class TagKind(enum.StrEnum):
 
 class Tag(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base):
     __tablename__ = "tags"
-    __table_args__ = (UniqueConstraint("org_id", "kind", "name"),)
+    __table_args__ = (
+        UniqueConstraint("org_id", "kind", "name"),
+        # Implied by the primary key; the target of composite keys that pin a
+        # referencing row to the tag's own workspace (migration 0066).
+        UniqueConstraint("id", "org_id", name="uq_tags_id_org_id"),
+    )
 
     kind: Mapped[TagKind] = mapped_column(
         SAEnum(TagKind, name="tag_kind", native_enum=True, create_type=False),

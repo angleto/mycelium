@@ -75,7 +75,7 @@ from mycelium_core.models.ingest_connector import (
 from mycelium_core.models.mcp_connection import McpConnection, McpConnectionStatus
 from mycelium_core.models.membership import Role
 from mycelium_core.models.note import Note, NoteKind
-from mycelium_core.models.tag import Tag, TagKind
+from mycelium_core.models.tag import TAG_ACTIVE, Tag, TagKind
 from mycelium_core.models.task import Task
 from mycelium_core.services import (
     audit,
@@ -249,18 +249,23 @@ MAX_ROUTE_PROJECTS = 50
 async def _validate_route_projects(
     session: AsyncSession, *, org_id: uuid.UUID, tag_ids: Sequence[uuid.UUID]
 ) -> list[uuid.UUID]:
-    """The ids, deduped, if each is a project of the workspace."""
+    """The ids, deduped, if each is an active project of the workspace. An
+    archived project is refused here and skipped by the router
+    (``ingest_routing``), so archiving one later stops it receiving notes
+    without anybody editing the list."""
     ids = _dedupe(tag_ids)
     if len(ids) > MAX_ROUTE_PROJECTS:
         raise UnprocessableError(MessageCode.INGEST_TOO_MANY_ROUTES, limit=MAX_ROUTE_PROJECTS)
     if not ids:
         return ids
     rows = await session.execute(
-        select(Tag.id, Tag.kind).where(Tag.org_id == org_id, Tag.id.in_(ids))
+        select(Tag.id, Tag.kind, Tag.status).where(Tag.org_id == org_id, Tag.id.in_(ids))
     )
-    kinds: dict[uuid.UUID, TagKind] = {tag_id: kind for tag_id, kind in rows}
+    found: dict[uuid.UUID, tuple[TagKind, str]] = {
+        tag_id: (kind, status) for tag_id, kind, status in rows
+    }
     for tag_id in ids:
-        if kinds.get(tag_id) is not TagKind.project:
+        if found.get(tag_id) != (TagKind.project, TAG_ACTIVE):
             raise UnprocessableError(MessageCode.INGEST_ROUTE_NOT_PROJECT, tag_id=str(tag_id))
     return ids
 

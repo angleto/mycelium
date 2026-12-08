@@ -12,10 +12,15 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+import importlib.util
+import sys
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
+from pathlib import Path
+from types import ModuleType
 
+import numpy as np
 import pytest
 from _fake_embedder import FakeEmbedder
 from sqlalchemy import select, text, update
@@ -37,8 +42,11 @@ from mycelium_core.models.ingest_connector import (
     RoutingReason,
     RoutingState,
 )
+from mycelium_core.models.memory_blob import MemoryBlob
 from mycelium_core.models.note import Note, NoteKind
-from mycelium_core.models.tag import TagKind
+from mycelium_core.models.note_part_index_pointer import NotePartIndexPointer
+from mycelium_core.models.note_tag import NoteTag
+from mycelium_core.models.tag import Tag, TagKind
 from mycelium_core.operations import OpCtx
 from mycelium_core.operations import notes as notes_ops
 from mycelium_core.operations.notes_views import NoteGetIn, NoteOut
@@ -56,9 +64,18 @@ GROCERY = "grocery milk eggs bread butter cheese apples bananas"
 UNRELATED = "violin sonata orchestra cello rehearsal conductor tempo concerto"
 
 
+#: The deterministic embedder's calibration. The router reads only vectors
+#: of a calibrated model; the fake one gets the production model's
+#: thresholds, which the vocabularies above clear or miss by construction.
+FAKE = routing.Calibration(
+    FakeEmbedder.model_id, min_score=routing.MIN_SCORE, min_margin=routing.MIN_MARGIN
+)
+
+
 @pytest.fixture(autouse=True)
-def _fake_embedder() -> Iterator[None]:
+def _fake_embedder(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     set_embedder_override(FakeEmbedder)
+    monkeypatch.setitem(routing.CALIBRATIONS, FAKE.model_id, FAKE)
     try:
         yield
     finally:
@@ -256,7 +273,7 @@ async def test_a_clear_match_into_an_allowed_project_is_routed_and_recorded() ->
     item = await _item(w, res.item_id)
     assert item.routing_state == RoutingState.routed.value
     assert item.routing_reason == RoutingReason.confident.value
-    assert item.routing_model == routing.MODEL_VERSION
+    assert item.routing_model == FAKE.version
     assert item.routing_suggested_project_id == w.projects["phishing"]
     assert item.routing_fallback_project_id == w.projects["inbox"]
     assert item.routing_score is not None and item.routing_score >= routing.MIN_SCORE
@@ -413,7 +430,7 @@ async def test_the_decision_is_visible_on_the_note() -> None:
     assert out is not None
     assert (out.connector_id, out.connector_name, out.state) == (cid, "Plaud", RoutingState.routed)
     assert out.reason is RoutingReason.confident
-    assert out.model == routing.MODEL_VERSION
+    assert out.model == FAKE.version
     assert out.suggested_project_id == w.projects["phishing"]
     assert out.fallback_project_id == w.projects["inbox"]
     assert out.score is not None and out.margin is not None and out.decided_at is not None
@@ -431,7 +448,7 @@ async def test_moving_a_routed_note_back_is_recorded_as_a_rejection() -> None:
     assert (fb.suggestion_type, fb.action) == (PROJECT_ROUTING, "reject")
     assert fb.suggestion_value["project_tag_id"] == str(w.projects["phishing"])
     assert fb.override_value == {"project_tag_id": str(w.projects["inbox"])}
-    assert fb.model_version == routing.MODEL_VERSION
+    assert fb.model_version == FAKE.version
     assert fb.user_id == w.user
     assert fb.signals_snapshot["item_id"] == str(res.item_id)
     assert fb.signals_snapshot["caller"] == "person"
@@ -480,8 +497,10 @@ async def test_a_person_who_moved_the_note_first_decides() -> None:
     res = await _deliver(raw, "rec-first", PHISHING)
     assert res.target_id is not None
     await _move_as_person(w, res.target_id, w.projects["ledger"])
-    # Pending is not a decision yet: no feedback for this move.
-    assert await _feedback(w, res.target_id) == []
+    # Not a decision yet, but a label: recorded against the pending item.
+    [fb] = await _feedback(w, res.target_id)
+    assert (fb.action, fb.suggestion_value["decision"]) == ("override", "pending")
+    assert fb.override_value == {"project_tag_id": str(w.projects["ledger"])}
     assert await _route(w, res.item_id) is RoutingState.skipped
     assert (await _item(w, res.item_id)).routing_reason == RoutingReason.placed_by_person.value
     assert await _project_of(w, res.target_id) == w.projects["ledger"]
@@ -710,3 +729,255 @@ async def test_a_pending_item_must_carry_a_due_time() -> None:
             await s.execute(
                 update(IngestItem).where(IngestItem.id == res.item_id).values(routing_due_at=None)
             )
+
+
+# --- the measurement scores as the router does ---------------------------------------
+
+
+def _load_eval_script() -> ModuleType:
+    path = Path(__file__).resolve().parents[2] / "scripts" / "eval_ingest_routing.py"
+    spec = importlib.util.spec_from_file_location("eval_ingest_routing", path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod  # dataclasses resolve their module by name
+    spec.loader.exec_module(mod)
+    return mod
+
+
+async def test_the_evaluation_script_scores_as_the_router_does() -> None:
+    # The thresholds are measured by scripts/eval_ingest_routing.py on arrays;
+    # the router applies them to a pgvector query. Both must compute the same
+    # cosines, or the measured precision describes another classifier. Leave
+    # one out on the script's side is the router excluding the note itself.
+    ev = _load_eval_script()
+    w = await _world()
+    async with tenant_session(str(w.org), str(w.user)) as s:
+        await notes_svc.create_note(
+            s,
+            org_id=w.org,
+            actor_id=w.user,
+            kind=NoteKind.text,
+            title="phishing 3",
+            text=f"{PHISHING} {LEDGER} mixed",
+            project_id=w.projects["phishing"],
+        )
+    # The index writes a note's vectors when its transaction commits.
+    async with tenant_session(str(w.org), str(w.user)) as s:
+        rows = (
+            await s.execute(
+                select(NotePartIndexPointer.note_id, MemoryBlob.embedding, NoteTag.tag_id)
+                .join(
+                    MemoryBlob,
+                    (MemoryBlob.id == NotePartIndexPointer.blob_id)
+                    & (MemoryBlob.org_id == NotePartIndexPointer.org_id),
+                )
+                .join(NoteTag, NoteTag.note_id == NotePartIndexPointer.note_id)
+                .join(Tag, (Tag.id == NoteTag.tag_id) & (Tag.kind == TagKind.project))
+                .where(
+                    NotePartIndexPointer.org_id == w.org,
+                    NotePartIndexPointer.chunk_index < routing.HEAD_CHUNKS,
+                )
+                .order_by(NotePartIndexPointer.note_id)
+            )
+        ).all()
+        index: dict[uuid.UUID, int] = {}
+        notes: list[dict[str, object]] = []
+        for note_id, _, tag_id in rows:
+            if note_id not in index:
+                index[note_id] = len(notes)
+                notes.append({"id": str(note_id), "kind": "text", "project": [str(tag_id), "x"]})
+        corpus = ev.Corpus(
+            notes,
+            np.asarray([list(r[1]) for r in rows], dtype=np.float32),
+            np.asarray([index[r[0]] for r in rows], dtype=np.int32),
+            FakeEmbedder.model_id,
+        )
+        by_note = {notes[o.index]["id"]: o for o in ev.leave_one_out(corpus)}
+        compared = 0
+        for note_id in index:
+            scored = await routing.score_projects(s, org_id=w.org, note_id=note_id)
+            assert scored is not None
+            mine = by_note[str(note_id)].top
+            assert [c.project_id for c in scored[:2]] == [c.project_id for c in mine]
+            assert [c.notes for c in scored[:2]] == [c.notes for c in mine]
+            for a, b in zip(scored[:2], mine, strict=True):
+                assert abs(a.score - b.score) < 1e-5
+            compared += 1
+    assert compared == 10
+
+
+# --- second round: the rules the verification asked for ------------------------------
+
+
+async def test_an_archived_project_cannot_be_allowed() -> None:
+    w = await _world()
+    cid, _ = await _connector(w)
+    async with tenant_session(str(w.org), str(w.user)) as s:
+        await s.execute(
+            text("UPDATE tags SET status = 'archived' WHERE id = :t"),
+            {"t": w.projects["ledger"]},
+        )
+        row = await s.get(IngestConnector, cid)
+        assert row is not None
+        with pytest.raises(UnprocessableError):
+            await svc.update(
+                s,
+                org_id=w.org,
+                actor_id=w.user,
+                connector_id=cid,
+                expected_version=int(row.version),
+                route_project_ids=[w.projects["ledger"]],
+            )
+
+
+async def test_a_note_with_vectors_of_an_uncalibrated_model_is_not_scored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The thresholds are cosines measured on one model: on another model's
+    # vectors the router waits for vectors it can read, then keeps the note.
+    w = await _world()
+    _, raw = await _connector(w)
+    res = await _deliver(raw, "rec-uncalibrated", PHISHING)
+    monkeypatch.delitem(routing.CALIBRATIONS, FAKE.model_id)
+    assert await _route(w, res.item_id) is None
+    item = await _item(w, res.item_id)
+    assert (item.routing_state, item.routing_attempts, item.routing_model) == ("pending", 1, None)
+
+
+async def test_a_centroid_reads_only_the_vectors_of_the_calibrated_model() -> None:
+    # The ledger notes' vectors relabelled as another model's: the centroid
+    # must not mix them in, so ledger has no centroid at all.
+    w = await _world()
+    async with tenant_session(str(w.org), str(w.user)) as s:
+        await s.execute(
+            text(
+                "UPDATE memory_blobs SET model_id = 'other-model' WHERE id IN ("
+                "SELECT p.blob_id FROM note_part_index_pointer p JOIN note_tags nt "
+                "ON nt.note_id = p.note_id WHERE nt.tag_id = :t)"
+            ),
+            {"t": w.projects["ledger"]},
+        )
+    _, raw = await _connector(w)
+    res = await _deliver(raw, "rec-mixed", LEDGER)
+    assert res.target_id is not None
+    async with tenant_session(str(w.org), str(w.user)) as s:
+        scored = await routing.score_projects(s, org_id=w.org, note_id=res.target_id)
+    assert scored is not None
+    assert scored.calibration == FAKE
+    assert {c.project_id for c in scored} == {w.projects["phishing"], w.projects["inbox"]}
+
+
+async def test_two_moves_of_one_note_are_serialised() -> None:
+    # The router's conditional move holds the note's row lock until it
+    # commits. A person's move started meanwhile waits, then reads the
+    # project the router wrote and replaces it: one project, the person's.
+    w = await _world()
+    _, raw = await _connector(w)
+    res = await _deliver(raw, "rec-serial", PHISHING)
+    assert res.target_id is not None
+    note_id = res.target_id
+    router_moved = asyncio.Event()
+    release = asyncio.Event()
+
+    async def router() -> bool:
+        async with tenant_session(
+            str(w.org),
+            str(w.user),
+            actor_kind="ingest_connector",
+            actor_subject_id=str(uuid.uuid4()),
+        ) as s:
+            moved = await notes_svc.move_if_in(
+                s,
+                org_id=w.org,
+                actor_id=w.user,
+                note_id=note_id,
+                from_project=w.projects["inbox"],
+                to_project=w.projects["phishing"],
+            )
+            router_moved.set()
+            await release.wait()
+            return moved
+
+    first = asyncio.create_task(router())
+    await router_moved.wait()
+    person = asyncio.create_task(_move_as_person(w, note_id, w.projects["ledger"]))
+    await asyncio.sleep(0.5)
+    assert not person.done(), "the person's move did not wait for the router's lock"
+    release.set()
+    assert await first is True
+    await person
+    async with tenant_session(str(w.org), str(w.user)) as s:
+        projects = (
+            (
+                await s.execute(
+                    select(NoteTag.tag_id)
+                    .join(Tag, Tag.id == NoteTag.tag_id)
+                    .where(NoteTag.note_id == note_id, Tag.kind == TagKind.project)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert projects == [w.projects["ledger"]]
+
+
+async def test_the_router_skips_a_note_moved_after_it_read_the_fallback() -> None:
+    # The conditional move itself: the fallback it expects is gone.
+    w = await _world()
+    _, raw = await _connector(w)
+    res = await _deliver(raw, "rec-moved", PHISHING)
+    assert res.target_id is not None
+    await _move_as_person(w, res.target_id, w.projects["ledger"])
+    async with tenant_session(str(w.org), str(w.user)) as s:
+        moved = await notes_svc.move_if_in(
+            s,
+            org_id=w.org,
+            actor_id=w.user,
+            note_id=res.target_id,
+            from_project=w.projects["inbox"],
+            to_project=w.projects["phishing"],
+        )
+    assert moved is False
+    assert await _project_of(w, res.target_id) == w.projects["ledger"]
+
+
+async def test_a_person_labels_a_note_for_the_centroid_and_an_agent_unlabels_it() -> None:
+    # Three recordings kept in the fallback and moved into "phishing" by a
+    # person make a phishing centroid; one later moved again by an agent
+    # stops counting.
+    w = await _world()
+    async with tenant_session(str(w.org), str(w.user)) as s:
+        await s.execute(
+            update(Note)
+            .where(Note.title.like("phishing %"))
+            .values(deleted_at=datetime.datetime.now(datetime.UTC))
+        )
+    _, raw = await _connector(w, allowed=())
+    placed: list[uuid.UUID] = []
+    for i in range(3):
+        res = await _deliver(raw, f"labelled-{i}", f"{PHISHING} {i}")
+        assert res.target_id is not None
+        assert await _route(w, res.item_id) is RoutingState.kept
+        await _move_as_person(w, res.target_id, w.projects["phishing"])
+        placed.append(res.target_id)
+    probe = await _deliver(raw, "probe-labelled", PHISHING)
+    assert probe.target_id is not None
+
+    async def phishing_notes() -> int | None:
+        async with tenant_session(str(w.org), str(w.user)) as s:
+            scored = await routing.score_projects(s, org_id=w.org, note_id=probe.target_id)  # type: ignore[arg-type]
+        assert scored is not None
+        return next((c.notes for c in scored if c.project_id == w.projects["phishing"]), None)
+
+    assert await phishing_notes() == 3
+    async with tenant_session(
+        str(w.org), str(w.user), actor_kind="mcp_token", actor_subject_id=str(uuid.uuid4())
+    ) as s:
+        await notes_svc.attach_tag(
+            s, org_id=w.org, actor_id=w.user, note_id=placed[0], tag_id=w.projects["ledger"]
+        )
+        await notes_svc.attach_tag(
+            s, org_id=w.org, actor_id=w.user, note_id=placed[0], tag_id=w.projects["phishing"]
+        )
+    # Back where the person had put it, but by an agent: two notes, no centroid.
+    assert await phishing_notes() is None

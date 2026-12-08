@@ -562,6 +562,33 @@ async def attach_tag(
         )
 
 
+async def move_if_in(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    note_id: uuid.UUID,
+    from_project: uuid.UUID | None,
+    to_project: uuid.UUID,
+) -> bool:
+    """Move the note into ``to_project`` only while it is still in
+    ``from_project``, under the note's row lock. False, with nothing
+    written, when somebody moved it first: the inbound connector's router
+    decides on what it read, and a move committed since then wins
+    (docs/adr/0107)."""
+    await require_role(session, org_id, actor_id, Role.member)
+    await get_note(session, org_id=org_id, note_id=note_id)
+    return await tag_assignment.move_to_project(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        entity="note",
+        entity_id=note_id,
+        project_tag_id=to_project,
+        only_from=tag_assignment.OnlyFrom(from_project),
+    )
+
+
 async def detach_tag(
     session: AsyncSession,
     *,

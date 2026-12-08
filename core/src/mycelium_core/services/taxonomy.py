@@ -28,7 +28,7 @@ from mycelium_core.models.note import Note
 from mycelium_core.models.note_tag import NoteTag
 from mycelium_core.models.organization import Organization
 from mycelium_core.models.project_profile import ProjectProfile
-from mycelium_core.models.tag import Tag, TagKind
+from mycelium_core.models.tag import TAG_ACTIVE, Tag, TagKind
 from mycelium_core.models.tag_scope import TagScope
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_tag import TaskTag
@@ -544,7 +544,7 @@ async def create_project(
     return tag
 
 
-_TAG_ACTIVE = "active"
+_TAG_ACTIVE = TAG_ACTIVE
 _TAG_ARCHIVED = "archived"
 
 

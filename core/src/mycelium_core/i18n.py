@@ -737,7 +737,8 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "A connector's tag list holds at most {limit} tags"
         ),
         MessageCode.INGEST_ROUTE_NOT_PROJECT: (
-            "Tag {tag_id} is not a project of this workspace: a connector routes only into projects"
+            "Tag {tag_id} is not an active project of this workspace: a connector routes "
+            "only into projects in use"
         ),
         MessageCode.INGEST_TOO_MANY_ROUTES: ("A connector routes into at most {limit} projects"),
         MessageCode.INGEST_TAG_UNKNOWN: (

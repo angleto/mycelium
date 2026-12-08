@@ -24,8 +24,19 @@ PHISHING = "phishing campaign template awareness simulation lure landing click"
 
 
 @pytest.fixture(autouse=True)
-def _fake_embedder() -> Iterator[None]:
+def _fake_embedder(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    # The router reads only vectors of a calibrated model (the production
+    # model's thresholds, lent to the deterministic one).
     set_embedder_override(FakeEmbedder)
+    monkeypatch.setitem(
+        ingest_routing.CALIBRATIONS,
+        FakeEmbedder.model_id,
+        ingest_routing.Calibration(
+            FakeEmbedder.model_id,
+            min_score=ingest_routing.MIN_SCORE,
+            min_margin=ingest_routing.MIN_MARGIN,
+        ),
+    )
     try:
         yield
     finally:

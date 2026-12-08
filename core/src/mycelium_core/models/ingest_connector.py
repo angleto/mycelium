@@ -27,6 +27,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     LargeBinary,
     SmallInteger,
@@ -148,6 +149,8 @@ class IngestConnector(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin,
     __table_args__ = (
         UniqueConstraint("key_hash", name="uq_ingest_connectors_key_hash"),
         UniqueConstraint("key_public_id", name="uq_ingest_connectors_key_public_id"),
+        # The target of the routing list's composite key (migration 0066).
+        UniqueConstraint("id", "org_id", name="uq_ingest_connectors_id_org_id"),
         CheckConstraint(
             "length(name) >= 1 AND length(name) <= 120", name="ck_ingest_connectors_name_len"
         ),
@@ -329,19 +332,29 @@ class IngestConnectorTag(OrgScopedMixin, Base):
 
 class IngestConnectorRouteProject(OrgScopedMixin, Base):
     """One project a connector may route into (migration 0066). The cascade
-    from ``tags`` keeps the list free of deleted projects."""
+    from ``tags`` keeps the list free of deleted projects, and both keys carry
+    ``org_id``, so the table refuses a project or a connector of another
+    workspace whoever writes the row."""
 
     __tablename__ = "ingest_connector_route_projects"
-    __table_args__ = (Index("ix_ingest_connector_route_projects_tag_id", "project_tag_id"),)
+    __table_args__ = (
+        Index("ix_ingest_connector_route_projects_tag_id", "project_tag_id"),
+        ForeignKeyConstraint(
+            ["connector_id", "org_id"],
+            ["ingest_connectors.id", "ingest_connectors.org_id"],
+            name="fk_ingest_connector_route_projects_connector_id",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["project_tag_id", "org_id"],
+            ["tags.id", "tags.org_id"],
+            name="fk_ingest_connector_route_projects_project_tag_id",
+            ondelete="CASCADE",
+        ),
+    )
 
-    connector_id: Mapped[uuid.UUID] = mapped_column(
-        PG_UUID(as_uuid=True),
-        ForeignKey("ingest_connectors.id", ondelete="CASCADE"),
-        primary_key=True,
-    )
-    project_tag_id: Mapped[uuid.UUID] = mapped_column(
-        PG_UUID(as_uuid=True), ForeignKey("tags.id", ondelete="CASCADE"), primary_key=True
-    )
+    connector_id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True)
+    project_tag_id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True)
 
 
 class IngestItem(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base):
@@ -379,7 +392,7 @@ class IngestItem(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base
         Index(
             "ix_ingest_items_routing_note",
             "note_id",
-            postgresql_where=text("routing_state IN ('routed', 'kept')"),
+            postgresql_where=text("routing_state IS NOT NULL"),
         ),
     )
 
@@ -417,7 +430,8 @@ class IngestItem(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base
     routing_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     #: The best score minus the second best.
     routing_margin: Mapped[float | None] = mapped_column(Float, nullable=True)
-    #: The classifier and its version (``ingest_routing.MODEL_VERSION``).
+    #: The classifier, its version and the embedding model whose vectors it
+    #: read (``ingest_routing.Calibration.version``).
     routing_model: Mapped[str | None] = mapped_column(String(64), nullable=True)
     routing_suggested_project_id: Mapped[uuid.UUID | None] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("tags.id", ondelete="SET NULL"), nullable=True

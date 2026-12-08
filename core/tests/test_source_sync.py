@@ -388,12 +388,23 @@ async def test_audio_first_then_the_transcript_and_summary_arrive(
 
 
 async def test_a_routing_connector_queues_a_recording_and_waits_for_its_text(
-    store: FakeAttachmentStore,
+    store: FakeAttachmentStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # docs/adr/0107: a recording names no project, so a pull connector with
     # routing on queues every note it creates; the router decides it once the
-    # summary and transcript are in, not on the header alone.
+    # summary and transcript are in, not on the header alone. The router reads
+    # only vectors of a calibrated model: the deterministic one borrows the
+    # production thresholds.
     set_embedder_override(FakeEmbedder)
+    monkeypatch.setitem(
+        ingest_routing.CALIBRATIONS,
+        FakeEmbedder.model_id,
+        ingest_routing.Calibration(
+            FakeEmbedder.model_id,
+            min_score=ingest_routing.MIN_SCORE,
+            min_margin=ingest_routing.MIN_MARGIN,
+        ),
+    )
     try:
         w = await _world()
         # Off, the default: nothing is queued.

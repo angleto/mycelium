@@ -14,16 +14,24 @@ to the head of each part (``HEAD_CHUNKS``); a project's centroid is the mean of
 the vectors of its notes. The score is the cosine between the two. Nothing is
 embedded here: the index wrote those vectors when the note was created.
 
-A note counts towards its project's centroid only when a person placed it
-there, or it predates the router: a note the router routed and nobody moved
-since, or a note waiting in the fallback, is left out, so the router never
-learns from its own decisions.
+Only vectors of a model with a :class:`Calibration` are read, the note's and
+the centroids' alike: the thresholds are cosines measured on one model, and
+on another model's vectors they mean nothing. A note with no vector of a
+calibrated model is retried, then kept with ``no_embedding``. The decision
+records the calibration's version, which names the model.
+
+A note a routing connector delivered counts towards its project's centroid
+only while the latest recorded move of it was a person's, into the project
+it is in (``routing_feedback.labelled_by_person``). A note the router routed
+and nobody moved since, one waiting in the fallback, and one an agent moved
+are left out, so the router never learns from its own decisions or another
+model's. Every other note counts: it predates the router or came another way.
 
 **The decision**, :func:`decide`, is a pure function of the scores:
 
 - moved (``routed``) when the best project is not the fallback, scores at
-  least ``MIN_SCORE``, leads the second by at least ``MIN_MARGIN``, and is in
-  the connector's allowed list;
+  least the calibration's ``min_score``, leads the second by at least its
+  ``min_margin``, and is in the connector's allowed list and not archived;
 - otherwise left in the fallback (``kept``), with the best project recorded
   as the suggestion and the reason.
 
@@ -36,8 +44,15 @@ nothing. A re-delivery of the same reference does not queue it again.
 
 **What it skips.** A note that is gone (deleted, or erased, leaving the item
 as a tombstone with ``note_id`` NULL) is ``skipped``/``target_gone`` and is
-never moved. A note a person already moved out of the fallback is
-``skipped``/``placed_by_person``: the person decided first.
+never moved. A note somebody already moved out of the fallback is
+``skipped``/``placed_by_person``: they decided first. That holds while the
+router scores, too: the move is conditional on the note still being in the
+fallback, checked under the note's row lock (``notes.move_if_in``), so a
+move committed between the router's read and its write wins.
+
+**One item cannot stall the queue.** Whatever a decision raises (a domain
+refusal, a statement timeout, a deadlock), its transaction rolls back, the
+item is deferred and counted, and the pass goes on to the next item.
 
 What it does not cover: tasks (a task always lands in a project and a move
 changes its workflow); notes a sender delivered with a project; re-routing a
@@ -53,13 +68,12 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import Float, and_, bindparam, exists, func, literal, or_, select, text
+from sqlalchemy import Float, and_, bindparam, exists, func, literal, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.sql.expression import Exists
+from sqlalchemy.sql.elements import ColumnElement
 
 from mycelium_core.db import tenant_session
 from mycelium_core.embed_dims import EMBED_DIM
-from mycelium_core.errors import DomainError
 from mycelium_core.models.ingest_connector import (
     IngestConnector,
     IngestConnectorRouteProject,
@@ -73,16 +87,11 @@ from mycelium_core.models.memory_blob import MemoryBlob
 from mycelium_core.models.note import Note
 from mycelium_core.models.note_part_index_pointer import NotePartIndexPointer
 from mycelium_core.models.note_tag import NoteTag
-from mycelium_core.models.tag import Tag, TagKind
-from mycelium_core.services import audit, notes, worker_scope
+from mycelium_core.models.tag import TAG_ACTIVE, Tag, TagKind
+from mycelium_core.services import audit, notes, routing_feedback, worker_scope
 from mycelium_core.services.note_effective import effective_note_clause
 
 _log = logging.getLogger("mycelium.ingest_routing")
-
-#: The classifier and its version, recorded on every decision and on the
-#: feedback a later move writes. A change to the vector, the centroid or the
-#: thresholds is a new version.
-MODEL_VERSION = "centroid-bge-m3-head1-v1"
 
 #: How much of each part makes the note's vector: its first chunk only. The
 #: head of a part carries its topic (a recording's summary is a part of its
@@ -94,19 +103,47 @@ HEAD_CHUNKS = 1
 #: a centroid worth comparing with.
 MIN_NOTES = 3
 
-#: The thresholds a move must clear, measured on one workspace of 273 notes
-#: (217 with a project), leave-one-out, against the project each note is in
-#: now (docs/adr/0107). At these two values the router moved 41% of the
-#: labelled notes and 95.5% of the moves were right (85/89, 95% Wilson
-#: interval 0.89 to 0.98); chosen on one half of the notes and measured on the
-#: other, over 20 splits, the same rule moved 40% at 93% precision. No pair of
-#: thresholds certified 90% at the interval's lower bound with useful
-#: coverage: the set is too small for that, and the recordings within it (9
-#: with a project) are too few to measure on their own. Hence the guard on
-#: the allowed projects, routing off by default, and the feedback every
-#: person's move writes, which is the set the next measurement reads.
-MIN_SCORE = 0.72
-MIN_MARGIN = 0.035
+#: The thresholds a move must clear on bge-m3 vectors, measured with
+#: ``scripts/eval_ingest_routing.py`` (docs/adr/0107) on one workspace of 273
+#: notes (217 in a project), embedded as the index embeds them: the head
+#: chunk of each part cut by the indexer's chunker, at the production window
+#: of 2048 tokens. Leave-one-out against the project each note is in, with
+#: the recorder's fallback project as the fallback: at these two values 104
+#: notes move (48%) and 99 are right (0.952, 95% Wilson 0.892 to 0.979).
+#: Chosen on one half and measured on the other, 20 splits each way, the
+#: same rule moves 41% at 0.916, interval at one half's size 0.79 to 0.97.
+#: Neither certifies 90% at the lower bound, and on the 9 recordings with a
+#: project it moves 5 and 2 are wrong (two confusable client projects):
+#: hence routing off by default, the allowed list, and the feedback every
+#: move writes, which is the set the next measurement reads.
+MIN_SCORE = 0.73
+MIN_MARGIN = 0.03
+
+
+@dataclass(frozen=True, slots=True)
+class Calibration:
+    """The thresholds measured on one embedding model's vectors."""
+
+    #: ``memory_blobs.model_id`` of the vectors the thresholds were measured on.
+    model_id: str
+    min_score: float
+    min_margin: float
+
+    @property
+    def version(self) -> str:
+        """Recorded on every decision and on the feedback a later move
+        writes. A change to the vector, the centroid or the thresholds is a
+        new revision here."""
+        return f"centroid-head{HEAD_CHUNKS}-v2:{self.model_id}"
+
+
+#: The models the router reads vectors of, the first preferred when a note
+#: has vectors of two (during an embedding migration): the production local
+#: tier's model, measured at the window it embeds with
+#: (``embedder_max_seq_tokens``).
+CALIBRATIONS: dict[str, Calibration] = {
+    "BAAI/bge-m3": Calibration("BAAI/bge-m3", min_score=MIN_SCORE, min_margin=MIN_MARGIN),
+}
 
 #: A note with no vector yet (the index embeds with a deadline and a sweep
 #: fills the rest) is looked at again after this long, this many times, and
@@ -149,31 +186,42 @@ class Candidate:
     notes: int
 
 
-def _left_where_the_router_put_it() -> Exists:
-    """A note whose current project is the one the router left it in: its
-    label is the router's, not a person's. ``NoteTag.tag_id`` is the note's
-    current project in the query this is used in."""
-    return exists().where(
-        IngestItem.note_id == NoteTag.note_id,
-        or_(
-            and_(
-                IngestItem.routing_state == RoutingState.routed.value,
-                IngestItem.routing_suggested_project_id == NoteTag.tag_id,
-            ),
-            and_(
-                IngestItem.routing_state.in_([RoutingState.pending.value, RoutingState.kept.value]),
-                IngestItem.routing_fallback_project_id == NoteTag.tag_id,
-            ),
+class Scores(tuple[Candidate, ...]):
+    """The candidates, best first, carrying the calibration whose model's
+    vectors produced them: a sequence of candidates like any other, so a
+    caller that only ranks needs nothing else."""
+
+    calibration: Calibration
+
+    def __new__(cls, calibration: Calibration, candidates: Sequence[Candidate]) -> Scores:
+        out = super().__new__(cls, candidates)
+        out.calibration = calibration
+        return out
+
+
+def _not_a_label() -> ColumnElement[bool]:
+    """A note a routing connector delivered whose current project no person
+    chose: placed by the router, left in the fallback, or moved by an agent.
+    ``NoteTag`` is the note's current project in the query this is used in."""
+    return and_(
+        exists().where(
+            IngestItem.note_id == NoteTag.note_id, IngestItem.routing_state.is_not(None)
         ),
+        ~routing_feedback.labelled_by_person(NoteTag.note_id, NoteTag.tag_id),
     )
 
 
 async def note_vector(
     session: AsyncSession, *, org_id: uuid.UUID, note_id: uuid.UUID
-) -> object | None:
-    """The note's vector, or None while none of its head chunks is embedded."""
+) -> tuple[Calibration, object] | None:
+    """The note's vector with the calibration of the model it was read from,
+    or None while none of its head chunks has a vector of a calibrated
+    model. Vectors of two models are never averaged together."""
     stmt = (
-        select(func.l2_normalize(func.avg(MemoryBlob.embedding, type_=_VECTOR), type_=_VECTOR))
+        select(
+            MemoryBlob.model_id,
+            func.l2_normalize(func.avg(MemoryBlob.embedding, type_=_VECTOR), type_=_VECTOR),
+        )
         .select_from(NotePartIndexPointer)
         .join(
             MemoryBlob,
@@ -187,19 +235,29 @@ async def note_vector(
             NotePartIndexPointer.note_id == note_id,
             NotePartIndexPointer.chunk_index < HEAD_CHUNKS,
             MemoryBlob.embedding.is_not(None),
+            MemoryBlob.model_id.in_(list(CALIBRATIONS)),
         )
+        .group_by(MemoryBlob.model_id)
     )
-    return (await session.execute(stmt)).scalar_one_or_none()
+    by_model: dict[str | None, object] = {
+        m: v for m, v in (await session.execute(stmt)).tuples().all()
+    }
+    for model_id, calibration in CALIBRATIONS.items():
+        if model_id in by_model:
+            return calibration, by_model[model_id]
+    return None
 
 
 async def score_projects(
     session: AsyncSession, *, org_id: uuid.UUID, note_id: uuid.UUID
-) -> list[Candidate] | None:
+) -> Scores | None:
     """Every project with at least ``MIN_NOTES`` other notes, by cosine to the
-    note, best first. None when the note has no vector yet."""
-    qv = await note_vector(session, org_id=org_id, note_id=note_id)
-    if qv is None:
+    note, best first, all on the vectors of one calibrated model. None when
+    the note has no vector of a calibrated model yet."""
+    found = await note_vector(session, org_id=org_id, note_id=note_id)
+    if found is None:
         return None
+    calibration, qv = found
     per_note = (
         select(
             NoteTag.tag_id.label("project_id"),
@@ -223,8 +281,9 @@ async def score_projects(
             NotePartIndexPointer.note_id != note_id,
             NotePartIndexPointer.chunk_index < HEAD_CHUNKS,
             MemoryBlob.embedding.is_not(None),
+            MemoryBlob.model_id == calibration.model_id,
             effective_note_clause(),
-            ~_left_where_the_router_put_it(),
+            ~_not_a_label(),
         )
         .group_by(NotePartIndexPointer.note_id, NoteTag.tag_id)
         .subquery()
@@ -241,7 +300,10 @@ async def score_projects(
             .order_by(cosine.desc(), per_note.c.project_id)
         )
     ).all()
-    return [Candidate(project_id=r[0], score=float(r[1]), notes=int(r[2])) for r in rows]
+    return Scores(
+        calibration,
+        [Candidate(project_id=r[0], score=float(r[1]), notes=int(r[2])) for r in rows],
+    )
 
 
 # --- the decision ----------------------------------------------------------------
@@ -259,19 +321,20 @@ class Decision:
 def decide(
     candidates: Sequence[Candidate],
     *,
+    calibration: Calibration,
     allowed: frozenset[uuid.UUID],
     fallback_project_id: uuid.UUID | None,
 ) -> Decision:
     """What the router does with a note, from the scores alone. The
     thresholds come first, so ``fallback_best`` and ``not_allowed`` both mean
     the router was confident: in the fallback itself, or in a project the
-    connector does not allow."""
+    connector does not allow (an archived one is not in ``allowed``)."""
     if not candidates:
         return Decision(RoutingState.kept, RoutingReason.no_candidates)
     best = candidates[0]
     second = candidates[1].score if len(candidates) > 1 else 0.0
     score, margin = best.score, best.score - second
-    if score < MIN_SCORE or margin < MIN_MARGIN:
+    if score < calibration.min_score or margin < calibration.min_margin:
         state, reason = RoutingState.kept, RoutingReason.below_threshold
     elif best.project_id == fallback_project_id:
         state, reason = RoutingState.kept, RoutingReason.fallback_best
@@ -368,9 +431,14 @@ async def due(limit: int = 20) -> list[Due]:
 
 
 async def _allowed(session: AsyncSession, connector_id: uuid.UUID) -> frozenset[uuid.UUID]:
+    """The connector's allowed projects that are still in use: archiving a
+    project stops it receiving notes without anybody editing the list."""
     rows = await session.execute(
-        select(IngestConnectorRouteProject.project_tag_id).where(
-            IngestConnectorRouteProject.connector_id == connector_id
+        select(IngestConnectorRouteProject.project_tag_id)
+        .join(Tag, Tag.id == IngestConnectorRouteProject.project_tag_id)
+        .where(
+            IngestConnectorRouteProject.connector_id == connector_id,
+            Tag.status == TAG_ACTIVE,
         )
     )
     return frozenset(rows.scalars().all())
@@ -385,13 +453,19 @@ def _sections_awaited_until(item: IngestItem, now: datetime.datetime) -> datetim
     return None
 
 
-def _record(item: IngestItem, decision: Decision, now: datetime.datetime) -> None:
+def _record(
+    item: IngestItem,
+    decision: Decision,
+    now: datetime.datetime,
+    calibration: Calibration | None = None,
+) -> None:
+    """``calibration`` is None for a decision no score was computed for."""
     item.routing_state = decision.state.value
     item.routing_reason = decision.reason.value
     item.routing_score = decision.score
     item.routing_margin = decision.margin
     item.routing_suggested_project_id = decision.suggested_project_id
-    item.routing_model = MODEL_VERSION
+    item.routing_model = calibration.version if calibration is not None else None
     item.routing_decided_at = now
     item.routing_due_at = None
     item.version += 1
@@ -437,34 +511,41 @@ async def _decide_and_apply(
     if until is not None:
         item.routing_due_at = min(until, now + AWAIT_SECTIONS_DELAY)
         return None
-    candidates = await score_projects(session, org_id=org_id, note_id=note.id)
-    if candidates is None:
+    scores = await score_projects(session, org_id=org_id, note_id=note.id)
+    if scores is None:
         item.routing_attempts += 1
         if item.routing_attempts < MAX_ATTEMPTS:
             item.routing_due_at = now + RETRY_DELAY
             return None
         _record(item, Decision(RoutingState.kept, RoutingReason.no_embedding), now)
         return RoutingState.kept
+    calibration, candidates = scores.calibration, list(scores)
     decision = decide(
         candidates,
+        calibration=calibration,
         allowed=await _allowed(session, connector.id),
         fallback_project_id=item.routing_fallback_project_id,
     )
     if decision.state is RoutingState.routed and decision.suggested_project_id is not None:
-        await notes.attach_tag(
+        moved = await notes.move_if_in(
             session,
             org_id=org_id,
             actor_id=actor_id,
             note_id=note.id,
-            tag_id=decision.suggested_project_id,
+            from_project=item.routing_fallback_project_id,
+            to_project=decision.suggested_project_id,
         )
+        if not moved:
+            # Somebody moved the note while it was being scored: they win.
+            _record(item, Decision(RoutingState.skipped, RoutingReason.placed_by_person), now)
+            return RoutingState.skipped
         # The unplaced tags say "fell into the fallback" (docs/adr/0092); a
         # routed note did not, so it loses them.
         for tag_id in await _unplaced_tags(session, connector.id):
             await notes.detach_tag(
                 session, org_id=org_id, actor_id=actor_id, note_id=note.id, tag_id=tag_id
             )
-    _record(item, decision, now)
+    _record(item, decision, now, calibration)
     await audit.log(
         session,
         org_id=org_id,
@@ -484,7 +565,7 @@ async def _decide_and_apply(
             "fallback_project_id": str(item.routing_fallback_project_id)
             if item.routing_fallback_project_id
             else None,
-            "model": MODEL_VERSION,
+            "model": calibration.version,
             "candidates": [
                 {"project_id": str(c.project_id), "score": round(c.score, 4), "notes": c.notes}
                 for c in candidates[:3]
@@ -554,29 +635,41 @@ async def _defer_after_failure(job: Due) -> None:
 
 
 async def run_due(limit: int = 20) -> int:
-    """One pass of the worker. Returns how many items it decided."""
+    """One pass of the worker. Returns how many items it decided.
+
+    Each item is isolated: whatever its decision raises, a domain refusal or
+    a database error (a statement timeout, a deadlock), rolled back its own
+    transaction only, so the item is deferred and the pass goes on. Catching
+    domain errors alone let one item that timed out end the pass on every
+    poll, ahead of everything queued behind it. A failure to defer is logged
+    and the pass goes on too: the item is still due and is tried again."""
     decided = 0
     for job in await due(limit):
         try:
             if await route_one(job) is not None:
                 decided += 1
-        except DomainError:
+        except Exception:  # isolated per item, see the docstring
             _log.exception("ingest routing: item %s could not be decided", job.item_id)
-            await _defer_after_failure(job)
+            try:
+                await _defer_after_failure(job)
+            except Exception:  # the item stays due and the next pass retries it
+                _log.exception("ingest routing: item %s could not be deferred", job.item_id)
     return decided
 
 
 __all__ = [
+    "CALIBRATIONS",
     "HEAD_CHUNKS",
     "MAX_ATTEMPTS",
     "MIN_MARGIN",
     "MIN_NOTES",
     "MIN_SCORE",
-    "MODEL_VERSION",
+    "Calibration",
     "Candidate",
     "Decision",
     "Due",
     "NoteRouting",
+    "Scores",
     "decide",
     "due",
     "enqueue",

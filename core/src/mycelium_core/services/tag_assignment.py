@@ -37,6 +37,7 @@ from sqlalchemy.orm import InstrumentedAttribute, aliased
 
 from mycelium_core.errors import DomainError, NotFoundError
 from mycelium_core.i18n import MessageCode
+from mycelium_core.models.note import Note
 from mycelium_core.models.note_tag import NoteTag
 from mycelium_core.models.project_profile import ProjectProfile
 from mycelium_core.models.tag import Tag, TagKind
@@ -65,6 +66,16 @@ class Structural:
     client_tag_id: uuid.UUID
     project_tag_id: uuid.UUID | None
     generic_ids: tuple[uuid.UUID, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class OnlyFrom:
+    """A move conditional on where the entity is: applied only while its
+    project is still ``project_tag_id`` (None: no project). The router of an
+    inbound connector reads a note's project, scores it, then moves it; a
+    person's move committed in between must win (docs/adr/0107)."""
+
+    project_tag_id: uuid.UUID | None
 
 
 def _junction(
@@ -219,9 +230,19 @@ async def set_structural(
     entity_id: uuid.UUID,
     structural: Structural,
     on_create: bool = False,
-) -> None:
+    only_from: OnlyFrom | None = None,
+) -> bool:
     """Write the resolved pair, replacing whatever client/project rows
-    the entity had. Free-form tags are left alone.
+    the entity had. Free-form tags are left alone. False, with nothing
+    written, only when ``only_from`` names a project the entity is no
+    longer in.
+
+    A note's row is locked first (``FOR UPDATE``), so two moves of one note
+    are serialised: each reads the project the other wrote, never the one
+    both started from. Without it a conditional move could check, see the
+    project it expected, and then overwrite a move committed after the
+    check. Only notes: a task's moves go through the workflow, which has its
+    own row discipline.
 
     ``on_create`` suppresses the audit row: the entity's own ``create``
     row already records the genesis, and ``attach_tag`` is in the
@@ -230,7 +251,11 @@ async def set_structural(
     on it", forging exactly the spurious clique between everything made
     in one session that the aggregator excludes ``create`` to avoid.
     """
+    if entity == "note":
+        await session.execute(select(Note.id).where(Note.id == entity_id).with_for_update(of=Note))
     current = await _current_structural(session, entity=entity, entity_id=entity_id)
+    if only_from is not None and _pick(current, TagKind.project) != only_from.project_tag_id:
+        return False
     desired = [structural.client_tag_id]
     if structural.project_tag_id is not None:
         desired.append(structural.project_tag_id)
@@ -238,7 +263,7 @@ async def set_structural(
         # Idempotent re-assignment: nothing to write, nothing to log,
         # and the blobs already sit on the right perimeter -- the same
         # early exit the previous duplicate-row attach path took.
-        return
+        return True
     if entity == "task" and _pick(current, TagKind.project) != structural.project_tag_id:
         # Another project may be another workflow: a model moving a waiting
         # task there moved its state and could pick a higher threshold
@@ -290,7 +315,7 @@ async def set_structural(
             session, org_id=org_id, actor_id=actor_id, task_id=entity_id, cause="project_moved"
         )
     if on_create:
-        return
+        return True
     await audit.log(
         session,
         org_id=org_id,
@@ -305,6 +330,7 @@ async def set_structural(
             ),
         },
     )
+    return True
 
 
 async def attach_generic(
@@ -380,11 +406,13 @@ async def move_to_project(
     entity: Entity,
     entity_id: uuid.UUID,
     project_tag_id: uuid.UUID,
-) -> None:
+    only_from: OnlyFrom | None = None,
+) -> bool:
     """Attach a project = MOVE. A project of another client re-points
     the entity at that client too, atomically; it is deliberately not an
     error, because "this work is now for that project" is the user's
-    intent and the client merely follows the project."""
+    intent and the client merely follows the project. False when
+    ``only_from`` no longer holds (see ``set_structural``)."""
     structural = await resolve_structural(
         session,
         org_id=org_id,
@@ -392,13 +420,14 @@ async def move_to_project(
         entity=entity,
         project_tag_id=project_tag_id,
     )
-    await set_structural(
+    return await set_structural(
         session,
         org_id=org_id,
         actor_id=actor_id,
         entity=entity,
         entity_id=entity_id,
         structural=structural,
+        only_from=only_from,
     )
 
 
