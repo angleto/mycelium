@@ -2861,6 +2861,12 @@ class NoteEraseOut(BaseModel):
     #: Email messages a note was made from, kept as tombstones with no
     #: content so the next sync does not store them again.
     email_message_ids: list[uuid.UUID]
+    #: Telegram assistant replies written from what went, deleted with the
+    #: conversation turns that held them.
+    assistant_reply_ids: list[uuid.UUID]
+    #: Email replies drafted from what went, kept as tombstones with no draft
+    #: so the message is not drafted again.
+    email_draft_ids: list[uuid.UUID]
     activity_rows_redacted: int
 
 

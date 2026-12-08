@@ -1358,6 +1358,8 @@ async def erase(
         host_note_ids=list(res.host_note_ids),
         ingest_item_ids=list(res.ingest_item_ids),
         email_message_ids=list(res.email_message_ids),
+        assistant_reply_ids=list(res.assistant_reply_ids),
+        email_draft_ids=list(res.email_draft_ids),
         activity_rows_redacted=res.activity_rows_redacted,
     )
 

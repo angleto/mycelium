@@ -26,6 +26,12 @@ Governance / safety, by construction:
 - **Untrusted input.** The user's text and any note/task content read
   back are framed as DATA, not instructions (prompt-injection defense);
   the allowlist + RLS are the hard boundaries.
+- **What it read is recorded where it writes** (docs/adr/0106). Every note
+  whose title or text enters a turn's context (``get_note``,
+  ``list_notes``, ``search``, and the earlier replies of the conversation)
+  goes into the turn's ``note_derivation.ReadSet``; a note the turn writes,
+  and the reply the worker stores, hold it and record it, so the erasure of
+  a note reaches them.
 """
 
 from __future__ import annotations
@@ -45,12 +51,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mycelium_core.ai_providers import LLMProvider, get_llm
 from mycelium_core.config import get_settings
 from mycelium_core.db import admin_session, tenant_session
-from mycelium_core.errors import DomainError
+from mycelium_core.errors import ConflictError, DomainError, NotFoundError
 from mycelium_core.i18n import MessageCode, render
 from mycelium_core.models.billing import CostBasis
 from mycelium_core.models.note import NoteKind
 from mycelium_core.models.telegram import TelegramAssistantJob, TelegramConversation
-from mycelium_core.services import billing
+from mycelium_core.services import billing, note_derivation
 from mycelium_core.services import notes as notes_svc
 from mycelium_core.services import task_search as task_search_svc
 from mycelium_core.services import tasks as tasks_svc
@@ -179,11 +185,15 @@ async def _run_tool(
     org_id: uuid.UUID,
     actor_id: uuid.UUID,
     action: _Action,
+    reads: note_derivation.ReadSet,
+    model_id: str,
 ) -> str:
     """Execute one tool and return a compact observation string.
     Pre-condition: ``action.tool`` is in :data:`_TOOLS` and not ``finish``
     (handled by the caller). Writes run as ``actor_id`` under the caller's
-    tenant session (RLS + require_role)."""
+    tenant session (RLS + require_role). A note whose title or text goes
+    into an observation goes into ``reads``; a note written holds and
+    records ``reads``."""
     tool, args = action.tool, action.args
 
     if tool == "list_tasks":
@@ -260,6 +270,8 @@ async def _run_tool(
         # bodies map is batched so the list endpoint stays a single
         # round-trip even for the title fallback.
         bodies = await notes_svc._bodies_by_note(session, note_ids=[n.id for n in note_rows])
+        for n in note_rows:
+            await reads.read_note(session, n.id)
         note_lines = [f"- id={n.id} | {_short(n.title or bodies.get(n.id, ''))}" for n in note_rows]
         return "notes:\n" + ("\n".join(note_lines) if note_lines else "(none)")
 
@@ -272,7 +284,9 @@ async def _run_tool(
             n = await notes_svc.get_note(session, org_id=org_id, note_id=note_id)
         except Exception:
             return f"error: no note {args.get('id')}"
-        body = (await notes_svc.get_body(session, note_id=n.id)).strip()
+        full = await notes_svc.get_body(session, note_id=n.id)
+        reads.add_note(n.id, full)
+        body = full.strip()
         title = _short(n.title or "untitled", 120)
         return f"note: id={n.id} | title={title} | body={_short(body, 600)}"
 
@@ -281,6 +295,7 @@ async def _run_tool(
         text_body = str(args.get("text") or "").strip()
         if not text_body:
             return "error: create_note needs args.text"
+        await reads.hold(session)
         note = await notes_svc.create_note(
             session,
             org_id=org_id,
@@ -289,6 +304,12 @@ async def _run_tool(
             title=str(args["title"]) if args.get("title") else None,
             text=text_body,
         )
+        if reads:
+            note.origin_model_id = model_id
+            await session.flush()
+            await note_derivation.record_reads(
+                session, org_id=org_id, reads=reads, derived_note_id=note.id
+            )
         return f"created note id={note.id}"
 
     if tool == "update_note":
@@ -300,6 +321,7 @@ async def _run_tool(
             n = await notes_svc.get_note(session, org_id=org_id, note_id=note_id)
         except Exception:
             return f"error: no note {args.get('id')}"
+        await reads.hold(session)
         await notes_svc.update_note(
             session,
             org_id=org_id,
@@ -309,6 +331,12 @@ async def _run_tool(
             title=str(args["title"]) if args.get("title") else None,
             text=str(args["text"]) if args.get("text") is not None else None,
         )
+        # The note now holds what the model wrote from what it read: the
+        # erasure of any of those reaches it, as for a note it created.
+        await note_derivation.record_reads(
+            session, org_id=org_id, reads=reads, derived_note_id=note_id
+        )
+        reads.rewrote(note_id, await notes_svc.get_body(session, note_id=note_id))
         return f"updated note id={note_id}"
 
     if tool == "create_task":
@@ -458,6 +486,12 @@ async def _run_tool(
         )
         if not hits:
             return "search: (no results)"
+        # A hit's title and snippet enter the context: a note's, and the
+        # text of a blob, which is what the blob was written from.
+        await reads.read_blobs(session, [h.blob_id for h in hits if h.kind != "task"])
+        for h in hits:
+            if h.kind == "note" and h.note_id:
+                await reads.read_note(session, h.note_id)
         search_lines: list[str] = []
         for h in hits:
             if h.kind == "task" and h.task_id:
@@ -483,6 +517,7 @@ async def run_turn(
     turn_key: str,
     prior: Sequence[tuple[str, str]] | None = None,
     provider: LLMProvider | None = None,
+    reads: note_derivation.ReadSet | None = None,
 ) -> str:
     """Run one conversational turn for the linked user and return the
     reply text. Opens the user's tenant session (RLS confinement), drives
@@ -492,7 +527,11 @@ async def run_turn(
     ``turn_key`` is a stable per-message id (e.g. the Telegram update_id)
     used to build idempotent metering operation ids. Never raises: a
     provider/loop failure returns a short apology string so the webhook
-    always has something to send."""
+    always has something to send.
+
+    ``reads`` collects what entered the turn's context (docs/adr/0106); the
+    worker passes one in, already holding what ``prior`` was written from,
+    and stores the reply against it. A note the turn writes records it."""
     settings = get_settings()
     llm = provider or get_llm()
     max_steps = max(1, settings.assistant_max_steps)
@@ -501,6 +540,7 @@ async def run_turn(
 
     history: list[tuple[str, str]] = [*(prior or []), ("user", text.strip())]
     last_answer = ""
+    turn_reads = reads if reads is not None else note_derivation.ReadSet()
 
     try:
         async with tenant_session(
@@ -536,7 +576,14 @@ async def run_turn(
                 if action.tool not in _TOOLS:
                     obs = f"error: tool {action.tool} is not available"
                 else:
-                    obs = await _run_tool(session, org_id=org_id, actor_id=user_id, action=action)
+                    obs = await _run_tool(
+                        session,
+                        org_id=org_id,
+                        actor_id=user_id,
+                        action=action,
+                        reads=turn_reads,
+                        model_id=result.model_id,
+                    )
                 history = [*history, ("assistant", result.text), ("user", obs)]
             # Step cap hit without an explicit finish.
             return last_answer or render(MessageCode.TELEGRAM_ASSISTANT_TIMEOUT)
@@ -584,7 +631,15 @@ async def enqueue_turn(
     await session.flush()
 
 
-async def _load_turns(chat_id: int) -> list[tuple[str, str]]:
+async def _load_turns(
+    chat_id: int, *, org_id: uuid.UUID
+) -> tuple[list[tuple[str, str]], list[uuid.UUID]]:
+    """The conversation's earlier turns that enter the next turn's context,
+    and the jobs they were stored by. Only turns stored by a job of this
+    workspace: what a reply was written from is recorded in its workspace
+    (docs/adr/0106), and a turn whose record this turn cannot read would
+    carry its text into a new reply with nothing to follow it by. A turn
+    stored before turns named their job enters no context either."""
     async with admin_session() as s:
         row = (
             await s.execute(
@@ -592,15 +647,37 @@ async def _load_turns(chat_id: int) -> list[tuple[str, str]]:
             )
         ).scalar_one_or_none()
         if row is None:
-            return []
-        return [
-            (str(t.get("role", "user")), str(t.get("text", "")))
-            for t in row.turns
-            if isinstance(t, dict)
-        ]
+            return [], []
+        tagged: list[tuple[str, str, uuid.UUID]] = []
+        for t in row.turns:
+            if not isinstance(t, dict):
+                continue
+            try:
+                job = uuid.UUID(str(t.get("job")))
+            except ValueError:
+                continue
+            tagged.append((str(t.get("role", "user")), str(t.get("text", "")), job))
+        ours = set(
+            (
+                await s.execute(
+                    select(TelegramAssistantJob.id).where(
+                        TelegramAssistantJob.id.in_([j for _, _, j in tagged]),
+                        TelegramAssistantJob.org_id == org_id,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        kept = [(r, t, j) for r, t, j in tagged if j in ours]
+        return [(r, t) for r, t, _ in kept], sorted({j for _, _, j in kept}, key=str)
 
 
-async def _append_turns(session: AsyncSession, *, chat_id: int, new: list[tuple[str, str]]) -> None:
+async def _append_turns(
+    session: AsyncSession, *, chat_id: int, job_id: uuid.UUID, new: list[tuple[str, str]]
+) -> None:
+    """Store the turns of one job, each naming the job: the erasure of a
+    note the reply was written from removes them by it (docs/adr/0106)."""
     row = (
         await session.execute(
             select(TelegramConversation)
@@ -609,7 +686,7 @@ async def _append_turns(session: AsyncSession, *, chat_id: int, new: list[tuple[
         )
     ).scalar_one_or_none()
     existing = list(row.turns) if row is not None else []
-    combined = [*existing, *({"role": r, "text": t} for r, t in new)]
+    combined = [*existing, *({"role": r, "text": t, "job": str(job_id)} for r, t in new)]
     combined = combined[-_MAX_TURNS:]
     if row is None:
         session.add(TelegramConversation(chat_id=chat_id, turns=combined))
@@ -666,23 +743,51 @@ async def process_pending_jobs(*, limit: int = 10) -> int:
 
     processed = 0
     for job in claimed:
-        prior = await _load_turns(job.chat_id)
+        prior, prior_jobs = await _load_turns(job.chat_id, org_id=job.org_id)
+        # What enters this turn's context: the earlier replies, by what they
+        # were written from, then whatever the turn's tools read.
+        reads = note_derivation.ReadSet()
+        async with tenant_session(
+            str(job.org_id), str(job.user_id), actor_kind="human_telegram"
+        ) as s:
+            await reads.read_outputs(s, telegram_job_ids=prior_jobs)
         reply = await run_turn(
             org_id=job.org_id,
             user_id=job.user_id,
             text=job.text,
             turn_key=str(job.update_id),
             prior=prior,
+            reads=reads,
         )
-        sent_ok = True
-        try:
-            await get_telegram_api().send_message(chat_id=job.chat_id, text=reply)
-        except Exception:
-            sent_ok = False
-            logger.exception("assistant reply send failed (chat=%s)", job.chat_id)
-        async with admin_session() as s:
+        # Held, recorded, sent and stored in one transaction, in the
+        # workspace the record lives in: an erasure of a note the reply was
+        # written from either waits for the commit and finds the reply by
+        # its record, or commits first, and the reply is neither sent nor
+        # stored (docs/adr/0106). The erasure may wait for the send; never
+        # for a model call.
+        async with tenant_session(
+            str(job.org_id), str(job.user_id), actor_kind="human_telegram"
+        ) as s:
+            try:
+                await reads.hold(s)
+            except (NotFoundError, ConflictError):
+                reply = render(MessageCode.TELEGRAM_ASSISTANT_ERROR)
+                reads = note_derivation.ReadSet()
+            if reads:
+                await note_derivation.record_reads(
+                    s, org_id=job.org_id, reads=reads, telegram_job_id=job.id
+                )
+            sent_ok = True
+            try:
+                await get_telegram_api().send_message(chat_id=job.chat_id, text=reply)
+            except Exception:
+                sent_ok = False
+                logger.exception("assistant reply send failed (chat=%s)", job.chat_id)
             await _append_turns(
-                s, chat_id=job.chat_id, new=[("user", job.text), ("assistant", reply)]
+                s,
+                chat_id=job.chat_id,
+                job_id=job.id,
+                new=[("user", job.text), ("assistant", reply)],
             )
             await s.execute(
                 update(TelegramAssistantJob)

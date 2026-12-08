@@ -20,6 +20,14 @@ is found.
   merge, so all of it goes; it is generated again from what is left. The
   search blobs of the host's own parts stay: they hold the text of those
   parts, which stays too.
+- A note a model wrote from the email message a note of the closure was
+  made from (``generation_source``).
+
+What a model wrote in the request that read it is followed by what the
+request recorded it read (``note_derivation.ReadSet``): the notes above, the
+memory blobs (by their provenance), a Telegram assistant's reply and the
+conversation turns that hold it (deleted), a drafted email reply (a
+tombstone: status ``erased``, no draft, so the message is not drafted again).
 
 For every note of the closure: its parts and their search blobs, every blob
 that cites it or one of its parts (whatever else the blob cites), its facts
@@ -47,8 +55,9 @@ what was written from them is read. A generation holds its sources with
 KEY SHARE when it writes, and checks that they still read as what it read
 (``note_derivation.hold_sources``), so either the erasure waits for the
 generation and finds what it wrote, or the generation finds the source gone
-or its text changed and writes nothing. The erasure never waits for a model
-call.
+or its text changed and writes nothing. The erasure does not wait for a model
+call that has not written yet; an agent run or an assistant turn that has
+written holds its sources to its commit, through its remaining steps.
 """
 
 from __future__ import annotations
@@ -71,6 +80,7 @@ from mycelium_core.models.kg import KgEdge
 from mycelium_core.models.membership import Role
 from mycelium_core.models.note import Note
 from mycelium_core.models.note_part import NotePart, NotePartTrash
+from mycelium_core.models.telegram import TelegramAssistantJob
 from mycelium_core.services import audit, note_derivation, trash
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import kg as kg_svc
@@ -110,6 +120,8 @@ REFERENCES_TO_A_NOTE: tuple[tuple[str, str, Reach], ...] = (
     ("body_reference_source", "note_part_id", Reach.CASCADE),
     ("comments", "note_part_id", Reach.CASCADE),
     ("email_messages", "linked_note_id", Reach.ERASED),
+    ("generation_source", "derived_note_id", Reach.DERIVATION),
+    ("generation_source", "source_note_id", Reach.DERIVATION),
     ("ingest_items", "note_id", Reach.ERASED),
     ("kg_edge", "source_note_id", Reach.ERASED),
     ("kg_entity_source", "source_note_id", Reach.CASCADE),
@@ -162,6 +174,11 @@ class NoteErasure:
     ingest_item_ids: tuple[uuid.UUID, ...]
     # The email messages a note of the closure was made from, now tombstones.
     email_message_ids: tuple[uuid.UUID, ...]
+    # Telegram assistant replies written from what went, deleted with the
+    # conversation turns that held them.
+    assistant_reply_ids: tuple[uuid.UUID, ...]
+    # Email replies drafted from what went, now tombstones.
+    email_draft_ids: tuple[uuid.UUID, ...]
     # Rows of the activity log whose ``diff`` became the marker.
     activity_rows_redacted: int
 
@@ -236,6 +253,18 @@ async def _closure(session: AsyncSession, source_id: uuid.UUID) -> _Closure:
         await _lock(session, new_hosts)
         hosts |= new_hosts
         found = await note_derivation.derived_from(session, source_note_ids=frontier | new_hosts)
+        # The email messages these notes were made from become tombstones
+        # below: a note a model wrote from one of them goes too.
+        made_from = (
+            (
+                await session.execute(
+                    select(EmailMessage.id).where(EmailMessage.linked_note_id.in_(list(frontier)))
+                )
+            )
+            .scalars()
+            .all()
+        )
+        found |= await note_derivation.derived_from_messages(session, message_ids=made_from)
         frontier = found - notes
         await _lock(session, frontier)
         notes |= frontier
@@ -257,9 +286,11 @@ async def _bury_email_messages(
 
     The row stays: with no row, the next sync would find the provider's id
     unknown and store the message again, with the text the person erased.
-    Everything it held of the message goes, and so does every reply a model
-    drafted from it. What stays is what the sync needs to recognise it (the
-    account, the provider's id) and when it was received."""
+    Everything it held of the message goes. What stays is what the sync
+    needs to recognise it: the account, the provider's id, and the SHA-256
+    of the ``Message-ID`` header, which still names the message when the
+    provider lists it under another id (an IMAP UIDVALIDITY reset); and when
+    it was received."""
     ids = list(
         (
             await session.execute(
@@ -268,6 +299,9 @@ async def _bury_email_messages(
                 .values(
                     linked_note_id=None,
                     erased_at=func.now(),
+                    erased_message_id_sha256=func.sha256(
+                        func.convert_to(func.btrim(EmailMessage.message_id), "UTF8")
+                    ),
                     subject=None,
                     body_text=None,
                     snippet=None,
@@ -286,11 +320,71 @@ async def _bury_email_messages(
         .scalars()
         .all()
     )
-    if ids:
-        await session.execute(
-            delete(EmailResponderJob).where(EmailResponderJob.message_id.in_(ids))
-        )
     return sorted(ids, key=str)
+
+
+async def _erase_outputs(
+    session: AsyncSession,
+    *,
+    note_ids: list[uuid.UUID],
+    message_ids: list[uuid.UUID],
+) -> tuple[list[uuid.UUID], list[uuid.UUID]]:
+    """The replies a model wrote from these notes or messages: (Telegram
+    assistant jobs deleted, email drafts turned into tombstones).
+
+    A Telegram reply goes with its job and with the conversation turns the
+    job stored, which name it. An email draft stays as a tombstone, status
+    ``erased`` and no draft: with no row, the next sync would draft the
+    message again, and one already answered would be answered twice. Every
+    draft of a message that became a tombstone goes the same way."""
+    tg_jobs, email_jobs = await note_derivation.outputs_from(
+        session, note_ids=note_ids, message_ids=message_ids
+    )
+    if message_ids:
+        email_jobs.update(
+            (
+                await session.execute(
+                    select(EmailResponderJob.id).where(
+                        EmailResponderJob.message_id.in_(message_ids)
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+    drafts = sorted(email_jobs, key=str)
+    if drafts:
+        await session.execute(
+            update(EmailResponderJob)
+            .where(EmailResponderJob.id.in_(drafts))
+            .values(status="erased", draft_reply=None, error=None)
+            .execution_options(synchronize_session=False)
+        )
+    replies = sorted(tg_jobs, key=str)
+    if replies:
+        await session.execute(
+            text(
+                """
+                UPDATE telegram_conversations c
+                   SET turns = coalesce((
+                         SELECT jsonb_agg(t.turn ORDER BY t.ord)
+                           FROM jsonb_array_elements(c.turns) WITH ORDINALITY AS t(turn, ord)
+                          WHERE NOT coalesce(t.turn ->> 'job' = ANY(CAST(:jobs AS text[])), false)
+                       ), '[]'::jsonb),
+                       updated_at = now()
+                 WHERE EXISTS (
+                         SELECT 1 FROM jsonb_array_elements(c.turns) t
+                          WHERE t ->> 'job' = ANY(CAST(:jobs AS text[])))
+                """
+            ),
+            {"jobs": [str(j) for j in replies]},
+        )
+        await session.execute(
+            delete(TelegramAssistantJob)
+            .where(TelegramAssistantJob.id.in_(replies))
+            .execution_options(synchronize_session=False)
+        )
+    return replies, drafts
 
 
 async def gdpr_erase_note(
@@ -347,6 +441,10 @@ async def gdpr_erase_note(
     # still writing such a blob (``email.ingest_account_to_memory`` holds the
     # rows it ingests), so the lookup below finds it.
     message_ids = await _bury_email_messages(session, note_ids=erased_ids)
+    # Before the rows go: their foreign keys take the records with them.
+    reply_ids, draft_ids = await _erase_outputs(
+        session, note_ids=[*erased_ids, *host_ids], message_ids=message_ids
+    )
     citations = (
         [("note", str(n)) for n in [*erased_ids, *host_ids]]
         + [("note_part", str(p)) for p in part_ids]
@@ -462,6 +560,8 @@ async def gdpr_erase_note(
             "kg_facts": len(fact_ids),
             "ingest_items": len(item_ids),
             "email_messages": len(message_ids),
+            "assistant_replies": len(reply_ids),
+            "email_drafts": len(draft_ids),
         },
     )
     # The rows about what went: the database takes the ids from the row just
@@ -482,5 +582,7 @@ async def gdpr_erase_note(
         host_note_ids=tuple(host_ids),
         ingest_item_ids=tuple(sorted(item_ids, key=str)),
         email_message_ids=tuple(message_ids),
+        assistant_reply_ids=tuple(reply_ids),
+        email_draft_ids=tuple(draft_ids),
         activity_rows_redacted=int(redacted),
     )

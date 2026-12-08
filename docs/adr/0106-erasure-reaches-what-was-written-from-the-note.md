@@ -1,8 +1,8 @@
 # ADR-0106: The erasure of a note reaches everything written from it
 
-Status: Proposed (2026-12-07, corrected 2026-12-08 after the independent
-verification of the first delivery; task ef7d062d, project mycelium, branch
-2.6; migration 0065).
+Status: Proposed (2026-12-07, corrected twice on 2026-12-08 after the
+independent verifications of the first and the second delivery; task
+ef7d062d, project mycelium, branch 2.6; migration 0065).
 Relates to: [ADR-0005](0005-hierarchical-memory-pgvector-hybrid-rrf.md)
 (erasure by provenance), [ADR-0039](0039-fungal-decomposition-pipeline.md)
 (the distillation), [ADR-0041](0041-autonomous-retention-spares-originals.md)
@@ -12,9 +12,10 @@ Relates to: [ADR-0005](0005-hierarchical-memory-pgvector-hybrid-rrf.md)
 [ADR-0097](0097-a-connector-reads-a-source-through-an-adapter.md) (the connectors).
 
 This record states who may erase a note and from which surface, what the
-erasure deletes beyond the note, how the database keeps a generator, a
-connector, a mailbox copy and the activity log from escaping it, and what it
-still does not reach.
+erasure deletes beyond the note, how a generator records what entered its
+model's context so that the erasure can follow it, how the database keeps a
+generator, a connector, a mailbox copy and the activity log from escaping
+it, and what it still does not reach.
 
 ## Context
 
@@ -57,6 +58,23 @@ measured five more, each with a test that failed on it:
 - over the stdio MCP transport a model erased with the person's session token,
   which the server reads as the person.
 
+The independent verification of the second delivery (revision c5392b4d)
+measured four writers whose model reads a note and writes from it in the same
+request, none of which recorded what it read, each with a test that left the
+erased words in the database: an agent run, whose prompt carries the task's
+linked notes and which writes an artifact note and an `agent` memory blob
+citing the task; a Telegram assistant turn that reads a note with `get_note`
+and answers, stored in `telegram_conversations` and `telegram_assistant_jobs`;
+the same turn copying the note into a new one with `create_note`; and a reply
+drafted for the next message of a thread, written from every message of the
+thread, one of which became a tombstone. It read the same of the draft's
+context retrieved from memory. It also observed that inside one transaction
+the application can declare a note it never erased, purge it and redact its
+log rows; that a mailbox whose UIDVALIDITY is reset lists a tombstoned message
+under a new provider id, and the tombstone, having emptied the `Message-ID`,
+could not recognise it; and that a downgrade and upgrade of migration 0065
+loses the tombstone markers.
+
 ## Decision
 
 **1. The erasure is a person's act, made where a person acts.**
@@ -74,17 +92,27 @@ caller never named, and nothing undoes it.
 
 **2. A generation is a recorded fact.** `note_derivation (source_note_id,
 derived_note_id)` is written in the transaction that creates a note a model
-wrote from other notes: a distillation, a pattern, a season, and a revision
+wrote from other notes: a distillation, a pattern, a season, a revision
 (whose sources are the original's sources and the original itself, which the
-reviser read). The application inserts and reads the rows and neither updates
-nor deletes one; the rows go with either note through their foreign keys. A
-pair across workspaces is refused by a trigger.
+reviser read), a note an agent run or a Telegram assistant turn writes, and a
+note of the person's the assistant rewrites. Every other output of a model
+records what it was written from in `generation_source`: one row per output
+and source, the output a note (written from an email message), a Telegram
+assistant job (its reply) or an email responder job (its draft), the source a
+note or an email message; a note written from a note is refused there, so
+that pair lives in one table. The application inserts and reads both tables
+and neither updates nor deletes a row; the rows go with either side through
+their foreign keys. A row across workspaces is refused by a trigger.
 
 **3. A generator cannot forget it.** A note carrying `origin_model_id` with no
-`note_derivation` row is refused when its transaction commits (deferred
-constraint trigger `trg_notes_generated_have_a_source`). The trigger fires on
-the insert and on a write of `origin_model_id`, so a generated note whose
-source was later deleted for good stays editable.
+`note_derivation` or `generation_source` row is refused when its transaction
+commits (deferred constraint trigger `trg_notes_generated_have_a_source`).
+The trigger fires on the insert and on a write of `origin_model_id`, so a
+generated note whose source was later deleted for good stays editable. No
+trigger can see a reply or a draft that names no source: what keeps those
+writers honest is that each records through one function
+(`note_derivation.record_reads`) from one object it builds where the text
+enters the prompt (point 10), and a test per writer.
 
 **4. The erasure deletes the closure.** `services.note_erasure.gdpr_erase_note`
 erases the note and what its content went into, followed until nothing new is
@@ -99,6 +127,14 @@ found:
   host came before or after the merge, so all of it goes and is generated
   again from what is left. The search blobs of the host's own parts stay:
   they mirror those parts, which stay;
+- every note a model wrote from the email message a note of the closure was
+  made from, and what was written from those, at any depth;
+- every Telegram assistant reply whose record names a note of the closure, a
+  host or one of those messages, with its job and the conversation turns
+  that job stored (each turn names its job); and every email draft whose
+  record names one of them, or which answers one of those messages, which
+  becomes a tombstone: status `erased`, no draft, so the message it answers
+  is not drafted again and one already answered is not answered twice;
 - for every note of the closure: every memory blob that cites it or one of its
   parts, **whatever else the blob cites**, its facts, its attachments' bytes
   (in object storage too), its revisions, the classifier's cached suggestions
@@ -107,7 +143,8 @@ found:
 A note in the bin and a proposal at the gate are erased like any other. The
 response lists what went by kind: notes (the one named first), parts, memory
 blobs, attachments and facts by id, the hosts that lost parts, the connector
-references and email messages turned into tombstones, and how many log rows
+references and email messages turned into tombstones, the assistant replies
+deleted and the email drafts turned into tombstones, and how many log rows
 were redacted.
 
 **5. A connector or a mailbox does not bring an erased note back.** The row of
@@ -121,10 +158,15 @@ tombstone of its own, so the takeover does not write the recording as a new
 note either. The copy of an email message a note was made from
 (`email_messages`) is treated the same way: subject, body, snippet,
 addresses and threading headers are emptied, `erased_at` is set, the blobs
-ingested from the message and the replies a model drafted from it are
-deleted, and the row stays with the account and the provider's message id,
-so the next sync finds the message known and stores nothing. A tombstone is
-not listed, not readable and cannot be made into a note or a task again.
+ingested from the message are deleted, the replies drafted from it become
+tombstones (point 4), and the row stays with the account, the provider's
+message id and the SHA-256 of the `Message-ID` header
+(`erased_message_id_sha256`), so the next sync finds the message known and
+stores nothing, also when the provider lists it under another id, as an
+IMAP mailbox does after its UIDVALIDITY is reset. The hash names the message
+without keeping the header; a message that had no `Message-ID` is recognised
+by its provider id only. A tombstone is not listed, not readable and cannot be
+made into a note or a task again.
 
 **6. The activity log keeps no words of an erased note, and the application
 cannot use the redaction for anything else.** The log stays append-only: the
@@ -149,6 +191,14 @@ and it is the record that the erasure happened. Removing a declined proposal
 no longer logs its title: once the proposal is gone, no erasure of its sources
 can find that row.
 
+The database bounds what the redaction can reach, not who decides to erase:
+the application could declare a note it never meant to erase, delete it in
+the same transaction (a purge from the bin deletes the same rows an erasure
+deletes) and have its rows redacted. Nothing in the database tells the two
+deletes apart, and the application can erase a note anyway; what it cannot
+do is redact a row about a note or part this transaction did not declare and
+delete.
+
 **7. Only the erasure follows the derivation.** Emptying the bin, removing a
 declined proposal and purging a project delete the rows they name; the
 derivation row goes with the source and the derived note stays. A person who
@@ -156,6 +206,7 @@ distils a note and then throws the note away keeps the distillation
 (ADR-0039, ADR-0041). The retention timer now also spares a note that is the
 source of a recorded derivation, as it spared a `hypha_of` parent. A note
 purged from the bin is not erased, and its log rows are not redacted.
+Emptying the bin leaves the replies and drafts written from the note too.
 
 **8. What an erasure does with every reference is declared.** Every foreign key
 into `notes` and `note_part` is listed in `note_erasure.REFERENCES_TO_A_NOTE`
@@ -169,15 +220,49 @@ written from them. Every generator over a note's text, when it is about to
 write, holds the notes it read with `KEY SHARE` and checks that each still
 exists and still reads as the text it read (`note_derivation.hold_sources`):
 the distillation, the pattern and the season, the knowledge-graph extraction
-asked for by a person and the unattended one. Either the generator holds
-first, and the erasure waits for its commit and finds what it wrote; or the
-erasure holds first, and the generator finds the source gone or its text
+asked for by a person and the unattended one, and every write of the writers
+of point 10 (`ReadSet.hold`, which also holds the email messages they read
+`FOR SHARE` and refuses one that became a tombstone). Either the generator
+holds first, and the erasure waits for its commit and finds what it wrote; or
+the erasure holds first, and the generator finds the source gone or its text
 changed and writes nothing. The host case needs the comparison, not the
 foreign key: the host survives, and only its text says that the parts the
 generator read are gone. The consolidation of memory blobs holds the notes
 its members cite and checks that the members still exist; the email ingest
 holds the messages it writes from, and the erasure turns a message into a
-tombstone before it looks for the blobs ingested from it.
+tombstone before it looks for the blobs ingested from it, and before it looks
+for the replies and drafts written from it.
+
+**10. A generator records what entered its context; the erasure follows the
+record.** A writer whose model reads in the same request that writes does
+not know before the model asks what it will read. It carries one
+`note_derivation.ReadSet` through the request, adds to it each note (with the
+text read) and each email message whose text enters the prompt, at the point
+where it enters, and at each write holds it and records it with
+`note_derivation.record_reads`:
+
+- an agent run: the task's linked notes and the artifacts of its incoming
+  handoffs (`agent_runtime._build_context`). Its artifact note records them
+  and the executor's model as `origin_model_id`; its memory blobs cite them
+  besides the task. The observations of `read_task_notes`, `recall_memory`
+  and `search` are counts, and add nothing;
+- a Telegram assistant turn: the notes `get_note` returns, the notes
+  `list_notes` lists (their titles and the body a title-less note shows),
+  the notes and blobs `search` returns (a blob by what it cites), and what the
+  conversation's earlier replies were written from. A note it creates records
+  them and the model's id; a note it rewrites records them; the worker holds
+  them, records them against the job, sends the reply and stores the turns,
+  each naming the job, in one transaction of the job's workspace. Earlier
+  turns enter a new turn only if they name a job of the same workspace, whose
+  record the turn can read;
+- an email draft: every message of the thread and every memory blob
+  retrieved for context (by what it cites).
+
+The erasure reads both tables, as point 4 says. What a writer read in a
+request is the record, not what it wrote: a reply that did not repeat the
+note it read goes with the note all the same, as a distillation does; the
+conversation is a cache of the last exchanges, and the draft is drafted again
+only if the person asks.
 
 ## Consequences
 
@@ -189,11 +274,23 @@ tombstone before it looks for the blobs ingested from it.
 - Erasing a note merged into a large note deletes that note's distillations,
   facts and the memories citing it too; they are regenerated from what
   remains.
-- The erasure never waits for a model call. A generation whose source was
-  erased, or edited, while its model was reading is refused when it writes
-  (`NOTE_NOT_FOUND`, `CONFLICT_STALE_VERSION`); a knowledge-graph extraction
-  a person asked for reads the changed note once more, and the unattended one
-  records the read as failed and reads the new text at its next pass.
+- The erasure does not wait for a model call that has not written yet. A
+  generation whose source was erased, or edited, while its model was reading
+  is refused when it writes (`NOTE_NOT_FOUND`, `CONFLICT_STALE_VERSION`,
+  `EMAIL_MESSAGE_NOT_FOUND`); a knowledge-graph extraction a person asked for
+  reads the changed note once more, and the unattended one records the read
+  as failed and reads the new text at its next pass. An agent run or an
+  assistant turn that has written once holds its sources to its commit, so
+  an erasure of one of them waits for the rest of the run or turn, bounded by
+  their step caps (`MAX_STEPS`, `assistant_max_steps`); the Telegram worker
+  holds them across the send of the reply, bounded by the client's timeout.
+  An agent run refused at its last write ends `failed`; one refused at a tool
+  ends `blocked`; an assistant turn refused at a write, or at the worker's
+  store, answers with the generic error, which is what the conversation
+  keeps, and records nothing.
+- The retention timer spares a note an agent run or the assistant read
+  before writing a note, as it spares any source in `note_derivation`; a
+  note read only for a reply or a draft is not spared.
 - The MCP surface no longer erases. A person who used it over stdio erases
   from the web app or REST.
 - A test fixture that stamps `origin_model_id` on a hand-made note must record
@@ -203,6 +300,16 @@ tombstone before it looks for the blobs ingested from it.
   them in its log as a warning, per workspace. They are found again with
   `SELECT id FROM notes n WHERE origin_model_id IS NOT NULL AND NOT EXISTS
   (SELECT 1 FROM note_derivation d WHERE d.derived_note_id = n.id)`.
+- The downgrade of migration 0065 is lossy by design: the code before it has
+  no place for what the revision records. The records go with their tables;
+  the upgrade rebuilds `note_derivation` only from `hypha_of` links and
+  revisions, so a note an agent or the assistant wrote reads, after a round
+  trip, as a generated note with no recorded source (counted by the upgrade
+  as above). An erased reference reads as `target_deleted`, which that code
+  does not bring back either; an erased draft reads as `rejected`; an email
+  tombstone, already emptied, reads as an empty message, and the upgrade
+  does not make it a tombstone again. No erased content comes back through
+  the round trip; the markers and the records do not either.
 
 ## Alternatives rejected
 
@@ -226,6 +333,21 @@ tombstone before it looks for the blobs ingested from it.
   (the knowledge-graph extraction) escaped the erasure entirely. Held at the
   write with the text compared, the erasure does not wait, and the check sits
   where the generator writes, which every generator does.
+- **Declaring the writers that read and write in one request a limit** (the
+  second delivery, which declared only text read in one request and written
+  in a later one). The request that writes is the one that read: what it read
+  is known there, and not recording it is a choice, not a limit.
+- **Searching the tables for the note's text and redacting what matches.** A
+  model that paraphrases or translates leaves nothing to match, and a match
+  says only that the words are there, not that they came from the note.
+- **Columns on each output naming its sources.** A reply reads several notes;
+  an array column has no foreign key, so a source deleted for good would leave
+  ids naming nothing, and each output would need its own lookup. One table
+  keyed by output and source has the foreign keys and one lookup.
+- **Deleting a draft written from what went.** The next sync would draft the
+  message again, and a message already answered would get a second draft.
+- **Keeping the `Message-ID` on the tombstone.** It identifies the message
+  as well as its hash does and keeps a header the erasure emptied.
 - **Deleting the connector's reference or the email message with the note.**
   The next delivery or sync would read the reference or the message as new and
   store it again.
@@ -249,13 +371,29 @@ What this does not reach, measured or by construction:
   under their name; no row records that their words came from the note, and
   the erasure does not judge what a person chose to keep;
 - text a model read in one request and wrote in a later one, after the
-  erasure committed: a revision written over MCP from a proposal read
-  earlier, a memory an agent writes citing a host. Nothing in the later
-  request says what the earlier one read; it is the same case as a person
-  copying by hand;
-- a generator that writes without holding its sources: the record is
-  enforced at commit, the hold is not, and only the generator's own test can
-  show it;
+  erasure committed: an external agent that reads a note over MCP or REST and
+  writes a note, a revision or a memory in a later call. The server never sees
+  that model's context: nothing in the later request says what the earlier
+  one read, and it is the same case as a person copying by hand. The
+  writers whose model runs inside Mycelium read and write in one request and
+  record it (point 10);
+- a task or a comment the Telegram assistant writes (`create_task`,
+  `update_task`, `add_task_comment`) from a note it read in the same turn.
+  The record would be the same, but the erasure does not delete tasks or
+  comments, and the log rows about a task are outside the redaction, which
+  takes notes and parts only; covering them is the same work for tasks that
+  this record did for notes, and is left to its own task. The agent run's
+  task writes (`set_task_state`) carry no text;
+- a generator that writes without holding its sources, or a reply writer that
+  stores a reply without recording it: the note's record is enforced at
+  commit, the hold and the reply's record are not, and only the writer's own
+  test can show it;
+- Telegram turns and replies, and email drafts, stored before migration 0065:
+  they name no job and no source. Earlier turns that name no job no longer
+  enter a new turn's context, but stay stored until the conversation rotates
+  them out (twelve turns);
+- an email message with no `Message-ID` header, listed again under another
+  provider id after its tombstone: nothing content-independent names it;
 - the MCP surface, which does not erase at all until task 6568cd4d tells a
   person's stdio session from a model driving it;
 - revisions of a host taken before revisions recorded their parts (August

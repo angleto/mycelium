@@ -10,6 +10,7 @@ external IMAP/SMTP boundary is a seam (tests pass a fake).
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import logging
 import uuid
 from collections.abc import Sequence
@@ -375,6 +376,14 @@ async def _resolve_connector(
     return connector_for(account, secret)
 
 
+def _message_id_sha256(message_id: str) -> bytes:
+    """What a tombstone keeps of a ``Message-ID``: the digest the erasure
+    computes in SQL, ``sha256(convert_to(btrim(message_id), 'UTF8'))``
+    (``services.note_erasure``). ``btrim`` with no argument strips spaces
+    only, so this does too."""
+    return hashlib.sha256(message_id.strip(" ").encode("utf-8")).digest()
+
+
 async def sync_account(
     session: AsyncSession,
     *,
@@ -412,9 +421,28 @@ async def sync_account(
         .scalars()
         .all()
     )
+    # A message whose note was erased is a tombstone that kept only the
+    # SHA-256 of its Message-ID (docs/adr/0106): listed again under another
+    # provider id (a reset UIDVALIDITY), it is recognised by that and stays
+    # out.
+    erased = set(
+        (
+            await session.execute(
+                select(EmailMessage.erased_message_id_sha256).where(
+                    EmailMessage.account_id == account_id,
+                    EmailMessage.erased_message_id_sha256.is_not(None),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
     created = 0
     for m in fetched:
         if m.provider_message_id in known:
+            continue
+        if m.message_id and _message_id_sha256(m.message_id) in erased:
+            known.add(m.provider_message_id)
             continue
         session.add(
             EmailMessage(

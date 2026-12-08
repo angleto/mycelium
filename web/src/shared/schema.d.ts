@@ -16010,6 +16010,10 @@ export interface components {
             ingest_item_ids: string[];
             /** Email Message Ids */
             email_message_ids: string[];
+            /** Assistant Reply Ids */
+            assistant_reply_ids: string[];
+            /** Email Draft Ids */
+            email_draft_ids: string[];
             /** Activity Rows Redacted */
             activity_rows_redacted: number;
         };

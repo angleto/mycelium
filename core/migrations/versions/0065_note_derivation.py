@@ -71,6 +71,37 @@ kept), so the next sync does not store it again.
     ``diff``. The append-only trigger lets an UPDATE through only inside it,
     only on ``diff``, and only to the marker; a DELETE is refused as before.
 
+``generation_source``
+    What a model read when it wrote something that is not a note derived
+    from a note: a note written from an email message, a Telegram
+    assistant's reply, a drafted email reply. One row per (output, source),
+    exactly one output (``derived_note_id``, ``telegram_job_id``,
+    ``email_job_id``) and one source (``source_note_id``,
+    ``source_email_message_id``); a note written from a note stays in
+    ``note_derivation``, and a check refuses the pair here. Inserted and read
+    by the application, never updated nor deleted; the foreign keys take the
+    rows with either side. A trigger refuses an output and a source of
+    different workspaces. ``notes_generated_have_a_source`` accepts a row
+    here as the source of a generated note.
+
+``email_responder_jobs.status`` gains ``erased``: a reply drafted from a
+message or a note an erasure reached stays as a tombstone with no draft,
+so the message it answers is not drafted again.
+
+``email_messages.erased_message_id_sha256``: the tombstone keeps the
+SHA-256 of the message's ``Message-ID`` header, not the header, so a sync
+that lists the message under another provider id (an IMAP mailbox whose
+UIDVALIDITY was reset) recognises it and stores nothing.
+
+The downgrade is lossy by design: the code before this revision has no
+column for an email tombstone, an erased draft or an erased reference. It
+keeps every row and drops the markers: an erased reference reads as
+``target_deleted``, which that code does not bring back either; an erased
+draft reads as ``rejected``; an email tombstone, whose content was emptied
+by the erasure, reads as an empty message, and an upgrade again does not
+make it a tombstone. Nothing erased comes back through the round trip; the
+marker does not either.
+
 Revision ID: 0065
 Revises: 0063 (to be chained after the 0064 of the line it lands on)
 Create Date: 2026-12-07
@@ -95,6 +126,7 @@ depends_on: str | Sequence[str] | None = None
 _ORG_PRED = "org_id = (NULLIF(current_setting('app.current_org'::text, true), ''::text))::uuid"
 
 _T = "note_derivation"
+_G = "generation_source"
 
 
 def upgrade() -> None:
@@ -193,6 +225,41 @@ def upgrade() -> None:
     op.add_column(
         "email_messages", sa.Column("erased_at", sa.DateTime(timezone=True), nullable=True)
     )
+    op.add_column(
+        "email_messages",
+        sa.Column("erased_message_id_sha256", sa.LargeBinary(), nullable=True),
+    )
+    op.create_index(
+        "ix_email_messages_erased_message_id_sha256",
+        "email_messages",
+        ["account_id", "erased_message_id_sha256"],
+        postgresql_where=sa.text("erased_message_id_sha256 IS NOT NULL"),
+    )
+    op.execute(
+        "ALTER TABLE email_responder_jobs "
+        "DROP CONSTRAINT ck_email_responder_jobs_ck_email_responder_jobs_status"
+    )
+    op.execute(_JOB_STATUS.format(extra=", 'erased'"))
+    op.execute(_GENERATION_SOURCE)
+    for col in (
+        "derived_note_id",
+        "telegram_job_id",
+        "email_job_id",
+        "source_note_id",
+        "source_email_message_id",
+    ):
+        op.create_index(f"ix_{_G}_{col}", _G, [col], postgresql_where=sa.text(f"{col} IS NOT NULL"))
+    op.create_index(f"ix_{_G}_org_id", _G, ["org_id"])
+    op.execute(f"ALTER TABLE {_G} ENABLE ROW LEVEL SECURITY")
+    op.execute(f"ALTER TABLE {_G} FORCE ROW LEVEL SECURITY")
+    op.execute(f"CREATE POLICY p_{_G} ON {_G} USING ({_ORG_PRED}) WITH CHECK ({_ORG_PRED})")
+    create_owner_session_policy(op.get_bind(), _G)
+    op.execute(f"GRANT SELECT, INSERT ON TABLE {_G} TO mycelium_app")
+    op.execute(_GENERATION_SAME_WORKSPACE)
+    op.execute(
+        f"CREATE TRIGGER trg_{_G}_same_workspace BEFORE INSERT ON {_G} "
+        "FOR EACH ROW EXECUTE FUNCTION generation_source_same_workspace()"
+    )
     op.execute(_PENDING)
     op.execute(f"ALTER TABLE {_P} ENABLE ROW LEVEL SECURITY")
     op.execute(f"ALTER TABLE {_P} FORCE ROW LEVEL SECURITY")
@@ -215,6 +282,62 @@ _LAST_OUTCOME = (
     "last_outcome IN ('created', 'updated', 'unchanged', 'kept_local_edits', "
     "'target_deleted'{extra}))"
 )
+
+_JOB_STATUS = (
+    "ALTER TABLE email_responder_jobs "
+    "ADD CONSTRAINT ck_email_responder_jobs_ck_email_responder_jobs_status CHECK ("
+    "status IN ('pending', 'running', 'drafted', 'sent', 'rejected', 'failed'{extra}))"
+)
+
+# Exactly one output and one source per row; a note written from a note is
+# ``note_derivation``'s, so the erasure reads that pair in one place.
+_GENERATION_SOURCE = f"""
+CREATE TABLE {_G} (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    org_id uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    derived_note_id uuid REFERENCES notes(id) ON DELETE CASCADE,
+    telegram_job_id uuid REFERENCES telegram_assistant_jobs(id) ON DELETE CASCADE,
+    email_job_id uuid REFERENCES email_responder_jobs(id) ON DELETE CASCADE,
+    source_note_id uuid REFERENCES notes(id) ON DELETE CASCADE,
+    source_email_message_id uuid REFERENCES email_messages(id) ON DELETE CASCADE,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT ck_{_G}_one_output
+        CHECK (num_nonnulls(derived_note_id, telegram_job_id, email_job_id) = 1),
+    CONSTRAINT ck_{_G}_one_source
+        CHECK (num_nonnulls(source_note_id, source_email_message_id) = 1),
+    CONSTRAINT ck_{_G}_note_from_note_is_a_derivation
+        CHECK (derived_note_id IS NULL OR source_note_id IS NULL),
+    CONSTRAINT uq_{_G}_pair UNIQUE NULLS NOT DISTINCT
+        (derived_note_id, telegram_job_id, email_job_id, source_note_id, source_email_message_id)
+)
+"""
+
+# Read as the caller, like ``note_derivation_same_workspace``: under row-level
+# security a row of another workspace is absent, and the pair is refused.
+_GENERATION_SAME_WORKSPACE = """
+CREATE FUNCTION generation_source_same_workspace() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF (NEW.derived_note_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM notes WHERE id = NEW.derived_note_id AND org_id = NEW.org_id))
+     OR (NEW.telegram_job_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM telegram_assistant_jobs
+         WHERE id = NEW.telegram_job_id AND org_id = NEW.org_id))
+     OR (NEW.email_job_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM email_responder_jobs WHERE id = NEW.email_job_id AND org_id = NEW.org_id))
+     OR (NEW.source_note_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM notes WHERE id = NEW.source_note_id AND org_id = NEW.org_id))
+     OR (NEW.source_email_message_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM email_messages
+         WHERE id = NEW.source_email_message_id AND org_id = NEW.org_id))
+  THEN
+    RAISE EXCEPTION 'a model writes only from what its own workspace holds'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$
+"""
 
 # What an erased row's ``diff`` becomes (``note_erasure.REDACTED``).
 _REDACTED = '{"redacted": "gdpr_erase"}'
@@ -415,6 +538,7 @@ LANGUAGE plpgsql AS $$
 BEGIN
   IF EXISTS (SELECT 1 FROM notes WHERE id = NEW.id AND origin_model_id IS NOT NULL)
      AND NOT EXISTS (SELECT 1 FROM note_derivation WHERE derived_note_id = NEW.id)
+     AND NOT EXISTS (SELECT 1 FROM generation_source WHERE derived_note_id = NEW.id)
   THEN
     RAISE EXCEPTION 'note % was written by a model and records no source it was written from',
       NEW.id
@@ -452,6 +576,19 @@ def downgrade() -> None:
     op.execute(f"DROP FUNCTION {_REDACT_SIG}")
     op.execute(f"DROP FUNCTION {_OPEN_SIG}")
     op.execute(f"DROP TABLE {_P}")
+    op.execute("DROP TRIGGER trg_notes_generated_have_a_source ON notes")
+    op.execute("DROP FUNCTION notes_generated_have_a_source()")
+    op.drop_table(_G)
+    op.execute("DROP FUNCTION generation_source_same_workspace()")
+    # What the code before this revision reads as a draft nobody will send.
+    op.execute("UPDATE email_responder_jobs SET status = 'rejected' WHERE status = 'erased'")
+    op.execute(
+        "ALTER TABLE email_responder_jobs "
+        "DROP CONSTRAINT ck_email_responder_jobs_ck_email_responder_jobs_status"
+    )
+    op.execute(_JOB_STATUS.format(extra=""))
+    op.drop_index("ix_email_messages_erased_message_id_sha256", table_name="email_messages")
+    op.drop_column("email_messages", "erased_message_id_sha256")
     op.drop_column("email_messages", "erased_at")
     op.execute("DROP TRIGGER trg_activity_log_append_only ON activity_log")
     op.execute(
@@ -470,7 +607,5 @@ def downgrade() -> None:
     op.execute(_LAST_OUTCOME.format(extra=""))
     op.drop_index("ix_note_part_trash_merged_from_note_id", table_name="note_part_trash")
     op.drop_index("ix_note_part_merged_from_note_id", table_name="note_part")
-    op.execute("DROP TRIGGER trg_notes_generated_have_a_source ON notes")
-    op.execute("DROP FUNCTION notes_generated_have_a_source()")
     op.drop_table(_T)
     op.execute("DROP FUNCTION note_derivation_same_workspace()")

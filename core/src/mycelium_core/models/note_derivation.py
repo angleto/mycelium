@@ -41,3 +41,57 @@ class NoteDerivation(OrgScopedMixin, Base):
     created_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
+
+
+class GenerationSource(OrgScopedMixin, Base):
+    """What a model read when it wrote something other than a note from a
+    note (docs/adr/0106): a note written from an email message, a Telegram
+    assistant's reply, a drafted email reply. Exactly one output and one
+    source per row; a note written from a note is a :class:`NoteDerivation`.
+    Inserted and read by the application, never updated nor deleted
+    (migration 0065); the foreign keys take the row with either side. The
+    erasure of a note reads it to reach those outputs."""
+
+    __tablename__ = "generation_source"
+    __table_args__ = (
+        CheckConstraint(
+            "num_nonnulls(derived_note_id, telegram_job_id, email_job_id) = 1",
+            name="ck_generation_source_one_output",
+        ),
+        CheckConstraint(
+            "num_nonnulls(source_note_id, source_email_message_id) = 1",
+            name="ck_generation_source_one_source",
+        ),
+        CheckConstraint(
+            "derived_note_id IS NULL OR source_note_id IS NULL",
+            name="ck_generation_source_note_from_note_is_a_derivation",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()
+    )
+    derived_note_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("notes.id", ondelete="CASCADE"), nullable=True
+    )
+    telegram_job_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("telegram_assistant_jobs.id", ondelete="CASCADE"),
+        nullable=True,
+    )
+    email_job_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("email_responder_jobs.id", ondelete="CASCADE"),
+        nullable=True,
+    )
+    source_note_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("notes.id", ondelete="CASCADE"), nullable=True
+    )
+    source_email_message_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("email_messages.id", ondelete="CASCADE"),
+        nullable=True,
+    )
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )

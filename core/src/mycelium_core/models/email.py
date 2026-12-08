@@ -17,6 +17,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     PrimaryKeyConstraint,
     String,
     Text,
@@ -143,6 +144,12 @@ class EmailMessage(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Ba
     erased_at: Mapped[datetime.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # On a tombstone, the SHA-256 of the ``Message-ID`` header the erasure
+    # emptied: a sync that lists the same message under another provider id
+    # (an IMAP mailbox whose UIDVALIDITY was reset) recognises it by this and
+    # stores nothing. A hash, not the header: it names the message without
+    # keeping what the header held.
+    erased_message_id_sha256: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
 
 
 class EmailAccountDefaultTag(Base):
