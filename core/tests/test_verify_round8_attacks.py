@@ -234,7 +234,11 @@ async def test_a_model_does_not_hide_a_round_only_a_person_closes(
     the task or the task leaves the station" (ADR-0104). It stops no model,
     so a model may archive or delete the task: the escalation stays open on
     a task no list shows, and the round no model may close is gone from the
-    person's view without anyone deciding it."""
+    person's view without anyone deciding it.
+
+    theory/Escalate.sym, ``MODEL_ARCHIVES_NO_ROUND``: observed failing on 2026-12-08, for
+    archive and delete, with trg_tasks_waiting_guard disabled.
+    """
     o = await _org()
     task_id = await o.task()
     await _run_moves_into_station(o, task_id, None)
@@ -277,7 +281,11 @@ async def test_a_restored_task_in_a_round_only_a_person_closes_is_in_front_of_th
     works the task, a checker sends it back to ``working``, a model deletes
     it (``unattributed`` stops no model), a person makes ``working`` a
     station, the task is restored: it sits in a station, its round needs a
-    person, no model may close it, the queue skips it, and nothing is open."""
+    person, no model may close it, the queue skips it, and nothing is open.
+
+    theory/Escalate.sym, ``RESTORED_IS_SHOWN``: observed failing on 2026-12-08 with the
+    person's view reading only open escalations.
+    """
     from mycelium_core.models.task import Task
     from mycelium_core.models.workflow import WorkflowState
     from mycelium_core.services.verifications import CheckReport, FailureCause

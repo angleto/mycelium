@@ -2332,7 +2332,11 @@ async def test_each_reason_waits_on_its_own(_embedder: None) -> None:
     and naming none with several open is refused. A round only a person may
     close is no escalation: it shows beside them, read from the moves, and
     stays until the round ends (seventh and eighth verifications of task
-    f17b0650)."""
+    f17b0650).
+
+    theory/Escalate.sym, ``RES_LEAVES_THE_OTHERS``: observed failing on 2026-12-08 with resolve
+    closing every open reason.
+    """
     from mycelium_core.errors import DomainError
     from mycelium_core.models.escalation import EscalationReason
     from mycelium_core.operations import OpCtx

@@ -146,7 +146,11 @@ async def test_a_model_cannot_purge_the_project_of_a_waiting_task(_embedder: Non
     not delete it. Purging its project (archive, then DELETE
     /projects/{id}, reachable by an agent token with ``delete:taxonomy`` or
     no scope) hard-deletes every task in it, the waiting one included, and
-    its escalation with it."""
+    its escalation with it.
+
+    theory/Escalate.sym, ``STEP_KEEPS`` for a purge: observed failing on 2026-12-08 with the
+    waiting_guard triggers disabled.
+    """
     o = await _rec_org()
     task_id, _, _ = await _waiting(o)
     async with o.session(REC_PERSON) as s:  # type: ignore[attr-defined]
