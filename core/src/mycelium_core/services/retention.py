@@ -11,10 +11,11 @@ drafted or sent. What was deleted keeps its text for at most
 - a reply, and a conversation, whose chat binding was removed or moved to
   another chat (``unbound_at``, kept by a trigger on ``telegram_links``) go,
   and a reply that goes takes its turns from the conversation (trigger);
-- a reply and a draft of a user whose membership of the workspace ended
-  (``membership_ended_at``, kept by a trigger on ``memberships``): the reply
-  goes with its turns, the draft loses its text. A membership made again
-  before the purge makes them valid again.
+- a reply, and a draft the user asked for on demand, of a user whose
+  membership of the workspace ended (``membership_ended_at``, kept by a
+  trigger on ``memberships``): the reply goes with its turns, the draft
+  loses its text. A membership made again before the purge makes them valid
+  again. A draft the sync queued is the mailbox's and is never marked.
 
 A draft of an email message that goes, an email account that goes, a
 workspace or a user that goes take their rows at once, by cascade.

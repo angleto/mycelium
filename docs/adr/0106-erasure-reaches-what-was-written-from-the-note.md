@@ -312,18 +312,19 @@ text for at most 90 days from the deletion (`deleted_output_retention_days`):
   `telegram_links`, and go 90 days later; a binding restored to the same chat
   clears the mark. A chat bound to another user does not inherit the
   previous user's conversation: it goes at once;
-- a member's replies (with their turns) and drafts in a workspace whose
-  membership ended (`remove_org_member`, the only path that ends one short
-  of deleting the workspace or the user; there is no leaving on one's own)
-  are marked `membership_ended_at` by a trigger on `memberships`, and go 90
-  days later, the reply with its turns, the draft's text alone; a membership
-  made again before then clears the mark. What the member wrote in their
-  other workspaces is untouched. A draft is the member's when its job names
-  them. An email account belongs to the workspace and records no member, so
-  no mailbox is a member's: a draft asked for on demand names the member
-  who asked, and a draft the sync queued names the owner the sync ran as
-  (the earliest owner). Removing that owner, which another owner can do,
-  marks the sync's drafts too.
+- a member's replies (with their turns), and the drafts they asked for, in
+  a workspace whose membership ended (`remove_org_member`, the only path
+  that ends one short of deleting the workspace or the user; there is no
+  leaving on one's own) are marked `membership_ended_at` by a trigger on
+  `memberships`, and go 90 days later, the reply with its turns, the draft's
+  text alone; a membership made again before then clears the mark. What the
+  member wrote in their other workspaces is untouched.
+
+  A draft is the member's only when they asked for it: the job records
+  `on_demand`. An email account belongs to the workspace and records no
+  member, so a draft the sync queued is the mailbox's output, whatever
+  identity the sync ran under (the earliest owner, or whoever started it).
+  It follows the mailbox and the workspace, and no membership marks it.
 
 The worker's webhook loop purges them on every sweep of every workspace
 (`retention.purge_deleted_assistant_outputs`), beside the terminal webhook
@@ -488,9 +489,14 @@ What this does not reach, measured or by construction:
   While valid they stay as long as they are valid, as any valid content does
   (point 11): that is the owner's choice. They go when deleted, after at
   most 90 days, and with the account. A reply or conversation of a chat
-  already bound to nobody at the migration, and a reply or draft of a user
-  no longer a member of its workspace at the migration, counts its 90 days
-  from the migration, since the unlink or the removal was never recorded.
+  already bound to nobody at the migration, and a reply of a user no longer
+  a member of its workspace at the migration, counts its 90 days from the
+  migration, since the unlink or the removal was never recorded. A draft
+  stored before 0065 does not say whether a person asked for it: the sync
+  and an on-demand request record the same `user_id`. Every such draft
+  counts as the mailbox's, the reading that never deletes a valid draft, so
+  one a removed member had asked for stays while its message, account and
+  workspace stay.
   A turn stored before 0065
   names no job: it no longer enters a new turn's context, does not go with
   its workspace, and goes with the chat's conversation, by user, by unlink or

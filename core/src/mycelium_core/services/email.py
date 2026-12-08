@@ -952,7 +952,9 @@ async def enqueue_pending_drafts(
     )
     for mid in rows:
         session.add(
-            EmailResponderJob(org_id=org_id, user_id=user_id, message_id=mid, status="pending")
+            EmailResponderJob(
+                org_id=org_id, user_id=user_id, message_id=mid, status="pending", on_demand=False
+            )
         )
     await session.flush()
     return len(rows)
@@ -977,7 +979,9 @@ async def enqueue_draft(
     ).scalar_one_or_none()
     if existing is not None:
         return existing.id
-    job = EmailResponderJob(org_id=org_id, user_id=actor_id, message_id=msg.id, status="pending")
+    job = EmailResponderJob(
+        org_id=org_id, user_id=actor_id, message_id=msg.id, status="pending", on_demand=True
+    )
     session.add(job)
     await session.flush()
     return job.id

@@ -223,9 +223,14 @@ class EmailResponderJob(UUIDPKMixin, OrgScopedMixin, TimestampMixin, Base):
     )
     status: Mapped[str] = mapped_column(String(16), nullable=False, server_default="pending")
     draft_reply: Mapped[str | None] = mapped_column(Text, nullable=True)
-    # When the membership of ``user_id`` in the job's workspace ended: from
-    # then the draft is deleted content, purged after the retention window
-    # (docs/adr/0106). NULL while they are a member.
+    # Asked for by ``user_id`` (``enqueue_draft``), not queued by the
+    # mailbox's sync. Only such a draft is the member's; a sync draft is the
+    # mailbox's whoever the sync ran as. No default: every insert says which.
+    on_demand: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    # When the membership of ``user_id`` in the job's workspace ended, for an
+    # on-demand draft: from then it is deleted content, purged after the
+    # retention window (docs/adr/0106). NULL while they are a member, and
+    # always NULL for a sync draft.
     membership_ended_at: Mapped[datetime.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )

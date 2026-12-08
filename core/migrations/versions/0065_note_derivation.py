@@ -104,12 +104,20 @@ takes from the conversation the turns of a job that goes, so a workspace
 deleted takes its turns too. The worker purges what is deleted after the
 retention window (docs/adr/0106).
 
+``email_responder_jobs.on_demand``: the draft was asked for by a member
+(``enqueue_draft``), as opposed to queued by the mailbox's sync. A sync
+draft is the mailbox's, whoever the sync ran as; an on-demand draft is the
+member's. Every insert states it (no default). The rows before this
+revision cannot be told apart -- the sync runs as an owner or as whoever
+started it, the same ``user_id`` an on-demand job records -- so they count
+as the mailbox's, the reading that never deletes a valid draft.
+
 ``telegram_assistant_jobs.membership_ended_at`` and
 ``email_responder_jobs.membership_ended_at``: when the membership of the
-job's user in the job's workspace ended, which makes the reply and the
-draft deleted content; a membership made again clears it. A trigger on
-``memberships`` keeps them; the backfill marks the jobs of users who are no
-longer members as ended now.
+job's user in the job's workspace ended, which makes the reply, and an
+on-demand draft, deleted content; a membership made again clears it. A
+trigger on ``memberships`` keeps them; the backfill marks the replies of
+users who are no longer members as ended now.
 
 ``notifications.subject_task_id``: the task a notification's text quotes
 (a coordination offer, claim, decline or handoff), which dispatch does not
@@ -262,6 +270,11 @@ def upgrade() -> None:
         " FOR EACH ROW EXECUTE FUNCTION telegram_binding_changed()"
     )
     op.execute(_JOB_GONE)
+    op.add_column(
+        "email_responder_jobs",
+        sa.Column("on_demand", sa.Boolean(), nullable=False, server_default=sa.false()),
+    )
+    op.alter_column("email_responder_jobs", "on_demand", server_default=None)
     for table in ("telegram_assistant_jobs", "email_responder_jobs"):
         op.add_column(
             table, sa.Column("membership_ended_at", sa.DateTime(timezone=True), nullable=True)
@@ -816,16 +829,14 @@ $$
 """
 
 
-# What a member wrote through the assistant and the email responder in a
-# workspace is theirs there: a membership that ends makes it deleted content,
-# one made again valid again. The jobs of users who are no longer members
-# ended before this revision, at a moment nobody recorded: from now.
+# What a member wrote through the assistant, and the drafts they asked for,
+# in a workspace are theirs there: a membership that ends makes them deleted
+# content, one made again valid again. A sync draft is the mailbox's and
+# follows the mailbox and the workspace, not a member. The replies of users
+# who are no longer members ended before this revision, at a moment nobody
+# recorded: from now. No draft before it is on demand (see on_demand).
 _BACKFILL_MEMBERSHIPS = """
 UPDATE telegram_assistant_jobs j SET membership_ended_at = now()
-WHERE NOT EXISTS (
-  SELECT 1 FROM memberships m WHERE m.org_id = j.org_id AND m.user_id = j.user_id
-);
-UPDATE email_responder_jobs j SET membership_ended_at = now()
 WHERE NOT EXISTS (
   SELECT 1 FROM memberships m WHERE m.org_id = j.org_id AND m.user_id = j.user_id
 );
@@ -841,12 +852,14 @@ BEGIN
     UPDATE telegram_assistant_jobs SET membership_ended_at = now()
      WHERE org_id = OLD.org_id AND user_id = OLD.user_id AND membership_ended_at IS NULL;
     UPDATE email_responder_jobs SET membership_ended_at = now()
-     WHERE org_id = OLD.org_id AND user_id = OLD.user_id AND membership_ended_at IS NULL;
+     WHERE org_id = OLD.org_id AND user_id = OLD.user_id AND on_demand
+       AND membership_ended_at IS NULL;
   ELSE
     UPDATE telegram_assistant_jobs SET membership_ended_at = NULL
      WHERE org_id = NEW.org_id AND user_id = NEW.user_id AND membership_ended_at IS NOT NULL;
     UPDATE email_responder_jobs SET membership_ended_at = NULL
-     WHERE org_id = NEW.org_id AND user_id = NEW.user_id AND membership_ended_at IS NOT NULL;
+     WHERE org_id = NEW.org_id AND user_id = NEW.user_id AND on_demand
+       AND membership_ended_at IS NOT NULL;
   END IF;
   RETURN NULL;
 END;
@@ -863,6 +876,7 @@ def downgrade() -> None:
     for table in ("telegram_assistant_jobs", "email_responder_jobs"):
         op.drop_index(f"ix_{table}_membership_ended_at", table_name=table)
         op.drop_column(table, "membership_ended_at")
+    op.drop_column("email_responder_jobs", "on_demand")
     op.execute(
         "DROP TRIGGER trg_telegram_assistant_jobs_take_their_turns ON telegram_assistant_jobs"
     )

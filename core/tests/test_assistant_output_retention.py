@@ -82,7 +82,9 @@ async def _reply(org: uuid.UUID, user: uuid.UUID, chat: int, words: str) -> uuid
         return job.id
 
 
-async def _draft(org: uuid.UUID, user: uuid.UUID, status: str, words: str) -> uuid.UUID:
+async def _draft(
+    org: uuid.UUID, user: uuid.UUID, status: str, words: str, *, on_demand: bool = True
+) -> uuid.UUID:
     async with tenant_session(str(org), str(user)) as s:
         acc = await email_svc.create_account(
             s,
@@ -104,15 +106,18 @@ async def _draft(org: uuid.UUID, user: uuid.UUID, status: str, words: str) -> uu
         )
         s.add(msg)
         await s.flush()
-        job = EmailResponderJob(
-            org_id=org,
-            user_id=user,
-            message_id=msg.id,
-            status=status,
-            draft_reply=f"draft {words}",
-            finished_at=dt.datetime.now(tz=dt.UTC),
-        )
-        s.add(job)
+        # Queued the way the product queues it: asked for by the user, or by
+        # the mailbox's sync running as the user.
+        if on_demand:
+            await email_svc.enqueue_draft(s, org_id=org, actor_id=user, message_id=msg.id)
+        else:
+            await email_svc.enqueue_pending_drafts(s, org_id=org, user_id=user, account_id=acc.id)
+        job = (
+            await s.execute(select(EmailResponderJob).where(EmailResponderJob.message_id == msg.id))
+        ).scalar_one()
+        job.status = status
+        job.draft_reply = f"draft {words}"
+        job.finished_at = dt.datetime.now(tz=dt.UTC)
         await s.flush()
         return job.id
 
@@ -328,9 +333,11 @@ async def test_a_deleted_user_leaves_nothing_of_theirs(db: sa.Engine) -> None:
 # --- a membership that ends -------------------------------------------------
 
 
-async def _joined(org: uuid.UUID, owner_id: uuid.UUID, member: uuid.UUID) -> None:
+async def _joined(
+    org: uuid.UUID, owner_id: uuid.UUID, member: uuid.UUID, role: Role = Role.member
+) -> None:
     async with tenant_session(str(org), str(owner_id)) as s:
-        s.add(Membership(org_id=org, user_id=member, role=Role.member))
+        s.add(Membership(org_id=org, user_id=member, role=role))
         await s.flush()
 
 
@@ -406,3 +413,25 @@ async def test_a_member_who_joins_again_finds_their_replies_and_drafts_valid(
         _age(db, table, job, "created_at", _OLD)
     await _purge(org, owner_id)
     assert len(_found(db, w)) == 4
+
+
+async def test_the_sync_drafts_stay_with_the_mailbox_when_the_owner_they_name_is_removed(
+    db: sa.Engine,
+) -> None:
+    """The sync queues its drafts as the earliest owner, but they are the
+    mailbox's output. Another owner removing that owner leaves them valid
+    past 90 days; a draft the removed owner asked for on demand goes."""
+    org, first = await _org()
+    _home, second = await _org()
+    await _joined(org, first, second, Role.owner)
+    mailbox, asked = uuid.uuid4().hex, uuid.uuid4().hex
+    sync_job = await _draft(org, first, "drafted", mailbox, on_demand=False)
+    asked_job = await _draft(org, first, "drafted", asked)
+    await _remove(org, second, first)
+    _age_jobs(db, first, _OLD)
+    for job in (sync_job, asked_job):
+        _age(db, "email_responder_jobs", job, "created_at", _OLD)
+        _age(db, "email_responder_jobs", job, "finished_at", _OLD)
+    await _purge(org, second)
+    assert _found(db, mailbox) == ["email_responder_jobs.draft_reply"]
+    assert _found(db, asked) == []
