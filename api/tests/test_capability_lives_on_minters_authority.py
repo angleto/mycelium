@@ -35,6 +35,7 @@ columns this change adds. The control on what does not narrow passed.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from typing import Any
 
@@ -45,6 +46,8 @@ from tests_helpers import seed_ai_assistant_identity
 
 from mycelium_api.main import app
 from mycelium_core.db import admin_session, tenant_session
+from mycelium_core.errors import AuthError
+from mycelium_core.i18n import MessageCode
 from mycelium_core.models.membership import Role
 from mycelium_core.services import agent_tokens as at_svc
 from mycelium_core.services import capability_tokens as cap_svc
@@ -463,3 +466,128 @@ async def test_an_attachment_capability_of_a_deactivated_assistant_opens_nothing
         )
         assert up.status_code == 401, up.text
         assert len((await c.get(f"/tasks/{tid}/attachments", headers=h)).json()) == 1
+
+
+# --- the agent token's own instant ------------------------------------------------
+#
+# Found by the verification of 2026-12-08: the token had no instant of its
+# own and was dated by its ``created_at``, so a revocation cleared or an
+# expiry pushed out by a write revived every grant minted before it
+# (test_verify_capabilities_attacks.test_b_an_unrevoked_minter_does_not_
+# bring_back_its_grants: red on b5f1a42b, green with this change).
+
+
+async def test_a_written_instant_does_not_date_an_agent_token() -> None:
+    org, user, _human = await _workspace()
+    _a, token_id, _b = await _assistant(org, user)
+    read = "SELECT authority_since FROM agent_tokens WHERE id = :t"
+    async with tenant_session(str(org), str(user)) as s:
+        before = (await s.execute(text(read), {"t": token_id})).scalar_one()
+    await _sql(
+        org,
+        user,
+        "UPDATE agent_tokens SET authority_since = '2000-01-01' WHERE id = :t",
+        t=token_id,
+    )
+    async with tenant_session(str(org), str(user)) as s:
+        after = (await s.execute(text(read), {"t": token_id})).scalar_one()
+    assert before is not None
+    assert after == before
+
+
+async def test_pushing_out_an_expiry_that_has_not_passed_keeps_the_grants() -> None:
+    """No lapse, no restart: the control on the expiry clause."""
+    org, user, _human = await _workspace()
+    _a, token_id, _b = await _assistant(org, user)
+    await _sql(
+        org,
+        user,
+        "UPDATE agent_tokens SET expires_at = now() + interval '1 hour' WHERE id = :t",
+        t=token_id,
+    )
+    cap = await _grant(org, user, token_id)
+    await _sql(
+        org,
+        user,
+        "UPDATE agent_tokens SET expires_at = now() + interval '1 day' WHERE id = :t",
+        t=token_id,
+    )
+    assert await _usable(cap)
+
+
+# --- the mint ---------------------------------------------------------------------
+#
+# Found by the verification of 2026-12-08: the mint's own transaction did
+# not ask whether its minter was live, only the bearer's authentication did,
+# earlier. A grant could be written while its assistant was off, and one
+# written while a reactivation was open outlived it, the reactivation being
+# dated by the start of its transaction
+# (test_verify_capabilities_attacks.test_c_a_mint_requires_its_minter_live_
+# in_its_own_transaction: red on b5f1a42b, green with this change).
+#
+# Each test below observed failing on 2026-12-08 with one piece taken out:
+# the check (the verifier's test), the SQLSTATE mapping (the refusal was a
+# raw database error), and each of the four FOR SHARE locks (the mint did
+# not wait, and its parametrised case failed; without the assistant's, the
+# reactivation case failed too, the mint refused instead of waiting). The
+# same for the token's instant above: the unrevoke clause, the expiry
+# clause, dating by created_at (the verifier's test), a written instant
+# honoured, and a restart on any expiry change (the control).
+
+
+async def test_a_mint_by_a_minter_that_is_off_is_the_credentials_refusal() -> None:
+    org, user, _human = await _workspace()
+    assistant, token_id, _b = await _assistant(org, user)
+    await _sql(org, user, "UPDATE ai_assistants SET is_active = false WHERE id = :a", a=assistant)
+    with pytest.raises(AuthError) as refused:
+        await _grant(org, user, token_id)
+    assert refused.value.code == MessageCode.AUTH_TOKEN_INVALID
+
+
+_IN_FLIGHT = {
+    "assistant": "UPDATE ai_assistants SET is_active = false WHERE id = :assistant",
+    "token": "UPDATE agent_tokens SET revoked_at = now() WHERE id = :token",
+    "person": "UPDATE users SET is_active = false WHERE id = :user",
+    "membership": "UPDATE memberships SET role = 'guest' WHERE user_id = :user",
+}
+
+
+@pytest.mark.parametrize("source", sorted(_IN_FLIGHT))
+async def test_a_mint_waits_for_a_lapse_in_flight_and_is_refused_by_it(source: str) -> None:
+    """The lapse is written and not committed when the mint starts: the mint
+    waits for it on the row it locks, then judges the committed lapse.
+    Without the lock it judged the version about to be replaced, and handed
+    out a grant dead on arrival."""
+    org, owner, _human = await _workspace()
+    member = await _second_member(org)
+    assistant, token_id, _b = await _assistant(org, member)
+    async with tenant_session(str(org), str(owner)) as lapse:
+        await lapse.execute(
+            text(_IN_FLIGHT[source]),
+            {"assistant": assistant, "token": token_id, "user": member},
+        )
+        mint = asyncio.create_task(_grant(org, member, token_id))
+        await asyncio.sleep(0.5)
+        waited = not mint.done()
+    with pytest.raises(AuthError):
+        await mint
+    assert waited, "the mint did not wait for the lapse in flight"
+
+
+async def test_a_mint_waits_for_a_reactivation_in_flight_and_lives_after_it() -> None:
+    """The other direction of the same lock: the reactivation is written and
+    not committed when the mint starts. The mint waits, sees the assistant
+    live since an instant before its own, and its grant works."""
+    org, user, _human = await _workspace()
+    assistant, token_id, _b = await _assistant(org, user)
+    await _sql(org, user, "UPDATE ai_assistants SET is_active = false WHERE id = :a", a=assistant)
+    async with tenant_session(str(org), str(user)) as reactivation:
+        await reactivation.execute(
+            text("UPDATE ai_assistants SET is_active = true WHERE id = :a"), {"a": assistant}
+        )
+        mint = asyncio.create_task(_grant(org, user, token_id))
+        await asyncio.sleep(0.5)
+        waited = not mint.done()
+    cap = await mint
+    assert waited, "the mint did not wait for the reactivation in flight"
+    assert await _usable(cap)

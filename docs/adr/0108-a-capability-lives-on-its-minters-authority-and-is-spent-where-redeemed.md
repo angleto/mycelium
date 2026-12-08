@@ -8,8 +8,8 @@ spend before the work that [ADR-0087](0087-an-upload-capability-streams-and-is-s
 
 This record decides that a capability is honoured only while the authority
 that minted it has been live without a break since the mint, read when the
-capability is used, and that the database decides it in one function every
-redemption goes through; and that a single-use capability is spent by the
+capability is minted and when it is used, and that the database decides it
+in one function every mint and every redemption goes through; and that a single-use capability is spent by the
 redemption itself, before the work and in its transaction, by a statement
 that raises when it spends nothing.
 
@@ -54,19 +54,23 @@ streaming route (ADR-0087) and the text downloads checked the answer.
    redemption authenticates, calls it. There is no second copy: the Python
    `minter_authority` is gone, and the route gate takes the minter's scope
    from what authentication returns.
-2. **Live, and since when.** `users`, `ai_assistants` and `memberships`
-   carry `authority_since`, the instant since which that source has been
-   live, NULL while it is not: a person or an assistant while `is_active`,
-   a membership while its role is above `guest`, the floor a mint asks. A
-   trigger before every insert and update derives it from the row and
-   overwrites whatever a statement writes; a CHECK ties NULL to the flag.
-   The instant restarts when the source comes back (reactivated, promoted
-   from guest), when a membership or an assistant moves to another person
-   or workspace, and when an assistant loses a scope key.
+2. **Live, and since when.** `users`, `ai_assistants`, `memberships` and
+   `agent_tokens` carry `authority_since`, the instant since which that
+   source has been live, NULL while it is not: a person or an assistant
+   while `is_active`, a membership while its role is above `guest`, the
+   floor a mint asks, an agent token while it is not revoked. A trigger
+   before every insert and update derives it from the row and overwrites
+   whatever a statement writes; a CHECK ties NULL to the flag. The instant
+   restarts when the source comes back (reactivated, promoted from guest,
+   unrevoked, an expiry pushed out after it had passed), when a membership,
+   an assistant or a token moves to another person or workspace, when an
+   assistant loses a scope key, and when a token's scope, assistant or
+   tenancy changes.
 3. **One function decides whether an agent credential authorises
    anything.** `agent_token_authority_since`: unrevoked, unexpired, its
-   person active, its assistant (if bound) active. The bearer's
-   authentication asks it, and so does a capability for its minter.
+   person active, its assistant (if bound) active, and since when all of
+   that has held. The bearer's authentication asks it, and so does a
+   capability for its minter.
 4. **Reactivation does not bring old grants back.** The reactivated
    source's instant is later than every grant made before the lapse. A
    grant lives at most an hour, whoever reactivates cannot know which
@@ -81,12 +85,27 @@ streaming route (ADR-0087) and the text downloads checked the answer.
    about.
 6. **A deleted minter is a dead minter.** `capability_tokens.minted_by_agent`
    records that an agent credential minted the grant; the id beside it can
-   be emptied, the fact cannot. A CHECK says an id implies the flag.
-7. **Refused as invalid.** A grant whose authority lapsed does not
+   be emptied, the fact cannot. A CHECK says an id implies the flag. The
+   migration fills the flag from the id, and, for a grant whose minter was
+   deleted before it (the id already emptied), from the mint's audit
+   record, whose actor subject is the minting agent token.
+7. **The mint needs the authority live, in its own transaction.** A
+   trigger before every insert into `capability_tokens` refuses a row for
+   which `capability_usable` does not hold, after taking FOR SHARE on the
+   rows it reads: the person, the membership, the minter's assistant and
+   its token. The bearer's authentication, in an earlier transaction, is
+   not enough: a grant could be written while its assistant was off, and a
+   reactivation dated by the start of its transaction would then precede
+   it, so the grant outlived the inactivity it was minted in (verification
+   of 2026-12-08). The locks make a change of that authority still in
+   flight finish first: the mint judges what it committed. The refusal is
+   401 `auth.token_invalid`, the answer the minting credential gets at its
+   next authentication.
+8. **Refused as invalid.** A grant whose authority lapsed does not
    authenticate: 401 `capability_token.invalid`, the answer its minter's
    own bearer gets, where a revoked minter used to be refused by the route
    gate with 403.
-8. **Spent by the redemption, before the work, in its transaction.** The
+9. **Spent by the redemption, before the work, in its transaction.** The
    dependency that authenticates a single-use capability spends it
    (`capability_tokens.spend`) in the session the route then works in, so
    the spend and the effect commit together or not at all: an error
@@ -94,7 +113,7 @@ streaming route (ADR-0087) and the text downloads checked the answer.
    the row is written) rolls the spend back and the retry finds the token
    valid. No route spends anything, so no route can forget to, or ignore
    that it failed.
-9. **A spend that spends nothing raises.** `spend` returns nothing; it
+10. **A spend that spends nothing raises.** `spend` returns nothing; it
    raises `capability_token.invalid`. The database decides: one UPDATE
    conditioned on `capability_usable` of the row, RETURNING the row it
    spent. A row another transaction holds is skipped rather than waited on,
@@ -105,7 +124,10 @@ streaming route (ADR-0087) and the text downloads checked the answer.
 
 - Deactivating, deleting or narrowing an assistant, revoking or expiring
   its token, deactivating a person, removing them from the workspace or
-  making them a guest takes down every grant they made, on the next use.
+  making them a guest takes down every grant they made, on the next use;
+  undoing any of these, by any write, brings none of them back.
+- No grant is written while its authority is off. A mint concurrent with a
+  change to that authority waits for the change to commit.
 - Every kind of capability follows the rule, because there is one
   authenticator; a kind with its own would not.
 - An unrelated edit (a label, a key added, a promotion, a person's profile)
@@ -129,6 +151,11 @@ streaming route (ADR-0087) and the text downloads checked the answer.
   authenticator answering one question differently.
 - **ON DELETE CASCADE from the agent token to its grants**: the grant would
   vanish from the record; the flag keeps it and refuses it.
+- **Check at the mint without the locks**: the check alone already refuses
+  a mint while the authority is off in every committed view, but a mint
+  racing a deactivation still in flight would be judged on the version
+  about to be replaced, and hand out a grant dead on arrival. With the
+  locks the answer the mint gives is the one the authority will have.
 - **Check the boolean in each route and roll back**: one call site per route, each
   a place to forget it again, and the write would still run before the
   spend was known to fail.
@@ -138,20 +165,26 @@ streaming route (ADR-0087) and the text downloads checked the answer.
 
 ## Limits
 
-- An agent credential's authority is read at the use. A use already in its
-  transaction when the authority lapses completes: a streamed upload
-  claimed before a deactivation lands after it.
-- Instants are the database's `now()`, the start of each transaction. A mint
-  in a transaction that started before a reactivation and committed after
-  it would be dated before the reactivation; the mint itself needs the
-  authority live, so the window is a transaction that both mints and
-  overlaps a deactivate-reactivate pair.
-- The application's role may still rewrite the identity columns of
-  `agent_tokens` (its person, its assistant): `agent_token_authority_since`
-  dates the token by its `created_at`, not by such a rewrite. No surface does
-  it.
-- Whoever runs SQL as the application's role can mint a capability, or
-  clear `consumed_at`, so nothing here holds against such a caller; it
-  holds against every path of the server.
+- An agent credential's authority is read at the mint and at the use. A use
+  already in its transaction when the authority lapses completes: a
+  streamed upload claimed before a deactivation lands after it.
+- Instants are the database's `now()`, the start of each transaction. A
+  mint whose transaction started before a reactivation and that runs after
+  it is dated before the reactivation, and is refused by its own check: a
+  long transaction can be refused a mint it would have been granted in a
+  fresh one. Refused, never admitted.
+- The mint holds FOR SHARE on its person, membership, assistant and token
+  until its transaction commits: an update of those rows (a deactivation, a
+  role change, the token's `last_used_at`, written at most once a minute)
+  waits for the transaction that minted, which on MCP is the tool call's.
+- The trigger only refuses a mint; it does not decide what the mint grants.
+  Whoever runs SQL as the application's role can still clear `consumed_at`,
+  or mint for a live authority a capability no route would have minted, so
+  this holds against every path of the server and not against such a
+  caller.
+- A grant minted before migration 0067 by an agent token deleted before it,
+  whose mint record in the audit log does not name that token as its actor
+  subject, is read as a person's grant. It lives at most an hour after the
+  deploy.
 - A second use refused while the first is in flight is not retried by the
   server: if the first fails, the caller retries with the same token.

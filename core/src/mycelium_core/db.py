@@ -33,7 +33,7 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.util import await_only
 
 from mycelium_core.config import get_settings
-from mycelium_core.errors import ConflictError, ForbiddenError
+from mycelium_core.errors import AuthError, ConflictError, ForbiddenError
 from mycelium_core.i18n import MessageCode
 
 if TYPE_CHECKING:  # import-time cost + no runtime need: typing only
@@ -281,6 +281,11 @@ _ROUND_NEEDS_PERSON = "round_needs_person"
 # the round the service read before the decision was written (migration
 # 0063): a reopen committed in between.
 _DECISION_ROUND_SQLSTATE = "MW002"
+# What the trigger on ``capability_tokens`` raises when the authority minting
+# a capability is not live at the mint (migration 0067,
+# ``capability_tokens_born_usable``): the minting credential is refused as
+# it would be at its next authentication.
+_MINT_WITHOUT_AUTHORITY_SQLSTATE = "MW003"
 
 
 def _refusal_from_trigger(context: Any) -> None:
@@ -288,11 +293,14 @@ def _refusal_from_trigger(context: Any) -> None:
     waiting task becomes the refusal the services give for it
     (``task.escalated``, 409), whatever door reached the database, and its
     refusal of a decision whose task was reopened meanwhile becomes
-    ``task.decision_round_changed`` (409). Raising
+    ``task.decision_round_changed`` (409), and its refusal of a capability
+    whose minter is not live becomes ``auth.token_invalid`` (401). Raising
     from this hook replaces the driver error; any other error is left as it
     was."""
     seen: BaseException | None = context.original_exception
     while seen is not None:
+        if getattr(seen, "sqlstate", None) == _MINT_WITHOUT_AUTHORITY_SQLSTATE:
+            raise AuthError(MessageCode.AUTH_TOKEN_INVALID)
         if getattr(seen, "sqlstate", None) == _DECISION_ROUND_SQLSTATE:
             raise ConflictError(MessageCode.PERSON_DECISION_ROUND_CHANGED)
         if getattr(seen, "sqlstate", None) == _WAITING_SQLSTATE:

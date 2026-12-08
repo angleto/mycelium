@@ -15,20 +15,22 @@ refused with 401, the capabilities it had minted still writing.
 
 What this migration makes true, in the database and nowhere else:
 
-``authority_since`` on ``users``, ``ai_assistants`` and ``memberships``
+``authority_since`` on ``users``, ``ai_assistants``, ``memberships`` and ``agent_tokens``
     The instant since which that source of authority has been live without
     a break, NULL while it is not. Kept by a trigger before every insert
     and update, which reads no session setting and overwrites any value a
     statement writes, so it is derived from the row and never set: a user
     or an assistant is live while ``is_active``, a membership while its
-    role is above ``guest`` (the floor ``capability_tokens.mint`` asks).
-    The instant restarts when the source comes back (reactivated,
-    promoted from guest), when a membership is moved to another person or
-    workspace, and when an assistant LOSES a scope key: a grant minted
-    under the wider scope does not outlive the narrowing. A CHECK ties
-    NULL to the flag, so the two cannot disagree. Backfilled with
-    ``created_at``, which is when every live row became live as far as the
-    database can tell.
+    role is above ``guest`` (the floor ``capability_tokens.mint`` asks),
+    an agent token while it is not revoked. The instant restarts when the
+    source comes back (reactivated, promoted from guest, unrevoked, an
+    expiry pushed out after it had passed), when a membership or a token
+    is moved to another person or workspace, and when an assistant LOSES a
+    scope key: a grant minted under the wider scope does not outlive the
+    narrowing. A CHECK ties NULL to the flag, so the two cannot disagree
+    (an agent token's expiry is a matter of the clock, so it is read at the
+    use and not tied). Backfilled with ``created_at``, which is when every
+    live row became live as far as the database can tell.
 
 ``agent_token_authority_since(token)``
     The one place that decides whether an agent credential authorises
@@ -50,14 +52,28 @@ What this migration makes true, in the database and nowhere else:
     Takes the ROW, not an id, so a conditional UPDATE re-checking a row a
     concurrent transaction changed evaluates the new version of it.
     ``authenticate_capability_token`` calls it; so does the redemption's
-    spend (``capability_tokens.spend``).
+    spend (``capability_tokens.spend``); so does the mint.
+
+``capability_tokens_born_usable``
+    Before every insert into ``capability_tokens``: the row is refused
+    (SQLSTATE MW003) unless ``capability_usable`` holds for it, read after
+    taking FOR SHARE on the person, the membership, the minter's assistant
+    and the minter's token. Without it the mint asked nothing: only the
+    bearer's authentication did, in an earlier transaction, so a grant
+    could be written while its assistant was off, and since a
+    reactivation's instant is the START of its transaction, a grant
+    written while that reactivation was still open outlived it (verified
+    2026-12-08). With it a grant is never written while its authority is
+    off, and a change to that authority in flight is waited for.
 
 ``capability_tokens.minted_by_agent``
     Whether an agent credential minted the grant. The id beside it is a
     reference and is emptied when the token row goes (SET NULL, kept so
     the grant stays on record); this flag is the fact, so a grant whose
     minter is gone is refused instead of read as a person's. A CHECK says
-    an id implies the flag.
+    an id implies the flag. Backfilled from the id, and for a grant whose
+    minter was deleted before this revision from the mint's audit record
+    (see ``_MINTED_BY_A_DELETED_AGENT``).
 
 ``authenticate_capability_token``
     Returns, besides the principal, whether an agent minted the grant and
@@ -152,6 +168,37 @@ END
 $fn$
 """
 
+_AGENT_TOKENS_SINCE = """
+CREATE FUNCTION public.agent_tokens_authority_since() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'public', 'pg_temp'
+    AS $fn$
+BEGIN
+  IF NEW.revoked_at IS NOT NULL THEN
+    NEW.authority_since := NULL;
+  ELSIF TG_OP = 'INSERT'
+        OR OLD.revoked_at IS NOT NULL
+        -- An expiry pushed out after it had passed: the credential was dead
+        -- in between, so what it minted before stays dead. Pushing out an
+        -- expiry that has not passed yet is no lapse and keeps the instant.
+        OR (OLD.expires_at IS NOT NULL AND OLD.expires_at <= now()
+            AND NEW.expires_at IS DISTINCT FROM OLD.expires_at)
+        -- A different person, workspace, assistant, scope or tenancy is a
+        -- different authority, whatever the row's id.
+        OR NEW.user_id IS DISTINCT FROM OLD.user_id
+        OR NEW.org_id IS DISTINCT FROM OLD.org_id
+        OR NEW.assistant_id IS DISTINCT FROM OLD.assistant_id
+        OR NEW.scope IS DISTINCT FROM OLD.scope
+        OR NEW.workspace_binding IS DISTINCT FROM OLD.workspace_binding THEN
+    NEW.authority_since := now();
+  ELSE
+    NEW.authority_since := OLD.authority_since;
+  END IF;
+  RETURN NEW;
+END
+$fn$
+"""
+
 _CREDENTIAL_SINCE = """
 CREATE FUNCTION public.agent_token_authority_since(p_token uuid) RETURNS timestamptz
     LANGUAGE plpgsql SECURITY DEFINER
@@ -159,7 +206,7 @@ CREATE FUNCTION public.agent_token_authority_since(p_token uuid) RETURNS timesta
     AS $fn$
 DECLARE
   v_found boolean := false;
-  v_created timestamptz;
+  v_token_since timestamptz;
   v_revoked timestamptz;
   v_expires timestamptz;
   v_bound boolean;
@@ -169,15 +216,16 @@ BEGIN
   -- agent_tokens and ai_assistants are under row-level security without
   -- FORCE, and users under none, so their owner reads them whatever
   -- workspace the caller's session is in.
-  SELECT true, t.created_at, t.revoked_at, t.expires_at, t.assistant_id IS NOT NULL,
+  SELECT true, t.authority_since, t.revoked_at, t.expires_at, t.assistant_id IS NOT NULL,
          u.authority_since, a.authority_since
-    INTO v_found, v_created, v_revoked, v_expires, v_bound, v_user_since, v_assistant_since
+    INTO v_found, v_token_since, v_revoked, v_expires, v_bound, v_user_since, v_assistant_since
     FROM agent_tokens t
     JOIN users u ON u.id = t.user_id
     LEFT JOIN ai_assistants a ON a.id = t.assistant_id
    WHERE t.id = p_token;
   IF v_found IS NOT TRUE
      OR v_revoked IS NOT NULL
+     OR v_token_since IS NULL
      OR (v_expires IS NOT NULL AND v_expires <= now())
      OR v_user_since IS NULL
      OR (v_bound AND v_assistant_since IS NULL) THEN
@@ -185,7 +233,7 @@ BEGIN
   END IF;
   -- greatest() skips NULLs, which is why every NULL that means "not live"
   -- was refused above and only an unbound token's assistant reaches here.
-  RETURN greatest(v_created, v_user_since, v_assistant_since);
+  RETURN greatest(v_token_since, v_user_since, v_assistant_since);
 END
 $fn$
 """
@@ -244,6 +292,49 @@ BEGIN
     END IF;
   END IF;
   RETURN true;
+END
+$fn$
+"""
+
+# What ``db._refusal_from_trigger`` turns into the refusal of the minting
+# credential (auth.token_invalid, 401).
+_BORN_USABLE = """
+CREATE FUNCTION public.capability_tokens_born_usable() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $fn$
+DECLARE
+  v_assistant uuid;
+  v_prev_org text := current_setting('app.current_org', true);
+BEGIN
+  -- Every row capability_usable reads about the authority is held FOR SHARE
+  -- until the mint commits, so a change to it that is in flight (a
+  -- reactivation, a deactivation, a revocation, a demotion) is serialised
+  -- with the mint: the mint waits for it and then judges the version it
+  -- committed, instead of the one before it. One order for every mint:
+  -- person, membership, assistant, credential.
+  PERFORM 1 FROM users u WHERE u.id = NEW.user_id FOR SHARE;
+  -- memberships is under FORCED row-level security: read it as the
+  -- workspace it belongs to, then put the caller's setting back.
+  PERFORM set_config('app.current_org', NEW.org_id::text, true);
+  PERFORM 1 FROM memberships m
+    WHERE m.org_id = NEW.org_id AND m.user_id = NEW.user_id FOR SHARE;
+  PERFORM set_config('app.current_org', coalesce(v_prev_org, ''), true);
+  IF NEW.minted_by_agent_token_id IS NOT NULL THEN
+    SELECT t.assistant_id INTO v_assistant
+      FROM agent_tokens t WHERE t.id = NEW.minted_by_agent_token_id;
+    IF v_assistant IS NOT NULL THEN
+      PERFORM 1 FROM ai_assistants a WHERE a.id = v_assistant FOR SHARE;
+    END IF;
+    PERFORM 1 FROM agent_tokens t WHERE t.id = NEW.minted_by_agent_token_id FOR SHARE;
+  END IF;
+  -- The same rule as at every use, read after the locks: a grant the
+  -- authority could not honour now is never written, so no grant exists
+  -- that was minted while its minter was off.
+  IF NOT capability_usable(NEW) THEN
+    RAISE EXCEPTION 'capability_minted_without_live_authority' USING ERRCODE = 'MW003';
+  END IF;
+  RETURN NEW;
 END
 $fn$
 """
@@ -514,12 +605,43 @@ CREATE OR REPLACE FUNCTION public.authenticate_agent_token(
     $fn$;
 """
 
+# Grants an agent credential minted before this revision, whose credential
+# was deleted before it too (an assistant deleted cascades to its tokens):
+# the reference was emptied by SET NULL and nothing on the row says an
+# agent made them, so the flag above would read them as a person's. The
+# mint's audit record still says who: ``capability_tokens.mint`` writes one
+# in the minting session, whose actor subject is the agent token on both
+# doors an agent mints through (``human_api`` on REST, ``mcp_token`` on
+# MCP) and NULL for a person's own session. A subject that is no agent
+# token any more is the deleted minter. Excluded: a subject that is a
+# capability (the redemption door publishes the capability's id as
+# ``mcp_token``; no redemption mints, the exclusion keeps it that way).
+# What it does not catch: a grant with no mint record (the record is
+# append-only, so only one written before the mint was audited), which
+# stays a person's grant and lives at most an hour after the deploy.
+_MINTED_BY_A_DELETED_AGENT = """
+UPDATE capability_tokens c SET minted_by_agent = true
+ WHERE c.minted_by_agent_token_id IS NULL
+   AND NOT c.minted_by_agent
+   AND EXISTS (
+     SELECT 1 FROM activity_log l
+      WHERE l.org_id = c.org_id
+        AND l.entity = 'capability_token'
+        AND l.entity_id = c.id
+        AND l.action = 'mint'
+        AND l.actor_kind IN ('human_api', 'mcp_token')
+        AND l.actor_subject_id IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM agent_tokens t WHERE t.id = l.actor_subject_id)
+        AND NOT EXISTS (SELECT 1 FROM capability_tokens k WHERE k.id = l.actor_subject_id))
+"""
+
 # (table, the column the trigger function reads to decide liveness,
 #  the CHECK that ties authority_since to it, trigger function, its body)
 _SOURCES: tuple[tuple[str, str, str, str], ...] = (
     ("users", "is_active", "users_authority_since", _USERS_SINCE),
     ("ai_assistants", "is_active", "ai_assistants_authority_since", _ASSISTANTS_SINCE),
     ("memberships", "role <> 'guest'", "memberships_authority_since", _MEMBERSHIPS_SINCE),
+    ("agent_tokens", "revoked_at IS NULL", "agent_tokens_authority_since", _AGENT_TOKENS_SINCE),
 )
 
 
@@ -549,6 +671,7 @@ def upgrade() -> None:
         "UPDATE capability_tokens SET minted_by_agent = true "
         "WHERE minted_by_agent_token_id IS NOT NULL"
     )
+    op.execute(_MINTED_BY_A_DELETED_AGENT)
     op.create_check_constraint(
         op.f("ck_capability_tokens_minter_id_implies_agent"),
         "capability_tokens",
@@ -558,6 +681,11 @@ def upgrade() -> None:
     op.execute(_CREDENTIAL_SINCE)
     op.execute(_MEMBER_SINCE)
     op.execute(_USABLE)
+    op.execute(_BORN_USABLE)
+    op.execute(
+        "CREATE TRIGGER trg_capability_tokens_born_usable BEFORE INSERT ON capability_tokens "
+        "FOR EACH ROW EXECUTE FUNCTION capability_tokens_born_usable()"
+    )
     op.execute(_AUTH_AGENT)
     op.execute(f"DROP FUNCTION {_AUTH_CAP_SIG}")
     op.execute(_AUTH_CAP)
@@ -566,6 +694,7 @@ def upgrade() -> None:
         "public.capability_usable(public.capability_tokens)",
         "public.agent_token_authority_since(uuid)",
         "public.member_authority_since(uuid, uuid)",
+        "public.capability_tokens_born_usable()",
     ):
         op.execute(f"REVOKE ALL ON FUNCTION {sig} FROM PUBLIC")
     # The app calls these two directly: the authenticator, and the predicate
@@ -585,6 +714,8 @@ def downgrade() -> None:
     op.execute(f"REVOKE ALL ON FUNCTION {_AUTH_CAP_SIG} FROM PUBLIC")
     op.execute(f"GRANT EXECUTE ON FUNCTION {_AUTH_CAP_SIG} TO mycelium_app")
     op.execute(_AUTH_AGENT_0041)
+    op.execute("DROP TRIGGER trg_capability_tokens_born_usable ON capability_tokens")
+    op.execute("DROP FUNCTION public.capability_tokens_born_usable()")
     op.execute("DROP FUNCTION public.capability_usable(public.capability_tokens)")
     op.execute("DROP FUNCTION public.member_authority_since(uuid, uuid)")
     op.execute("DROP FUNCTION public.agent_token_authority_since(uuid)")

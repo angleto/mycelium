@@ -805,7 +805,7 @@ async def part_body_write_ctx(
     x_admin_mode: Annotated[str | None, Header()] = None,
 ) -> AsyncIterator[TenantCtx]:
     """Note-part body stream: bearer OR a single-use ``note_part_body:write``
-    capability scoped to this ``part_id`` (consumed on success)."""
+    capability scoped to this ``part_id`` (spent by its redemption, with the work)."""
     async with _capability_or_bearer(
         token,
         expected_actions=(capability_tokens.ACTION_NOTE_PART_BODY_WRITE,),
@@ -854,8 +854,9 @@ async def attachment_read_ctx(
 
 # Exact-resource-scoped block deps. Each accepts a normal bearer OR a
 # mycelium_cap_ token whose action+resource match the route. All are
-# single-use: read is consumed by the download that serves it
-# (textstream.text_block_download), write/patch after the write commits.
+# single-use, and every one is spent by ``_capability_or_bearer`` before the
+# route runs, in the transaction the route works in: read, write and patch
+# alike, so the spend commits with the work or not at all.
 # The attachment-write deps key on the parent note/task in the path --
 # itself the scoped resource -- so they need no extra row read.
 
@@ -980,7 +981,7 @@ async def part_body_patch_ctx(
     x_admin_mode: Annotated[str | None, Header()] = None,
 ) -> AsyncIterator[TenantCtx]:
     """Note-part body patch: bearer OR a single-use ``note_part_body:patch``
-    capability scoped to this part (consumed on success)."""
+    capability scoped to this part (spent by its redemption, with the work)."""
     async with _capability_or_bearer(
         token,
         expected_actions=(capability_tokens.ACTION_NOTE_PART_BODY_PATCH,),
@@ -1053,8 +1054,8 @@ async def task_description_patch_ctx(
     x_admin_mode: Annotated[str | None, Header()] = None,
 ) -> AsyncIterator[TenantCtx]:
     """Task description patch: bearer OR a single-use
-    ``task_description:patch`` capability scoped to this task (consumed on
-    success)."""
+    ``task_description:patch`` capability scoped to this task (spent by its
+    redemption, with the work)."""
     async with _capability_or_bearer(
         token,
         expected_actions=(capability_tokens.ACTION_TASK_DESCRIPTION_PATCH,),
@@ -1127,8 +1128,8 @@ async def annotation_body_patch_ctx(
     x_admin_mode: Annotated[str | None, Header()] = None,
 ) -> AsyncIterator[TenantCtx]:
     """Comment/annotation body patch: bearer OR a single-use
-    ``annotation_body:patch`` capability scoped to this annotation (consumed
-    on success)."""
+    ``annotation_body:patch`` capability scoped to this annotation (spent by
+    its redemption, with the work)."""
     async with _capability_or_bearer(
         token,
         expected_actions=(capability_tokens.ACTION_ANNOTATION_BODY_PATCH,),
