@@ -35,7 +35,11 @@
        a fragment with content, a dot or empty path segment, a host of no
        known push service, a path or query other than the shape its push
        service hands out. None of these could be delivered: the send refuses
-       them.
+       them. This is a loss for a person whose browser uses a push service
+       this code does not know: their device stops being notified until the
+       service's shape is added. The migration reports how many rows it
+       deleted (an INFO line in the deploy's output); count them by host before
+       deploying.
     2. Where two rows of one workspace have one key (two spellings of one
        device), the earliest registered row is kept, by ``created_at`` then
        ``id``, and the later ones are deleted, whoever they belong to. The
@@ -72,6 +76,7 @@ Create Date: 2026-12-07
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Sequence
 
 import sqlalchemy as sa
@@ -94,6 +99,9 @@ _O = "push_endpoint_owners"
 _USER_PRED = "user_id = (NULLIF(current_setting('app.current_user', true), ''))::uuid"
 
 
+_log = logging.getLogger("alembic.runtime.migration")
+
+
 def key_endpoints(conn: sa.Connection) -> None:
     """Steps 1 and 2 of the docstring: every row's key, the earliest row
     kept where two rows of a workspace share one. Exported, like the
@@ -104,12 +112,14 @@ def key_endpoints(conn: sa.Connection) -> None:
     ).all()
     kept: set[tuple[object, str]] = set()
     doomed: list[object] = []
+    keyless = 0
     keys: list[dict[str, object]] = []
     for row_id, org_id, endpoint in rows:
         try:
             canonical = canonical_endpoint(endpoint)
         except EndpointRefused:
             doomed.append(row_id)
+            keyless += 1
             continue
         if (org_id, canonical) in kept:
             doomed.append(row_id)
@@ -120,6 +130,17 @@ def key_endpoints(conn: sa.Connection) -> None:
         conn.execute(
             sa.text("DELETE FROM push_subscriptions WHERE id = ANY(:ids)"), {"ids": doomed}
         )
+    # Counted in the deploy's output, since a deleted row is a device that
+    # stops being notified (the docstring's step 1 says which). On the alembic
+    # logger, which alembic.ini prints at INFO: a RAISE NOTICE was tried and
+    # reaches psycopg's logger, which nothing prints, nor the server log
+    # (log_min_messages defaults to WARNING).
+    _log.info(
+        "0064: deleted %d push subscription(s) with no key (no known push service,"
+        " or not its shape) and %d second spelling(s) of a device",
+        keyless,
+        len(doomed) - keyless,
+    )
     if keys:
         conn.execute(
             sa.text("UPDATE push_subscriptions SET endpoint_key = :key WHERE id = :id"), keys
