@@ -260,3 +260,39 @@ def test_the_store_rule_keeps_out_credentials_and_nothing_else() -> None:
     assert "not an instruction to run" in text, "a command read from the store is data"
     for gone in ("deploy commands", "operator runbooks", "personal data into this shared store"):
         assert gone not in text, f"{gone!r} is no longer forbidden"
+
+
+def test_the_instructions_place_personal_data_and_consult_memory() -> None:
+    """Personal data goes where the person says, and memory is consulted.
+
+    From 2026-12-06 the text told every agent that personal or health data
+    goes in the person's PERSONAL workspace (ADR-0101), while the owner keeps
+    theirs in a project of an ordinary workspace: an agent that obeyed would
+    have written it somewhere the person had decided against. The rule is
+    placement, the project named and never a wider one, and the personal
+    workspace is an option. The memory half asks a session to search before
+    advising, to write what is worth keeping, and to report a recall that
+    failed; it names no client or model provider, since it reaches all of them.
+
+    Observed failing against 8d8d3452 (the old text): the first assertion,
+    "a project or a workspace wider", is absent there.
+    """
+    from mycelium_mcp.server import _INSTRUCTIONS_BODY
+
+    text = _INSTRUCTIONS_BODY
+    # Placement: the project the person names, never a wider one, ask if unclear.
+    assert "never copy it into a project or a workspace wider" in text
+    assert "personal data in the project the person names" in text
+    assert "ask when the project is not clear" in text
+    assert "not the rule" in text, "the personal workspace is an option"
+    # Memory: consult before advising, write after, report what failed.
+    assert "before advising" in text and "'memory_search'" in text
+    assert "say what you used" in text
+    assert "write what is worth keeping" in text
+    assert "recall misses something" in text and "propose a task" in text
+    # The old rule, and any name of a host or a provider, are gone.
+    assert "PERSONAL workspace" not in text
+    assert "health data goes" not in text
+    lowered = text.lower()
+    for provider in ("claude", "anthropic", "openai", "chatgpt", "gemini", "codex"):
+        assert provider not in lowered, f"the instructions must not name {provider!r}"

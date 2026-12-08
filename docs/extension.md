@@ -112,7 +112,7 @@ What that widens is the reach of the secret, and nothing else:
   leave stops being reachable, and the panel drops it on its next refresh.
 - A workspace marked **personal** is never reachable, and is not listed:
   personal data is reached only by a credential minted in that workspace
-  ([ADR-0101](adr/0101-personal-data-lives-in-a-personal-workspace.md)). The
+  ([ADR-0101](adr/0101-a-workspace-can-be-marked-personal.md)). The
   panel cannot be connected from a personal workspace for the same reason.
 
 The extension asks `GET /agent/workspaces` — which is what a credential may

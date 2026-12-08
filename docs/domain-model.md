@@ -8,9 +8,11 @@ Conceptual entities. The physical schema is in
   Personal-first: a workspace is auto-provisioned at signup; a user may
   belong to several and switches in-app without re-auth. The owner can
   mark a workspace **personal** (`personal_owner_id`): then its owner is
-  its only member, no account-wide credential reaches it, and it is where
-  personal and health data live; erasing it is deleting the workspace
-  ([ADR-0101](adr/0101-personal-data-lives-in-a-personal-workspace.md)).
+  its only member and no account-wide credential reaches it, an option for
+  data a person wants read by nobody else (personal data is otherwise
+  written in the project the person names); erasing it is deleting the
+  workspace
+  ([ADR-0101](adr/0101-a-workspace-can-be-marked-personal.md)).
   Owns an **issuer fiscal profile** (RegimeFiscale RF01.., VAT/CF,
   structured address, REA,
   cassa) needed for invoicing. Everything is org-scoped.

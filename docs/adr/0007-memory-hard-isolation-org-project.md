@@ -1,6 +1,6 @@
 # ADR-0007 Hard memory isolation per (org, project)
 
-Status: superseded by [ADR-0101](0101-personal-data-lives-in-a-personal-workspace.md)
+Status: superseded by [ADR-0101](0101-a-workspace-can-be-marked-personal.md)
 (2026-12-06). The (org, project) boundary was never implemented: the project is
 an assertion the caller makes, a note's project lives in `note_tags`, and
 `kg_entity` is unique per (org, type, name), so no owner column below the

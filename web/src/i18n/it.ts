@@ -1259,7 +1259,7 @@ export const it: Catalog = {
     archived: 'archiviato',
     personal: 'personale',
     personalHint:
-      "Sei l'unico membro, e nessuna connessione valida per tutto l'account (pannello del browser, accesso da dispositivo) lo raggiunge. Qui vanno i dati personali e di salute.",
+      "Sei l'unico membro, e nessuna connessione valida per tutto l'account (pannello del browser, accesso da dispositivo) lo raggiunge. Usalo per ciò che nessun altro deve leggere.",
     markPersonal: 'Rendi personale',
     unmarkPersonal: 'Rendi ordinario',
     current: 'corrente',

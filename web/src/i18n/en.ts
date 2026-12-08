@@ -1265,7 +1265,7 @@ export const en = {
     archived: 'archived',
     personal: 'personal',
     personalHint:
-      'Only you are a member, and no account-wide connection (browser panel, device login) reaches it. Personal and health data belong here.',
+      'Only you are a member, and no account-wide connection (browser panel, device login) reaches it. Use it for what nobody else should read.',
     markPersonal: 'Make personal',
     unmarkPersonal: 'Make ordinary',
     current: 'current',

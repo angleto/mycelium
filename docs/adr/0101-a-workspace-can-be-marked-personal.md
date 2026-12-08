@@ -1,15 +1,18 @@
-# ADR-0101: Personal data lives in a personal workspace
+# ADR-0101: A workspace can be marked personal
 
 Status: Accepted (2026-12-06, by Angelo; task 0c5e42dd, project mycelium,
-branch 2.6; migration 0059). Supersedes [ADR-0007](0007-memory-hard-isolation-org-project.md).
+branch 2.6; migration 0059), amended 2026-12-07 by Angelo: the personal
+workspace is a mechanism a person may choose, not where personal data must
+live. Supersedes [ADR-0007](0007-memory-hard-isolation-org-project.md).
 Relates to: [ADR-0015](0015-rls-two-role-and-provisioning.md) (the workspace is
 the row-level security boundary), [ADR-0100](0100-economic-data-is-the-owners.md)
 (who reads what inside a workspace).
 
-This record decides where a person's personal and health data live (their own
-workspace, marked personal), what makes a workspace personal (one member, and
-no account-wide credential reaches it), where each rule is enforced, how the
-data is erased, and what the design does not protect against.
+This record decides what makes a workspace personal (one member, and no
+account-wide credential reaches it), where each rule is enforced, how its data
+is erased, where personal data is written (in the project the person names,
+which a personal workspace is one option for, not the rule), and what the
+design does not protect against.
 
 ## Context
 
@@ -28,12 +31,19 @@ term in its policy, the other content tables do not; and `kg_entity` is unique
 per (workspace, type, name), so one entity is shared by every project of the
 workspace and no owner column below the workspace can be correct for it.
 
-Two things were missing to make the workspace a sufficient boundary for
-personal data. Nothing stopped a second member from being added to the
-workspace that held it. And an `account`-bound credential (the browser panel, a
+Two things were missing to make a workspace a sufficient boundary for a person
+who wants their data read by nobody else. Nothing stopped a second member from
+being added to it. And an `account`-bound credential (the browser panel, a
 device login) follows its holder into every workspace they belong to, so it
-reached the personal one like any other; on MCP, where the tenant is the
+reached such a workspace like any other; on MCP, where the tenant is the
 credential's home, one minted there read it on every call.
+
+Where a given person's data goes is theirs to decide, and it does not follow
+from the mechanism. The owner keeps their health and training project in their
+ordinary workspace, beside their work (decided 2026-12-06, confirmed
+2026-12-07): the sessions they open in that workspace read it, and for them
+that is the point. The mechanism stays for a person, or a later decision, that
+wants the stronger boundary.
 
 ## Decision
 
@@ -84,10 +94,12 @@ credential's home, one minted there read it on every call.
    and the stored files are purged first. Deleting a person's only workspace
    is refused (`workspace.sole`) as for any workspace, so a person whose only
    workspace is the personal one creates another before erasing it.
-8. **The agents are told.** The MCP server's instructions say that personal or
-   health data goes in the person's personal workspace, which only its owner
-   reads and no account-wide credential reaches, and that it is never copied
-   into another workspace.
+8. **The agents are told where to write, not that a personal workspace is
+   where personal data goes.** The MCP server's instructions say that
+   personal data is written in the project the person names, is never copied
+   into a project or a workspace wider than the one it was read from, and that
+   the agent asks when the project is not clear; they mention the personal
+   workspace as an option that exists.
 
 ## Consequences
 
@@ -101,18 +113,22 @@ credential's home, one minted there read it on every call.
   members reach the workspace again from the next request.
 - Any future grant of a project across workspaces must refuse a personal
   workspace as either side.
+- Personal data written in an ordinary workspace is read by every member of
+  that workspace, as everything there is. A boundary per project inside a
+  workspace does not exist (see Context) and would be its own decision.
 
 ## Known limit
 
-One AI session that holds both a connector to a client's workspace and a
-connector to the personal workspace can read from one and write into the
-other. No design at the data layer closes that: both credentials are
+One AI session that holds connectors to two workspaces, a personal one among
+them, can read from one and write into the other. No design at the data layer closes that: both credentials are
 legitimate, and what the session does with what it read is the session's.
 Which connectors a session holds is the person's choice, and the instructions
 tell the agent not to copy personal data across; they do not enforce it.
 
 The isolation also stops at the workspace's own members, which is one person,
-and at the people who administer the server and its database.
+and at the people who administer the server and its database. It covers only
+what is written in the personal workspace: data the person keeps in an ordinary
+workspace has that workspace's readers.
 
 ## Rejected
 
@@ -128,3 +144,7 @@ and at the people who administer the server and its database.
 - **A project declared per session** as the reading boundary: ADR-0007's
   shape. The project is a caller's assertion, so a boundary built on it is a
   convention held up by the client.
+- **Moving every person's personal data into a personal workspace** (the
+  2026-12-06 reading of this record): the owner decided to keep their health
+  and training project where it is, and a rule the data's owner does not want
+  is not a protection of that owner.
