@@ -39,13 +39,13 @@ from mycelium_core.errors import DomainError, NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.note_tag import NoteTag
 from mycelium_core.models.project_profile import ProjectProfile
-from mycelium_core.models.tag import Tag, TagKind
+from mycelium_core.models.tag import STRUCTURAL_TAG_KINDS, Tag, TagKind
 from mycelium_core.models.task_tag import TaskTag
 from mycelium_core.services import audit, taxonomy
 
 Entity = Literal["task", "note"]
 
-_STRUCTURAL_KINDS: tuple[TagKind, ...] = (TagKind.client, TagKind.project)
+_STRUCTURAL_KINDS = STRUCTURAL_TAG_KINDS
 # Free-form facets: no cardinality rule, no cross-check with the client
 # or the project. A memory channel is just another facet here (its own
 # vocabulary rules live in taxonomy).
@@ -266,15 +266,20 @@ async def set_structural(
         from mycelium_core.services import task_search
 
         await task_search.sync_task_blob_tags(session, task_ids=[entity_id])
-    if entity == "note" and _pick(current, TagKind.project) != structural.project_tag_id:
+    if entity == "note":
         # A project change moves the note's retrieval perimeter: re-scope
         # its indexed blobs now so peers see it immediately (task
         # 1d152747), and only once the final state is written -- reading
-        # it between the DELETE and the INSERT would scope to nothing.
-        # Lazy import: note_search imports notes, notes imports us.
+        # it between the DELETE and the INSERT would scope to nothing. A
+        # client change alone moves no perimeter, but the blobs carry the
+        # note's client tag and it follows too (ADR-0114). Lazy import:
+        # note_search imports notes, notes imports us.
         from mycelium_core.services import note_search
 
-        await note_search.rescope_note_blobs(session, org_id=org_id, note_id=entity_id)
+        if _pick(current, TagKind.project) != structural.project_tag_id:
+            await note_search.rescope_note_blobs(session, org_id=org_id, note_id=entity_id)
+        else:
+            await note_search.sync_note_blob_tags(session, note_ids=[entity_id])
     if entity == "task" and _pick(current, TagKind.project) != structural.project_tag_id:
         # Another project may mean another workflow, and a state of the old
         # one would leave the task unable to move (task e052b320). A no-op
@@ -461,10 +466,9 @@ async def rebind_project_client(
 
     Deleting EVERY client row of a carrier (not only the previous
     client's) also repairs a carrier that had already drifted onto a
-    third client. A note's blobs are not re-scoped: a note's retrieval
-    perimeter is its project (``memory_blobs.project_id``), which this
-    operation leaves untouched. A task's blob is re-tagged, because it
-    carries the task's tags and the client is one of them. No
+    third client. No blob changes perimeter, since the project is left
+    untouched, but the blobs of every task and note re-tagged here carry
+    their source's client tag, and it follows (ADR-0114). No
     ``actor_id``, and no audit row: the semantic operation is the
     caller's ``reassign_project_client``, which logs it once with the
     previous and the new client; one row per dependent task would
@@ -511,10 +515,13 @@ async def rebind_project_client(
         )
     )
     await session.flush()
-    from mycelium_core.services import task_search
+    from mycelium_core.services import note_search, task_search
 
     await task_search.sync_task_blob_tags(
         session, task_ids=select(TaskTag.task_id).where(TaskTag.tag_id == project_tag_id)
+    )
+    await note_search.sync_note_blob_tags(
+        session, note_ids=select(NoteTag.note_id).where(NoteTag.tag_id == project_tag_id)
     )
 
 

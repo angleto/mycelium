@@ -57,19 +57,35 @@ Two further defects sat behind the first:
    The task branch of the unified search passes the project as its perimeter
    instead of ANDing the tag. The baselines of `eval_baselines`, which spelled
    the scalar-only rule out in SQL text, are built on `_project_pred`.
-3. **A blob names at most one project.** `write_blob` refuses, with
-   `memory.project_tag_mismatch`, a set of tags (explicit and inherited) with
-   two project tags, or a project tag that names another project than
-   `project_id`. Agreement is accepted, and so is a tag alone at the NULL
-   perimeter, the shape of task and email blobs. The tag is not turned into
-   the scalar: that would move the blob out of the NULL perimeter, which the
-   org-wide task search reads, and would be a second rule for where a blob
-   lives.
-4. **A task's blob follows the task's tags.** `task_search.sync_task_blob_tags`
-   makes a task blob's tags equal the task's tags plus its memory-channel tag,
-   set-based. It runs in every writer of `task_tags`, all of which are in
-   `tag_assignment`: `set_structural`, `attach_generic`, `detach_generic` and
-   `rebind_project_client`.
+3. **A blob names at most one project.** `write_blob` and `attach_blob_tag`,
+   the two doors that write a blob's tags, refuse with
+   `memory.project_tag_mismatch` a blob that would end up with two project
+   tags, or with a project tag naming another project than its `project_id`.
+   Agreement is accepted, and so is a tag alone at the NULL perimeter, the
+   shape of task and email blobs. The tag is not turned into the scalar: that
+   would move the blob out of the NULL perimeter, which the org-wide task
+   search reads, and would be a second rule for where a blob lives.
+4. **A blob's structural tags follow its source; its other tags are only
+   added.** The structural tags are a task's or a note's client and project,
+   the kinds it carries exactly one of (`STRUCTURAL_TAG_KINDS`, one
+   definition in `models/tag.py`); the project tag is where a NULL-perimeter
+   blob lives, so they are exact. Every other tag is a facet, and a facet may
+   have been attached by hand (`attach_blob_tag`), which the tag row does not
+   record; a resync that made the set equal the source's would delete what
+   was curated. This is the rule the note indexer already followed for
+   facets. Concretely:
+   - `task_search.sync_task_blob_tags`, called from every writer of
+     `task_tags` (`set_structural`, `attach_generic`, `detach_generic`,
+     `rebind_project_client`, all in `tag_assignment`), removes from a task's
+     blob the structural tags the task no longer carries and adds the task's
+     tags, set-based.
+   - `note_search.sync_note_blob_tags` does the same for a note's blobs and
+     structural tags. It runs on every structural change of a note
+     (`set_structural`, through `rescope_note_blobs` when the project
+     changes) and on `rebind_project_client`. Without it a note taken out of
+     its project went back to the personal perimeter still carrying the tag,
+     and so stayed a member of the project it had left (`test_f6b_notes`,
+     unshare test, observed failing on this branch before the fix).
 
 ## Consequences
 
@@ -122,6 +138,7 @@ Two further defects sat behind the first:
   opened this record is fixed by it.
 - A blob tagged with a project that is later deleted loses the tag by cascade
   and falls back to the NULL perimeter; nothing here changes that.
-- Tag rows of note blobs are not synchronised by this record: a note blob's
-  perimeter is its scalar, rescoped on a move (`note_search.rescope_note_blobs`),
-  and `test_a_note_moved_to_another_project_leaves_the_old_one` holds.
+- A facet detached from a task or a note stays on its blobs, so a facet
+  filter can still return the blob. It was already so for notes; it is the
+  price of decision 4 until a blob tag records whether it was inherited or
+  curated, which needs a column and a migration.

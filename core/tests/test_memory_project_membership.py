@@ -253,6 +253,47 @@ async def test_a_note_moved_to_another_project_leaves_the_old_one(_embedder: Non
     assert blobs <= await _search(org, user, b, word)
 
 
+async def test_a_note_blob_follows_its_note_out_of_a_project_and_to_another_client(
+    _embedder: None,
+) -> None:
+    """A note's blobs carry its client and project tags. Taken out of its
+    project, the note goes back to the personal perimeter without the
+    project's tag (else the membership filter would still admit it); and
+    when its project moves to another client, the blobs' client tag moves
+    with the note's."""
+    org, user = await _org()
+    async with tenant_session(str(org), str(user)) as s:
+        first = await taxonomy.create_client(
+            s, org_id=org, actor_id=user, name="One", profile=taxonomy.ClientInput(legal_name="O")
+        )
+        second = await taxonomy.create_client(
+            s, org_id=org, actor_id=user, name="Two", profile=taxonomy.ClientInput(legal_name="T")
+        )
+        project = await taxonomy.create_project(
+            s, org_id=org, actor_id=user, name="Carried", client_tag_id=first.id
+        )
+        kept = await nt.create_note(
+            s, org_id=org, actor_id=user, kind=NoteKind.text, project_id=project.id, text=_token()
+        )
+        left = await nt.create_note(
+            s, org_id=org, actor_id=user, kind=NoteKind.text, project_id=project.id, text=_token()
+        )
+    kept_blobs = await _note_blobs(org, user, kept.id)
+    left_blobs = await _note_blobs(org, user, left.id)
+    async with tenant_session(str(org), str(user)) as s:
+        await nt.detach_tag(s, org_id=org, actor_id=user, note_id=left.id, tag_id=project.id)
+    for blob in left_blobs:
+        assert project.id not in await _blob_tags(org, user, blob)
+    async with tenant_session(str(org), str(user)) as s:
+        await taxonomy.reassign_project_client(
+            s, org_id=org, actor_id=user, project_tag_id=project.id, new_client_tag_id=second.id
+        )
+    for blob in kept_blobs:
+        tags = await _blob_tags(org, user, blob)
+        assert {second.id, project.id} <= tags
+        assert first.id not in tags
+
+
 async def test_an_erased_blob_stays_out_of_its_project(_embedder: None) -> None:
     """Asked for by mycelium-8a: a blob erased through its provenance stays
     invisible under the membership predicate, whatever tag it carried."""
@@ -279,10 +320,14 @@ async def _blob_tags(org: uuid.UUID, user: uuid.UUID, blob: uuid.UUID) -> set[uu
         )
 
 
-async def test_a_task_blob_follows_a_free_tag_attached_and_detached(_embedder: None) -> None:
-    """The same resync, on the other writers of ``task_tags``: a facet
-    filter on the task channel reads the blob's tags, so they follow the
-    task's both ways."""
+async def test_a_task_blob_gains_a_new_tag_and_keeps_one_curated_by_hand(
+    _embedder: None,
+) -> None:
+    """The same resync, on the other writers of ``task_tags``: a tag
+    attached to the task reaches its blob. Facets are only added: a tag
+    attached to the blob by hand survives a change of the task's tags, since
+    the row does not say whether it was inherited or curated (the rule the
+    note indexer already followed)."""
     org, user = await _org()
     a, _b = await _projects(org, user)
     async with tenant_session(str(org), str(user)) as s:
@@ -290,15 +335,40 @@ async def test_a_task_blob_follows_a_free_tag_attached_and_detached(_embedder: N
         facet = await taxonomy.create_tag(
             s, org_id=org, actor_id=user, kind=TagKind.generic, name="urgent-ish"
         )
+        curated = await taxonomy.create_tag(
+            s, org_id=org, actor_id=user, kind=TagKind.generic, name="by-hand"
+        )
     blob = await _task_blob(org, user, task.id)
     async with tenant_session(str(org), str(user)) as s:
-        await tk.attach_tag(s, org_id=org, actor_id=user, task_id=task.id, tag_id=facet.id)
-    assert facet.id in await _blob_tags(org, user, blob)
+        await memory_svc.attach_blob_tag(
+            s, org_id=org, actor_id=user, blob_id=blob, tag_id=curated.id
+        )
     async with tenant_session(str(org), str(user)) as s:
-        await tk.detach_tag(s, org_id=org, actor_id=user, task_id=task.id, tag_id=facet.id)
+        await tk.attach_tag(s, org_id=org, actor_id=user, task_id=task.id, tag_id=facet.id)
     tags = await _blob_tags(org, user, blob)
-    assert facet.id not in tags
-    assert a in tags
+    assert {facet.id, curated.id, a} <= tags
+
+
+async def test_tagging_a_blob_by_hand_refuses_a_second_project(_embedder: None) -> None:
+    """``attach_blob_tag`` is the other door that writes a blob's tags, and
+    it applies the rule ``write_blob`` applies: a task blob tagged A is not
+    given B, and a note blob written in A is not given B either."""
+    org, user = await _org()
+    a, b = await _projects(org, user)
+    async with tenant_session(str(org), str(user)) as s:
+        task = await tk.create_task(s, org_id=org, actor_id=user, title=_token(), tag_ids=[a])
+    task_blob = await _task_blob(org, user, task.id)
+    scoped = await _write(org, user, _token(), project=a, tags=[])
+    for blob in (task_blob, scoped):
+        with pytest.raises(UnprocessableError) as err:
+            async with tenant_session(str(org), str(user)) as s:
+                await memory_svc.attach_blob_tag(
+                    s, org_id=org, actor_id=user, blob_id=blob, tag_id=b
+                )
+        assert err.value.code == MessageCode.MEMORY_PROJECT_TAG_MISMATCH
+    async with tenant_session(str(org), str(user)) as s:
+        await memory_svc.attach_blob_tag(s, org_id=org, actor_id=user, blob_id=scoped, tag_id=a)
+    assert a in await _blob_tags(org, user, scoped)
 
 
 async def test_a_task_blob_follows_its_project_to_another_client(_embedder: None) -> None:

@@ -28,6 +28,12 @@ class TagKind(enum.StrEnum):
     memory_channel = "memory_channel"
 
 
+# The kinds a task or a note carries exactly one of (docs/adr/0050): its
+# client and its project. A blob's tags of these kinds follow its source
+# exactly; every other kind is a facet and is only ever added (ADR-0114).
+STRUCTURAL_TAG_KINDS: tuple[TagKind, ...] = (TagKind.client, TagKind.project)
+
+
 class Tag(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base):
     __tablename__ = "tags"
     __table_args__ = (UniqueConstraint("org_id", "kind", "name"),)

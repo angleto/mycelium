@@ -1682,9 +1682,24 @@ async def attach_blob_tag(
     """Curate memory by hand / by the AI: add an explicit tag to an
     existing blob. Idempotent (re-adding is a no-op)."""
     await require_role(session, org_id, actor_id, Role.member)
-    await get_blob(session, org_id=org_id, blob_id=blob_id)
+    blob = await get_blob(session, org_id=org_id, blob_id=blob_id)
     if not await _visible_tag_ids(session, [tag_id]):
         raise NotFoundError(MessageCode.TAG_NOT_FOUND)
+    # The same rule write_blob applies, at the other door that writes a
+    # blob's tags: a second project tag, or one naming another project than
+    # the blob's scalar, would make the blob a member of two (ADR-0114).
+    current = set(
+        (
+            await session.execute(
+                select(MemoryBlobTag.tag_id).where(MemoryBlobTag.blob_id == blob_id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    await _refuse_contradicting_project_tags(
+        session, project_id=blob.project_id, tag_ids=current | {tag_id}
+    )
     try:
         async with session.begin_nested():
             session.add(MemoryBlobTag(blob_id=blob_id, org_id=org_id, tag_id=tag_id))

@@ -564,7 +564,7 @@ async def _attach_inherited_tags(
 async def sync_task_blob_tags(
     session: AsyncSession, *, task_ids: Sequence[uuid.UUID] | Select[tuple[uuid.UUID]]
 ) -> None:
-    """Make the tags of each indexed task's blob equal the task's tags again.
+    """Bring each indexed task's blob back in line with the task's tags.
 
     ``task_ids`` is a sequence of ids or a scalar subquery of them, so a bulk
     re-tag (``tag_assignment.rebind_project_client``) stays one statement.
@@ -581,15 +581,24 @@ async def sync_task_blob_tags(
     in, so it has to follow the task. Called from every writer of
     ``task_tags``, all of which live in ``tag_assignment``.
 
-    The blob's ``memory_channel`` tag is not one of the task's tags and is
-    kept: it is what the task channel of the unified search filters on.
-    Blobs not yet created have no pointer and are left to the creation path,
-    which reads the tags as they are at commit.
+    Two rules, because a blob's tags are of two kinds. A STRUCTURAL tag (the
+    task's client and project, ``STRUCTURAL_TAG_KINDS``) is exact: one the
+    task no longer carries is removed, since the project tag is where the
+    blob lives. Every other tag is a facet, and facets are only added: a blob
+    tag may have been attached by hand (``memory.attach_blob_tag``, a curation
+    door open to a person and to an assistant), the row does not record
+    whether it was inherited or curated, and a resync that made the set equal
+    the task's would delete by hand what was added by hand. That is the rule
+    the note indexer already follows (``note_search._add_missing_blob_tags``),
+    and its cost is the same: a facet detached from the task stays on the
+    blob. The ``memory_channel`` tag is a facet and so is kept. Blobs not yet
+    created have no pointer and are left to the creation path, which reads
+    the tags as they are at commit.
     """
     from sqlalchemy.dialects.postgresql import insert as pg_insert
 
     from mycelium_core.models.memory_blob import MemoryBlobTag
-    from mycelium_core.models.tag import Tag, TagKind
+    from mycelium_core.models.tag import STRUCTURAL_TAG_KINDS, Tag
     from mycelium_core.models.task_tag import TaskTag
 
     pointers = select(TaskIndexPointer.blob_id).where(TaskIndexPointer.task_id.in_(task_ids))
@@ -598,12 +607,12 @@ async def sync_task_blob_tags(
         .join(TaskIndexPointer, TaskIndexPointer.task_id == TaskTag.task_id)
         .where(TaskIndexPointer.blob_id == MemoryBlobTag.blob_id)
     )
-    channels = select(Tag.id).where(Tag.kind == TagKind.memory_channel)
+    structural = select(Tag.id).where(Tag.kind.in_(STRUCTURAL_TAG_KINDS))
     await session.execute(
         delete(MemoryBlobTag).where(
             MemoryBlobTag.blob_id.in_(pointers),
+            MemoryBlobTag.tag_id.in_(structural),
             MemoryBlobTag.tag_id.not_in(owned_by_task),
-            MemoryBlobTag.tag_id.not_in(channels),
         )
     )
     await session.execute(
