@@ -5569,7 +5569,10 @@ async def memory_write(
     Optional source provenance for GDPR erasure. Tags = ``tag_ids`` + memory
     channel + tags inherited from tagged sources. Channel by id
     (``channel_tag_id``) or stable slug (``channel_key``); if both
-    given they must agree. (org, project) boundary is hard.
+    given they must agree. A blob belongs to at most one project: pass it as
+    ``project_id`` or as its tag in ``tag_ids``, and a project tag that names
+    another project than ``project_id`` is refused (memory.project_tag_mismatch).
+    A project is a retrieval perimeter, not a reading boundary (ADR-0101).
 
     Authorship is recorded automatically: the blob's ``created_by`` is YOUR
     ai_assistant identity when you call over an agent token (the real author,
@@ -5618,10 +5621,14 @@ async def memory_search(
     snippet_chars: int | None = _RECALL_SNIPPET_CHARS,
     explain: bool = False,
 ) -> dict[str, Any]:
-    """Hybrid RRF retrieval within the (org, project) boundary.
-    Degrades to keyword-only without embedder. ``tag_ids``,
-    ``channel_tag_id`` and ``channel_key`` narrow within the boundary
-    (facets, never cross). ``created_by`` is a provenance filter: pass an
+    """Hybrid RRF retrieval within one perimeter of the workspace.
+    ``project_id`` names a project: the perimeter is its members, the blobs
+    written in it and the task, email and other blobs that carry its tag
+    (ADR-0114). Omitted, the perimeter is the blobs written in no project:
+    every task, but no note of a project, so a note is found by naming its
+    project. Degrades to keyword-only without embedder. ``tag_ids``,
+    ``channel_tag_id`` and ``channel_key`` narrow within the perimeter
+    (facets, never widen it). ``created_by`` is a provenance filter: pass an
     identity id to recall ONLY what that author (a user or ai_assistant, e.g.
     another agent) wrote, while shared reads stay unrestricted when omitted.
     Channel by id or stable slug; if both given they must agree. Deterministic

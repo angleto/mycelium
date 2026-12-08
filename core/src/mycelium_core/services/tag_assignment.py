@@ -259,6 +259,13 @@ async def set_structural(
     for tag_id in desired:
         session.add(_link(entity, org_id=org_id, entity_id=entity_id, tag_id=tag_id))
     await session.flush()
+    if entity == "task":
+        # The task's blob carries its tags, and its project tag is what puts
+        # it in a project under ADR-0114: it follows the move here, where the
+        # junction is final. Lazy import: task_search reaches tasks.
+        from mycelium_core.services import task_search
+
+        await task_search.sync_task_blob_tags(session, task_ids=[entity_id])
     if entity == "note" and _pick(current, TagKind.project) != structural.project_tag_id:
         # A project change moves the note's retrieval perimeter: re-scope
         # its indexed blobs now so peers see it immediately (task
@@ -323,6 +330,10 @@ async def attach_generic(
             await session.flush()
     except IntegrityError:
         return
+    if entity == "task":
+        from mycelium_core.services import task_search
+
+        await task_search.sync_task_blob_tags(session, task_ids=[entity_id])
     if on_create:
         return
     await audit.log(
@@ -351,6 +362,10 @@ async def detach_generic(
         raise DomainError(MessageCode.TAG_KIND_MISMATCH)
     model, owner = _junction(entity)
     await session.execute(delete(model).where(owner == entity_id, model.tag_id == tag_id))
+    if entity == "task":
+        from mycelium_core.services import task_search
+
+        await task_search.sync_task_blob_tags(session, task_ids=[entity_id])
     await audit.log(
         session,
         org_id=org_id,
@@ -446,9 +461,10 @@ async def rebind_project_client(
 
     Deleting EVERY client row of a carrier (not only the previous
     client's) also repairs a carrier that had already drifted onto a
-    third client. Blobs are deliberately not re-scoped: a note's
-    retrieval perimeter is its project (``memory_blobs.project_id``,
-    docs/adr/0021), which this operation leaves untouched. No
+    third client. A note's blobs are not re-scoped: a note's retrieval
+    perimeter is its project (``memory_blobs.project_id``), which this
+    operation leaves untouched. A task's blob is re-tagged, because it
+    carries the task's tags and the client is one of them. No
     ``actor_id``, and no audit row: the semantic operation is the
     caller's ``reassign_project_client``, which logs it once with the
     previous and the new client; one row per dependent task would
@@ -495,6 +511,11 @@ async def rebind_project_client(
         )
     )
     await session.flush()
+    from mycelium_core.services import task_search
+
+    await task_search.sync_task_blob_tags(
+        session, task_ids=select(TaskTag.task_id).where(TaskTag.tag_id == project_tag_id)
+    )
 
 
 async def clear_project(

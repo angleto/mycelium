@@ -22,9 +22,10 @@ channel, not the pipeline minus one branch. Real branch knobs are a freeze
 Scoring conventions mirror ``eval_queries`` (the hardness gate): lexical =
 ``GREATEST(ts_rank(fts, simple), ts_rank(fts_lang, per-row config))``;
 dense = cosine via negated ``max_inner_product`` over L2-normalized
-vectors. Perimeter mirrors ``memory._project_pred`` (None = project IS
-NULL), resolved per query exactly like the T3 scenario runner: the query's
-``context_project`` if declared, else the gold unit's project.
+vectors. The perimeter IS ``memory._project_pred`` (None = the NULL
+perimeter, a project = its members, ADR-0114), resolved per query exactly
+like the T3 scenario runner: the query's ``context_project`` if declared,
+else the gold unit's project.
 """
 
 from __future__ import annotations
@@ -38,10 +39,11 @@ from pathlib import Path
 from random import Random
 from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import Select, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.embedder import EmbedSide
+from mycelium_core.models.memory_blob import MemoryBlob
 from mycelium_core.services import memory
 from mycelium_core.services.eval_queries import QueryRecord
 from mycelium_core.services.eval_stats import cluster_bootstrap, mcnemar_exact
@@ -69,33 +71,36 @@ SYSTEM_NAIVE_RAG = "naive_rag"
 # can silently present them as pipeline ablations.
 _PROXY_SYSTEMS = frozenset({SYSTEM_DENSE, SYSTEM_BM25})
 
-_LEX_RANK_SQL = text(
-    """
-    SELECT id, GREATEST(
-        ts_rank(fts, plainto_tsquery('simple', :q)),
-        ts_rank(fts_lang, plainto_tsquery(fts_language::regconfig, :q))
-    ) AS score
-    FROM memory_blobs
-    WHERE org_id = :org
-      AND ((CAST(:proj AS uuid) IS NULL AND project_id IS NULL)
-           OR project_id = CAST(:proj AS uuid))
-    ORDER BY score DESC, id
-    LIMIT :lim
-    """
+# Both statements take their perimeter from ``memory._project_pred`` itself.
+# Until ADR-0114 they spelled the scalar-only rule out again in SQL text, so
+# changing the perimeter would have left these baselines reading a different
+# corpus from the pipeline they are paired against. The scoring expressions
+# stay text: they are the T2 hardness gate's, verbatim.
+_LEX_SCORE = (
+    "GREATEST(ts_rank(fts, plainto_tsquery('simple', :q)),"
+    " ts_rank(fts_lang, plainto_tsquery(fts_language::regconfig, :q)))"
 )
+_DENSE_DISTANCE = "embedding <#> CAST(:qvec AS vector)"
 
-_DENSE_RANK_SQL = text(
-    """
-    SELECT id, -(embedding <#> CAST(:qvec AS vector)) AS score
-    FROM memory_blobs
-    WHERE org_id = :org
-      AND embedding IS NOT NULL
-      AND ((CAST(:proj AS uuid) IS NULL AND project_id IS NULL)
-           OR project_id = CAST(:proj AS uuid))
-    ORDER BY embedding <#> CAST(:qvec AS vector), id
-    LIMIT :lim
-    """
-)
+
+def _lex_rank_stmt(org_id: uuid.UUID, project_id: uuid.UUID | None) -> Select[Any]:
+    return (
+        select(MemoryBlob.id, text(f"{_LEX_SCORE} AS score"))
+        .where(MemoryBlob.org_id == org_id, memory._project_pred(project_id))
+        .order_by(text("score DESC"), MemoryBlob.id)
+    )
+
+
+def _dense_rank_stmt(org_id: uuid.UUID, project_id: uuid.UUID | None) -> Select[Any]:
+    return (
+        select(MemoryBlob.id, text(f"-({_DENSE_DISTANCE}) AS score"))
+        .where(
+            MemoryBlob.org_id == org_id,
+            MemoryBlob.embedding.is_not(None),
+            memory._project_pred(project_id),
+        )
+        .order_by(text(_DENSE_DISTANCE), MemoryBlob.id)
+    )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -177,15 +182,7 @@ async def rank_lexical(
     blob2unit: dict[uuid.UUID, str],
 ) -> list[RankedUnit]:
     rows = (
-        await session.execute(
-            _LEX_RANK_SQL,
-            {
-                "org": str(org_id),
-                "proj": str(project_id) if project_id else None,
-                "q": query_text,
-                "lim": k * 4,
-            },
-        )
+        await session.execute(_lex_rank_stmt(org_id, project_id).limit(k * 4).params(q=query_text))
     ).all()
     return _dedup_to_units([(r[0], r[1]) for r in rows], blob2unit, k)
 
@@ -201,13 +198,9 @@ async def rank_dense(
 ) -> list[RankedUnit]:
     rows = (
         await session.execute(
-            _DENSE_RANK_SQL,
-            {
-                "org": str(org_id),
-                "proj": str(project_id) if project_id else None,
-                "qvec": "[" + ",".join(f"{x:.8f}" for x in query_vector) + "]",
-                "lim": k * 4,
-            },
+            _dense_rank_stmt(org_id, project_id)
+            .limit(k * 4)
+            .params(qvec="[" + ",".join(f"{x:.8f}" for x in query_vector) + "]")
         )
     ).all()
     return _dedup_to_units([(r[0], r[1]) for r in rows], blob2unit, k)

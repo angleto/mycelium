@@ -142,6 +142,7 @@ class MessageCode(enum.StrEnum):
     MEMORY_NOT_FOUND = "memory.not_found"
     KG_FACT_NOT_FOUND = "kg.fact_not_found"
     MEMORY_DIM_MISMATCH = "memory.dim_mismatch"
+    MEMORY_PROJECT_TAG_MISMATCH = "memory.project_tag_mismatch"
     MEMORY_CROSS_SUBJECT = "memory.cross_subject"
     NOTE_NOT_FOUND = "note.not_found"
     REFERENCE_NOT_FOUND = "reference.not_found"
@@ -627,6 +628,11 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.MEMORY_NOT_FOUND: "Memory blob not found",
         MessageCode.KG_FACT_NOT_FOUND: "Knowledge-graph fact not found",
         MessageCode.MEMORY_DIM_MISMATCH: ("Embedding dimension mismatch: expected {expected}"),
+        MessageCode.MEMORY_PROJECT_TAG_MISMATCH: (
+            "A memory blob belongs to at most one project, and its project tag must name"
+            " the project it is written in: project_id is {project_id}, project tags are"
+            " {project_tags}. Pass one project, as project_id or as its tag, not two."
+        ),
         MessageCode.MEMORY_CROSS_SUBJECT: (
             "Consolidation cannot cross org/project (hard isolation)"
         ),

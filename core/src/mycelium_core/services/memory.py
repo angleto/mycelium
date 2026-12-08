@@ -19,7 +19,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 
-from sqlalchemy import ColumnElement, delete, func, select, true, tuple_, update
+from sqlalchemy import ColumnElement, and_, delete, func, or_, select, true, tuple_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -31,7 +31,7 @@ from mycelium_core.embedder import (
     estimate_tokens,
     get_embedder,
 )
-from mycelium_core.errors import DomainError, NotFoundError
+from mycelium_core.errors import DomainError, NotFoundError, UnprocessableError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.billing import CostBasis
 from mycelium_core.models.identity import Identity, IdentityKind
@@ -396,6 +396,22 @@ async def _resolve_channel_tag_id(
 
 
 def _project_pred(project_id: ProjectScope) -> ColumnElement[bool]:
+    """Which blobs a retrieval perimeter admits (ADR-0114).
+
+    A named project admits its MEMBERS: the blobs whose scalar names it, and
+    the blobs at the NULL perimeter that carry its tag. The second clause is
+    the whole of the change. Task blobs live at the NULL perimeter on purpose
+    so that they stay org-wide (ADR-0056), and so do email blobs and any blob
+    written with the project only as a tag; with the scalar alone, a search
+    filtered on the engineering-handbook project returned none of its tasks
+    even for a task's exact title (measured in production on 2026-12-08,
+    note 6f8309d1). A project tag id IS the project id, so the tag clause
+    needs no join on ``tags``.
+
+    ``None`` keeps its meaning, the NULL perimeter, tagged or not: narrowing
+    it to untagged blobs would take every task out of the org-wide search the
+    task branch of the unified search relies on.
+    """
     if isinstance(project_id, _AnyProject):
         # No perimeter clause at all. Org scoping is applied by the caller and
         # is what bounds the search; a project is a retrieval perimeter and
@@ -404,7 +420,16 @@ def _project_pred(project_id: ProjectScope) -> ColumnElement[bool]:
         return true()
     if project_id is None:
         return MemoryBlob.project_id.is_(None)
-    return MemoryBlob.project_id == project_id
+    tagged = (
+        select(MemoryBlobTag.blob_id)
+        .where(MemoryBlobTag.blob_id == MemoryBlob.id, MemoryBlobTag.tag_id == project_id)
+        # Explicit, so the clause can never compile as an uncorrelated
+        # subquery (a cross join that admits every NULL-perimeter blob as
+        # soon as ANY blob carries the tag).
+        .correlate(MemoryBlob)
+        .exists()
+    )
+    return or_(MemoryBlob.project_id == project_id, and_(MemoryBlob.project_id.is_(None), tagged))
 
 
 async def _visible_tag_ids(session: AsyncSession, ids: Sequence[uuid.UUID]) -> set[uuid.UUID]:
@@ -415,6 +440,42 @@ async def _visible_tag_ids(session: AsyncSession, ids: Sequence[uuid.UUID]) -> s
         return set()
     rows = await session.execute(select(Tag.id).where(Tag.id.in_(list(ids))))
     return set(rows.scalars().all())
+
+
+async def _refuse_contradicting_project_tags(
+    session: AsyncSession, *, project_id: uuid.UUID | None, tag_ids: set[uuid.UUID]
+) -> None:
+    """A blob names at most one project, and its tag and its scalar agree.
+
+    Under the membership perimeter (ADR-0114) a blob whose scalar names one
+    project and whose tag names another would be a member of both, and one
+    carrying two project tags would be a member of two: neither has an answer
+    to "which project is this". Refused, as a task or a note refuses a second
+    project (docs/adr/0003). Agreement, a tag alone at the NULL perimeter (the
+    shape of task and email blobs), and the scalar alone are all accepted.
+
+    The tag is not turned into the scalar when only the tag is given. Moving
+    such a blob out of the NULL perimeter would take it out of the org-wide
+    search that reads that perimeter, and membership already puts it in its
+    project; deriving would be a second rule for where a blob lives.
+    """
+    if not tag_ids:
+        return
+    projects = set(
+        (
+            await session.execute(
+                select(Tag.id).where(Tag.id.in_(list(tag_ids)), Tag.kind == TagKind.project)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if len(projects) > 1 or (projects and project_id is not None and project_id not in projects):
+        raise UnprocessableError(
+            MessageCode.MEMORY_PROJECT_TAG_MISMATCH,
+            project_id=str(project_id) if project_id is not None else "none",
+            project_tags=", ".join(sorted(str(t) for t in projects)),
+        )
 
 
 async def _inherited_tag_ids(
@@ -542,6 +603,7 @@ async def write_blob(
     inherited = await _inherited_tag_ids(session, sources)
     channel = {channel_id} if channel_id is not None else set()
     all_tags = explicit | inherited | channel
+    await _refuse_contradicting_project_tags(session, project_id=project_id, tag_ids=all_tags)
 
     # Optional HOSTED tier: when the org has a hosted embedder, every write
     # also populates embedding_hosted (metered on the org's basis) so search
@@ -798,9 +860,10 @@ async def retrieve_with_meta(
     )
 
     pred = _project_pred(project_id)
-    # Tags are a facet *inside* the (org, project) boundary, never a
-    # way past it: ANDed into both branches, never replacing the hard
-    # predicate. A blob must carry every requested tag (faceted AND).
+    # Tags are a facet *inside* the perimeter, never a way past it: ANDed
+    # into both branches, never replacing the perimeter predicate (which
+    # itself reads the project tag of a NULL-perimeter blob, ADR-0114). A
+    # blob must carry every requested tag (faceted AND).
     # The optional memory channel is just one more required tag (it does
     # not get a special SQL path; it folds into the AND set).
     wanted = set(tag_ids or ())
