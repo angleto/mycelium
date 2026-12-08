@@ -287,8 +287,12 @@ async def enqueue(
     dedupe_key: str | None = None,
     fire_at: dt.datetime | None = None,
     task_id: uuid.UUID | None = None,
+    subject_task_id: uuid.UUID | None = None,
 ) -> Notification:
     """Idempotent by (org, dedupe_key).
+
+    ``subject_task_id`` names the task the text quotes, for the erasure
+    (docs/adr/0106); unlike ``task_id`` it does not gate dispatch.
 
     ``fire_at`` is the moment the notification becomes eligible to send
     (``None`` = immediately, for non-reminder notifications). It is
@@ -318,6 +322,7 @@ async def enqueue(
             # enqueued before migration 0048 added the column) so the
             # dispatch-time eligibility gate sees it.
             existing.task_id = task_id
+            existing.subject_task_id = subject_task_id
             # Refresh the content of a not-yet-sent row so a re-scan picks up
             # an improved title/body (e.g. the added task deep-link, dropped
             # redundant text) in place, instead of leaving a stale message
@@ -347,6 +352,7 @@ async def enqueue(
         dedupe_key=dedupe_key,
         fire_at=fire_at,
         task_id=task_id,
+        subject_task_id=subject_task_id,
         status=NotificationStatus.pending,
     )
     try:

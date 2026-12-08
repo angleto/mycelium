@@ -141,10 +141,15 @@ found:
   tombstone (point 10): the row stays, with its state, its workflow, its
   dependencies, its handoffs, its time entries and every other row that
   refers to it, but its title is empty, its description is gone, its
-  revisions and the notifications that name it are deleted, and so are its
-  search blob (indexed again from the tombstone) and every memory blob that
-  cites it. A recurring task's next occurrence copies the record with the
-  text, so it becomes a tombstone too;
+  revisions are deleted, and so are the notifications quoting its title (a
+  reminder names the task in `task_id`, which dispatch gates on; a
+  coordination offer, claim, decline or handoff in `subject_task_id`, which
+  dispatch does not read, backfilled by migration 0065 from the
+  `dedupe_key` whose format the code has written unchanged since the history
+  began), the message of every handoff from it is emptied, and its search
+  blob (indexed again from the tombstone) and every memory blob that cites
+  it are deleted. A recurring task's next occurrence copies the record with
+  the text, so it becomes a tombstone too;
 - every workspace webhook delivery about a note of the closure or one of
   those tasks, sent or pending: its snapshot carries the title;
 - for every note of the closure: every memory blob that cites it or one of its
@@ -427,12 +432,12 @@ What this does not reach, measured or by construction:
   one read, and it is the same case as a person copying by hand. The
   writers whose model runs inside Mycelium read and write in one request and
   record it (point 10);
-- a coordination notification (`task_offer`, `task_handoff`, `task_claim`,
-  `task_decline`) quoting the title of a task that becomes a tombstone: it
-  names the task only inside its `dedupe_key`, not in `task_id`, which would
-  gate its dispatch on the task's state. It stays until its recipient
-  dismisses it or the workspace or the user goes: notifications have no
-  retention;
+- the title of a person's work note on a task that becomes a tombstone: the
+  work note is born with the task's title (`notes.create_note_for_task`),
+  and it is the person's note, with their text, its own revisions and log
+  rows. Nothing records whether the person kept the title, and emptying a
+  person's note is not the tombstone's rule; the agent's work note is a
+  derived note and goes (point 4);
 - a generator that writes without holding its sources, or a reply writer that
   stores a reply without recording it: the note's record is enforced at
   commit, the hold and the reply's record are not, and only the writer's own

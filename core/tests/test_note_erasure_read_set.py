@@ -12,7 +12,8 @@ writes), a message listed again under another provider id after its
 tombstone, and the tasks and task comments the assistant writes: created,
 rewritten (also when a person edited the task since), only reprioritised,
 read again by a later turn, and copied on by the workspace (a recurring
-task's next occurrence, a reminder, a webhook delivery).
+task's next occurrence, a reminder, a webhook delivery, a coordination
+offer, claim, decline or handoff and the handoff's message).
 
 The cases before the tasks were seen failing against the services of
 c5392b4d (the read set and the UIDVALIDITY dedupe taken out, the schema of
@@ -22,8 +23,9 @@ this revision kept): the marker was still in
 ``email_messages``. The task cases were seen failing with each record, hold
 and deletion they rely on taken out one at a time: the marker was still in
 ``tasks``, ``comments``, ``entity_revision``, ``activity_log``,
-``memory_blobs``, ``notifications`` or ``webhook_deliveries``, a turn wrote
-past an erasure, or the erasure missed a note or a task.
+``memory_blobs``, ``notifications``, ``task_handoffs`` or
+``webhook_deliveries``, a turn wrote past an erasure, or the erasure missed
+a note or a task.
 """
 
 from __future__ import annotations
@@ -58,13 +60,18 @@ from mycelium_core.config import get_settings
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.email_connector import FetchedMessage
 from mycelium_core.i18n import MessageCode, render
+from mycelium_core.models.dependency import DependencyType
 from mycelium_core.models.email import EmailMessage, EmailProvider, EmailResponderJob
+from mycelium_core.models.membership import Membership, Role
 from mycelium_core.models.note import Note
-from mycelium_core.models.notification import NotificationChannelKind
+from mycelium_core.models.notification import Notification, NotificationChannelKind
 from mycelium_core.models.task import Task
+from mycelium_core.models.task_handoff import TaskHandoff
 from mycelium_core.models.telegram import TelegramAssistantJob, TelegramConversation
 from mycelium_core.models.webhook import WebhookDelivery
 from mycelium_core.services import assistant as assistant_svc
+from mycelium_core.services import coordination as coord
+from mycelium_core.services import dependencies as deps_svc
 from mycelium_core.services import email as email_svc
 from mycelium_core.services import email_responder, note_erasure
 from mycelium_core.services import memory as memory_svc
@@ -72,6 +79,8 @@ from mycelium_core.services import notifications as notifications_svc
 from mycelium_core.services import recurrence as recurrence_svc
 from mycelium_core.services import tasks as tasks_svc
 from mycelium_core.services import webhooks as webhooks_svc
+from mycelium_core.services import workflow as wf_svc
+from mycelium_core.services.auth import signup
 from mycelium_core.telegram_client import set_telegram_api_override
 
 
@@ -637,3 +646,107 @@ async def test_what_the_workspace_made_of_such_a_task_goes_with_it(
         res = await note_erasure.gdpr_erase_note(s, org_id=org, actor_id=user, note_id=note.id)
     assert set(res.task_ids) == {task.id, spawned_id}
     assert _where(owner, m) == []
+
+
+async def _member(org: uuid.UUID, owner_id: uuid.UUID) -> uuid.UUID:
+    async with admin_session() as s:
+        m = await signup(
+            s,
+            email=f"{uuid.uuid4().hex[:10]}@example.test",
+            password="pw-strong-123",
+            org_name="ERASE-MEMBER",
+        )
+    async with tenant_session(str(org), str(owner_id)) as s:
+        s.add(Membership(org_id=org, user_id=m.user_id, role=Role.member))
+        await s.flush()
+    return m.user_id
+
+
+@pytest.mark.parametrize("kind", ["task_offer", "task_claimed", "task_declined", "task_handoff"])
+async def test_a_coordination_notification_quoting_such_a_task_goes(
+    owner: sa.Engine,  # noqa: F811
+    kind: str,
+) -> None:
+    """The offer, claim, decline and handoff notifications quote the title
+    of a task the assistant wrote from a note; a handoff's message quotes
+    it too. The erasure makes the task a tombstone and deletes them by the
+    task they name in ``subject_task_id``; the handoff stays, with no
+    message."""
+    org, user = await _org()
+    member = await _member(org, user)
+    m = _marker()
+    async with tenant_session(str(org), str(user)) as s:
+        note = await _note(s, org, user, "visit", f"Paolo's diagnosis {m}")
+    await _turn(
+        org,
+        user,
+        _scripted(
+            lambda _: ("get_note", {"id": str(note.id)}),
+            lambda _: ("create_task", {"title": f"Call about {m}"}),
+        ),
+    )
+    async with tenant_session(str(org), str(user)) as s:
+        task = (
+            await s.execute(select(Task).where(Task.org_id == org, Task.title == f"Call about {m}"))
+        ).scalar_one()
+        task_id = task.id
+        if kind == "task_handoff":
+            succ = await tasks_svc.create_task(
+                s, org_id=org, actor_id=user, title="next", assignee_ids=[member]
+            )
+            await deps_svc.add_dependency(
+                s,
+                org_id=org,
+                actor_id=user,
+                predecessor_id=task_id,
+                successor_id=succ.id,
+                type=DependencyType.FS,
+            )
+            states = {
+                x.name: x.id
+                for x in await wf_svc.get_states(s, (await wf_svc.get_default_workflow(s, org)).id)
+            }
+            v = await tasks_svc.set_state(
+                s,
+                org_id=org,
+                actor_id=user,
+                task_id=task_id,
+                expected_version=task.version,
+                state_id=states["in_progress"],
+            )
+            await tasks_svc.set_state(
+                s,
+                org_id=org,
+                actor_id=user,
+                task_id=task_id,
+                expected_version=v,
+                state_id=states["done"],
+            )
+        else:
+            await coord.offer_task(s, org_id=org, actor_id=user, task_id=task_id)
+    if kind in ("task_claimed", "task_declined"):
+        async with tenant_session(str(org), str(member)) as s:
+            act = coord.claim_task if kind == "task_claimed" else coord.decline_task
+            await act(s, org_id=org, actor_id=member, task_id=task_id)
+    async with tenant_session(str(org), str(user)) as s:
+        quoting = (
+            await s.execute(
+                select(Notification.subject_task_id).where(
+                    Notification.org_id == org, Notification.kind == kind
+                )
+            )
+        ).all()
+    assert quoting and all(t == task_id for (t,) in quoting), quoting
+    assert _where(owner, m) != []
+    async with _person(org, user) as s:
+        res = await note_erasure.gdpr_erase_note(s, org_id=org, actor_id=user, note_id=note.id)
+    assert res.task_ids == (task_id,)
+    assert _where(owner, m) == []
+    if kind == "task_handoff":
+        async with tenant_session(str(org), str(user)) as s:
+            ho = (
+                await s.execute(
+                    select(TaskHandoff).where(TaskHandoff.predecessor_task_id == task_id)
+                )
+            ).scalar_one()
+            assert ho.message == ""

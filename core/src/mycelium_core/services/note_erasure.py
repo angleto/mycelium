@@ -67,7 +67,7 @@ import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from sqlalchemy import delete, func, select, text, update
+from sqlalchemy import delete, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.db import index_maintenance_scope
@@ -83,6 +83,7 @@ from mycelium_core.models.note import Note
 from mycelium_core.models.note_part import NotePart, NotePartTrash
 from mycelium_core.models.notification import Notification
 from mycelium_core.models.task import Task
+from mycelium_core.models.task_handoff import TaskHandoff
 from mycelium_core.models.telegram import TelegramAssistantJob
 from mycelium_core.services import audit, note_derivation, task_search, trash
 from mycelium_core.services import caller as caller_svc
@@ -402,11 +403,11 @@ async def _erase_task_writes(
     A comment goes, and its revisions with it (``trg_comment_revision_cascade``).
     A task stays, because a workflow, its dependencies, its time entries and
     other tasks refer to it, but as a tombstone: no title and no description,
-    none of its revisions, which photographed them, and none of the
-    notifications that name it. A task the model created and one it rewrote
-    are treated alike, and so is a task a person edited since: as for a note,
-    nothing tells whether a later edit removed what the model wrote, so all
-    of its text goes (docs/adr/0106)."""
+    none of its revisions, which photographed them, none of the
+    notifications that quote it, and no handoff message quoting it. A task
+    the model created and one it rewrote are treated alike, and so is a task
+    a person edited since: as for a note, nothing tells whether a later edit
+    removed what the model wrote, so all of its text goes (docs/adr/0106)."""
     if comment_ids:
         await session.execute(
             delete(Annotation)
@@ -427,12 +428,26 @@ async def _erase_task_writes(
             ),
             {"ids": [str(t) for t in task_ids]},
         )
-        # A notification naming the task quotes its title (a reminder): it
-        # goes, sent or pending; a pending one is scheduled again, if due,
-        # from the tombstone.
+        # A notification about the task quotes its title: a reminder names it
+        # in ``task_id``, a coordination offer, claim, decline or handoff in
+        # ``subject_task_id``. It goes, sent or pending; a pending reminder is
+        # scheduled again, if due, from the tombstone.
         await session.execute(
             delete(Notification)
-            .where(Notification.task_id.in_(task_ids))
+            .where(
+                or_(
+                    Notification.task_id.in_(task_ids),
+                    Notification.subject_task_id.in_(task_ids),
+                )
+            )
+            .execution_options(synchronize_session=False)
+        )
+        # A handoff from the task quotes its title in its message; the
+        # handoff stays, for the successor that waits on it.
+        await session.execute(
+            update(TaskHandoff)
+            .where(TaskHandoff.predecessor_task_id.in_(task_ids))
+            .values(message="")
             .execution_options(synchronize_session=False)
         )
 

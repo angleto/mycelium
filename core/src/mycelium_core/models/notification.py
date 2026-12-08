@@ -94,6 +94,15 @@ class Notification(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Ba
         nullable=True,
         index=True,
     )
+    # The task the notification's text quotes (a coordination offer, claim,
+    # decline or handoff), for the erasure of a note (docs/adr/0106): a task
+    # written from an erased note becomes a tombstone, and the notifications
+    # quoting it go. Dispatch never reads it; ``task_id`` is what it gates on.
+    subject_task_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("tasks.id", ondelete="CASCADE"),
+        nullable=True,
+    )
     title: Mapped[str] = mapped_column(String(300), nullable=False)
     body: Mapped[str] = mapped_column(Text, nullable=False)
     dedupe_key: Mapped[str | None] = mapped_column(String(200), nullable=True)

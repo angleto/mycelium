@@ -834,3 +834,41 @@ async def test_build_notification_sender_routes_by_channel() -> None:
         set_telegram_api_override(None)
     assert len(emails) == 1 and emails[0].to == "x@y.test"
     assert tg == [(123, "S\n\nB")]
+
+
+async def test_the_task_a_notification_quotes_does_not_gate_its_dispatch() -> None:
+    """A coordination notification names the task it quotes in
+    ``subject_task_id``, for the erasure (docs/adr/0106). Dispatch reads
+    ``task_id`` only: a notification whose subject is a closed task is
+    sent, where the same row with ``task_id`` set is suppressed (the test
+    above)."""
+    org, user, email = await _org_with_email()
+    snd = FakeSender()
+    async with tenant_session(str(org), str(user)) as s:
+        await nf.set_pref(
+            s,
+            org_id=org,
+            actor_id=user,
+            channel=NotificationChannelKind.email,
+            enabled=True,
+        )
+        t = await tasks_svc.create_task(
+            s, org_id=org, actor_id=user, title="close-me", assignee_ids=[user]
+        )
+        await nf.enqueue(
+            s,
+            org_id=org,
+            actor_id=user,
+            user_id=user,
+            channel=NotificationChannelKind.email,
+            kind="task_offer",
+            title="Task offered: close-me",
+            body="b",
+            dedupe_key=f"task_offer:{t.id}:1:{user}",
+            subject_task_id=t.id,
+        )
+        t.state_id = await _terminal_state_id(s)
+        await s.flush()
+        r = await nf.dispatch_pending(s, org_id=org, actor_id=user, sender=snd)
+    assert (r.sent, r.failed, r.suppressed) == (1, 0, 0)
+    assert snd.sent == [(email, "Task offered: close-me")]

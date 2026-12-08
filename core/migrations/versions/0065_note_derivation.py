@@ -93,6 +93,11 @@ kept), so the next sync does not store it again.
 message or a note an erasure reached stays as a tombstone with no draft,
 so the message it answers is not drafted again.
 
+``notifications.subject_task_id``: the task a notification's text quotes
+(a coordination offer, claim, decline or handoff), which dispatch does not
+read, unlike ``task_id``; backfilled from ``dedupe_key``. The erasure deletes
+the notifications quoting a task it turns into a tombstone.
+
 ``email_messages.erased_message_id_sha256``: the tombstone keeps the
 SHA-256 of the message's ``Message-ID`` header, not the header, so a sync
 that lists the message under another provider id (an IMAP mailbox whose
@@ -184,6 +189,23 @@ def upgrade() -> None:
     )
     op.execute(_BACKFILL_LINKS)
     op.execute(_BACKFILL_REVISIONS)
+    op.add_column(
+        "notifications",
+        sa.Column(
+            "subject_task_id",
+            PG_UUID(as_uuid=True),
+            sa.ForeignKey("tasks.id", ondelete="CASCADE"),
+            nullable=True,
+        ),
+    )
+    op.create_index(
+        "ix_notifications_subject_task_id",
+        "notifications",
+        ["subject_task_id"],
+        postgresql_where=sa.text("subject_task_id IS NOT NULL"),
+    )
+    op.execute(_BACKFILL_SUBJECTS)
+    op.execute(_BACKFILL_HANDOFF_SUBJECTS)
     orphans = (
         op.get_bind()
         .execute(
@@ -627,8 +649,35 @@ ON CONFLICT DO NOTHING
 """
 
 
+# The coordination notifications quote a task's title and name it only in
+# ``dedupe_key``, whose format ``coordination`` has written unchanged since
+# the history began: ``task_offer:<task>:<version>:<user>``,
+# ``task_claim:<task>:<actor>``, ``task_decline:<task>:<actor>`` and
+# ``task_handoff:<handoff>:<user>``, whose title quotes the predecessor. The
+# ids are compared as text, so a key of another shape matches nothing.
+_BACKFILL_SUBJECTS = """
+UPDATE notifications n SET subject_task_id = t.id
+FROM tasks t
+WHERE n.kind IN ('task_offer', 'task_claimed', 'task_declined')
+  AND split_part(n.dedupe_key, ':', 1) IN ('task_offer', 'task_claim', 'task_decline')
+  AND t.id::text = split_part(n.dedupe_key, ':', 2)
+  AND t.org_id = n.org_id
+"""
+
+_BACKFILL_HANDOFF_SUBJECTS = """
+UPDATE notifications n SET subject_task_id = h.predecessor_task_id
+FROM task_handoffs h
+WHERE n.kind = 'task_handoff'
+  AND split_part(n.dedupe_key, ':', 1) = 'task_handoff'
+  AND h.id::text = split_part(n.dedupe_key, ':', 2)
+  AND h.org_id = n.org_id
+"""
+
+
 def downgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '10s'")
+    op.drop_index("ix_notifications_subject_task_id", table_name="notifications")
+    op.drop_column("notifications", "subject_task_id")
     op.execute(f"DROP FUNCTION {_REDACT_SIG}")
     op.execute(f"DROP FUNCTION {_OPEN_SIG}")
     op.execute(f"DROP TABLE {_P}")
