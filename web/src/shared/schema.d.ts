@@ -7744,6 +7744,9 @@ export interface paths {
          *     Auth is a normal bearer or a single-use ``attachment:write`` capability
          *     scoped to that parent (minted by the MCP ``upload_attachment_capability``
          *     tool), so an agent streams without holding a personal access token.
+         *     The dependency spends it before the body is read: an upload can run for
+         *     minutes, and a spend after it would leave that long a window for a
+         *     second use of the same token to stream a duplicate (ADR-0087).
          */
         post: operations["stream_attachment_attachments_stream_post"];
         delete?: never;
