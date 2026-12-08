@@ -1,6 +1,6 @@
 # ADR-0100: Economic data is the owner's, and each person reads their own time
 
-Status: Proposed (2026-12-06; project mycelium, branch 2.6; task 2d7930d4).
+Status: Accepted (2026-12-08, by Angelo, comments 3dacbf91 and 7a0925e9 on task 2d7930d4; proposed 2026-12-06; project mycelium, branch 2.6).
 Relates to: [ADR-0019](0019-metering-credits-billing.md) (credits and metering),
 [ADR-0083](0083-agent-time-runs-beside-the-persons-and-is-billed-elapsed.md) (whose timer it is).
 The general theory of roles, rates and what an aggregate lets one deduce is
@@ -66,9 +66,9 @@ from. Three surfaces, three answers to the same question.
   billing pages and sees only their own time until switching to owner, as for
   every other owner operation.
 - Totals a member sees (reports, digest) are their own totals. Budgets and the
-  cost per minute of a project still aggregate everyone's time and are not
-  restricted: whether a member may see an aggregate from which other people's
-  hours can be deduced is question D5 of note b10217e4, left to task 7e5c2407.
+  cost per minute of a project, the aggregates from which other people's hours
+  could be deduced, are the owner's alone to read and to write: question D5 of
+  note b10217e4, decided in ADR-0109.
 - Not covered, and left to the inventory of the formalisation: the hourly
   rates on client profiles, the payment connectors' events and deliveries,
   the SdI mandates and the issuer API key list, the `meter` write.

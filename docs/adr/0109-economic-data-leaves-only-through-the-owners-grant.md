@@ -1,6 +1,6 @@
 # ADR-0109: Economic data leaves only through the owner's grant
 
-Status: Proposed (2026-12-08; project mycelium, branch 2.6; task 2d7930d4).
+Status: Accepted (2026-12-08, by Angelo, comments 3dacbf91 and 7a0925e9 on task 2d7930d4; project mycelium, branch 2.6).
 Amends: [ADR-0100](0100-economic-data-is-the-owners.md) (who reads economic data).
 Relates to: [ADR-0019](0019-metering-credits-billing.md) (credits and metering),
 [ADR-0068](0068-one-operation-registry-for-rest-and-mcp.md) (operations bound to both surfaces).
