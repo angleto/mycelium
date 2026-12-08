@@ -361,9 +361,6 @@ class TenantCtx:
     org_id: uuid.UUID
     project_id: uuid.UUID | None
     role: Role
-    # Set only when the request authenticated with a capability token
-    # (the part-body-stream dep); the endpoint consumes it on success.
-    capability_token_id: uuid.UUID | None = None
     # The agent-token row id when the bearer is an agent token, None for a
     # person's session. An operation that records WHO CARRIED OUT an act
     # (an assistant executing a person's decision) resolves the executing
@@ -708,9 +705,11 @@ async def _capability_or_bearer(
     session fixed to ``Role.member`` and yield ``(ctx, princ)``. Pass
     ``resource_id=None`` for a PARENT-scoped token whose exact target the
     caller re-checks against ``princ`` inside the session (e.g. an
-    attachment row's parent FK). ``single_use=True`` sets
-    ``capability_token_id`` so the endpoint consumes the token after the
-    write commits. On the normal-bearer branch yield ``(ctx, None)`` with
+    attachment row's parent FK). ``single_use=True`` spends the token here,
+    before the route runs, in the session the route works in: the spend and
+    the work commit together or not at all, and no route can work without
+    the spend having succeeded, because there is nothing left for a route
+    to do about it. On the normal-bearer branch yield ``(ctx, None)`` with
     the same contract as ``tenant_ctx`` (``X-Workspace-Id`` required).
 
     The capability path is confined to the routes that depend on this:
@@ -737,6 +736,8 @@ async def _capability_or_bearer(
                 text("SELECT set_config('app.current_role', :r, true)"),
                 {"r": Role.member.value},
             )
+            if single_use:
+                await capability_tokens.spend(session, token_id=princ.token_id)
             yield (
                 TenantCtx(
                     session=session,
@@ -744,7 +745,6 @@ async def _capability_or_bearer(
                     org_id=princ.org_id,
                     project_id=None,
                     role=Role.member,
-                    capability_token_id=princ.token_id if single_use else None,
                 ),
                 princ,
             )

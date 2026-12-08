@@ -94,7 +94,6 @@ from mycelium_core.models.task_checklist_item import TaskChecklistItem
 from mycelium_core.operations import notes as notes_ops
 from mycelium_core.services import agent_tokens as agent_tokens_svc
 from mycelium_core.services import attachments as att_svc
-from mycelium_core.services import capability_tokens as capability_tokens_svc
 from mycelium_core.services import decomposition as decomposition_svc
 from mycelium_core.services import entity_revisions as rev_svc
 from mycelium_core.services import note_links as note_links_svc
@@ -442,8 +441,6 @@ async def upload_note_attachment(
         mime_type=file.content_type,
         data=data,
     )
-    if ctx.capability_token_id is not None:
-        await capability_tokens_svc.consume(ctx.session, token_id=ctx.capability_token_id)
     return att_out(att)
 
 
@@ -806,10 +803,6 @@ async def replace_note_part_body_stream(
         channel=channel,
         edit_session_id=edit_session_id,
     )
-    if ctx.capability_token_id is not None:
-        # One-time: burn the capability now that the guarded write
-        # committed (same transaction; a rolled-back write un-burns it).
-        await capability_tokens_svc.consume(ctx.session, token_id=ctx.capability_token_id)
     return VersionOut(id=part_id, version=v)
 
 
@@ -864,8 +857,6 @@ async def patch_note_part_body(
         channel=channel,
         edit_session_id=edit_session_id,
     )
-    if ctx.capability_token_id is not None:
-        await capability_tokens_svc.consume(ctx.session, token_id=ctx.capability_token_id)
     return VersionOut(id=part_id, version=v)
 
 

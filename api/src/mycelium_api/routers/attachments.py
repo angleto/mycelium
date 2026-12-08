@@ -20,7 +20,7 @@ from mycelium_api.deps import (
     tenant_ctx,
 )
 from mycelium_api.schemas import AttachmentCapabilityIn, AttachmentCapabilityOut, AttachmentOut
-from mycelium_core.errors import AuthError, DomainError
+from mycelium_core.errors import DomainError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.attachment import Attachment
 from mycelium_core.services import attachments as svc
@@ -145,19 +145,10 @@ async def stream_attachment(
 
     Auth is a normal bearer or a single-use ``attachment:write`` capability
     scoped to that parent (minted by the MCP ``upload_attachment_capability``
-    tool), so an agent streams without holding a personal access token."""
-    if ctx.capability_token_id is not None:
-        # Claimed BEFORE the body is read, unlike the buffered routes that
-        # consume after the write: an upload here can run for minutes, and a
-        # claim after it would leave that long a window for a second use of
-        # the same token to stream a duplicate. The claim never waits on a
-        # concurrent use (see ``claim_before_work``), and a failed upload
-        # rolls it back.
-        claimed = await capability_tokens.claim_before_work(
-            ctx.session, token_id=ctx.capability_token_id
-        )
-        if not claimed:
-            raise AuthError(MessageCode.CAPABILITY_TOKEN_INVALID)
+    tool), so an agent streams without holding a personal access token.
+    The dependency spends it before the body is read: an upload can run for
+    minutes, and a spend after it would leave that long a window for a
+    second use of the same token to stream a duplicate (ADR-0087)."""
     att = await svc.stream_attachment(
         ctx.session,
         org_id=ctx.org_id,

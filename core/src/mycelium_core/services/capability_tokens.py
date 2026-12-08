@@ -25,6 +25,8 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.db import admin_session, deadline
+from mycelium_core.errors import AuthError
+from mycelium_core.i18n import MessageCode
 from mycelium_core.models.agent_token import AgentToken
 from mycelium_core.models.capability_token import CapabilityToken
 from mycelium_core.models.membership import Role
@@ -290,11 +292,10 @@ async def authenticate(
     minting agent credential unrevoked, unexpired and its assistant active;
     ``capability_usable``, migration 0067).
 
-    Does NOT consume: the caller stamps ``consumed_at`` via
-    :func:`consume` only after the guarded operation succeeds, so a
-    retried 409 (stale version) does not burn the token. The SECURITY
-    DEFINER ``authenticate_capability_token`` (migration 0038) crosses
-    the tenant boundary for the lookup."""
+    Does NOT spend: a single-use redemption spends with :func:`spend`, in
+    the transaction of the work it guards. The SECURITY DEFINER
+    ``authenticate_capability_token`` crosses the tenant boundary for the
+    lookup."""
     if not is_capability_token(raw):
         return None
     token_hash = _hash(raw)
@@ -331,55 +332,48 @@ async def _call_authenticate_fn(
     )
 
 
-async def consume(session: AsyncSession, *, token_id: uuid.UUID) -> bool:
-    """Stamp ``consumed_at`` iff still unconsumed. Returns True if this
-    call consumed it, False if it was already consumed (lost the race).
-    Runs in the caller's tenant session (RLS-checked on org), in the
-    same transaction as the guarded write, so a rolled-back write
-    rolls back the consumption too."""
-    result = await session.execute(
-        text(
-            "UPDATE capability_tokens SET consumed_at = now(), updated_at = now() "
-            "WHERE id = :id AND consumed_at IS NULL"
-        ),
-        {"id": token_id},
-    )
-    return int(getattr(result, "rowcount", 0) or 0) == 1
+async def spend(session: AsyncSession, *, token_id: uuid.UUID) -> None:
+    """Spend a single-use capability in the caller's transaction, or raise.
 
+    Called by the redemption itself, BEFORE the work, in the transaction the
+    work runs in, so the two commit or roll back together: an error halfway
+    (a stale version, a diff that does not apply, a failed upload) leaves
+    the token unspent for the retry, and no effect can commit without the
+    spend having succeeded. There is no result to discard: a token that
+    could not be spent raises ``capability_token.invalid``, which aborts the
+    request before it does anything. Returning a bool, as ``consume`` did,
+    let the buffered uploads and the text-block writes write first and ignore
+    that the spend had failed, so concurrent uses of one token all landed
+    (task e80237da).
 
-async def claim_before_work(session: AsyncSession, *, token_id: uuid.UUID) -> bool:
-    """Spend a single-use token BEFORE long work, without ever waiting.
+    The database decides it, in one statement: an UPDATE conditioned on the
+    row being usable (``capability_usable``, migration 0067: unconsumed,
+    unrevoked, unexpired, its authority live since the mint) and RETURNING
+    the row it spent. Revocation, expiry and authority are read again here,
+    not only at authentication, because each can change between the two;
+    the predicate takes the ROW, so when a concurrent transaction has just
+    spent it the re-check runs on the version that transaction wrote.
 
-    For a write that takes minutes (a streamed upload), consuming after the
-    write leaves a window as long as the upload in which a second use of the
-    same token streams a duplicate. Claiming first closes it: the UPDATE holds
-    the token's row until the caller's transaction ends, and a rollback (the
-    work failed) leaves the token usable again.
-
-    What :func:`consume` would do with a concurrent second use is wait on that
-    row lock for the whole upload, holding a database connection, and only then
-    find the token spent. Here a row another transaction holds is SKIPPED, so
-    the second use gets False at once: a stolen token replayed in parallel
-    cannot park connections for the length of a slow upload. The price is that
-    a second use arriving while the first is still running is refused even if
-    the first later fails; the caller retries, and the token is still valid.
-
-    Revocation and expiry are checked again here, not only in
-    ``authenticate``, because a revoke can land between the two. A revoke
-    that arrives after the claim finds the token spent and reports so: from
-    then on the upload belongs to the claim.
-
-    Returns True iff this call claimed it."""
-    result = await session.execute(
-        text(
-            "UPDATE capability_tokens SET consumed_at = now(), updated_at = now() "
-            "WHERE id = (SELECT id FROM capability_tokens "
-            "WHERE id = :id AND consumed_at IS NULL AND revoked_at IS NULL "
-            "AND expires_at > now() FOR UPDATE SKIP LOCKED)"
-        ),
-        {"id": token_id},
-    )
-    return int(getattr(result, "rowcount", 0) or 0) == 1
+    A row another transaction holds is SKIPPED rather than waited on, so a
+    second use arriving while the first is still in flight is refused at
+    once: a replay in parallel cannot park a database connection for the
+    length of a slow upload (ADR-0087). The price is that such a second use
+    is refused even if the first later fails; the token is then still
+    valid, and the caller retries."""
+    spent = (
+        await session.execute(
+            text(
+                "UPDATE capability_tokens c SET consumed_at = now(), updated_at = now() "
+                "WHERE c.id = (SELECT id FROM capability_tokens WHERE id = :id "
+                "FOR UPDATE SKIP LOCKED) "
+                "AND capability_usable(c) "
+                "RETURNING c.id"
+            ),
+            {"id": token_id},
+        )
+    ).first()
+    if spent is None:
+        raise AuthError(MessageCode.CAPABILITY_TOKEN_INVALID)
 
 
 async def revoke(
@@ -434,10 +428,10 @@ __all__ = [
     "AuthenticatedCapability",
     "MintResult",
     "authenticate",
-    "consume",
     "is_capability_token",
     "mint",
     "revoke",
+    "spend",
     "text_block_action",
     "text_block_resource_kind",
 ]

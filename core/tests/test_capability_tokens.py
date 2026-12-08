@@ -11,9 +11,11 @@ from __future__ import annotations
 import hashlib
 import uuid
 
+import pytest
 from sqlalchemy import text
 
 from mycelium_core.db import admin_session, tenant_session
+from mycelium_core.errors import AuthError
 from mycelium_core.services import capability_tokens as svc
 from mycelium_core.services.auth import signup
 
@@ -85,17 +87,16 @@ async def test_authenticate_rejects_unknown_and_wrong_prefix() -> None:
     assert await svc.authenticate("flow_at_whatever") is None
 
 
-async def test_consume_is_single_use() -> None:
+async def test_spend_is_single_use() -> None:
     org, user = await _signup()
     res, _ = await _mint(org, user)
     async with tenant_session(str(org), str(user)) as s:
-        first = await svc.consume(s, token_id=res.token_id)
-    assert first is True
-    # Consumed: authentication now fails and a second consume is a no-op.
+        await svc.spend(s, token_id=res.token_id)
+    # Spent: authentication now fails and a second spend raises.
     assert await svc.authenticate(res.raw) is None
-    async with tenant_session(str(org), str(user)) as s:
-        second = await svc.consume(s, token_id=res.token_id)
-    assert second is False
+    with pytest.raises(AuthError):
+        async with tenant_session(str(org), str(user)) as s:
+            await svc.spend(s, token_id=res.token_id)
 
 
 async def test_authenticate_rejects_expired() -> None:

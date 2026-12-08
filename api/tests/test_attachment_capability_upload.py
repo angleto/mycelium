@@ -31,6 +31,7 @@ from sqlalchemy import text
 from mycelium_api.main import app
 from mycelium_core.attachment_store import set_attachment_store_override
 from mycelium_core.config import get_settings
+from mycelium_core.errors import AuthError
 from mycelium_mcp import server as mcp_server
 
 _PDF = b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n"
@@ -385,8 +386,8 @@ async def test_a_compressed_file_is_labelled_as_the_compression(
 
 
 async def test_a_revoked_token_is_not_claimed() -> None:
-    """``authenticate`` checks revocation milliseconds before the claim; the
-    claim itself must not spend a token revoked in between."""
+    """``authenticate`` checks revocation milliseconds before the spend; the
+    spend itself must not spend a token revoked in between."""
     from mycelium_core.db import tenant_session
     from mycelium_core.services import capability_tokens as cap
 
@@ -411,7 +412,8 @@ async def test_a_revoked_token_is_not_claimed() -> None:
         assert await cap.revoke(
             s, org_id=uuid.UUID(ws), actor_id=uuid.UUID(uid), token_id=grant.token_id
         )
-        assert not await cap.claim_before_work(s, token_id=grant.token_id)
+        with pytest.raises(AuthError):
+            await cap.spend(s, token_id=grant.token_id)
 
 
 async def test_a_failure_after_the_bytes_are_stored_leaves_no_orphan(

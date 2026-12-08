@@ -1,14 +1,17 @@
-# ADR-0108: A capability lives on the authority that minted it
+# ADR-0108: A capability lives on the authority that minted it, and is spent where it is redeemed
 
-Status: Accepted (2026-12-08; task 70138d5e, project mycelium)
+Status: Accepted (2026-12-08; tasks 70138d5e and e80237da, project mycelium)
 Relates to: the single-use and multi-use capability tokens (`mycelium_cap_`)
 behind the `*_capability` MCP tools and the REST mint routes; amends the
-minter check of migration 0015.
+minter check of migration 0015, and extends to every single-use route the
+spend before the work that [ADR-0087](0087-an-upload-capability-streams-and-is-spent-before-the-bytes.md) decided for the streaming upload.
 
 This record decides that a capability is honoured only while the authority
 that minted it has been live without a break since the mint, read when the
 capability is used, and that the database decides it in one function every
-redemption goes through.
+redemption goes through; and that a single-use capability is spent by the
+redemption itself, before the work and in its transaction, by a statement
+that raises when it spends nothing.
 
 ## Context
 
@@ -32,6 +35,14 @@ that left:
 
 And one question nobody had asked: whether an authority that lapses and
 comes back brings back what was minted before the lapse.
+
+Separately (task e80237da, found 2026-12-02 by reading): the buffered upload
+routes and the text-block writes spent a single-use capability AFTER their
+write, through `capability_tokens.consume`, and discarded the boolean it
+returned. Two concurrent uploads with one token both authenticated, both
+wrote, and the second's consume, after waiting on the first's row lock,
+matched nothing and said so to nobody: one token, two uploads. Only the
+streaming route (ADR-0087) and the text downloads checked the answer.
 
 ## Decision
 
@@ -75,6 +86,20 @@ comes back brings back what was minted before the lapse.
    authenticate: 401 `capability_token.invalid`, the answer its minter's
    own bearer gets, where a revoked minter used to be refused by the route
    gate with 403.
+8. **Spent by the redemption, before the work, in its transaction.** The
+   dependency that authenticates a single-use capability spends it
+   (`capability_tokens.spend`) in the session the route then works in, so
+   the spend and the effect commit together or not at all: an error
+   halfway (a stale version, a diff that does not apply, a failure after
+   the row is written) rolls the spend back and the retry finds the token
+   valid. No route spends anything, so no route can forget to, or ignore
+   that it failed.
+9. **A spend that spends nothing raises.** `spend` returns nothing; it
+   raises `capability_token.invalid`. The database decides: one UPDATE
+   conditioned on `capability_usable` of the row, RETURNING the row it
+   spent. A row another transaction holds is skipped rather than waited on,
+   as ADR-0087 decided for the stream: a concurrent second use is refused
+   at once, even if the first later fails.
 
 ## Consequences
 
@@ -85,6 +110,11 @@ comes back brings back what was minted before the lapse.
   authenticator; a kind with its own would not.
 - An unrelated edit (a label, a key added, a promotion, a person's profile)
   keeps the grants: the trigger keeps the instant unless liveness changed.
+- Of several concurrent uses of one single-use token, exactly one does
+  anything; the others are refused before they read or write.
+- Every single-use route now spends before the work, as the streaming
+  upload already did, so a buffered upload's second use is refused while
+  the first is in flight rather than after it.
 
 ## Alternatives rejected
 
@@ -99,6 +129,12 @@ comes back brings back what was minted before the lapse.
   authenticator answering one question differently.
 - **ON DELETE CASCADE from the agent token to its grants**: the grant would
   vanish from the record; the flag keeps it and refuses it.
+- **Check the boolean in each route and roll back**: one call site per route, each
+  a place to forget it again, and the write would still run before the
+  spend was known to fail.
+- **A context manager around the work**: it keeps the work inside the
+  routes, and it is still a thing a route has to remember to use; spending
+  in the dependency leaves the route nothing to remember.
 
 ## Limits
 
@@ -114,6 +150,8 @@ comes back brings back what was minted before the lapse.
   `agent_tokens` (its person, its assistant): `agent_token_authority_since`
   dates the token by its `created_at`, not by such a rewrite. No surface does
   it.
-- Whoever runs SQL as the application's role can mint a capability, so
-  nothing here holds against such a caller; it holds against every path of
-  the server.
+- Whoever runs SQL as the application's role can mint a capability, or
+  clear `consumed_at`, so nothing here holds against such a caller; it
+  holds against every path of the server.
+- A second use refused while the first is in flight is not retried by the
+  server: if the first fails, the caller retries with the same token.
