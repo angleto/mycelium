@@ -50,10 +50,12 @@ from sqlalchemy import (
     Select,
     SQLColumnExpression,
     and_,
+    column,
     exists,
     func,
     or_,
     select,
+    table,
     text,
     true,
     update,
@@ -1479,6 +1481,13 @@ def handed_over_into_station() -> Select[tuple[uuid.UUID | None]]:
 _MODEL_CLASSES = (caller_svc.CallerClass.agent.value, caller_svc.CallerClass.mediated.value)
 
 
+# The rounds, per task, that only a person may close (migration 0075): a
+# view, so not a mapped model.
+_ROUNDS_NEEDING_PERSON = table(
+    "task_rounds_needing_person", column("task_id"), column("work_round")
+)
+
+
 def round_needs_person() -> ColumnElement[bool]:
     """Whether only a person may close the task's current round, as a clause
     correlated on ``Task``: a model whose principal nobody could name moved
@@ -1491,10 +1500,19 @@ def round_needs_person() -> ColumnElement[bool]:
     model from deleting or archiving such a task (migration 0062) and by
     the record of a check
     (``verifications.round_authors``)."""
-    # One definition, in the database: the trigger on ``tasks`` reads the
-    # same function (migration 0062), so the queue, the close and the
-    # refusal to hide such a round cannot disagree about which round it is.
-    return func.task_round_needs_person(Task.id, Task.work_round).is_(True)
+    # One definition, in the database: the view ``task_rounds_needing_person``
+    # (migration 0075), which the trigger on ``tasks`` reads too, through
+    # ``task_round_needs_person``. So the queue, the close and the refusal to
+    # hide such a round cannot disagree about which round it is. Joined here
+    # rather than called through that function: a function the planner does
+    # not inline is evaluated task by task, and listing what waits for a
+    # person scanned the whole workspace that way (about 490 ms at 20,000
+    # tasks, task c3e6584f). As a correlated EXISTS the planner turns it
+    # into a semi-join that reads only the moves of a partial index.
+    return exists().where(
+        _ROUNDS_NEEDING_PERSON.c.task_id == Task.id,
+        _ROUNDS_NEEDING_PERSON.c.work_round == Task.work_round,
+    )
 
 
 def _refuse_evidence(reason: str) -> DomainError:
