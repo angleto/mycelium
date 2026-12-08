@@ -9,6 +9,8 @@ import datetime as dt
 import json
 import uuid
 
+from tests_helpers import web_push_keys
+
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.models.notification import NotificationChannelKind
 from mycelium_core.services import notifications as nf
@@ -17,11 +19,9 @@ from mycelium_core.services import tasks as tasks_svc
 from mycelium_core.services.auth import signup
 from mycelium_core.services.notifications_webpush import WebPushGone
 
-# Keys of the shape a browser hands out (RFC 8291): a P-256 point, 16 bytes.
-P256DH = "BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM"
-AUTH = "tBHItJI5svbpez7KI4CCXg"
-P256DH_2 = "BOrLqbzrnwbBQGgOrPMvpmBxFpUu6jo4p7Z1Hh9m3D8MbJgMIg4GikGL0B2qr4qOGZSXzJ6Pq7KnYlStyrLDLcw"
-AUTH_2 = "AAECAwQFBgcICQoLDA0ODw"
+# Keys of the shape a browser hands out (RFC 8291), made at import.
+P256DH, AUTH = web_push_keys()
+P256DH_2, AUTH_2 = web_push_keys()
 
 
 def _ep(name: str) -> str:

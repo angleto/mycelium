@@ -40,6 +40,8 @@ os.environ["MYCELIUM_TELEGRAM_BOT_TOKEN"] = "test:token"
 os.environ["MYCELIUM_TELEGRAM_BOT_USERNAME"] = "mycelium_test_bot"
 os.environ["MYCELIUM_TELEGRAM_WEBHOOK_SECRET"] = "wh-secret-1234"
 
+from tests_helpers import web_push_keys
+
 from mycelium_api import route_scopes
 from mycelium_api.main import app
 from mycelium_core.config import get_settings
@@ -56,9 +58,8 @@ from mycelium_core.telegram_client import (
 )
 from mycelium_mcp.server import set_notification_pref
 
-P256DH = "BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM"
-AUTH = "tBHItJI5svbpez7KI4CCXg"
-OTHER_AUTH = "AAECAwQFBgcICQoLDA0ODw"
+P256DH, AUTH = web_push_keys()
+_, OTHER_AUTH = web_push_keys()
 KEYS = {"p256dh": P256DH, "auth": AUTH}
 
 

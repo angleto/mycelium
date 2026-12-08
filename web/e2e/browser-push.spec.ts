@@ -1,3 +1,4 @@
+import { generateKeyPairSync, randomBytes } from 'node:crypto'
 import { test, expect, request as pwRequest, type Page } from '@playwright/test'
 import { API_BASE } from './api'
 import { E2E_EMAIL as EMAIL, E2E_PASSWORD as PASSWORD } from './global-setup'
@@ -16,11 +17,22 @@ import { E2E_EMAIL as EMAIL, E2E_PASSWORD as PASSWORD } from './global-setup'
 const RUN = Date.now().toString(36)
 const PREVIOUS = `https://fcm.googleapis.com/fcm/send/e2e-previous-${RUN}`
 const FRESH = `https://fcm.googleapis.com/fcm/send/e2e-fresh-${RUN}`
-// A valid P-256 public point (65 bytes, 0x04 first) and a 16-byte secret.
-const KEYS = {
-  p256dh: 'BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM',
-  auth: 'tBHItJI5svbpez7KI4CCXg',
+// The keys of a browser push subscription (RFC 8291), made now: a fresh
+// P-256 public point, uncompressed (0x04, x, y), and 16 random bytes, both
+// base64url without padding. Generated rather than written down so that no
+// test carries a key-shaped literal for the secret scan to report.
+function webPushKeys(): { p256dh: string; auth: string } {
+  const { x, y } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).publicKey.export({
+    format: 'jwk',
+  })
+  const point = Buffer.concat([
+    Buffer.from([4]),
+    Buffer.from(x as string, 'base64url'),
+    Buffer.from(y as string, 'base64url'),
+  ])
+  return { p256dh: point.toString('base64url'), auth: randomBytes(16).toString('base64url') }
 }
+const KEYS = webPushKeys()
 
 async function login(page: Page) {
   await page.goto('/login')
