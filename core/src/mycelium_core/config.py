@@ -267,6 +267,10 @@ class Settings(BaseSettings):
     # payload_snapshot carries cessionario data; the invoice itself is the
     # durable fiscal record).
     webhook_delivery_retention_days: int = 90
+    # Retention of what the assistant and the email responder wrote and was
+    # deleted: a rejected draft's text, a reply and a conversation of a chat
+    # no longer bound (docs/adr/0106). Valid content has no time limit.
+    deleted_output_retention_days: int = 90
 
     # Inbound payment connectors: provider events -> FatturaPA (ADR-0051).
     # Fail-closed like the outbound side: OFF by default, so an unconfigured

@@ -93,6 +93,17 @@ kept), so the next sync does not store it again.
 message or a note an erasure reached stays as a tombstone with no draft,
 so the message it answers is not drafted again.
 
+``telegram_assistant_jobs.unbound_at``, ``telegram_conversations.user_id``
+and ``unbound_at``: when the chat binding a reply or a conversation was
+written under was removed or moved to another chat, which makes them
+deleted content; a binding restored clears it. A trigger on
+``telegram_links`` keeps them; the backfill marks the replies and the
+conversations of chats bound to nobody now as unbound now. The conversation
+names the user of its chat, so it goes with the user; a trigger on the jobs
+takes from the conversation the turns of a job that goes, so a workspace
+deleted takes its turns too. The worker purges what is deleted after the
+retention window (docs/adr/0106).
+
 ``notifications.subject_task_id``: the task a notification's text quotes
 (a coordination offer, claim, decline or handoff), which dispatch does not
 read, unlike ``task_id``; backfilled from ``dedupe_key``. The erasure deletes
@@ -206,6 +217,49 @@ def upgrade() -> None:
     )
     op.execute(_BACKFILL_SUBJECTS)
     op.execute(_BACKFILL_HANDOFF_SUBJECTS)
+    op.add_column(
+        "telegram_assistant_jobs",
+        sa.Column("unbound_at", sa.DateTime(timezone=True), nullable=True),
+    )
+    op.add_column(
+        "telegram_conversations",
+        sa.Column(
+            "user_id",
+            PG_UUID(as_uuid=True),
+            sa.ForeignKey("users.id", ondelete="CASCADE"),
+            nullable=True,
+        ),
+    )
+    op.add_column(
+        "telegram_conversations",
+        sa.Column("unbound_at", sa.DateTime(timezone=True), nullable=True),
+    )
+    for table in ("telegram_assistant_jobs", "telegram_conversations"):
+        op.create_index(
+            f"ix_{table}_unbound_at",
+            table,
+            ["unbound_at"],
+            postgresql_where=sa.text("unbound_at IS NOT NULL"),
+        )
+    op.create_index(
+        "ix_email_responder_jobs_rejected",
+        "email_responder_jobs",
+        ["finished_at"],
+        postgresql_where=sa.text("status = 'rejected' AND draft_reply IS NOT NULL"),
+    )
+    op.execute(_BACKFILL_BINDINGS)
+    op.execute(_BINDING_CHANGED)
+    op.execute(
+        "CREATE TRIGGER trg_telegram_links_binding_changed"
+        " AFTER INSERT OR DELETE OR UPDATE OF chat_id ON telegram_links"
+        " FOR EACH ROW EXECUTE FUNCTION telegram_binding_changed()"
+    )
+    op.execute(_JOB_GONE)
+    op.execute(
+        "CREATE TRIGGER trg_telegram_assistant_jobs_take_their_turns"
+        " AFTER DELETE ON telegram_assistant_jobs"
+        " FOR EACH ROW EXECUTE FUNCTION telegram_job_takes_its_turns()"
+    )
     orphans = (
         op.get_bind()
         .execute(
@@ -674,10 +728,86 @@ WHERE n.kind = 'task_handoff'
 """
 
 
+# A conversation belongs to the user its chat is bound to. What is bound to
+# nobody now was unbound before this revision, at a moment nobody recorded:
+# it counts from now.
+_BACKFILL_BINDINGS = """
+UPDATE telegram_conversations c SET user_id = l.user_id
+FROM telegram_links l WHERE l.chat_id = c.chat_id;
+UPDATE telegram_conversations SET unbound_at = now() WHERE user_id IS NULL;
+UPDATE telegram_assistant_jobs j SET unbound_at = now()
+WHERE NOT EXISTS (
+  SELECT 1 FROM telegram_links l WHERE l.user_id = j.user_id AND l.chat_id = j.chat_id
+);
+"""
+
+# A binding removed, or moved to another chat, makes the replies of the old
+# chat and its conversation deleted content from now; a binding made makes
+# the new chat's valid again. A conversation left by another user is not
+# handed to the new one: it goes now, which is within its window.
+_BINDING_CHANGED = """
+CREATE FUNCTION telegram_binding_changed() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$
+BEGIN
+  IF TG_OP = 'DELETE' OR (TG_OP = 'UPDATE' AND OLD.chat_id <> NEW.chat_id) THEN
+    UPDATE telegram_assistant_jobs SET unbound_at = now()
+     WHERE user_id = OLD.user_id AND chat_id = OLD.chat_id AND unbound_at IS NULL;
+    UPDATE telegram_conversations SET unbound_at = now()
+     WHERE chat_id = OLD.chat_id AND unbound_at IS NULL;
+  END IF;
+  IF TG_OP = 'INSERT' OR (TG_OP = 'UPDATE' AND OLD.chat_id <> NEW.chat_id) THEN
+    DELETE FROM telegram_conversations
+     WHERE chat_id = NEW.chat_id AND user_id IS DISTINCT FROM NEW.user_id;
+    UPDATE telegram_conversations SET unbound_at = NULL
+     WHERE chat_id = NEW.chat_id;
+    UPDATE telegram_assistant_jobs SET unbound_at = NULL
+     WHERE user_id = NEW.user_id AND chat_id = NEW.chat_id AND unbound_at IS NOT NULL;
+  END IF;
+  RETURN NULL;
+END;
+$$
+"""
+
+# A reply that goes takes the turns that name it from its chat's
+# conversation: an erasure, a workspace deleted, the retention purge.
+_JOB_GONE = """
+CREATE FUNCTION telegram_job_takes_its_turns() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$
+BEGIN
+  UPDATE telegram_conversations c
+     SET turns = coalesce(
+           (SELECT jsonb_agg(t ORDER BY o)
+              FROM jsonb_array_elements(c.turns) WITH ORDINALITY AS e(t, o)
+             WHERE t ->> 'job' IS DISTINCT FROM OLD.id::text),
+           '[]'::jsonb)
+   WHERE c.chat_id = OLD.chat_id
+     AND c.turns @> jsonb_build_array(jsonb_build_object('job', OLD.id::text));
+  RETURN NULL;
+END;
+$$
+"""
+
+
 def downgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '10s'")
     op.drop_index("ix_notifications_subject_task_id", table_name="notifications")
     op.drop_column("notifications", "subject_task_id")
+    op.execute(
+        "DROP TRIGGER trg_telegram_assistant_jobs_take_their_turns ON telegram_assistant_jobs"
+    )
+    op.execute("DROP FUNCTION telegram_job_takes_its_turns()")
+    op.execute("DROP TRIGGER trg_telegram_links_binding_changed ON telegram_links")
+    op.execute("DROP FUNCTION telegram_binding_changed()")
+    op.drop_index("ix_email_responder_jobs_rejected", table_name="email_responder_jobs")
+    for table in ("telegram_assistant_jobs", "telegram_conversations"):
+        op.drop_index(f"ix_{table}_unbound_at", table_name=table)
+    op.drop_column("telegram_conversations", "unbound_at")
+    op.drop_column("telegram_conversations", "user_id")
+    op.drop_column("telegram_assistant_jobs", "unbound_at")
     op.execute(f"DROP FUNCTION {_REDACT_SIG}")
     op.execute(f"DROP FUNCTION {_OPEN_SIG}")
     op.execute(f"DROP TABLE {_P}")

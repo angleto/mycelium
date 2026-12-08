@@ -101,13 +101,12 @@ def _enabled_jobs() -> list[Callable[[], Awaitable[None]]]:
         source_sync.run_forever,
         # One-shot, not gated on webhooks_enabled (ADR-0090).
         webhooks.seal_legacy_urls,
+        # Always on: besides the deliveries, which it sends only when
+        # webhooks_enabled, it purges deleted assistant outputs (ADR-0106).
+        webhooks.run_forever,
     ]
     if get_settings().garden_loop_enabled:
         jobs.append(garden.run_forever)
-    # Signed invoice webhooks (ADR-0047): the delivery drain runs only when
-    # enabled, so an unconfigured deploy never touches the fiscal outbox.
-    if get_settings().webhooks_enabled:
-        jobs.append(webhooks.run_forever)
     # Inbound payment connectors (ADR-0051): the event drain files fiscal
     # documents, so it runs only where the feature was deliberately turned on.
     if get_settings().payment_connectors_enabled:

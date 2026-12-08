@@ -46,7 +46,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.ai_providers import LLMProvider, get_llm
@@ -56,7 +56,7 @@ from mycelium_core.errors import ConflictError, DomainError, NotFoundError
 from mycelium_core.i18n import MessageCode, render
 from mycelium_core.models.billing import CostBasis
 from mycelium_core.models.note import NoteKind
-from mycelium_core.models.telegram import TelegramAssistantJob, TelegramConversation
+from mycelium_core.models.telegram import TelegramAssistantJob, TelegramConversation, TelegramLink
 from mycelium_core.services import billing, note_derivation
 from mycelium_core.services import notes as notes_svc
 from mycelium_core.services import task_search as task_search_svc
@@ -697,10 +697,18 @@ async def _load_turns(
 
 
 async def _append_turns(
-    session: AsyncSession, *, chat_id: int, job_id: uuid.UUID, new: list[tuple[str, str]]
+    session: AsyncSession,
+    *,
+    chat_id: int,
+    user_id: uuid.UUID,
+    job_id: uuid.UUID,
+    new: list[tuple[str, str]],
 ) -> None:
     """Store the turns of one job, each naming the job: the erasure of a
-    note the reply was written from removes them by it (docs/adr/0106)."""
+    note the reply was written from removes them by it, and so does any
+    other removal of the job (docs/adr/0106). A new conversation names the
+    user of its chat, so it goes with them; one started in a chat no longer
+    bound to them is deleted content from the start."""
     row = (
         await session.execute(
             select(TelegramConversation)
@@ -712,7 +720,21 @@ async def _append_turns(
     combined = [*existing, *({"role": r, "text": t, "job": str(job_id)} for r, t in new)]
     combined = combined[-_MAX_TURNS:]
     if row is None:
-        session.add(TelegramConversation(chat_id=chat_id, turns=combined))
+        bound = (
+            await session.execute(
+                select(TelegramLink.user_id).where(
+                    TelegramLink.user_id == user_id, TelegramLink.chat_id == chat_id
+                )
+            )
+        ).first()
+        session.add(
+            TelegramConversation(
+                chat_id=chat_id,
+                user_id=user_id,
+                turns=combined,
+                unbound_at=None if bound else func.now(),
+            )
+        )
     else:
         row.turns = combined
     await session.flush()
@@ -809,6 +831,7 @@ async def process_pending_jobs(*, limit: int = 10) -> int:
             await _append_turns(
                 s,
                 chat_id=job.chat_id,
+                user_id=job.user_id,
                 job_id=job.id,
                 new=[("user", job.text), ("assistant", reply)],
             )

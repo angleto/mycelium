@@ -298,6 +298,35 @@ whose text the model rewrote are emptied alike, and the rule for a note a
 person rewrote applies to a task a person edited after the model: the edit
 does not save it (Alternatives, "Keeping what a person rewrote").
 
+**11. What the assistant and the email responder wrote is kept while it is
+valid, and goes once deleted.** A Telegram reply and the turns of a chat still
+bound to the reply's user, and a draft pending, drafted or sent, are valid
+content: no retention touches them, however old. Deleted content keeps its
+text for at most 90 days from the deletion (`deleted_output_retention_days`):
+
+- a draft the person rejected loses its text 90 days after the rejection
+  (`finished_at`); the row stays, so the message it answers is not drafted
+  again;
+- a reply and a conversation whose chat binding was removed (`/unlink`) or
+  moved to another chat are marked `unbound_at` by a trigger on
+  `telegram_links`, and go 90 days later; a binding restored to the same chat
+  clears the mark. A chat bound to another user does not inherit the
+  previous user's conversation: it goes at once.
+
+The worker's webhook loop purges them on every sweep of every workspace
+(`retention.purge_deleted_assistant_outputs`), beside the terminal webhook
+deliveries it already purges after 90 days. The loop now always runs, since
+retention must not ride a default-off setting; it sends deliveries only when
+`webhooks_enabled`.
+
+An account deleted takes everything at once. A workspace deleted takes its
+replies and drafts by cascade, and a trigger on the replies takes their turns
+from the conversation; any reply that goes does the same. A user deleted
+takes their replies and drafts by cascade, and their chat's conversation,
+which names its user. An email message or account deleted takes its drafts by
+cascade. The jobs and the drafts were already removed by cascade before this
+point; the turns were not, and are now.
+
 ## Consequences
 
 - The eval scenario `erasure_propagation` has the agent ask for the erasure
@@ -442,15 +471,16 @@ What this does not reach, measured or by construction:
   stores a reply without recording it: the note's record is enforced at
   commit, the hold and the reply's record are not, and only the writer's own
   test can show it;
-- Telegram turns and replies, and email drafts, stored before migration 0065:
-  they name no job and no source, and nothing bounds them in time. A
-  conversation keeps its last twelve turns and each job stores two, so an
-  earlier turn leaves the chat's `telegram_conversations` row after six more
-  replies in that chat, and stays while the chat is silent; it no longer
-  enters a new turn's context. `telegram_assistant_jobs.reply_text` and
-  `email_responder_jobs.draft_reply` have no retention: a job goes only with
-  its workspace or its user, and a draft also with its email message (a
-  message an erasure reaches takes its drafts as point 4 says);
+- Telegram turns and replies, and email drafts, stored before migration
+  0065: they name no source, so an erasure of a note does not reach them.
+  While valid they stay as long as they are valid, as any valid content does
+  (point 11): that is the owner's choice. They go when deleted, after at
+  most 90 days, and with the account. A reply or conversation of a chat
+  already bound to nobody at the migration counts its 90 days from the
+  migration, since the unlink was never recorded. A turn stored before 0065
+  names no job: it no longer enters a new turn's context, does not go with
+  its workspace, and goes with the chat's conversation, by user, by unlink or
+  by rotation (twelve turns per chat, two per reply);
 - an email message with no `Message-ID` header, listed again under another
   provider id after its tombstone: nothing content-independent names it;
 - the MCP surface, which does not erase at all until task 6568cd4d tells a
