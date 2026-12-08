@@ -37,13 +37,15 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - name: the pinned Symbolum release, cached by its pin
+      # Only the release's tarball is cached: fetch.sh checks its digest on
+      # every run and unpacks it anew, so a restored cache is never trusted.
+      - name: the pinned Symbolum release tarball, cached by its pin
         uses: actions/cache@v4
         with:
-          path: ~/symbolum
-          key: symbolum-${{ hashFiles('theory/symbolum.pin') }}
+          path: ~/symbolum-tgz
+          key: symbolum-tgz-${{ hashFiles('theory/symbolum.pin') }}
       - name: every theorem is proved
         run: |
-          SYMBOLUM_HOME=$(theory/fetch.sh "$HOME/symbolum")
+          SYMBOLUM_HOME=$(theory/fetch.sh "$HOME/symbolum-tgz")
           export SYMBOLUM_HOME
           theory/check.sh
