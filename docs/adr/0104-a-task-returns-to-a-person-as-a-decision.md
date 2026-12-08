@@ -101,16 +101,28 @@ What could still take such a task from in front of the person is a
 delete, an archive, a move into a state that closes the work, or a reopen
 into a new round, and the trigger `tasks_waiting_guard` refuses each to a
 model while the task is in such a round out of a state that closes the
-work (`task_round_needs_person`, a SQL function over the moves: an index
-scan on `task_moves(task_id, work_round)`); its refusal is
+work (`task_round_needs_person`); its refusal is
 `task.close_needs_person`. A model's other moves keep the task in the
-round, and the moves of a round are only ever added to. Measured with
-EXPLAIN ANALYZE on a workspace of 20,000 tasks and 100,000 moves, the
-function costs about 14 microseconds a call and is called for every task
-of the workspace, so a page of the list and its count take about 300 ms
-each (2,000 tasks: about 30 ms). The view is a query, so that it lists
+round, and the moves of a round are only ever added to.
+
+Which rounds only a person may close is defined once, in the database
+(migration 0075): the stored column `task_moves.needs_person` says it of a
+move, the view `task_rounds_needing_person` lists the rounds that hold such
+a move, through a partial index on `task_moves(org_id, task_id,
+work_round)` restricted to them, and the trigger's function and the
+services read that view. The list is two branches, the tasks with an open
+escalation and the others in such a round, each read from its own side, so
+what it costs follows the tasks that wait and the rounds that ever needed a
+person, not the size of the workspace. Measured with EXPLAIN (ANALYZE,
+BUFFERS), 120 tasks waiting, five moves a task: a page or the count took
+about 50 ms at 2,000 tasks, 490 ms at 20,000 and 6.4 s at 200,000 when the
+function was asked of every task (migration 0062), and 4 to 6 ms at each
+size since, reading 1,500 to 2,300 buffers, the difference being the depth
+of the indexes (task c3e6584f). The view is a query, so that it lists
 every such task is the query's definition, tested
-(`core/tests/test_round9_corrections.py`), not a theorem.
+(`core/tests/test_round9_corrections.py`, and against migration 0062's
+definition on generated workspaces, `core/tests/test_waiting_view_scale.py`),
+not a theorem.
 `theory/Escalate.sym` proves what the definition does not give: no step a
 model can take, nor a restore, takes a task in the view out of it
 (`HIDDEN_ONLY_BY_A_PERSON`), and no run of a model's steps, however long,
@@ -312,8 +324,9 @@ many send-backs as that leaves before an escalation stops it.
   a person's session (ADR-0084): writes through either are not refused.
 - An agent that splits a task by creating new ones, without dropping this
   one, is not detected; `scope` is the agent's to raise.
-- The list of what waits for a person scans every task of the workspace
-  and calls `task_round_needs_person` on each, about 14 microseconds a
-  task: about 300 ms for a page at 20,000 tasks. The function is not
-  inlined by the planner, so no index narrows the scan to the rounds that
-  need a person.
+- The list of what waits for a person reads every round of the workspace
+  that ever held a move of an unattributed model, the rounds a task has
+  left included: a partial index cannot see which round a task is in now.
+  A workspace whose history holds many such rounds pays for them; on the
+  bench, 400 such rounds for 100 tasks waiting by round cost about 400
+  index lookups.

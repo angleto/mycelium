@@ -40,9 +40,20 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, NoReturn
 
-from sqlalchemy import ColumnElement, and_, exists, func, literal, or_, select, tuple_
+from sqlalchemy import (
+    ColumnElement,
+    and_,
+    exists,
+    func,
+    literal,
+    select,
+    true,
+    tuple_,
+    union_all,
+)
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from mycelium_core.errors import ConflictError, DomainError, ForbiddenError, NotFoundError
 from mycelium_core.i18n import MessageCode
@@ -488,15 +499,63 @@ def _persons_round() -> Any:
     close the work: in such a round only a person reaches one (no model
     closes it), so a task a person closed waits for nobody. Any other state
     counts, a checking station or not: a checker that sends the work back
-    leaves the round as it was (ninth verification of task f17b0650)."""
+    leaves the round as it was (ninth verification of task f17b0650).
+
+    The state's flag is read as a scalar subquery of the task, so a
+    statement that reads this clause needs no join of its own and the
+    planner reaches the task from the rounds, asking its state afterwards.
+    Joined, or as an IN the planner pulls up into a join, the states were
+    joined to the rounds first and each task fetched once per state
+    (task c3e6584f: 1,200 lookups for 400 rounds, 3,600 buffers)."""
     from mycelium_core.models.workflow import WorkflowState
     from mycelium_core.services import task_leases as leases_svc
 
-    return and_(WorkflowState.closes_work.is_(False), leases_svc.round_needs_person())
+    closes_work = (
+        select(WorkflowState.closes_work).where(WorkflowState.id == Task.state_id).scalar_subquery()
+    )
+    return and_(closes_work.is_(False), leases_svc.round_needs_person())
 
 
-def _waits_for_a_person(org_id: uuid.UUID) -> list[Any]:
-    return [Task.org_id == org_id, Task.deleted_at.is_(None), or_(waiting(), _persons_round())]
+def _waiting_branches(org_id: uuid.UUID, *columns: Any) -> Any:
+    """The tasks that wait for a person, ``columns`` of each and whether its
+    round is a person's (``person``): the live tasks of the workspace with
+    an open escalation (:func:`waiting`), and the others in a round only a
+    person may close (:func:`_persons_round`), as one UNION ALL.
+
+    The two are read apart, each driven from its own side: the open
+    escalations, and the rounds of ``task_rounds_needing_person`` through
+    its partial index (migration 0075). Asked as one OR over every task, the
+    planner can make neither a join, and scanned the whole workspace: about
+    490 ms a page at 20,000 tasks, 50 ms at 2,000, for the same 120 tasks
+    waiting (task c3e6584f). Read apart, the cost follows the tasks that
+    wait and the moves of unattributed models, not the size of the
+    workspace. The second branch leaves out what the first lists, so no
+    task appears twice, and both reuse the two clauses as they are. The
+    columns travel in the branches rather than being joined back to
+    ``tasks`` afterwards, which the planner did by scanning the workspace
+    again."""
+    live = (Task.org_id == org_id, Task.deleted_at.is_(None))
+    escalated = select(*columns, _persons_round().label("person")).where(*live, waiting())
+    persons = select(*columns, true().label("person")).where(*live, _persons_round(), ~waiting())
+    return union_all(escalated, persons).subquery("waiting_for_a_person")
+
+
+def waiting_page_query(
+    org_id: uuid.UUID, *, limit: int, after: tuple[dt.datetime, uuid.UUID] | None
+) -> Any:
+    """The statement of a page of :func:`waiting_for_a_person`: each task
+    and whether its round is a person's, oldest first."""
+    branches = _waiting_branches(org_id, *Task.__table__.columns)
+    task = aliased(Task, branches)
+    q = select(task, branches.c.person)
+    if after is not None:
+        q = q.where(tuple_(task.created_at, task.id) > tuple_(literal(after[0]), literal(after[1])))
+    return q.order_by(task.created_at, task.id).limit(limit)
+
+
+def waiting_count_query(org_id: uuid.UUID) -> Any:
+    """The statement of :func:`count_waiting_for_a_person`."""
+    return select(func.count()).select_from(_waiting_branches(org_id, Task.id))
 
 
 async def waiting_for_a_person(
@@ -523,17 +582,8 @@ async def waiting_for_a_person(
     waits is never pushed off the first page by tasks that came to wait
     after it (ninth verification). Returns each task with the reasons
     open, newest first, and whether its round is a person's to close."""
-    from mycelium_core.models.workflow import WorkflowState
-
     await require_role(session, org_id, actor_id, Role.member)
-    q = (
-        select(Task, _persons_round())
-        .join(WorkflowState, WorkflowState.id == Task.state_id)
-        .where(*_waits_for_a_person(org_id))
-    )
-    if after is not None:
-        q = q.where(tuple_(Task.created_at, Task.id) > tuple_(literal(after[0]), literal(after[1])))
-    rows = (await session.execute(q.order_by(Task.created_at, Task.id).limit(limit))).all()
+    rows = (await session.execute(waiting_page_query(org_id, limit=limit, after=after))).all()
     out: list[tuple[Task, list[str], bool]] = []
     for task, person in rows:
         reasons = [e.reason for e in await open_all(session, task_id=task.id)]
@@ -545,35 +595,17 @@ async def count_waiting_for_a_person(
     session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID
 ) -> int:
     """How many tasks :func:`waiting_for_a_person` lists over all its pages."""
-    from mycelium_core.models.workflow import WorkflowState
-
     await require_role(session, org_id, actor_id, Role.member)
-    return int(
-        (
-            await session.execute(
-                select(func.count())
-                .select_from(Task)
-                .join(WorkflowState, WorkflowState.id == Task.state_id)
-                .where(*_waits_for_a_person(org_id))
-            )
-        ).scalar_one()
-    )
+    return int((await session.execute(waiting_count_query(org_id))).scalar_one())
 
 
 async def round_is_a_persons(session: AsyncSession, *, task_id: uuid.UUID) -> bool:
     """Whether the task is in a round only a person may close, in a state
     that does not close the work: what :func:`waiting_for_a_person` lists it
     for."""
-    from mycelium_core.models.workflow import WorkflowState
-
     return bool(
         (
-            await session.execute(
-                select(_persons_round())
-                .select_from(Task)
-                .join(WorkflowState, WorkflowState.id == Task.state_id)
-                .where(Task.id == task_id)
-            )
+            await session.execute(select(_persons_round()).where(Task.id == task_id))
         ).scalar_one_or_none()
     )
 
