@@ -135,7 +135,12 @@ async def test_the_record_of_a_round_is_not_rewritten_whoever_the_session_says_i
 ) -> None:
     """Attacks 1 and 2 of the tenth verification, from a model's session and
     from a person's: the application's role holds no privilege to rewrite
-    or delete the moves, nor to delete a lease."""
+    or delete the moves, nor to delete a lease.
+
+    theory/Close.sym, ``STEP_GROWS`` and ``RUN_GROWS``, the database's half (the sequence in
+    test_close_sequences checks the growth after every step): observed failing on 2026-12-08,
+    for the moves, with DELETE and UPDATE on task_moves granted to the application's role.
+    """
     o = await _org()
     task_id = await o.task()
     author = await o.worker("author")
