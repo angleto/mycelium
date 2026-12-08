@@ -1,6 +1,7 @@
 """Migration 0064 on rows the old rules let anyone store: an endpoint that is
 not https, one endpoint held by two people in two workspaces, and one
-endpoint written in several spellings.
+endpoint written in several spellings. The URL each kept row stores is the
+one it was registered with; only its key is computed.
 
 The steps the migration runs are run here on planted rows, inside a
 transaction that drops the new constraints first (the rows could not exist
@@ -45,9 +46,10 @@ async def _person() -> tuple[uuid.UUID, uuid.UUID]:
 
 def _migrate(
     planted: list[Planted], users: list[uuid.UUID]
-) -> tuple[list[tuple[uuid.UUID, str, uuid.UUID]], dict[str, uuid.UUID]]:
+) -> tuple[list[tuple[uuid.UUID, str, str, uuid.UUID]], dict[str, uuid.UUID]]:
     """Plant the rows, run the migration's data steps, and read back the
-    subscriptions (org, endpoint, user) and owners of ``users``."""
+    subscriptions (org, endpoint, key, user) and owners (key: user) of
+    ``users``."""
     m = _migration()
     engine = sa.create_engine(get_settings().database_url_sync)
     try:
@@ -58,7 +60,9 @@ def _migrate(
                     sa.text(
                         "ALTER TABLE push_subscriptions "
                         "DROP CONSTRAINT fk_push_subscriptions_endpoint_owner, "
-                        "DROP CONSTRAINT ck_push_subscriptions_endpoint_canonical"
+                        "DROP CONSTRAINT ck_push_subscriptions_endpoint_key_canonical, "
+                        "DROP CONSTRAINT ck_push_subscriptions_endpoint_https, "
+                        "ALTER COLUMN endpoint_key DROP NOT NULL"
                     )
                 )
                 for org, user, ep, at in planted:
@@ -70,12 +74,12 @@ def _migrate(
                         ),
                         {"o": org, "u": user, "e": ep, "t": at},
                     )
-                m.canonicalize_endpoints(conn)
+                m.key_endpoints(conn)
                 for statement in m.STATEMENTS:
                     conn.execute(sa.text(statement))
                 subs = conn.execute(
                     sa.text(
-                        "SELECT org_id, endpoint, user_id FROM push_subscriptions "
+                        "SELECT org_id, endpoint, endpoint_key, user_id FROM push_subscriptions "
                         "WHERE user_id = ANY(:u)"
                     ),
                     {"u": users},
@@ -90,7 +94,7 @@ def _migrate(
                 tx.rollback()
     finally:
         engine.dispose()
-    return sorted((o, e, u) for o, e, u in subs), {e: u for e, u in owners}
+    return sorted((o, e, k, u) for o, e, k, u in subs), {e: u for e, u in owners}
 
 
 def _at(day: int) -> dt.datetime:
@@ -112,14 +116,14 @@ async def test_rows_that_break_the_rules_are_removed_and_each_endpoint_gets_one_
         ],
         [a, b],
     )
-    assert subs == sorted([(org_a, shared, a), (org_b, own_b, b)])
+    assert subs == sorted([(org_a, shared, shared, a), (org_b, own_b, own_b, b)])
     assert owners == {shared: a, own_b: b}
 
 
 async def test_spellings_of_one_endpoint_become_one_and_the_earliest_row_is_kept() -> None:
-    """Step 1 rewrites every row in the one spelling and deletes the rows that
-    have none; step 2 keeps a workspace's earliest row where two spellings
-    meet; step 3 gives the endpoint to its earliest registrant everywhere."""
+    """Step 1 keys every row and deletes the rows that have no key; step 2
+    keeps a workspace's earliest row where two spellings meet; step 3 gives
+    the key to its earliest registrant everywhere. No URL is rewritten."""
     org_a, a = await _person()
     org_b, b = await _person()
     token = uuid.uuid4().hex
@@ -141,5 +145,11 @@ async def test_spellings_of_one_endpoint_become_one_and_the_earliest_row_is_kept
         ],
         [a, b],
     )
-    assert subs == sorted([(org_a, canonical, a), (org_b, canonical, a), (org_b, other, b)])
+    assert subs == sorted(
+        [
+            (org_a, f"HTTPS://FCM.googleapis.com/fcm/send/{token}", canonical, a),
+            (org_b, f"https://fcm.googleapis.com/fcm/send/{token}?", canonical, a),
+            (org_b, other.replace("/send/", "/%73end/"), other, b),
+        ]
+    )
     assert owners == {canonical: a, other: b}

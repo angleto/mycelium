@@ -52,26 +52,37 @@ only "who may register" stops the theft.
    drops the browser's subscription and makes a new one for the signed-in
    person.
 
-   The owner key compares strings, so an endpoint is stored in one
-   spelling (`push_endpoints.canonical_endpoint`), and the database refuses
-   any other (`ck_push_subscriptions_endpoint_canonical`, a regular
-   expression pinned against the function on PostgreSQL itself). Scheme and
-   host are lowercased, the https port written or empty is dropped, an
-   empty query or fragment is dropped, percent-encoding is decoded where
-   the character may stand as itself and upper-cased elsewhere. Forms with
-   no single reading are refused: a Unicode host (never IDNA-mapped onto a
-   listed one), a character the client would percent-encode, a dot or
-   empty path segment, a fragment with content, a query other than one
-   `name=value` pair. A query is not refused outright because WNS, Edge's
-   push service on Windows, hands out `/w/?token=...`. The registration
-   decides in one statement (an upsert whose update applies only to the
-   caller's own row), so the same browser registering from two tabs at
-   once gets 204 twice; 409 is answered only when the owner's foreign key
-   is the constraint that failed, or the row in this workspace is another
-   member's, and any other integrity failure is an internal fault.
+   Whose device a row is and where it is sent are two columns. The owner
+   key compares strings, so it is the endpoint in one spelling
+   (`endpoint_key`, from `push_endpoints.canonical_endpoint`): the
+   workspace's unique key and the foreign key to the owner are on it, and
+   the database refuses any other spelling there
+   (`ck_push_subscriptions_endpoint_key_canonical`, a regular expression
+   pinned against the function on PostgreSQL itself). `endpoint` stays the
+   URL the browser handed out, byte for byte, and is the one sent: a push
+   service may compare its own URLs exactly, so the spelling that
+   identifies a device is never the one that reaches it. Removal finds the
+   row by key. In the key, scheme and host are lowercased, the https port
+   written or empty is dropped, an empty query or fragment is dropped, and
+   percent-encoding is decoded where the character may stand as itself and
+   upper-cased elsewhere. Forms with no single reading are refused: a
+   Unicode host (never IDNA-mapped onto a listed one), a character the
+   client would percent-encode, a dot or empty path segment, a fragment
+   with content, a query other than one `name=value` pair. A query is not
+   refused outright because WNS, Edge's push service on Windows, hands out
+   `/w/?token=...`.
+
+   Registrations of one device are serialised on a transaction-scoped lock
+   named by its key, so a second registration always finds the first
+   committed; it then decides in one statement (an upsert whose update
+   applies only to the caller's own row). The same browser registering from
+   two tabs at once gets 204 twice. 409 is answered only when the owner's
+   foreign key is the constraint that failed, or the row in this workspace
+   is another member's; any other integrity failure is an internal fault.
 3. **A device points only at a push service, and is contacted only at a
    public address.** The endpoint must be `https` on the default port,
-   without credentials, on a host in `MYCELIUM_WEBPUSH_PUSH_SERVICE_HOSTS`
+   without credentials or fragment, on a host in
+   `MYCELIUM_WEBPUSH_PUSH_SERVICE_HOSTS`
    (default: FCM, Mozilla autopush, Apple, `.notify.windows.com`), refused
    otherwise at registration (`notification.push_subscription_invalid`)
    and pruned at send. The send leaves through the same transport as the
@@ -101,19 +112,16 @@ only "who may register" stops the theft.
 - A browser that a previous person subscribed is re-subscribed for the next
   person, which ends the previous person's subscription on that browser; the
   server prunes it at the next send (410).
-- Existing rows: migration 0064 rewrites every endpoint in its one spelling
-  and deletes the rows that have none (non-https among them). Where two
-  rows of a workspace turn out to be one endpoint, the earliest registered
-  is kept. Then, for an endpoint held by two people, the rows of all but its
-  first registrant are deleted.
-- The percent-encoding of a stored endpoint may differ from what the
-  browser handed out (`%2b` becomes `%2B`). RFC 3986 makes the two
-  equivalent; a push service that compared them byte for byte would fail
-  that device's sends, and the row would be pruned at the next 404 or 410.
-  Rows on a host outside the list are pruned at their next send. Before
-  deploying, count production endpoints by host: a browser whose push
-  service is not in the default list loses its subscription until the list
-  is extended.
+- Existing rows: migration 0064 gives every row its key, without
+  rewriting the URL, and deletes the rows whose URL has none (non-https
+  among them). Where two rows of a workspace share a key, the earliest
+  registered is kept. Then, for a key held by two people, the rows of all
+  but its first registrant are deleted. Rows on a host outside the list are
+  pruned at their next send. Before deploying, count production endpoints
+  by host: a browser whose push service is not in the default list loses
+  its subscription until the list is extended.
+- A URL is sent as registered, so a refresh of the same device in another
+  spelling updates its keys and leaves its URL as first written.
 - A self-hosted push service is reachable only by adding its host to the
   list, and only if it is on a public address.
 

@@ -305,30 +305,64 @@ async def test_push_subscribe_refuses_malformed_keys_and_extra_fields() -> None:
 # --- web push: whose it is ----------------------------------------------------
 
 
-async def test_one_person_registering_one_device_at_once_always_succeeds() -> None:
-    """Several tabs of one browser register at the same moment. Every one is
-    the same person's device: never a 409, one row, one owner."""
+async def test_registrations_of_one_device_meet_on_its_lock_and_all_succeed() -> None:
+    """Several tabs of one browser register at the same moment. Without a
+    meeting point, two of them could both pass the owner insert's conflict
+    pre-check and meet in the index, an interleaving no test can force and
+    that answered 409 once in about eight runs. Registration therefore holds
+    the device's lock until it commits. Here the test holds that lock
+    itself, waits until all four registrations are queued behind it, and
+    lets them go: every one is the same person's device, never a 409, one
+    row, one owner."""
     import asyncio
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
-        a = await _signup(c)
-        org = a["workspace_id"]
-        codes = []
-        for _ in range(12):
-            ep = _ep()
-            replies = await asyncio.gather(
-                *(
-                    c.post(
-                        "/notifications/push/subscribe",
-                        headers=_h(a["token"], org),
-                        json={"endpoint": ep, "keys": KEYS},
+    from mycelium_core.push_endpoints import canonical_endpoint
+    from mycelium_core.services import push_subscriptions as push_svc
+
+    ep = _ep()
+    lock = sa.text("SELECT pg_advisory_lock(hashtextextended(:k, 0))")
+    unlock = sa.text("SELECT pg_advisory_unlock(hashtextextended(:k, 0))")
+    name = {"k": push_svc._LOCK_NAMESPACE + canonical_endpoint(ep)}
+    waiting = sa.text(
+        "SELECT count(*) FROM pg_stat_activity"
+        " WHERE wait_event_type = 'Lock' AND wait_event = 'advisory'"
+        " AND query LIKE '%pg_advisory_xact_lock%'"
+    )
+    engine = sa.create_engine(get_settings().database_url_sync)
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+            a = await _signup(c)
+            org = a["workspace_id"]
+            with engine.connect() as holder, engine.connect() as watcher:
+                holder.execute(lock, name)
+                holder.commit()
+                tabs = [
+                    asyncio.ensure_future(
+                        c.post(
+                            "/notifications/push/subscribe",
+                            headers=_h(a["token"], org),
+                            json={"endpoint": ep, "keys": KEYS},
+                        )
                     )
                     for _ in range(4)
-                )
-            )
-            codes.append(tuple(r.status_code for r in replies))
-    assert all(set(x) == {204} for x in codes), codes
-    assert len(await _subs(org)) == 12
+                ]
+                queued = 0
+                for _ in range(400):
+                    await asyncio.sleep(0.025)
+                    queued = watcher.execute(waiting).scalar_one()
+                    watcher.commit()
+                    if queued == 4 or any(t.done() for t in tabs):
+                        break
+                done_early = [t for t in tabs if t.done()]
+                holder.execute(unlock, name)
+                holder.commit()
+                replies = await asyncio.gather(*tabs)
+    finally:
+        engine.dispose()
+    assert done_early == [], "a registration went past a device lock held by another session"
+    assert queued == 4
+    assert [r.status_code for r in replies] == [204] * 4, [r.text for r in replies]
+    assert await _subs(org) == [(ep, uuid.UUID(a["user_id"]), AUTH)]
 
 
 async def test_a_member_cannot_take_another_members_endpoint() -> None:
@@ -389,37 +423,134 @@ async def test_no_spelling_of_another_members_endpoint_is_registered() -> None:
                 json={"endpoint": spelling, "keys": {"p256dh": P256DH, "auth": OTHER_AUTH}},
             )
             verdicts[spelling] = r.status_code
-        # A's own other spellings refresh A's one row.
+        # A's own other spelling refreshes A's one row, which keeps the URL
+        # it was registered with.
         again = await c.post(
             "/notifications/push/subscribe",
             headers=_h(a["token"], org),
-            json={"endpoint": ep.replace(".com/", ".com:443/") + "#", "keys": KEYS},
+            json={"endpoint": ep.replace(".com/", ".com:443/"), "keys": KEYS},
         )
     assert first.status_code == 204, first.text
     assert again.status_code == 204, again.text
     assert all(v in (409, 422) for v in verdicts.values()), verdicts
     assert [v for v in verdicts.values() if v == 409], verdicts
-    # Stored once, in its one spelling, as A's.
+    # Stored once, as A's, with the URL A's browser wrote.
+    assert await _subs(org) == [
+        (ep.replace("https://fcm.", "HTTPS://FCM."), uuid.UUID(a["user_id"]), AUTH)
+    ]
+
+
+async def test_the_url_sent_is_the_one_registered_byte_for_byte(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The key is for whose device it is, never for the send: a push service
+    may compare its URLs byte for byte, so a WNS endpoint registered with
+    lower-case percent-encoding is sent with it, while the same device spelt
+    in upper case by another person is that device, and is refused."""
+    import base64
+
+    import httpx
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    from mycelium_core.services.notifications_webpush import WebPushNotificationSender
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    raw_key = key.private_numbers().private_value.to_bytes(32, "big")
+    monkeypatch.setenv("MYCELIUM_VAPID_PUBLIC_KEY", "unused-by-the-sender")
+    monkeypatch.setenv(
+        "MYCELIUM_VAPID_PRIVATE_KEY", base64.urlsafe_b64encode(raw_key).decode().rstrip("=")
+    )
+    monkeypatch.setenv("MYCELIUM_VAPID_SUBJECT", "mailto:ops@example.test")
+    get_settings.cache_clear()
+
+    token = uuid.uuid4().hex
+    ep = f"https://wns2-par02p.notify.windows.com/w/?token=BQYAAAB%2bab%2f{token}%3d"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        a, b, org = await _team(c)
+        mine = await c.post(
+            "/notifications/push/subscribe",
+            headers=_h(a["token"], org),
+            json={"endpoint": ep, "keys": KEYS},
+        )
+        theirs = await c.post(
+            "/notifications/push/subscribe",
+            headers=_h(b["token"], org),
+            json={
+                "endpoint": ep.replace("%2b", "%2B").replace("%2f", "%2F"),
+                "keys": {"p256dh": P256DH, "auth": OTHER_AUTH},
+            },
+        )
+    assert mine.status_code == 204, mine.text
+    assert theirs.status_code == 409, theirs.text
     assert await _subs(org) == [(ep, uuid.UUID(a["user_id"]), AUTH)]
+
+    class Net(httpx.AsyncBaseTransport):
+        def __init__(self) -> None:
+            self.urls: list[bytes] = []
+
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            self.urls.append(request.url.raw_path)
+            return httpx.Response(201)
+
+    async def public(host: str, port: int) -> list[str]:
+        return ["142.250.180.10"]
+
+    net = Net()
+    sender = WebPushNotificationSender(fallback=RecordingSender(), inner=net, resolve=public)
+    async with tenant_session(org, a["user_id"], actor_kind="human_api") as s:
+        await nf.set_pref(
+            s,
+            org_id=uuid.UUID(org),
+            actor_id=uuid.UUID(a["user_id"]),
+            channel=NotificationChannelKind.webpush,
+            enabled=True,
+        )
+        await nf.enqueue(
+            s,
+            org_id=uuid.UUID(org),
+            actor_id=uuid.UUID(a["user_id"]),
+            user_id=uuid.UUID(a["user_id"]),
+            channel=NotificationChannelKind.webpush,
+            kind="reminder",
+            title="T",
+            body="B",
+        )
+        res = await nf.dispatch_pending(
+            s, org_id=uuid.UUID(org), actor_id=uuid.UUID(a["user_id"]), sender=sender
+        )
+    assert res.sent == 1, res
+    assert net.urls == [ep.split("windows.com", 1)[1].encode()]
 
 
 async def test_a_device_is_removed_by_any_spelling_of_it() -> None:
+    """Found by key, and its owner row goes with it: the release trigger
+    keys on the key, not on the URL as written."""
     ep = _ep()
+    written = ep.replace("https://fcm.", "HTTPS://FCM.").replace(".com/", ".com:443/")
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         a = await _signup(c)
         org = a["workspace_id"]
         await c.post(
             "/notifications/push/subscribe",
             headers=_h(a["token"], org),
-            json={"endpoint": ep, "keys": KEYS},
+            json={"endpoint": written, "keys": KEYS},
         )
         r = await c.post(
             "/notifications/push/unsubscribe",
             headers=_h(a["token"], org),
-            json={"endpoint": ep.replace("https://fcm.", "HTTPS://FCM.") + "?"},
+            json={"endpoint": ep + "?"},
         )
     assert r.status_code == 204, r.text
     assert await _subs(org) == []
+    engine = sa.create_engine(get_settings().database_url_sync)
+    try:
+        with engine.connect() as conn:
+            owners = conn.execute(
+                sa.text("SELECT count(*) FROM push_endpoint_owners WHERE endpoint = :e"), {"e": ep}
+            ).scalar_one()
+    finally:
+        engine.dispose()
+    assert owners == 0
 
 
 async def test_an_integrity_failure_other_than_the_owner_is_not_reported_as_taken(
@@ -436,8 +567,9 @@ async def test_an_integrity_failure_other_than_the_owner_is_not_reported_as_take
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         a = await _signup(c)
     org, user = uuid.UUID(a["workspace_id"]), uuid.UUID(a["user_id"])
+    # The key handed to the database is the URL itself, not its one spelling.
     monkeypatch.setattr(push_svc, "_registrable", lambda endpoint: endpoint)
-    with pytest.raises(IntegrityError, match="ck_push_subscriptions_endpoint_canonical"):
+    with pytest.raises(IntegrityError, match="ck_push_subscriptions_endpoint_key_canonical"):
         async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
             await push_svc.upsert_subscription(
                 s,

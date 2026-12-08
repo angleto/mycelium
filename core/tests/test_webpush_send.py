@@ -259,8 +259,8 @@ async def test_dispatch_prunes_a_stored_row_that_names_no_push_service() -> None
                 conn.execute(
                     sa.text(
                         "INSERT INTO push_subscriptions"
-                        " (id, org_id, user_id, endpoint, p256dh, auth)"
-                        " VALUES (gen_random_uuid(), :o, :u, :e, 'k', 'a')"
+                        " (id, org_id, user_id, endpoint, endpoint_key, p256dh, auth)"
+                        " VALUES (gen_random_uuid(), :o, :u, :e, :e, 'k', 'a')"
                     ),
                     {"o": org, "u": user, "e": ep},
                 )

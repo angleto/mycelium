@@ -11,9 +11,9 @@ worker send each of the person's notifications to the cloud metadata address
   it, on a host of a push service this deployment delivers to
   (``Settings.webpush_push_service_hosts``). The browsers in use hand out
   endpoints on four services, named in :data:`DEFAULT_PUSH_SERVICE_HOSTS`.
-  It is stored in one spelling (:func:`canonical_endpoint`), because the
-  endpoint is also the key of whose device it is, and two spellings of one
-  device would be two owners of it;
+  The URL is stored and sent exactly as the browser handed it out; whose
+  device it is is keyed on its one spelling (:func:`canonical_endpoint`),
+  because two spellings of one device would otherwise be two owners of it;
 - the connection goes only to public addresses, checked after resolution and
   pinned for the connection, with no redirect followed
   (``outbound_http.PublicOnlyTransport``, which every outbound caller shares).
@@ -155,9 +155,9 @@ def _canonical_query(query: str) -> str:
 
 # The form :func:`canonical_endpoint` returns, as a POSIX-style regular
 # expression both Python's ``re`` and PostgreSQL read the same way: the
-# database refuses a stored endpoint that does not match it
-# (``ck_push_subscriptions_endpoint_canonical``, migration 0064), so a row
-# written by any path is in the one spelling the owner key compares. The
+# database refuses an ``endpoint_key`` that does not match it
+# (``ck_push_subscriptions_endpoint_key_canonical``, migration 0064), so a
+# row written by any path is keyed on the one spelling the owner compares. The
 # percent-encodings listed are those of characters the part may not hold as
 # themselves; any other encoding is a second spelling. Pinned against the
 # function by ``core/tests/test_push_endpoint_canonical.py``.
@@ -170,28 +170,31 @@ CANONICAL_ENDPOINT_PATTERN = (
     r"(?:/|(?:/(?!\.\.?(?:/|\?|$))" + _SEGMENT + r")+/?)"
     r"(?:\?" + _QUERY_PART + "=" + _QUERY_PART + r")?$"
 )
-#: The database's CHECK on ``push_subscriptions.endpoint``, as SQL.
-CANONICAL_ENDPOINT_CHECK = "endpoint ~ '" + CANONICAL_ENDPOINT_PATTERN.replace("'", "''") + "'"
+#: The database's CHECK on ``push_subscriptions.endpoint_key``, as SQL.
+CANONICAL_ENDPOINT_CHECK = "endpoint_key ~ '" + CANONICAL_ENDPOINT_PATTERN.replace("'", "''") + "'"
 
 
 def canonical_endpoint(endpoint: str) -> str:
     """The one spelling of a push endpoint, or :class:`EndpointRefused`.
 
-    An endpoint is the key of whose it is (``push_endpoint_owners``), so two
-    spellings of one push resource would be two owners of one device: every
-    spelling the client sends to the same resource has to come out as the
-    same string here. Scheme and host are lowercased; the https port, written
+    It is the key of whose a device is (``push_endpoint_owners``), never the
+    URL sent: the send uses the endpoint as the browser handed it out, since
+    a push service is free to compare its own URLs byte for byte. Two
+    spellings of one push resource would be two owners of one device, so
+    every spelling the client sends to the same resource has to come out as
+    the same string here. Scheme and host are lowercased; the https port, written
     or empty, is dropped; an empty query or fragment is dropped, a fragment
     with content is refused; percent-encoding is decoded where the character
     may stand as itself and written with upper-case digits elsewhere; dot and
     empty path segments are refused. A host must be ASCII: nothing is
     IDNA-mapped, so a Unicode spelling of a listed host is refused rather
     than folded onto it. The result must read back unchanged through httpx,
-    the client that sends, so the string stored is the request sent.
+    so the key names a request the client can make.
 
-    The database holds every stored endpoint to this form
-    (``ck_push_subscriptions_endpoint_canonical``). Which hosts are push
-    services is :func:`endpoint_refusal`'s question, not this one's.
+    The database holds every stored key to this form
+    (``ck_push_subscriptions_endpoint_key_canonical``). Which hosts are push
+    services, and whether the URL as written is safe to send, is
+    :func:`endpoint_refusal`'s question, not this one's.
     """
     if len(endpoint) > MAX_ENDPOINT_LENGTH:
         raise EndpointRefused("too long")
@@ -228,9 +231,17 @@ def canonical_endpoint(endpoint: str) -> str:
 
 
 def endpoint_refusal(endpoint: str, hosts: Sequence[str]) -> str | None:
-    """``None`` when ``endpoint`` is a URL of an allowed push service, else
-    why not. The reason is for the log; the person is told only that the
-    subscription is not one this server delivers to."""
+    """``None`` when ``endpoint``, as written, may be sent to: a URL of an
+    allowed push service; else why not. The reason is for the log; the person
+    is told only that the subscription is not one this server delivers to.
+
+    Asked of the URL that is stored and sent, not of its key: it must have a
+    key (:func:`canonical_endpoint`), carry no fragment at all, and httpx,
+    which sends it, must read the same scheme, host and port from it as the
+    key was taken from, so what the check accepts is where the client
+    connects."""
+    if "#" in endpoint:
+        return "fragment"
     try:
         canonical = canonical_endpoint(endpoint)
     except EndpointRefused as exc:
@@ -238,6 +249,12 @@ def endpoint_refusal(endpoint: str, hosts: Sequence[str]) -> str | None:
     host = urlsplit(canonical).hostname or ""
     if _is_ip_literal(host) or not _host_allowed(host, hosts):
         return "not a push service host"
+    try:
+        sent = httpx.URL(endpoint)
+    except httpx.InvalidURL:
+        return "not a URL the client sends"
+    if sent.scheme != "https" or sent.host != host or sent.port not in (None, _HTTPS_PORT):
+        return "the client would connect elsewhere"
     return None
 
 

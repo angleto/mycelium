@@ -11,35 +11,38 @@
     it last, and nothing related the rows of two workspaces.
 
 ``push_subscriptions``
-    A foreign key from (endpoint, user) to the endpoint's owner, so a
-    subscription of a second person to the same endpoint is refused in any
-    workspace, by the database, whatever the session can see; ``endpoint``
-    must already be in its one spelling (``push_endpoints.canonical_endpoint``,
-    checked by ``ck_push_subscriptions_endpoint_canonical``), since the owner
-    key compares strings and two spellings of one device would be two owners;
-    and the application may update only the keys (``p256dh``, ``auth``,
-    ``updated_at``), never whose the row is or where it points. A trigger
-    deletes the endpoint's owner row with its last subscription, whoever
-    deletes it (the worker pruning a dead endpoint included).
+    ``endpoint_key``, new: the endpoint in its one spelling
+    (``push_endpoints.canonical_endpoint``, held to it by
+    ``ck_push_subscriptions_endpoint_key_canonical``). It is whose device a
+    row is: the workspace's unique key and a foreign key from
+    (endpoint_key, user) to the endpoint's owner, so a second person's
+    subscription to the same device, in any spelling, is refused in any
+    workspace, by the database, whatever the session can see. ``endpoint``
+    stays the URL the browser handed out, byte for byte, and is what is
+    sent: a push service may compare its own URLs exactly, so the spelling
+    that identifies a device is never the one that reaches it. ``endpoint``
+    must be https. The application may update only the keys (``p256dh``,
+    ``auth``, ``updated_at``), never whose the row is or where it points.
+    A trigger deletes the endpoint's owner row with its last subscription,
+    whoever deletes it (the worker pruning a dead endpoint included).
 
     The rows already stored are brought to the rules before the constraints
-    are added, in this order:
+    are added, in this order; ``endpoint`` is never rewritten:
 
-    1. Every endpoint is rewritten in its one spelling. A row with no such
-       spelling is deleted: not https (the verification of 2026-12-06 stored
+    1. Every row gets its key. A row whose endpoint has none is deleted: not
+       https (the verification of 2026-12-06 stored
        ``http://169.254.169.254/...``), credentials, a port other than 443,
-       a fragment, a dot or empty path segment, a query other than one
-       ``name=value`` pair. None of these could be delivered: the send
-       refuses them.
-    2. Collisions the rewrite brings out within one workspace (two rows that
-       were two spellings of one endpoint) keep the earliest registered row,
-       by ``created_at`` then ``id``, and the later ones are deleted, whoever
-       they belong to. The person whose row goes is not notified; their
-       browser registers again on the next visit to the web app, and gets
-       409 if the endpoint is someone else's.
-    3. Each endpoint's owner is its earliest registrant across every
-       workspace, and the rows of everyone else for that endpoint are
-       deleted, collisions brought out by step 1 across workspaces included.
+       a fragment with content, a dot or empty path segment, a query other
+       than one ``name=value`` pair. None of these could be delivered: the
+       send refuses them.
+    2. Where two rows of one workspace have one key (two spellings of one
+       device), the earliest registered row is kept, by ``created_at`` then
+       ``id``, and the later ones are deleted, whoever they belong to. The
+       person whose row goes is not notified; their browser registers again
+       on the next visit to the web app, and gets 409 if the device is
+       someone else's.
+    3. Each key's owner is its earliest registrant across every workspace,
+       and the rows of everyone else with that key are deleted.
 
 ``notification_prefs``
     ``target`` is dropped. It was a copy of the destination taken when the
@@ -90,17 +93,17 @@ _O = "push_endpoint_owners"
 _USER_PRED = "user_id = (NULLIF(current_setting('app.current_user', true), ''))::uuid"
 
 
-def canonicalize_endpoints(conn: sa.Connection) -> None:
-    """Steps 1 and 2 of the docstring: every stored endpoint in its one
-    spelling, the earliest row kept where two rows of a workspace meet.
-    Exported, like the statements below, so a test runs it on planted rows.
-    The table is small (one row per browser per workspace), read once."""
+def key_endpoints(conn: sa.Connection) -> None:
+    """Steps 1 and 2 of the docstring: every row's key, the earliest row
+    kept where two rows of a workspace share one. Exported, like the
+    statements below, so a test runs it on planted rows. The table is small
+    (one row per browser per workspace), read once."""
     rows = conn.execute(
         sa.text("SELECT id, org_id, endpoint FROM push_subscriptions ORDER BY created_at, id")
     ).all()
     kept: set[tuple[object, str]] = set()
     doomed: list[object] = []
-    rewrites: list[dict[str, object]] = []
+    keys: list[dict[str, object]] = []
     for row_id, org_id, endpoint in rows:
         try:
             canonical = canonical_endpoint(endpoint)
@@ -111,33 +114,30 @@ def canonicalize_endpoints(conn: sa.Connection) -> None:
             doomed.append(row_id)
             continue
         kept.add((org_id, canonical))
-        if canonical != endpoint:
-            rewrites.append({"id": row_id, "endpoint": canonical})
-    # Deletes first: a survivor's new spelling may be a deleted row's old one.
+        keys.append({"id": row_id, "key": canonical})
     if doomed:
         conn.execute(
             sa.text("DELETE FROM push_subscriptions WHERE id = ANY(:ids)"), {"ids": doomed}
         )
-    if rewrites:
+    if keys:
         conn.execute(
-            sa.text("UPDATE push_subscriptions SET endpoint = :endpoint WHERE id = :id"),
-            rewrites,
+            sa.text("UPDATE push_subscriptions SET endpoint_key = :key WHERE id = :id"), keys
         )
 
 
 # Exported so a test runs the exact statements on planted rows, after
-# :func:`canonicalize_endpoints`.
+# :func:`key_endpoints`. The owner table's ``endpoint`` column holds the key.
 BACKFILL_OWNERS = f"""
 INSERT INTO {_O} (endpoint, user_id, created_at)
-SELECT DISTINCT ON (endpoint) endpoint, user_id, created_at
+SELECT DISTINCT ON (endpoint_key) endpoint_key, user_id, created_at
   FROM push_subscriptions
- ORDER BY endpoint, created_at, id
+ ORDER BY endpoint_key, created_at, id
 ON CONFLICT (endpoint) DO NOTHING
 """
 DELETE_SHARED = f"""
 DELETE FROM push_subscriptions AS s
  WHERE NOT EXISTS (
-   SELECT 1 FROM {_O} AS o WHERE o.endpoint = s.endpoint AND o.user_id = s.user_id
+   SELECT 1 FROM {_O} AS o WHERE o.endpoint = s.endpoint_key AND o.user_id = s.user_id
  )
 """
 STATEMENTS = (BACKFILL_OWNERS, DELETE_SHARED)
@@ -173,7 +173,7 @@ CREATE FUNCTION public.push_subscriptions_release_owner() RETURNS trigger
     AS $$
     BEGIN
       BEGIN
-        DELETE FROM {_O} WHERE endpoint = OLD.endpoint AND user_id = OLD.user_id;
+        DELETE FROM {_O} WHERE endpoint = OLD.endpoint_key AND user_id = OLD.user_id;
       EXCEPTION WHEN foreign_key_violation THEN
         NULL;
       END;
@@ -247,20 +247,31 @@ def upgrade() -> None:
     create_owner_session_policy(op.get_bind(), _O)
     op.execute(f"GRANT SELECT, INSERT, DELETE ON TABLE {_O} TO mycelium_app")
 
-    canonicalize_endpoints(op.get_bind())
+    op.add_column("push_subscriptions", sa.Column("endpoint_key", sa.String(2048)))
+    key_endpoints(op.get_bind())
     for statement in STATEMENTS:
         op.execute(statement)
+    op.alter_column("push_subscriptions", "endpoint_key", nullable=False)
+    op.drop_constraint("uq_push_subscriptions_org_endpoint", "push_subscriptions", type_="unique")
+    op.create_unique_constraint(
+        "uq_push_subscriptions_org_endpoint_key", "push_subscriptions", ["org_id", "endpoint_key"]
+    )
     op.create_foreign_key(
         "fk_push_subscriptions_endpoint_owner",
         "push_subscriptions",
         _O,
-        ["endpoint", "user_id"],
+        ["endpoint_key", "user_id"],
         ["endpoint", "user_id"],
     )
     op.create_check_constraint(
-        op.f("ck_push_subscriptions_endpoint_canonical"),
+        op.f("ck_push_subscriptions_endpoint_key_canonical"),
         "push_subscriptions",
         CANONICAL_ENDPOINT_CHECK,
+    )
+    op.create_check_constraint(
+        op.f("ck_push_subscriptions_endpoint_https"),
+        "push_subscriptions",
+        "endpoint ~* '^https://'",
     )
     op.execute("REVOKE UPDATE ON TABLE push_subscriptions FROM mycelium_app")
     op.execute(
@@ -306,9 +317,21 @@ def downgrade() -> None:
     op.execute(_PROVISION_WITH_TARGET)
     op.execute("GRANT UPDATE ON TABLE push_subscriptions TO mycelium_app")
     op.drop_constraint(
-        op.f("ck_push_subscriptions_endpoint_canonical"), "push_subscriptions", type_="check"
+        op.f("ck_push_subscriptions_endpoint_https"), "push_subscriptions", type_="check"
+    )
+    op.drop_constraint(
+        op.f("ck_push_subscriptions_endpoint_key_canonical"), "push_subscriptions", type_="check"
     )
     op.drop_constraint(
         "fk_push_subscriptions_endpoint_owner", "push_subscriptions", type_="foreignkey"
     )
+    op.drop_constraint(
+        "uq_push_subscriptions_org_endpoint_key", "push_subscriptions", type_="unique"
+    )
+    # One key per workspace implies one URL per workspace: the key is a
+    # function of the URL.
+    op.create_unique_constraint(
+        "uq_push_subscriptions_org_endpoint", "push_subscriptions", ["org_id", "endpoint"]
+    )
+    op.drop_column("push_subscriptions", "endpoint_key")
     op.drop_table(_O)

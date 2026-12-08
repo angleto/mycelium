@@ -670,8 +670,9 @@ async def test_b_a_row_planted_before_the_deploy_is_never_contacted() -> None:
         "INSERT INTO push_endpoint_owners (endpoint, user_id) VALUES (:e, :u)", e=planted, u=user
     )
     _owner_sql(
-        "INSERT INTO push_subscriptions (id, org_id, user_id, endpoint, p256dh, auth) "
-        "VALUES (gen_random_uuid(), :o, :u, :e, :k, :a)",
+        "INSERT INTO push_subscriptions"
+        " (id, org_id, user_id, endpoint, endpoint_key, p256dh, auth) "
+        "VALUES (gen_random_uuid(), :o, :u, :e, :e, :k, :a)",
         o=org,
         u=user,
         e=planted,

@@ -50,6 +50,7 @@ class PushEndpointOwner(Base):
         UniqueConstraint("endpoint", "user_id", name="uq_push_endpoint_owners_endpoint_user_id"),
     )
 
+    # The endpoint's key (``PushSubscription.endpoint_key``), not the URL sent.
     endpoint: Mapped[str] = mapped_column(String(2048), primary_key=True)
     user_id: Mapped[uuid.UUID] = mapped_column(
         PG_UUID(as_uuid=True),
@@ -65,15 +66,18 @@ class PushEndpointOwner(Base):
 class PushSubscription(UUIDPKMixin, OrgScopedMixin, TimestampMixin, Base):
     __tablename__ = "push_subscriptions"
     __table_args__ = (
-        UniqueConstraint("org_id", "endpoint", name="uq_push_subscriptions_org_endpoint"),
+        UniqueConstraint("org_id", "endpoint_key", name="uq_push_subscriptions_org_endpoint_key"),
         ForeignKeyConstraint(
-            ["endpoint", "user_id"],
+            ["endpoint_key", "user_id"],
             ["push_endpoint_owners.endpoint", "push_endpoint_owners.user_id"],
             name="fk_push_subscriptions_endpoint_owner",
         ),
-        # The one spelling of the endpoint (push_endpoints.canonical_endpoint):
-        # the owner key compares strings.
-        CheckConstraint(CANONICAL_ENDPOINT_CHECK, name="endpoint_canonical"),
+        # The key is the one spelling (push_endpoints.canonical_endpoint): the
+        # owner compares strings. The URL sent is only held to https here;
+        # the rest of its rules need a URL parser, and are asked on write and
+        # again on send (push_endpoints.endpoint_refusal).
+        CheckConstraint(CANONICAL_ENDPOINT_CHECK, name="endpoint_key_canonical"),
+        CheckConstraint("endpoint ~* '^https://'", name="endpoint_https"),
     )
 
     user_id: Mapped[uuid.UUID] = mapped_column(
@@ -85,6 +89,10 @@ class PushSubscription(UUIDPKMixin, OrgScopedMixin, TimestampMixin, Base):
     # The push service URL the browser handed us (RFC 8030). Long: FCM /
     # Mozilla autopush endpoints routinely exceed 512 chars.
     endpoint: Mapped[str] = mapped_column(String(2048), nullable=False)
+    # Whose device it is: the endpoint in its one spelling, which the owner
+    # row and the workspace's unique key compare. Never sent: a push service
+    # may compare its URLs byte for byte, so the send uses ``endpoint``.
+    endpoint_key: Mapped[str] = mapped_column(String(2048), nullable=False)
     # The subscription's public key (p256dh) and auth secret, base64url;
     # pywebpush encrypts the payload to these (RFC 8291).
     p256dh: Mapped[str] = mapped_column(String(256), nullable=False)

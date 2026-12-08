@@ -117,6 +117,31 @@ def test_a_form_with_no_single_reading_is_refused(endpoint: str) -> None:
     assert endpoint_refusal(endpoint, DEFAULT_PUSH_SERVICE_HOSTS) is not None
 
 
+def test_the_url_as_written_is_what_the_send_rules_are_asked_of() -> None:
+    """The URL stored and sent is the one written, so the send rules read it
+    as written: a non-canonical spelling of a push service is sent as is,
+    a fragment of any length is refused (a browser never writes one), and
+    httpx, which sends, must connect where the key says."""
+    for written in (
+        "HTTPS://FCM.googleapis.com:443/fcm/send/dX1:APA91b-_x",
+        "https://wns2-par02p.notify.windows.com/w/?token=BQYAAAB%2bab%2f%3d",
+        "https://fcm.googleapis.com/fcm/send/dX1:APA91b-_x?",
+    ):
+        assert endpoint_refusal(written, DEFAULT_PUSH_SERVICE_HOSTS) is None, written
+    assert endpoint_refusal(FCM + "#", DEFAULT_PUSH_SERVICE_HOSTS) == "fragment"
+
+
+def test_a_url_httpx_reads_elsewhere_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The last guard on the URL as written: whatever its key, the client
+    must connect to the host the key names. Here the key is forged to name
+    a listed host for a URL that does not."""
+    monkeypatch.setattr(
+        push_endpoints, "canonical_endpoint", lambda endpoint: "https://fcm.googleapis.com/x"
+    )
+    refusal = endpoint_refusal("https://attacker.example/x", DEFAULT_PUSH_SERVICE_HOSTS)
+    assert refusal == "the client would connect elsewhere"
+
+
 def test_the_push_services_in_use_are_accepted_as_they_hand_out_endpoints() -> None:
     for endpoint in (
         FCM,
@@ -208,7 +233,7 @@ def test_the_database_check_is_the_pattern_and_reads_it_the_same_way() -> None:
                 sa.text(
                     "SELECT pg_get_constraintdef(oid) FROM pg_constraint"
                     " WHERE conrelid = 'push_subscriptions'::regclass"
-                    " AND conname = 'ck_push_subscriptions_endpoint_canonical'"
+                    " AND conname = 'ck_push_subscriptions_endpoint_key_canonical'"
                 )
             ).scalar_one()
             verdicts = conn.execute(
