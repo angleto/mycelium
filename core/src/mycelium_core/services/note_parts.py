@@ -36,6 +36,7 @@ from mycelium_core.concurrency import optimistic_update, raise_stale_version
 from mycelium_core.config import get_settings
 from mycelium_core.errors import ConflictError, DomainError, NotFoundError
 from mycelium_core.i18n import MessageCode
+from mycelium_core.models.email import EmailMessage
 from mycelium_core.models.identity import Identity
 from mycelium_core.models.membership import Role
 from mycelium_core.models.note import Note
@@ -1274,7 +1275,9 @@ async def merge_notes(
     set on each moved part so the audit trail survives a future
     source hard-delete, and the source note is soft-deleted. A
     ``supersedes`` NoteNoteLink (target -> source) records the
-    relationship so the graph still shows the lineage.
+    relationship so the graph still shows the lineage. An email that
+    became the source is re-pointed at the target in the same
+    transaction, so it keeps answering with the note that holds its text.
 
     Idempotency: a second merge of an already-merged source returns
     the target unchanged (the soft-delete check skips it).
@@ -1357,6 +1360,26 @@ async def merge_notes(
             )
         )
     await session.flush()
+    # An email that became the source now answers with the target, where its
+    # content lives. Left on the source, the email pointed at an emptied
+    # note in the trash ("restore it" would restore a shell), and once the
+    # source was purged its ON DELETE SET NULL cleared the link and the next
+    # email_to_note made a second note from the same email (task 638b8b73).
+    # The trigger of migration 0070 refuses to move this link except to a
+    # note that supersedes a trashed one, which the flush above wrote.
+    repointed = (
+        (
+            await session.execute(
+                update(EmailMessage)
+                .where(EmailMessage.org_id == org_id, EmailMessage.linked_note_id == source_note_id)
+                .values(linked_note_id=target_note_id, version=EmailMessage.version + 1)
+                .returning(EmailMessage.id)
+                .execution_options(synchronize_session=False)
+            )
+        )
+        .scalars()
+        .all()
+    )
     # BOTH notes changed shape, so both get a revision: the target
     # gained parts, the source lost every one of them and was trashed.
     # Without the pair, the only record of a merge was an audit line
@@ -1386,6 +1409,7 @@ async def merge_notes(
         diff={
             "source_note_id": str(source_note_id),
             "moved_parts": str(len(source_parts)),
+            "email_message_ids": ",".join(sorted(str(m) for m in repointed)),
         },
     )
     # Refresh the target so the caller sees the post-merge state

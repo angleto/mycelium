@@ -14,7 +14,7 @@ import logging
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import String, cast, delete, select, update
 from sqlalchemy.exc import IntegrityError
@@ -42,8 +42,10 @@ from mycelium_core.models.email import (
 from mycelium_core.models.membership import Role
 from mycelium_core.models.memory_blob import BlobSource
 from mycelium_core.models.note import Note, NoteKind
+from mycelium_core.models.note_tag import NoteTag
 from mycelium_core.models.tag import Tag, TagKind
 from mycelium_core.models.task import Task
+from mycelium_core.models.task_tag import TaskTag
 from mycelium_core.services import audit, tag_assignment
 from mycelium_core.services import memory as memory_svc
 from mycelium_core.services import notes as notes_svc
@@ -705,6 +707,75 @@ async def _refuse_trashed(
     raise ConflictError(MessageCode.EMAIL_TASK_IN_TRASH, task_id=str(target_id))
 
 
+async def _apply_to_existing(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    model: type[Note] | type[Task],
+    target_id: uuid.UUID,
+    tag_ids: Sequence[uuid.UUID],
+    assignee_ids: Sequence[uuid.UUID] = (),
+) -> None:
+    """Apply a repeat's request to the target the first call made.
+
+    A repeat used to answer with the target and drop its tags, project and
+    assignees without saying so. It now gets what it asks for, through the
+    target's own doors and under the rule the first call is held to. A
+    free-form tag is attached and an assignee is added, both idempotent, so
+    a client retrying its first call changes nothing. A client or project
+    tag the target already carries is a no-op; one it does not carry is
+    refused with ``EMAIL_NOTE_EXISTS`` / ``EMAIL_TASK_EXISTS``, the target's
+    id and the tags: on the first call a project contradicting the
+    mailbox's is refused, and on a repeat the target's own project is what
+    it would contradict. Moving the target to another project is the
+    target's own operation, never a side effect of asking the email again.
+    """
+    entity: Literal["note", "task"] = "note" if model is Note else "task"
+    requested = list(dict.fromkeys(tag_ids))
+    if not requested and not assignee_ids:
+        return
+    kinds = dict(
+        (await session.execute(select(Tag.id, Tag.kind).where(Tag.id.in_(requested))))
+        .tuples()
+        .all()
+    )
+    if any(t not in kinds for t in requested):
+        raise NotFoundError(MessageCode.TAG_NOT_FOUND)
+    structural = [t for t in requested if kinds[t] in (TagKind.client, TagKind.project)]
+    if structural:
+        junction = (
+            select(NoteTag.tag_id).where(NoteTag.note_id == target_id)
+            if model is Note
+            else select(TaskTag.tag_id).where(TaskTag.task_id == target_id)
+        )
+        carried = set((await session.execute(junction)).scalars())
+        foreign = [str(t) for t in structural if t not in carried]
+        if foreign:
+            if model is Note:
+                raise ConflictError(
+                    MessageCode.EMAIL_NOTE_EXISTS, note_id=str(target_id), tag_ids=foreign
+                )
+            raise ConflictError(
+                MessageCode.EMAIL_TASK_EXISTS, task_id=str(target_id), tag_ids=foreign
+            )
+    for tag_id in requested:
+        if tag_id in structural:
+            continue
+        await tag_assignment.attach_generic(
+            session,
+            org_id=org_id,
+            actor_id=actor_id,
+            entity=entity,
+            entity_id=target_id,
+            tag_id=tag_id,
+        )
+    for user_id in dict.fromkeys(assignee_ids):
+        await tasks_svc.assign(
+            session, org_id=org_id, actor_id=actor_id, task_id=target_id, user_id=user_id
+        )
+
+
 async def email_to_task(
     session: AsyncSession,
     *,
@@ -725,12 +796,24 @@ async def email_to_task(
     instead of landing on whichever tag the junction happened to yield.
 
     A message becomes one task at most, exactly as it becomes one note at
-    most: see :func:`email_to_note` for the rule and its reasons.
+    most: see :func:`email_to_note` for the rule and its reasons. A repeat's
+    free-form tags and assignees are applied to the existing task; a
+    project or client it does not already carry is refused with
+    ``EMAIL_TASK_EXISTS`` rather than moving the task.
     """
     await require_role(session, org_id, actor_id, Role.member)
     msg = await _lock_message(session, message_id=message_id)
     if msg.linked_task_id is not None:
         await _refuse_trashed(session, Task, msg.linked_task_id)
+        await _apply_to_existing(
+            session,
+            org_id=org_id,
+            actor_id=actor_id,
+            model=Task,
+            target_id=msg.linked_task_id,
+            tag_ids=[*tag_ids, *([project_tag_id] if project_tag_id else [])],
+            assignee_ids=assignee_ids,
+        )
         return msg.linked_task_id
     structural = await tag_assignment.resolve_structural(
         session,
@@ -792,15 +875,19 @@ async def email_to_note(
     mailbox; the pair below is now the note's whole structural state.
 
     A message becomes one note at most (task 638b8b73). A repeated call
-    answers with the note the first one made, unchanged: the tags it passes
-    are not applied (tagging an existing note is the note's own operation),
-    and the note is not rewritten from the email. The email row never
+    answers with the note the first one made, with the tags it passes
+    applied to it under the first call's rule (:func:`_apply_to_existing`):
+    a free-form tag is attached, and a project or client the note does not
+    already carry is refused with ``EMAIL_NOTE_EXISTS`` rather than moving
+    the note. The note is not rewritten from the email. The email row never
     changes after sync, so a difference between the two can only be an
     edit somebody made to the note, which is theirs to keep. A note in the
     trash is refused with ``EMAIL_NOTE_IN_TRASH`` rather than answered or
     replaced: its id would read as absent, and a second note would become a
     duplicate the moment the first is restored. A purged note leaves the
     link NULL (``ON DELETE SET NULL``), and the next call makes a new one.
+    A note merged into another is no longer the email's note: the merge
+    re-points the link at the target, and the email answers with that.
 
     The identity is the message row, (account, provider message id), not
     the RFC ``Message-ID`` header: that header is optional and written by
@@ -813,6 +900,14 @@ async def email_to_note(
     msg = await _lock_message(session, message_id=message_id)
     if msg.linked_note_id is not None:
         await _refuse_trashed(session, Note, msg.linked_note_id)
+        await _apply_to_existing(
+            session,
+            org_id=org_id,
+            actor_id=actor_id,
+            model=Note,
+            target_id=msg.linked_note_id,
+            tag_ids=tag_ids,
+        )
         return msg.linked_note_id
     structural = await tag_assignment.resolve_structural(
         session,

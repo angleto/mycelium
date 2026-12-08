@@ -139,6 +139,8 @@ class MessageCode(enum.StrEnum):
     EMAIL_DRAFT_NOT_READY = "email.draft_not_ready"
     EMAIL_NOTE_IN_TRASH = "email.note_in_trash"
     EMAIL_TASK_IN_TRASH = "email.task_in_trash"
+    EMAIL_NOTE_EXISTS = "email.note_exists"
+    EMAIL_TASK_EXISTS = "email.task_exists"
     INSUFFICIENT_CREDITS = "billing.insufficient_credits"
     RATE_CARD_NOT_FOUND = "billing.rate_card_not_found"
     MEMORY_NOT_FOUND = "memory.not_found"
@@ -631,6 +633,14 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.EMAIL_TASK_IN_TRASH: (
             "This email already became task {task_id}, which is in the trash: "
             "restore it rather than make a second one"
+        ),
+        MessageCode.EMAIL_NOTE_EXISTS: (
+            "This email already became note {note_id}, which does not carry {tag_ids}: "
+            "moving that note to another client or project is the note's own operation"
+        ),
+        MessageCode.EMAIL_TASK_EXISTS: (
+            "This email already became task {task_id}, which does not carry {tag_ids}: "
+            "moving that task to another client or project is the task's own operation"
         ),
         MessageCode.INSUFFICIENT_CREDITS: ("Insufficient credits: need {needed}, have {balance}"),
         MessageCode.RATE_CARD_NOT_FOUND: ("No active rate card for model {model_id}"),

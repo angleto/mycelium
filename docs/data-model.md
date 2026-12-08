@@ -159,8 +159,9 @@ org-scoped entity. Memory is partitioned by `org_id`.
   "from", subject, snippet, body_ref, received_at,
   thread_last_activity, linked_task_id?, linked_note_id?)`. A message
   becomes one task and one note at most: each link is set once and never
-  moved to another target (trigger, migration 0070); a purged target
-  clears it.
+  moved to another target (trigger, migration 0070), except by a note
+  merge, which moves the note link from the trashed source to the target
+  that supersedes it; a purged target clears it.
 
 ## Memory
 

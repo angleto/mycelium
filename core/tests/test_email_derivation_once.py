@@ -47,10 +47,14 @@ from mycelium_core.errors import ConflictError, DomainError, NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.email import EmailMessage, EmailProvider
 from mycelium_core.models.note import Note, NoteKind
-from mycelium_core.models.note_link import NoteTaskLink
+from mycelium_core.models.note_link import NoteNoteLink, NoteTaskLink
+from mycelium_core.models.note_tag import NoteTag
+from mycelium_core.models.tag import TagKind
 from mycelium_core.models.task import Task
+from mycelium_core.models.task_collaborator import TaskCollaborator
+from mycelium_core.models.task_tag import TaskTag
 from mycelium_core.services import email as svc
-from mycelium_core.services import note_links
+from mycelium_core.services import note_links, taxonomy
 from mycelium_core.services import notes as notes_svc
 from mycelium_core.services import tasks as tasks_svc
 from mycelium_core.services.auth import signup
@@ -303,6 +307,119 @@ async def test_the_database_refuses_to_move_a_link_to_another_target(kind: str) 
             .values({col: getattr(EmailMessage, col)})
         )
     assert await _link(org, user, mid, kind) == first
+
+
+async def _tags_of(org: uuid.UUID, user: uuid.UUID, kind: str, target: uuid.UUID) -> set[uuid.UUID]:
+    q = (
+        select(NoteTag.tag_id).where(NoteTag.note_id == target)
+        if kind == "note"
+        else select(TaskTag.tag_id).where(TaskTag.task_id == target)
+    )
+    async with tenant_session(str(org), str(user)) as s:
+        return set((await s.execute(q)).scalars())
+
+
+@pytest.mark.parametrize("kind", KINDS)
+async def test_a_repeat_applies_its_tags_and_refuses_to_move_the_target(kind: str) -> None:
+    """A repeat used to answer with the first target and drop what it asked
+    for. Its free-form tags (and a task's assignees) are now applied to that
+    target, idempotently; a project the target does not carry is refused
+    with the target's id instead of moving it, and moves nothing."""
+    org, user = await _workspace()
+    mid = await _message(org, user, _subject())
+    first = await _call(kind, org, user, mid)
+    async with tenant_session(str(org), str(user)) as s:
+        late = (
+            await taxonomy.create_tag(
+                s,
+                org_id=org,
+                actor_id=user,
+                kind=TagKind.generic,
+                name=f"late {uuid.uuid4().hex[:6]}",
+            )
+        ).id
+        elsewhere = (
+            await taxonomy.create_project(
+                s, org_id=org, actor_id=user, name=f"Elsewhere {uuid.uuid4().hex[:6]}"
+            )
+        ).id
+    before = await _tags_of(org, user, kind, first)
+
+    extra: dict[str, object] = {} if kind == "note" else {"assignee_ids": [user]}
+    for _ in range(2):  # the second pass is a retry: same answer, nothing more
+        async with tenant_session(str(org), str(user)) as s:
+            again = await _derive(kind)(
+                s, org_id=org, actor_id=user, message_id=mid, tag_ids=[late], **extra
+            )
+        assert again == first
+        assert await _tags_of(org, user, kind, first) == before | {late}
+    if kind == "task":
+        async with tenant_session(str(org), str(user)) as s:
+            people = (
+                (
+                    await s.execute(
+                        select(TaskCollaborator.user_id).where(TaskCollaborator.task_id == first)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        assert list(people) == [user]
+
+    code = MessageCode.EMAIL_NOTE_EXISTS if kind == "note" else MessageCode.EMAIL_TASK_EXISTS
+    with pytest.raises(ConflictError) as refused:
+        async with tenant_session(str(org), str(user)) as s:
+            await _derive(kind)(s, org_id=org, actor_id=user, message_id=mid, tag_ids=[elsewhere])
+    assert refused.value.code is code
+    assert refused.value.params[f"{kind}_id"] == str(first)
+    assert refused.value.params["tag_ids"] == [str(elsewhere)]
+    assert await _tags_of(org, user, kind, first) == before | {late}
+
+
+async def test_the_database_moves_a_note_link_only_to_what_supersedes_a_trashed_note() -> None:
+    """The one move the trigger admits is the merge's: from a note in the
+    trash to the note that supersedes it. Either half alone is refused, so
+    a ``supersedes`` link written by hand onto a live note, or a trashed
+    note nobody superseded, cannot carry the email elsewhere."""
+    org, user = await _workspace()
+    mid = await _message(org, user, _subject())
+    first = await _call("note", org, user, mid)
+    other = await _call("note", org, user, await _message(org, user, _subject()))
+    third = await _call("note", org, user, await _message(org, user, _subject()))
+
+    async def _move() -> None:
+        async with tenant_session(str(org), str(user)) as s:
+            await s.execute(
+                update(EmailMessage).where(EmailMessage.id == mid).values(linked_note_id=other)
+            )
+
+    async with tenant_session(str(org), str(user)) as s:
+        s.add(
+            NoteNoteLink(org_id=org, parent_note_id=other, child_note_id=first, kind="supersedes")
+        )
+    with pytest.raises(DBAPIError, match="email_messages"):
+        await _move()
+    async with tenant_session(str(org), str(user)) as s:
+        await s.execute(delete(NoteNoteLink).where(NoteNoteLink.child_note_id == first))
+        await s.execute(update(Note).where(Note.id == first).values(deleted_at=func.now()))
+        # A link of another kind between the same two notes is not a merge,
+        # and neither is a third note superseding the trashed one.
+        s.add(
+            NoteNoteLink(org_id=org, parent_note_id=other, child_note_id=first, kind="contradicts")
+        )
+        s.add(
+            NoteNoteLink(org_id=org, parent_note_id=third, child_note_id=first, kind="supersedes")
+        )
+    with pytest.raises(DBAPIError, match="email_messages"):
+        await _move()
+    assert await _link(org, user, mid, "note") == first
+
+    async with tenant_session(str(org), str(user)) as s:
+        s.add(
+            NoteNoteLink(org_id=org, parent_note_id=other, child_note_id=first, kind="supersedes")
+        )
+    await _move()
+    assert await _link(org, user, mid, "note") == other
 
 
 async def test_two_concurrent_promotions_of_a_note_make_one_task() -> None:

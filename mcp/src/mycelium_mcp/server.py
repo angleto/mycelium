@@ -5185,9 +5185,10 @@ async def email_to_task(
     """Create a task from a message, with a source link.
 
     A message becomes one task at most: calling again answers with the task
-    the first call made (the tags and project passed are not applied to it),
-    and a task in the trash is refused with ``email.task_in_trash`` -- restore
-    it instead."""
+    the first call made. A project the task does not already carry is
+    refused with ``email.task_exists`` and the task's id (move the task
+    itself); a task in the trash is refused with ``email.task_in_trash`` --
+    restore it instead."""
     async with _tenant(token, org_id) as (s, org, user):
         task_id = await email_svc.email_to_task(
             s,
@@ -5210,9 +5211,11 @@ async def email_to_note(
     default tags are applied automatically; ``tag_ids`` adds more.
 
     A message becomes one note at most: calling again answers with the note
-    the first call made, as it is now (``tag_ids`` is not applied to it), and
-    a note in the trash is refused with ``email.note_in_trash`` -- restore it
-    instead."""
+    the first call made, with the free-form ``tag_ids`` attached to it; a
+    project or client it does not already carry is refused with
+    ``email.note_exists`` and the note's id (move the note itself). A note in
+    the trash is refused with ``email.note_in_trash`` -- restore it instead;
+    a note merged into another answers with the note it was merged into."""
     async with _tenant(token, org_id) as (s, org, user):
         note_id = await email_svc.email_to_note(
             s,

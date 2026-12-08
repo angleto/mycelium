@@ -2057,6 +2057,17 @@ class SyncResultOut(BaseModel):
 
 
 class EmailToTaskIn(BaseModel):
+    """Body of ``POST /email/messages/{id}/to-task`` (FR-7). The account's
+    default tags are applied automatically; ``project_tag_id``, ``tag_ids``
+    and ``assignee_ids`` add to them.
+
+    A message becomes one task at most. Calling again answers 200 with that
+    task, with the free-form ``tag_ids`` and the ``assignee_ids`` of the
+    repeat applied to it (both idempotent, so a retry changes nothing). A
+    project or client the task does not already carry is refused with 409
+    ``email.task_exists``, the task's id and the tags: moving the task is
+    done on the task. A task in the trash gets 409 ``email.task_in_trash``."""
+
     project_tag_id: uuid.UUID | None = None
     tag_ids: list[uuid.UUID] = Field(default_factory=list)
     assignee_ids: list[uuid.UUID] = Field(default_factory=list)
@@ -2064,7 +2075,15 @@ class EmailToTaskIn(BaseModel):
 
 class EmailToNoteIn(BaseModel):
     """Body of ``POST /email/messages/{id}/to-note`` (WS-3). The account's
-    default tags are applied automatically; ``tag_ids`` adds more."""
+    default tags are applied automatically; ``tag_ids`` adds more.
+
+    A message becomes one note at most. Calling again answers 200 with that
+    note, with the free-form ``tag_ids`` of the repeat attached to it
+    (idempotent, so a retry changes nothing). A project or client the note
+    does not already carry is refused with 409 ``email.note_exists``, the
+    note's id and the tags: moving the note is done on the note. A note in
+    the trash gets 409 ``email.note_in_trash``; a note merged into another
+    answers with the note it was merged into."""
 
     tag_ids: list[uuid.UUID] = Field(default_factory=list)
 

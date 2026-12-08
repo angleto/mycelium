@@ -9,7 +9,11 @@
     has; this trigger is what holds the same line for a path that does not:
     a link may be set on a message that has none, and cleared (the
     ``ON DELETE SET NULL`` of a purged target), but never moved from one
-    target to another. Because the target is created in the same
+    target to another. The one move it admits is the one ``merge_notes``
+    makes: from a note in the trash to the note that ``supersedes`` it,
+    which is where the merged note's content went. Without it the email
+    kept pointing at the emptied source, and once the source was purged
+    the cleared link let the email become a second note. Because the target is created in the same
     transaction that writes the link, the refused UPDATE rolls the would-be
     duplicate back with it.
 
@@ -57,7 +61,14 @@ CREATE FUNCTION email_messages_link_written_once() RETURNS trigger
 LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
 BEGIN
     IF OLD.linked_note_id IS NOT NULL AND NEW.linked_note_id IS NOT NULL
-       AND NEW.linked_note_id <> OLD.linked_note_id THEN
+       AND NEW.linked_note_id <> OLD.linked_note_id
+       AND NOT EXISTS (
+           SELECT 1 FROM notes n
+           JOIN note_note_link l
+             ON l.child_note_id = n.id AND l.parent_note_id = NEW.linked_note_id
+            AND l.kind = 'supersedes'
+           WHERE n.id = OLD.linked_note_id AND n.deleted_at IS NOT NULL
+       ) THEN
         RAISE EXCEPTION 'email_messages.linked_note_id is written once: % already became note %',
             OLD.id, OLD.linked_note_id
             USING ERRCODE = 'check_violation';
