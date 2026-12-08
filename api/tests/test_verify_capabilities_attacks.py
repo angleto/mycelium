@@ -23,6 +23,7 @@ from tests_helpers import seed_ai_assistant_identity
 
 from mycelium_api.main import app
 from mycelium_core.db import admin_session, tenant_session
+from mycelium_core.errors import AuthError
 from mycelium_core.models.membership import Role
 from mycelium_core.services import agent_tokens as at_svc
 from mycelium_core.services import capability_tokens as cap_svc
@@ -175,36 +176,55 @@ async def test_c_the_app_role_cannot_switch_the_rule_off(stmt: str) -> None:
         await _sql(org, user, stmt)
 
 
+async def _refused_or_written(mint: Any) -> str | None:
+    """The property the two tests below protect: no grant minted while its
+    authority is off is ever usable. Since 73d75f6b the database refuses such
+    a mint (``capability_tokens_born_usable``, MW003, AuthError), the stronger
+    outcome; a grant that got in anyway must be unusable. Round 1 asserted the
+    second reading only, because on b5f1a42b the mint itself succeeded.
+    Returns the raw grant if one was written, None if the mint was refused."""
+    try:
+        return await mint()  # type: ignore[no-any-return]
+    except AuthError:
+        return None
+
+
 async def test_c_a_mint_at_the_instant_of_the_deactivation_is_refused() -> None:
     """Same transaction, same now(): deactivated then minted. The minter's
     instant is NULL, so no tie can let it through."""
     org, user, _t = await _workspace()
     assistant, token_id, _b = await _assistant(org, user)
-    async with tenant_session(
-        str(org), str(user), actor_kind="human_api", actor_subject_id=str(token_id)
-    ) as s:
-        await s.execute(
-            text("UPDATE ai_assistants SET is_active = false WHERE id = :a"), {"a": assistant}
-        )
-        res = await cap_svc.mint(
-            s,
-            org_id=org,
-            actor_id=user,
-            action=cap_svc.ACTION_ATTACHMENT_READ,
-            resource_kind=cap_svc.RESOURCE_NOTE,
-            resource_id=uuid.uuid4(),
-        )
-    assert not await _usable(res.raw)
+
+    async def mint() -> str:
+        async with tenant_session(
+            str(org), str(user), actor_kind="human_api", actor_subject_id=str(token_id)
+        ) as s:
+            await s.execute(
+                text("UPDATE ai_assistants SET is_active = false WHERE id = :a"), {"a": assistant}
+            )
+            res = await cap_svc.mint(
+                s,
+                org_id=org,
+                actor_id=user,
+                action=cap_svc.ACTION_ATTACHMENT_READ,
+                resource_kind=cap_svc.RESOURCE_NOTE,
+                resource_id=uuid.uuid4(),
+            )
+        return res.raw
+
+    raw = await _refused_or_written(mint)
+    if raw is not None:
+        assert not await _usable(raw)
     await _sql(org, user, "UPDATE ai_assistants SET is_active = true WHERE id = :a", a=assistant)
-    assert not await _usable(res.raw)
+    if raw is not None:
+        assert not await _usable(raw)
 
 
 async def test_c_a_grant_minted_while_a_reactivation_is_in_flight_does_not_survive_it() -> None:
     """The instant is the reactivating transaction's START (now()). A mint
     whose bearer authenticated before the deactivation and whose INSERT lands
     after the reactivation began but before it committed was made while the
-    assistant was off, and is then accepted once the reactivation commits:
-    a grant made during the inactivity window outlives it."""
+    assistant was off: it is refused, or dead once the reactivation commits."""
     org, user, _t = await _workspace()
     assistant, token_id, bearer = await _assistant(org, user)
     # The request's bearer authenticates while the assistant is live.
@@ -214,12 +234,14 @@ async def test_c_a_grant_minted_while_a_reactivation_is_in_flight_does_not_survi
         await reactivation.execute(text("SELECT now()"))  # the transaction has started
         await asyncio.sleep(0.05)
         # The mint lands now: the assistant is inactive in every committed view.
-        cap = await _grant(org, user, token_id)
-        assert not await _usable(cap)
+        cap = await _refused_or_written(lambda: _grant(org, user, token_id))
+        if cap is not None:
+            assert not await _usable(cap)
         await reactivation.execute(
             text("UPDATE ai_assistants SET is_active = true WHERE id = :a"), {"a": assistant}
         )
-    assert not await _usable(cap)
+    if cap is not None:
+        assert not await _usable(cap)
 
 
 async def test_c_a_mint_requires_its_minter_live_in_its_own_transaction() -> None:
