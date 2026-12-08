@@ -495,3 +495,54 @@ async def test_the_proposer_is_the_session_never_an_argument() -> None:
     assert row[0] == "human_stdio"
     assert row[1].total_seconds() == 30 * 60
     assert row[2] is None
+
+
+# ----- the person hears of it ------------------------------------------------
+
+
+async def test_the_person_is_told_with_the_link_and_not_flooded() -> None:
+    """A proposal queues a message on each channel that reaches the person,
+    with the link; past ``NOTIFY_PER_HOUR`` the proposal is still written
+    and listed, and nothing more is sent."""
+    from mycelium_core.models.notification import (
+        Notification,
+        NotificationChannelKind,
+        NotificationPref,
+    )
+
+    async with _client() as c:
+        p = await _signup(c)
+        async with tenant_session(p.org, str(p.user_id), actor_kind="human_api") as s:
+            s.add(
+                NotificationPref(
+                    org_id=uuid.UUID(p.org),
+                    user_id=p.user_id,
+                    channel=NotificationChannelKind.telegram,
+                    enabled=True,
+                    target="123456",
+                )
+            )
+        task = await _task(p)
+        props = [await _propose_budget(p, task["id"]) for _ in range(svc.NOTIFY_PER_HOUR + 2)]
+        listed = (await c.get("/confirmations", headers=p.h())).json()["confirmations"]
+        assert {x["confirmation_id"] for x in props} <= {x["id"] for x in listed}
+    async with tenant_session(p.org, str(p.user_id), actor_kind="human_api") as s:
+        sent = (
+            (
+                await s.execute(
+                    sa.select(Notification).where(
+                        Notification.user_id == p.user_id,
+                        Notification.kind == svc.NOTIFICATION_KIND,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+    # Telegram, and every other channel signup turned on, each capped.
+    per_channel: dict[NotificationChannelKind, int] = {}
+    for n in sent:
+        per_channel[n.channel] = per_channel.get(n.channel, 0) + 1
+    assert per_channel[NotificationChannelKind.telegram] == svc.NOTIFY_PER_HOUR
+    assert set(per_channel.values()) == {svc.NOTIFY_PER_HOUR}, per_channel
+    assert any(props[0]["confirm_url"] in n.body for n in sent)

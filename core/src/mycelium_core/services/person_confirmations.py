@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from pydantic import BaseModel
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core import operations as ops
@@ -47,6 +47,7 @@ from mycelium_core.services import caller as caller_svc
 from mycelium_core.services.rbac import get_role
 
 ENTITY = "person_confirmation"
+NOTIFICATION_KIND = "person_confirmation"
 
 #: What names an object to the person reading a confirmation, per table: the
 #: words they know it by, never its id alone.
@@ -160,7 +161,56 @@ async def propose(
         action="proposed",
         diff={"operation": op.id},
     )
+    await _tell_the_person(session, row, op)
     return row
+
+
+#: How many proposals an hour reach the person on a channel. Past it the
+#: proposal is still written and listed in the app, and nothing is sent: a
+#: model that loops does not flood the person's phone.
+NOTIFY_PER_HOUR = 10
+
+
+async def _tell_the_person(
+    session: AsyncSession, row: PersonConfirmation, op: ops.Operation
+) -> None:
+    """A message on each channel that reaches the person, with the link."""
+    from mycelium_core.models.notification import Notification
+    from mycelium_core.services import notifications as notify_svc
+
+    since = (await session.execute(text("SELECT now() - interval '1 hour'"))).scalar_one()
+    for channel in await notify_svc.reachable_channels(
+        session, org_id=row.org_id, user_id=row.person_id
+    ):
+        sent = (
+            await session.execute(
+                select(func.count())
+                .select_from(Notification)
+                .where(
+                    Notification.org_id == row.org_id,
+                    Notification.user_id == row.person_id,
+                    Notification.kind == NOTIFICATION_KIND,
+                    Notification.channel == channel,
+                    Notification.created_at >= since,
+                )
+            )
+        ).scalar_one()
+        if sent >= NOTIFY_PER_HOUR:
+            continue
+        await notify_svc.enqueue(
+            session,
+            org_id=row.org_id,
+            actor_id=row.person_id,
+            user_id=row.person_id,
+            channel=channel,
+            kind=NOTIFICATION_KIND,
+            title=f"To confirm: {op.summary}",
+            body=(
+                "Proposed over MCP; nothing happens unless you confirm it: "
+                f"{confirm_url(row.id, row.org_id)}"
+            ),
+            dedupe_key=f"confirm:{row.id}:{channel.value}",
+        )
 
 
 async def _for_decision(
