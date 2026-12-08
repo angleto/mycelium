@@ -29,7 +29,7 @@ from mycelium_core.errors import DomainError, NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.executor import Executor, ExecutorKind
 from mycelium_core.models.membership import Membership, Role
-from mycelium_core.services import audit
+from mycelium_core.services import audit, economics
 from mycelium_core.services.rbac import require_role
 
 # The single default LLM-agent pool for a workspace (P1: one pool;
@@ -251,6 +251,22 @@ async def create_executor(
     auto-seeded; a manual ``human`` create is allowed ONLY if bound to a
     workspace member (``user_id`` must be a member) -- never an unbound
     human resource."""
+    # First, before anything is read: an economic input is the owner's to
+    # write, with the same refusal whatever the target (docs/adr/0109).
+    await economics.grant_to_write(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        entity="executor",
+        written=[
+            n
+            for n, v in (
+                ("credit_budget", credit_budget),
+                ("credit_rate_per_hour", credit_rate_per_hour or None),
+            )
+            if v is not None
+        ],
+    )
     await require_role(session, org_id, actor_id, Role.owner)
     tags = list(capability_tags or [])
     _validate_common(
@@ -310,6 +326,11 @@ async def update_executor(
     """Patch an executor (owner-gated, optimistic concurrency). Only
     ``_EXECUTOR_PATCHABLE`` keys; ``kind``/``user_id`` are immutable
     identity. Returns the new version."""
+    # First, before anything is read: an economic input is the owner's to
+    # write, with the same refusal whatever the target (docs/adr/0109).
+    await economics.grant_to_write(
+        session, org_id=org_id, actor_id=actor_id, entity="executor", written=values.keys()
+    )
     await require_role(session, org_id, actor_id, Role.owner)
     unknown = set(values) - _EXECUTOR_PATCHABLE
     if unknown:

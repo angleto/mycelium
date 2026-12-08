@@ -155,6 +155,53 @@ def system_grant(org_id: uuid.UUID, *, purpose: str) -> EconomicGrant:
     return EconomicGrant(key=_MINT, org_id=org_id, basis=f"system:{purpose}")
 
 
+#: The economic inputs of entities that are not economic as a whole, by
+#: entity (docs/adr/0109, D5 closed on 2026-12-08: the owner's to read and
+#: to write). A write that names one of them needs the grant; the other
+#: fields of the same entity stay a member's to write. The write sweep
+#: (``api/tests/test_economic_writes.py``) reads these sets, and the shape
+#: test checks every request schema that carries one of these names.
+ECONOMIC_INPUTS: dict[str, frozenset[str]] = {
+    "task": frozenset({"monetary_cost", "budget_id"}),
+    "task_budget": frozenset({"tokens", "credits"}),
+    "project": frozenset({"budget"}),
+    "client": frozenset({"hourly_rate", "agent_hourly_rate", "payment_iban"}),
+    "executor": frozenset({"credit_budget", "credit_rate_per_hour"}),
+}
+
+
+async def grant_to_write(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    entity: str,
+    written: object,
+    grant: EconomicGrant | None = None,
+) -> EconomicGrant | None:
+    """Ask for the grant when a write names an economic input of
+    ``entity``; called first in the write, before anything is read, so the
+    refusal (``economics.owner_only``) is the same whatever the target's
+    state or existence.
+
+    ``written`` is the set of names the caller sent (a mapping's keys, or
+    any iterable of names). A name that is ABSENT is not a write. A name
+    that is PRESENT is a write whatever its value, the stored one included:
+    accepting an unchanged value and refusing a changed one would let a
+    non-owner find the value by trying, which is reading it.
+
+    ``grant`` is for the server's own composition (a recurring task copying
+    its template): a ``system_grant`` that says so. Without it the grant is
+    the caller's, as for a read."""
+    names = set(written)  # type: ignore[call-overload]
+    if not ECONOMIC_INPUTS[entity] & names:
+        return grant
+    if grant is None:
+        grant = await require_owner(session, org_id=org_id, actor_id=actor_id)
+    grant.covers(org_id)
+    return grant
+
+
 async def time_owner_filter(
     session: AsyncSession,
     *,
@@ -264,9 +311,11 @@ class Economic[T]:
 
 
 __all__ = [
+    "ECONOMIC_INPUTS",
     "Economic",
     "EconomicGrant",
     "grant_if_reader",
+    "grant_to_write",
     "reads_all",
     "require_owner",
     "reveal_str",

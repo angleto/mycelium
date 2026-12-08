@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import { api, errMessage, workspaceHeader } from '../api/client'
+import { useReadsEconomics } from '../auth/useReadsEconomics'
 import type { components } from '../shared'
 import { display, equal, fieldType } from '../lib/revisionDiff'
 
@@ -477,7 +478,12 @@ function RevisionDiffView({
 }: RevisionDiffViewProps) {
   const { t } = useTranslation()
   const snap = rev.snapshot as Record<string, unknown>
-  const viewable = VIEWABLE_FIELDS[kind]
+  // A task's cost is the owner's to read and to restore (docs/adr/0109):
+  // anyone else is not offered it, and restoring everything leaves it be.
+  const readsMoney = useReadsEconomics() === true
+  const viewable = VIEWABLE_FIELDS[kind].filter(
+    (f) => readsMoney || f !== 'monetary_cost',
+  )
   const fields = viewable.filter((f) => f in snap || f in current)
   const diffs = fields.filter(
     (f) => !equal(snap[f], current[f], fieldType(kind, f)),

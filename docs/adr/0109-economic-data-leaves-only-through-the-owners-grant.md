@@ -59,18 +59,49 @@ A rule that each read has to remember is forgotten by the next read too.
    and credit or token budget and spend, the time entry's rate and amount,
    the agent run's credits, the executor's credits, the projected costs, the
    cost of a check and the workspace's credit cap. A non-owner still reads
-   their own hours, without the rate or the amount, and the seconds budget
-   of a task. This answers D5 of ADR-0100 for budgets: they are the owner's.
-5. **The garden does not carry the spend.** `autonomous_spend_today` leaves
+   their own hours, without the rate or the amount, and the seconds spent on
+   a task. The cost per minute of a project is not a field of its own: it is
+   the client's rate, covered here.
+5. **D5 of ADR-0100 is closed: the owner's to read and to write** (decided
+   by the person on 2026-12-08, option 1). Project and task budgets, the
+   rates, the client's IBAN and the task's cost are written only with the
+   same grant they are read with. `economics.ECONOMIC_INPUTS` names, per
+   entity, the inputs that are economic (task: `monetary_cost`,
+   `budget_id`; task budget: `tokens`, `credits`; project: `budget`; client:
+   `hourly_rate`, `agent_hourly_rate`, `payment_iban`; executor:
+   `credit_budget`, `credit_rate_per_hour`), and `economics.grant_to_write`,
+   called first in each write service, asks for the grant when the write
+   names one of them, before anything is read, so the refusal
+   (`economics.owner_only`) is the same whatever the target's state.
+   - **An absent field is not a write.** A member edits a task's title or a
+     project's colour as before.
+   - **A present field is a write whatever its value, the stored one
+     included.** Accepting an unchanged value and refusing a changed one
+     would let a non-owner find the value by trying, which is reading it.
+     The web app therefore leaves the economic fields out of what a
+     non-owner sends.
+   - **Restoring a task's revision** restores, for a non-owner asking for
+     everything, everything but the economic fields; naming one is refused.
+   - **The task budget is set as a whole** (`tasks.set_budget` replaces
+     every limit), so setting it is the owner's, the seconds included.
+   - **The server's own copy** (a recurring task copying its template)
+     passes a `system_grant` that names it.
+   - **A cost report is not a budget.** A holder reporting the tokens and
+     credits its own possession cost, when it moves the task, is how a
+     budget is enforced at all, and stays a member's.
+6. **The garden does not carry the spend.** `autonomous_spend_today` leaves
    the garden health metrics and is removed from the stored daily snapshots
    (migration 0068); the owner reads the autonomous budget from
    `GET /billing/autonomous-budget` (MCP `billing_autonomous_budget`). The
    garden's pause log no longer prints the figures.
-6. **The web app reads the capability, it does not deduce it.**
+7. **The web app reads one capability, it does not deduce it.**
    `GET /workspaces/me` answers `reads_economics` for the role the request
    acts as; the web app keys its copy of that answer by workspace, acting
-   role and admin mode, and stops mirroring the rule in the client.
-7. **The act-as lever only lowers.** Unchanged from ADR-0100, and now tested
+   role and admin mode, and shows, offers and sends the economic fields only
+   with it. There is no separate `writes_economics`: D5 gives reading and
+   writing the same audience, and a second flag would be a second copy of
+   one rule, free to drift from the first.
+8. **The act-as lever only lowers.** Unchanged from ADR-0100, and now tested
    on the grant: a request asking for owner with a member's membership gets
    no grant, and an owner who does not ask for owner gets none either. MCP
    has no act-as: an agent acts with its person's stored membership.
@@ -82,17 +113,22 @@ A rule that each read has to remember is forgotten by the next read too.
   surface cannot mint a grant: a static test scans the surfaces for
   `system_grant` and for any economic attribute of a mixed entity read
   outside `Economic.of` or `reveal_str`.
-- A sweep test seeds a distinctive value in each economic field and calls
+- A read sweep seeds a distinctive value in each economic field and calls
   every GET route and every MCP read tool as a guest, a member, the member
   accountable for the task, and the owner acting as a member, and finds none;
   the owner, swept as the control, finds every one.
-- A member who sets a task's cost, or a client's rate through a person
-  holding owner, does not read it back. Writing an economic value is not
-  restricted by this record.
+- A write sweep finds every REST route whose body and every MCP tool whose
+  signature carries an economic input, and every CLI command with such an
+  option, and tries each as the same four callers: each is refused with the
+  same answer for a real and a missing target, and the owner then reads
+  every seeded value unchanged. Where the whole action is already the
+  owner's (creating a client, editing a project), the refusal that comes
+  first is the role's, `rbac.role_insufficient`; it too depends on the
+  request only.
 - `INSUFFICIENT_CREDITS` no longer says the balance or the cost; the owner
   reads both on the billing page.
-- An owner's agent over MCP reads as the owner. Lowering it needs an act-as
-  on the MCP transport, which this record does not add.
+- An owner's agent over MCP reads and writes as the owner. Lowering it needs
+  an act-as on the MCP transport, which this record does not add.
 
 ## Rejected
 

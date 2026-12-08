@@ -35,7 +35,14 @@ from mycelium_core.models.verification import FailureCause, VerificationOutcome
 from mycelium_core.models.workflow import CloseEvidence, WorkflowState
 from mycelium_core.services import agent_workers as workers_svc
 from mycelium_core.services import annotations as _annotations
-from mycelium_core.services import audit, lifecycle, outbound_events, tag_assignment, text_patch
+from mycelium_core.services import (
+    audit,
+    economics,
+    lifecycle,
+    outbound_events,
+    tag_assignment,
+    text_patch,
+)
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import entity_revisions as _revisions
 from mycelium_core.services import escalations as _escalations
@@ -43,6 +50,7 @@ from mycelium_core.services import identities as identities_svc
 from mycelium_core.services import task_search as _task_search
 from mycelium_core.services import verifications as _verifications
 from mycelium_core.services import workflow as wf
+from mycelium_core.services.economics import EconomicGrant
 from mycelium_core.services.rbac import require_role
 from mycelium_core.timewindow import end_of_day, resolve_tz
 
@@ -258,7 +266,25 @@ async def create_task(
     # edits. Default ``"api"`` for callers that don't know.
     channel: str = "api",
     edit_session_id: str | None = None,
+    # The server's own copy of an economic value (a recurring task's
+    # template): a ``system_grant`` naming it. A caller's write asks the
+    # caller's grant instead (docs/adr/0109).
+    economic_grant: EconomicGrant | None = None,
 ) -> Task:
+    # First, before anything is read: a cost or a budget is the owner's to
+    # write, and a refusal must not depend on what the task points at.
+    await economics.grant_to_write(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        entity="task",
+        written=[
+            n
+            for n, v in (("monetary_cost", monetary_cost), ("budget_id", budget_id))
+            if v is not None
+        ],
+        grant=economic_grant,
+    )
     _validate_event_pairing(start_at, duration_minutes)
     if description is not None:
         text_patch.assert_body_within_cap(description, max_bytes=get_settings().note_body_max_bytes)
@@ -898,7 +924,18 @@ async def update_task(
     channel: str = "api",
     edit_session_id: str | None = None,
     restored_from: uuid.UUID | None = None,
+    economic_grant: EconomicGrant | None = None,
 ) -> int:
+    # First, before the task is read: a key present in ``values`` is a
+    # write whatever its value (docs/adr/0109), an absent one is not.
+    await economics.grant_to_write(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        entity="task",
+        written=values.keys(),
+        grant=economic_grant,
+    )
     # ``assignee_handle`` is a convenience input that we resolve to
     # ``assignee_id`` below; it is not a column itself but we tolerate
     # it here so callers don't have to do the lookup themselves.
@@ -1270,7 +1307,17 @@ async def restore_revision(
     ``restorable_payload``; a non-empty ``fields`` narrows the
     subset and rejects non-restorable names (DomainError) so a
     caller can't sneak owner/state through.
+
+    The task's cost and budget are the owner's to write (docs/adr/0109): a
+    non-owner naming them is refused before anything is read; restoring
+    everything restores, for a non-owner, everything else, and leaves the
+    economic fields as they are, which it could not read anyway.
     """
+    if fields is not None:
+        await economics.grant_to_write(
+            session, org_id=org_id, actor_id=actor_id, entity="task", written=fields
+        )
+    grant = await economics.grant_if_reader(session, org_id=org_id, actor_id=actor_id)
     revision = await _revisions.get_revision(
         session,
         revision_id=revision_id,
@@ -1278,6 +1325,8 @@ async def restore_revision(
         entity_id=task_id,
     )
     payload = _revisions.restorable_payload(revision, fields=fields)
+    if grant is None:
+        payload = {k: v for k, v in payload.items() if k not in economics.ECONOMIC_INPUTS["task"]}
     values = _coerce_task_restore_values(payload)
     if not values:
         raise DomainError(MessageCode.DOMAIN_ERROR)
@@ -1291,6 +1340,7 @@ async def restore_revision(
         channel="restore",
         edit_session_id=None,
         restored_from=revision_id,
+        economic_grant=grant,
     )
 
 

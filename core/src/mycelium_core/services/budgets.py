@@ -128,9 +128,9 @@ async def update_budget(
     expected_version: int,
     values: dict[str, Any],
 ) -> int:
+    grant = await require_owner(session, org_id=org_id, actor_id=actor_id)
     if not values or set(values) - _UPDATABLE:
         raise DomainError(MessageCode.DOMAIN_ERROR)
-    grant = await require_owner(session, org_id=org_id, actor_id=actor_id)
     await _load_budget(session, grant=grant, org_id=org_id, budget_id=budget_id)
     new_version = await optimistic_update(
         session,

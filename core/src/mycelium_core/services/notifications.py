@@ -43,7 +43,7 @@ from mycelium_core.models.telegram import TelegramLink
 from mycelium_core.models.user import User
 from mycelium_core.models.workflow import WorkflowState
 from mycelium_core.notification_channel import NotificationSender, get_sender
-from mycelium_core.services import audit
+from mycelium_core.services import audit, economics
 from mycelium_core.services import recurrence as recurrence_svc
 from mycelium_core.services import tasks as tasks_svc
 from mycelium_core.services.notifications_webpush import WebPushGone
@@ -748,6 +748,11 @@ async def spawn_due(
                     ),
                     tag_ids=tag_ids,
                     assignee_ids=list(assignee_ids),
+                    # The occurrence copies the template's cost and budget: the
+                    # server's copy, not the sweep actor's write (docs/adr/0109).
+                    economic_grant=economics.system_grant(
+                        org_id, purpose="a recurring task copies its template"
+                    ),
                 )
                 # Copy the template's reminder offsets onto the occurrence so it
                 # fires the same reminders relative to its anchor.

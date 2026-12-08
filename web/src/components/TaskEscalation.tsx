@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
 import { api, errMessage, workspaceHeader } from '../api/client'
+import { useReadsEconomics } from '../auth/useReadsEconomics'
 import { decideWontfix, revokeDecision } from '../lib/decisions'
 import { fmtDateTime } from '../lib/tz'
 import type { components } from '../shared'
@@ -11,6 +12,8 @@ import type { components } from '../shared'
 // send-backs and spend counted against the workflow's threshold and the
 // task's budget. The resolution and the budget are a person's: the server
 // refuses both to an agent, so the page offers them and the server decides.
+// The budget is the owner's to read and to set (docs/adr/0109): anyone else
+// sees the time spent and no budget form.
 // An escalation is one reason and several may be open: each is decided on
 // its own. A round only the person may close is no escalation: the server
 // reads it from the moves (``round_is_a_persons``) and the page says so.
@@ -108,6 +111,7 @@ export function TaskEscalation({
   const [budget, setBudget] = useState({ tokens: '', credits: '', seconds: '' })
   const [busy, setBusy] = useState(false)
   const [tick, setTick] = useState(0)
+  const readsMoney = useReadsEconomics() === true
 
   // ``version`` reloads when the task moves: a send-back or an ended
   // possession is what opens an escalation.
@@ -195,6 +199,8 @@ export function TaskEscalation({
       <p data-testid="escalation-spend">
         {t('escalation.spent', { spent: spend(st.spent), budget: spend(st.budget) })}
       </p>
+      {readsMoney && (
+      <>
       <form className="row" onSubmit={(e) => void onBudget(e)}>
         <label>
           {t('escalation.budgetTokens')}
@@ -225,6 +231,8 @@ export function TaskEscalation({
         </button>
       </form>
       <p className="hint">{t('escalation.budgetHint')}</p>
+      </>
+      )}
       {past.length > 0 && (
         <ul>
           {past.map((x) => (
