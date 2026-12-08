@@ -783,6 +783,22 @@ async def resolve_by_move(
     return closed
 
 
+async def admit_set_budget(
+    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID
+) -> None:
+    """What refuses a budget before anything is read: setting it writes the
+    tokens and credits, which are the owner's (docs/adr/0109). Asked by
+    :func:`set_budget` and, for the same caller, before a model's proposal
+    of it is written, so a proposal nobody could confirm is not made."""
+    await economics.grant_to_write(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        entity="task_budget",
+        written=economics.ECONOMIC_INPUTS["task_budget"],
+    )
+
+
 async def set_budget(
     session: AsyncSession,
     *,
@@ -799,13 +815,7 @@ async def set_budget(
 
     Every limit is replaced, the tokens and credits included, so any call
     writes them: it is the owner's (docs/adr/0109), asked first."""
-    await economics.grant_to_write(
-        session,
-        org_id=org_id,
-        actor_id=actor_id,
-        entity="task_budget",
-        written=economics.ECONOMIC_INPUTS["task_budget"],
-    )
+    await admit_set_budget(session, org_id=org_id, actor_id=actor_id)
     await _require_person(session)
     task = (
         await session.execute(

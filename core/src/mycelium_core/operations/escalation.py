@@ -290,6 +290,10 @@ class SetBudgetIn(BaseModel):
     seconds: int | None = Field(default=None, ge=0, description="Seconds held; null: no limit.")
 
 
+async def _admit_set_budget(ctx: OpCtx, p: SetBudgetIn) -> None:
+    await svc.admit_set_budget(ctx.session, org_id=ctx.org_id, actor_id=ctx.actor_id)
+
+
 @operation(
     "tasks.set_budget",
     domain=TASKS,
@@ -298,6 +302,7 @@ class SetBudgetIn(BaseModel):
     params=SetBudgetIn,
     result=TaskBudgetOut,
     targets=(Target("tasks", "task_id"),),
+    admit=_admit_set_budget,
 )
 async def set_budget(ctx: OpCtx, p: SetBudgetIn) -> TaskBudgetOut:
     """What a task's possessions may cost before it comes back to a person:

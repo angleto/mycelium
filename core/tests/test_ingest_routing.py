@@ -1085,10 +1085,18 @@ async def test_the_router_does_not_wait_on_an_item_a_redelivery_holds() -> None:
 
     redelivering = asyncio.create_task(redelivery())
     await locked.wait()
-    router = asyncio.create_task(_route(w, res.item_id))
-    await asyncio.sleep(0.5)
-    release.set()
-    d_out, r_out = await asyncio.gather(redelivering, router, return_exceptions=True)
+    # The router has to finish while the re-delivery still holds the item:
+    # that is what "does not wait on it" means, and it needs no clock. A
+    # fixed sleep before releasing (the first version) let a router that
+    # reached the item after the sleep find it free and route it, which CI
+    # measured on the integration of 2.6 (run 48176471724) once the caller's
+    # classification made each call slower. A router that waits on the item
+    # hangs here until the timeout instead.
+    try:
+        r_out = await asyncio.wait_for(_route(w, res.item_id), timeout=30)
+    finally:
+        release.set()
+    d_out = (await asyncio.gather(redelivering, return_exceptions=True))[0]
     assert not isinstance(d_out, BaseException), f"the re-delivery failed: {d_out!r}"
     assert r_out is None
     item = await _item(w, res.item_id)

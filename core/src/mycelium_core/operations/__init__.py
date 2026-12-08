@@ -165,6 +165,12 @@ class Operation:
     #: For an act reserved to a person: the objects it touches, recorded
     #: when a model proposes it and compared when the person confirms it.
     targets: tuple[Target, ...] = ()
+    #: For an act reserved to a person: the refusal the act gives before it
+    #: reads anything, asked of the proposer before a proposal is written.
+    #: The act asks it again when it runs, as the person who confirms. A
+    #: proposal nobody could confirm promises a capability the surface does
+    #: not have (task 6568cd4d meeting ADR-0109 on the integration of 2.6).
+    admit: Callable[[OpCtx, Any], Awaitable[None]] | None = None
 
     @property
     def doc(self) -> str:
@@ -251,6 +257,7 @@ def operation(
     only: Surface | None = None,
     why: str | None = None,
     targets: tuple[Target, ...] | None = None,
+    admit: Callable[[OpCtx, Any], Awaitable[None]] | None = None,
 ) -> Callable[[Callable[[OpCtx, Any], Awaitable[Any]]], Callable[[OpCtx, Any], Awaitable[Any]]]:
     """Declare an operation. Refused at import, not at call time: an
     unknown domain or scope key, a duplicate id, a one-surface operation
@@ -284,6 +291,10 @@ def operation(
             raise ValueError(
                 f"operation {op_id}: targets are declared by a person's act proposed over MCP"
             )
+        if not proposable and admit is not None:
+            raise ValueError(
+                f"operation {op_id}: admit is asked of a person's act proposed over MCP"
+            )
         for t in targets or ():
             if t.field not in params.model_fields or (t.by and t.by not in params.model_fields):
                 raise ValueError(f"operation {op_id}: target {t.field!r} is not an argument")
@@ -301,6 +312,7 @@ def operation(
             only=only,
             why=why,
             targets=targets or (),
+            admit=admit,
         )
         return fn
 
