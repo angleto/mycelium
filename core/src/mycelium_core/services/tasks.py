@@ -40,6 +40,7 @@ from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import entity_revisions as _revisions
 from mycelium_core.services import escalations as _escalations
 from mycelium_core.services import identities as identities_svc
+from mycelium_core.services import readiness as _readiness
 from mycelium_core.services import task_search as _task_search
 from mycelium_core.services import verifications as _verifications
 from mycelium_core.services import workflow as wf
@@ -1554,6 +1555,10 @@ async def set_state(
     caller = await caller_svc.current(session)
     # A task waiting for a person's decision is not moved by a model.
     await _escalations.assert_not_waiting(session, task_id=task_id)
+    # Nor is one a dependency holds back started by a model (docs/adr/0113).
+    await _readiness.assert_may_start(
+        session, task_id=task_id, from_state_id=old_state_id, into_state_id=state_id
+    )
     outcome = (
         _verifications.outcome_of(closes_work=closes_work, close_evidence=evidence)
         if ends_check

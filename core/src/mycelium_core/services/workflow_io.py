@@ -78,6 +78,10 @@ class DocState:
     # check, an existing one keeps what it had (``workflow._close_evidence``).
     # A string as decoded from a file; ``normalize`` makes it the type.
     close_evidence: CloseEvidence | str | None = None
+    # Absent means "not stated": a new state awaits a start when it is the
+    # initial one, an existing one keeps what it had (``workflow._awaits_start``,
+    # migration 0076).
+    awaits_start: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,6 +174,7 @@ def normalize(
                 closes_work=spec.closes_work,
                 checks_work=spec.checks_work,
                 close_evidence=_evidence(spec.close_evidence),
+                awaits_start=spec.awaits_start,
             )
         )
 
@@ -224,6 +229,7 @@ def to_json(doc: WorkflowDoc) -> dict[str, Any]:
                 "closes_work": s.closes_work,
                 "checks_work": s.checks_work,
                 "close_evidence": _evidence(s.close_evidence),
+                "awaits_start": s.awaits_start,
                 "is_hidden": s.is_hidden,
                 "description": s.description,
             }
@@ -262,6 +268,7 @@ async def export_workflow(session: AsyncSession, *, workflow_id: uuid.UUID) -> W
                 closes_work=s.closes_work,
                 checks_work=s.checks_work,
                 close_evidence=_evidence(s.close_evidence),
+                awaits_start=s.awaits_start,
             )
             for s in states
         ],
@@ -307,6 +314,7 @@ def _reuse_ids(
                 closes_work=state.closes_work,
                 checks_work=state.checks_work,
                 close_evidence=_evidence(state.close_evidence),
+                awaits_start=state.awaits_start,
             )
         )
     named = {s.name for s in doc.states}
@@ -396,6 +404,7 @@ async def import_as_new_workflow(
                 closes_work=s.closes_work,
                 checks_work=s.checks_work,
                 close_evidence=_evidence(s.close_evidence),
+                awaits_start=s.awaits_start,
             )
             for ord_, s in enumerate(doc.states)
         ],

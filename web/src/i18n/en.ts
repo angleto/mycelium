@@ -2127,6 +2127,9 @@ export const en = {
     closesWork: 'Work done',
     closesWorkHint:
       'Entering this state ends the work, so an agent gets here only from a checking station, as a worker that did not author the work, and naming what the state asks for below. Turn it off only on a final state an agent may enter freely.',
+    awaitsStart: 'Not started yet',
+    awaitsStartHint:
+      'A task in this state has not been started: pulling it is starting work, and an agent does not move a task a dependency holds back out of here into work. The initial state always is one; a state that ends the work cannot be.',
     checksWork: 'Checking station',
     checksWorkHint:
       'Work in this state is up for a check: an agent closes a task only from a checking station, holding it, and only if it did not author the work of this round. Not allowed on a terminal or work-done state.',

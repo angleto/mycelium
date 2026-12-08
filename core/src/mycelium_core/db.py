@@ -281,6 +281,10 @@ _ROUND_NEEDS_PERSON = "round_needs_person"
 # the round the service read before the decision was written (migration
 # 0063): a reopen committed in between.
 _DECISION_ROUND_SQLSTATE = "MW002"
+# What ``tasks_start_guard`` raises when a model starts a task a dependency
+# holds back (migration 0076): the predecessors follow the prefix.
+_HELD_BACK_SQLSTATE = "MW004"
+_HELD_BACK_PREFIX = "task_held_back:"
 
 
 def _refusal_from_trigger(context: Any) -> None:
@@ -288,13 +292,22 @@ def _refusal_from_trigger(context: Any) -> None:
     waiting task becomes the refusal the services give for it
     (``task.escalated``, 409), whatever door reached the database, and its
     refusal of a decision whose task was reopened meanwhile becomes
-    ``task.decision_round_changed`` (409). Raising
+    ``task.decision_round_changed`` (409), and its refusal of a model starting
+    a held-back task becomes ``task.held_back`` (409, migration 0076). Raising
     from this hook replaces the driver error; any other error is left as it
     was."""
     seen: BaseException | None = context.original_exception
     while seen is not None:
         if getattr(seen, "sqlstate", None) == _DECISION_ROUND_SQLSTATE:
             raise ConflictError(MessageCode.PERSON_DECISION_ROUND_CHANGED)
+        if getattr(seen, "sqlstate", None) == _HELD_BACK_SQLSTATE:
+            text_ = str(seen)
+            held = (
+                text_.split(_HELD_BACK_PREFIX, 1)[1].split()[0]
+                if _HELD_BACK_PREFIX in text_
+                else ""
+            )
+            raise ConflictError(MessageCode.TASK_HELD_BACK, predecessors=held)
         if getattr(seen, "sqlstate", None) == _WAITING_SQLSTATE:
             text_ = str(seen)
             reason = (

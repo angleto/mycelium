@@ -865,6 +865,9 @@ class StateOut(BaseModel):
     # What a model names to enter it when it closes the work (migration
     # 0060): check, duplicate_of or person_decision.
     close_evidence: CloseEvidence = CloseEvidence.check
+    # A task here has not been started yet (migration 0076): what the
+    # readiness gate reads. The initial state always is one.
+    awaits_start: bool = False
     is_hidden: bool = False
     description: str | None = None
 
@@ -1205,6 +1208,8 @@ class WorkflowStateSpecIn(BaseModel):
     checks_work: bool | None = None
     # Omitted: asks for nothing beyond the check (migration 0060).
     close_evidence: CloseEvidence | None = None
+    # Omitted: awaits a start exactly when initial (migration 0076).
+    awaits_start: bool | None = None
 
 
 class TransitionIn(BaseModel):
@@ -1236,6 +1241,9 @@ class WorkflowStateEditIn(BaseModel):
     # Omitted: an existing state keeps its value, a new one asks for nothing
     # beyond the check (``workflow._close_evidence``).
     close_evidence: CloseEvidence | None = None
+    # Omitted: an existing state keeps its value, a new one awaits a start
+    # exactly when initial (``workflow._awaits_start``).
+    awaits_start: bool | None = None
 
 
 class WorkflowPatchIn(BaseModel):
@@ -1268,6 +1276,7 @@ class WorkflowDocStateIn(BaseModel):
     # A string, checked by ``workflow_io.normalize`` so an unknown value is
     # the document's error with its code, not a shape error.
     close_evidence: str | None = None
+    awaits_start: bool | None = None
 
 
 class WorkflowDocTransitionIn(BaseModel):

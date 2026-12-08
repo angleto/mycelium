@@ -74,6 +74,10 @@ class WorkflowState(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, B
             "close_evidence IN ('check', 'duplicate_of', 'person_decision')",
             name="close_evidence_known",
         ),
+        # Migration 0076: a task is born not started, and a state where it
+        # waits for its start never ends the work (theory, AWAITS_NEVER_CLOSES).
+        CheckConstraint("NOT is_initial OR awaits_start", name="initial_awaits_start"),
+        CheckConstraint("NOT (awaits_start AND closes_work)", name="awaiting_never_closes"),
     )
 
     workflow_id: Mapped[uuid.UUID] = mapped_column(
@@ -86,6 +90,13 @@ class WorkflowState(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, B
     ord: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     is_initial: Mapped[bool] = mapped_column(nullable=False, server_default=text("false"))
     is_terminal: Mapped[bool] = mapped_column(nullable=False, server_default=text("false"))
+    # A task in this state has not been started yet (migration 0076,
+    # docs/adr/0113). What the readiness gate reads, never ``is_initial``,
+    # which says only where a task is born: the pull applies the gate when it
+    # pulls from such a state, ``set_state`` refuses a model that moves a
+    # held-back task out of one into work, and a start-to-start predecessor
+    # counts as started once it is in none. The initial state always is one.
+    awaits_start: Mapped[bool] = mapped_column(nullable=False, server_default=text("false"))
     # Entering this state ends the work (migration 0029): a model enters it
     # only from a checking station, as a worker that did not author the
     # round, and with what ``close_evidence`` asks (``task_leases.

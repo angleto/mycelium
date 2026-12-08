@@ -1,0 +1,258 @@
+"""A workflow state says whether a task in it has been started (task 47f6a1d0,
+docs/adr/0113).
+
+``workflow_states.awaits_start``
+    True where a task has not been started yet. Before this revision "not
+    started" was read as "in the initial state", in the two places where it
+    decides something: the pull, which applies the readiness gate only when
+    it pulls from the initial state, and the start-to-start predicate, which
+    counts a predecessor as started once it has left the initial state. A
+    state between ``todo`` and ``in_progress`` (``ready``, a specification
+    approved and not yet worked on) would have released both: a runner
+    pulling from it would take a task whose predecessor is unfinished, and
+    moving a predecessor into it would release its start-to-start
+    successors.
+
+    Backfilled equal to ``is_initial``, so every workflow behaves exactly as
+    before until a state is marked.
+
+Two CHECK constraints hold what the theory proves (theory/Pull.sym,
+AWAITS_NEVER_CLOSES):
+
+- ``is_initial`` implies ``awaits_start``. Otherwise a task would be started
+  at birth and would release its start-to-start successors.
+- An ``awaits_start`` state never ``closes_work``. Otherwise entering it
+  would end work that was never started, and realignment, which falls back
+  to the initial state, could close work (theory/Close.sym,
+  REALIGN_NEVER_CLOSES).
+
+A workflow whose initial state closes work satisfies neither once
+backfilled. Such a workflow means a task is born finished, and nothing in
+the application creates one. The upgrade refuses to run while one exists,
+and names it, rather than choosing for its owner which of the two flags is
+wrong.
+
+``tasks_start_guard()`` and ``trg_tasks_start_guard``
+    A model does not start a task that a dependency holds back: it does not
+    move it out of a state that awaits its start into one that neither
+    awaits a start nor is terminal. The rule is in the database, as the
+    rules of 0062 are, because every door that moves a task writes
+    ``tasks.state_id``: ``set_state`` (and the pull with ``transition_to``,
+    the Telegram turn and ``agent_run``, which call it), ``realign_state``,
+    and a door written later. ``tasks.set_state`` gives the readable answer
+    first. A person is not stopped. A move into a terminal state stays
+    admitted: closing is governed by the close guard, and dropping a task is
+    not starting it. The predicate "held back" is
+    ``readiness.holds_back`` written in SQL, with ``awaits_start`` where it
+    read ``is_initial``; ``test_start_guard_agrees_with_readiness`` holds the
+    two copies equal.
+
+``create_default_workflow``
+    The default workflow a new workspace is born with marks its initial
+    state as awaiting a start, which the first CHECK requires. The function
+    is the one of 0029 with that one column added; the downgrade restores
+    0029's.
+
+No task moves, and the migration arms no caller, so the triggers that
+judge a move by its caller (0062, 0063) have nothing to judge.
+
+Revision ID: 0076
+Revises: 0063
+Create Date: 2026-12-08
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+
+import sqlalchemy as sa
+from alembic import op
+
+revision: str = "0076"
+down_revision: str | None = "0063"
+branch_labels: str | Sequence[str] | None = None
+depends_on: str | Sequence[str] | None = None
+
+
+# The predecessors that hold the task back follow a fixed prefix, which the
+# application reads back into its refusal (``db._refusal_from_trigger``).
+_START_GUARD = """
+CREATE FUNCTION tasks_start_guard() RETURNS trigger
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
+DECLARE
+    held text;
+BEGIN
+    IF NEW.state_id IS NOT DISTINCT FROM OLD.state_id OR NOT caller_is_model() THEN
+        RETURN NEW;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM workflow_states s
+                    WHERE s.id = OLD.state_id AND s.awaits_start) THEN
+        RETURN NEW;
+    END IF;
+    IF EXISTS (SELECT 1 FROM workflow_states s
+                WHERE s.id = NEW.state_id AND (s.awaits_start OR s.is_terminal)) THEN
+        RETURN NEW;
+    END IF;
+    SELECT string_agg(p.id::text, ',' ORDER BY p.id) INTO held
+      FROM task_dependencies d
+      JOIN tasks p ON p.id = d.predecessor_id
+      JOIN workflow_states ps ON ps.id = p.state_id
+     WHERE d.successor_id = NEW.id
+       AND p.deleted_at IS NULL
+       AND ((d.type = 'FS' AND NOT ps.is_terminal)
+            OR (d.type = 'SS' AND p.actual_start IS NULL
+                AND ps.awaits_start AND NOT ps.is_terminal));
+    IF held IS NOT NULL THEN
+        RAISE EXCEPTION 'task_held_back:%', held USING ERRCODE = 'MW004';
+    END IF;
+    RETURN NEW;
+END
+$fn$
+"""
+
+
+_DEFAULT_WORKFLOW = """
+CREATE OR REPLACE FUNCTION public.create_default_workflow(p_org uuid) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$
+    DECLARE
+      v_wf uuid;
+      s_todo uuid;
+      s_prog uuid;
+      s_done uuid;
+    BEGIN
+      SELECT id INTO v_wf FROM workflow_defs
+        WHERE org_id = p_org AND is_default LIMIT 1;
+      IF v_wf IS NOT NULL THEN
+        RETURN v_wf;
+      END IF;
+      INSERT INTO workflow_defs (org_id, name, is_default)
+        VALUES (p_org, 'Default', true) RETURNING id INTO v_wf;
+      INSERT INTO workflow_states (org_id, workflow_id, name, ord,
+                                   is_initial, is_terminal, closes_work, awaits_start)
+        VALUES (p_org, v_wf, 'todo', 1, true, false, false, true)
+        RETURNING id INTO s_todo;
+      INSERT INTO workflow_states (org_id, workflow_id, name, ord,
+                                   is_initial, is_terminal, closes_work)
+        VALUES (p_org, v_wf, 'in_progress', 2, false, false, false)
+        RETURNING id INTO s_prog;
+      INSERT INTO workflow_states (org_id, workflow_id, name, ord,
+                                   is_initial, is_terminal, closes_work)
+        VALUES (p_org, v_wf, 'done', 3, false, true, true)
+        RETURNING id INTO s_done;
+      INSERT INTO workflow_transitions
+        (org_id, workflow_id, from_state_id, to_state_id)
+      VALUES
+        (p_org, v_wf, s_todo, s_prog),
+        (p_org, v_wf, s_prog, s_done),
+        (p_org, v_wf, s_prog, s_todo),
+        (p_org, v_wf, s_done, s_prog);
+      RETURN v_wf;
+    END
+    $$;
+"""
+
+_DEFAULT_WORKFLOW_0029 = """
+CREATE OR REPLACE FUNCTION public.create_default_workflow(p_org uuid) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$
+    DECLARE
+      v_wf uuid;
+      s_todo uuid;
+      s_prog uuid;
+      s_done uuid;
+    BEGIN
+      SELECT id INTO v_wf FROM workflow_defs
+        WHERE org_id = p_org AND is_default LIMIT 1;
+      IF v_wf IS NOT NULL THEN
+        RETURN v_wf;
+      END IF;
+      INSERT INTO workflow_defs (org_id, name, is_default)
+        VALUES (p_org, 'Default', true) RETURNING id INTO v_wf;
+      INSERT INTO workflow_states (org_id, workflow_id, name, ord,
+                                   is_initial, is_terminal, closes_work)
+        VALUES (p_org, v_wf, 'todo', 1, true, false, false)
+        RETURNING id INTO s_todo;
+      INSERT INTO workflow_states (org_id, workflow_id, name, ord,
+                                   is_initial, is_terminal, closes_work)
+        VALUES (p_org, v_wf, 'in_progress', 2, false, false, false)
+        RETURNING id INTO s_prog;
+      INSERT INTO workflow_states (org_id, workflow_id, name, ord,
+                                   is_initial, is_terminal, closes_work)
+        VALUES (p_org, v_wf, 'done', 3, false, true, true)
+        RETURNING id INTO s_done;
+      INSERT INTO workflow_transitions
+        (org_id, workflow_id, from_state_id, to_state_id)
+      VALUES
+        (p_org, v_wf, s_todo, s_prog),
+        (p_org, v_wf, s_prog, s_done),
+        (p_org, v_wf, s_prog, s_todo),
+        (p_org, v_wf, s_done, s_prog);
+      RETURN v_wf;
+    END
+    $$;
+"""
+
+
+def upgrade() -> None:
+    # Same lock budget as 0029 and 0060: the column has a constant default,
+    # so this is a catalog change that queues behind open readers.
+    op.execute("SET LOCAL lock_timeout = '10s'")
+    born_finished = (
+        op.get_bind()
+        .execute(
+            sa.text(
+                "SELECT d.org_id, d.name, s.name FROM workflow_states s "
+                "JOIN workflow_defs d ON d.id = s.workflow_id "
+                "WHERE s.is_initial AND s.closes_work ORDER BY d.org_id, d.name"
+            )
+        )
+        .all()
+    )
+    if born_finished:
+        listed = "; ".join(
+            f"workspace {o}, workflow {w!r}, state {s!r}" for o, w, s in born_finished
+        )
+        raise RuntimeError(
+            "0076: an initial state that closes work cannot await a start. Its owner decides "
+            f"which flag is wrong, then the migration runs: {listed}"
+        )
+    op.add_column(
+        "workflow_states",
+        sa.Column("awaits_start", sa.Boolean(), nullable=False, server_default=sa.text("false")),
+    )
+    op.execute("UPDATE workflow_states SET awaits_start = is_initial")
+    op.create_check_constraint(
+        op.f("ck_workflow_states_initial_awaits_start"),
+        "workflow_states",
+        "NOT is_initial OR awaits_start",
+    )
+    op.create_check_constraint(
+        op.f("ck_workflow_states_awaiting_never_closes"),
+        "workflow_states",
+        "NOT (awaits_start AND closes_work)",
+    )
+    op.execute(_DEFAULT_WORKFLOW)
+    op.execute(_START_GUARD)
+    op.execute(
+        "CREATE TRIGGER trg_tasks_start_guard BEFORE UPDATE OF state_id ON tasks "
+        "FOR EACH ROW EXECUTE FUNCTION tasks_start_guard()"
+    )
+
+
+def downgrade() -> None:
+    # The upgrade's budget: dropping the trigger and the column takes the
+    # same locks on ``tasks`` and ``workflow_states`` that adding them did.
+    op.execute("SET LOCAL lock_timeout = '10s'")
+    op.execute("DROP TRIGGER trg_tasks_start_guard ON tasks")
+    op.execute("DROP FUNCTION tasks_start_guard()")
+    op.execute(_DEFAULT_WORKFLOW_0029)
+    op.drop_constraint(
+        op.f("ck_workflow_states_awaiting_never_closes"), "workflow_states", type_="check"
+    )
+    op.drop_constraint(
+        op.f("ck_workflow_states_initial_awaits_start"), "workflow_states", type_="check"
+    )
+    op.drop_column("workflow_states", "awaits_start")

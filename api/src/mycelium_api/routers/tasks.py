@@ -997,6 +997,7 @@ async def task_states(
             closes_work=s.closes_work,
             checks_work=s.checks_work,
             close_evidence=s.close_evidence,
+            awaits_start=s.awaits_start,
             is_hidden=s.is_hidden,
         )
         for s in states

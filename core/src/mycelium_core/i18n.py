@@ -107,6 +107,9 @@ class MessageCode(enum.StrEnum):
     WORKFLOW_INVALID = "workflow.invalid"
     WORKFLOW_IN_USE = "workflow.in_use"
     WORKFLOW_DEAD_END = "workflow.dead_end"
+    # Migration 0076: where a task waits for its start.
+    WORKFLOW_INITIAL_MUST_AWAIT_START = "workflow.initial_must_await_start"
+    WORKFLOW_AWAITING_STATE_CLOSES = "workflow.awaiting_state_closes"
     TRANSITION_NOT_ALLOWED = "workflow.transition_not_allowed"
     # Interchange document (docs/adr/0052). One code per rule, each
     # naming the offending row: an import that fails has to tell the
@@ -293,6 +296,7 @@ class MessageCode(enum.StrEnum):
     TASK_VERIFIER_PERSON_ONLY = "task.verifier_person_only"
     TASK_CHECK_REPORT_INVALID = "task.check_report_invalid"
     TASK_ESCALATED = "task.escalated"
+    TASK_HELD_BACK = "task.held_back"
     TASK_ESCALATION_INVALID = "task.escalation_invalid"
     TASK_ESCALATION_PERSON_ONLY = "task.escalation_person_only"
     PERSON_DECISION_PERSON_ONLY = "task.decision_person_only"
@@ -566,6 +570,14 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.CHANNEL_NOT_FOUND: "Memory channel not found",
         MessageCode.WORKFLOW_NOT_FOUND: "Workflow not found",
         MessageCode.WORKFLOW_INVALID: ("Invalid workflow: exactly one initial state is required"),
+        MessageCode.WORKFLOW_INITIAL_MUST_AWAIT_START: (
+            "The initial state {state} must await a start: a task is born not started, and "
+            "one born started would release its start-to-start successors"
+        ),
+        MessageCode.WORKFLOW_AWAITING_STATE_CLOSES: (
+            "The state {state} both awaits a start and closes the work: entering it would end "
+            "work that was never started"
+        ),
         MessageCode.WORKFLOW_DEAD_END: (
             "No transition leads from {states} to a terminal state: a task there "
             "could never be finished"
@@ -1023,6 +1035,12 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "when a change of workflow takes a task out of a station; no checker reports it. "
             "cost_without_possession: a cost is reported only by the "
             "worker whose possession the move or the release ends"
+        ),
+        MessageCode.TASK_HELD_BACK: (
+            "A dependency still holds this task back ({predecessors}), and no agent starts it "
+            "until the predecessors let it: a finish-to-start predecessor is finished, a "
+            "start-to-start one is started. Pick another task, or move it to a state that "
+            "still awaits its start"
         ),
         MessageCode.TASK_ESCALATED: (
             "This task is waiting for a person's decision ({reason}), and no agent moves "

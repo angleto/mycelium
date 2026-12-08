@@ -48,6 +48,45 @@ class StateSpec:
     # None: a new state asks for nothing beyond the check. See
     # ``_close_evidence`` and migration 0060.
     close_evidence: CloseEvidence | None = None
+    # None: see ``_awaits_start`` and migration 0076.
+    awaits_start: bool | None = None
+
+
+def _awaits_start(
+    requested: bool | None,
+    *,
+    name: str,
+    is_initial: bool,
+    closes_work: bool,
+    current: WorkflowState | None = None,
+) -> bool:
+    """The ``awaits_start`` a state is written with (migration 0076,
+    docs/adr/0113).
+
+    Stated, it is taken as stated. Left out, a new state awaits a start
+    exactly when it is the initial one, which is what every workflow meant
+    before the flag existed; an existing state keeps what it has, so a
+    client that does not know the attribute does not reset a ``ready``
+    somebody marked, and becomes one if the save makes it the initial
+    state.
+
+    Two refusals, each naming the state, hold what the theory proves
+    (AWAITS_NEVER_CLOSES) and what the schema checks: the initial state
+    always awaits a start, since a task born started would release its
+    start-to-start successors; and a state that awaits a start never closes
+    the work, since entering it would end work never started and realignment,
+    which falls back to the initial state, could then close work."""
+    if requested is not None:
+        value = requested
+    elif current is not None:
+        value = current.awaits_start or is_initial
+    else:
+        value = is_initial
+    if is_initial and not value:
+        raise DomainError(MessageCode.WORKFLOW_INITIAL_MUST_AWAIT_START, state=name)
+    if value and closes_work:
+        raise DomainError(MessageCode.WORKFLOW_AWAITING_STATE_CLOSES, state=name)
+    return value
 
 
 def _checks_work(
@@ -349,6 +388,12 @@ async def create_workflow(
                 spec.checks_work, is_terminal=spec.is_terminal, closes_work=closes
             ),
             close_evidence=_close_evidence(spec.close_evidence),
+            awaits_start=_awaits_start(
+                spec.awaits_start,
+                name=spec.name,
+                is_initial=spec.is_initial,
+                closes_work=closes,
+            ),
             is_hidden=spec.is_hidden,
             description=spec.description,
         )
@@ -393,6 +438,7 @@ class StateEdit:
     closes_work: bool | None = None  # None: see ``_closes_work``
     checks_work: bool | None = None  # None: see ``_checks_work``
     close_evidence: CloseEvidence | None = None  # None: see ``_close_evidence``
+    awaits_start: bool | None = None  # None: see ``_awaits_start``
 
 
 async def set_default_workflow(
@@ -549,6 +595,13 @@ async def update_workflow(
                         closes_work=closes,
                         current=st,
                     )
+                    st.awaits_start = _awaits_start(
+                        spec.awaits_start,
+                        name=spec.name,
+                        is_initial=spec.is_initial,
+                        closes_work=closes,
+                        current=st,
+                    )
                     st.closes_work = closes
                     st.close_evidence = _close_evidence(spec.close_evidence, current=st)
                     st.name = spec.name
@@ -572,6 +625,12 @@ async def update_workflow(
                             spec.checks_work, is_terminal=spec.is_terminal, closes_work=closes
                         ),
                         close_evidence=_close_evidence(spec.close_evidence),
+                        awaits_start=_awaits_start(
+                            spec.awaits_start,
+                            name=spec.name,
+                            is_initial=spec.is_initial,
+                            closes_work=closes,
+                        ),
                         is_hidden=spec.is_hidden,
                         description=spec.description,
                     )
@@ -696,8 +755,13 @@ async def counterpart_state(
     new workflow restores that (FSTEP_KEEPS asks nothing more), and the
     choice among them keeps what the old state said about the work:
 
-    - a state of the same name and the same terminal flag, when there is
-      one: the two workflows mean the same station;
+    - a state of the same name, the same terminal flag and the same
+      ``awaits_start``, when there is one: the two workflows mean the same
+      station. A same-named state that disagrees on whether the task has
+      been started is not the same station: matched, it would turn a task
+      waiting for its start into a started one, releasing its start-to-start
+      successors and bypassing the start gate, or the reverse (migration
+      0076, theory/Pull.sym);
     - a terminal state for a task that was in a terminal one, preferring one
       that agrees on ``closes_work``, lowest ``ord`` first: finished or
       dropped work is not reopened by a change of configuration;
@@ -714,7 +778,13 @@ async def counterpart_state(
     verification of task b871a510; theory/Close.sym, REALIGN). Such a task
     goes to the initial state, or, when the initial state closes work too,
     to the first state by order that does not; a workflow with none is
-    refused.
+    refused. Since migration 0076 the initial state never closes work, so
+    that last branch is reached by no workflow the schema admits.
+
+    So a task that awaits its start never lands in a state that does not,
+    unless both are terminal: the same name needs the same flag, a
+    non-terminal state never maps to a terminal one, and the initial state
+    always awaits a start (theory/Pull.sym, REALIGN_KEEPS_WAITING).
     """
     states = await get_states(session, workflow_id)
 
@@ -722,7 +792,12 @@ async def counterpart_state(
         return old.closes_work or not st.closes_work
 
     for st in states:
-        if st.name == old.name and st.is_terminal == old.is_terminal and allowed(st):
+        if (
+            st.name == old.name
+            and st.is_terminal == old.is_terminal
+            and st.awaits_start == old.awaits_start
+            and allowed(st)
+        ):
             return st
     if old.is_terminal:
         terminals = [st for st in states if st.is_terminal and allowed(st)]

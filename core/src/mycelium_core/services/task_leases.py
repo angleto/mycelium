@@ -837,16 +837,19 @@ async def pull(
     legitimate reason to turn it off, and that is a decision for the
     caller rather than a state of the world.
 
-    Pulling from the workflow's INITIAL state is starting work, so a task
-    a dependency still holds back is skipped there (``readiness``). From
-    any other station the task has already been started, and what holds a
-    start back no longer applies to it.
+    Pulling from a state that AWAITS A START (``awaits_start``, the initial
+    state among them) is starting work, so a task a dependency still holds
+    back is skipped there (``readiness``). From any other station the task
+    has already been started, and what holds a start back no longer applies
+    to it. Keyed on the initial state before migration 0076, a runner
+    pulling from a ``ready`` state after ``todo`` took a task whose
+    predecessor was unfinished.
     """
     await require_role(session, org_id, actor_id, Role.member)
     holder = await resolve_holder(session, org_id=org_id, actor_id=actor_id, worker_id=worker_id)
     flags = (
         await session.execute(
-            select(WorkflowState.is_initial, WorkflowState.checks_work).where(
+            select(WorkflowState.awaits_start, WorkflowState.checks_work).where(
                 WorkflowState.id == state_id
             )
         )

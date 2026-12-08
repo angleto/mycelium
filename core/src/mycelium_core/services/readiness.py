@@ -6,7 +6,10 @@ By type (docs/adr/0004):
 - FS (finish to start): held back until the predecessor is finished, that
   is in a terminal workflow state.
 - SS (start to start): held back until the predecessor has started: it has
-  an ``actual_start``, or it has left its workflow's initial state.
+  an ``actual_start``, or it is in a state that does not await a start
+  (``WorkflowState.awaits_start``, migration 0076). Before that flag it read
+  "has left the initial state", which a state between ``todo`` and
+  ``in_progress`` would have released.
 - FF (finish to finish) and SF (start to finish) constrain when the
   successor may FINISH, never when it may start, so they never hold a start
   back.
@@ -30,11 +33,15 @@ closing, not about starting, and nothing enforces it today.
 
 from __future__ import annotations
 
+import uuid
 from typing import Any
 
 from sqlalchemy import ColumnElement, and_, exists, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from mycelium_core.errors import ConflictError
+from mycelium_core.i18n import MessageCode
 from mycelium_core.models.dependency import DependencyType, TaskDependency
 from mycelium_core.models.task import Task
 from mycelium_core.models.workflow import WorkflowState
@@ -57,7 +64,7 @@ def holds_back(dependency: Any, predecessor: Any, predecessor_state: Any) -> Col
         and_(
             dependency.type == DependencyType.SS,
             predecessor.actual_start.is_(None),
-            predecessor_state.is_initial.is_(True),
+            predecessor_state.awaits_start.is_(True),
             predecessor_state.is_terminal.is_(False),
         ),
     )
@@ -83,3 +90,69 @@ def held_back(task_id: Any) -> ColumnElement[bool]:
             holds_back(TaskDependency, pred, pred_state),
         )
     )
+
+
+async def holding_back(session: AsyncSession, *, task_id: uuid.UUID) -> list[uuid.UUID]:
+    """The predecessors whose dependency holds ``task_id`` back now, in id
+    order. Empty when the task may be started."""
+    pred = aliased(Task)
+    pred_state = aliased(WorkflowState)
+    rows = await session.execute(
+        select(pred.id)
+        .select_from(TaskDependency)
+        .join(pred, pred.id == TaskDependency.predecessor_id)
+        .join(pred_state, pred_state.id == pred.state_id)
+        .where(
+            TaskDependency.successor_id == task_id,
+            pred.deleted_at.is_(None),
+            holds_back(TaskDependency, pred, pred_state),
+        )
+        .order_by(pred.id)
+    )
+    return list(rows.scalars().all())
+
+
+async def assert_may_start(
+    session: AsyncSession,
+    *,
+    task_id: uuid.UUID,
+    from_state_id: uuid.UUID,
+    into_state_id: uuid.UUID,
+) -> None:
+    """Refuse a model that starts a task a dependency holds back: a move out
+    of a state that awaits a start into one that neither awaits a start nor
+    is terminal (docs/adr/0113, theory/Pull.sym, START_RESPECTS_READY).
+
+    This is the readable early answer, asked by ``tasks.set_state`` beside
+    ``escalations.assert_not_waiting``. The rule itself is the trigger
+    ``tasks_start_guard`` of migration 0076, which every door that writes
+    ``tasks.state_id`` reaches, and whose refusal ``db._refusal_from_trigger``
+    maps to this same one.
+
+    A person is not stopped, as in docs/adr/0104. Holding a task is not
+    starting it (docs/adr/0063), so ``acquire`` does not ask. A move into a
+    terminal state is admitted: dropping a task is not starting it, and
+    closing one is the close guard's question. A checking station neither
+    awaits a start nor is terminal, so a model cannot pass a held-back task
+    straight to verification either."""
+    from mycelium_core.services import caller as caller_svc
+
+    if from_state_id == into_state_id or not (await caller_svc.current(session)).is_model:
+        return
+    flags = {
+        sid: (awaits, terminal)
+        for sid, awaits, terminal in (
+            await session.execute(
+                select(
+                    WorkflowState.id, WorkflowState.awaits_start, WorkflowState.is_terminal
+                ).where(WorkflowState.id.in_({from_state_id, into_state_id}))
+            )
+        ).all()
+    }
+    from_awaits, _ = flags.get(from_state_id, (False, False))
+    into_awaits, into_terminal = flags.get(into_state_id, (False, False))
+    if not from_awaits or into_awaits or into_terminal:
+        return
+    held = await holding_back(session, task_id=task_id)
+    if held:
+        raise ConflictError(MessageCode.TASK_HELD_BACK, predecessors=",".join(str(p) for p in held))

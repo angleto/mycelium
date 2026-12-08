@@ -19127,6 +19127,11 @@ export interface components {
             /** @default check */
             close_evidence?: components["schemas"]["CloseEvidence"];
             /**
+             * Awaits Start
+             * @default false
+             */
+            awaits_start?: boolean;
+            /**
              * Is Hidden
              * @default false
              */
@@ -20693,6 +20698,8 @@ export interface components {
             checks_work?: boolean | null;
             /** Close Evidence */
             close_evidence?: string | null;
+            /** Awaits Start */
+            awaits_start?: boolean | null;
         };
         /** WorkflowDocTransitionIn */
         WorkflowDocTransitionIn: {
@@ -20766,6 +20773,8 @@ export interface components {
             /** Checks Work */
             checks_work?: boolean | null;
             close_evidence?: components["schemas"]["CloseEvidence"] | null;
+            /** Awaits Start */
+            awaits_start?: boolean | null;
         };
         /** WorkflowStateSpecIn */
         WorkflowStateSpecIn: {
@@ -20798,6 +20807,8 @@ export interface components {
             /** Checks Work */
             checks_work?: boolean | null;
             close_evidence?: components["schemas"]["CloseEvidence"] | null;
+            /** Awaits Start */
+            awaits_start?: boolean | null;
         };
         /**
          * WorkspaceBinding

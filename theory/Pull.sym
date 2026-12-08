@@ -1,0 +1,186 @@
+-- Where a task waits for its start, and who may start it (task 47f6a1d0,
+-- docs/adr/0113, migration 0076).
+--
+-- A workflow state may await a start (aw): a task in it has not been
+-- started. The initial state always does, and a state that awaits a start
+-- never closes the work. Ready.sym is parametric in the predicate that says
+-- a predecessor has not started (iq there): read with iq p = "p is in a
+-- state that awaits a start", its theorems are the rule of
+-- services/readiness.py since 0076, with no second copy of the file.
+--
+-- A task t is held back when, written out as in Ready.sym,
+--   ?p. ~dl p /\ ((FS p t /\ ~tm p) \/ (SS p t /\ ~st p /\ iq p /\ ~tm p))
+-- and the statements below take that truth as one boolean hb, since what
+-- they are about is who may move a held-back task, not why it is held.
+--
+-- A move takes a task from state x to state y. It STARTS the task when x
+-- awaits a start, y does not, and y is not terminal. The doors that write a
+-- task's state, with the code each was read from (branch awaits-start-2.6):
+--
+--   MSET   tasks.set_state, called directly (services/tasks.py:1559), and
+--          by the Telegram turn and by agent_run (agent_runtime.py:326)
+--   PULLT  task_leases.pull with transition_to: the pull's filter
+--          (task_leases.py:890) and then set_state on the task it took
+--   PSET   a person's set_state: not stopped (docs/adr/0104)
+--   RAW    any other write of tasks.state_id, a door written later
+--          included: what the trigger tasks_start_guard (migration 0076)
+--          admits
+--   REALIGN workflow.counterpart_state, through realign_state, which does
+--          not call set_state
+--
+-- For a model, MSET, PULLT and RAW are each refused a start while the task
+-- is held back: by readiness.assert_may_start beside
+-- escalations.assert_not_waiting, by the pull's filter, and by the trigger.
+
+-- A workflow, as far as these statements read it: which state is initial
+-- (ini), which awaits a start (aw), which closes the work (cw), which is
+-- terminal (tm), and which two states share a name (nm).
+datatype wf = WF (num -> bool) (num -> bool) (num -> bool) (num -> bool) (num -> num -> bool)
+
+define AW : wf -> num -> bool
+  AW (WF ini aw cw tm nm) = aw
+end
+
+define TM : wf -> num -> bool
+  TM (WF ini aw cw tm nm) = tm
+end
+
+-- A workflow as validation admits it (workflow._awaits_start and the two
+-- CHECK constraints of 0076).
+define VALID : wf -> bool
+  VALID (WF ini aw cw tm nm) = ((!s:num. ini s ==> aw s) /\ (!s:num. aw s ==> ~cw s))
+end
+
+-- AWAITS_NEVER_CLOSES: in a workflow validation admits, no state both
+-- awaits a start and closes the work, and in particular the initial state
+-- closes nothing. That is what keeps REALIGN_NEVER_CLOSES (Close.sym) true:
+-- realignment falls back to the initial state.
+theorem AWAITS_NEVER_CLOSES : !ini aw cw tm nm. VALID (WF ini aw cw tm nm) ==> (!s:num. ~(aw s /\ cw s)) /\ (!s:num. ini s ==> ~cw s)
+proof
+  fix ini aw cw tm nm
+  rewrite VALID
+  assume h
+  have hi : !s:num. ini s ==> aw s by auto from h
+  have hn : !s:num. aw s ==> ~cw s by auto from h
+  split
+  case left:
+    fix s
+    have c1 : aw s ==> ~cw s by apply hn
+    by lra from c1
+  case right:
+    fix s
+    have i1 : ini s ==> aw s by apply hi
+    have c1 : aw s ==> ~cw s by apply hn
+    by lra from i1, c1
+  end
+qed
+
+-- The counterpart a realignment chooses for a task in x of another
+-- workflow (workflow.counterpart_state since 0076). One of:
+--   a state of the same name with the same terminal flag and the same aw;
+--   a terminal state, for a task that was in a terminal one;
+--   the initial state;
+--   the first state that does not close work, only when the initial
+--   state closes work, which VALID excludes.
+-- Every branch keeps "never into closes_work from a state that does not".
+define CP : wf -> num -> num -> bool
+  CP (WF ini aw cw tm nm) x y = ((cw y ==> cw x) /\ ((nm x y /\ tm y = tm x /\ aw y = aw x) \/ (tm x /\ tm y) \/ ini y \/ (?i:num. ini i /\ cw i /\ ~cw y)))
+end
+
+-- REALIGN_KEEPS_WAITING: in a workflow validation admits, a realignment
+-- never starts a task. Without "the same aw" in the first branch, a task in
+-- a ready that awaits a start would land in a same-named working state of
+-- the other workflow, started by a change of configuration.
+theorem REALIGN_KEEPS_WAITING : !ini aw cw tm nm x y. VALID (WF ini aw cw tm nm) ==> CP (WF ini aw cw tm nm) x y ==> ~(aw x /\ ~aw y /\ ~tm y)
+proof
+  fix ini aw cw tm nm x y
+  rewrite VALID, CP
+  assume hv hc
+  have hi : !s:num. ini s ==> aw s by auto from hv
+  have hn : !s:num. aw s ==> ~cw s by auto from hv
+  have iy : ini y ==> aw y by apply hi
+  have noini : ~(?i:num. ini i /\ cw i /\ ~cw y)
+  proof
+    cases he : (?i:num. ini i /\ cw i /\ ~cw y)
+    case neg:
+      by exact he
+    case pos:
+      obtain i hp from he
+      have a : ini i ==> aw i by apply hi
+      have b : aw i ==> ~cw i by apply hn
+      by lra from hp, a, b
+    end
+  qed
+  by lra from hc, iy, noini
+qed
+
+datatype door = MSET | PULLT | PSET | RAW | REALIGN
+
+-- What each door admits, as a relation between the workflow g, whether the
+-- caller is a model (md), whether the task is held back (hb), and the move
+-- from x to y. For PULLT, x is the state the pull read from.
+define ADMIT : door -> wf -> bool -> bool -> num -> num -> bool
+  ADMIT MSET g md hb x y = (md ==> (AW g x /\ ~AW g y /\ ~TM g y) ==> ~hb)
+  ADMIT PULLT g md hb x y = ((AW g x ==> ~hb) /\ (md ==> (AW g x /\ ~AW g y /\ ~TM g y) ==> ~hb))
+  ADMIT PSET g md hb x y = ~md
+  ADMIT RAW g md hb x y = (md ==> (AW g x /\ ~AW g y /\ ~TM g y) ==> ~hb)
+  ADMIT REALIGN g md hb x y = CP g x y
+end
+
+-- START_RESPECTS_READY: through every door, a model that starts a task
+-- starts one no dependency holds back. The person's door admits no model;
+-- realignment starts nothing (REALIGN_KEEPS_WAITING); the others refuse it.
+theorem START_RESPECTS_READY : !d ini aw cw tm nm md hb x y. VALID (WF ini aw cw tm nm) ==> ADMIT d (WF ini aw cw tm nm) md hb x y ==> md ==> (aw x /\ ~aw y /\ ~tm y) ==> ~hb
+proof
+  fix d
+  induction d using DOOR_INDUCT
+  case 1:
+    fix ini aw cw tm nm md hb x y
+    rewrite ADMIT, AW, TM
+    assume hv ha hm hs
+    by auto from ha, hm, hs
+  case 2:
+    fix ini aw cw tm nm md hb x y
+    rewrite ADMIT, AW, TM
+    assume hv ha hm hs
+    by auto from ha, hm, hs
+  case 3:
+    fix ini aw cw tm nm md hb x y
+    rewrite ADMIT
+    assume hv ha hm hs
+    by auto from ha, hm
+  case 4:
+    fix ini aw cw tm nm md hb x y
+    rewrite ADMIT, AW, TM
+    assume hv ha hm hs
+    by auto from ha, hm, hs
+  case 5:
+    fix ini aw cw tm nm md hb x y
+    rewrite ADMIT
+    assume hv ha hm hs
+    have hk : VALID (WF ini aw cw tm nm) ==> CP (WF ini aw cw tm nm) x y ==> ~(aw x /\ ~aw y /\ ~tm y) by apply REALIGN_KEEPS_WAITING
+    by lra from hk, hv, ha, hs
+  end
+qed
+
+-- PULL_RESPECTS_READY: a pull from a state that awaits a start hands out
+-- only a task no dependency holds back, whether or not it then moves it.
+theorem PULL_RESPECTS_READY : !g md hb x y. ADMIT PULLT g md hb x y ==> AW g x ==> ~hb
+proof
+  fix g md hb x y
+  rewrite ADMIT
+  assume ha hx
+  by auto from ha, hx
+qed
+
+-- PULL_ON_INITIAL_BREAKS: keyed on the initial state, as before 0076, the
+-- pull's filter admits a held-back task in a state that awaits a start and
+-- is not initial. Any workflow with a ready that is not initial is one.
+theorem PULL_ON_INITIAL_BREAKS : ?ini:num -> bool. ?aw:num -> bool. ?x:num. ?hb:bool. aw x /\ ~ini x /\ hb /\ (ini x ==> ~hb)
+proof
+  witness (\s:num. F)
+  witness (\s:num. T)
+  witness 0
+  witness T
+  by simp
+qed

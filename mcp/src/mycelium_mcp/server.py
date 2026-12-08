@@ -9499,6 +9499,13 @@ def _checks_work_arg(st: dict[str, Any]) -> bool | None:
     return None if raw is None else bool(raw)
 
 
+def _awaits_start_arg(st: dict[str, Any]) -> bool | None:
+    """``awaits_start`` from a state dict: absent or null means "not stated",
+    which the service resolves (``workflow._awaits_start``)."""
+    raw = st.get("awaits_start")
+    return None if raw is None else bool(raw)
+
+
 def _state(st: WorkflowState) -> dict[str, Any]:
     return {
         "id": str(st.id),
@@ -9516,6 +9523,10 @@ def _state(st: WorkflowState) -> dict[str, Any]:
         # 0060): ``duplicate_of`` or ``person_decision``; ``check`` asks for
         # nothing beyond the check.
         "close_evidence": st.close_evidence,
+        # A task here has not been started yet (migration 0076): pulling
+        # from it is starting work, and an agent does not move a task a
+        # dependency holds back out of it into work (``task.held_back``).
+        "awaits_start": st.awaits_start,
         # Whether the SPA hides this column by default. An agent listing a
         # board wants to know that a state exists but is not on screen.
         "is_hidden": st.is_hidden,
@@ -9642,7 +9653,7 @@ async def create_workflow(
     description: str | None = None,
 ) -> dict[str, Any]:
     """Create a workflow. ``states`` items: {name, ord?, is_initial?,
-    is_terminal?, closes_work?, checks_work?, close_evidence?, is_hidden?,
+    is_terminal?, closes_work?, checks_work?, close_evidence?, awaits_start?, is_hidden?,
     description?}
     (exactly one initial). ``transitions``: [from, to] name pairs.
 
@@ -9659,6 +9670,12 @@ async def create_workflow(
     closing state: ``duplicate_of`` (the task this one duplicates) or
     ``person_decision`` (a comment in which a person decided the work will
     not be done). Omitted, ``check``: nothing more.
+
+    ``awaits_start`` marks a state where a task has not been started yet
+    (a ``ready`` between ``todo`` and work): pulling from it is starting
+    work, and an agent does not move a task a dependency holds back out of
+    it into work. Omitted, it follows ``is_initial``. The initial state
+    always awaits a start, and a state that awaits one never closes work.
 
     Write the descriptions. A state name is a label, not a contract: only
     the workflow's own description says what `verify` is for, who moves a
@@ -9681,6 +9698,7 @@ async def create_workflow(
                     closes_work=_closes_work_arg(st),
                     checks_work=_checks_work_arg(st),
                     close_evidence=_close_evidence_arg(st),
+                    awaits_start=_awaits_start_arg(st),
                     is_hidden=bool(st.get("is_hidden", False)),
                     description=st.get("description"),
                 )
@@ -9727,6 +9745,7 @@ async def update_workflow(
                     closes_work=_closes_work_arg(st),
                     checks_work=_checks_work_arg(st),
                     close_evidence=_close_evidence_arg(st),
+                    awaits_start=_awaits_start_arg(st),
                     is_hidden=bool(st.get("is_hidden", False)),
                     description=st.get("description"),
                 )

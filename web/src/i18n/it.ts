@@ -2122,6 +2122,9 @@ export const it: Catalog = {
     closesWork: 'Lavoro fatto',
     closesWorkHint:
       "Entrare in questo stato chiude il lavoro, quindi un agente ci arriva solo da una stazione di verifica, come worker che non ha fatto il lavoro, e nominando cio' che lo stato chiede qui sotto. Spegnilo solo su uno stato finale in cui un agente puo' entrare liberamente.",
+    awaitsStart: 'Non ancora iniziato',
+    awaitsStartHint:
+      "Un task in questo stato non e' ancora iniziato: prenderlo e' iniziare il lavoro, e un agente non porta al lavoro un task che una dipendenza trattiene. Lo stato iniziale lo e' sempre; uno stato che chiude il lavoro non puo' esserlo.",
     checksWork: 'Stazione di verifica',
     checksWorkHint:
       "Il lavoro in questo stato e' da verificare: un agente chiude un task solo da una stazione di verifica, tenendolo, e solo se non e' autore del lavoro di questo giro. Non ammesso su uno stato finale o di lavoro fatto.",

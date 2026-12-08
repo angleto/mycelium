@@ -29,6 +29,9 @@ type StateRow = {
   // null/absent: an existing state keeps its value, a new one asks for
   // nothing beyond the check (migration 0060).
   close_evidence?: CloseEvidence | null
+  // null/absent: an existing state keeps its value, a new one awaits a start
+  // exactly when it is the initial one (migration 0076).
+  awaits_start?: boolean | null
   is_hidden: boolean
   description?: string | null
 }
@@ -247,6 +250,7 @@ export function WorkflowsRoute() {
           closes_work: s.closes_work ?? null,
           checks_work: s.checks_work ?? null,
           close_evidence: s.close_evidence ?? null,
+          awaits_start: s.awaits_start ?? null,
           is_hidden: s.is_hidden,
           description: s.description || null,
         })),
@@ -281,6 +285,7 @@ export function WorkflowsRoute() {
           closes_work: s.closes_work ?? null,
           checks_work: s.checks_work ?? null,
           close_evidence: s.close_evidence ?? null,
+          awaits_start: s.awaits_start ?? null,
           // ``is_hidden`` is optional in the OpenAPI schema (default
           // false at the DB level, defaulted to ?: in TS); coerce so
           // EditRow's strict bool stays consistent.
@@ -319,6 +324,7 @@ export function WorkflowsRoute() {
           closes_work: s.closes_work ?? null,
           checks_work: s.checks_work ?? null,
           close_evidence: s.close_evidence ?? null,
+          awaits_start: s.awaits_start ?? null,
           is_hidden: s.is_hidden,
           description: s.description || null,
         })),
@@ -387,6 +393,9 @@ export function WorkflowsRoute() {
                         {s.is_terminal ? ` · ${t('workflows.terminal')}` : ''}
                         {s.closes_work ? ` · ${t('workflows.closesWork')}` : ''}
                         {s.checks_work ? ` · ${t('workflows.checksWork')}` : ''}
+                        {s.awaits_start && !s.is_initial
+                          ? ` · ${t('workflows.awaitsStart')}`
+                          : ''}
                         {s.closes_work && s.close_evidence && s.close_evidence !== 'check'
                           ? ` · ${t(evidenceKey[s.close_evidence])}`
                           : ''}
@@ -531,6 +540,23 @@ export function WorkflowsRoute() {
                             }
                           />{' '}
                           {t('workflows.checksWork')}
+                        </label>
+                        <label title={t('workflows.awaitsStartHint')}>
+                          <input
+                            type="checkbox"
+                            checked={(s.awaits_start ?? false) || s.is_initial}
+                            disabled={s.is_initial}
+                            onChange={(e) =>
+                              patchE({
+                                states: editing.states.map((x, j) =>
+                                  j === i
+                                    ? { ...x, awaits_start: e.target.checked }
+                                    : x,
+                                ),
+                              })
+                            }
+                          />{' '}
+                          {t('workflows.awaitsStart')}
                         </label>
                         <label title={t('workflows.closeEvidenceHint')}>
                           {t('workflows.closeEvidence')}{' '}
@@ -877,6 +903,15 @@ export function WorkflowsRoute() {
                 onChange={(e) => setState(i, { checks_work: e.target.checked })}
               />{' '}
               {t('workflows.checksWork')}
+            </label>
+            <label title={t('workflows.awaitsStartHint')}>
+              <input
+                type="checkbox"
+                checked={(s.awaits_start ?? false) || s.is_initial}
+                disabled={s.is_initial}
+                onChange={(e) => setState(i, { awaits_start: e.target.checked })}
+              />{' '}
+              {t('workflows.awaitsStart')}
             </label>
             <label title={t('workflows.closeEvidenceHint')}>
               {t('workflows.closeEvidence')}{' '}

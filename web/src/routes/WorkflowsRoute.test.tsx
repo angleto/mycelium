@@ -30,12 +30,13 @@ const state = (id: string, over: Partial<State>): State => ({
   closes_work: false,
   checks_work: false,
   close_evidence: 'check',
+  awaits_start: false,
   is_hidden: false,
   description: null,
   ...over,
 })
 const STATES: State[] = [
-  state('01', { name: 'todo', ord: 0, is_initial: true }),
+  state('01', { name: 'todo', ord: 0, is_initial: true, awaits_start: true }),
   state('02', { name: 'verify', ord: 1, checks_work: true }),
   state('03', { name: 'done', ord: 2, is_terminal: true, closes_work: true }),
   state('04', {
@@ -134,6 +135,37 @@ describe('WorkflowsRoute close evidence', () => {
       verify: 'check',
       done: 'person_decision',
       duplicated: 'duplicate_of',
+    })
+  })
+})
+
+// Where a task waits for its start (migration 0076, docs/adr/0113): the
+// initial state always does, so its box is ticked and locked; any other is
+// the person's to mark, and the mark is sent on save.
+describe('WorkflowsRoute awaits start', () => {
+  const boxes = () =>
+    [...host.querySelectorAll('label')]
+      .filter((l) => l.textContent?.includes(i18n.t('workflows.awaitsStart')))
+      .map((l) => l.querySelector('input') as HTMLInputElement)
+
+  it('locks the initial state and sends a marked state on save', async () => {
+    await act(async () => button(i18n.t('workflows.edit')).click())
+    const [todo, verify] = boxes()
+    expect(todo.checked).toBe(true)
+    expect(todo.disabled).toBe(true)
+    expect(verify.checked).toBe(false)
+    await act(async () => verify.click())
+    await act(async () => button(i18n.t('workflows.save')).click())
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0))
+    })
+    const sent = (patches[0] as { states: { name: string; awaits_start: boolean | null }[] })
+      .states
+    expect(Object.fromEntries(sent.map((s) => [s.name, s.awaits_start]))).toEqual({
+      todo: true,
+      verify: true,
+      done: false,
+      duplicated: false,
     })
   })
 })
