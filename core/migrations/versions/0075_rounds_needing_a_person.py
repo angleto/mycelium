@@ -50,7 +50,7 @@ moves of tasks wait. The lock is asked for within ``lock_timeout``, so the
 migration fails rather than queue behind a long reader.
 
 Revision ID: 0075
-Revises: 0063
+Revises: 0074
 Create Date: 2026-12-08
 """
 
@@ -61,7 +61,7 @@ from collections.abc import Sequence
 from alembic import op
 
 revision: str = "0075"
-down_revision: str | None = "0063"
+down_revision: str | None = "0074"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
