@@ -46,7 +46,8 @@ class NoteDerivation(OrgScopedMixin, Base):
 class GenerationSource(OrgScopedMixin, Base):
     """What a model read when it wrote something other than a note from a
     note (docs/adr/0106): a note written from an email message, a Telegram
-    assistant's reply, a drafted email reply. Exactly one output and one
+    assistant's reply, a drafted email reply, a task or a task comment the
+    assistant wrote. Exactly one output and one
     source per row; a note written from a note is a :class:`NoteDerivation`.
     Inserted and read by the application, never updated nor deleted
     (migration 0065); the foreign keys take the row with either side. The
@@ -55,7 +56,7 @@ class GenerationSource(OrgScopedMixin, Base):
     __tablename__ = "generation_source"
     __table_args__ = (
         CheckConstraint(
-            "num_nonnulls(derived_note_id, telegram_job_id, email_job_id) = 1",
+            "num_nonnulls(derived_note_id, telegram_job_id, email_job_id, task_id, comment_id) = 1",
             name="ck_generation_source_one_output",
         ),
         CheckConstraint(
@@ -83,6 +84,12 @@ class GenerationSource(OrgScopedMixin, Base):
         PG_UUID(as_uuid=True),
         ForeignKey("email_responder_jobs.id", ondelete="CASCADE"),
         nullable=True,
+    )
+    task_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="CASCADE"), nullable=True
+    )
+    comment_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("comments.id", ondelete="CASCADE"), nullable=True
     )
     source_note_id: Mapped[uuid.UUID | None] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("notes.id", ondelete="CASCADE"), nullable=True

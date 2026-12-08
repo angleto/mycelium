@@ -29,9 +29,10 @@ Governance / safety, by construction:
 - **What it read is recorded where it writes** (docs/adr/0106). Every note
   whose title or text enters a turn's context (``get_note``,
   ``list_notes``, ``search``, and the earlier replies of the conversation)
-  goes into the turn's ``note_derivation.ReadSet``; a note the turn writes,
-  and the reply the worker stores, hold it and record it, so the erasure of
-  a note reaches them.
+  goes into the turn's ``note_derivation.ReadSet``, and so does what a task
+  it reads (``get_task``, ``list_tasks``, ``search``) was written from; a
+  note, a task or a task comment the turn writes, and the reply the worker
+  stores, hold it and record it, so the erasure of a note reaches them.
 """
 
 from __future__ import annotations
@@ -208,13 +209,16 @@ async def _run_tool(
         )
         rows = await tasks_svc.list_tasks(session, org_id=org_id)
         lines: list[str] = []
+        listed: list[uuid.UUID] = []
         for t in rows:
             state = names.get(t.state_id, str(t.state_id))
             if wanted_norm is not None and state.lower() != wanted_norm:
                 continue
             lines.append(f"- id={t.id} | {_short(t.title)} | state={state} | prio={t.priority}")
+            listed.append(t.id)
             if len(lines) >= limit:
                 break
+        await reads.read_outputs(session, task_ids=listed)
         return "tasks:\n" + ("\n".join(lines) if lines else "(none)")
 
     if tool == "get_task":
@@ -226,6 +230,8 @@ async def _run_tool(
             t = await tasks_svc.get_task(session, org_id=org_id, task_id=task_id)
         except Exception:
             return f"error: no task {args.get('id')}"
+        # A task a model wrote from a note brings that note in with its text.
+        await reads.read_outputs(session, task_ids=[t.id])
         names = await _state_names(session, org_id=org_id)
         state = names.get(t.state_id, str(t.state_id))
         parts = [
@@ -362,12 +368,15 @@ async def _run_tool(
         if axis is not None:
             kwargs["importance"] = axis
             kwargs["urgency"] = axis
+        await reads.hold(session)
         task = await tasks_svc.create_task(
             session,
             org_id=org_id,
             actor_id=actor_id,
             **kwargs,
         )
+        if reads:
+            await note_derivation.record_reads(session, org_id=org_id, reads=reads, task_id=task.id)
         return f"created task id={task.id}"
 
     if tool == "update_task":
@@ -393,6 +402,7 @@ async def _run_tool(
             values["urgency"] = axis
         if not values:
             return "error: update_task needs at least one of title/description/priority"
+        await reads.hold(session)
         await tasks_svc.update_task(
             session,
             org_id=org_id,
@@ -401,6 +411,10 @@ async def _run_tool(
             expected_version=t.version,
             values=values,
         )
+        # A title or a description written from what the turn read: the
+        # erasure of any of it reaches the task. A priority carries no text.
+        if reads and ({"title", "description"} & set(values)):
+            await note_derivation.record_reads(session, org_id=org_id, reads=reads, task_id=task_id)
         return f"updated task id={task_id}"
 
     if tool == "set_task_state":
@@ -443,12 +457,18 @@ async def _run_tool(
         body = str(args.get("body") or "").strip()
         if not body:
             return "error: add_task_comment needs args.body"
+        await reads.hold(session)
         try:
-            await tasks_svc.add_comment(
-                session, org_id=org_id, actor_id=actor_id, task_id=task_id, body=body
-            )
+            async with session.begin_nested():
+                comment = await tasks_svc.add_comment(
+                    session, org_id=org_id, actor_id=actor_id, task_id=task_id, body=body
+                )
         except Exception:
             return f"error: could not comment on task {args.get('id')}"
+        if reads:
+            await note_derivation.record_reads(
+                session, org_id=org_id, reads=reads, comment_id=comment.id
+            )
         return f"commented on task {task_id}"
 
     if tool == "search":
@@ -489,6 +509,9 @@ async def _run_tool(
         # A hit's title and snippet enter the context: a note's, and the
         # text of a blob, which is what the blob was written from.
         await reads.read_blobs(session, [h.blob_id for h in hits if h.kind != "task"])
+        await reads.read_outputs(
+            session, task_ids=[h.task_id for h in hits if h.kind == "task" and h.task_id]
+        )
         for h in hits:
             if h.kind == "note" and h.note_id:
                 await reads.read_note(session, h.note_id)

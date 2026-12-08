@@ -2867,6 +2867,11 @@ class NoteEraseOut(BaseModel):
     #: Email replies drafted from what went, kept as tombstones with no draft
     #: so the message is not drafted again.
     email_draft_ids: list[uuid.UUID]
+    #: Tasks a model created or rewrote from what went: kept, for what depends
+    #: on them, with no title, no description and no revisions.
+    task_ids: list[uuid.UUID]
+    #: Task comments a model wrote from what went, deleted.
+    comment_ids: list[uuid.UUID]
     activity_rows_redacted: int
 
 

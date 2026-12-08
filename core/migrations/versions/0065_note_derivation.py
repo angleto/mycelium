@@ -51,8 +51,12 @@ connector delivering the same reference again does not bring the note back.
 becomes a tombstone when the note is erased (no content, the provider's id
 kept), so the next sync does not store it again.
 
-``activity_log_open_erasure(notes, parts)`` and
+``activity_log_open_erasure(notes, parts, tasks, comments)`` and
 ``activity_log_redact_erasure(erasure)`` (SECURITY DEFINER)
+    (the first also takes the tasks whose text the erasure empties and the
+    task comments it deletes: their rows are redacted the same way, and a
+    declared task must read as a tombstone, no title and no description,
+    when the redaction runs)
     The log is append-only and the application holds no UPDATE on it. A row
     about an erased note (its subject, or a mention in its ``diff``) can hold
     the note's text: the edit of a part logs the fields it changed. The
@@ -74,9 +78,10 @@ kept), so the next sync does not store it again.
 ``generation_source``
     What a model read when it wrote something that is not a note derived
     from a note: a note written from an email message, a Telegram
-    assistant's reply, a drafted email reply. One row per (output, source),
-    exactly one output (``derived_note_id``, ``telegram_job_id``,
-    ``email_job_id``) and one source (``source_note_id``,
+    assistant's reply, a drafted email reply, a task or a task comment the
+    assistant wrote. One row per (output, source), exactly one output
+    (``derived_note_id``, ``telegram_job_id``, ``email_job_id``, ``task_id``,
+    ``comment_id``) and one source (``source_note_id``,
     ``source_email_message_id``); a note written from a note stays in
     ``note_derivation``, and a check refuses the pair here. Inserted and read
     by the application, never updated nor deleted; the foreign keys take the
@@ -245,6 +250,8 @@ def upgrade() -> None:
         "derived_note_id",
         "telegram_job_id",
         "email_job_id",
+        "task_id",
+        "comment_id",
         "source_note_id",
         "source_email_message_id",
     ):
@@ -298,17 +305,21 @@ CREATE TABLE {_G} (
     derived_note_id uuid REFERENCES notes(id) ON DELETE CASCADE,
     telegram_job_id uuid REFERENCES telegram_assistant_jobs(id) ON DELETE CASCADE,
     email_job_id uuid REFERENCES email_responder_jobs(id) ON DELETE CASCADE,
+    task_id uuid REFERENCES tasks(id) ON DELETE CASCADE,
+    comment_id uuid REFERENCES comments(id) ON DELETE CASCADE,
     source_note_id uuid REFERENCES notes(id) ON DELETE CASCADE,
     source_email_message_id uuid REFERENCES email_messages(id) ON DELETE CASCADE,
     created_at timestamptz NOT NULL DEFAULT now(),
     CONSTRAINT ck_{_G}_one_output
-        CHECK (num_nonnulls(derived_note_id, telegram_job_id, email_job_id) = 1),
+        CHECK (num_nonnulls(derived_note_id, telegram_job_id, email_job_id, task_id, comment_id)
+               = 1),
     CONSTRAINT ck_{_G}_one_source
         CHECK (num_nonnulls(source_note_id, source_email_message_id) = 1),
     CONSTRAINT ck_{_G}_note_from_note_is_a_derivation
         CHECK (derived_note_id IS NULL OR source_note_id IS NULL),
     CONSTRAINT uq_{_G}_pair UNIQUE NULLS NOT DISTINCT
-        (derived_note_id, telegram_job_id, email_job_id, source_note_id, source_email_message_id)
+        (derived_note_id, telegram_job_id, email_job_id, task_id, comment_id,
+         source_note_id, source_email_message_id)
 )
 """
 
@@ -325,6 +336,10 @@ BEGIN
          WHERE id = NEW.telegram_job_id AND org_id = NEW.org_id))
      OR (NEW.email_job_id IS NOT NULL AND NOT EXISTS (
         SELECT 1 FROM email_responder_jobs WHERE id = NEW.email_job_id AND org_id = NEW.org_id))
+     OR (NEW.task_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM tasks WHERE id = NEW.task_id AND org_id = NEW.org_id))
+     OR (NEW.comment_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM comments WHERE id = NEW.comment_id AND org_id = NEW.org_id))
      OR (NEW.source_note_id IS NOT NULL AND NOT EXISTS (
         SELECT 1 FROM notes WHERE id = NEW.source_note_id AND org_id = NEW.org_id))
      OR (NEW.source_email_message_id IS NOT NULL AND NOT EXISTS (
@@ -377,16 +392,19 @@ _PENDING = f"""
 CREATE TABLE {_P} (
     xact xid8 NOT NULL DEFAULT pg_current_xact_id(),
     org_id uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-    kind text NOT NULL CHECK (kind IN ('note', 'part')),
+    kind text NOT NULL CHECK (kind IN ('note', 'part', 'task', 'comment')),
     entity_id uuid NOT NULL,
     PRIMARY KEY (xact, kind, entity_id)
 )
 """
 
-_OPEN_SIG = "activity_log_open_erasure(uuid[], uuid[])"
+_OPEN_SIG = "activity_log_open_erasure(uuid[], uuid[], uuid[], uuid[])"
 
 _OPEN = f"""
-CREATE FUNCTION activity_log_open_erasure(p_notes uuid[], p_parts uuid[]) RETURNS void
+CREATE FUNCTION activity_log_open_erasure(
+    p_notes uuid[], p_parts uuid[],
+    p_tasks uuid[] DEFAULT '{{}}', p_comments uuid[] DEFAULT '{{}}'
+) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
     AS $fn$
@@ -394,6 +412,8 @@ DECLARE
   v_org uuid := NULLIF(current_setting('app.current_org', true), '')::uuid;
   v_notes uuid[] := ARRAY(SELECT DISTINCT x FROM unnest(coalesce(p_notes, '{{}}')) x);
   v_parts uuid[] := ARRAY(SELECT DISTINCT x FROM unnest(coalesce(p_parts, '{{}}')) x);
+  v_tasks uuid[] := ARRAY(SELECT DISTINCT x FROM unnest(coalesce(p_tasks, '{{}}')) x);
+  v_comments uuid[] := ARRAY(SELECT DISTINCT x FROM unnest(coalesce(p_comments, '{{}}')) x);
 BEGIN
   IF v_org IS NULL OR cardinality(v_notes) = 0 THEN
     RAISE EXCEPTION 'an erasure names at least one note of the workspace'
@@ -410,14 +430,22 @@ BEGIN
            UNION
            SELECT id FROM note_part_trash WHERE id = ANY(v_parts) AND org_id = v_org
          ) found) <> cardinality(v_parts)
+     OR (SELECT count(*) FROM tasks WHERE id = ANY(v_tasks) AND org_id = v_org)
+       <> cardinality(v_tasks)
+     OR (SELECT count(*) FROM comments WHERE id = ANY(v_comments) AND org_id = v_org)
+       <> cardinality(v_comments)
   THEN
-    RAISE EXCEPTION 'an erasure names a note or a part this workspace does not hold'
+    RAISE EXCEPTION 'an erasure names a note, part, task or comment this workspace does not hold'
       USING ERRCODE = 'check_violation';
   END IF;
   INSERT INTO {_P} (org_id, kind, entity_id)
   SELECT v_org, 'note', x FROM unnest(v_notes) x
   UNION ALL
-  SELECT v_org, 'part', x FROM unnest(v_parts) x;
+  SELECT v_org, 'part', x FROM unnest(v_parts) x
+  UNION ALL
+  SELECT v_org, 'task', x FROM unnest(v_tasks) x
+  UNION ALL
+  SELECT v_org, 'comment', x FROM unnest(v_comments) x;
 END
 $fn$
 """
@@ -443,6 +471,8 @@ DECLARE
   v_ts timestamptz;
   v_notes uuid[];
   v_parts uuid[];
+  v_tasks uuid[];
+  v_comments uuid[];
   v_all uuid[];
   v_n integer;
 BEGIN
@@ -463,6 +493,14 @@ BEGIN
       SELECT DISTINCT x::uuid
         FROM jsonb_array_elements_text(coalesce(v_diff -> 'parts', '[]'::jsonb)) x
        ORDER BY 1);
+    v_tasks := ARRAY(
+      SELECT DISTINCT x::uuid
+        FROM jsonb_array_elements_text(coalesce(v_diff -> 'tasks', '[]'::jsonb)) x
+       ORDER BY 1);
+    v_comments := ARRAY(
+      SELECT DISTINCT x::uuid
+        FROM jsonb_array_elements_text(coalesce(v_diff -> 'comments', '[]'::jsonb)) x
+       ORDER BY 1);
   EXCEPTION WHEN invalid_text_representation OR invalid_parameter_value THEN
     RAISE EXCEPTION 'erasure % names something that is not an id', p_erasure
       USING ERRCODE = 'check_violation';
@@ -475,10 +513,20 @@ BEGIN
   IF EXISTS (SELECT 1 FROM notes WHERE id = ANY(v_all))
      OR EXISTS (SELECT 1 FROM note_part WHERE id = ANY(v_all))
      OR EXISTS (SELECT 1 FROM note_part_trash WHERE id = ANY(v_all))
+     OR EXISTS (SELECT 1 FROM comments WHERE id = ANY(v_comments))
   THEN
-    RAISE EXCEPTION 'erasure % names a note or a part that still exists', p_erasure
+    RAISE EXCEPTION 'erasure % names a note, a part or a comment that still exists',
+      p_erasure
       USING ERRCODE = 'check_violation';
   END IF;
+  -- A task stays, for what depends on it: only as a tombstone.
+  IF EXISTS (SELECT 1 FROM tasks WHERE id = ANY(v_tasks)
+              AND (title <> '' OR description IS NOT NULL))
+  THEN
+    RAISE EXCEPTION 'erasure % names a task that still holds its text', p_erasure
+      USING ERRCODE = 'check_violation';
+  END IF;
+  v_all := v_all || v_tasks || v_comments;
   IF v_ts <> now()
      OR v_notes IS DISTINCT FROM ARRAY(
           SELECT entity_id FROM {_P}
@@ -487,6 +535,14 @@ BEGIN
      OR v_parts IS DISTINCT FROM ARRAY(
           SELECT entity_id FROM {_P}
            WHERE xact = pg_current_xact_id() AND org_id = v_org AND kind = 'part'
+           ORDER BY 1)
+     OR v_tasks IS DISTINCT FROM ARRAY(
+          SELECT entity_id FROM {_P}
+           WHERE xact = pg_current_xact_id() AND org_id = v_org AND kind = 'task'
+           ORDER BY 1)
+     OR v_comments IS DISTINCT FROM ARRAY(
+          SELECT entity_id FROM {_P}
+           WHERE xact = pg_current_xact_id() AND org_id = v_org AND kind = 'comment'
            ORDER BY 1)
   THEN
     RAISE EXCEPTION 'erasure % is not the one this transaction declared and deleted',

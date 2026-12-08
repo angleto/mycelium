@@ -73,6 +73,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mycelium_core.db import index_maintenance_scope
 from mycelium_core.errors import ForbiddenError
 from mycelium_core.i18n import MessageCode
+from mycelium_core.models.annotation import Annotation
 from mycelium_core.models.attachment import Attachment
 from mycelium_core.models.email import EmailMessage, EmailResponderJob
 from mycelium_core.models.ingest_connector import IngestItem, IngestOutcome
@@ -80,8 +81,10 @@ from mycelium_core.models.kg import KgEdge
 from mycelium_core.models.membership import Role
 from mycelium_core.models.note import Note
 from mycelium_core.models.note_part import NotePart, NotePartTrash
+from mycelium_core.models.notification import Notification
+from mycelium_core.models.task import Task
 from mycelium_core.models.telegram import TelegramAssistantJob
-from mycelium_core.services import audit, note_derivation, trash
+from mycelium_core.services import audit, note_derivation, task_search, trash
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import kg as kg_svc
 from mycelium_core.services import notes as notes_svc
@@ -179,6 +182,11 @@ class NoteErasure:
     assistant_reply_ids: tuple[uuid.UUID, ...]
     # Email replies drafted from what went, now tombstones.
     email_draft_ids: tuple[uuid.UUID, ...]
+    # Tasks a model created or rewrote from what went: tombstones with no
+    # title, no description and no revisions.
+    task_ids: tuple[uuid.UUID, ...]
+    # Task comments a model wrote from what went, deleted.
+    comment_ids: tuple[uuid.UUID, ...]
     # Rows of the activity log whose ``diff`` became the marker.
     activity_rows_redacted: int
 
@@ -326,7 +334,7 @@ async def _bury_email_messages(
 async def _erase_outputs(
     session: AsyncSession,
     *,
-    note_ids: list[uuid.UUID],
+    outputs: note_derivation.Outputs,
     message_ids: list[uuid.UUID],
 ) -> tuple[list[uuid.UUID], list[uuid.UUID]]:
     """The replies a model wrote from these notes or messages: (Telegram
@@ -337,9 +345,8 @@ async def _erase_outputs(
     ``erased`` and no draft: with no row, the next sync would draft the
     message again, and one already answered would be answered twice. Every
     draft of a message that became a tombstone goes the same way."""
-    tg_jobs, email_jobs = await note_derivation.outputs_from(
-        session, note_ids=note_ids, message_ids=message_ids
-    )
+    tg_jobs = set(outputs.telegram_jobs)
+    email_jobs = set(outputs.email_jobs)
     if message_ids:
         email_jobs.update(
             (
@@ -387,6 +394,49 @@ async def _erase_outputs(
     return replies, drafts
 
 
+async def _erase_task_writes(
+    session: AsyncSession, *, task_ids: list[uuid.UUID], comment_ids: list[uuid.UUID]
+) -> None:
+    """The tasks and task comments a model wrote from what goes.
+
+    A comment goes, and its revisions with it (``trg_comment_revision_cascade``).
+    A task stays, because a workflow, its dependencies, its time entries and
+    other tasks refer to it, but as a tombstone: no title and no description,
+    none of its revisions, which photographed them, and none of the
+    notifications that name it. A task the model created and one it rewrote
+    are treated alike, and so is a task a person edited since: as for a note,
+    nothing tells whether a later edit removed what the model wrote, so all
+    of its text goes (docs/adr/0106)."""
+    if comment_ids:
+        await session.execute(
+            delete(Annotation)
+            .where(Annotation.id.in_(comment_ids))
+            .execution_options(synchronize_session=False)
+        )
+    if task_ids:
+        await session.execute(
+            update(Task)
+            .where(Task.id.in_(task_ids))
+            .values(title="", description=None, version=Task.version + 1)
+            .execution_options(synchronize_session=False)
+        )
+        await session.execute(
+            text(
+                "DELETE FROM entity_revision"
+                " WHERE entity_kind = 'task' AND entity_id = ANY(CAST(:ids AS uuid[]))"
+            ),
+            {"ids": [str(t) for t in task_ids]},
+        )
+        # A notification naming the task quotes its title (a reminder): it
+        # goes, sent or pending; a pending one is scheduled again, if due,
+        # from the tombstone.
+        await session.execute(
+            delete(Notification)
+            .where(Notification.task_id.in_(task_ids))
+            .execution_options(synchronize_session=False)
+        )
+
+
 async def gdpr_erase_note(
     session: AsyncSession,
     *,
@@ -430,31 +480,63 @@ async def gdpr_erase_note(
     )
     foreign_parts = (closure.merged_parts | closure.merged_trashed_parts) - own_parts
     part_ids = sorted(own_parts | foreign_parts, key=str)
-    # Declared to the database before anything is deleted: the redaction of
-    # the log at the end takes these ids, and only these, once they are gone.
-    await session.execute(
-        text("SELECT activity_log_open_erasure(CAST(:notes AS uuid[]), CAST(:parts AS uuid[]))"),
-        {"notes": [str(n) for n in erased_ids], "parts": [str(p) for p in part_ids]},
-    )
     # The email messages the notes were made from become tombstones before
     # the blobs ingested from them are looked up: the UPDATE waits for a sync
     # still writing such a blob (``email.ingest_account_to_memory`` holds the
     # rows it ingests), so the lookup below finds it.
     message_ids = await _bury_email_messages(session, note_ids=erased_ids)
-    # Before the rows go: their foreign keys take the records with them.
-    reply_ids, draft_ids = await _erase_outputs(
+    # What a model wrote, other than notes, from what goes. Read before any
+    # row goes: their foreign keys take the records with them.
+    outputs = await note_derivation.outputs_from(
         session, note_ids=[*erased_ids, *host_ids], message_ids=message_ids
+    )
+    task_ids = sorted(outputs.tasks, key=str)
+    comment_ids = sorted(outputs.comments, key=str)
+    # Declared to the database before anything is deleted or emptied: the
+    # redaction of the log at the end takes these ids, and only these, once
+    # the notes, parts and comments are gone and the tasks are tombstones.
+    await session.execute(
+        text(
+            "SELECT activity_log_open_erasure(CAST(:notes AS uuid[]), CAST(:parts AS uuid[]),"
+            " CAST(:tasks AS uuid[]), CAST(:comments AS uuid[]))"
+        ),
+        {
+            "notes": [str(n) for n in erased_ids],
+            "parts": [str(p) for p in part_ids],
+            "tasks": [str(t) for t in task_ids],
+            "comments": [str(c) for c in comment_ids],
+        },
+    )
+    reply_ids, draft_ids = await _erase_outputs(session, outputs=outputs, message_ids=message_ids)
+    await _erase_task_writes(session, task_ids=task_ids, comment_ids=comment_ids)
+    # A workspace event about a note or a task carries its title
+    # (``outbound_events``); the delivery row keeps that snapshot, sent or
+    # pending, until its retention. It goes: a receiver is not sent the text
+    # of an erased note, and Mycelium keeps none of it.
+    await session.execute(
+        text(
+            "DELETE FROM webhook_deliveries WHERE (entity = 'note'"
+            " AND entity_id = ANY(CAST(:notes AS uuid[])))"
+            " OR (entity = 'task' AND entity_id = ANY(CAST(:tasks AS uuid[])))"
+        ),
+        {"notes": [str(n) for n in erased_ids], "tasks": [str(t) for t in task_ids]},
     )
     citations = (
         [("note", str(n)) for n in [*erased_ids, *host_ids]]
         + [("note_part", str(p)) for p in part_ids]
         + [("email_message", str(m)) for m in message_ids]
+        # The task's search blob and every memory written from its text.
+        + [("task", str(t)) for t in task_ids]
     )
     # Outside the request's project perimeter: a blob takes the project of
     # the note it was written from, and under the request's perimeter the
     # provenance would go and the blob, with the text, would stay.
     async with index_maintenance_scope(session):
         blob_ids = await erase_blobs_citing(session, sources=citations)
+        # The tombstoned tasks get their search blob again, with no text.
+        for task_id in task_ids:
+            task_search.mark_task_dirty(session, task_id)
+        await task_search.flush_task_search_dirty(session)
     # Facts before the rows: ``kg_edge.source_note_id`` is SET NULL, and a
     # fact whose source is emptied can no longer be found by it.
     fact_ids = (
@@ -562,6 +644,8 @@ async def gdpr_erase_note(
             "email_messages": len(message_ids),
             "assistant_replies": len(reply_ids),
             "email_drafts": len(draft_ids),
+            "tasks": [str(t) for t in task_ids],
+            "comments": [str(c) for c in comment_ids],
         },
     )
     # The rows about what went: the database takes the ids from the row just
@@ -584,5 +668,7 @@ async def gdpr_erase_note(
         email_message_ids=tuple(message_ids),
         assistant_reply_ids=tuple(reply_ids),
         email_draft_ids=tuple(draft_ids),
+        task_ids=tuple(task_ids),
+        comment_ids=tuple(comment_ids),
         activity_rows_redacted=int(redacted),
     )

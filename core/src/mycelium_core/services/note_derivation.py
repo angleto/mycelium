@@ -48,7 +48,8 @@ import uuid
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 
-from sqlalchemy import or_, select
+from sqlalchemy import literal, or_, select
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -199,18 +200,29 @@ class ReadSet:
             )
 
     async def read_outputs(
-        self, session: AsyncSession, *, telegram_job_ids: Iterable[uuid.UUID]
+        self,
+        session: AsyncSession,
+        *,
+        telegram_job_ids: Iterable[uuid.UUID] = (),
+        task_ids: Iterable[uuid.UUID] = (),
     ) -> None:
-        """Earlier replies that entered the context (a conversation's prior
-        turns): what they were written from entered with them."""
-        ids = list(set(telegram_job_ids))
-        if not ids:
+        """Earlier outputs of a model that entered the context (a
+        conversation's prior turns, a task's title and description): what
+        they were written from entered with them."""
+        jobs = list(set(telegram_job_ids))
+        tasks = list(set(task_ids))
+        if not jobs and not tasks:
             return
         rows = (
             await session.execute(
                 select(
                     GenerationSource.source_note_id, GenerationSource.source_email_message_id
-                ).where(GenerationSource.telegram_job_id.in_(ids))
+                ).where(
+                    or_(
+                        GenerationSource.telegram_job_id.in_(jobs),
+                        GenerationSource.task_id.in_(tasks),
+                    )
+                )
             )
         ).all()
         for note_id, message_id in rows:
@@ -253,12 +265,18 @@ async def record_reads(
     derived_note_id: uuid.UUID | None = None,
     telegram_job_id: uuid.UUID | None = None,
     email_job_id: uuid.UUID | None = None,
+    task_id: uuid.UUID | None = None,
+    comment_id: uuid.UUID | None = None,
 ) -> None:
     """Record that a model wrote one output from ``reads``. Exactly one
     output is named. A note gets ``note_derivation`` rows for the notes it
     was written from; everything else is a ``generation_source`` row. Called
     after :meth:`ReadSet.hold`, in the same transaction."""
-    outputs = [x for x in (derived_note_id, telegram_job_id, email_job_id) if x is not None]
+    outputs = [
+        x
+        for x in (derived_note_id, telegram_job_id, email_job_id, task_id, comment_id)
+        if x is not None
+    ]
     if len(outputs) != 1:
         raise ValueError("record_reads names exactly one output")
     note_sources = sorted(set(reads.notes) - {derived_note_id}, key=str)
@@ -271,6 +289,8 @@ async def record_reads(
         "derived_note_id": derived_note_id,
         "telegram_job_id": telegram_job_id,
         "email_job_id": email_job_id,
+        "task_id": task_id,
+        "comment_id": comment_id,
     }
     rows = [
         {**output, "org_id": org_id, "source_note_id": n, "source_email_message_id": None}
@@ -307,21 +327,56 @@ async def derived_from_messages(
     }
 
 
+async def copy_task_record(
+    session: AsyncSession, *, from_task_id: uuid.UUID, to_task_id: uuid.UUID
+) -> None:
+    """A task whose title and description are copied from another task (the
+    next occurrence of a recurring one) was written from what that task was
+    written from: its record is copied with the text, so the erasure that
+    reaches one reaches both."""
+    copied = select(
+        GenerationSource.org_id,
+        literal(to_task_id, PG_UUID(as_uuid=True)),
+        GenerationSource.source_note_id,
+        GenerationSource.source_email_message_id,
+    ).where(GenerationSource.task_id == from_task_id)
+    await session.execute(
+        insert(GenerationSource)
+        .from_select(["org_id", "task_id", "source_note_id", "source_email_message_id"], copied)
+        .on_conflict_do_nothing()
+    )
+
+
+@dataclass(frozen=True)
+class Outputs:
+    """What a model wrote from some notes and messages, other than notes."""
+
+    telegram_jobs: frozenset[uuid.UUID]
+    email_jobs: frozenset[uuid.UUID]
+    tasks: frozenset[uuid.UUID]
+    comments: frozenset[uuid.UUID]
+
+
 async def outputs_from(
     session: AsyncSession,
     *,
     note_ids: Iterable[uuid.UUID],
     message_ids: Iterable[uuid.UUID],
-) -> tuple[set[uuid.UUID], set[uuid.UUID]]:
-    """(Telegram assistant jobs, email responder jobs) whose reply a model
+) -> Outputs:
+    """The Telegram replies, email drafts, tasks and task comments a model
     wrote from any of these notes or email messages."""
     notes = list(set(note_ids))
     messages = list(set(message_ids))
     if not notes and not messages:
-        return set(), set()
+        return Outputs(frozenset(), frozenset(), frozenset(), frozenset())
     rows = (
         await session.execute(
-            select(GenerationSource.telegram_job_id, GenerationSource.email_job_id).where(
+            select(
+                GenerationSource.telegram_job_id,
+                GenerationSource.email_job_id,
+                GenerationSource.task_id,
+                GenerationSource.comment_id,
+            ).where(
                 or_(
                     GenerationSource.source_note_id.in_(notes),
                     GenerationSource.source_email_message_id.in_(messages),
@@ -329,9 +384,11 @@ async def outputs_from(
             )
         )
     ).all()
-    return (
-        {t for t, _ in rows if t is not None},
-        {e for _, e in rows if e is not None},
+    return Outputs(
+        telegram_jobs=frozenset(r[0] for r in rows if r[0] is not None),
+        email_jobs=frozenset(r[1] for r in rows if r[1] is not None),
+        tasks=frozenset(r[2] for r in rows if r[2] is not None),
+        comments=frozenset(r[3] for r in rows if r[3] is not None),
     )
 
 

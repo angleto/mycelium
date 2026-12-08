@@ -164,7 +164,8 @@ async def _build_context(
     a scripted provider yields a reproducible run.
 
     Every note whose text goes into the prompt goes into ``reads`` with
-    the text read: what the run writes is written from it (docs/adr/0106)."""
+    the text read, and so does what a task in the prompt was written from:
+    what the run writes is written from it (docs/adr/0106)."""
     lines = [f"Task: {task.title}"]
     if task.description:
         lines.append(f"Description: {task.description}")
@@ -176,6 +177,9 @@ async def _build_context(
     # not the dropped ``transcript`` column.
     from mycelium_core.services.notes import get_body as _get_body
 
+    # The task's title and description, and its predecessors' titles, enter
+    # the prompt: a task a model wrote from a note brings that note with it.
+    await reads.read_outputs(session, task_ids=[task.id, *(pred.id for _, pred, _ in incoming)])
     for ho, pred, note in incoming:
         lines.append(f"Handoff from [{pred.title}]: {ho.message}")
         if note is not None:

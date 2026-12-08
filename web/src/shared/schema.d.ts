@@ -16014,6 +16014,10 @@ export interface components {
             assistant_reply_ids: string[];
             /** Email Draft Ids */
             email_draft_ids: string[];
+            /** Task Ids */
+            task_ids: string[];
+            /** Comment Ids */
+            comment_ids: string[];
             /** Activity Rows Redacted */
             activity_rows_redacted: number;
         };
