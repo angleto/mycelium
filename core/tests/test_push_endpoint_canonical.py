@@ -8,9 +8,11 @@ member's endpoint for a second person as ``FCM.googleapis.com``,
 ``:443``, ``:`` and a trailing ``?``: four owners of one device.
 
 Two halves are pinned here: the function (aliases meet, ambiguous forms are
-refused) and its agreement with the database CHECK, read on the real engine,
-since Python's ``re`` and PostgreSQL's regular expressions are two readers
-of one pattern.
+refused, and only the shape each push service hands out has a key, since the
+third verification keyed ``?x=y`` appended to a Mozilla endpoint apart from
+the device it reaches) and its agreement with the database CHECK, read on
+the real engine, since Python's ``re`` and PostgreSQL's regular expressions
+are two readers of one pattern.
 """
 
 from __future__ import annotations
@@ -28,9 +30,12 @@ from mycelium_core.push_endpoints import (
     EndpointRefused,
     canonical_endpoint,
     endpoint_refusal,
+    normalise_hosts,
 )
 
 FCM = "https://fcm.googleapis.com/fcm/send/dX1:APA91b-_x"
+MOZILLA = "https://updates.push.services.mozilla.com/wpush/v2/gAAAAABk-x_y"
+APPLE = "https://web.push.apple.com/QGt-x_yZ"
 WNS = "https://wns2-par02p.notify.windows.com/w/?token=BQYAAAB%2Bab%2F%3D"
 
 # Each spelling reaches the same resource: the client sends the same request
@@ -50,14 +55,22 @@ ALIASES = {
         "https://fcm.googleapis.com/fcm/send/d%58%31:APA91b-_x",
         "https://fcm.googleapis.com/fcm/send/dX1%3aAPA91b-_x",
         "https://fcm.googleapis.com/%66cm/send/dX1:APA91b%2D%5F%78",
+        # FCM hands out both prefixes for one registration token; they are
+        # keyed as one (push_endpoints.PUSH_SERVICES says why).
+        "https://fcm.googleapis.com/wp/dX1:APA91b-_x",
+        "https://FCM.googleapis.com/w%70/dX1:APA91b-_x",
     ),
+    MOZILLA: (
+        "https://updates.push.services.mozilla.com:443/wpush/v2/gAAAAABk-x_y?",
+        "https://updates.push.services.mozilla.com/wpush/%762/gAAAAABk%2Dx_y",
+    ),
+    APPLE: ("https://Web.Push.Apple.com/QGt-x_yZ#", "https://web.push.apple.com/%51Gt-x_yZ"),
     WNS: (
         "https://wns2-par02p.notify.windows.com/w/?token=BQYAAAB%2bab%2f%3d",
         "https://WNS2-PAR02P.notify.windows.com:443/w/?token=BQYAAAB%2bab%2F%3d",
         "https://wns2-par02p.notify.windows.com/w/?%74oken=%42QYAAAB%2Bab%2F%3D#",
     ),
-    "https://fcm.googleapis.com/x%C3%A9": ("https://fcm.googleapis.com/x%c3%a9",),
-    "https://fcm.googleapis.com/": ("https://fcm.googleapis.com",),
+    "https://fcm.googleapis.com/fcm/send/x%C3%A9": ("https://fcm.googleapis.com/fcm/send/x%c3%a9",),
 }
 
 # Forms with no single reading: refused rather than folded onto a guess.
@@ -101,6 +114,37 @@ REFUSED = (
     "https://fcm.googleapis.com:8443/x",
     "http://fcm.googleapis.com/x",
     "https://u@fcm.googleapis.com/x",
+    # Not a push service, or not the shape the service hands out: a query on
+    # a service that hands out none, another path, a trailing slash, a
+    # parameter, a second segment (push_endpoints.PUSH_SERVICES).
+    "https://push.example/fcm/send/x",
+    "https://notify.windows.com/w/?token=x",
+    "https://fcm.googleapis.com/",
+    "https://fcm.googleapis.com/x",
+    "https://fcm.googleapis.com/fcm/send/",
+    "https://fcm.googleapis.com/fcm/send/x/",
+    "https://fcm.googleapis.com/fcm/send/x/y",
+    "https://fcm.googleapis.com/fcm/send/x;p=1",
+    "https://fcm.googleapis.com/fcm/send/x?x=y",
+    "https://fcm.googleapis.com/fcm/send/x?token=y",
+    "https://fcm.googleapis.com/wp/x?x=y",
+    "https://updates.push.services.mozilla.com/wpush/v2/gAAAA?x=y",
+    "https://updates.push.services.mozilla.com/wpush/gAAAA",
+    "https://updates.push.services.mozilla.com/wpush/v3/gAAAA",
+    "https://updates.push.services.mozilla.com/wpush/v2/gAAAA==",
+    "https://updates.push.services.mozilla.com/wpush/v2/gAAAA%3D",
+    "https://updates.push.services.mozilla.com/wpush/v2/gAAAA/",
+    "https://updates.push.services.mozilla.com/wpush/v2/gA~A",
+    "https://updates.push.services.mozilla.com/m/gAAAA",
+    "https://web.push.apple.com/QGt?x=y",
+    "https://web.push.apple.com/QGt/",
+    "https://web.push.apple.com/QGt/x",
+    "https://web.push.apple.com/QGt;x",
+    "https://wns2-par02p.notify.windows.com/w/?Token=x",
+    "https://wns2-par02p.notify.windows.com/w/?x=y",
+    "https://wns2-par02p.notify.windows.com/w?token=x",
+    "https://wns2-par02p.notify.windows.com/w/x?token=x",
+    "https://wns2-par02p.notify.windows.com/w/",
 )
 
 
@@ -145,13 +189,29 @@ def test_a_url_httpx_reads_elsewhere_is_refused(monkeypatch: pytest.MonkeyPatch)
 def test_the_push_services_in_use_are_accepted_as_they_hand_out_endpoints() -> None:
     for endpoint in (
         FCM,
-        "https://fcm.googleapis.com/wp/dX1:APA91b-_x",
-        "https://updates.push.services.mozilla.com/wpush/v2/gAAAAABk-x_y",
-        "https://web.push.apple.com/QGt-x_yZ",
+        "https://updates.push.services.mozilla.com/wpush/v1/gAAAAABk-x_y",
+        MOZILLA,
+        APPLE,
         WNS,
     ):
         assert canonical_endpoint(endpoint) == endpoint
         assert endpoint_refusal(endpoint, DEFAULT_PUSH_SERVICE_HOSTS) is None
+    assert (
+        endpoint_refusal("https://fcm.googleapis.com/wp/dX1:APA91b-_x", DEFAULT_PUSH_SERVICE_HOSTS)
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    "entry",
+    ["push.example", ".googleapis.com", "push.apple.com", ".push.apple.com", "notify.windows.com"],
+)
+def test_a_host_of_no_known_push_service_is_refused_at_startup(entry: str) -> None:
+    """A host whose endpoints have no grammar here has no key, so listing it
+    could only make devices nobody may register."""
+    with pytest.raises(ValueError, match="known push service"):
+        normalise_hosts([entry])
+    assert normalise_hosts(["wns2-par02p.notify.windows.com"]) == ["wns2-par02p.notify.windows.com"]
 
 
 def test_dot_segments_are_refused_by_the_path_rule_itself() -> None:
@@ -167,9 +227,11 @@ def test_what_the_client_would_send_differently_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The last guard: whatever the parsing rules let through, the stored
-    string must be the one httpx sends. Here the path rule is switched off,
-    and the read-back still refuses a path httpx would rewrite."""
+    string must be the one httpx sends. Here the path rule and the service's
+    shape are switched off, and the read-back still refuses a path httpx
+    would rewrite."""
     monkeypatch.setattr(push_endpoints, "_canonical_path", lambda path: path)
+    monkeypatch.setattr(push_endpoints, "_SERVICE_KEYS", {"fcm": re.compile(".*")})
     with pytest.raises(EndpointRefused, match="another URL"):
         canonical_endpoint("https://fcm.googleapis.com/fcm/x/../send/y")
 
@@ -191,21 +253,34 @@ def _corpus() -> list[str]:
         "https://fcm.googleapis.com/fcm/send/x?a=%3A",
         "https://fcm.googleapis.com/fcm/send/x?a=%3a",
         "https://fcm.googleapis.com/fcm/send/x?a=b#",
+        "https://wns2-par02p.notify.windows.com/w/?token=a%41",
+        "https://wns2-par02p.notify.windows.com/w/?token=a%21",
+        "https://wns2-par02p.notify.windows.com/w/?token=a!",
+        "https://wns2-par02p.notify.windows.com/w/?token=a%3A",
+        "https://wns2-par02p.notify.windows.com/w/?token=a%3a",
         "https://fcm.googleapis.com/fcm/send/..x",
         "https://fcm.googleapis.com/fcm/send/.x",
         "https://fcm.googleapis.com/fcm/send/x/..",
         "https://fcm.googleapis.com/fcm/send/x/..?a=b",
         "https://169.254.169.254/x",
     ]
-    # Every byte, percent-encoded both ways, in a path and in a query value.
+    # Every byte, percent-encoded both ways and as itself, inside the token of
+    # each service's shape and at the start of it.
+    shapes = (
+        "https://fcm.googleapis.com/fcm/send/a{}b",
+        "https://fcm.googleapis.com/fcm/send/{}b",
+        "https://fcm.googleapis.com/wp/a{}b",
+        "https://updates.push.services.mozilla.com/wpush/v1/a{}b",
+        "https://web.push.apple.com/a{}b",
+        "https://web.push.apple.com/{}b",
+        "https://wns2-par02p.notify.windows.com/w/?token=a{}b",
+        "https://wns2-par02p.notify.windows.com/w/?to{}en=ab",
+    )
     for byte in range(256):
         for digits in (f"{byte:02X}", f"{byte:02x}"):
-            out.append(f"https://fcm.googleapis.com/a%{digits}b")
-            out.append(f"https://fcm.googleapis.com/a?t=a%{digits}b")
-    # Every printable ASCII character as itself.
+            out += [shape.format(f"%{digits}") for shape in shapes]
     for code in range(0x21, 0x7F):
-        out.append(f"https://fcm.googleapis.com/a{chr(code)}b")
-        out.append(f"https://fcm.googleapis.com/a?t=a{chr(code)}b")
+        out += [shape.format(chr(code)) for shape in shapes]
     return out
 
 

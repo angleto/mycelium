@@ -964,8 +964,10 @@ class Settings(BaseSettings):
     vapid_private_key: str = ""
     vapid_subject: str = ""
     # The push services a browser subscription may point at, JSON list. An
-    # entry is a host matched exactly or ``.suffix`` for every host under it;
-    # IP literals are refused at startup. A subscription naming any other
+    # entry is a host matched exactly or ``.suffix`` for every host under it,
+    # and must name hosts of a service in ``push_endpoints.PUSH_SERVICES``
+    # (which knows the shape of its endpoints); anything else, IP literals
+    # included, is refused at startup. A subscription naming any other
     # host is refused at registration and pruned at send
     # (``mycelium_core.push_endpoints``).
     webpush_push_service_hosts: list[str] = Field(

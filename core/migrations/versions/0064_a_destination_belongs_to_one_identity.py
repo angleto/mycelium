@@ -32,9 +32,10 @@
     1. Every row gets its key. A row whose endpoint has none is deleted: not
        https (the verification of 2026-12-06 stored
        ``http://169.254.169.254/...``), credentials, a port other than 443,
-       a fragment with content, a dot or empty path segment, a query other
-       than one ``name=value`` pair. None of these could be delivered: the
-       send refuses them.
+       a fragment with content, a dot or empty path segment, a host of no
+       known push service, a path or query other than the shape its push
+       service hands out. None of these could be delivered: the send refuses
+       them.
     2. Where two rows of one workspace have one key (two spellings of one
        device), the earliest registered row is kept, by ``created_at`` then
        ``id``, and the later ones are deleted, whoever they belong to. The

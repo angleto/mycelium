@@ -8,21 +8,22 @@ worker send each of the person's notifications to the cloud metadata address
 (task fcdd05c4). Two rules close it, and this module is the first:
 
 - the endpoint is an ``https`` URL on the default port, with no credentials in
-  it, on a host of a push service this deployment delivers to
-  (``Settings.webpush_push_service_hosts``). The browsers in use hand out
-  endpoints on four services, named in :data:`DEFAULT_PUSH_SERVICE_HOSTS`.
-  The URL is stored and sent exactly as the browser handed it out; whose
-  device it is is keyed on its one spelling (:func:`canonical_endpoint`),
-  because two spellings of one device would otherwise be two owners of it;
+  it, of one of the push services the browsers in use hand out endpoints on
+  (:data:`PUSH_SERVICES`), in the shape that service hands out, on a host
+  this deployment delivers to (``Settings.webpush_push_service_hosts``). The
+  URL is stored and sent exactly as the browser handed it out; whose device
+  it is is keyed on its one name (:func:`canonical_endpoint`), because two
+  names of one device would otherwise be two owners of it;
 - the connection goes only to public addresses, checked after resolution and
   pinned for the connection, with no redirect followed
   (``outbound_http.PublicOnlyTransport``, which every outbound caller shares).
   The allowlist alone would trust whatever the name resolves to at send time.
 
 An entry is a host name matched exactly, or ``.suffix`` matching any host
-under it (``.notify.windows.com`` for WNS, whose hosts are per region). An IP
-literal is never an entry and never matches, so no configuration turns the
-allowlist into an address list.
+under it (``.notify.windows.com`` for WNS, whose hosts are per region). An
+entry must name hosts of a known push service: a host whose endpoints have
+no grammar here has no key, so listing it could only make a device that
+nobody may register. An IP literal is never an entry and never matches.
 
 What this does not cover: who registers a subscription (only the person,
 from the web app: ``services.push_subscriptions``) and whom it reaches (only
@@ -35,19 +36,86 @@ import ipaddress
 import re
 import string
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 import httpx
 
-#: The push services of the browsers in use (2026-12): Chrome, Edge-on-Android,
-#: Opera, Brave, Samsung Internet (FCM); Firefox (Mozilla autopush); Safari
-#: on macOS and iOS (Apple); Edge on Windows (WNS, a host per region).
-DEFAULT_PUSH_SERVICE_HOSTS: tuple[str, ...] = (
-    "fcm.googleapis.com",
-    "updates.push.services.mozilla.com",
-    "web.push.apple.com",
-    ".notify.windows.com",
+
+@dataclass(frozen=True)
+class PushService:
+    """A push service and the one shape of the endpoints it hands out.
+
+    ``host`` is a host name, or ``.suffix`` for every host under it.
+    ``key`` is the regular expression of an endpoint's key after
+    ``https://<host>``, read the same way by Python's ``re`` and by
+    PostgreSQL (it is part of the database CHECK). ``folds`` maps a path
+    prefix the service also hands out onto the prefix the key is written
+    with."""
+
+    name: str
+    host: str
+    key: str
+    folds: tuple[tuple[str, str], ...] = ()
+
+
+# A token is one path segment in its canonical spelling (below): unreserved
+# characters, and a percent-encoding only where the byte may not stand as
+# itself. It may not be ``.`` or ``..`` (a dot segment, which the client
+# removes), so it does not start with a dot. The sub-delimiters (``;``, ``=``,
+# ``!`` and the rest) are refused as themselves: no service hands them out,
+# and ``;`` and ``=`` are exactly what a router may read as a parameter or
+# padding. ``{pct}`` is filled in with the percent-encodings below.
+_B64URL_SEGMENT = r"[A-Za-z0-9_-]+"
+_OPAQUE_SEGMENT = r"(?:[A-Za-z0-9_~-]|{pct})(?:[A-Za-z0-9._~-]|{pct})*"
+_FCM_SEGMENT = r"(?:[A-Za-z0-9_~:-]|{pct})(?:[A-Za-z0-9._~:-]|{pct})*"
+
+#: The push services of the browsers in use (2026-12), each with the shape of
+#: its endpoints. A path or query outside that shape is refused, because the
+#: service may route it to the same device under a second key: Mozilla's
+#: router reads the token from the path alone and never the query, so
+#: ``?x=y`` appended to a device's endpoint reached the same device (task
+#: fcdd05c4, verification of 2026-12-08).
+#:
+#: - FCM (Chrome, Edge on Android, Opera, Brave, Samsung Internet):
+#:   ``/fcm/send/<token>``, and ``/wp/<token>`` for newer subscriptions. The
+#:   token is the FCM registration token, base64url with a ``:``. Whether FCM
+#:   routes both prefixes to one registration is not measured; they are keyed
+#:   as one, which cannot give a device two owners and costs nothing, since
+#:   a token names one browser instance.
+#: - Mozilla autopush (Firefox): ``/wpush/v1/<token>`` or ``/wpush/v2/<token>``,
+#:   the token a Fernet token in base64url without padding. Measured on the
+#:   service's source (autopush-rs, autoendpoint): the routes are
+#:   ``/wpush/{api_version}/{token}`` and ``/wpush/{token}`` with the version
+#:   defaulting to ``v1``, so ``/wpush/<t>`` is a second name of
+#:   ``/wpush/v1/<t>`` and is refused; the token is re-padded with ``=``
+#:   before decryption, so ``<t>==`` is a second name of ``<t>`` and ``=`` is
+#:   refused; the query is never read.
+#: - Apple (Safari on macOS and iOS): ``/<token>``, one segment.
+#: - WNS (Edge on Windows, a host per region): ``/w/?token=<value>``, exactly
+#:   that path and that one query name.
+#:
+#: Not covered: a service that changes the shape it hands out is refused until
+#: its grammar here changes, which is the direction that fails closed.
+PUSH_SERVICES: tuple[PushService, ...] = (
+    PushService(
+        "fcm",
+        "fcm.googleapis.com",
+        r"/fcm/send/" + _FCM_SEGMENT,
+        folds=(("/wp/", "/fcm/send/"),),
+    ),
+    PushService(
+        "mozilla",
+        "updates.push.services.mozilla.com",
+        r"/wpush/v[12]/" + _B64URL_SEGMENT,
+    ),
+    PushService("apple", "web.push.apple.com", r"/" + _OPAQUE_SEGMENT),
+    # The query value is percent-encoded base64 as WNS hands it out; its
+    # alphabet is the canonical query part's (below).
+    PushService("wns", ".notify.windows.com", r"/w/\?token={query_part}"),
 )
+
+DEFAULT_PUSH_SERVICE_HOSTS: tuple[str, ...] = tuple(service.host for service in PUSH_SERVICES)
 
 MAX_ENDPOINT_LENGTH = 2048
 
@@ -77,8 +145,18 @@ def normalise_hosts(entries: Iterable[str]) -> list[str]:
             or bare.endswith(".")
         ):
             raise ValueError(f"not a push service host: {raw!r}")
+        if not any(_entry_within(entry, service.host) for service in PUSH_SERVICES):
+            raise ValueError(f"not a host of a known push service: {raw!r}")
         out.append(entry)
     return sorted(set(out))
+
+
+def _entry_within(entry: str, service_host: str) -> bool:
+    """Whether every host ``entry`` matches is a host of the service."""
+    if not service_host.startswith("."):
+        return entry == service_host
+    bare = entry[1:] if entry.startswith(".") else entry
+    return entry == service_host or bare.endswith(service_host)
 
 
 def _host_allowed(host: str, hosts: Sequence[str]) -> bool:
@@ -153,7 +231,8 @@ def _canonical_query(query: str) -> str:
     return _canonical_part(name, _UNRESERVED) + "=" + _canonical_part(value, _UNRESERVED)
 
 
-# The form :func:`canonical_endpoint` returns, as a POSIX-style regular
+# The form :func:`canonical_endpoint` returns, one alternative per push
+# service, as a POSIX-style regular
 # expression both Python's ``re`` and PostgreSQL read the same way: the
 # database refuses an ``endpoint_key`` that does not match it
 # (``ck_push_subscriptions_endpoint_key_canonical``, migration 0064), so a
@@ -163,33 +242,55 @@ def _canonical_query(query: str) -> str:
 # function by ``core/tests/test_push_endpoint_canonical.py``.
 _PATH_PCT = r"%(?:[01][0-9A-F]|2[0235F]|3[CEF]|5[B-E]|60|7[B-DF]|[89A-F][0-9A-F])"
 _QUERY_PCT = r"%(?:[01][0-9A-F]|2[0-9A-CF]|3[A-F]|40|5[B-E]|60|7[B-DF]|[89A-F][0-9A-F])"
-_SEGMENT = r"(?:[A-Za-z0-9._~!$&'()*+,;=:@-]|" + _PATH_PCT + r")+"
 _QUERY_PART = r"(?:[A-Za-z0-9._~-]|" + _QUERY_PCT + r")+"
+_HOST_LABELS = r"[a-z0-9-]+(?:\.[a-z0-9-]+)*"
+
+
+def _service_key_pattern(service: PushService) -> str:
+    host = re.escape(service.host.lstrip("."))
+    if service.host.startswith("."):
+        host = _HOST_LABELS + r"\." + host
+    return host + service.key.format(pct=_PATH_PCT, query_part=_QUERY_PART)
+
+
 CANONICAL_ENDPOINT_PATTERN = (
-    r"^https://[a-z0-9-]+(?:\.[a-z0-9-]+)+"
-    r"(?:/|(?:/(?!\.\.?(?:/|\?|$))" + _SEGMENT + r")+/?)"
-    r"(?:\?" + _QUERY_PART + "=" + _QUERY_PART + r")?$"
+    r"^https://(?:" + "|".join(_service_key_pattern(svc) for svc in PUSH_SERVICES) + r")$"
 )
-#: The database's CHECK on ``push_subscriptions.endpoint_key``, as SQL.
-CANONICAL_ENDPOINT_CHECK = "endpoint_key ~ '" + CANONICAL_ENDPOINT_PATTERN.replace("'", "''") + "'"
+_SERVICE_KEYS = {
+    service.name: re.compile(r"https://" + _service_key_pattern(service))
+    for service in PUSH_SERVICES
+}
+#: The database's CHECK on ``push_subscriptions.endpoint_key``, as SQL text
+#: for SQLAlchemy, which reads ``:name`` in it as a bind parameter and renders
+#: it as NULL in the DDL: ``(?:fcm`` became ``(?NULL``. Each colon is escaped
+#: (``\:``), which SQLAlchemy renders as the colon itself.
+CANONICAL_ENDPOINT_CHECK = (
+    "endpoint_key ~ '" + CANONICAL_ENDPOINT_PATTERN.replace("'", "''").replace(":", "\\:") + "'"
+)
 
 
 def canonical_endpoint(endpoint: str) -> str:
-    """The one spelling of a push endpoint, or :class:`EndpointRefused`.
+    """The one name of a push endpoint, or :class:`EndpointRefused`.
 
     It is the key of whose a device is (``push_endpoint_owners``), never the
     URL sent: the send uses the endpoint as the browser handed it out, since
     a push service is free to compare its own URLs byte for byte. Two
-    spellings of one push resource would be two owners of one device, so
-    every spelling the client sends to the same resource has to come out as
-    the same string here. Scheme and host are lowercased; the https port, written
-    or empty, is dropped; an empty query or fragment is dropped, a fragment
-    with content is refused; percent-encoding is decoded where the character
-    may stand as itself and written with upper-case digits elsewhere; dot and
+    names of one push resource would be two owners of one device, so every
+    URL that reaches the same resource has to come out as the same string
+    here. Scheme and host are lowercased; the https port, written or empty,
+    is dropped; an empty query or fragment is dropped, a fragment with
+    content is refused; percent-encoding is decoded where the character may
+    stand as itself and written with upper-case digits elsewhere; dot and
     empty path segments are refused. A host must be ASCII: nothing is
     IDNA-mapped, so a Unicode spelling of a listed host is refused rather
-    than folded onto it. The result must read back unchanged through httpx,
-    so the key names a request the client can make.
+    than folded onto it.
+
+    The host must be one of :data:`PUSH_SERVICES`, and what follows it must
+    be the shape that service hands out; anything else is refused rather than
+    keyed, because the service may route it to a device already keyed under
+    its own name (a query appended to a Mozilla endpoint did). The result
+    must read back unchanged through httpx, so the key names a request the
+    client can make.
 
     The database holds every stored key to this form
     (``ck_push_subscriptions_endpoint_key_canonical``). Which hosts are push
@@ -216,11 +317,20 @@ def canonical_endpoint(endpoint: str) -> str:
         raise EndpointRefused("not a host name")
     if parts.fragment:
         raise EndpointRefused("fragment")
-    canonical = f"https://{host}{_canonical_path(parts.path)}"
+    service = _service_of(host)
+    if service is None:
+        raise EndpointRefused("not a push service")
+    path = _canonical_path(parts.path)
+    for handed_out, keyed in service.folds:
+        if path.startswith(handed_out):
+            path = keyed + path[len(handed_out) :]
+    canonical = f"https://{host}{path}"
     if parts.query:
         canonical += "?" + _canonical_query(parts.query)
     if len(canonical) > MAX_ENDPOINT_LENGTH:
         raise EndpointRefused("too long")
+    if not _SERVICE_KEYS[service.name].fullmatch(canonical):
+        raise EndpointRefused(f"not an endpoint {service.name} hands out")
     try:
         sent = str(httpx.URL(canonical))
     except httpx.InvalidURL as exc:
@@ -228,6 +338,13 @@ def canonical_endpoint(endpoint: str) -> str:
     if sent != canonical:
         raise EndpointRefused("the client would send another URL")
     return canonical
+
+
+def _service_of(host: str) -> PushService | None:
+    for service in PUSH_SERVICES:
+        if _host_allowed(host, (service.host,)):
+            return service
+    return None
 
 
 def endpoint_refusal(endpoint: str, hosts: Sequence[str]) -> str | None:
@@ -263,7 +380,9 @@ __all__ = [
     "CANONICAL_ENDPOINT_PATTERN",
     "DEFAULT_PUSH_SERVICE_HOSTS",
     "MAX_ENDPOINT_LENGTH",
+    "PUSH_SERVICES",
     "EndpointRefused",
+    "PushService",
     "canonical_endpoint",
     "endpoint_refusal",
     "normalise_hosts",

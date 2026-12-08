@@ -238,15 +238,22 @@ async def test_resolve_public_judges_what_a_spelling_resolves_to(host: str) -> N
 # --- the dispatcher ------------------------------------------------------------
 
 
-async def test_dispatch_prunes_a_stored_row_that_names_no_push_service() -> None:
-    """A row written before registration checked anything: the dispatcher
-    hands it to no sender, whichever is wired, and removes it."""
+async def test_dispatch_prunes_a_stored_row_on_a_service_no_longer_listed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A device registered on a push service the deployment has since taken
+    off its list: the dispatcher hands it to no sender, whichever is wired,
+    and removes it. A row naming no push service at all cannot be stored:
+    its key fails the database CHECK, and migration 0064 deleted the old
+    ones."""
+    monkeypatch.setenv("MYCELIUM_WEBPUSH_PUSH_SERVICE_HOSTS", '["fcm.googleapis.com"]')
+    get_settings.cache_clear()
     async with admin_session() as s:
         r = await signup(
             s, email=f"{uuid.uuid4().hex[:10]}@example.test", password="pw-strong-123", org_name="W"
         )
     org, user = r.org_id, r.user_id
-    planted = "https://attacker.example/push"
+    planted = f"https://web.push.apple.com/{uuid.uuid4().hex}"
     good = f"https://fcm.googleapis.com/fcm/send/{uuid.uuid4().hex}"
     engine = sa.create_engine(get_settings().database_url_sync)
     try:

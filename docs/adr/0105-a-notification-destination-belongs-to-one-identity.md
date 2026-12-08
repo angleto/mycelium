@@ -68,9 +68,16 @@ only "who may register" stops the theft.
    upper-cased elsewhere. Forms with no single reading are refused: a
    Unicode host (never IDNA-mapped onto a listed one), a character the
    client would percent-encode, a dot or empty path segment, a fragment
-   with content, a query other than one `name=value` pair. A query is not
-   refused outright because WNS, Edge's push service on Windows, hands out
-   `/w/?token=...`.
+   with content. Beyond the spelling, only the shape each push service
+   hands out has a key (`push_endpoints.PUSH_SERVICES`): FCM
+   `/fcm/send/<token>` and `/wp/<token>`, keyed as one; Mozilla
+   `/wpush/v1|v2/<token>`, base64url without padding; Apple `/<token>`; WNS
+   `/w/?token=<value>`. Anything else is refused, because the service may
+   route it to a device already keyed under its own name: Mozilla's router
+   reads the token from the path alone and never the query, so a query
+   appended to a Firefox endpoint reached the same device under a second
+   key (third verification, 2026-12-08); it also maps `/wpush/<t>` onto
+   `/wpush/v1/<t>` and re-pads the token with `=`.
 
    Registrations of one device are serialised on a transaction-scoped lock
    named by its key, so a second registration always finds the first
@@ -83,7 +90,8 @@ only "who may register" stops the theft.
    public address.** The endpoint must be `https` on the default port,
    without credentials or fragment, on a host in
    `MYCELIUM_WEBPUSH_PUSH_SERVICE_HOSTS`
-   (default: FCM, Mozilla autopush, Apple, `.notify.windows.com`), refused
+   (default: FCM, Mozilla autopush, Apple, `.notify.windows.com`; an entry
+   naming no host of these services is refused at startup), refused
    otherwise at registration (`notification.push_subscription_invalid`)
    and pruned at send. The send leaves through the same transport as the
    outbound webhooks and remote MCP connections
@@ -114,16 +122,18 @@ only "who may register" stops the theft.
   server prunes it at the next send (410).
 - Existing rows: migration 0064 gives every row its key, without
   rewriting the URL, and deletes the rows whose URL has none (non-https
-  among them). Where two rows of a workspace share a key, the earliest
+  among them, and any URL not in the shape of a known push service). Where two rows of a workspace share a key, the earliest
   registered is kept. Then, for a key held by two people, the rows of all
-  but its first registrant are deleted. Rows on a host outside the list are
-  pruned at their next send. Before deploying, count production endpoints
+  but its first registrant are deleted. Rows on a known push service whose
+  host was taken off the list are pruned at their next send. Before deploying, count production endpoints
   by host: a browser whose push service is not in the default list loses
   its subscription until the list is extended.
 - A URL is sent as registered, so a refresh of the same device in another
   spelling updates its keys and leaves its URL as first written.
-- A self-hosted push service is reachable only by adding its host to the
-  list, and only if it is on a public address.
+- A push service not in `push_endpoints.PUSH_SERVICES`, self-hosted or new,
+  is reachable only by adding its endpoint shape there, in code, and only if
+  it is on a public address: the key of a device is defined by the shape its
+  service routes, which a host name in the configuration cannot say.
 
 ## Alternatives rejected
 
