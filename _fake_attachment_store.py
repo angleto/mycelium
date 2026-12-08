@@ -7,9 +7,13 @@ no boto3, no network."""
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
-
 from mycelium_core.attachment_store import AttachmentStreamTooLarge
+from mycelium_core.storable import (
+    StorableBytes,
+    StorableStream,
+    ensure_storable,
+    ensure_storable_stream,
+)
 
 
 class FakeAttachmentStore:
@@ -25,8 +29,9 @@ class FakeAttachmentStore:
     def __init__(self) -> None:
         self.objects: dict[str, tuple[bytes, str]] = {}
 
-    async def put(self, key: str, data: bytes, content_type: str) -> None:
-        self.objects[key] = (data, content_type)
+    async def put(self, key: str, data: StorableBytes, content_type: str) -> None:
+        # The real contract: only bytes that went through ``make_storable``.
+        self.objects[key] = (bytes(ensure_storable(data)), content_type)
 
     async def get(self, key: str) -> bytes:
         return self.objects[key][0]
@@ -38,7 +43,7 @@ class FakeAttachmentStore:
         self,
         key: str,
         content_type: str,
-        chunks: AsyncIterator[bytes],
+        chunks: StorableStream,
         *,
         max_bytes: int,
     ) -> int:
@@ -47,6 +52,7 @@ class FakeAttachmentStore:
         ``AttachmentStreamTooLarge`` mid-stream on overflow and store
         nothing), then keep the assembled bytes in the dict. Returns the
         total bytes written."""
+        ensure_storable_stream(chunks)
         buf = bytearray()
         total = 0
         async for chunk in chunks:

@@ -16,6 +16,14 @@ dependencies = [
     "cryptography>=43",
     "pgvector>=0.3",
     "reportlab>=4",
+    # Images lose their metadata before they are stored (storable.py): the
+    # rotation of an oriented photo is applied to its pixels with Pillow.
+    # Already installed through reportlab; declared here because this
+    # package imports it directly now. Pinned to the release the container
+    # walks and the rotation were measured against: the JPEG encoder copies
+    # a comment from ``info`` on 12.2, and a release that copies something
+    # else would be caught by the post-encode walk only at run time.
+    "pillow==12.2.0",
     "boto3>=1.34",
     "httpx>=0.27",
     "lxml>=5",

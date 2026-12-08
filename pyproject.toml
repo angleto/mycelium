@@ -30,6 +30,11 @@ dev = [
     "python-igraph>=0.11",
     "leidenalg>=0.10",
     "pytest-xdist>=3.6",
+    # An EXIF reader that shares no code with Pillow, so the tests of
+    # ``mycelium_core.storable`` check the stored bytes with a parser other
+    # than the one that wrote them. Pinned exactly: a test oracle whose
+    # parsing changes under it would move what the tests assert.
+    "exifread==3.5.1",
 ]
 
 [tool.ruff]

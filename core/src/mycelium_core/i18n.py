@@ -155,6 +155,9 @@ class MessageCode(enum.StrEnum):
     ATTACHMENT_NOT_FOUND = "attachment.not_found"
     ATTACHMENT_TOO_LARGE = "attachment.too_large"
     ATTACHMENT_STREAM_UNSUPPORTED = "attachment.stream_unsupported"
+    ATTACHMENT_IMAGE_FORMAT_UNSUPPORTED = "attachment.image_format_unsupported"
+    ATTACHMENT_IMAGE_UNREADABLE = "attachment.image_unreadable"
+    ATTACHMENT_IMAGE_TOO_LARGE = "attachment.image_too_large"
     BODY_LIMIT_EXCEEDED = "body.limit_exceeded"
     INTENT_UNRECOGNIZED = "intent.unrecognized"
     INVOICE_NOT_FOUND = "invoice.not_found"
@@ -649,6 +652,18 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.ATTACHMENT_TOO_LARGE: "Attachment exceeds the maximum size",
         MessageCode.ATTACHMENT_STREAM_UNSUPPORTED: (
             "Streaming upload requires the s3 attachment backend"
+        ),
+        MessageCode.ATTACHMENT_IMAGE_FORMAT_UNSUPPORTED: (
+            "{format} images cannot be stored, because their metadata (location included) "
+            "cannot be removed: convert the image to JPEG, PNG, WebP or GIF"
+        ),
+        MessageCode.ATTACHMENT_IMAGE_UNREADABLE: (
+            "The file is an image that could not be read, so its metadata could not be "
+            "removed and it was not stored"
+        ),
+        MessageCode.ATTACHMENT_IMAGE_TOO_LARGE: (
+            "The image is too large to be cleaned of its metadata: at most {max_pixels} "
+            "pixels and {max_bytes} bytes"
         ),
         MessageCode.BODY_LIMIT_EXCEEDED: (
             "Append would exceed the maximum body size ({max_bytes} bytes)"

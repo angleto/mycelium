@@ -368,6 +368,15 @@ class Settings(BaseSettings):
     # incrementally so an oversize body is aborted mid-stream. Override via
     # MYCELIUM_ATTACHMENT_STREAM_MAX_BYTES.
     attachment_stream_max_bytes: int = 512 * 1024 * 1024
+    # Largest image canvas (width x height, summed over the frames when an
+    # animation has to be decoded) that is cleaned of its metadata before it
+    # is stored (``storable``); a larger image is refused. It bounds the
+    # memory of a decode: 50 million pixels is about 200 MB as RGBA, twice
+    # that while a rotation is applied, and it admits a 48-megapixel phone
+    # photo (8064 x 6048). A streamed image is held whole to be cleaned, so
+    # it is bounded in bytes by ``attachment_max_bytes_ceiling`` rather than
+    # by the streaming cap. Override via MYCELIUM_ATTACHMENT_IMAGE_MAX_PIXELS.
+    attachment_image_max_pixels: int = 50_000_000
 
     # Cap on the stored byte size of a note part / note body /
     # task.description (task 4ac39ecf). Every writer is under it:

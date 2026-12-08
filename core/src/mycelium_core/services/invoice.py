@@ -65,6 +65,7 @@ from mycelium_core.services.image_validation import (
     IMAGE_MAX_BYTES,
     IMAGE_MIMES,
     image_is_decodable,
+    storable_or_refuse,
 )
 
 # Pure formatting / tax-math / XML helpers live in invoice_format
@@ -515,11 +516,14 @@ async def set_issuer_logo(
     # Reject a corrupt / non-raster upload here (the declared mime is the
     # client's, never sniffed): storing one would 500 every later PDF
     # render for this issuer at draw time. Decode-validate before persist.
-    if not image_is_decodable(data):
+    blob = await storable_or_refuse(data)
+    if blob.image_mime not in LOGO_MIMES or not image_is_decodable(blob):
         raise DomainError(MessageCode.DOMAIN_ERROR, detail="logo not a decodable image")
     p = await _issuer_profile(session, org_id=org_id, profile_id=profile_id)
-    p.logo_data = data
-    p.logo_mime = mime
+    # Without its metadata: reportlab embeds a JPEG's bytes as they are, so
+    # an EXIF block would travel into every PDF sent to a client.
+    p.logo_data = blob
+    p.logo_mime = blob.image_mime
     p.logo_kind = kind
     # Persist the QR recipe only for an avatar_qr logo, so switching to a plain
     # image/avatar upload does not wipe the saved selection.

@@ -18,12 +18,25 @@ like ``ai_providers``/``embedder``. Two backends:
 The on-the-wire HTTP contract is unaffected by the choice: only where
 the bytes physically live changes. ``storage_key`` is an internal
 column, never surfaced to the client.
+
+A store writes only ``StorableBytes`` and ``StorableStream``
+(``mycelium_core.storable``), the types that exist only once an image has
+lost its metadata. The annotation makes the type checker refuse plain bytes
+and ``ensure_storable`` refuses them at run time, so a new caller cannot
+store a photo with its GPS by forgetting a step.
 """
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+
+from mycelium_core.storable import (
+    StorableBytes,
+    StorableStream,
+    ensure_storable,
+    ensure_storable_stream,
+)
 
 if TYPE_CHECKING:
     from mycelium_core.config import Settings
@@ -37,7 +50,7 @@ class AttachmentStreamTooLarge(Exception):
 
 @runtime_checkable
 class AttachmentStore(Protocol):
-    async def put(self, key: str, data: bytes, content_type: str) -> None: ...
+    async def put(self, key: str, data: StorableBytes, content_type: str) -> None: ...
 
     async def get(self, key: str) -> bytes: ...
 
@@ -61,7 +74,7 @@ class StreamingAttachmentStore(AttachmentStore, Protocol):
         self,
         key: str,
         content_type: str,
-        chunks: AsyncIterator[bytes],
+        chunks: StorableStream,
         *,
         max_bytes: int,
     ) -> int: ...
@@ -76,7 +89,7 @@ class PgAttachmentStore:
 
     backend = "pg"
 
-    async def put(self, key: str, data: bytes, content_type: str) -> None:
+    async def put(self, key: str, data: StorableBytes, content_type: str) -> None:
         raise RuntimeError("PgAttachmentStore stores bytes in the row, not via put()")
 
     async def get(self, key: str) -> bytes:
@@ -129,15 +142,17 @@ class S3AttachmentStore:
         )
 
     async def put(  # pragma: no cover - network/creds
-        self, key: str, data: bytes, content_type: str
+        self, key: str, data: StorableBytes, content_type: str
     ) -> None:
         import asyncio
+
+        body = bytes(ensure_storable(data))
 
         def _run() -> None:
             self._client().put_object(
                 Bucket=self._bucket,
                 Key=self._full_key(key),
-                Body=data,
+                Body=body,
                 ContentType=content_type,
             )
 
@@ -165,7 +180,7 @@ class S3AttachmentStore:
         self,
         key: str,
         content_type: str,
-        chunks: AsyncIterator[bytes],
+        chunks: StorableStream,
         *,
         max_bytes: int,
     ) -> int:
@@ -178,6 +193,7 @@ class S3AttachmentStore:
         Returns the total bytes written."""
         import asyncio
 
+        ensure_storable_stream(chunks)
         # S3 requires every part except the last to be >= 5 MiB.
         min_part = 5 * 1024 * 1024
         client = self._client()

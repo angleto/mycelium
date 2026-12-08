@@ -26,6 +26,7 @@ import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
 
+import _image_fixtures as fx
 import pytest
 from _fake_attachment_store import FakeAttachmentStore
 from sqlalchemy import select, text
@@ -217,3 +218,45 @@ async def test_dry_run_mutates_nothing(_store: FakeAttachmentStore) -> None:
     assert stats.errors == 0
     assert await _stored_key(seed) == seed.key
     assert _store.objects == before
+
+
+async def _plant_legacy_object(seed: _Seed, store: FakeAttachmentStore, data: bytes) -> None:
+    """Put back, under the flat legacy key, bytes as they were stored before
+    images lost their metadata: written into the fake's dict directly,
+    because no store accepts them any more."""
+    async with tenant_session(str(seed.org), str(seed.user)) as s:
+        await s.execute(
+            text("UPDATE attachments SET storage_key = :k, size_bytes = :n WHERE id = :i"),
+            {"k": str(seed.att), "n": len(data), "i": seed.att},
+        )
+    store.objects.pop(seed.key)
+    store.objects[str(seed.att)] = (data, "application/octet-stream")
+
+
+async def test_a_legacy_photo_is_cleaned_when_it_moves(_store: FakeAttachmentStore) -> None:
+    photo = fx.jpeg_with_everything(orientation=1)
+    seed = await _seed(_store)
+    await _plant_legacy_object(seed, _store, photo)
+
+    stats = await rekey_attachments(_store, org_ids=[seed.org])
+
+    assert stats.rekeyed == 1
+    stored = await _store.get(seed.key)
+    assert fx.SENTINEL not in stored
+    async with tenant_session(str(seed.org), str(seed.user)) as s:
+        row = (await s.execute(select(Attachment).where(Attachment.id == seed.att))).scalar_one()
+    assert (row.size_bytes, row.mime_type) == (len(stored), "image/jpeg")
+
+
+async def test_a_legacy_image_that_cannot_be_cleaned_stays_on_its_key(
+    _store: FakeAttachmentStore,
+) -> None:
+    heic = b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic" + b"\x00" * 64
+    seed = await _seed(_store)
+    await _plant_legacy_object(seed, _store, heic)
+
+    stats = await rekey_attachments(_store, org_ids=[seed.org])
+
+    assert (stats.rekeyed, stats.skipped_unclean_image, stats.errors) == (0, 1, 0)
+    assert await _stored_key(seed) == str(seed.att)
+    assert await _store.get(str(seed.att)) == heic

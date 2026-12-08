@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import uuid
 
-from sqlalchemy import CheckConstraint, ForeignKey, Integer, LargeBinary, String
+from sqlalchemy import CheckConstraint, ForeignKey, Integer, String
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -32,6 +32,7 @@ from mycelium_core.models.base import (
     TimestampMixin,
     UUIDPKMixin,
 )
+from mycelium_core.storable import StorableBinary
 
 
 class Attachment(UUIDPKMixin, OrgScopedMixin, TimestampMixin, Base):
@@ -65,7 +66,8 @@ class Attachment(UUIDPKMixin, OrgScopedMixin, TimestampMixin, Base):
     # bytes are in the object store and ``storage_key`` locates them.
     # NOT loaded by the metadata list query (deferred at the query
     # level, not here, so a single mapping serves both list and read).
-    data: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    # Written only as ``StorableBytes`` (an image without its metadata).
+    data: Mapped[bytes | None] = mapped_column(StorableBinary, nullable=True)
     # Object-store key when the bytes are off-DB (``s3`` backend); NULL
     # for legacy / ``pg``-backend rows. Internal: never serialised to
     # the client (not a field of AttachmentOut).

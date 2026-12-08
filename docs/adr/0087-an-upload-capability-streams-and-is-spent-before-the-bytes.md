@@ -111,3 +111,8 @@ an upload declared over the streaming cap with `Content-Length` usually
 receives nginx's 502 instead of the backend's `ATTACHMENT_TOO_LARGE`,
 because the backend closes the connection while nginx is still sending
 (task e4b1371b).
+
+**Amendment 2026-12-08 (task 18ed24d1, [ADR-0111](0111-an-image-is-stored-without-its-metadata.md)).**
+A streamed body whose first bytes are an image is no longer streamed: it is
+read whole, up to `attachment_max_bytes_ceiling`, cleaned of its metadata and
+written as one part. Everything else streams as this record describes.

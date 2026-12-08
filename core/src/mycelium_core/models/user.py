@@ -11,11 +11,12 @@ from __future__ import annotations
 
 import datetime
 
-from sqlalchemy import DateTime, LargeBinary, SmallInteger, String, Text, text
+from sqlalchemy import DateTime, SmallInteger, String, Text, text
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column
 
 from mycelium_core.models.base import Base, TimestampMixin, UUIDPKMixin
+from mycelium_core.storable import StorableBinary
 
 
 class User(UUIDPKMixin, TimestampMixin, Base):
@@ -76,7 +77,8 @@ class User(UUIDPKMixin, TimestampMixin, Base):
     # endpoint loads them with an explicit undeferred select. ``avatar_seed``
     # + the two colors reproduce the styling deterministically;
     # ``avatar_updated_at`` busts the cached <img>.
-    avatar_data: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True, deferred=True)
+    # Written only as ``StorableBytes`` (an image without its metadata).
+    avatar_data: Mapped[bytes | None] = mapped_column(StorableBinary, nullable=True, deferred=True)
     avatar_mime: Mapped[str | None] = mapped_column(String(64), nullable=True)
     avatar_seed: Mapped[str | None] = mapped_column(String(64), nullable=True)
     avatar_bg: Mapped[str | None] = mapped_column(String(9), nullable=True)

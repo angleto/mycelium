@@ -13,6 +13,13 @@ OPTIONAL ``python-magic`` sniff refines it ONLY if the library is
 importable (same lesson as the embedder: never hard-require an optional
 dependency, fall back to the client mime + an extension allowlist when
 libmagic is unavailable). All mutations are audited.
+
+An image loses its metadata (EXIF, GPS, XMP, IPTC, comments, embedded
+thumbnails) before it is stored, on the buffered and on the streaming path:
+the stores and the ``data`` column accept only ``StorableBytes`` /
+``StorableStream`` (``mycelium_core.storable``), and the size recorded is
+the size of what was stored. An image is recognised by its content, so its
+stored type is the one its content has, whatever the client declared.
 """
 
 from __future__ import annotations
@@ -48,7 +55,9 @@ from mycelium_core.models.tag import Tag, TagKind
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_tag import TaskTag
 from mycelium_core.services import audit
+from mycelium_core.services.image_validation import refusal_error, storable_or_refuse
 from mycelium_core.services.rbac import require_role
+from mycelium_core.storable import ImageRefused, storable_stream
 
 # Fallback when no content-type is supplied and the sniff is
 # unavailable: the generic binary type (RFC 2046).
@@ -184,29 +193,6 @@ _MIME_RE = re.compile(r"[a-z0-9][a-z0-9!#$&^_.+-]{0,126}/[a-z0-9][a-z0-9!#$&^_.+
 # How much of a streamed body is read ahead to sniff its type: libmagic
 # decides on the first few KB for the formats it knows.
 _SNIFF_BYTES = 8192
-
-
-async def _peek(chunks: AsyncIterator[bytes], n: int) -> tuple[bytes, AsyncIterator[bytes]]:
-    """Read at least ``n`` bytes of a stream (or all of it, if shorter) and
-    return them with a stream that yields everything from the start."""
-    it = chunks.__aiter__()
-    taken: list[bytes] = []
-    size = 0
-    while size < n:
-        try:
-            chunk = await it.__anext__()
-        except StopAsyncIteration:
-            break
-        taken.append(chunk)
-        size += len(chunk)
-
-    async def replay() -> AsyncIterator[bytes]:
-        for chunk in taken:
-            yield chunk
-        async for chunk in it:
-            yield chunk
-
-    return b"".join(taken), replay()
 
 
 def _resolve_mime(*, filename: str, client_mime: str | None, data: bytes) -> str:
@@ -386,7 +372,10 @@ async def add_attachment(
     if len(data) > max_bytes:
         raise DomainError(MessageCode.ATTACHMENT_TOO_LARGE)
     safe_name = _sanitize_filename(filename)
-    resolved_mime = _resolve_mime(filename=safe_name, client_mime=mime_type, data=data)
+    blob = await storable_or_refuse(data)
+    resolved_mime = blob.image_mime or _resolve_mime(
+        filename=safe_name, client_mime=mime_type, data=blob
+    )
     store = get_attachment_store(get_settings())
     is_pg = isinstance(store, PgAttachmentStore)
     att = Attachment(
@@ -395,11 +384,11 @@ async def add_attachment(
         task_id=task_id,
         filename=safe_name,
         mime_type=resolved_mime,
-        size_bytes=len(data),
+        size_bytes=len(blob),
         # pg backend: bytes in the row, exactly as before this seam.
         # s3 backend: data stays NULL; storage_key is set after flush
         # (the key is the attachment id, only known once generated).
-        data=data if is_pg else None,
+        data=blob if is_pg else None,
         uploaded_by=actor_id,
     )
     session.add(att)
@@ -423,7 +412,7 @@ async def add_attachment(
             attachment_id=att.id,
             filename=safe_name,
         )
-        await store.put(key, data, resolved_mime)
+        await store.put(key, blob, resolved_mime)
         att.storage_key = key
         await session.flush()
     await audit.log(
@@ -470,11 +459,24 @@ async def stream_attachment(
     if store is None:
         raise DomainError(MessageCode.ATTACHMENT_STREAM_UNSUPPORTED)
     safe_name = _sanitize_filename(filename)
+    # An image is read whole here and cleaned of its metadata, bounded by the
+    # buffered ceiling because it is held in memory; anything else streams.
+    cfg = get_settings()
+    try:
+        stream = await storable_stream(
+            chunks,
+            max_image_bytes=cfg.attachment_max_bytes_ceiling,
+            max_pixels=cfg.attachment_image_max_pixels,
+            head_bytes=_SNIFF_BYTES,
+        )
+    except ImageRefused as exc:
+        raise refusal_error(exc) from exc
     # The same type policy as the buffered path, sniffing the head of the
     # stream: everything that can make the row unwritable is settled here,
     # before a byte reaches the store.
-    head, chunks = await _peek(chunks, _SNIFF_BYTES)
-    resolved_mime = _resolve_mime(filename=safe_name, client_mime=mime_type, data=head)
+    resolved_mime = stream.image_mime or _resolve_mime(
+        filename=safe_name, client_mime=mime_type, data=stream.head
+    )
     attachment_id = uuid.uuid4()
     client_tag_id = await _resolve_client_tag_id(session, task_id=task_id, note_id=note_id)
     parent_kind = "tasks" if task_id is not None else "notes"
@@ -491,8 +493,8 @@ async def stream_attachment(
         size = await store.stream_put(
             key,
             resolved_mime,
-            chunks,
-            max_bytes=get_settings().attachment_stream_max_bytes,
+            stream,
+            max_bytes=cfg.attachment_stream_max_bytes,
         )
     except AttachmentStreamTooLarge as exc:
         raise DomainError(MessageCode.ATTACHMENT_TOO_LARGE) from exc

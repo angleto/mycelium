@@ -27,6 +27,7 @@ from mycelium_core.services.image_validation import (
     IMAGE_MAX_BYTES,
     IMAGE_MIMES,
     image_is_decodable,
+    storable_or_refuse,
 )
 from mycelium_core.timewindow import resolve_tz
 
@@ -139,11 +140,14 @@ async def set_user_avatar(
         raise DomainError(MessageCode.DOMAIN_ERROR, detail="empty avatar")
     if len(data) > IMAGE_MAX_BYTES:
         raise DomainError(MessageCode.DOMAIN_ERROR, detail="avatar too large")
-    if not image_is_decodable(data):
+    # The metadata go before anything else reads the bytes; the stored type
+    # is the one the content has, which must still be on the allowlist.
+    blob = await storable_or_refuse(data)
+    if blob.image_mime not in IMAGE_MIMES or not image_is_decodable(blob):
         raise DomainError(MessageCode.DOMAIN_ERROR, detail="avatar not a decodable image")
     user = (await session.execute(select(User).where(User.id == user_id))).scalar_one()
-    user.avatar_data = data
-    user.avatar_mime = mime
+    user.avatar_data = blob
+    user.avatar_mime = blob.image_mime
     user.avatar_seed = seed[:64] if seed else None
     user.avatar_bg = bg[:9] if bg else None
     user.avatar_net = net[:9] if net else None

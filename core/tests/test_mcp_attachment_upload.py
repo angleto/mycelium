@@ -82,9 +82,13 @@ async def test_upload_attachment_image_markdown_ref_is_embed() -> None:
         n = await notes_svc.create_note(
             s, org_id=org, actor_id=user, kind=NoteKind.text, title="Img host"
         )
-    # 1x1 transparent PNG.
+    # 1x1 transparent PNG. The widely copied base64 of this pixel declares
+    # its IDAT 11 bytes long while it is 13 (the CRC matches 13); Pillow
+    # stops reading once zlib ends and never sees it, libpng rejects it, and
+    # since images are walked chunk by chunk before they are stored it is
+    # refused as unreadable. This is the same pixel with the length right.
     png = base64.b64decode(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk"
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAADUlEQVR42mNk"
         "+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
     )
     out = await mcp_server.upload_attachment(
