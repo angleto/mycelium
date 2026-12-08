@@ -710,7 +710,7 @@ export const en = {
   },
   taskMove: {
     evidenceFor: 'What closing as {{state}} asks for',
-    duplicateHint: 'Pick the task this one duplicates: it is where the work lives, so it is an open task, not itself closed as a duplicate or as not to be done.',
+    duplicateHint: 'Pick the task this one duplicates: it is where the work lives, so it is an open task, not archived, not itself closed as a duplicate or as not to be done.',
     duplicateSearch: 'Find the original task',
     closeAsDuplicate: 'Close as {{state}} of this task',
     closeCiting: 'Close as {{state}} citing this decision',
@@ -719,6 +719,7 @@ export const en = {
     bulkMixed: 'No state is reachable from where every selected task is.',
     bulkDuplicate: '{{state}} names the original of each task: move them one at a time.',
     bulkRefused: '{{title}}: {{reason}}',
+    unreached: 'The move did not reach the server, or its answer did not come back: the task shows the state it is in.',
   },
   verifierPicker: {
     label: 'Verifier',

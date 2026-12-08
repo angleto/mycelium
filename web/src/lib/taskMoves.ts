@@ -158,6 +158,32 @@ export function moveRefusal(error: unknown, status: number): string {
   return errMessage(error)
 }
 
+/** How a move ended: recorded, or refused with the reason a person reads.
+ *  ``error`` is the server's answer when there was one, for a caller that
+ *  needs a parameter of it (the task a refused act is about). */
+export type MoveOutcome = { ok: true } | { ok: false; refusal: string; error?: unknown }
+
+/** Send one move and say how it ended, whatever happens to the request.
+ *  A request that throws (the network is down, the connection drops before
+ *  the answer, openapi-fetch rethrows) is a refusal like a 4xx one, worded
+ *  as the move not having reached the server: it may have reached it and
+ *  lost its answer, which is why every caller rereads the task after. This
+ *  is the one place a move's request is awaited, so a control, the board's
+ *  drop and the selection's loop cannot be left waiting on a request that
+ *  never answers in words (verification of task 774fed68). Not a retry: a
+ *  move that may have been recorded is not sent twice. */
+export async function sendMove(
+  request: () => Promise<{ error?: unknown; status: number }>,
+): Promise<MoveOutcome> {
+  try {
+    const { error, status } = await request()
+    if (error) return { ok: false, refusal: moveRefusal(error, status), error }
+    return { ok: true }
+  } catch {
+    return { ok: false, refusal: i18n.t('taskMove.unreached') }
+  }
+}
+
 /** One controller for every task a view can move. The state of each move
  *  lives here, keyed by task, so the select, the board's drop and the
  *  selection all report a refusal at the task it is about. ``onMoved``
@@ -179,25 +205,40 @@ export function useTaskMoves(
     })
   }, [])
 
-  const submit = useCallback(
-    async (task: MovableTask, toId: string, evidence: Evidence): Promise<boolean> => {
+  // The one point that ends a move, whatever its outcome: the pending
+  // target and the busy flag are dropped in ``finally``, so the select goes
+  // back to the state the task is in (it is controlled by the task) and is
+  // enabled again even if the request never answered; a refusal of either
+  // kind is written beside the control, and the view rereads the task.
+  const settle = useCallback(
+    async (
+      task: MovableTask,
+      toId: string,
+      request: () => Promise<{ error?: unknown; status: number }>,
+    ): Promise<boolean> => {
       put(task.id, { pending: graph.stateById.get(toId), busy: true })
-      const { error, response } = await api.POST('/tasks/{task_id}/state', {
-        params: { header: workspaceHeader(), path: { task_id: task.id } },
-        body: { expected_version: task.version, state_id: toId, ...evidence },
-      })
-      if (error) {
-        // The control goes back to the state the task is in: the pending
-        // target is dropped, and the select is controlled by the task.
-        put(task.id, { error: moveRefusal(error, response.status) })
-        await onMoved(task.id)
-        return false
+      let outcome: MoveOutcome = { ok: false, refusal: i18n.t('taskMove.unreached') }
+      try {
+        outcome = await sendMove(request)
+      } finally {
+        put(task.id, outcome.ok ? null : { error: outcome.refusal })
       }
-      put(task.id, null)
       await onMoved(task.id)
-      return true
+      return outcome.ok
     },
     [graph, onMoved, put],
+  )
+
+  const submit = useCallback(
+    (task: MovableTask, toId: string, evidence: Evidence): Promise<boolean> =>
+      settle(task, toId, async () => {
+        const { error, response } = await api.POST('/tasks/{task_id}/state', {
+          params: { header: workspaceHeader(), path: { task_id: task.id } },
+          body: { expected_version: task.version, state_id: toId, ...evidence },
+        })
+        return { error, status: response.status }
+      }),
+    [settle],
   )
 
   const choose = useCallback(
@@ -216,25 +257,17 @@ export function useTaskMoves(
     [graph, put, submit],
   )
 
+  // One request: the server records the decision and the close together or
+  // neither, so a refused close leaves no decision.
   const decideAndClose = useCallback(
-    async (task: MovableTask, toId: string, reason: string): Promise<boolean> => {
-      put(task.id, { pending: graph.stateById.get(toId), busy: true })
-      // One request: the server records the decision and the close
-      // together or neither, so a refused close leaves no decision.
-      const { error, status } = await decideAndCloseOnServer(
-        [{ task_id: task.id, expected_version: task.version, state_id: toId }],
-        reason,
-      )
-      if (error) {
-        put(task.id, { error: moveRefusal(error, status) })
-        await onMoved(task.id)
-        return false
-      }
-      put(task.id, null)
-      await onMoved(task.id)
-      return true
-    },
-    [graph, onMoved, put],
+    (task: MovableTask, toId: string, reason: string): Promise<boolean> =>
+      settle(task, toId, () =>
+        decideAndCloseOnServer(
+          [{ task_id: task.id, expected_version: task.version, state_id: toId }],
+          reason,
+        ),
+      ),
+    [settle],
   )
 
   const get = useCallback((taskId: string) => moves.get(taskId) ?? {}, [moves])

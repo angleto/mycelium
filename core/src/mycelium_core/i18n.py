@@ -1012,8 +1012,9 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.TASK_CLOSE_EVIDENCE_INVALID: (
             "The move from {from_state} to {to_state} names what could not be verified "
             "({reason}). A duplicate is "
-            "another live task of this workspace, not itself closed as anything but "
-            "done; a decision is one a person recorded in this workspace (task_decide), "
+            "another live task of this workspace, not archived, not itself closed as "
+            "anything but done; a decision is one a person recorded in this workspace "
+            "(task_decide), "
             "of the kind the state asks, not revoked, listing this task in the round it "
             "is in now (a reopen ends what an earlier decision covers); and each is named "
             "only where the state asks for it"
@@ -1389,7 +1390,8 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.TASK_CLOSE_EVIDENCE_INVALID: (
             "La mossa da {from_state} a {to_state} nomina qualcosa che non si è potuto "
             "verificare ({reason}). Un duplicato è un altro task vivo di questo workspace, "
-            "non chiuso a sua volta se non come fatto; una decisione è una che una persona "
+            "non archiviato, non chiuso a sua volta se non come fatto; una decisione è una "
+            "che una persona "
             "ha registrato in questo workspace (task_decide), del tipo che lo stato chiede, "
             "non revocata, che elenca questo task nel giro di lavoro in cui è ora (una "
             "riapertura chiude ciò che una decisione precedente copriva); e ciascuna si "

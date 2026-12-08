@@ -709,7 +709,7 @@ export const it: Catalog = {
   },
   taskMove: {
     evidenceFor: 'Cosa chiede la chiusura come {{state}}',
-    duplicateHint: 'Scegli il task di cui questo è un duplicato: è lì che vive il lavoro, quindi è un task aperto, non chiuso a sua volta come duplicato o come da non fare.',
+    duplicateHint: 'Scegli il task di cui questo è un duplicato: è lì che vive il lavoro, quindi è un task aperto, non archiviato, non chiuso a sua volta come duplicato o come da non fare.',
     duplicateSearch: 'Cerca il task originale',
     closeAsDuplicate: 'Chiudi come {{state}} di questo task',
     closeCiting: 'Chiudi come {{state}} citando questa decisione',
@@ -718,6 +718,7 @@ export const it: Catalog = {
     bulkMixed: 'Nessuno stato è raggiungibile da dove sono tutti i task selezionati.',
     bulkDuplicate: '{{state}} nomina l\'originale di ciascun task: spostali uno alla volta.',
     bulkRefused: '{{title}}: {{reason}}',
+    unreached: 'La mossa non ha raggiunto il server, o la sua risposta non è tornata: il task mostra lo stato in cui è.',
   },
   verifierPicker: {
     label: 'Verificatore',
