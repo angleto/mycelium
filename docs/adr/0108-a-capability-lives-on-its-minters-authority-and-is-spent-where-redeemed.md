@@ -101,11 +101,31 @@ streaming route (ADR-0087) and the text downloads checked the answer.
    flight finish first: the mint judges what it committed. The refusal is
    401 `auth.token_invalid`, the answer the minting credential gets at its
    next authentication.
-8. **Refused as invalid.** A grant whose authority lapsed does not
+8. **The database says who minted and when.** The same trigger writes
+   `created_at`, `minted_by_agent` and the minting token's id from the
+   actor the session published (on REST and MCP, the presenting agent
+   token), overwriting the statement: they are the terms the rule
+   compares, and the statement must not choose them. The application used
+   to resolve the minter itself, with a lookup under row-level security
+   that could not see an account-wide credential acting outside its home
+   workspace, nor one deleted after its bearer authenticated: both grants
+   were written as the person's and outlived the assistant (verification
+   of 2026-12-08). A session whose actor subject is no agent token (a
+   credential deleted since it authenticated, or a capability being
+   redeemed) is refused: a dead minter is not a person, and a capability
+   delegates one action, never the power to delegate. A minter the
+   statement names is kept only where it narrows the grant. A trigger
+   before every update keeps what a grant is (person, workspace, action,
+   resource, hash, mint instant, minter) and lets what it undergoes only
+   narrow it: an expiry brought forward, a spend, a revocation, none of
+   them undone; a write to anything else is ignored, as a direct write to
+   `authority_since` is. The minter's id may only be emptied, by its
+   token's deletion.
+9. **Refused as invalid.** A grant whose authority lapsed does not
    authenticate: 401 `capability_token.invalid`, the answer its minter's
    own bearer gets, where a revoked minter used to be refused by the route
    gate with 403.
-9. **Spent by the redemption, before the work, in its transaction.** The
+10. **Spent by the redemption, before the work, in its transaction.** The
    dependency that authenticates a single-use capability spends it
    (`capability_tokens.spend`) in the session the route then works in, so
    the spend and the effect commit together or not at all: an error
@@ -113,7 +133,7 @@ streaming route (ADR-0087) and the text downloads checked the answer.
    the row is written) rolls the spend back and the retry finds the token
    valid. No route spends anything, so no route can forget to, or ignore
    that it failed.
-10. **A spend that spends nothing raises.** `spend` returns nothing; it
+11. **A spend that spends nothing raises.** `spend` returns nothing; it
    raises `capability_token.invalid`. The database decides: one UPDATE
    conditioned on `capability_usable` of the row, RETURNING the row it
    spent. A row another transaction holds is skipped rather than waited on,
@@ -177,11 +197,15 @@ streaming route (ADR-0087) and the text downloads checked the answer.
   until its transaction commits: an update of those rows (a deactivation, a
   role change, the token's `last_used_at`, written at most once a minute)
   waits for the transaction that minted, which on MCP is the tool call's.
-- The trigger only refuses a mint; it does not decide what the mint grants.
-  Whoever runs SQL as the application's role can still clear `consumed_at`,
-  or mint for a live authority a capability no route would have minted, so
-  this holds against every path of the server and not against such a
-  caller.
+- The triggers decide who minted a grant, when, and that it only narrows
+  afterwards; they do not decide what a mint grants. Whoever runs SQL as
+  the application's role can still mint, for a live authority, a capability
+  no route would have minted, or publish another actor in its session
+  before minting, so this holds against every path of the server and not
+  against such a caller.
+- An agent token's expiry pushed out after it passed is read on the wall
+  clock, so an expiry that passes inside the extending transaction counts
+  as a lapse. Every other instant is the start of a transaction, as above.
 - A grant minted before migration 0067 by an agent token deleted before it,
   whose mint record in the audit log does not name that token as its actor
   subject, is read as a person's grant. It lives at most an hour after the

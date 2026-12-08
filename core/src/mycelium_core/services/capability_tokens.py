@@ -1,12 +1,12 @@
-"""Capability-token service: mint / authenticate / consume.
+"""Capability-token service: mint / authenticate / spend / revoke.
 
 See ``models/capability_token.py`` and migration 0038. A capability
 token is an ephemeral, single-use, resource-scoped bearer credential:
 unlike an :class:`~mycelium_core.models.agent_token.AgentToken` it grants
-exactly one ``action`` on one resource and is consumed on first
-successful use. Minted by an already-authenticated principal (a member
-of the org); the raw value is returned once and only its SHA-256 digest
-is stored.
+exactly one ``action`` on one resource, and a single-use one is spent by
+its redemption, in the transaction of the work it guards. Minted by an
+already-authenticated principal (a member of the org); the raw value is
+returned once and only its SHA-256 digest is stored.
 
 Raw format: ``mycelium_cap_<43 url-safe chars>`` -- a discriminator prefix
 the verifier branches on (so a capability token never reaches the JWT /
@@ -21,13 +21,12 @@ import secrets
 import uuid
 from dataclasses import dataclass
 
-from sqlalchemy import select, text
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.db import admin_session, deadline
 from mycelium_core.errors import AuthError
 from mycelium_core.i18n import MessageCode
-from mycelium_core.models.agent_token import AgentToken
 from mycelium_core.models.capability_token import CapabilityToken
 from mycelium_core.models.membership import Role
 from mycelium_core.services import audit
@@ -226,11 +225,13 @@ async def mint(
     raw = _generate_raw()
     # On the database's clock, because the database is what compares it.
     expires_at = await deadline(session, datetime.timedelta(seconds=ttl_seconds))
-    # Which CREDENTIAL is minting, read from the session rather than passed
-    # by the caller: every mint site already runs inside the tenant session
-    # that published it, so there is nothing to thread through eleven call
-    # sites and nothing a call site can forget to pass.
-    minted_by = await _session_agent_token_id(session)
+    # Which CREDENTIAL is minting, and when, are not set here: the database
+    # writes both (``capability_tokens_born_usable``, migration 0067) from
+    # the actor the session published, because they are the terms the
+    # liveness rule compares and the statement that inserts must not choose
+    # them. A lookup here, under the session's row-level security, could not
+    # see an account-wide credential acting outside its home workspace and
+    # wrote its grant as the person's.
     row = CapabilityToken(
         org_id=org_id,
         user_id=actor_id,
@@ -240,8 +241,6 @@ async def mint(
         resource_kind=resource_kind,
         resource_id=resource_id,
         expires_at=expires_at,
-        minted_by_agent_token_id=minted_by,
-        minted_by_agent=minted_by is not None,
     )
     session.add(row)
     await session.flush()
@@ -255,29 +254,6 @@ async def mint(
         diff={"action": action, "resource_kind": resource_kind, "resource_id": str(resource_id)},
     )
     return MintResult(token_id=row.id, raw=raw, expires_at=expires_at)
-
-
-async def _session_agent_token_id(session: AsyncSession) -> uuid.UUID | None:
-    """The agent-token row id this session is acting under, or None.
-
-    ``app.current_actor_subject`` carries a capability-token id on the
-    redemption path and an ``agent_runs`` id inside the dispatch runtime,
-    so a value that resolves to no agent token means "not minted by an
-    agent credential" and is recorded as NULL. The join is what makes that
-    a fact rather than a guess.
-    """
-    raw = (
-        await session.execute(text("SELECT current_setting('app.current_actor_subject', true)"))
-    ).scalar()
-    if not raw:
-        return None
-    try:
-        candidate = uuid.UUID(str(raw))
-    except ValueError:
-        return None
-    return (
-        await session.execute(select(AgentToken.id).where(AgentToken.id == candidate))
-    ).scalar_one_or_none()
 
 
 async def authenticate(

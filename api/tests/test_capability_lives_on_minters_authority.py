@@ -591,3 +591,117 @@ async def test_a_mint_waits_for_a_reactivation_in_flight_and_lives_after_it() ->
     cap = await mint
     assert waited, "the mint did not wait for the reactivation in flight"
     assert await _usable(cap)
+
+
+# --- What a grant is does not change after the mint ---------------------------
+#
+# The verification of 2026-12-08 dated a grant in the future, cleared the flag
+# that says an agent minted it, and moved ``created_at`` forward, each by SQL
+# as the application role, and each grant outlived its assistant: the column
+# on the other side of the comparison ``authority_since`` is protected for was
+# not. Those three are its tests (``test_verify_capabilities_r2_attacks.py``);
+# these are the rest of what the update trigger keeps, and the session the
+# insert trigger reads its minter from.
+
+
+async def _authenticated(raw: str) -> cap_svc.AuthenticatedCapability:
+    princ = await cap_svc.authenticate(raw)
+    assert princ is not None
+    return princ
+
+
+async def test_a_spend_or_a_revocation_is_not_undone_by_a_write() -> None:
+    org, user, _human = await _workspace()
+    # The column names are two literals of this test, never input.
+    for column in ("consumed_at", "revoked_at"):
+        raw = await _grant(org, user, None)
+        princ = await _authenticated(raw)
+        await _sql(
+            org,
+            user,
+            f"UPDATE capability_tokens SET {column} = now() WHERE id = :i",  # noqa: S608
+            i=princ.token_id,
+        )
+        assert not await _usable(raw)
+        await _sql(
+            org,
+            user,
+            f"UPDATE capability_tokens SET {column} = NULL WHERE id = :i",  # noqa: S608
+            i=princ.token_id,
+        )
+        assert not await _usable(raw), f"clearing {column} brought the grant back"
+
+
+async def test_an_expiry_can_be_brought_forward_and_never_pushed_out() -> None:
+    org, user, _human = await _workspace()
+    raw = await _grant(org, user, None)
+    princ = await _authenticated(raw)
+    await _sql(
+        org,
+        user,
+        "UPDATE capability_tokens SET expires_at = now() + interval '30 days' WHERE id = :i",
+        i=princ.token_id,
+    )
+    async with tenant_session(str(org), str(user)) as s:
+        left = (
+            await s.execute(
+                text("SELECT expires_at - now() FROM capability_tokens WHERE id = :i"),
+                {"i": princ.token_id},
+            )
+        ).scalar_one()
+    assert left.total_seconds() <= cap_svc.MAX_TTL_SECONDS
+    await _sql(
+        org,
+        user,
+        "UPDATE capability_tokens SET expires_at = now() - interval '1 minute' WHERE id = :i",
+        i=princ.token_id,
+    )
+    assert not await _usable(raw)
+
+
+async def test_what_a_grant_names_does_not_change_after_the_mint() -> None:
+    org, user, _human = await _workspace()
+    resource = uuid.uuid4()
+    raw = await _grant(org, user, None, resource=resource)
+    princ = await _authenticated(raw)
+    await _sql(
+        org,
+        user,
+        "UPDATE capability_tokens SET resource_id = :r, action = :a WHERE id = :i",
+        r=uuid.uuid4(),
+        a=cap_svc.ACTION_NOTE_PART_BODY_WRITE,
+        i=princ.token_id,
+    )
+    after = await _authenticated(raw)
+    assert (after.resource_id, after.action) == (resource, cap_svc.ACTION_ATTACHMENT_READ)
+
+
+async def test_a_capability_being_redeemed_cannot_mint() -> None:
+    """The redemption publishes the capability's id as the actor subject. It
+    is no agent token, and it is not a person either: a capability delegates
+    one action, never the power to delegate."""
+    org, user, _human = await _workspace()
+    princ = await _authenticated(await _grant(org, user, None))
+    with pytest.raises(AuthError) as refused:
+        async with tenant_session(
+            str(org), str(user), actor_kind="mcp_token", actor_subject_id=str(princ.token_id)
+        ) as s:
+            await cap_svc.mint(
+                s,
+                org_id=org,
+                actor_id=user,
+                action=cap_svc.ACTION_ATTACHMENT_READ,
+                resource_kind=cap_svc.RESOURCE_NOTE,
+                resource_id=uuid.uuid4(),
+            )
+    assert refused.value.code == MessageCode.AUTH_TOKEN_INVALID
+
+
+async def test_a_persons_own_session_mints_a_persons_grant() -> None:
+    """The control: no agent credential in the session, none on the grant,
+    and the grant does not depend on any assistant."""
+    org, user, _human = await _workspace()
+    raw = await _grant(org, user, None)
+    princ = await _authenticated(raw)
+    assert not princ.minted_by_agent
+    assert princ.minter_scope is None
