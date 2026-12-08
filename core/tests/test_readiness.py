@@ -18,11 +18,17 @@ the loop's other tests.
 Observed failing, 2026-11-26, against the code before ``readiness`` existed:
 every test here except the finish-to-start one (whose rule is unchanged),
 and the dispatch test in ``test_dispatch_p5.py``.
+
+The last three tests are those of theory/Ready.sym: progress never holds a
+ready task back (``PROGRESS_KEEPS_READY``), a reopen or a restore holds it
+back again (``REOPEN_HOLDS_BACK``), and in an acyclic graph every open task
+waits on an open task nothing holds back (``PROGRESS``).
 """
 
 from __future__ import annotations
 
 import datetime as dt
+import random
 import uuid
 from collections.abc import Iterator
 
@@ -30,17 +36,19 @@ import pytest
 from _fake_embedder import FakeEmbedder
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.embedder import set_embedder_override
-from mycelium_core.errors import NotFoundError
+from mycelium_core.errors import DomainError, NotFoundError
 from mycelium_core.i18n import MessageCode
-from mycelium_core.models.dependency import DependencyType
+from mycelium_core.models.dependency import DependencyType, TaskDependency
 from mycelium_core.models.task import Task
-from mycelium_core.models.workflow import WorkflowState
+from mycelium_core.models.workflow import WorkflowState, WorkflowTransition
 from mycelium_core.services import agent_workers as workers_svc
 from mycelium_core.services import connections as conn_svc
 from mycelium_core.services import dependencies as dep_svc
+from mycelium_core.services import readiness
 from mycelium_core.services import task_leases as leases_svc
 from mycelium_core.services import tasks as tasks_svc
 from mycelium_core.services.auth import signup
@@ -210,3 +218,190 @@ async def test_the_connections_panel_says_which_dependency_still_holds() -> None
         await _move(s, org, user, pred, await _state(s, pred, initial=False, terminal=False))
         await _move(s, org, user, pred, await _state(s, pred, initial=False, terminal=True))
         assert await holding(succ) == [False]
+
+
+async def _reopened(s: AsyncSession, task_id: uuid.UUID) -> uuid.UUID:
+    """A state the default workflow leads to out of the task's terminal
+    state: a reopen."""
+    task = (await s.execute(select(Task).where(Task.id == task_id))).scalar_one()
+    return (
+        await s.execute(
+            select(WorkflowTransition.to_state_id)
+            .where(WorkflowTransition.from_state_id == task.state_id)
+            .limit(1)
+        )
+    ).scalar_one()
+
+
+async def _soft_delete(
+    s: AsyncSession, org: uuid.UUID, user: uuid.UUID, task_id: uuid.UUID
+) -> None:
+    task = await tasks_svc.get_task(s, org_id=org, task_id=task_id)
+    await tasks_svc.soft_delete_task(
+        s, org_id=org, actor_id=user, task_id=task_id, expected_version=task.version
+    )
+
+
+async def _restore(s: AsyncSession, org: uuid.UUID, user: uuid.UUID, task_id: uuid.UUID) -> None:
+    version = (await s.execute(select(Task.version).where(Task.id == task_id))).scalar_one()
+    await tasks_svc.restore_task(
+        s, org_id=org, actor_id=user, task_id=task_id, expected_version=version
+    )
+
+
+async def test_progress_of_a_predecessor_never_holds_a_ready_task_back() -> None:
+    """Ready.sym, ``PROGRESS_KEEPS_READY``: once a task is ready, starting,
+    closing or deleting a predecessor keeps it ready. Each step is applied to
+    a task that is already ready, through the services the code uses.
+
+    Observed failing on 2026-12-08 with SS holding back while the
+    predecessor is not finished (the started case)."""
+    org, user = await _workspace()
+    async with tenant_session(str(org), str(user)) as s:
+        pred, succ = await _pair(s, org, user, DependencyType.SS)
+        await _move(s, org, user, pred, await _state(s, pred, initial=False, terminal=False))
+        assert not await _blocked(s, org, succ), "started"
+        await _move(s, org, user, pred, await _state(s, pred, initial=False, terminal=True))
+        assert not await _blocked(s, org, succ), "started, then closed"
+        await _soft_delete(s, org, user, pred)
+        assert not await _blocked(s, org, succ), "closed, then deleted"
+
+        pred, succ = await _pair(s, org, user, DependencyType.FS)
+        await _move(s, org, user, pred, await _state(s, pred, initial=False, terminal=False))
+        await _move(s, org, user, pred, await _state(s, pred, initial=False, terminal=True))
+        assert not await _blocked(s, org, succ), "closed"
+        await _soft_delete(s, org, user, pred)
+        assert not await _blocked(s, org, succ), "closed, then deleted"
+
+
+async def test_a_reopened_or_restored_predecessor_holds_its_successor_back_again() -> None:
+    """Ready.sym, ``REOPEN_HOLDS_BACK``: a reopened predecessor, or a
+    restored one that is not finished, holds its FS successor back again,
+    whatever state the successor itself has reached.
+
+    Observed failing on 2026-12-08 with FS holding back only while the
+    predecessor is in the initial state: the reopen lands elsewhere."""
+    org, user = await _workspace()
+    async with tenant_session(str(org), str(user)) as s:
+        pred, succ = await _pair(s, org, user, DependencyType.FS)
+        await _move(s, org, user, pred, await _state(s, pred, initial=False, terminal=False))
+        await _move(s, org, user, pred, await _state(s, pred, initial=False, terminal=True))
+        await _move(s, org, user, succ, await _state(s, succ, initial=False, terminal=False))
+        assert not await _blocked(s, org, succ)
+        await _move(s, org, user, pred, await _reopened(s, pred))
+        assert await _blocked(s, org, succ), "reopened, with the successor already started"
+
+        pred, succ = await _pair(s, org, user, DependencyType.FS)
+        await _soft_delete(s, org, user, pred)
+        assert not await _blocked(s, org, succ), "a deleted predecessor holds nothing back"
+        await _restore(s, org, user, pred)
+        assert await _blocked(s, org, succ), "restored, not finished"
+
+
+async def _open_tasks(s: AsyncSession, org: uuid.UUID) -> set[uuid.UUID]:
+    rows = await s.execute(
+        select(Task.id)
+        .join(WorkflowState, WorkflowState.id == Task.state_id)
+        .where(Task.org_id == org, Task.deleted_at.is_(None), WorkflowState.is_terminal.is_(False))
+    )
+    return set(rows.scalars().all())
+
+
+async def _holding_edges(s: AsyncSession, org: uuid.UUID) -> set[tuple[uuid.UUID, uuid.UUID]]:
+    """The dependencies that hold their successor back, by the code's own
+    predicate (``readiness.holds_back``)."""
+    pred = aliased(Task)
+    pred_state = aliased(WorkflowState)
+    rows = await s.execute(
+        select(TaskDependency.predecessor_id, TaskDependency.successor_id)
+        .join(pred, pred.id == TaskDependency.predecessor_id)
+        .join(pred_state, pred_state.id == pred.state_id)
+        .where(
+            TaskDependency.org_id == org,
+            pred.deleted_at.is_(None),
+            readiness.holds_back(TaskDependency, pred, pred_state),
+        )
+    )
+    return set(rows.tuples().all())
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+async def test_every_open_task_waits_on_an_open_task_nothing_holds_back(seed: int) -> None:
+    """Ready.sym, ``PROGRESS``: in the acyclic graph the services allow,
+    every open task is either free or waits, through dependencies that hold
+    it back, on an open task that nothing holds back. A random graph of FS
+    and SS dependencies (every pair tried in both directions, so the cycle
+    check refuses some) over tasks in random states, deleted ones included,
+    and a ring of three open tasks whose closing edge must be refused.
+
+    Observed on 2026-12-08 with the walk check in ``add_dependency``
+    removed: the random graph alone still passed for every seed, because
+    the cycles it closed always had a free predecessor somewhere; with the
+    ring the test fails for every seed."""
+    rng = random.Random(seed)  # noqa: S311 -- a seeded sequence of operations, not a secret
+    org, user = await _workspace()
+    async with tenant_session(str(org), str(user)) as s:
+        ids = [
+            (await tasks_svc.create_task(s, org_id=org, actor_id=user, title=f"t{i}")).id
+            for i in range(8)
+        ]
+        for _ in range(24):
+            p, q = rng.sample(ids, 2)
+            try:
+                await dep_svc.add_dependency(
+                    s,
+                    org_id=org,
+                    actor_id=user,
+                    predecessor_id=p,
+                    successor_id=q,
+                    type=rng.choice([DependencyType.FS, DependencyType.SS]),
+                )
+            except DomainError:
+                pass  # a cycle refused, or the pair already linked
+        # A ring of three open tasks, tried edge by edge: the last edge is
+        # the one the cycle check must refuse. Random pairs alone rarely
+        # close a cycle whose every task lacks a free predecessor elsewhere.
+        ring = [
+            (await tasks_svc.create_task(s, org_id=org, actor_id=user, title=f"r{i}")).id
+            for i in range(3)
+        ]
+        for i in range(3):
+            try:
+                await dep_svc.add_dependency(
+                    s,
+                    org_id=org,
+                    actor_id=user,
+                    predecessor_id=ring[i],
+                    successor_id=ring[(i + 1) % 3],
+                    type=DependencyType.FS,
+                )
+            except DomainError as exc:
+                assert exc.code == MessageCode.DEPENDENCY_CYCLE
+        for t in ids:
+            roll = rng.random()
+            if roll < 0.3:
+                await _move(s, org, user, t, await _state(s, t, initial=False, terminal=False))
+            elif roll < 0.45:
+                await _move(s, org, user, t, await _state(s, t, initial=False, terminal=False))
+                await _move(s, org, user, t, await _state(s, t, initial=False, terminal=True))
+            elif roll < 0.5:
+                await _soft_delete(s, org, user, t)
+
+        open_ = await _open_tasks(s, org)
+        holding = await _holding_edges(s, org)
+        held = {q for _p, q in holding}
+        assert held & open_ == await dep_svc.blocked_task_ids(s, org_id=org, node_ids=open_)
+        waits_on: dict[uuid.UUID, set[uuid.UUID]] = {}
+        for p, q in holding:
+            waits_on.setdefault(q, set()).add(p)
+        assert open_ & held, "the graph held nothing back: the walk below would check nothing"
+        for t in open_ & held:
+            seen, frontier, free = {t}, [t], False
+            while frontier and not free:
+                v = frontier.pop()
+                for p in waits_on.get(v, set()) - seen:
+                    if p not in held:
+                        free = True
+                    seen.add(p)
+                    frontier.append(p)
+            assert free, f"{t} waits on nothing that can start"

@@ -54,7 +54,7 @@ Invariant: the state of a task belongs to the workflow of its project.
 | operation | code (2.6) | the invariant |
 |---|---|---|
 | create | `services/tasks.py:282-283`, `:374` | holds (`CREATE_OK`) |
-| set the state | `services/tasks.py:1392-1397` | kept (`SETSTATE_KEEPS`) |
+| set the state | `services/tasks.py:1517-1522` | kept (`SETSTATE_KEEPS`) |
 | move to another project, before task e052b320 | `services/tag_assignment.py`, `move_to_project` | **broken** (`MOVE_BREAKS`) |
 | give the project another workflow, before task e052b320 | `services/workflow.py`, `set_project_workflow` | **broken** (`SETPWF_BREAKS`) |
 | both, and a new default workflow, since task e052b320 | `services/tag_assignment.py:270`, `services/workflow.py:386`, `:603` | kept (`FSTEP_KEEPS`) |
