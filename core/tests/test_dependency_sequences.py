@@ -146,7 +146,11 @@ async def test_any_sequence_of_additions_and_removals_stays_acyclic(seed: int) -
         for step in range(60):
             edges = await _edges(s)
             if edges and rng.random() < 0.3:
-                dep_id = edges[rng.choice(sorted(edges))]
+                # Ordered by the tasks' order of creation: the ids are random,
+                # and sorting them would make the seed choose differently on
+                # every run.
+                pick = rng.choice(sorted(edges, key=lambda e: (ids.index(e[0]), ids.index(e[1]))))
+                dep_id = edges[pick]
                 await dep_svc.remove_dependency(s, org_id=org, actor_id=user, dependency_id=dep_id)
             else:
                 p, q = rng.sample(ids, 2)

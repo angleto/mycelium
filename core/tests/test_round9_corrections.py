@@ -55,7 +55,11 @@ async def _revoke(o: _Org, who: dict[str, str], decision: uuid.UUID) -> None:
 async def test_a_revoked_decision_closes_nothing(_embedder: None) -> None:
     """The property of the first round's attack, stated again: a decision
     the person withdrew does not let a model close the task. Revoked once,
-    not twice; the database dates the revocation and names the person."""
+    not twice; the database dates the revocation and names the person.
+
+    theory/Close.sym, ``REVOKED_CLOSES_NOTHING``: observed failing on 2026-12-08 with
+    check_for_close not reading the revocation.
+    """
     o = await _org()
     task_id = await o.task()
     decision = await _decide(o, PERSON, [task_id])
@@ -84,7 +88,12 @@ async def test_a_decision_of_an_earlier_round_closes_nothing(_embedder: None) ->
     """The ninth verification's attack, at the service: the person decides
     the task is not to be done, then reopens it and asks for the work again.
     The decision is about the round it was taken in; in the new one it
-    closes nothing. A decision taken in the new round does."""
+    closes nothing. A decision taken in the new round does.
+
+    theory/Close.sym, ``WONTFIX_ONLY_ON_A_LIVE_DECISION_OF_THIS_ROUND`` and
+    ``REOPEN_RETIRES_THE_DECISIONS``: observed failing on 2026-12-08 with check_for_close not
+    comparing the rounds.
+    """
     o = await _org()
     task_id = await o.task()
     old = await _decide(o, PERSON, [task_id])

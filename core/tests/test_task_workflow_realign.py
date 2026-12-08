@@ -404,9 +404,12 @@ async def _next_states(ws: _Ws, task_id: uuid.UUID) -> list[uuid.UUID]:
         return list(
             (
                 await s.execute(
-                    select(WorkflowTransition.to_state_id).where(
-                        WorkflowTransition.from_state_id == task.state_id
-                    )
+                    # Ordered, so that the seed chooses the same state on
+                    # every run.
+                    select(WorkflowTransition.to_state_id)
+                    .join(WorkflowState, WorkflowState.id == WorkflowTransition.to_state_id)
+                    .where(WorkflowTransition.from_state_id == task.state_id)
+                    .order_by(WorkflowState.ord, WorkflowState.name)
                 )
             )
             .scalars()
