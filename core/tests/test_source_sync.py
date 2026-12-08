@@ -18,12 +18,14 @@ import uuid
 import httpx
 import pytest
 from _fake_attachment_store import FakeAttachmentStore
+from _fake_embedder import FakeEmbedder
 from _fake_mcp_auth_server import EVIL_HOST, SERVER_URL
 from _fake_mcp_source_server import S3_HOST, FakeMcpSourceServer, FakeRecording
 from sqlalchemy import func, select, text, update
 
 from mycelium_core.attachment_store import set_attachment_store_override
 from mycelium_core.db import admin_session, tenant_session
+from mycelium_core.embedder import set_embedder_override
 from mycelium_core.errors import ConflictError, NotFoundError, UnprocessableError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.ingest_connector import (
@@ -31,6 +33,8 @@ from mycelium_core.models.ingest_connector import (
     IngestItem,
     IngestKind,
     IngestOutcome,
+    RoutingReason,
+    RoutingState,
     SyncInterval,
 )
 from mycelium_core.models.mcp_connection import McpConnection
@@ -42,6 +46,7 @@ from mycelium_core.models.user import User
 from mycelium_core.outbound_http import PublicOnlyTransport
 from mycelium_core.services import ingest_connectors as connectors
 from mycelium_core.services import (
+    ingest_routing,
     mcp_connections,
     note_parts,
     source_sync,
@@ -380,6 +385,55 @@ async def test_audio_first_then_the_transcript_and_summary_arrive(
             .all()
         )
     assert "call" in names
+
+
+async def test_a_routing_connector_queues_a_recording_and_waits_for_its_text(
+    store: FakeAttachmentStore,
+) -> None:
+    # docs/adr/0107: a recording names no project, so a pull connector with
+    # routing on queues every note it creates; the router decides it once the
+    # summary and transcript are in, not on the header alone.
+    set_embedder_override(FakeEmbedder)
+    try:
+        w = await _world()
+        # Off, the default: nothing is queued.
+        w.fake.add(FakeRecording("r0", "Before", T0, 60_000, transcript=_talk(1)))
+        await w.sync()
+        assert (await w.item("r0")).routing_state is None
+        connector = await w.connector()
+        async with w.session() as s:
+            await connectors.update(
+                s,
+                org_id=w.org,
+                actor_id=w.user,
+                connector_id=w.connector_id,
+                expected_version=int(connector.version),
+                routing_enabled=True,
+            )
+        rec = w.fake.add(FakeRecording("r1", "Late", T0, 60_000))
+        await w.sync()
+        item = await w.item("r1")
+        assert item.routing_state == RoutingState.pending.value
+        job = ingest_routing.Due(item.id, w.org, w.connector_id, w.user)
+        assert await ingest_routing.route_one(job) is None
+        waiting = await w.item("r1")
+        assert waiting.routing_state == RoutingState.pending.value
+        assert waiting.routing_due_at is not None and waiting.routing_due_at > T0
+
+        rec.transcript, rec.summary = _talk(2), _summary()
+        await w.sync()
+        async with w.session() as s:
+            await s.execute(
+                update(IngestItem)
+                .where(IngestItem.id == item.id)
+                .values(routing_due_at=datetime.datetime.now(datetime.UTC))
+            )
+        assert await ingest_routing.route_one(job) is RoutingState.kept
+        decided = await w.item("r1")
+        # A workspace with no project to compare with keeps it, and says so.
+        assert decided.routing_reason == RoutingReason.no_candidates.value
+    finally:
+        set_embedder_override(None)
 
 
 async def test_no_type_tag_is_created_when_the_workspace_has_none() -> None:

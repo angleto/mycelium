@@ -2709,6 +2709,29 @@ export const en = {
     },
   },
   notes: {
+    routing: {
+      pending: '“{{connector}}” has not decided where this note goes yet.',
+      routed: '“{{connector}}” moved this note from {{from}} to {{to}}.',
+      kept: '“{{connector}}” left this note in {{from}}.',
+      suggested: 'Suggested project: {{project}}.',
+      skipped: '“{{connector}}” did not route this note.',
+      detail: 'score {{score}}, lead {{margin}}, {{model}}',
+      moveBack: 'Move back to {{project}}',
+      moveTo: 'Move to {{project}}',
+      noProject: 'no project',
+      reasons: {
+        confident: 'the content matches it clearly',
+        below_threshold: 'no project matched clearly enough',
+        not_allowed: 'the best match is not among the projects the connector may route into',
+        fallback_best: 'the default project is the best match',
+        no_candidates: 'no project has enough notes to compare with',
+        no_embedding: 'its text could not be compared',
+        target_gone: 'it was deleted',
+        placed_by_person: 'somebody had already moved it',
+        disabled: 'routing was switched off',
+        failed: 'deciding failed every time it was tried',
+      },
+    },
     nav: 'Notes',
     title: 'Notes & conversation',
     // Multi-part body editor (NotePartsEditor). Previously English-only
@@ -3289,6 +3312,13 @@ export const en = {
       'Revoke the OAuth connection of “{{client}}”? Its tokens stop working at once; the application has to be connected again.',
     grantRevoked: 'revoked {{when}}',
     showRevokedGrants: 'Show revoked connections',
+    routing: {
+      label: 'Routing by content',
+      hint: 'A note delivered without a project is moved into one of the projects below when its content matches it clearly; otherwise it stays in the default project with the suggested one shown on the note.',
+      allowed: 'May route into',
+      none: 'no project: every note stays in the default project, with a suggestion',
+      enable: 'Route by content',
+    },
     pull: {
       modeLabel: 'How items arrive',
       modePush: 'An external system sends them with a key',

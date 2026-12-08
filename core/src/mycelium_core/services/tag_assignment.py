@@ -41,7 +41,7 @@ from mycelium_core.models.note_tag import NoteTag
 from mycelium_core.models.project_profile import ProjectProfile
 from mycelium_core.models.tag import Tag, TagKind
 from mycelium_core.models.task_tag import TaskTag
-from mycelium_core.services import audit, taxonomy
+from mycelium_core.services import audit, routing_feedback, taxonomy
 
 Entity = Literal["task", "note"]
 
@@ -268,6 +268,17 @@ async def set_structural(
         from mycelium_core.services import note_search
 
         await note_search.rescope_note_blobs(session, org_id=org_id, note_id=entity_id)
+        if not on_create:
+            # A note an inbound connector's router decided about, moved by
+            # somebody: the label its next evaluation reads (docs/adr/0107).
+            await routing_feedback.on_note_project_changed(
+                session,
+                org_id=org_id,
+                actor_id=actor_id,
+                note_id=entity_id,
+                from_project=_pick(current, TagKind.project),
+                to_project=structural.project_tag_id,
+            )
     if entity == "task" and _pick(current, TagKind.project) != structural.project_tag_id:
         # Another project may mean another workflow, and a state of the old
         # one would leave the task unable to move (task e052b320). A no-op

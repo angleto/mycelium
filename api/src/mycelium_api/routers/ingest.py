@@ -66,6 +66,7 @@ def _out(
     c: IngestConnector,
     tags: svc.ConnectorTags,
     tally: source_takeover.Tally | None = None,
+    routes: list[uuid.UUID] | None = None,
 ) -> IngestConnectorOut:
     return IngestConnectorOut(
         id=c.id,
@@ -113,12 +114,15 @@ def _out(
             if tally is not None
             else None
         ),
+        routing_enabled=c.routing_enabled,
+        route_project_ids=list(routes or []),
     )
 
 
 async def _one_out(session: AsyncSession, c: IngestConnector) -> IngestConnectorOut:
     tags = (await svc.tags_of(session, [c.id])).get(c.id, svc.ConnectorTags())
-    return _out(c, tags, (await source_takeover.tallies(session, [c])).get(c.id))
+    routes = (await svc.route_projects_of(session, [c.id])).get(c.id)
+    return _out(c, tags, (await source_takeover.tallies(session, [c])).get(c.id), routes)
 
 
 async def _create_out(
@@ -160,6 +164,7 @@ async def deliver(
         target_id=result.target_id,
         outcome=result.outcome,
         project_tag_id=result.project_tag_id,
+        routing_state=result.routing_state,
     )
 
 
@@ -170,7 +175,11 @@ async def list_connectors(
     rows = await svc.list_connectors(ctx.session, org_id=ctx.org_id)
     tags = await svc.tags_of(ctx.session, [c.id for c in rows])
     tallies = await source_takeover.tallies(ctx.session, rows)
-    return [_out(c, tags.get(c.id, svc.ConnectorTags()), tallies.get(c.id)) for c in rows]
+    routes = await svc.route_projects_of(ctx.session, [c.id for c in rows])
+    return [
+        _out(c, tags.get(c.id, svc.ConnectorTags()), tallies.get(c.id), routes.get(c.id))
+        for c in rows
+    ]
 
 
 @router.post("/ingest-connectors", response_model=IngestConnectorCreateOut)
@@ -271,6 +280,8 @@ async def update_connector(
         unplaced_tag_ids=body.unplaced_tag_ids,
         sync_interval=body.sync_interval,
         type_from_speakers=body.type_from_speakers,
+        routing_enabled=body.routing_enabled,
+        route_project_ids=body.route_project_ids,
     )
     return await _one_out(ctx.session, row)
 

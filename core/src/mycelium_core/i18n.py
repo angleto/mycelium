@@ -189,6 +189,8 @@ class MessageCode(enum.StrEnum):
     # Connector tags (migration 0049, docs/adr/0092).
     INGEST_CONNECTOR_TAG_NOT_GENERIC = "ingest_connector.tag_not_generic"
     INGEST_CONNECTOR_TOO_MANY_TAGS = "ingest_connector.too_many_tags"
+    INGEST_ROUTE_NOT_PROJECT = "ingest_connector.route_not_project"
+    INGEST_TOO_MANY_ROUTES = "ingest_connector.too_many_routes"
     INGEST_TAG_UNKNOWN = "ingest.tag_unknown"
     INGEST_CONNECTOR_NOT_PUSH = "ingest_connector.not_push"
     INGEST_CONNECTOR_NOT_PULL = "ingest_connector.not_pull"
@@ -734,6 +736,10 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.INGEST_CONNECTOR_TOO_MANY_TAGS: (
             "A connector's tag list holds at most {limit} tags"
         ),
+        MessageCode.INGEST_ROUTE_NOT_PROJECT: (
+            "Tag {tag_id} is not a project of this workspace: a connector routes only into projects"
+        ),
+        MessageCode.INGEST_TOO_MANY_ROUTES: ("A connector routes into at most {limit} projects"),
         MessageCode.INGEST_TAG_UNKNOWN: (
             "No generic tag named '{name}' in this workspace: a delivery names existing "
             "tags, it does not create them"

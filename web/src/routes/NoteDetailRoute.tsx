@@ -15,6 +15,7 @@ import {
 import { RefreshHint } from '../components/RefreshHint'
 import { MarkdownView } from '../components/Markdown'
 import { TagPicker } from '../components/TagPicker'
+import { IngestRoutingNotice } from '../components/IngestRoutingNotice'
 import { TaskTimer } from '../components/TaskTimer'
 import { Attachments } from '../components/Attachments'
 import { VoicePlayer } from '../components/VoicePlayer'
@@ -850,6 +851,14 @@ export function NoteDetailRoute({
                 onAdd={(tid) => void addTag(tid)}
                 onRemove={(tid) => void removeTag(tid)}
               />
+              {note.ingest_routing && (
+                <IngestRoutingNotice
+                  routing={note.ingest_routing}
+                  projects={projects}
+                  currentProjectId={note.project_id}
+                  onMove={(pid) => void setStructural({ project_tag_id: pid })}
+                />
+              )}
             </div>
           )}
         </aside>

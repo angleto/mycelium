@@ -34,11 +34,12 @@ from mycelium_core.operations.notes_views import (
     NotePartOut,
     NotePartRow,
     NotePartsIn,
+    NoteRoutingOut,
     NotesListIn,
     NotesPage,
     TagBrief,
 )
-from mycelium_core.services import note_inert, text_patch
+from mycelium_core.services import ingest_routing, note_inert, text_patch
 from mycelium_core.services import note_links as note_links_svc
 from mycelium_core.services import note_parts as parts_svc
 from mycelium_core.services import note_pins as pins_svc
@@ -225,7 +226,7 @@ async def get(ctx: OpCtx, p: NoteGetIn) -> NoteOut:
         parts = [part_out(r, ui_collapsed=ui.get(r.id, False)) for r in rows]
     else:
         outline = [part_row(r, with_body=False, ui_collapsed=ui.get(r.id, False)) for r in rows]
-    return note_out(
+    out = note_out(
         n,
         tagmap.get(n.id, []),
         primary_task_id=pid,
@@ -236,6 +237,21 @@ async def get(ctx: OpCtx, p: NoteGetIn) -> NoteOut:
         include_transcript=p.include_transcript and p.include_part_bodies,
         outline=outline,
     )
+    routing = await ingest_routing.routing_of_note(ctx.session, note_id=n.id)
+    if routing is not None:
+        out.ingest_routing = NoteRoutingOut(
+            connector_id=routing.connector_id,
+            connector_name=routing.connector_name,
+            state=routing.state,
+            reason=routing.reason,
+            score=routing.score,
+            margin=routing.margin,
+            model=routing.model,
+            suggested_project_id=routing.suggested_project_id,
+            fallback_project_id=routing.fallback_project_id,
+            decided_at=routing.decided_at,
+        )
+    return out
 
 
 @operation(

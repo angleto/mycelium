@@ -23,6 +23,7 @@ from mycelium_core.models.ingest_connector import (
     IngestConnectorMode,
     IngestKind,
     IngestOutcome,
+    RoutingState,
     SyncInterval,
     SyncOutcome,
 )
@@ -4062,6 +4063,11 @@ class IngestConnectorUpdateIn(BaseModel):
     sync_interval: SyncInterval | None = None
     #: Pull only: tag a note memo, call or meeting from how many people speak.
     type_from_speakers: bool | None = None
+    #: Route what it delivers unplaced into an allowed project by content
+    #: (docs/adr/0107).
+    routing_enabled: bool | None = None
+    #: The projects it may route into; replaces the stored list whole.
+    route_project_ids: list[uuid.UUID] | None = Field(default=None, max_length=50)
 
 
 class IngestPullConnectorCreateIn(BaseModel):
@@ -4175,6 +4181,13 @@ class IngestConnectorOut(BaseModel):
     #: Where the takeover stands, counted from the items on every read: null
     #: without a takeover, or once the replaced connector is deleted.
     takeover: IngestTakeoverTallyOut | None = None
+    #: Routes what it delivers unplaced by content (docs/adr/0107). Off by
+    #: default.
+    routing_enabled: bool = False
+    #: The projects it may route into, ordered by name. Routing on with an
+    #: empty list moves nothing: every note stays in the fallback with its
+    #: suggestion.
+    route_project_ids: list[uuid.UUID] = Field(default_factory=list)
 
 
 class IngestConnectorCreateOut(IngestConnectorOut):
@@ -4289,3 +4302,8 @@ class IngestDeliveryOut(BaseModel):
     target_id: uuid.UUID | None
     outcome: IngestOutcome
     project_tag_id: uuid.UUID | None
+    #: Where the item stands with the connector's router (docs/adr/0107):
+    #: ``pending`` until the worker decides, then ``routed``, ``kept`` or
+    #: ``skipped``. Null when the connector does not route, or the sender
+    #: named the project.
+    routing_state: RoutingState | None = None
