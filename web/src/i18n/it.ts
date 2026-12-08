@@ -719,9 +719,9 @@ export const it: Catalog = {
     bulkDuplicate: '{{state}} nomina l\'originale di ciascun task: spostali uno alla volta.',
     bulkRefused: '{{title}}: {{reason}}',
     unreached: 'La mossa non ha raggiunto il server, o la sua risposta non è tornata: il task mostra lo stato in cui è.',
-    refusedStatus: 'Il server ha rifiutato la mossa senza dire perché (HTTP {{status}}).',
     rereadFailed: 'Non è stato possibile rileggere il task: lo stato mostrato potrebbe non essere aggiornato.',
     listRereadFailed: 'Non è stato possibile rileggere i task: ciò che è mostrato potrebbe non essere aggiornato.',
+    graphFailed: 'Non è stato possibile leggere il workflow: nessuna mossa è proposta finché la pagina non viene ricaricata.',
   },
   verifierPicker: {
     label: 'Verificatore',
@@ -3625,5 +3625,9 @@ export const it: Catalog = {
     httpStatus: 'HTTP',
     receivedAt: 'Ricevuta',
   },
-  error: { generic: 'Si e verificato un errore.', network: 'Errore di rete.' },
+  error: {
+    generic: 'Si e verificato un errore.',
+    network: 'Errore di rete.',
+    unworded: 'Il server ha risposto HTTP {{status}} senza dire perché.',
+  },
 }

@@ -403,11 +403,11 @@ export function TaskDetailRoute({
     if (!task) return
     if (!window.confirm(t('tasks.confirmDelete', { title: task.title }))) return
     setErr(null)
-    const { error, response } = await api.POST('/tasks/{task_id}/delete', {
+    const { error } = await api.POST('/tasks/{task_id}/delete', {
       params: { header: workspaceHeader(), path: { task_id: id } },
       body: { expected_version: task.version },
     })
-    if (!response.ok) {
+    if (error) {
       setErr(errMessage(error))
       return
     }
@@ -417,11 +417,11 @@ export function TaskDetailRoute({
   async function onArchive() {
     if (!task) return
     setErr(null)
-    const { error, response } = await api.POST('/tasks/{task_id}/archive', {
+    const { error } = await api.POST('/tasks/{task_id}/archive', {
       params: { header: workspaceHeader(), path: { task_id: id } },
       body: { expected_version: task.version },
     })
-    if (!response.ok) {
+    if (error) {
       setErr(errMessage(error))
       return
     }
@@ -431,11 +431,11 @@ export function TaskDetailRoute({
   async function onRestore() {
     if (!task) return
     setErr(null)
-    const { error, response } = await api.POST('/tasks/{task_id}/restore', {
+    const { error } = await api.POST('/tasks/{task_id}/restore', {
       params: { header: workspaceHeader(), path: { task_id: id } },
       body: { expected_version: task.version },
     })
-    if (!response.ok) {
+    if (error) {
       setErr(errMessage(error))
       return
     }
@@ -445,11 +445,11 @@ export function TaskDetailRoute({
   async function onUnarchive() {
     if (!task) return
     setErr(null)
-    const { error, response } = await api.POST('/tasks/{task_id}/unarchive', {
+    const { error } = await api.POST('/tasks/{task_id}/unarchive', {
       params: { header: workspaceHeader(), path: { task_id: id } },
       body: { expected_version: task.version },
     })
-    if (!response.ok) {
+    if (error) {
       setErr(errMessage(error))
       return
     }
@@ -551,7 +551,7 @@ export function TaskDetailRoute({
         },
       })
       if (response.status === 409) setErr(t('tasks.conflict'))
-      else if (!response.ok) setErr(errMessage(error))
+      else if (error) setErr(errMessage(error))
       await reload()
     })
     autosaveChain.current = run.catch(() => undefined)
@@ -802,7 +802,7 @@ export function TaskDetailRoute({
 
   async function removeReminder(rid: string) {
     setErr(null)
-    const { error, response } = await api.DELETE(
+    const { error } = await api.DELETE(
       '/tasks/{task_id}/reminders/{reminder_id}',
       {
         params: {
@@ -811,7 +811,7 @@ export function TaskDetailRoute({
         },
       },
     )
-    if (!response.ok) {
+    if (error) {
       setErr(errMessage(error))
       return
     }
@@ -854,10 +854,10 @@ export function TaskDetailRoute({
   async function onTakeBack() {
     if (!task) return
     setErr(null)
-    const { error, response } = await api.POST('/tasks/{task_id}/leases/preempt', {
+    const { error } = await api.POST('/tasks/{task_id}/leases/preempt', {
       params: { header: workspaceHeader(), path: { task_id: id } },
     })
-    if (!response.ok) {
+    if (error) {
       setErr(errMessage(error))
       return
     }
@@ -870,11 +870,11 @@ export function TaskDetailRoute({
   // refused by the API anyway (TAG_STRUCTURAL_REQUIRED).
   async function addTag(tagId: string) {
     setTagErr(null)
-    const { error, response } = await api.POST('/tasks/{task_id}/tags', {
+    const { error } = await api.POST('/tasks/{task_id}/tags', {
       params: { header: workspaceHeader(), path: { task_id: id } },
       body: { tag_id: tagId },
     })
-    if (!response.ok) {
+    if (error) {
       setTagErr(errMessage(error))
       return
     }
@@ -883,13 +883,13 @@ export function TaskDetailRoute({
 
   async function removeTag(tagId: string) {
     setTagErr(null)
-    const { error, response } = await api.DELETE('/tasks/{task_id}/tags/{tag_id}', {
+    const { error } = await api.DELETE('/tasks/{task_id}/tags/{tag_id}', {
       params: {
         header: workspaceHeader(),
         path: { task_id: id, tag_id: tagId },
       },
     })
-    if (!response.ok) {
+    if (error) {
       setTagErr(errMessage(error))
       return
     }

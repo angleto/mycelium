@@ -115,7 +115,69 @@ const authMiddleware: Middleware = {
   },
 }
 
+/** The code of a refusal the server did not word: a non-2xx answer whose
+ *  body is empty or is not the server's envelope (a proxy's 502 page, a
+ *  gateway timeout with ``Content-Length: 0``). ``params.status`` names
+ *  the HTTP status. */
+export const UNWORDED_CODE = 'http.unworded'
+
+/** Whether a parsed body is the server's error envelope: the domain's
+ *  ``{code, detail, params?, correlation_id}`` (api/src/mycelium_api/app.py)
+ *  or FastAPI's own ``{detail}``. */
+function isEnvelope(body: unknown): boolean {
+  return (
+    body !== null &&
+    typeof body === 'object' &&
+    !Array.isArray(body) &&
+    (typeof (body as { code?: unknown }).code === 'string' || 'detail' in body)
+  )
+}
+
+// Every non-2xx answer reaches a caller with an error body. openapi-fetch
+// 0.17 gives ``error = ''`` for an empty body and ``error: undefined`` with
+// ``Content-Length: 0``, both falsy, so every ``if (error)`` in the SPA took
+// a bare 502 from a proxy for a success (second verification of task
+// 774fed68 found it on the task moves; a git grep counted 170 such checks).
+// Correcting it here, where every typed call goes through, makes each of
+// them right instead of rewriting each to test the status. The answer is
+// replaced by one carrying the server's envelope with UNWORDED_CODE, with
+// the original status and headers (minus the two that described the old
+// body); a 2xx, and a refusal the server did word, pass untouched. Not
+// covered: ``authFetch``, which hands the raw Response to its callers.
+const envelopeMiddleware: Middleware = {
+  async onResponse({ response }) {
+    if (response.ok) return response
+    const text = await response.clone().text()
+    let body: unknown
+    try {
+      body = JSON.parse(text)
+    } catch {
+      body = undefined
+    }
+    if (isEnvelope(body)) return response
+    const headers = new Headers(response.headers)
+    headers.delete('Content-Length')
+    headers.set('Content-Type', 'application/json')
+    const status = String(response.status)
+    const envelope = {
+      code: UNWORDED_CODE,
+      detail: i18n.t('error.unworded', { status }),
+      params: { status },
+      correlation_id: response.headers.get('X-Correlation-Id') ?? undefined,
+    }
+    return new Response(JSON.stringify(envelope), {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    })
+  },
+}
+
 export const api = createClient<paths>({ baseUrl: '/api' })
+// openapi-fetch runs ``onResponse`` from the last registered to the first,
+// so the envelope is registered first to see the answer the auth
+// middleware settles on, a refreshed retry included.
+api.use(envelopeMiddleware)
 api.use(authMiddleware)
 
 /** Tenant scoping header required by workspace-scoped operations. */

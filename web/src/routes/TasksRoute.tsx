@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
+import i18n from '../i18n'
 import { api, errMessage, errParam, searchTasksByText, workspaceHeader } from '../api/client'
 import { openEntity, seedEntity } from '../lib/open'
 import { useChangeWatch, watermarkProbe } from '../lib/useChangeWatch'
@@ -568,6 +569,10 @@ export function TasksRoute() {
         if (pj.data) setProjectsByClient(pj.data)
         if (cl.data) setClientsList(cl.data)
         void loadPossession()
+      } catch {
+        // The network dropped while the view was being read: said above
+        // the list, never an unhandled rejection.
+        if (active) setErr(i18n.t('taskMove.listRereadFailed'))
       } finally {
         if (active) setLoading(false)
       }
@@ -580,17 +585,21 @@ export function TasksRoute() {
   useEffect(() => {
     let active = true
     void (async () => {
-      const h = workspaceHeader()
-      const wfs = await api.GET('/workflows', { params: { header: h } })
-      if (!active || !wfs.data) return
-      const def =
-        wfs.data.find((w: Wf) => w.is_default) ?? wfs.data[0]
-      if (!def) return
-      const st = await api.GET('/workflows/{workflow_id}/states', {
-        params: { header: h, path: { workflow_id: def.id } },
-      })
-      if (!active) return
-      if (st.data) setWfStates(st.data)
+      try {
+        const h = workspaceHeader()
+        const wfs = await api.GET('/workflows', { params: { header: h } })
+        if (!active || !wfs.data) return
+        const def =
+          wfs.data.find((w: Wf) => w.is_default) ?? wfs.data[0]
+        if (!def) return
+        const st = await api.GET('/workflows/{workflow_id}/states', {
+          params: { header: h, path: { workflow_id: def.id } },
+        })
+        if (!active) return
+        if (st.data) setWfStates(st.data)
+      } catch {
+        if (active) setErr(i18n.t('taskMove.listRereadFailed'))
+      }
     })()
     return () => {
       active = false
@@ -728,6 +737,19 @@ export function TasksRoute() {
     }
   }
 
+  // One request of a selection loop, ended in words: null when the server
+  // recorded it, otherwise why not. A request that throws (the network is
+  // down, the connection drops) is one refused item and the loop goes on to
+  // the next, as in bulkApplyState; nothing escapes the loop's handler.
+  async function settleItem(request: () => Promise<{ error?: unknown }>): Promise<string | null> {
+    try {
+      const { error } = await request()
+      return error ? errMessage(error) : null
+    } catch {
+      return t('error.network')
+    }
+  }
+
   // Bulk tagging is FREE-FORM only (docs/adr/0050). A client or a
   // project is a per-task move whose client must follow the project,
   // and detaching one is refused outright (TAG_STRUCTURAL_REQUIRED):
@@ -741,24 +763,29 @@ export function TasksRoute() {
     setErr(null)
     let applied = 0
     let skipped = 0
-    for (const tk of tasks.filter((x) => sel.has(x.id))) {
-      const { response } = add
-        ? await api.POST('/tasks/{task_id}/tags', {
-            params: { header: workspaceHeader(), path: { task_id: tk.id } },
-            body: { tag_id: tag.id },
-          })
-        : await api.DELETE('/tasks/{task_id}/tags/{tag_id}', {
-            params: {
-              header: workspaceHeader(),
-              path: { task_id: tk.id, tag_id: tag.id },
-            },
-          })
-      if (!response.ok) skipped += 1
-      else applied += 1
+    try {
+      for (const tk of tasks.filter((x) => sel.has(x.id))) {
+        const why = await settleItem(() =>
+          add
+            ? api.POST('/tasks/{task_id}/tags', {
+                params: { header: workspaceHeader(), path: { task_id: tk.id } },
+                body: { tag_id: tag.id },
+              })
+            : api.DELETE('/tasks/{task_id}/tags/{tag_id}', {
+                params: {
+                  header: workspaceHeader(),
+                  path: { task_id: tk.id, tag_id: tag.id },
+                },
+              }),
+        )
+        if (why) skipped += 1
+        else applied += 1
+      }
+      setSel(new Set())
+      await loadTasks()
+    } finally {
+      setBulkMsg(t('tasks.bulkResult', { applied, skipped }))
     }
-    setSel(new Set())
-    await loadTasks()
-    setBulkMsg(t('tasks.bulkResult', { applied, skipped }))
   }
 
   // One decision for the whole selection: the person's act an agent cites
@@ -767,10 +794,16 @@ export function TasksRoute() {
     const picked = tasks.filter((x) => sel.has(x.id))
     if (picked.length === 0 || bulkReason.trim() === '') return
     setErr(null)
-    const got = await decideWontfix(
-      picked.map((x) => x.id),
-      bulkReason,
-    )
+    let got
+    try {
+      got = await decideWontfix(
+        picked.map((x) => x.id),
+        bulkReason,
+      )
+    } catch {
+      setErr(t('error.network'))
+      return
+    }
     if (got.error) {
       setErr(got.error)
       return
@@ -786,16 +819,21 @@ export function TasksRoute() {
     if (!window.confirm(t('tasks.confirmDeleteN', { n: picked.length }))) return
     setErr(null)
     let done = 0
-    for (const tk of picked) {
-      const { response } = await api.POST('/tasks/{task_id}/delete', {
-        params: { header: workspaceHeader(), path: { task_id: tk.id } },
-        body: { expected_version: tk.version },
-      })
-      if (response.ok) done += 1
+    try {
+      for (const tk of picked) {
+        const why = await settleItem(() =>
+          api.POST('/tasks/{task_id}/delete', {
+            params: { header: workspaceHeader(), path: { task_id: tk.id } },
+            body: { expected_version: tk.version },
+          }),
+        )
+        if (!why) done += 1
+      }
+      setSel(new Set())
+      await loadTasks()
+    } finally {
+      setBulkMsg(t('tasks.bulkResult', { applied: done, skipped: picked.length - done }))
     }
-    setSel(new Set())
-    await loadTasks()
-    setBulkMsg(t('tasks.bulkResult', { applied: done, skipped: picked.length - done }))
   }
 
   // Bulk PATCH on a TaskPatchIn field. ``buildBody`` produces the
@@ -812,52 +850,57 @@ export function TasksRoute() {
     let applied = 0
     let skipped = 0
     let lastErr = ''
-    for (const tk of picked) {
-      const body: Record<string, unknown> = { expected_version: tk.version }
-      if (field === 'importance' || field === 'urgency') {
-        const n = parseInt(rawValue, 10)
-        if (!Number.isFinite(n) || n < 1 || n > 5) {
-          skipped += 1
-          continue
-        }
-        body[field] = n
-      } else if (field === 'due_date') {
-        // Empty string clears the due date; otherwise we anchor at
-        // local midnight so the date matches the user's calendar day.
-        if (rawValue === '') {
-          body.due_date = null
-        } else {
-          const d = new Date(rawValue)
-          if (Number.isNaN(d.getTime())) {
+    try {
+      for (const tk of picked) {
+        const body: Record<string, unknown> = { expected_version: tk.version }
+        if (field === 'importance' || field === 'urgency') {
+          const n = parseInt(rawValue, 10)
+          if (!Number.isFinite(n) || n < 1 || n > 5) {
             skipped += 1
             continue
           }
-          body.due_date = d.toISOString()
+          body[field] = n
+        } else if (field === 'due_date') {
+          // Empty string clears the due date; otherwise we anchor at
+          // local midnight so the date matches the user's calendar day.
+          if (rawValue === '') {
+            body.due_date = null
+          } else {
+            const d = new Date(rawValue)
+            if (Number.isNaN(d.getTime())) {
+              skipped += 1
+              continue
+            }
+            body.due_date = d.toISOString()
+          }
+        } else {
+          body.assignee_handle = rawValue
         }
-      } else {
-        body.assignee_handle = rawValue
+        const why = await settleItem(() =>
+          api.PATCH('/tasks/{task_id}', {
+            params: { header: workspaceHeader(), path: { task_id: tk.id } },
+            body: body as components['schemas']['TaskPatchIn'],
+          }),
+        )
+        if (why) {
+          skipped += 1
+          // Keep WHY. Bulk assign is the one surface that submits a
+          // free-text handle rather than a picked one, so it is where the
+          // server's refusals land (a deactivated principal, an unknown
+          // handle). A bare "skipped: 3" tells the user nothing they can
+          // act on.
+          lastErr = why
+        } else applied += 1
       }
-      const { error, response } = await api.PATCH('/tasks/{task_id}', {
-        params: { header: workspaceHeader(), path: { task_id: tk.id } },
-        body: body as components['schemas']['TaskPatchIn'],
-      })
-      if (!response.ok) {
-        skipped += 1
-        // Keep WHY. Bulk assign is the one surface that submits a
-        // free-text handle rather than a picked one, so it is where the
-        // server's refusals land (a deactivated principal, an unknown
-        // handle). A bare "skipped: 3" tells the user nothing they can
-        // act on.
-        lastErr = errMessage(error)
-      } else applied += 1
+      setSel(new Set())
+      await loadTasks()
+    } finally {
+      setBulkMsg(
+        lastErr
+          ? `${t('tasks.bulkResult', { applied, skipped })}. ${lastErr}`
+          : t('tasks.bulkResult', { applied, skipped }),
+      )
     }
-    setSel(new Set())
-    await loadTasks()
-    setBulkMsg(
-      lastErr
-        ? `${t('tasks.bulkResult', { applied, skipped })}. ${lastErr}`
-        : t('tasks.bulkResult', { applied, skipped }),
-    )
   }
 
   async function bulkApplyAssignee() {
@@ -885,16 +928,21 @@ export function TasksRoute() {
     if (picked.length === 0) return
     setErr(null)
     let done = 0
-    for (const tk of picked) {
-      const { response } = await api.POST('/tasks/{task_id}/archive', {
-        params: { header: workspaceHeader(), path: { task_id: tk.id } },
-        body: { expected_version: tk.version },
-      })
-      if (response.ok) done += 1
+    try {
+      for (const tk of picked) {
+        const why = await settleItem(() =>
+          api.POST('/tasks/{task_id}/archive', {
+            params: { header: workspaceHeader(), path: { task_id: tk.id } },
+            body: { expected_version: tk.version },
+          }),
+        )
+        if (!why) done += 1
+      }
+      setSel(new Set())
+      await loadTasks()
+    } finally {
+      setBulkMsg(t('tasks.bulkResult', { applied: done, skipped: picked.length - done }))
     }
-    setSel(new Set())
-    await loadTasks()
-    setBulkMsg(t('tasks.bulkResult', { applied: done, skipped: picked.length - done }))
   }
 
   const hiddenStateIds = new Set(

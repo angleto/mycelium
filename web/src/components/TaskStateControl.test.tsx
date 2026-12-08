@@ -394,7 +394,7 @@ describe('TaskStateControl', () => {
     await choose(S.doing.id)
     expect(select().value).toBe(S.todo.id)
     expect(host.querySelector('[aria-live="polite"]')!.textContent).toBe(
-      i18n.t('taskMove.refusedStatus', { status: 502 }),
+      i18n.t('error.unworded', { status: 502 }),
     )
   })
 
@@ -408,6 +408,16 @@ describe('TaskStateControl', () => {
     expect(onMoved).toHaveBeenCalledWith('t-1')
     expect(select().disabled).toBe(false)
     expect(host.textContent).toContain(i18n.t('taskMove.rereadFailed'))
+  })
+
+  // The workflows' load is not awaited by anyone: one that throws is said
+  // beside the control, which offers no move. Observed failing against
+  // 5750361c, where it was an unhandled rejection and the control was mute.
+  it('says beside the control that the workflow could not be read', async () => {
+    GET.mockImplementationOnce(() => Promise.reject(new TypeError('Failed to fetch')))
+    await render({ id: 't-1', version: 3, state_id: S.todo.id, state: 'todo' })
+    expect(options()).toEqual(['todo'])
+    expect(host.textContent).toContain(i18n.t('taskMove.graphFailed'))
   })
 
   it('cancels the evidence and leaves the task where it is', async () => {

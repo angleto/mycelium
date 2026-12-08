@@ -26,6 +26,9 @@ type State = components['schemas']['StateOut']
 
 export type TransitionGraph = {
   ready: boolean
+  /** The workflows could not be read: no move is offered, and the controls
+   *  say why. */
+  failed?: boolean
   stateById: Map<string, State>
   /** The states one transition away, in the board's order. */
   nextOf: (stateId: string) => State[]
@@ -42,6 +45,7 @@ export function useTransitionGraph(): TransitionGraph {
   const activeId = session?.workspaceId
   const [graph, setGraph] = useState<{
     ready: boolean
+    failed?: boolean
     stateById: Map<string, State>
     next: Map<string, State[]>
   }>({ ready: false, stateById: new Map(), next: new Map() })
@@ -50,21 +54,30 @@ export function useTransitionGraph(): TransitionGraph {
     if (!activeId) return
     let active = true
     void (async () => {
-      const h = workspaceHeader()
-      const wfs = await api.GET('/workflows', { params: { header: h } })
-      if (!active || !wfs.data) return
-      const loaded = await Promise.all(
-        wfs.data.map((w) =>
-          Promise.all([
-            api.GET('/workflows/{workflow_id}/states', {
-              params: { header: h, path: { workflow_id: w.id } },
-            }),
-            api.GET('/workflows/{workflow_id}/transitions', {
-              params: { header: h, path: { workflow_id: w.id } },
-            }),
-          ]),
-        ),
-      )
+      let loaded
+      // A load that throws (the network is down) leaves the graph not
+      // ready and says so beside every control that reads it
+      // (``failed``), never an unhandled rejection.
+      try {
+        const h = workspaceHeader()
+        const wfs = await api.GET('/workflows', { params: { header: h } })
+        if (!active || !wfs.data) return
+        loaded = await Promise.all(
+          wfs.data.map((w) =>
+            Promise.all([
+              api.GET('/workflows/{workflow_id}/states', {
+                params: { header: h, path: { workflow_id: w.id } },
+              }),
+              api.GET('/workflows/{workflow_id}/transitions', {
+                params: { header: h, path: { workflow_id: w.id } },
+              }),
+            ]),
+          ),
+        )
+      } catch {
+        if (active) setGraph((g) => ({ ...g, failed: true }))
+        return
+      }
       if (!active) return
       const stateById = new Map<string, State>()
       const next = new Map<string, State[]>()
@@ -90,9 +103,9 @@ export function useTransitionGraph(): TransitionGraph {
     }
   }, [activeId])
 
-  const { ready, stateById, next } = graph
+  const { ready, failed, stateById, next } = graph
   const nextOf = useCallback((stateId: string) => next.get(stateId) ?? [], [next])
-  return { ready, stateById, nextOf }
+  return { ready, failed, stateById, nextOf }
 }
 
 /** What a selection of tasks can be moved to at once: the states every one
@@ -147,8 +160,10 @@ export type TaskMoves = {
  *  the move and the states allowed (``params`` ``from_state``, ``to_state``,
  *  ``allowed``) in the caller's language; a hold, which the server words
  *  for agents, in the person's terms. A refusal the server did not word
- *  (an empty body, a proxy's HTML page) is named by its status, never by a
- *  generic line that could be read as anything. */
+ *  (an empty body, a proxy's HTML page) is named by its status: the typed
+ *  client already turns it into the envelope ``http.unworded``
+ *  (api/client.ts), and an answer that did not go through it gets the
+ *  same sentence here. */
 export function moveRefusal(error: unknown, status: number): string {
   if (errCode(error) === 'task.lease.held_by_other') {
     const holder = errParam(error, 'holder')
@@ -162,7 +177,7 @@ export function moveRefusal(error: unknown, status: number): string {
   }
   const worded =
     error !== null && typeof error === 'object' && ('code' in error || 'detail' in error)
-  return worded ? errMessage(error) : i18n.t('taskMove.refusedStatus', { status })
+  return worded ? errMessage(error) : i18n.t('error.unworded', { status })
 }
 
 /** How a move ended: recorded, or refused with the reason a person reads.

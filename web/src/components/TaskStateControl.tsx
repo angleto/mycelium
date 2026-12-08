@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { api, errMessage, workspaceHeader } from '../api/client'
+import i18n from '../i18n'
 import type { components } from '../shared'
 import {
   evidenceOf,
@@ -59,6 +60,11 @@ export function TaskStateControl({
       <span id={errId} className={m.error ? "statemove__err err" : "statemove__err"} role="status" aria-live="polite">
         {m.error ?? ''}
       </span>
+      {graph.failed && (
+        <span className="statemove__err err" role="status">
+          {t('taskMove.graphFailed')}
+        </span>
+      )}
       {m.rereadFailed && (
         <span className="statemove__err err" role="status">
           {t('taskMove.rereadFailed')}
@@ -124,10 +130,18 @@ function DuplicateOf({
   useEffect(() => {
     let live = true
     void (async () => {
-      const [tk, tg] = await Promise.all([
-        api.GET('/tasks', { params: { header: workspaceHeader() } }),
-        api.GET('/tags', { params: { header: workspaceHeader() } }),
-      ])
+      let tk, tg
+      // A load that throws (the network is down) is said in the field it
+      // fills, never an unhandled rejection.
+      try {
+        ;[tk, tg] = await Promise.all([
+          api.GET('/tasks', { params: { header: workspaceHeader() } }),
+          api.GET('/tags', { params: { header: workspaceHeader() } }),
+        ])
+      } catch {
+        if (live) setLoadErr(i18n.t('error.network'))
+        return
+      }
       if (!live) return
       if (tk.error) setLoadErr(errMessage(tk.error))
       // The original holds the work, so it is never the task itself.
@@ -181,15 +195,20 @@ function DecisionFor({
 
   useEffect(() => {
     let live = true
-    void api
-      .GET('/tasks/decisions', {
-        params: { header: workspaceHeader(), query: { task_id: task.id } },
-      })
-      .then(({ data, error }) => {
-        if (!live) return
-        if (error) setLoadErr(errMessage(error))
-        else if (data) setRows(data.decisions)
-      })
+    void (async () => {
+      let got
+      try {
+        got = await api.GET('/tasks/decisions', {
+          params: { header: workspaceHeader(), query: { task_id: task.id } },
+        })
+      } catch {
+        if (live) setLoadErr(i18n.t('error.network'))
+        return
+      }
+      if (!live) return
+      if (got.error) setLoadErr(errMessage(got.error))
+      else if (got.data) setRows(got.data.decisions)
+    })()
     return () => {
       live = false
     }
