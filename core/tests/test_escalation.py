@@ -104,7 +104,11 @@ async def _waiting(o: _Org, threshold: int = 2) -> tuple[uuid.UUID, uuid.UUID, u
 async def test_the_send_back_that_reaches_the_threshold_returns_the_task(_embedder: None) -> None:
     """With the workflow's threshold at 2, the first send-back is ordinary
     and refuses a proposal; the second asks the agent for one, and with it
-    the task waits for a person, the count and the threshold recorded."""
+    the task waits for a person, the count and the threshold recorded.
+
+    theory/Escalate.sym, ``BACK_KEEPS``: observed failing on 2026-12-08 with after_check
+    escalating only past the threshold.
+    """
     o = await _org()
     await _threshold(o, 2)
     task_id = await o.task()
@@ -133,7 +137,11 @@ async def test_the_send_back_that_reaches_the_threshold_returns_the_task(_embedd
 async def test_the_count_starts_again_after_the_task_came_back(_embedder: None) -> None:
     """A person resolves it and the agents carry on: the send-backs before
     the escalation are not counted again, nor one the person made while the
-    task waited (counted until they decided, as theory/Escalate.sym has it)."""
+    task waited (counted until they decided, as theory/Escalate.sym has it).
+
+    theory/Escalate.sym, ``RES_KEEPS``: observed failing on 2026-12-08 with failures_since_last
+    counting from the raising, not the resolution.
+    """
     o = await _org()
     task_id, author, checker = await _waiting(o, threshold=2)
     await o.move(PERSON, task_id, "checking")
@@ -200,7 +208,11 @@ async def test_the_threshold_is_a_person_s_setting_of_the_workflow(_embedder: No
 async def test_a_task_whose_budget_is_spent_returns_to_a_person(_embedder: None) -> None:
     """Only a person sets the budget. The move that reports the spend that
     reaches it returns the task, with what was spent against what was
-    allowed."""
+    allowed.
+
+    theory/Escalate.sym, ``SPEND_KEEPS``: observed failing on 2026-12-08, with the next test,
+    with after_spend escalating nothing.
+    """
     o = await _org()
     task_id = await o.task()
     async with o.session(AGENT) as s:  # type: ignore[attr-defined]
@@ -292,7 +304,11 @@ async def test_a_check_that_blames_the_specification_returns_the_task(_embedder:
 
 async def test_an_agent_escalates_scope_with_a_proposal_and_lets_go(_embedder: None) -> None:
     """The agent does not drop the task: it sends it back with a proposal,
-    and its hold ends. Only scope and spec are an agent's to raise."""
+    and its hold ends. Only scope and spec are an agent's to raise.
+
+    theory/Escalate.sym, ``WAIT_KEEPS``: observed failing on 2026-12-08 with escalate raising
+    nothing.
+    """
     o = await _org()
     task_id = await o.task()
     worker = await o.worker("author")
@@ -337,7 +353,12 @@ async def test_no_agent_moves_takes_or_is_handed_a_waiting_task(_embedder: None)
     """An agent holding the task when it comes back (a person set a budget
     already spent) can no longer move it; nobody takes it or is handed it
     by the queue; an agent cannot resolve it. After a person does, the
-    agents carry on."""
+    agents carry on.
+
+    theory/Escalate.sym, ``MSTEP_IDLE`` and ``WAITING_STOPS_AGENTS``, the service's half:
+    observed failing on 2026-12-08 with assert_not_waiting answering nothing; the triggers'
+    half is the database test below.
+    """
     o = await _org()
     task_id = await o.task()
     worker = await o.worker("author")
@@ -429,7 +450,12 @@ async def test_no_model_deletes_archives_or_rehomes_a_waiting_task(_embedder: No
     """While the task waits, a model neither takes it out of the person's
     sight (deleting, archiving) nor moves it to another project, even one
     on the same workflow; the person still may. Second verification of
-    f17b0650."""
+    f17b0650.
+
+    theory/Escalate.sym, ``STEP_KEEPS`` for delete, archive and rehome: observed failing on
+    2026-12-08 only with both assert_not_waiting and the waiting_guard triggers off; either
+    alone refuses.
+    """
     from mycelium_core.services import tasks as tasks_svc
     from mycelium_core.services.taxonomy import create_project
 
@@ -540,7 +566,11 @@ async def test_a_take_is_granted_no_more_than_the_budget_leaves(_embedder: None)
     """A model asking for a day on a task with two minutes of budget left is
     granted two minutes, by acquire and by pull, so nothing it holds can run
     past the budget; a person is not bound by it (third verification of
-    f17b0650 measured 86400 seconds over through a pull)."""
+    f17b0650 measured 86400 seconds over through a pull).
+
+    theory/Escalate.sym, ``HSTEP_KEEPS``: observed failing on 2026-12-08 with seconds_left
+    answering no budget.
+    """
     o = await _org()
     for door in ("acquire", "pull"):
         task_id = await o.task()
@@ -712,7 +742,12 @@ async def test_the_database_refuses_a_model_what_a_waiting_task_forbids(
     does not move the state of a waiting task, archive it, soft-delete it,
     delete it or change its project, and is told ``task.escalated``. It
     still edits the rest of the task; a person and the system do all of it
-    (third verification of f17b0650)."""
+    (third verification of f17b0650).
+
+    theory/Escalate.sym, ``MSTEP_IDLE``, ``WAITING_STOPS_AGENTS`` and Escalate.sym
+    ``STEP_KEEPS``, the triggers' half: observed failing on 2026-12-08 with the three
+    waiting_guard triggers disabled.
+    """
     import datetime as dt
 
     from sqlalchemy import delete, update

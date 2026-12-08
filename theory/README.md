@@ -35,9 +35,14 @@ own, as slice 2 does for two additions that check the same graph.
 ## Checking
 
 ```sh
-export SYMBOLUM_HOME=/path/to/symbolum-7.0.9    # an unpacked distribution
-theory/check.sh                                 # every theorem, with its price
+export SYMBOLUM_HOME=$(theory/fetch.sh ~/.cache/symbolum)   # the pinned release, verified
+theory/check.sh                                             # every theorem, with its price
 ```
+
+The release is pinned, with its digest, in `symbolum.pin`. CI runs the same
+two lines (`.github/workflows/theory.yml`), on every push that touches
+`theory/` and as a job of every release. A document written in forms a later
+Symbolum introduced moves the pin in the same commit.
 
 For writing proofs, `theory/warm.py serve` keeps one checker alive and
 `theory/warm.py check FILE` answers in seconds; see its docstring.
@@ -48,11 +53,11 @@ Invariant: the state of a task belongs to the workflow of its project.
 
 | operation | code (2.6) | the invariant |
 |---|---|---|
-| create | `services/tasks.py:282-283`, `:374` | holds (`CREATE_OK`) |
-| set the state | `services/tasks.py:1392-1397` | kept (`SETSTATE_KEEPS`) |
+| create | `services/tasks.py:287-288`, `:379` | holds (`CREATE_OK`) |
+| set the state | `services/tasks.py:1517-1522` | kept (`SETSTATE_KEEPS`) |
 | move to another project, before task e052b320 | `services/tag_assignment.py`, `move_to_project` | **broken** (`MOVE_BREAKS`) |
 | give the project another workflow, before task e052b320 | `services/workflow.py`, `set_project_workflow` | **broken** (`SETPWF_BREAKS`) |
-| both, and a new default workflow, since task e052b320 | `services/tag_assignment.py:270`, `services/workflow.py:386`, `:603` | kept (`FSTEP_KEEPS`) |
+| both, and a new default workflow, since task e052b320 | `services/tag_assignment.py:278`, `services/workflow.py:435`, `:657` | kept (`FSTEP_KEEPS`) |
 
 The two counterexamples are proved, not observed: a configuration, a task and
 one step from a coherent state to an incoherent one. A task left there could

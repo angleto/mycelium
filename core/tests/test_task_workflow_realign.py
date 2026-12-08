@@ -15,8 +15,15 @@ default is the same case for every project without an override):
 Each now puts the task in the counterpart state of the new workflow
 (``workflow.counterpart_state``): the station of the same name, a terminal
 state for finished work, else the initial state. Any state of the new
-workflow keeps the invariant (``FSTEP_KEEPS``); the choice keeps finished
-work finished.
+workflow keeps the invariant (``FSTEP_KEEPS``), and the counterpart is
+always a state of the new workflow (``REALIGN_IN``); the choice keeps
+finished work finished.
+
+The rest of Workflow.sym is tested here too: a task is created in a state of
+its project's workflow (Workflow.sym, ``CREATE_OK``); ``set_state`` refuses a
+state of another workflow (``SETSTATE_KEEPS``); and a seeded sequence of every
+operation from creation keeps every task in its workflow
+(``EVERY_REACHABLE``).
 
 Observed against the code before the fix: every test here fails on its
 first assertion, the state still in the old workflow; the lease test fails
@@ -25,6 +32,7 @@ there too, before it reaches the lease.
 
 from __future__ import annotations
 
+import random
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -35,10 +43,13 @@ from sqlalchemy import select
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.embedder import set_embedder_override
+from mycelium_core.errors import DomainError
+from mycelium_core.i18n import MessageCode
 from mycelium_core.models.activity_log import ActivityLog
 from mycelium_core.models.project_profile import ProjectProfile
+from mycelium_core.models.task import Task
 from mycelium_core.models.task_lease import LeaseRelease, TaskLease
-from mycelium_core.models.workflow import WorkflowState
+from mycelium_core.models.workflow import WorkflowState, WorkflowTransition
 from mycelium_core.services import agent_workers as workers_svc
 from mycelium_core.services import task_leases as leases_svc
 from mycelium_core.services import tasks as tasks_svc
@@ -222,6 +233,9 @@ async def test_a_task_moved_to_a_project_with_another_workflow_can_still_move() 
 
 
 async def test_the_same_station_and_finished_work_keep_their_meaning() -> None:
+    """Each branch of the counterpart lands in the new workflow
+    (``REALIGN_IN``): the station of the same name, and a terminal state
+    for finished work. The initial state is the first test's case."""
     ws = await _workspace()
     home = await _project(ws, None)
     there = await _project(ws, ws.b)
@@ -319,3 +333,121 @@ async def test_a_realignment_that_reopens_starts_a_new_round() -> None:
     async with ws.session() as s:
         after = await tasks_svc.get_task(s, org_id=ws.org, task_id=t.id)
     assert (after.state_id, after.work_round) == (ws.sb["queued"], 1)
+
+
+async def test_a_task_is_created_in_the_initial_state_of_its_projects_workflow() -> None:
+    """Workflow.sym, ``CREATE_OK``: creation puts the task in a state of its
+    effective workflow, the project's own or else the default.
+
+    Observed failing on 2026-12-08 with ``create_task`` reading the default
+    workflow whatever the project: the task was realigned into B by the
+    project tag, so only the assertion that no move was logged caught it."""
+    ws = await _workspace()
+    own = await _project(ws, ws.b)
+    plain = await _project(ws, None)
+
+    in_b = await _task(ws, own, [])
+    in_a = await _task(ws, plain, [])
+
+    assert await _state(ws, in_b) == ws.sb["queued"]
+    assert await _state(ws, in_a) == ws.sa["todo"]
+    # Created there, not realigned there afterwards: a realignment would
+    # also land in B, so the final state alone would not tell the two apart.
+    async with ws.session() as s:
+        moves = (
+            await s.execute(
+                select(ActivityLog.id).where(
+                    ActivityLog.entity_id.in_([in_a, in_b]), ActivityLog.action == "set_state"
+                )
+            )
+        ).all()
+    assert moves == []
+
+
+async def test_set_state_refuses_a_state_of_another_workflow() -> None:
+    """Workflow.sym, ``SETSTATE_KEEPS``: a move is accepted only into a
+    state of the task's own workflow, so it never leaves it. A and B share
+    the name ``working`` and not the state, so asking for A's is refused.
+
+    Observed failing on 2026-12-08 with both guards of ``set_state`` removed
+    (the state of the workflow, and the transition out of the current one).
+    Either guard alone refuses this move."""
+    ws = await _workspace()
+    there = await _project(ws, ws.b)
+    t = await _task(ws, there, [])
+
+    with pytest.raises(DomainError) as refused:
+        await _move(ws, t, ws.sa["working"])
+
+    assert refused.value.code == MessageCode.TRANSITION_NOT_ALLOWED
+    assert await _state(ws, t) == ws.sb["queued"]
+    await _move(ws, t, ws.sb["working"])
+    assert await _state(ws, t) == ws.sb["working"]
+
+
+async def _every_task_in_its_workflow(ws: _Ws) -> list[uuid.UUID]:
+    """The tasks whose state is not a state of their effective workflow."""
+    out = []
+    async with ws.session() as s:
+        ids = (await s.execute(select(Task.id).where(Task.org_id == ws.org))).scalars().all()
+        for task_id in ids:
+            workflow = await wf_svc.effective_workflow_for_task(s, ws.org, task_id)
+            task = await tasks_svc.get_task(s, org_id=ws.org, task_id=task_id)
+            if not await wf_svc.state_in_workflow(s, workflow.id, task.state_id):
+                out.append(task_id)
+    return out
+
+
+async def _next_states(ws: _Ws, task_id: uuid.UUID) -> list[uuid.UUID]:
+    async with ws.session() as s:
+        task = await tasks_svc.get_task(s, org_id=ws.org, task_id=task_id)
+        return list(
+            (
+                await s.execute(
+                    # Ordered, so that the seed chooses the same state on
+                    # every run.
+                    select(WorkflowTransition.to_state_id)
+                    .join(WorkflowState, WorkflowState.id == WorkflowTransition.to_state_id)
+                    .where(WorkflowTransition.from_state_id == task.state_id)
+                    .order_by(WorkflowState.ord, WorkflowState.name)
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+async def test_any_sequence_from_creation_keeps_every_task_in_its_workflow(seed: int) -> None:
+    """Workflow.sym, ``EVERY_REACHABLE``: from creation, any sequence of the
+    five operations (create, set the state, move to another project, give a
+    project another workflow, make another workflow the default) leaves every
+    task in a state of its effective workflow. The sequence is drawn from a
+    seed, and the invariant is read after every step, for every task.
+
+    Observed failing on 2026-12-08, for two of the three seeds, with
+    ``realign_state`` leaving every state where it was."""
+    rng = random.Random(seed)  # noqa: S311 -- a seeded sequence of operations, not a secret
+    ws = await _workspace()
+    projects = [await _project(ws, None), await _project(ws, ws.b), await _project(ws, None)]
+    tasks = [await _task(ws, rng.choice(projects), [])]
+
+    for _ in range(30):
+        op = rng.choice(["create", "set", "set", "move", "project_workflow", "default"])
+        if op == "create":
+            tasks.append(await _task(ws, rng.choice(projects), []))
+        elif op == "set":
+            t = rng.choice(tasks)
+            nxt = await _next_states(ws, t)
+            if nxt:
+                await _move(ws, t, rng.choice(nxt))
+        elif op == "move":
+            await _move_to_project(ws, rng.choice(tasks), rng.choice(projects))
+        elif op == "project_workflow":
+            await _set_project_workflow(ws, rng.choice(projects), rng.choice([ws.a, ws.b]))
+        else:
+            async with ws.session() as s:
+                await wf_svc.set_default_workflow(
+                    s, org_id=ws.org, actor_id=ws.user, workflow_id=rng.choice([ws.a, ws.b])
+                )
+        assert await _every_task_in_its_workflow(ws) == [], f"after {op}"

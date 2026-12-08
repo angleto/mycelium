@@ -1,0 +1,67 @@
+#!/bin/sh
+# List the theorems the README cites that no test names, and exit 1 if there
+# is any.
+#
+# check.sh proves that the theory holds. It says nothing about the code,
+# because a theorem holds of the model, and the README's tables only claim
+# that the code does what the model says. This script ties every cited
+# theorem to a test that names it (task afe570cd). The naming is a promise
+# that the test exercises both the operation and the property; review keeps
+# that promise, and this script only catches a theorem nobody promised for.
+#
+# The names come from cited.sh, the same reader check.sh uses. A theorem
+# counts as named when a line under core/tests or api/tests contains it as a
+# word. Several documents declare a theorem under the same name (CREATE_OK,
+# for one), and a test of one of them says nothing about the others. For such
+# a name the line must also contain the document, for example
+# "Close.sym, ``CREATE_OK``".
+#
+# What this does not catch: a test that names a theorem but exercises
+# something else, and a theorem cited under the wrong slice. Both are read in
+# review.
+set -eu
+cd "$(dirname "$0")"
+tests="../core/tests ../api/tests"
+missing=0
+cited=0
+pairs=$(./cited.sh)
+# Every theorem a document declares, as "<document> <NAME>".
+declared=$(for f in *.sym; do
+  sed -n "s/^theorem \([A-Z][A-Za-z0-9_]*\).*/$f \1/p" "$f"
+done | sort -u)
+# Resolve each citation to the document that declares the theorem: the
+# slice's own when it declares it, otherwise the only document that does.
+# A name that is not a theorem (a definition, a constructor, an axiom) is
+# left out, because there is nothing to test about it.
+resolved=$(printf '%s\n' "$pairs" | while read -r doc name; do
+  if printf '%s\n' "$declared" | grep -qxF -e "$doc $name"; then
+    echo "$doc $name"
+  else
+    owners=$(printf '%s\n' "$declared" | awk -v n="$name" '$2 == n')
+    case $(printf '%s' "$owners" | grep -c .) in
+      0) ;;
+      1) echo "$owners" ;;
+      # Cited outside every slice that declares it, and declared by several:
+      # no test could say which one it covers, so it is reported unresolved.
+      *) echo "UNRESOLVED $name" ;;
+    esac
+  fi
+done | sort -u)
+for_name() { printf '%s\n' "$declared" | awk -v n="$1" '$2 == n' | grep -c .; }
+printf '%s\n' "$resolved" | {
+  while read -r doc name; do
+    [ -n "$name" ] || continue
+    cited=$((cited + 1))
+    if [ "$(for_name "$name")" -gt 1 ]; then
+      # shellcheck disable=SC2086 # $tests is a list of directories
+      grep -rhw "$name" $tests --include='*.py' --include='*.ts' | grep -qF -e "$doc" && continue
+    else
+      # shellcheck disable=SC2086 # $tests is a list of directories
+      grep -rqw "$name" $tests --include='*.py' --include='*.ts' && continue
+    fi
+    echo "untested: $doc $name"
+    missing=$((missing + 1))
+  done
+  echo "== $cited theorems cited by the README; named by no test: $missing"
+  [ "$missing" = 0 ]
+}

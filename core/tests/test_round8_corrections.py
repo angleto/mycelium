@@ -178,7 +178,11 @@ async def test_the_threshold_reached_by_a_change_of_workflow_returns_the_task(
 async def test_a_model_does_not_purge_a_round_only_a_person_closes(_embedder: None) -> None:
     """The trigger refuses a hard delete as it refuses the soft one and the
     archive (the round-eight attack covers those); the person may do all
-    three, and a model may still move the task."""
+    three, and a model may still move the task.
+
+    theory/Escalate.sym, ``MODEL_ARCHIVES_NO_ROUND`` for a purge: observed failing on
+    2026-12-08 with trg_tasks_waiting_guard disabled.
+    """
     o = await _org()
     task_id = await o.task()
     await _run_moves_into_station(o, task_id, None)
@@ -211,7 +215,11 @@ async def test_a_round_out_of_the_station_is_still_no_model_s_to_archive(
 ) -> None:
     """Out of the station the round is still the person's (ninth
     verification of f17b0650): a model's archive is refused. Once a person
-    closed the work nothing waits, and a model archives it."""
+    closed the work nothing waits, and a model archives it.
+
+    theory/Escalate.sym, ``MODEL_ARCHIVES_NO_ROUND`` out of a station: observed failing on
+    2026-12-08 with trg_tasks_waiting_guard disabled.
+    """
     o = await _org()
     task_id = await o.task()
     await _run_moves_into_station(o, task_id, None)

@@ -195,7 +195,11 @@ async def test_a_person_who_reopens_a_task_is_not_overruled_by_their_old_decisio
     """ADR-0102, Limits: "A person who changes their mind reopens the task an
     agent closed under it." After that reopen, the same decision must not let
     a model close the reworked task as wontfix again: otherwise reopening is
-    no withdrawal at all, and the decision outlives the person's later act."""
+    no withdrawal at all, and the decision outlives the person's later act.
+
+    theory/Close.sym, ``REOPEN_RETIRES_THE_DECISIONS``: observed failing on 2026-12-08 with
+    check_for_close not comparing the rounds.
+    """
     o = await _org_with_reopen_of_wontfix()
     task_id = await o.task()
     checker = await _in_station(o, task_id)
