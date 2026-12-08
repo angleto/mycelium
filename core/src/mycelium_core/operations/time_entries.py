@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 
 from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_core.models.time_entry import TimeEntry
-from mycelium_core.operations import Kind, OpCtx, operation
+from mycelium_core.operations import Kind, OpCtx, Target, operation
 from mycelium_core.services import time_tracking as svc
 
 TIME = "time"
@@ -55,6 +55,7 @@ def _entry(e: TimeEntry) -> TimeEntryOut:
     access=HUMAN_ONLY,
     params=TimerIn,
     result=TimeEntryOut,
+    targets=(Target("tasks", "task_id"),),
 )
 async def pause_timer(ctx: OpCtx, p: TimerIn) -> TimeEntryOut:
     """Pause the person's running timer without finalizing it: banks the
@@ -73,6 +74,7 @@ async def pause_timer(ctx: OpCtx, p: TimerIn) -> TimeEntryOut:
     access=HUMAN_ONLY,
     params=TimerIn,
     result=TimeEntryOut,
+    targets=(Target("tasks", "task_id"),),
 )
 async def resume_timer(ctx: OpCtx, p: TimerIn) -> TimeEntryOut:
     """Resume the person's paused timer: the elapsed ticks again from the
@@ -114,6 +116,7 @@ class EntryVersionOut(BaseModel):
     access=HUMAN_ONLY,
     params=EntryUpdateIn,
     result=EntryVersionOut,
+    targets=(Target("time_entries", "entry_id"),),
 )
 async def update_entry(ctx: OpCtx, p: EntryUpdateIn) -> EntryVersionOut:
     """Correct a time entry: its memo, billability, task, work note or
@@ -154,6 +157,7 @@ class EntryDeletedOut(BaseModel):
     access=HUMAN_ONLY,
     params=EntryIn,
     result=EntryDeletedOut,
+    targets=(Target("time_entries", "entry_id"),),
 )
 async def delete_entry(ctx: OpCtx, p: EntryIn) -> EntryDeletedOut:
     """Delete a time entry, its interval and memo with it: what the reports

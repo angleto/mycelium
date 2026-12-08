@@ -4,11 +4,11 @@ Imported at the end of ``server.py`` so the tools land on the same registry
 the gateway dispatches. Each line names the tool, the operation it exposes,
 and, where existing readers expect one, the envelope around the answer.
 
-A person's acts on the garden are not tools: approving, rejecting or removing
-generated text, deciding or reopening a proposal, accepting, rejecting or
-recording the showing of a link proposal, choosing a reference's target, and
-reverting a delegated decision. They are REST only
-(``operations.PERSON_ONLY_WHY``). An agent carries out a person's decision on
+A person's acts on the garden (approving, rejecting or removing generated
+text, deciding or reopening a proposal, accepting, rejecting or recording the
+showing of a link proposal, choosing a reference's target, reverting a
+delegated decision) are proposed over MCP for the person to confirm
+(``tools_person_acts``). An agent carries out a person's decision on
 generated text with ``garden_review_approve_on_decision`` and
 ``garden_review_reject_on_decision``, citing the comment the person wrote.
 """

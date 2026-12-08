@@ -12,9 +12,9 @@ decisions that a set of tasks is not to be done, which an agent cites to
 close one (docs/adr/0102). And ``work_digest``: what happened on a client's
 or project's tasks in a window.
 
-What the person answers is not a tool: recording or revoking a decision,
-resolving an escalation, setting a budget or a threshold. Each is a person's
-act and REST only (``operations.PERSON_ONLY_WHY``).
+What the person answers (recording or revoking a decision, resolving an
+escalation, setting a budget or a threshold) is proposed over MCP for the
+person to confirm (``tools_person_acts``).
 """
 
 from __future__ import annotations

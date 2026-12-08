@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_core.models.workflow import CloseEvidence
-from mycelium_core.operations import Kind, OpCtx, operation
+from mycelium_core.operations import Kind, OpCtx, Target, operation
 from mycelium_core.services import workflow as svc
 
 WORKFLOWS = "workflows"
@@ -62,9 +62,9 @@ class WorkflowOut(BaseModel):
 
 class WorkflowCreateIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
-    description: str | None = None
     states: list[StateIn] = Field(min_length=1, description="Exactly one is_initial.")
     transitions: list[tuple[str, str]] = Field(description="(from, to) state names.")
+    description: str | None = Field(None, description="What the workflow is for.")
 
 
 def _spec(st: StateIn) -> svc.StateSpec:
@@ -88,6 +88,7 @@ def _spec(st: StateIn) -> svc.StateSpec:
     access=HUMAN_ONLY,
     params=WorkflowCreateIn,
     result=WorkflowOut,
+    targets=(),
 )
 async def create_workflow(ctx: OpCtx, p: WorkflowCreateIn) -> WorkflowOut:
     """Create a workflow: its states, exactly one initial, and its allowed
@@ -110,7 +111,6 @@ async def create_workflow(ctx: OpCtx, p: WorkflowCreateIn) -> WorkflowOut:
 class WorkflowUpdateIn(BaseModel):
     workflow_id: uuid.UUID
     name: str = Field(min_length=1, max_length=120)
-    description: str | None = None
     states: list[StateEditIn] = Field(
         min_length=1,
         description=(
@@ -120,6 +120,7 @@ class WorkflowUpdateIn(BaseModel):
         ),
     )
     transitions: list[tuple[str, str]]
+    description: str | None = Field(None, description="What the workflow is for.")
 
 
 class WorkflowRefOut(BaseModel):
@@ -134,6 +135,7 @@ class WorkflowRefOut(BaseModel):
     access=HUMAN_ONLY,
     params=WorkflowUpdateIn,
     result=WorkflowRefOut,
+    targets=(Target("workflow_defs", "workflow_id"),),
 )
 async def update_workflow(ctx: OpCtx, p: WorkflowUpdateIn) -> WorkflowRefOut:
     """Rename a workflow, reconcile its states by id and replace its
@@ -176,6 +178,7 @@ class WorkflowIn(BaseModel):
     access=HUMAN_ONLY,
     params=WorkflowIn,
     result=WorkflowRefOut,
+    targets=(Target("workflow_defs", "workflow_id"),),
 )
 async def delete_workflow(ctx: OpCtx, p: WorkflowIn) -> WorkflowRefOut:
     """Delete a workflow; refused for the default and while its states hold
@@ -193,6 +196,7 @@ async def delete_workflow(ctx: OpCtx, p: WorkflowIn) -> WorkflowRefOut:
     access=HUMAN_ONLY,
     params=WorkflowIn,
     result=WorkflowRefOut,
+    targets=(Target("workflow_defs", "workflow_id"),),
 )
 async def set_default_workflow(ctx: OpCtx, p: WorkflowIn) -> WorkflowRefOut:
     """Make a workflow the workspace's default (there is exactly one). A
@@ -223,6 +227,7 @@ class ProjectWorkflowOut(BaseModel):
     access=HUMAN_ONLY,
     params=ProjectWorkflowIn,
     result=ProjectWorkflowOut,
+    targets=(Target("tags", "project_tag_id"),),
 )
 async def set_project_workflow(ctx: OpCtx, p: ProjectWorkflowIn) -> ProjectWorkflowOut:
     """Set or clear a project's workflow override. A person's act."""

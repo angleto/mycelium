@@ -12,8 +12,9 @@ decides it:
 * a session opened by the stdio transport is a model's to the database
   (``caller_is_model()``) and to the services, so a close and a decision are
   refused to it;
-* no act reserved to a person is a tool, listed or callable, on any MCP
-  transport, and the registry refuses to declare one for MCP;
+* every act reserved to a person is, on MCP, a tool that proposes it for the
+  person to confirm (``test_person_confirmations`` covers the confirmation),
+  and the registry refuses one that does not say what it touches;
 * the stdio surface does not list the tools that need a credential of the
   model's own, measured on the real ``python -m mycelium_mcp.main`` process
   speaking the protocol.
@@ -30,10 +31,10 @@ Mutants, each run against these tests on 2026-12-08 and reverted:
 * ``human_stdio`` dropped from ``caller_class()``'s mediated branch, in the
   database: the parity test fails (the database says agent, Python says
   mediated).
-* the HUMAN_ONLY branch of ``operation()`` disabled: both registry tests
-  fail, an operation reserved to a person is declared for both surfaces.
 * ``stdio_surface`` removing nothing: the subprocess test fails, listing
   ``start_timer``, ``stop_timer``, ``task_lease_*``, ``task_pull``.
+
+The mutants of the proposal path are recorded in ``test_person_confirmations``.
 """
 
 from __future__ import annotations
@@ -61,12 +62,11 @@ from mycelium_core.services import person_decisions as decisions_svc
 from mycelium_core.services import tasks as tasks_svc
 from mycelium_core.services.auth import signup
 from mycelium_mcp import server
-from mycelium_mcp.gateway import execute_tool
-from mycelium_mcp.op_tools import TOOL_OPERATIONS
+from mycelium_mcp.op_tools import PROPOSE_NOTE, PROPOSE_SCOPE, TOOL_OPERATIONS
 from mycelium_mcp.tool_scopes import NEEDS_OWN_CREDENTIAL, TOOL_SCOPES
 
-#: The tools removed by task 6568cd4d: each a person's act, refused to every
-#: MCP caller, so advertised to callers that could never use it.
+#: The acts reserved to a person, which MCP proposes instead of doing (task
+#: 6568cd4d). Until 2026-12-08 they did the act over stdio, as the person.
 PERSON_ACTS = frozenset(
     {
         "accept_suggestion",
@@ -270,39 +270,45 @@ async def test_a_stdio_session_does_not_close_work(_embedder: None) -> None:
         )
 
 
-# ----- no act reserved to a person is an MCP tool --------------------------
+# ----- every act reserved to a person is a proposal on MCP -----------------
 
 
-async def test_no_persons_act_is_listed_or_callable() -> None:
-    """Replaces the idea of the stdio test that called ``gdpr_erase_note``
-    and expected a refusal: a tool every caller is refused is not advertised,
-    so the assertion is that it is not there."""
-    listed = {t.name for t in await server.mcp.list_tools()}
-    assert not listed & PERSON_ACTS, sorted(listed & PERSON_ACTS)
-    assert not set(TOOL_SCOPES) & PERSON_ACTS
+async def test_every_persons_act_is_a_proposal_on_mcp() -> None:
+    """Listed, described as a proposal, and costing ``person:propose``: a
+    scope list without it reaches none of them."""
+    tools = {t.name: t for t in await server.mcp.list_tools()}
     for name in sorted(PERSON_ACTS):
-        assert not hasattr(server, name), name
-        out = await execute_tool(name, {})
-        assert "error" in out, name
+        assert name in tools, name
+        assert (tools[name].description or "").startswith(PROPOSE_NOTE), name
+        assert TOOL_SCOPES[name] == PROPOSE_SCOPE, name
+    token = server._PRINCIPAL_SCOPE.set(["tasks:write", "notes:write", "time:write"])
+    try:
+        assert not [n for n in PERSON_ACTS if server._scope_permits(n)]
+    finally:
+        server._PRINCIPAL_SCOPE.reset(token)
 
 
-def test_no_operation_reserved_to_a_person_is_bound_to_a_tool() -> None:
-    human_only = {o.id for o in ops.load_all().values() if o.access is HUMAN_ONLY}
-    assert human_only, "the test needs a person's act to mean anything"
-    assert not human_only & set(TOOL_OPERATIONS.values())
-    for op_id in human_only:
-        assert ops.get(op_id).only == "rest", op_id
+def test_every_operation_reserved_to_a_person_is_proposed_by_one_tool() -> None:
+    human_only = {
+        o.id for o in ops.load_all().values() if o.access is HUMAN_ONLY and o.only != "rest"
+    }
+    bound = {op_id for op_id in TOOL_OPERATIONS.values()}
+    assert human_only == {TOOL_OPERATIONS[n] for n in PERSON_ACTS}
+    assert human_only <= bound
     assert not [n for n, k in TOOL_SCOPES.items() if k is HUMAN_ONLY]
+    for op_id in ("confirmations.confirm", "confirmations.decline", "confirmations.show"):
+        assert ops.get(op_id).only == "rest", op_id
+        assert op_id not in bound, op_id
 
 
-def test_the_registry_refuses_a_persons_act_declared_for_mcp() -> None:
+def test_the_registry_refuses_a_persons_act_that_names_nothing_it_touches() -> None:
     class _In(BaseModel):
-        pass
+        task_id: uuid.UUID
 
     async def fn(_ctx: ops.OpCtx, _p: _In) -> None:
         return None
 
-    with pytest.raises(ValueError, match="REST-only by its access"):
+    with pytest.raises(ValueError, match="names the objects it touches"):
         ops.operation(
             "tasks._probe_person_act",
             domain="tasks",
@@ -310,8 +316,16 @@ def test_the_registry_refuses_a_persons_act_declared_for_mcp() -> None:
             access=HUMAN_ONLY,
             params=_In,
             result=None,
-            only="mcp",
-            why="probe",
+        )(fn)
+    with pytest.raises(ValueError, match="is not an argument"):
+        ops.operation(
+            "tasks._probe_person_act",
+            domain="tasks",
+            kind=ops.Kind.WRITE,
+            access=HUMAN_ONLY,
+            params=_In,
+            result=None,
+            targets=(ops.Target("tasks", "note_id"),),
         )(fn)
     assert "tasks._probe_person_act" not in ops.REGISTRY
 
@@ -385,7 +399,7 @@ async def test_every_tool_that_needs_a_credential_of_its_own_is_refused_over_std
     }, codes
 
 
-async def test_the_stdio_process_lists_neither_a_persons_act_nor_a_worker_tool() -> None:
+async def test_the_stdio_process_proposes_a_persons_act_and_lists_no_worker_tool() -> None:
     """The real entry point, spoken to over the protocol: what a client of
     ``python -m mycelium_mcp.main`` is offered."""
     from mcp import ClientSession, StdioServerParameters
@@ -398,5 +412,6 @@ async def test_the_stdio_process_lists_neither_a_persons_act_nor_a_worker_tool()
         await session.initialize()
         listed = {t.name for t in (await session.list_tools()).tools}
     assert "create_task" in listed and "add_time_entry" in listed
-    assert not listed & PERSON_ACTS, sorted(listed & PERSON_ACTS)
+    assert PERSON_ACTS <= listed, sorted(PERSON_ACTS - listed)
+    assert "confirmation_status" in listed
     assert not listed & NEEDS_OWN_CREDENTIAL, sorted(listed & NEEDS_OWN_CREDENTIAL)

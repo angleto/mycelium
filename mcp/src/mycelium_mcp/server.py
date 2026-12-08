@@ -196,11 +196,13 @@ _INSTRUCTIONS_BODY = (
     "against the document and the facts it touches; if it holds, accept it with "
     "'accept_suggestion_on_decision' and no comment id; if it does not, reply under it "
     "with what you measured and leave it open. "
-    "Every call made here is yours, a model's, whatever credential carries it: the "
-    "acts reserved to a person (deciding that tasks will not be done, resolving an "
-    "escalation, approving or rejecting generated text, editing a workflow, correcting "
-    "time) are not tools here. Ask the person, who does them in the web app, and some "
-    "of them from a terminal unlocked with 'mycelium auth unlock'."
+    "Every call made here is treated as a model's, whatever credential carries it, "
+    "even when a person asked for it: the acts reserved to a person (deciding that "
+    "tasks will not be done, resolving an escalation, approving or rejecting "
+    "generated text, editing a workflow, correcting time, erasing a note) are "
+    "PROPOSED by their tools, not done. The call answers 'pending' with a "
+    "confirm_url: give the person that link, they confirm in the web app, and the "
+    "act runs then as theirs; read where it stands with confirmation_status."
 )
 
 #: The registry surface (stdio / the test suite): every tool is a tool.
@@ -368,9 +370,9 @@ def _scope_permits(tool_name: str, arguments: dict[str, Any] | None = None) -> b
 
     - ``_PRINCIPAL_SCOPE`` is None -> every scope key: an HTTP agent token
       with no assistant bound (what ``mycelium auth login`` stores), or the
-      stdio transport with a person's JWT. Neither reaches an act reserved to
-      a person, because no such act is a tool on this surface
-      (``tool_scopes``; ``operations.PERSON_ONLY_WHY``).
+      stdio transport with a person's JWT. Neither does an act reserved to a
+      person: its tool only proposes it, for the person to confirm in the app
+      (``tools_person_acts``, ``person:propose``).
     - the tool maps to ``None`` in ``TOOL_SCOPES`` -> META (whoami/help/ping):
       always allowed so an agent can bootstrap and discover its own scope.
     - the tool is absent from both maps -> FAIL-CLOSED, denied (a drift-guard
@@ -3038,10 +3040,10 @@ async def reopen_annotation(
         return {"id": annotation_id, "version": v, "status": "open"}
 
 
-# Accepting or rejecting a suggestion on its own judgement is a person's act,
-# and no MCP caller is a person (``operations.PERSON_ONLY_WHY``): a person does
-# it in the app or over REST. What an agent does here is carry out a person's
-# decision to accept.
+# Accepting or rejecting a suggestion on its own judgement is a person's act:
+# over MCP ``accept_suggestion`` and ``reject_suggestion`` only propose it
+# (``tools_person_acts``). What an agent does here is carry out a person's
+# decision to accept, which the service verifies.
 @mcp.tool()
 async def accept_suggestion_on_decision(
     token: str,
@@ -4356,11 +4358,9 @@ async def stop_timer(
 
 
 # Pausing and resuming a timer, and correcting or deleting an entry, are a
-# person's (``time_tracking._person_only``), and no MCP caller is a person
-# (``operations.PERSON_ONLY_WHY``): they are not tools here. An agent stops
-# its timer and starts it again. The person pauses and resumes in the app, over
-# REST or with ``mycelium timer`` from an unlocked terminal, and corrects an
-# entry in the app or over REST.
+# person's (``time_tracking._person_only``): over MCP their tools only propose
+# them for the person to confirm (``tools_person_acts``). An agent stops its
+# own timer and starts it again.
 @mcp.tool()
 async def add_time_entry(
     token: str,
@@ -7064,11 +7064,9 @@ async def restore_note(
 
 
 # The GDPR erasure of a note is a person's act: nothing undoes it, and it acts
-# on the person's right over their data. No MCP caller is a person
-# (``operations.PERSON_ONLY_WHY``), so it is not a tool here. A person erases
-# from the web app or with ``POST /notes/{id}/erase``.
-# Until 2026-12-08 the tool was listed and, over stdio, erased as the person
-# (task 6568cd4d).
+# on the person's right over their data. Over MCP ``gdpr_erase_note`` only
+# proposes it (``tools_person_acts``); it runs when the person confirms it.
+# Until 2026-12-08 the tool erased, over stdio as the person (task 6568cd4d).
 
 
 @mcp.tool()
@@ -9446,10 +9444,8 @@ async def workflow_transitions(token: str, org_id: str, workflow_id: str) -> lis
 
 
 # Writing a workflow is a person's act (``workflow._require_not_a_model``): it
-# decides where an agent's work needs another worker's check. No MCP caller is
-# a person (``operations.PERSON_ONLY_WHY``), so creating, changing, deleting,
-# promoting a workflow and setting a project's are not tools here: the person
-# does them in the app or over REST.
+# decides where an agent's work needs another worker's check. Over MCP the
+# writers only propose it, for the person to confirm (``tools_person_acts``).
 
 
 # ---------------------------------------------------------------------------
@@ -10278,6 +10274,7 @@ from mycelium_mcp import (  # noqa: E402,F401
     tools_kg,
     tools_notes,
     tools_notifications,
+    tools_person_acts,
     tools_sessions,
     tools_tasks,
 )

@@ -224,11 +224,11 @@ def test_no_scope_list_keeps_full_access() -> None:
 
 def test_no_tool_is_reserved_to_a_person() -> None:
     """Over HTTP every bearer is an agent token, and over stdio a model holds
-    the person's session token: no MCP caller is a person (task 6568cd4d).
-    So no tool on this surface is ``HUMAN_ONLY``: one would be advertised to
-    callers that every call of it refuses, or reached by a model as the
-    person. A bare token (no scope list) keeps every key, and that is now the
-    whole of what it reaches."""
+    the person's session token: no MCP caller is known to be the person (task
+    6568cd4d). So no tool on this surface is ``HUMAN_ONLY``: a person's act is
+    a tool that proposes it (``person:propose``), and the act runs when the
+    person confirms it in the app. A bare token (no scope list) keeps every
+    key, and that is the whole of what it reaches."""
     assert not [n for n, k in TOOL_SCOPES.items() if k is HUMAN_ONLY]
     tok = _PRINCIPAL.set((uuid.uuid4(), uuid.uuid4(), uuid.uuid4()))
     try:
@@ -492,10 +492,10 @@ def test_credit_spending_tools_sit_on_a_danger_key() -> None:
 def test_irreversible_erasure_requires_the_delete_scope() -> None:
     """Erasing memory must not be reachable with notes:write -- otherwise the
     memory:delete danger scope is decorative. The erasure of a whole note is
-    not a tool at all (a person's act, task 6568cd4d)."""
+    a person's act, which MCP only proposes (task 6568cd4d)."""
     for tool in ("memory_erase", "memory_delete_blob"):
         assert TOOL_SCOPES[tool] == "memory:delete"
-    assert "gdpr_erase_note" not in TOOL_SCOPES
+    assert TOOL_SCOPES["gdpr_erase_note"] == "person:propose"
 
 
 async def test_whoami_withholds_scoped_payloads_from_a_narrow_assistant() -> None:
@@ -569,27 +569,28 @@ async def test_whoami_withholds_scoped_payloads_from_a_narrow_assistant() -> Non
     assert any("memory_lane" in w for w in me["withheld"])
 
 
-async def test_disposing_and_judging_are_not_tools() -> None:
+async def test_disposing_and_judging_are_proposals() -> None:
     """The property this fence exists for, and it is the server's own words:
     agents "execute and PROPOSE, never impose". Accepting a suggestion
     splices its text into the document, rejecting one disposes of somebody
     else's decision, approving a generated summary makes it effective and
-    rejecting it disposes of it. No MCP caller is a person (task 6568cd4d),
-    so none of these is a tool, listed or callable, whatever the scope; what
-    stays is proposing, retracting one's own proposal, asking for a summary,
-    and carrying out a decision a person wrote down, which the service
-    verifies."""
+    rejecting it disposes of it. Over MCP each only proposes the act for the
+    person to confirm (task 6568cd4d), and the keys that write the document
+    do not reach even that: proposing costs ``person:propose``. What stays
+    an agent's is proposing a suggestion, retracting its own, asking for a
+    summary, and carrying out a decision a person wrote down."""
     listed = _registry_names()
-    for name in (
+    acts = (
         "accept_suggestion",
         "reject_suggestion",
         "garden_review_approve",
         "garden_review_reject",
-    ):
-        assert name not in listed, name
-        assert name not in TOOL_SCOPES, name
+    )
     tok = _PRINCIPAL_SCOPE.set(["comments:write", "notes:write", "notes:read", "ai:generate"])
     try:
+        for name in acts:
+            assert name in listed and TOOL_SCOPES[name] == "person:propose", name
+            assert not _scope_permits(name), name
         for name in (
             "propose_suggestion",
             "delete_comment",

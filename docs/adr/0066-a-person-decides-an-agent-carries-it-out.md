@@ -223,27 +223,44 @@ own guard on a task waiting for a person (`caller_is_model()`) let it write.
   function, `caller_class()`, which `caller_is_model()` and the two recorders
   of `task_moves` now ask; a test compares it with `classify` on every kind
   the CHECK admits.
-- No MCP caller is a person, on either transport: over HTTP the transport
-  accepts only an agent token (`server_http`), whatever flow issued it, a
-  person's OAuth consent included, and over stdio a model holds the
-  person's. So an act reserved to a person is not an MCP tool at all. An
-  operation declared `HUMAN_ONLY` is REST-only by that declaration, and the
-  registry refuses to bind it as a tool (`operations.PERSON_ONLY_WHY`); the
-  MCP scope map holds no `HUMAN_ONLY` value any more. The 29 tools that were
-  always refused to every caller but a person, or reached only over stdio
-  as the person, are removed: the 17 registry operations declared
-  `HUMAN_ONLY` (deciding and revoking a decision about tasks, resolving an
-  escalation, a task's budget and threshold, approving, rejecting and
-  removing generated text and facts, deciding and reopening a proposal,
-  accepting, rejecting and recording the showing of a link proposal,
-  choosing a reference's target, reverting a delegated decision); accepting
-  and rejecting a suggestion; the five workflow writers; pausing and resuming
-  a timer and correcting and deleting a time entry, which the service
-  refuses to every caller that is not a person; and the GDPR erasure of a
-  note. The person does them in the web app, over REST, and some from a
-  terminal unlocked with `mycelium auth unlock` (ADR-0084). The server's
-  instructions say so, and the refusals a model still meets on REST name
-  where a person makes the act.
+- No MCP caller is known to be the person, on either transport: over HTTP
+  the transport accepts only an agent token (`server_http`), whatever flow
+  issued it, a person's OAuth consent included, and over stdio a model holds
+  the person's. Yet the caller may be the person, asking through a model, or
+  an agent on its own, and the server cannot tell which. So an act reserved
+  to a person is, on MCP, a proposal: its tool keeps the act's name and
+  arguments, writes the act down for the person (`person_confirmations`,
+  migration 0077) and answers `pending` with a link. The person reads the
+  act on that page, each argument named in words and each object by its
+  title, with who proposed it, and confirms it in their own session; the
+  operation runs then, as the person's act, and the row and the activity log
+  keep the proposer. A proposal is bound to the person whose credential made
+  it and to its workspace, carries the digest of its arguments and the state
+  of every object it touches, expires after 30 minutes, and is decided once.
+  A confirmation is refused to any session that is not a person's (an agent
+  token, MCP, a Telegram turn), to another person, after expiry, with
+  arguments other than the ones shown, and when an object changed since the
+  proposal. The database enforces the person, the once, the expiry and the
+  fixed arguments itself (a trigger and column privileges). The channel the
+  model cannot reach is the person's web session: no MCP tool confirms, and
+  the confirmation routes are `HUMAN_ONLY`.
+- Every operation declared `HUMAN_ONLY` is such a proposal on MCP unless it
+  is declared `only="rest"`, and it names the objects it touches
+  (`operations.Target`), which the registry checks. Proposing costs the scope
+  `person:propose`, which no other key implies: an assistant granted
+  `tasks:write` does not reach it. The 29 acts so exposed are the 17
+  registry operations declared `HUMAN_ONLY` (deciding and revoking a
+  decision about tasks, resolving an escalation, a task's budget and
+  threshold, approving, rejecting and removing generated text and facts,
+  deciding and reopening a proposal, accepting, rejecting and recording the
+  showing of a link proposal, choosing a reference's target, reverting a
+  delegated decision) and 12 acts that were hand-written tools and are now
+  registry operations: accepting and rejecting a suggestion, the five
+  workflow writers, pausing and resuming a timer, correcting and deleting a
+  time entry, and the GDPR erasure of a note. `confirmation_status` reads
+  where a proposal stands. The person still does every one of them directly
+  in the web app, over REST, and some from a terminal unlocked with
+  `mycelium auth unlock` (ADR-0084).
 - What an agent does on a person's behalf stays a tool: carrying out a
   person's written decision (`accept_suggestion_on_decision`,
   `garden_review_approve_on_decision`, a close citing `task_decisions`).
@@ -258,16 +275,18 @@ own guard on a task waiting for a person (`caller_is_model()`) let it write.
 
 **Consequences.**
 
-- A person who used a person-only tool over stdio, by asking the model to,
-  does it in the app. The model was the one acting before, so what is lost
-  is an act a model made in the person's name, not one the person made.
+- A person who asks a model for one of these acts gets a link, and one
+  confirmation in the app per act. Before, over stdio, the model did it as
+  the person, unseen; over HTTP it was refused.
+- A model that loops on proposals fills the person's list, not the
+  workspace: nothing runs, and each proposal expires.
 - A suggestion written over stdio is a model's: an agent accepts it only on
   a person's comment (the amendment of 2026-11-26 asks every write to the
   suggestion to be the person's own).
 - The evaluation harness's person approves, rejects and erases through the
-  operation the REST route runs, in a session opened as the person's own;
-  their reads still go through the stdio path, which reads what the person
-  reads.
+  operation the REST route runs, in a session opened as the person's own,
+  not through a proposal; their reads still go through the stdio path, which
+  reads what the person reads.
 
 **Limits.**
 
@@ -278,3 +297,11 @@ own guard on a task waiting for a person (`caller_is_model()`) let it write.
 - The terminal a person unlocks (ADR-0084) still opens a person's session,
   and a model that reads its file, or types into its pane, acts as the
   person. That path is ADR-0112's, proposed and not decided here.
+- The state of an object is its `version` where its table keeps one, else a
+  hash of the whole row. A change to a row that the act does not read still
+  refuses the confirmation: the person proposes again. The objects an act
+  reaches through another (a workflow's states through the workflow) are
+  not compared one by one.
+- The page names the proposer by the credential: an assistant's handle, an
+  agent token's name, or "a model connected over MCP stdio with your
+  session". It cannot say which model, or whether the person asked.

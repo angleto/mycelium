@@ -8,12 +8,13 @@ agent can bootstrap and find out what it may do.
 
 A ``frozenset`` is not a key: it means ANY ONE of those keys is enough, the
 shape ``route_scopes`` already uses. There is no ``HUMAN_ONLY`` value here,
-unlike the REST map: no caller of this surface is a person (an agent token
-over HTTP, a model holding the person's session token over stdio), so an act
-reserved to a person is not a tool at all, and never advertised to a caller
-that every call of it would refuse (``operations.PERSON_ONLY_WHY``; task
-6568cd4d). Until 2026-12-08 such tools were listed here as ``HUMAN_ONLY``,
-refused over HTTP and reached over stdio as the person.
+unlike the REST map: no caller of this surface is known to be the person (an
+agent token over HTTP, a model holding the person's session token over
+stdio, or either of them asked by the person). An act reserved to a person
+is a tool that proposes it for the person to confirm in the app, and costs
+``person:propose`` (``op_tools.PROPOSE_SCOPE``, task 6568cd4d). Until
+2026-12-08 such tools were listed here as ``HUMAN_ONLY``, refused over HTTP
+and done over stdio as the person.
 
 The exception is a handful of tools whose required key depends on a call
 ARGUMENT (a ``kind`` discriminator): those live in ``DYNAMIC_TOOL_SCOPES``

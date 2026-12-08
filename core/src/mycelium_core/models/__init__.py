@@ -165,6 +165,7 @@ from mycelium_core.models.payment_connector import (
     PaymentWebhookDelivery,
 )
 from mycelium_core.models.payment_connector_refusal import PaymentConnectorRefusalBucket
+from mycelium_core.models.person_confirmation import PersonConfirmation
 from mycelium_core.models.person_decision import (
     DecisionKind,
     PersonDecision,
@@ -363,6 +364,7 @@ __all__ = [
     "PaymentObjectLink",
     "PaymentStatus",
     "PaymentWebhookDelivery",
+    "PersonConfirmation",
     "PersonDecision",
     "PersonDecisionTask",
     "PrecomputedSuggestion",

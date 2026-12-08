@@ -1034,14 +1034,16 @@ async def test_a_model_cannot_rewrite_the_workflow_that_guards_it(
 
 
 async def test_no_tool_writes_a_workflow() -> None:
-    """Writing a workflow is a person's act and no MCP caller is a person
-    (task 6568cd4d): the writers are not tools, on any transport."""
+    """Writing a workflow is a person's act and no MCP caller is known to be
+    the person (task 6568cd4d): the writers only propose, for the person to
+    confirm, on every transport."""
     from mycelium_core.mcp_scopes import VALID_SCOPE_KEYS
     from mycelium_mcp import server as mcp_server
+    from mycelium_mcp.op_tools import PROPOSE_NOTE
     from mycelium_mcp.tool_scopes import TOOL_SCOPES
 
     assert "workflows:write" not in VALID_SCOPE_KEYS
-    listed = {t.name for t in await mcp_server.mcp.list_tools()}
+    listed = {t.name: t for t in await mcp_server.mcp.list_tools()}
     for tool in (
         "create_workflow",
         "update_workflow",
@@ -1049,7 +1051,8 @@ async def test_no_tool_writes_a_workflow() -> None:
         "set_default_workflow",
         "set_project_workflow",
     ):
-        assert tool not in listed and tool not in TOOL_SCOPES, tool
+        assert TOOL_SCOPES[tool] == "person:propose", tool
+        assert (listed[tool].description or "").startswith(PROPOSE_NOTE), tool
 
 
 async def test_a_pull_into_a_working_state_is_not_work_handed_over_for_a_check(

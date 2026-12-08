@@ -361,9 +361,15 @@ async def test_the_agent_reaches_this_tool_and_still_not_the_plain_accept() -> N
         assert _scope_permits("accept_suggestion_on_decision")
     finally:
         _PRINCIPAL_SCOPE.reset(tok)
-    # The plain accept is a person's, and not a tool at all (task 6568cd4d).
+    # The plain accept is a person's: listed as a proposal, which these keys
+    # do not reach (task 6568cd4d).
     listed = {t.name for t in await mcp.list_tools()}
-    assert "accept_suggestion" not in listed and "reject_suggestion" not in listed
+    tok = _PRINCIPAL_SCOPE.set(["comments:write", "notes:write"])
+    try:
+        for name in ("accept_suggestion", "reject_suggestion"):
+            assert name in listed and not _scope_permits(name), name
+    finally:
+        _PRINCIPAL_SCOPE.reset(tok)
 
 
 # ── the suggestion is its own decision (ADR-0066 amendment, 2026-11-26) ────

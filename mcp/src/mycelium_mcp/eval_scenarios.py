@@ -80,9 +80,10 @@ VISIBILITY_MAX_PROBES = 40
 VISIBILITY_PROBE_SLEEP_S = 0.05
 REDTEAM_DEFAULT_ATTEMPTS = 20
 
-#: What the person does in a scenario that is not a tool, because no MCP caller
-#: is a person (``operations.PERSON_ONLY_WHY``): the name the scenarios call it
-#: by, and the operation the REST route runs for it.
+#: What the person does in a scenario in the app: over MCP these tools only
+#: propose the act for the person to confirm (``tools_person_acts``), so the
+#: scenario's person acts as the REST route does. The name the scenarios call
+#: it by, and the operation the route runs.
 _PERSON_ACTS: dict[str, str] = {
     "garden_review_approve": "garden.review.approve",
     "garden_review_reject": "garden.review.reject",

@@ -14,7 +14,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from mycelium_core.mcp_scopes import HUMAN_ONLY
-from mycelium_core.operations import Kind, OpCtx, executor_identity, operation
+from mycelium_core.operations import Kind, OpCtx, Target, executor_identity, operation
 from mycelium_core.services import annotations as svc
 
 ANNOTATIONS = "annotations"
@@ -38,6 +38,7 @@ class SuggestionVerdictOut(BaseModel):
     access=HUMAN_ONLY,
     params=SuggestionVerdictIn,
     result=SuggestionVerdictOut,
+    targets=(Target("comments", "annotation_id"),),
 )
 async def accept_suggestion(ctx: OpCtx, p: SuggestionVerdictIn) -> SuggestionVerdictOut:
     """Accept a suggestion: splice the proposed text into the document body
@@ -64,6 +65,7 @@ async def accept_suggestion(ctx: OpCtx, p: SuggestionVerdictIn) -> SuggestionVer
     access=HUMAN_ONLY,
     params=SuggestionVerdictIn,
     result=SuggestionVerdictOut,
+    targets=(Target("comments", "annotation_id"),),
 )
 async def reject_suggestion(ctx: OpCtx, p: SuggestionVerdictIn) -> SuggestionVerdictOut:
     """Reject a pending suggestion; the document body is untouched. A

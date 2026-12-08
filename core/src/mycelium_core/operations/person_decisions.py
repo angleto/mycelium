@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 
 from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_core.models.person_decision import REASON_MAX, DecisionKind
-from mycelium_core.operations import Kind, OpCtx, operation
+from mycelium_core.operations import Kind, OpCtx, Target, operation
 from mycelium_core.services import person_decisions as svc
 
 TASKS = "tasks"
@@ -55,6 +55,7 @@ class DecideIn(BaseModel):
     access=HUMAN_ONLY,
     params=DecideIn,
     result=DecisionOut,
+    targets=(Target("tasks", "task_ids"),),
 )
 async def decide(ctx: OpCtx, p: DecideIn) -> DecisionOut:
     """A person decides about a set of tasks, with the reason: wontfix, they
@@ -109,6 +110,7 @@ class RevokeDecisionIn(BaseModel):
     access=HUMAN_ONLY,
     params=RevokeDecisionIn,
     result=DecisionOut,
+    targets=(Target("person_decisions", "decision_id"),),
 )
 async def revoke_decision(ctx: OpCtx, p: RevokeDecisionIn) -> DecisionOut:
     """A person withdraws a decision they or another person took: from now

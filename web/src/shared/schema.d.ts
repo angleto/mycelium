@@ -7720,6 +7720,91 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/confirmations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Pending Confirmations
+         * @description The acts proposed to you that wait for your confirmation, each with
+         *     what it does, on what, and who proposed it.
+         */
+        get: operations["list_pending_confirmations_confirmations_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/confirmations/{confirmation_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Show Confirmation
+         * @description One act proposed to you: what it does, on which objects, with which
+         *     arguments, who proposed it, and until when it can be confirmed.
+         */
+        get: operations["show_confirmation_confirmations__confirmation_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/confirmations/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm Confirmation
+         * @description Confirm an act proposed to you: it runs now, as yours, recorded with
+         *     who proposed it. Refused if it expired or was decided, if the arguments
+         *     are not the ones you read, or if what it touches changed since.
+         */
+        post: operations["confirm_confirmation_confirmations_confirm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/confirmations/decline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Decline Confirmation
+         * @description Decline an act proposed to you: nothing runs, and the proposal cannot
+         *     be confirmed afterwards.
+         */
+        post: operations["decline_confirmation_confirmations_decline_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/attachments/stream": {
         parameters: {
             query?: never;
@@ -11252,6 +11337,77 @@ export interface components {
             /** Body */
             body: string;
         };
+        /** ConfirmIn */
+        ConfirmIn: {
+            /**
+             * Confirmation Id
+             * Format: uuid
+             */
+            confirmation_id: string;
+            /**
+             * Params Digest
+             * @description The digest of the arguments you read; anything else is refused.
+             */
+            params_digest: string;
+        };
+        /** ConfirmationIn */
+        ConfirmationIn: {
+            /**
+             * Confirmation Id
+             * Format: uuid
+             */
+            confirmation_id: string;
+        };
+        /** ConfirmationOut */
+        ConfirmationOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Operation */
+            operation: string;
+            /**
+             * Summary
+             * @description What the act does, in one line.
+             */
+            summary: string;
+            /**
+             * Description
+             * @description What the act does, whole.
+             */
+            description: string;
+            /**
+             * Fields
+             * @description Its arguments, in the person's words.
+             */
+            fields: components["schemas"]["FieldOut"][];
+            /**
+             * Params Digest
+             * @description Send it back to confirm exactly these arguments.
+             */
+            params_digest: string;
+            /**
+             * Proposed By
+             * @description Who proposed it.
+             */
+            proposed_by: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "pending" | "expired" | "confirmed" | "declined";
+        };
         /**
          * ConnectIn
          * @description Connect this item to another: ``direction`` ``out`` makes "this item
@@ -11484,6 +11640,26 @@ export interface components {
              * @description Why.
              */
             reason: string;
+        };
+        /** DecidedOut */
+        DecidedOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Operation */
+            operation: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "pending" | "expired" | "confirmed" | "declined";
+            /**
+             * Result
+             * @description What the act answered, when confirmed.
+             */
+            result?: unknown;
         };
         /**
          * DecisionKind
@@ -12532,6 +12708,23 @@ export interface components {
             slack_minutes: number | null;
             /** Deadline Bucket */
             deadline_bucket: string;
+        };
+        /** FieldOut */
+        FieldOut: {
+            /** Name */
+            name: string;
+            /** Label */
+            label: string;
+            /**
+             * Value
+             * @description The value as text; null for a field naming objects.
+             */
+            value: string | null;
+            /**
+             * Objects
+             * @description The objects this field names.
+             */
+            objects: components["schemas"]["ObjectOut"][];
         };
         /**
          * GardenAcceptRatioOut
@@ -16939,6 +17132,19 @@ export interface components {
             /** State */
             state: string;
         };
+        /** ObjectOut */
+        ObjectOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Label
+             * @description Its title or name; null if it is gone.
+             */
+            label: string | null;
+        };
         /**
          * ParticipantIn
          * @description Body of POST /tasks/{id}/participants. Pass either
@@ -17442,6 +17648,14 @@ export interface components {
             title: string;
             /** Html */
             html: string;
+        };
+        /** PendingOut */
+        PendingOut: {
+            /**
+             * Confirmations
+             * @description Newest first.
+             */
+            confirmations: components["schemas"]["ConfirmationOut"][];
         };
         /**
          * PossessionCost
@@ -36869,6 +37083,154 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SessionMessageOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_pending_confirmations_confirmations_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PendingOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    show_confirmation_confirmations__confirmation_id__get: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path: {
+                confirmation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfirmationOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    confirm_confirmation_confirmations_confirm_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfirmIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DecidedOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    decline_confirmation_confirmations_decline_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfirmationIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DecidedOut"];
                 };
             };
             /** @description Validation Error */

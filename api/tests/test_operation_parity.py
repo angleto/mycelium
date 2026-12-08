@@ -27,7 +27,7 @@ from mycelium_api.op_routes import OPERATION_ATTR
 from mycelium_core import operations as ops
 from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_mcp import tool_scopes
-from mycelium_mcp.op_tools import TOOL_FIXED, TOOL_OPERATIONS
+from mycelium_mcp.op_tools import PROPOSE_NOTE, PROPOSE_SCOPE, TOOL_FIXED, TOOL_OPERATIONS
 
 #: Operations that should be reachable on a surface and are not yet, with
 #: what is missing.
@@ -162,6 +162,9 @@ def test_an_operation_is_bound_at_most_once_per_surface(app: Any) -> None:
 def _expected_scope(op: ops.Operation, *, surface: str) -> object:
     if op.access is ops.META:
         return route_scopes.META if surface == "rest" else None
+    if op.access is HUMAN_ONLY and surface == "mcp":
+        # A person's act is a proposal on MCP, and asking costs this key.
+        return PROPOSE_SCOPE
     return op.access
 
 
@@ -215,7 +218,9 @@ def test_a_bound_tool_serves_the_operations_arguments_and_kind() -> None:
         expected = {"token", "org_id"} | offered | _EXTRAS.get(name, set())
         if props != expected:
             problems.append(f"{name}: parameters {sorted(props)} != {sorted(expected)}")
-        if not (tool.description or "").startswith(op.doc):
+        # A proposal says so first, then carries the act's own description.
+        doc = f"{PROPOSE_NOTE} {op.doc}" if op.access is HUMAN_ONLY else op.doc
+        if not (tool.description or "").startswith(doc):
             problems.append(f"{name}: description is not the operation's")
         ann = tool.annotations
         if ann is None or ann.readOnlyHint != (op.kind is ops.Kind.READ):
@@ -253,7 +258,8 @@ def test_every_operation_documents_itself() -> None:
 def test_writing_or_judging_generated_text_stays_a_persons_act() -> None:
     """The fence of ADR-0043 now lives in one declaration, so it is asserted
     on the declaration and on both surfaces: REST reserves it to a person,
-    and MCP, where no caller is a person, does not have it (task 6568cd4d)."""
+    and MCP, where no caller is known to be the person, proposes it for the
+    person to confirm (task 6568cd4d)."""
     for op_id in (
         "garden.review.approve",
         "garden.review.reject",
@@ -261,11 +267,10 @@ def test_writing_or_judging_generated_text_stays_a_persons_act() -> None:
         "kg.review.reject",
     ):
         assert ops.get(op_id).access is HUMAN_ONLY
-        assert ops.get(op_id).only == "rest"
     for tool in ("garden_review_approve", "garden_review_reject"):
-        assert tool not in tool_scopes.TOOL_SCOPES
+        assert tool_scopes.TOOL_SCOPES[tool] == PROPOSE_SCOPE
     for tool in ("kg_review_approve", "kg_review_reject"):
-        assert tool not in tool_scopes.TOOL_SCOPES
+        assert tool_scopes.TOOL_SCOPES[tool] == PROPOSE_SCOPE
     create_app()
     for path in (
         "/garden/review/approve",

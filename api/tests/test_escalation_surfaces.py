@@ -37,6 +37,7 @@ from mycelium_cli.cmds import worker as worker_cmd
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.services import agent_tokens as tokens_svc
 from mycelium_core.services.auth import signup
+from mycelium_mcp import tools_person_acts
 
 
 async def _default_workflow(c: AsyncClient, owner: dict[str, str]) -> dict[str, Any]:
@@ -143,8 +144,14 @@ async def test_mcp_escalates_and_does_not_resolve() -> None:
         assert esc["reason"] == "scope"
         st = await tools["task_escalations"](token="", org_id="", task_id=tid)
         assert st["waiting"] is True
-        # Resolving is a person's act, not a tool on any transport (task 6568cd4d).
-        assert "resolve_escalation" not in tools
+        # Resolving is a person's act: the tool proposes it for the person
+        # to confirm, and nothing is resolved (task 6568cd4d).
+        proposed = await tools_person_acts.TOOLS["resolve_escalation"](
+            token="", org_id="", task_id=tid, resolution="ok"
+        )
+        assert proposed["status"] == "pending", proposed
+        st = await tools["task_escalations"](token="", org_id="", task_id=tid)
+        assert st["waiting"] is True
         again = await _call(task_lease_acquire, token="", org_id="", task_id=tid, worker_id=worker)
         assert again == "task.escalated"
 

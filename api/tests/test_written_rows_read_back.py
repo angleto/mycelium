@@ -221,7 +221,9 @@ async def test_an_escalation_and_a_decision_are_answered_as_recorded() -> None:
         assert r.json() == (await decisions(tid))[r.json()["id"]]
 
         # MCP: the agent's write, read back over REST. Resolving, deciding and
-        # revoking are a person's, and not tools (task 6568cd4d).
+        # revoking are a person's: over MCP they are proposals, and the row is
+        # written when the person confirms it over REST, read back above
+        # (task 6568cd4d).
         tid = await _task(c, owner)
         async with as_agent(raw):
             raised = await tools_tasks.TOOLS["escalate_task"](

@@ -27,7 +27,7 @@ from pydantic import BaseModel, Field
 from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_core.models.note import Note
 from mycelium_core.models.tag import Tag
-from mycelium_core.operations import Kind, OpCtx, operation, paging
+from mycelium_core.operations import Kind, OpCtx, Target, operation, paging
 from mycelium_core.operations.notes_views import (
     NoteGetIn,
     NoteListOut,
@@ -465,6 +465,7 @@ class NoteErasedOut(BaseModel):
     access=HUMAN_ONLY,
     params=NoteEraseIn,
     result=NoteErasedOut,
+    targets=(Target("notes", "note_id"),),
 )
 async def gdpr_erase_note(ctx: OpCtx, p: NoteEraseIn) -> NoteErasedOut:
     """Erase a note for good, under the GDPR: its memory blobs and

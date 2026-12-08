@@ -4,13 +4,15 @@ Status: Proposed (2026-12-08, task 6568cd4d). The decision changes how the
 person works at the terminal, and is theirs to take.
 Relates to: ADR-0084 (the person at the terminal), ADR-0066 and its
 amendment of 2026-12-08 (stdio is a model holding a person's token),
-ADR-0072 (the caller classes), task 04d8b905 (confirmation through a channel
-the model does not write).
+ADR-0072 (the caller classes), migration 0077 (`person_confirmations`, the
+confirmation in the web app of an act a model proposed).
 
 The amendment of ADR-0066 of 2026-12-08 made the MCP stdio transport a model:
 a person's session token is there an argument a model passes on every call.
-Task 6568cd4d asked the same of a terminal unlocked with `mycelium auth
-unlock`. This record measures the three ways proposed, and proposes to keep
+Since an MCP caller may still be the person asking through a model, an act
+reserved to a person is, on MCP, proposed and then confirmed by the person in
+the web app. Task 6568cd4d asked the same of a terminal unlocked with
+`mycelium auth unlock`. This record measures the three ways proposed, and proposes to keep
 the terminal the person's.
 
 ## Context
@@ -61,7 +63,9 @@ faked by a pty of the model's own.
 
 The unlocked session would be a model's (`human_stdio`-like), and each act
 reserved to a person would wait for a confirmation through a channel the
-model does not write, as task 04d8b905 proposes for Telegram.
+model does not write, as MCP now does: the CLI would get a link back, and the
+person would confirm in the web app (`person_confirmations`). The mechanism
+exists; what this option decides is whether the terminal uses it.
 
 - It classifies wrongly the case that happens. The person typing in the
   pane is the person; under this option every one of their commands is a
@@ -121,7 +125,8 @@ and their remedy is the OS's.
   user can trace a shell there, under the platform's own protections, is
   not measured here.
 - **The person asking a model to act for them** ("stop my timer" written to
-  Claude Code). That is the agent token, a model's call, and the
-  confirmation of task 04d8b905 is its remedy, as ADR-0084 says.
+  Claude Code). Over MCP that is now a proposal the person confirms in the
+  app. Through the CLI it is the agent token, a model's call, refused; the
+  CLI has no proposal command, and adding one is not decided here.
 - **Windows**, where the CLI finds no controlling terminal and is always the
   agent.

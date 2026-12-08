@@ -73,6 +73,7 @@ Surface = Literal["rest", "mcp"]
 DOMAINS: frozenset[str] = frozenset(
     {
         "annotations",
+        "confirmations",
         "connections",
         "garden",
         "kg",
@@ -89,6 +90,7 @@ DOMAINS: frozenset[str] = frozenset(
 #: operations; :func:`load_all` imports every one, which is what a parity
 #: check needs before it can say what is unbound.
 OPERATION_MODULES: tuple[str, ...] = (
+    "mycelium_core.operations.confirmations",
     "mycelium_core.operations.connections",
     "mycelium_core.operations.escalation",
     "mycelium_core.operations.person_decisions",
@@ -148,6 +150,9 @@ class Operation:
     fn: Callable[[OpCtx, Any], Awaitable[Any]]
     only: Surface | None = None
     why: str | None = None
+    #: For an act reserved to a person: the objects it touches, recorded
+    #: when a model proposes it and compared when the person confirms it.
+    targets: tuple[Target, ...] = ()
 
     @property
     def doc(self) -> str:
@@ -195,15 +200,23 @@ def _adapter(tp: Any) -> TypeAdapter[Any]:
 
 REGISTRY: dict[str, Operation] = {}
 
-#: Why an operation reserved to a person is not an MCP tool. Declaring
-#: ``access=HUMAN_ONLY`` declares this too, so the reason is read where the
-#: access is, and no person's act can be bound as a tool that every caller of
-#: that surface is refused.
-PERSON_ONLY_WHY = (
-    "a person's act, and no MCP caller is a person: over HTTP the caller holds an "
-    "agent token, and over stdio a model chooses every call made with the person's "
-    "session token (docs/adr/0066, amendment of 2026-12-08)"
-)
+
+@dataclass(frozen=True, slots=True)
+class Target:
+    """An object an act reserved to a person touches, named by an argument.
+
+    When a model proposes the act, the state of each target is recorded;
+    when the person confirms it, the state is read again, and a change in
+    between refuses the confirmation (``person_confirmations``): the person
+    confirms an act on the object they were shown, not on what it became.
+
+    ``table`` is the table the argument's ids live in, or, when the argument
+    ``by`` picks the kind of object, the table for each value of ``by``. An
+    argument may hold one id, a list of ids, or nothing (an optional one)."""
+
+    table: str | Mapping[str, str]
+    field: str
+    by: str | None = None
 
 
 def _check_access(op_id: str, access: Access) -> None:
@@ -225,12 +238,18 @@ def operation(
     result: Any,
     only: Surface | None = None,
     why: str | None = None,
+    targets: tuple[Target, ...] | None = None,
 ) -> Callable[[Callable[[OpCtx, Any], Awaitable[Any]]], Callable[[OpCtx, Any], Awaitable[Any]]]:
     """Declare an operation. Refused at import, not at call time: an
     unknown domain or scope key, a duplicate id, a one-surface operation
-    with no reason, a person's act declared for MCP, or a non-async
-    function. ``access=HUMAN_ONLY`` makes the operation REST-only, for
-    :data:`PERSON_ONLY_WHY`."""
+    with no reason, a non-async function, a person's act that does not say
+    which objects it touches, or targets on an operation that is not one.
+
+    An act reserved to a person (``access=HUMAN_ONLY``) is bound on MCP as
+    a proposal the person confirms in the app (``person_confirmations``):
+    no MCP caller is known to be the person. It declares ``targets``, the
+    empty tuple for an act that creates its object, unless it declares
+    itself REST-only, as the confirmation itself does."""
 
     def register(
         fn: Callable[[OpCtx, Any], Awaitable[Any]],
@@ -243,14 +262,19 @@ def operation(
             raise ValueError(f"operation {op_id}: id must start with its domain {domain!r}")
         if (only is None) != (why is None):
             raise ValueError(f"operation {op_id}: 'only' and 'why' go together")
-        surface, reason = only, why
-        if access is HUMAN_ONLY:
-            if only is not None:
-                raise ValueError(
-                    f"operation {op_id}: a person's act is REST-only by its access; "
-                    "it declares no surface of its own"
-                )
-            surface, reason = "rest", PERSON_ONLY_WHY
+        proposable = access is HUMAN_ONLY and only != "rest"
+        if proposable and targets is None:
+            raise ValueError(
+                f"operation {op_id}: a person's act proposed over MCP names the objects "
+                "it touches (targets=..., () for one that creates its object)"
+            )
+        if not proposable and targets is not None:
+            raise ValueError(
+                f"operation {op_id}: targets are declared by a person's act proposed over MCP"
+            )
+        for t in targets or ():
+            if t.field not in params.model_fields or (t.by and t.by not in params.model_fields):
+                raise ValueError(f"operation {op_id}: target {t.field!r} is not an argument")
         if not inspect.iscoroutinefunction(fn):
             raise ValueError(f"operation {op_id}: must be an async function")
         _check_access(op_id, access)
@@ -262,8 +286,9 @@ def operation(
             params=params,
             result=result,
             fn=fn,
-            only=surface,
-            why=reason,
+            only=only,
+            why=why,
+            targets=targets or (),
         )
         return fn
 
@@ -308,7 +333,6 @@ __all__ = [
     "DOMAINS",
     "META",
     "OPERATION_MODULES",
-    "PERSON_ONLY_WHY",
     "REGISTRY",
     "Access",
     "Gate",
@@ -316,6 +340,7 @@ __all__ = [
     "OpCtx",
     "Operation",
     "Surface",
+    "Target",
     "executor_identity",
     "get",
     "load_all",
