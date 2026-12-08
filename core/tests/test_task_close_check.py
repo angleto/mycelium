@@ -346,6 +346,8 @@ async def test_a_second_worker_closes_what_the_first_handed_off(_embedder: None)
 
 
 async def test_the_author_cannot_take_its_work_back_and_close_it(_embedder: None) -> None:
+    """theory/Close.sym, ``MODEL_CLOSES_ONLY_OTHERS_WORK``: observed failing on 2026-12-08 with
+    the self-verification refusal removed from assert_may_close."""
     o = await _org()
     task_id = await o.task()
     author = await o.worker("author")
@@ -374,6 +376,8 @@ async def test_a_worker_that_handed_off_earlier_is_still_an_author(_embedder: No
 
 
 async def test_closing_needs_the_task_held_by_the_worker_that_closes(_embedder: None) -> None:
+    """theory/Close.sym, ``NO_WORKER_NO_CLOSE``: observed failing on 2026-12-08 with
+    assert_may_close asking for no live lease of the closing worker."""
     o = await _org()
     task_id = await o.task()
     author, checker = await o.worker("author"), await o.worker("checker")
@@ -418,7 +422,11 @@ async def test_a_worker_pulling_its_work_into_checking_is_its_own_handover(
     puller may not close it, and another worker that takes it may.
 
     Before, the move ran before any lease existed and recorded nobody, so
-    no agent at all could close a task pulled into checking."""
+    no agent at all could close a task pulled into checking.
+
+    theory/Close.sym, ``MODEL_CLOSES_ONLY_OTHERS_WORK``: observed failing on 2026-12-08 with
+    the self-verification refusal removed from assert_may_close.
+    """
     o = await _org()
     task_id = await o.task()
     w = await o.worker("puller")
@@ -732,6 +740,8 @@ async def test_ending_the_work_without_doing_it_needs_no_check(_embedder: None) 
 
 
 async def test_a_telegram_turn_does_not_close_work(_embedder: None) -> None:
+    """theory/Close.sym, ``NO_WORKER_NO_CLOSE``: observed failing on 2026-12-08 with
+    assert_may_close asking for no live lease of the closing worker."""
     o = await _org()
     task_id = await o.task()
     await o.move(PERSON, task_id, "working")
@@ -1747,7 +1757,12 @@ async def test_work_without_a_worker_binds_its_principal(_embedder: None) -> Non
     (``..._binds_only_its_own_credential``) asserted the hole a reissued CLI
     login went through (third verification of b871a510). An assistant is
     another principal and checks it; a person's own lease, taken with no
-    token, makes no worker an author."""
+    token, makes no worker an author.
+
+    theory/Close.sym, ``RC_KEEPS`` and ``MODEL_CLOSES_ONLY_OTHERS_WORK``: observed failing on
+    2026-12-08 with round_author ignoring a take with no worker, and again with the self-
+    verification refusal removed from assert_may_close.
+    """
     o = await _org()
     task_id = await o.task()
     await o.move(PERSON, task_id, "working")
@@ -1871,7 +1886,12 @@ async def test_a_move_a_model_made_holding_nothing_makes_its_principal_an_author
     workspace's runtime, so another model checks it. A run nothing started
     acts for nobody: no worker is its author, the close answers
     ``task.close_needs_person``, the queue skips the task and the person is
-    told (sixth verification of task b871a510)."""
+    told (sixth verification of task b871a510).
+
+    theory/Close.sym, ``RECORDED_MOVE_KEEPS``: observed failing on 2026-12-08 with round_author
+    reading takes only, not a model's moves; it fails too with round_needs_person answering
+    never.
+    """
     from sqlalchemy import update
 
     from mycelium_core.models.identity import Identity
@@ -2003,7 +2023,12 @@ async def test_a_change_of_workflow_never_puts_a_task_into_a_state_that_closes_w
     about, and a change of workflow asks nothing (fifth verification of
     b871a510; theory/Close.sym, REALIGN). A state that closes work still
     maps to its counterpart. The realignment is recorded as a move by
-    whoever caused it (``TaskMove``)."""
+    whoever caused it (``TaskMove``).
+
+    theory/Close.sym, ``REALIGN_NEVER_CLOSES`` (the AGENT pass) and ``REALIGNP_NEVER_CLOSES``
+    (the PERSON pass): observed failing on 2026-12-08 with counterpart_state allowing a state
+    that closes work.
+    """
     from mycelium_core.models.project_profile import ProjectProfile
     from mycelium_core.services.taxonomy import create_project
 
@@ -2430,7 +2455,12 @@ async def test_work_nobody_can_be_named_for_makes_no_worker_its_author(_embedder
     work (``round_author``), the round is a person's to close
     (``round_needs_person``), and a check of it records no author and says
     the authors are not known, rather than naming every worker of the
-    workspace (sixth verification of b871a510 and 17559804)."""
+    workspace (sixth verification of b871a510 and 17559804).
+
+    theory/Close.sym, ``RU_KEEPS``: work recorded for nobody makes no worker an author and
+    leaves the round to a person. Observed failing on 2026-12-08 with round_needs_person
+    answering never.
+    """
     from mycelium_core.models.agent_worker import AgentWorker
     from mycelium_core.models.task import Task
     from mycelium_core.models.verification import Verification

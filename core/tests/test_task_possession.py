@@ -258,7 +258,11 @@ async def test_concurrent_pull_without_a_transition_still_hands_each_task_once(
 
 async def test_a_second_worker_cannot_take_what_is_already_held(_embedder: None) -> None:
     """And the refusal names the deadline, so the caller can choose
-    between waiting and moving on rather than just retrying."""
+    between waiting and moving on rather than just retrying.
+
+    theory/Close.sym, ``UNDER_OWN_ONLY``: observed failing on 2026-12-08 with Holder.holds
+    matching any worker to a worker's lease.
+    """
     org, user = await _org()
     (task_id,) = await _make_tasks(org, user, 1)
     w1_w = await _worker(org, user, "w1")
@@ -808,6 +812,9 @@ async def test_an_agent_credential_cannot_move_a_task_another_worker_holds(
     Run under an ``mcp_token`` actor, which is what an agent session is,
     against a task the same user owns. Before the narrowing this passed
     the move through; it now refuses it and names the deadline.
+
+    theory/Close.sym, ``UNDER_OWN_ONLY``: observed failing on 2026-12-08 with Holder.holds
+    matching any worker to a worker's lease.
     """
     org, user = await _org()
     states = await _states(org, user)

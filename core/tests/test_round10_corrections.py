@@ -303,7 +303,11 @@ async def test_a_lease_gone_or_rewritten_leaves_its_holder_an_author(
     lease: a lease deleted or rewritten (by the owner: the application may
     do neither) leaves its holder an author. The work here is the take
     alone: a person moves the task in and out, so no move and no handoff of
-    the author's is on record."""
+    the author's is on record.
+
+    theory/Close.sym, ``RW_KEEPS``: observed failing on 2026-12-08, deleted and rewritten, with
+    round_author ignoring a take recorded under the closing worker.
+    """
     o = await _org()
     task_id = await o.task()
     author = await o.worker("author")

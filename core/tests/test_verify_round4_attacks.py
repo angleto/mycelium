@@ -72,7 +72,11 @@ async def test_work_a_model_did_under_a_persons_lease_makes_it_an_author(
     person's lease is refused, and so is the hand-in it would have done
     under it, with no worker and with one. Nothing the model did is under
     the person's lease, so there is no work of its for ``round_author`` to
-    miss."""
+    miss.
+
+    theory/Close.sym, ``NOT_UNDER_A_PERSON``: observed failing on 2026-12-08 with Holder.holds
+    matching a model to a person's lease by user.
+    """
     o = await _org()
     task_id = await o.task()
     await o.move(PERSON, task_id, "working")
