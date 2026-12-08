@@ -61,7 +61,7 @@ over-fetch the org table and filter in its head.
 | Tool | Summary |
 |---|---|
 | `graph_focus_context` | PPR-seeded reading set around a seed note: the relevant subgraph and |
-| `memory_search` | Hybrid RRF retrieval within the (org, project) boundary. |
+| `memory_search` | Hybrid RRF retrieval within one perimeter of the workspace. |
 | `search` | Unified search across tasks/notes/blobs; the TASK branch is org-wide |
 
 ### identity (1)

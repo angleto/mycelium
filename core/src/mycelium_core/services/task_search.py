@@ -60,10 +60,11 @@ import hashlib
 import logging
 import time
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from sqlalchemy import delete, event, select, update
+from sqlalchemy import Select, delete, event, select, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -560,6 +561,72 @@ async def _attach_inherited_tags(
         await session.flush()
 
 
+async def sync_task_blob_tags(
+    session: AsyncSession, *, task_ids: Sequence[uuid.UUID] | Select[tuple[uuid.UUID]]
+) -> None:
+    """Bring each indexed task's blob back in line with the task's tags.
+
+    ``task_ids`` is a sequence of ids or a scalar subquery of them, so a bulk
+    re-tag (``tag_assignment.rebind_project_client``) stays one statement.
+
+    The blob copies the task's tags once, when it is created
+    (:func:`_attach_inherited_tags`), and the resync never revisits them: a
+    tag change leaves the rendered text alone, so the content hash matches and
+    :func:`_resync_task_blob` returns before it reaches the blob. A task moved
+    from one project to another therefore kept the old project's tag on its
+    blob (observed failing on 2.6 at 8d8d3452 by
+    ``test_a_task_moved_to_another_project_leaves_the_old_one``). That was
+    invisible while the project filter read only the scalar; under the
+    membership filter of ADR-0114 the tag decides which project a task blob is
+    in, so it has to follow the task. Called from every writer of
+    ``task_tags``, all of which live in ``tag_assignment``.
+
+    Two rules, because a blob's tags are of two kinds. A STRUCTURAL tag (the
+    task's client and project, ``STRUCTURAL_TAG_KINDS``) is exact: one the
+    task no longer carries is removed, since the project tag is where the
+    blob lives. Every other tag is a facet, and facets are only added: a blob
+    tag may have been attached by hand (``memory.attach_blob_tag``, a curation
+    door open to a person and to an assistant), the row does not record
+    whether it was inherited or curated, and a resync that made the set equal
+    the task's would delete by hand what was added by hand. That is the rule
+    the note indexer already follows (``note_search._add_missing_blob_tags``),
+    and its cost is the same: a facet detached from the task stays on the
+    blob. The ``memory_channel`` tag is a facet and so is kept. Blobs not yet
+    created have no pointer and are left to the creation path, which reads
+    the tags as they are at commit.
+    """
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+    from mycelium_core.models.memory_blob import MemoryBlobTag
+    from mycelium_core.models.tag import STRUCTURAL_TAG_KINDS, Tag
+    from mycelium_core.models.task_tag import TaskTag
+
+    pointers = select(TaskIndexPointer.blob_id).where(TaskIndexPointer.task_id.in_(task_ids))
+    owned_by_task = (
+        select(TaskTag.tag_id)
+        .join(TaskIndexPointer, TaskIndexPointer.task_id == TaskTag.task_id)
+        .where(TaskIndexPointer.blob_id == MemoryBlobTag.blob_id)
+    )
+    structural = select(Tag.id).where(Tag.kind.in_(STRUCTURAL_TAG_KINDS))
+    await session.execute(
+        delete(MemoryBlobTag).where(
+            MemoryBlobTag.blob_id.in_(pointers),
+            MemoryBlobTag.tag_id.in_(structural),
+            MemoryBlobTag.tag_id.not_in(owned_by_task),
+        )
+    )
+    await session.execute(
+        pg_insert(MemoryBlobTag)
+        .from_select(
+            ["blob_id", "org_id", "tag_id"],
+            select(TaskIndexPointer.blob_id, TaskIndexPointer.org_id, TaskTag.tag_id)
+            .join(TaskTag, TaskTag.task_id == TaskIndexPointer.task_id)
+            .where(TaskIndexPointer.task_id.in_(task_ids)),
+        )
+        .on_conflict_do_nothing()
+    )
+
+
 async def _attach_channel_tag(
     session: AsyncSession,
     *,
@@ -792,26 +859,25 @@ async def search_unified_with_meta(
     collapsed_note_blobs: set[uuid.UUID] = set()
 
     if want_task:
-        # Task blobs carry project_id=NULL (org-wide memory channel), so
-        # project scoping rides the project TAG, not the blob predicate.
+        # Task blobs carry project_id=NULL (org-wide memory channel) and their
+        # project as a tag. Unscoped, the NULL perimeter is every task of the
+        # org; scoped, the project perimeter admits a NULL-perimeter blob by
+        # that tag (ADR-0114), so the perimeter alone says it and this branch
+        # no longer rebuilds the rule by ANDing the project into tag_ids.
         # ``project_id`` IS the project tag id here (the X-Project-Id the
-        # SPA focuses on), so task_scope='project' just ANDs it into the
-        # task channel's tag_ids. The 'task' channel tag is required so
-        # notes/manual blobs don't leak into the task surface; user-supplied
-        # tag_ids are ANDed on top.
+        # SPA focuses on). The 'task' channel tag is required so notes and
+        # manual blobs of the project don't leak into the task surface;
+        # user-supplied tag_ids are ANDed on top.
         task_project_scoped = task_scope == "project" and project_id is not None
-        task_tag_ids = list(tag_ids)
-        if task_project_scoped and project_id is not None:
-            task_tag_ids.append(project_id)
         task_hits, task_rmeta = await memory_svc.retrieve_with_meta(
             session,
             org_id=org_id,
             actor_id=actor_id,
-            project_id=None,
+            project_id=project_id if task_project_scoped else None,
             query=query,
             operation_id=operation_id,
             limit=max(limit * 2, limit),
-            tag_ids=task_tag_ids,
+            tag_ids=list(tag_ids),
             channel_key="task",
             rerank=rerank,
             rerank_budget_ms=_rerank_remaining_ms(),

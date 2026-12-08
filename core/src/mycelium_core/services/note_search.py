@@ -69,7 +69,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import NamedTuple
 
-from sqlalchemy import delete, event, func, select, update
+from sqlalchemy import Select, delete, event, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session, object_session
@@ -788,6 +788,14 @@ async def rescope_note_blobs(
     1d152747). A note not yet flushed to the index has no pointers here and
     is scoped correctly by the deferred index at commit.
 
+    The blob's structural tags move with it (:func:`sync_note_blob_tags`):
+    a part blob is indexed with the note's tags, and a project filter admits
+    a NULL-perimeter blob that carries the project's tag (ADR-0114), so a
+    note taken out of its project, if it kept the tag, went back to the
+    personal perimeter and stayed a member of the project it had left
+    (``test_f6b_notes.test_unsharing_a_note_keeps_its_client_and_rescopes``,
+    observed failing on the ADR-0114 branch before this).
+
     Set-shaped already: the subquery selects the note's pointer rows, which
     is every chunk of every part, so a long part is rescoped whole."""
     project_id = await _project_of_note(session, note_id=note_id)
@@ -803,6 +811,54 @@ async def rescope_note_blobs(
             ),
         )
         .values(project_id=project_id)
+    )
+    await sync_note_blob_tags(session, note_ids=[note_id])
+
+
+async def sync_note_blob_tags(
+    session: AsyncSession, *, note_ids: Sequence[uuid.UUID] | Select[tuple[uuid.UUID]]
+) -> None:
+    """Bring the structural tags of each indexed note's blobs in line with
+    the note's: a client or project tag the note no longer carries is
+    removed, and the note's are added. Facets are left alone, as everywhere
+    (:func:`_add_missing_blob_tags`): the row does not say whether a facet
+    was inherited or attached by hand. The same rule as
+    ``task_search.sync_task_blob_tags`` for a task's blob (ADR-0114).
+
+    ``note_ids`` is a sequence or a scalar subquery, so the bulk re-tag of
+    ``tag_assignment.rebind_project_client`` stays one statement."""
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+    from mycelium_core.models.memory_blob import MemoryBlobTag
+    from mycelium_core.models.note_tag import NoteTag
+    from mycelium_core.models.tag import STRUCTURAL_TAG_KINDS, Tag
+
+    structural = select(Tag.id).where(Tag.kind.in_(STRUCTURAL_TAG_KINDS))
+    owned_by_note = (
+        select(NoteTag.tag_id)
+        .join(NotePartIndexPointer, NotePartIndexPointer.note_id == NoteTag.note_id)
+        .where(NotePartIndexPointer.blob_id == MemoryBlobTag.blob_id)
+    )
+    await session.execute(
+        delete(MemoryBlobTag).where(
+            MemoryBlobTag.blob_id.in_(
+                select(NotePartIndexPointer.blob_id).where(
+                    NotePartIndexPointer.note_id.in_(note_ids)
+                )
+            ),
+            MemoryBlobTag.tag_id.in_(structural),
+            MemoryBlobTag.tag_id.not_in(owned_by_note),
+        )
+    )
+    await session.execute(
+        pg_insert(MemoryBlobTag)
+        .from_select(
+            ["blob_id", "org_id", "tag_id"],
+            select(NotePartIndexPointer.blob_id, NotePartIndexPointer.org_id, NoteTag.tag_id)
+            .join(NoteTag, NoteTag.note_id == NotePartIndexPointer.note_id)
+            .where(NotePartIndexPointer.note_id.in_(note_ids), NoteTag.tag_id.in_(structural)),
+        )
+        .on_conflict_do_nothing()
     )
 
 

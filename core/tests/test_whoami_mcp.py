@@ -114,6 +114,7 @@ async def test_whoami_recall_spans_every_project_and_labels_each_entry() -> None
     from _fake_embedder import FakeEmbedder
 
     from mycelium_core.embedder import set_embedder_override
+    from mycelium_core.models.memory_blob import MemoryBlobTag
     from mycelium_core.services import memory, taxonomy
 
     async with admin_session() as s:
@@ -130,10 +131,13 @@ async def test_whoami_recall_spans_every_project_and_labels_each_entry() -> None
                 # A NULL perimeter riding a project TAG, the way task blobs are
                 # filed by design: labelled by its tag, not as projectless.
                 (None, [beta.id], "agent memory index protocol operational state tagged"),
-                # Two project tags: both named, not whichever came first.
-                (None, [beta.id, alpha.id], "agent memory index protocol operational state both"),
+                # Two project tags: both named, not whichever came first. Since
+                # ADR-0114 ``write_blob`` refuses this shape, so it is written
+                # with one tag and given the second directly, as a row written
+                # before the refusal existed still carries it.
+                (None, [beta.id], "agent memory index protocol operational state both"),
             ):
-                await memory.write_blob(
+                blob = await memory.write_blob(
                     s,
                     org_id=org,
                     actor_id=user,
@@ -144,6 +148,9 @@ async def test_whoami_recall_spans_every_project_and_labels_each_entry() -> None
                     channel_key="agent",
                     tag_ids=tag_ids,
                 )
+                if text.endswith(" both"):
+                    s.add(MemoryBlobTag(blob_id=blob.id, org_id=org, tag_id=alpha.id))
+                    await s.flush()
         reset = _PRINCIPAL.set((user, org, None))
         try:
             me = await whoami("", "")
