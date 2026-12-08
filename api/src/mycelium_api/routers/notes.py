@@ -24,6 +24,7 @@ from mycelium_api.deps import (
     part_body_write_ctx,
     require_agent_scope,
     tenant_ctx,
+    worker_header,
 )
 from mycelium_api.op_routes import bind_route
 from mycelium_api.routers.attachments import att_out, read_capped, upload_file_field
@@ -1446,6 +1447,7 @@ async def _resolve_project(session: AsyncSession, needle: str | None) -> uuid.UU
 async def quick_create(
     body: QuickCreateIn,
     principal: Annotated[agent_tokens_svc.AuthenticatedAgent, Depends(_agent_principal)],
+    x_mycelium_worker: Annotated[str | None, Header()] = None,
 ) -> QuickCreateOut:
     """Single-shot note creation for Apple Shortcuts, Tasker, or any
     one-liner client. The agent token's bound user becomes the actor.
@@ -1461,6 +1463,7 @@ async def quick_create(
         str(principal.user_id),
         actor_kind="human_api",
         actor_subject_id=str(principal.token_id),
+        worker_id=worker_header(x_mycelium_worker),
     ) as session:
         project_id = await _resolve_project(session, body.project)
         note = await svc.create_note(

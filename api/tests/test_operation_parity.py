@@ -28,6 +28,7 @@ from mycelium_core import operations as ops
 from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_mcp import tool_scopes
 from mycelium_mcp.op_tools import PROPOSE_NOTE, PROPOSE_SCOPE, TOOL_FIXED, TOOL_OPERATIONS
+from mycelium_mcp.worker_arg import WORKER_ARG
 
 #: Operations that should be reachable on a surface and are not yet, with
 #: what is missing.
@@ -59,6 +60,18 @@ KNOWN_GAPS: dict[str, str] = {
 #: Arguments a tool declares for its own surface only (they shape the answer,
 #: never which rows come back). Listed so a new one is a visible decision.
 _EXTRAS: dict[str, set[str]] = {"list_notes": {"fields"}}
+
+
+def _extras(name: str, op: ops.Operation) -> set[str]:
+    """What a bound tool offers beyond its operation's arguments: the
+    hand-declared extras, and on a write the registry's ``worker_id``, the
+    MCP surface's way to name the worker the write is recorded as
+    (docs/adr/0115), unless the operation takes one of its own
+    (``escalate_task``). The REST twin takes the same thing as a header."""
+    extra = _EXTRAS.get(name, set())
+    if op.kind is ops.Kind.READ or WORKER_ARG in op.params.model_fields:
+        return extra
+    return extra | {WORKER_ARG}
 
 
 @pytest.fixture(scope="module")
@@ -215,7 +228,7 @@ def test_a_bound_tool_serves_the_operations_arguments_and_kind() -> None:
         tool = tools[name]
         props = set(tool.parameters.get("properties", {}))
         offered = set(op.params.model_fields) - TOOL_FIXED.get(name, frozenset())
-        expected = {"token", "org_id"} | offered | _EXTRAS.get(name, set())
+        expected = {"token", "org_id"} | offered | _extras(name, op)
         if props != expected:
             problems.append(f"{name}: parameters {sorted(props)} != {sorted(expected)}")
         # A proposal says so first, then carries the act's own description.
@@ -325,11 +338,12 @@ def test_the_generated_signatures_match_the_argument_models() -> None:
     tools = _tools()
     for name, op_id in TOOL_OPERATIONS.items():
         sig = inspect.signature(tools[name].fn)
-        model = ops.get(op_id).params
+        op = ops.get(op_id)
+        model = op.params
         offered = [f for f in model.model_fields if f not in TOOL_FIXED.get(name, frozenset())]
         names = list(sig.parameters)[2:]
         assert names[: len(offered)] == offered, name
-        assert set(names[len(offered) :]) == _EXTRAS.get(name, set()), name
+        assert set(names[len(offered) :]) == _extras(name, op), name
         for fname in offered:
             fi = model.model_fields[fname]
             param = sig.parameters[fname]

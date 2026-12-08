@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import mimetypes
+import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -16,6 +17,7 @@ from mycelium_cli import terminal
 from mycelium_cli.config import Profile, load_config
 from mycelium_cli.credentials import Credential, assert_secure, credentials_path, load_credential
 from mycelium_cli.http import (
+    Client,
     CLIError,
     MfaRequired,
     anon_client,
@@ -23,6 +25,9 @@ from mycelium_cli.http import (
     jwt_client,
     raise_for_response,
 )
+
+#: The shell variable holding this shell's worker (``mycelium worker open``).
+WORKER_ENV_VAR = "MYCELIUM_WORKER"
 
 
 def active_profile() -> tuple[str, Profile, Credential]:
@@ -41,10 +46,19 @@ def active_profile() -> tuple[str, Profile, Credential]:
 
 @contextmanager
 def client(
-    *, role: str | None = None, admin_mode: bool = False, timeout: float | None = None
-) -> Iterator[httpx.Client]:
+    *,
+    role: str | None = None,
+    admin_mode: bool = False,
+    timeout: float | None = None,
+    as_worker: bool = True,
+) -> Iterator[Client]:
     """``timeout`` shortens the default for a caller that must not wait: an
-    agent host's hook runs while the person works."""
+    agent host's hook runs while the person works.
+
+    Writes name this shell's worker (``$MYCELIUM_WORKER``) unless the shell
+    acts as the person, whose writes are their own, or ``as_worker`` is off:
+    the ``worker`` commands, whose subject is a worker rather than the
+    session acting. A command given ``--worker`` sets ``c.worker`` to it."""
     name, prof, cred = active_profile()
     person = _unlocked_credential(name)
     if person is not None:
@@ -52,6 +66,8 @@ def client(
     else:
         base_url = prof.base_url
     with authed_client(base_url, cred, role=role, admin_mode=admin_mode, timeout=timeout) as c:
+        if person is None and as_worker:
+            c.worker = (os.environ.get(WORKER_ENV_VAR) or "").strip() or None
         yield c
 
 

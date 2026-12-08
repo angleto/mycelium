@@ -350,7 +350,7 @@ def test_a_stale_session_key_does_not_cost_the_shell_its_worker(
         return httpx.Response(200, json={"id": "77777777-7777-7777-7777-777777777777"})
 
     @contextlib.contextmanager
-    def stub() -> Any:
+    def stub(**_k: Any) -> Any:  # ``client(as_worker=False)``: opening names no worker
         with httpx.Client(transport=httpx.MockTransport(handler), base_url="http://t") as c:
             yield c
 

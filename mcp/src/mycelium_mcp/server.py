@@ -114,6 +114,7 @@ from mycelium_core.services.time_tracking import AgentMode, ReportGroup
 from mycelium_core.timewindow import resolve_tz, split_due
 from mycelium_mcp import read_budget
 from mycelium_mcp.tool_scopes import DYNAMIC_TOOL_SCOPES, TOOL_SCOPES, required_keys
+from mycelium_mcp.worker_arg import Registry, current_worker
 
 #: What Mycelium is and how to behave in it. Surface-NEUTRAL on purpose: it
 #: names tools ('whoami', 'help') but never writes one as a call, because the
@@ -146,7 +147,8 @@ _INSTRUCTIONS_BODY = (
     "'whoami' tool -- it returns your identity and granted scope, your open assigned "
     "tasks, and a recall of your durable memory lane, so you resume from Mycelium "
     "instead of a local file. TAKE work, do not merely move it: open a working session "
-    "once with the 'worker_open' tool and keep the id it returns, then take a task with "
+    "once with the 'worker_open' tool and keep the id it returns, pass it as worker_id "
+    "on every call that writes (each write is recorded as that worker's), then take a task with "
     "'task_pull' (or 'task_lease_acquire' for one you were handed). Several sessions "
     "share one credential, so that id is the only thing that tells you apart, and a "
     "task nobody has taken looks free to every other session -- which is how two of you "
@@ -215,7 +217,9 @@ _CALLING_REGISTRY = (
 
 _INSTRUCTIONS = _INSTRUCTIONS_BODY + _CALLING_REGISTRY
 
-mcp: FastMCP = FastMCP("mycelium", instructions=_INSTRUCTIONS)
+# Its write tools take ``worker_id``, accepted there once for every tool
+# (``worker_arg``, docs/adr/0115).
+mcp: FastMCP = Registry("mycelium", instructions=_INSTRUCTIONS)
 
 
 # Per-request principal published by the HTTP transport's bearer
@@ -257,6 +261,9 @@ async def _tenant(
       human's bearer used outside the SPA) plus ``org_id`` as
       positional args; tagged ``actor_kind='human_stdio'``, a person's
       credential carried out by a model (``services.caller``).
+
+    Either way the worker the call named (``worker_arg``) rides with the
+    credential, and ``tenant_session`` validates it.
     """
     principal = _PRINCIPAL.get()
     if principal is not None:
@@ -291,6 +298,7 @@ async def _tenant(
         str(user_id),
         actor_kind=actor_kind,
         actor_subject_id=actor_subject,
+        worker_id=current_worker(),
     ) as session:
         await get_role(session, org, user_id)  # raises if not a member
         yield session, org, user_id

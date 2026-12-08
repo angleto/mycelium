@@ -9,6 +9,15 @@ GUCs used:
 - ``app.current_org``     uuid of the current organization
 - ``app.current_user``    uuid of the authenticated user
 - ``app.current_project`` uuid of the current project (memory), optional
+
+Caller GUCs, read by the audit writers and the database's guards:
+- ``app.current_actor_kind`` / ``app.current_actor_subject`` the credential
+- ``app.current_worker`` the working session the caller named, once
+  validated as open and its own (docs/adr/0115); every revision and activity
+  row is stamped with it by the database (migration 0079)
+- ``app.task_write_needs_worker`` ``on`` for a model with a credential of its
+  own that named no worker while ``task_lease_required_for_agents`` is on:
+  its writes on a task are refused (``task.write.needs_worker``)
 """
 
 from __future__ import annotations
@@ -281,6 +290,9 @@ _ROUND_NEEDS_PERSON = "round_needs_person"
 # the round the service read before the decision was written (migration
 # 0063): a reopen committed in between.
 _DECISION_ROUND_SQLSTATE = "MW002"
+# What the triggers on ``tasks`` and ``comments`` raise when a model with a
+# credential of its own writes on a task naming no worker (migration 0079).
+_NEEDS_WORKER_SQLSTATE = "MW005"
 
 
 def _refusal_from_trigger(context: Any) -> None:
@@ -288,11 +300,14 @@ def _refusal_from_trigger(context: Any) -> None:
     waiting task becomes the refusal the services give for it
     (``task.escalated``, 409), whatever door reached the database, and its
     refusal of a decision whose task was reopened meanwhile becomes
-    ``task.decision_round_changed`` (409). Raising
-    from this hook replaces the driver error; any other error is left as it
-    was."""
+    ``task.decision_round_changed`` (409), and its refusal of a model's
+    write on a task with no worker becomes ``task.write.needs_worker`` (403).
+    Raising from this hook replaces the driver error; any other error is
+    left as it was."""
     seen: BaseException | None = context.original_exception
     while seen is not None:
+        if getattr(seen, "sqlstate", None) == _NEEDS_WORKER_SQLSTATE:
+            raise ForbiddenError(MessageCode.TASK_WRITE_NEEDS_WORKER)
         if getattr(seen, "sqlstate", None) == _DECISION_ROUND_SQLSTATE:
             raise ConflictError(MessageCode.PERSON_DECISION_ROUND_CHANGED)
         if getattr(seen, "sqlstate", None) == _WAITING_SQLSTATE:
@@ -393,6 +408,7 @@ async def tenant_session(
     *,
     actor_kind: ActorKind = "human_direct",
     actor_subject_id: str | None = None,
+    worker_id: uuid.UUID | None = None,
 ) -> AsyncIterator[AsyncSession]:
     """A transactional session with the tenant GUCs set for RLS.
 
@@ -405,6 +421,15 @@ async def tenant_session(
     default ``human_direct`` keeps every existing call site
     backward-compatible (the test suite and the SPA's REST paths still
     work without changes).
+
+    ``worker_id`` is the working session the caller named on its surface
+    (the MCP ``worker_id`` argument, the ``X-Mycelium-Worker`` header). It
+    travels like the two above, and the database stamps it on every
+    revision and activity row of the transaction (docs/adr/0115). It is
+    validated here, before the caller runs anything: a worker that is
+    closed, unknown or another caller's is refused as not found, so another
+    session's worker never becomes the author of a write. A caller that
+    names none is armed by :func:`_needs_worker`.
     """
     # Imported lazily so the services layer (which depends on the models
     # registered at import time) doesn't pull db.py into a circular cycle.
@@ -427,6 +452,7 @@ async def tenant_session(
         try:
             # Stashed so ``tenant_rollback`` can re-arm after an ABORTED
             # transaction (an aborted tx cannot be queried for its GUCs).
+            worker, needs_worker = "", _needs_worker(actor_kind, actor_subject_id)
             session.info["tenant_gucs"] = (
                 org_id,
                 user_id,
@@ -434,6 +460,8 @@ async def tenant_session(
                 actor_kind,
                 actor_subject_id or "",
                 "",
+                worker,
+                needs_worker,
             )
             await session.execute(
                 text(
@@ -441,7 +469,9 @@ async def tenant_session(
                     "       set_config('app.current_user', :usr, true),"
                     "       set_config('app.current_project', :prj, true),"
                     "       set_config('app.current_actor_kind', :ak, true),"
-                    "       set_config('app.current_actor_subject', :asubj, true)"
+                    "       set_config('app.current_actor_subject', :asubj, true),"
+                    "       set_config('app.current_worker', :wrk, true),"
+                    "       set_config('app.task_write_needs_worker', :nw, true)"
                 ),
                 {
                     "org": org_id,
@@ -449,9 +479,22 @@ async def tenant_session(
                     "prj": project_id or "",
                     "ak": actor_kind,
                     "asubj": actor_subject_id or "",
+                    "wrk": worker,
+                    "nw": needs_worker,
                 },
             )
             await _admit_credential(session, org_id, actor_subject_id)
+            if worker_id is not None:
+                # Imported here for the reason the flush hooks above are:
+                # the services import this module.
+                from mycelium_core.services import agent_workers as workers_svc
+
+                await workers_svc.declare(
+                    session,
+                    org_id=uuid.UUID(org_id),
+                    actor_id=uuid.UUID(user_id),
+                    worker_id=worker_id,
+                )
             yield session
             # Resync task-search index for any task/checklist row that
             # mutated inside this transaction. Sits before the commit so
@@ -481,6 +524,59 @@ async def tenant_session(
         except BaseException:
             await session.rollback()
             raise
+
+
+def _needs_worker(actor_kind: str, actor_subject_id: str | None) -> str:
+    """The value of ``app.task_write_needs_worker`` for a caller that has
+    named no worker yet.
+
+    A model with a credential of its own (an agent token, over MCP or REST)
+    that names no worker is the caller the database refuses on a task while
+    ``task_lease_required_for_agents`` is on: the same caller and the same
+    setting the possession rule reads (``task_leases.assert_may_move``). A
+    model with no credential of its own (a Telegram turn, the stdio
+    transport, a dispatched run) cannot open a worker
+    (``agent_workers.open_worker``), so requiring one would refuse it every
+    write; it is told apart by its subject, the run, or not at all, as
+    before. The classification is ``services.caller``'s."""
+    from mycelium_core.services import caller as caller_svc
+
+    caller = caller_svc.classify(actor_kind, actor_subject_id)
+    needs = (
+        get_settings().task_lease_required_for_agents
+        and caller.is_model
+        and caller.token_id is not None
+    )
+    return "on" if needs else ""
+
+
+async def arm_worker(session: AsyncSession, worker_id: uuid.UUID) -> None:
+    """Make ``worker_id`` the worker of the rest of this transaction.
+
+    Only ``agent_workers.declare`` calls it, after validating the worker as
+    open and the caller's own: this sets what the database stamps, and
+    checks nothing. The stash ``tenant_rollback`` re-arms from follows."""
+    await session.execute(
+        text(
+            "SELECT set_config('app.current_worker', :wrk, true),"
+            "       set_config('app.task_write_needs_worker', '', true)"
+        ),
+        {"wrk": str(worker_id)},
+    )
+    stashed = session.info.get("tenant_gucs")
+    if stashed is not None:
+        session.info["tenant_gucs"] = (*stashed[:6], str(worker_id), "")
+
+
+async def disarm_needs_worker(session: AsyncSession) -> None:
+    """Lift ``app.task_write_needs_worker`` for a caller the session kind
+    misclassifies for it: a capability a person minted carries the
+    capability's subject, which reads as a model's credential, and is the
+    person's delegation (``capability_tokens.arm_worker``)."""
+    await session.execute(text("SELECT set_config('app.task_write_needs_worker', '', true)"))
+    stashed = session.info.get("tenant_gucs")
+    if stashed is not None:
+        session.info["tenant_gucs"] = (*stashed[:7], "")
 
 
 async def _admit_credential(
@@ -530,7 +626,9 @@ async def _capture_gucs(session: AsyncSession) -> tuple[str, ...]:
                 "       current_setting('app.current_project', true),"
                 "       current_setting('app.current_actor_kind', true),"
                 "       current_setting('app.current_actor_subject', true),"
-                "       current_setting('app.current_role', true)"
+                "       current_setting('app.current_role', true),"
+                "       current_setting('app.current_worker', true),"
+                "       current_setting('app.task_write_needs_worker', true)"
             )
         )
     ).one()
@@ -545,7 +643,9 @@ async def _rearm_gucs(session: AsyncSession, captured: tuple[str, ...]) -> None:
             "       set_config('app.current_project', :prj, true),"
             "       set_config('app.current_actor_kind', :ak, true),"
             "       set_config('app.current_actor_subject', :asubj, true),"
-            "       set_config('app.current_role', :role, true)"
+            "       set_config('app.current_role', :role, true),"
+            "       set_config('app.current_worker', :wrk, true),"
+            "       set_config('app.task_write_needs_worker', :nw, true)"
         ),
         {
             "org": captured[0],
@@ -554,6 +654,8 @@ async def _rearm_gucs(session: AsyncSession, captured: tuple[str, ...]) -> None:
             "ak": captured[3],
             "asubj": captured[4],
             "role": captured[5],
+            "wrk": captured[6],
+            "nw": captured[7],
         },
     )
 
@@ -678,23 +780,32 @@ async def with_actor(
     Because ``set_config(..., true)`` is transaction-local, the
     restore-on-exit pattern is safe: we never leak across connections,
     we only narrow a window inside one transaction.
+
+    The caller's worker is not the new actor's: inside the window the rows
+    belong to the actor it names (a run), so the worker settings are armed
+    for that actor, with no worker, and restored on exit.
     """
     saved = (
         await session.execute(
             text(
                 "SELECT current_setting('app.current_actor_kind', true),"
-                "       current_setting('app.current_actor_subject', true)"
+                "       current_setting('app.current_actor_subject', true),"
+                "       current_setting('app.current_worker', true),"
+                "       current_setting('app.task_write_needs_worker', true)"
             )
         )
     ).one()
     saved_kind = saved[0] or "human_direct"
     saved_subj = saved[1] or ""
+    worker, needs_worker = "", _needs_worker(actor_kind, actor_subject_id)
     await session.execute(
         text(
             "SELECT set_config('app.current_actor_kind', :ak, true),"
-            "       set_config('app.current_actor_subject', :asubj, true)"
+            "       set_config('app.current_actor_subject', :asubj, true),"
+            "       set_config('app.current_worker', :wrk, true),"
+            "       set_config('app.task_write_needs_worker', :nw, true)"
         ),
-        {"ak": actor_kind, "asubj": actor_subject_id or ""},
+        {"ak": actor_kind, "asubj": actor_subject_id or "", "wrk": worker, "nw": needs_worker},
     )
     try:
         yield
@@ -702,9 +813,11 @@ async def with_actor(
         await session.execute(
             text(
                 "SELECT set_config('app.current_actor_kind', :ak, true),"
-                "       set_config('app.current_actor_subject', :asubj, true)"
+                "       set_config('app.current_actor_subject', :asubj, true),"
+                "       set_config('app.current_worker', :wrk, true),"
+                "       set_config('app.task_write_needs_worker', :nw, true)"
             ),
-            {"ak": saved_kind, "asubj": saved_subj},
+            {"ak": saved_kind, "asubj": saved_subj, "wrk": saved[2] or "", "nw": saved[3] or ""},
         )
 
 

@@ -29,7 +29,7 @@ from sqlalchemy import create_engine, text
 
 from mycelium_api.main import app
 from mycelium_cli.cmds import tasks as tasks_cmd
-from mycelium_cli.http import CLIError
+from mycelium_cli.http import Client, CLIError
 from mycelium_core.config import get_settings
 
 
@@ -93,7 +93,9 @@ def _as_cli(monkeypatch: pytest.MonkeyPatch, ac: AsyncClient, h: dict[str, str])
 
     @contextlib.contextmanager
     def _client(*_a: Any, **_k: Any):
-        with httpx.Client(transport=_Bridge(loop, ac), base_url="http://t", headers=h) as sc:
+        # The CLI's own client class: it is what puts the shell's worker on
+        # a write (``X-Mycelium-Worker``).
+        with Client(transport=_Bridge(loop, ac), base_url="http://t", headers=h) as sc:
             yield sc
 
     monkeypatch.setattr(tasks_cmd, "client", _client)
@@ -113,7 +115,12 @@ async def _held(c: AsyncClient, h: dict[str, str], task_id: str) -> int:
 
 
 async def _task(c: AsyncClient, h: dict[str, str]) -> str:
-    return str((await c.post("/tasks", headers=h, json={"title": "t"})).json()["id"])
+    """A task the CLI's token creates, as the worker a shell opens first: a
+    model's credential writes on a task only as one (docs/adr/0115)."""
+    worker = {"X-Mycelium-Worker": await _worker_open(c, h)}
+    r = await c.post("/tasks", headers=h | worker, json={"title": "t"})
+    assert r.status_code == 200, r.text
+    return str(r.json()["id"])
 
 
 # The new workspace's Default workflow is todo -> in_progress -> done: no

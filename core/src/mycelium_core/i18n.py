@@ -289,6 +289,7 @@ class MessageCode(enum.StrEnum):
     LEASE_QUEUE_EMPTY = "task.lease.queue_empty"
     LEASE_SELF_VERIFICATION = "task.lease.self_verification"
     LEASE_REQUIRED = "task.lease.required"
+    TASK_WRITE_NEEDS_WORKER = "task.write.needs_worker"
     TASK_CLOSE_REQUIRES_CHECK = "task.close_requires_check"
     TASK_CLOSE_VERIFIER_IS_PERSON = "task.close_verifier_is_person"
     TASK_CLOSE_NEEDS_PERSON = "task.close_needs_person"
@@ -311,6 +312,7 @@ class MessageCode(enum.StrEnum):
     CONFIRMATION_TARGET_CHANGED = "confirmation.target_changed"
     WORKER_NOT_FOUND = "worker.not_found"
     WORKER_NEEDS_CREDENTIAL = "worker.needs_credential"
+    WORKER_MISMATCH = "worker.mismatch"
     SESSION_NOT_FOUND = "session.not_found"
     SESSION_NEEDS_CREDENTIAL = "session.needs_credential"
     SESSION_HOST_REF_REQUIRED = "session.host_ref_required"
@@ -986,6 +988,13 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "your worker_id. Work done with no worker cannot be told apart from the work "
             "of every other session of the same credential"
         ),
+        MessageCode.TASK_WRITE_NEEDS_WORKER: (
+            "An agent writes on a task as a working session of its own: open one with "
+            "worker_open (POST /tasks/workers) and pass its worker_id with the call (MCP: the "
+            "worker_id argument; REST: the X-Mycelium-Worker header; CLI: MYCELIUM_WORKER, "
+            'set by eval "$(mycelium worker open)"). Several sessions share your credential, '
+            "and a write with no worker cannot be told apart from theirs"
+        ),
         MessageCode.LEASE_QUEUE_EMPTY: ("No unheld task matches in that state"),
         MessageCode.LEASE_SELF_VERIFICATION: (
             "This worker is an author of the work of this round on this task: it held "
@@ -1113,6 +1122,12 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.TASK_VERIFIER_PERSON_ONLY: (
             "A person is this task's verifier, and only a person removes or replaces "
             "them: the person asked to check this work. Ask them instead"
+        ),
+        MessageCode.WORKER_MISMATCH: (
+            "This call names two different workers: the one of the call (the worker_id "
+            "argument, the X-Mycelium-Worker header, MYCELIUM_WORKER) and another one in its "
+            "arguments. A call is made by one working session; name the same worker in both, "
+            "or only once"
         ),
         MessageCode.WORKER_NOT_FOUND: (
             "No open worker with this id in this workspace. A worker is closed by worker_close, "

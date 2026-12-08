@@ -196,6 +196,13 @@ async def resolve_holder(
     another caller opened, is refused rather than ignored. A caller that believes it holds a
     session and does not is about to take a lease under an identity it
     cannot renew.
+
+    The worker of the call (``agent_workers.declare``: the MCP argument, the
+    REST header) is the holder when the verb names none, and a verb that
+    names a different one is refused: possession and the record of the
+    writes are one session's. A verb's own ``worker_id`` on a call that
+    declared none is declared here, so the writes it makes are stamped with
+    it as well (docs/adr/0115).
     """
     caller = await caller_svc.current(session)
     # The token an agent presented, over MCP or over REST. Reading the kind
@@ -207,25 +214,14 @@ async def resolve_holder(
         session, org_id=org_id, actor_id=actor_id, token_id=token_id
     )
 
+    if worker_id is None:
+        worker_id = await workers_svc.session_worker(session)
     if worker_id is not None:
-        # Checked here, once, rather than in each caller. A closed worker
-        # has already given its work back; taking new work under it would
-        # put a lease on a session that has announced it is gone.
-        worker = await workers_svc.get_worker(session, org_id=org_id, worker_id=worker_id)
-        # Another caller's worker is refused as not found, the same answer
-        # as an id that does not exist: acting under it would record this
-        # caller as that session (``workers_svc.belongs_to``).
-        if worker.closed_at is not None or not workers_svc.belongs_to(
-            worker,
-            actor_id=actor_id,
-            assistant_identity_id=await workers_svc.assistant_identity(
-                session, org_id=org_id, token_id=token_id
-            ),
-            token_id=token_id,
-            is_model=caller.is_model,
-        ):
-            raise NotFoundError(MessageCode.WORKER_NOT_FOUND)
-        await workers_svc.touch(session, worker_id=worker_id)
+        # Checked once, in ``agent_workers.admit``, for every door that
+        # accepts a worker. A closed worker has already given its work back;
+        # taking new work under it would put a lease on a session that has
+        # announced it is gone.
+        await workers_svc.declare(session, org_id=org_id, actor_id=actor_id, worker_id=worker_id)
 
     return Holder(
         worker_id=worker_id,

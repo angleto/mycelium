@@ -29,6 +29,7 @@ from decimal import Decimal
 
 import pytest
 from sqlalchemy import select
+from tests_helpers import open_agent_worker
 
 from mycelium_core.db import admin_session, tenant_session, with_actor
 from mycelium_core.models.activity_log import ActivityLog
@@ -126,11 +127,14 @@ async def test_mcp_token_kind_carries_subject_id(
 ) -> None:
     org, user = _org_and_user
     fake_token_id = uuid.uuid4()
+    # A model with a credential of its own writes on a task as its worker.
+    worker = await open_agent_worker(org, user, fake_token_id)
     async with tenant_session(
         str(org),
         str(user),
         actor_kind="mcp_token",
         actor_subject_id=str(fake_token_id),
+        worker_id=worker,
     ) as s:
         await tasks.create_task(
             s,

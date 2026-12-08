@@ -33,6 +33,28 @@ class MfaRequired(CLIError):
     pass
 
 
+#: The header that names the working session a write is made as
+#: (docs/adr/0115), the REST form of the MCP ``worker_id`` argument.
+WORKER_HEADER = "X-Mycelium-Worker"
+_READS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+class Client(httpx.Client):
+    """An ``httpx.Client`` that names this shell's worker on every write.
+
+    On writes only: the server validates a worker it is given, and a shell
+    whose variable outlived its worker (closed by hand, or by the server
+    once idle) would otherwise be refused every read too, the read that
+    would show it which workers are open included."""
+
+    worker: str | None = None
+
+    def send(self, request: httpx.Request, **kwargs: Any) -> httpx.Response:
+        if self.worker and request.method not in _READS:
+            request.headers[WORKER_HEADER] = self.worker
+        return super().send(request, **kwargs)
+
+
 def _build_client(
     base_url: str,
     *,
@@ -41,7 +63,7 @@ def _build_client(
     role: str | None = None,
     admin_mode: bool = False,
     timeout: float = 30.0,
-) -> httpx.Client:
+) -> Client:
     headers: dict[str, str] = {
         "Accept": "application/json",
         "User-Agent": f"mycelium-cli/{__version__}",
@@ -54,7 +76,7 @@ def _build_client(
         headers["X-Workspace-Role"] = role
     if admin_mode:
         headers["X-Admin-Mode"] = "1"
-    return httpx.Client(
+    return Client(
         base_url=base_url.rstrip("/"),
         headers=headers,
         timeout=timeout,
@@ -90,7 +112,7 @@ def authed_client(
     role: str | None = None,
     admin_mode: bool = False,
     timeout: float | None = None,
-) -> Iterator[httpx.Client]:
+) -> Iterator[Client]:
     """The default client for all post-login commands."""
     client = _build_client(
         base_url,

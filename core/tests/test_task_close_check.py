@@ -106,8 +106,12 @@ class _Org:
         self.user = user
         self.states = states
 
-    def session(self, who: dict[str, str]) -> object:
-        return tenant_session(str(self.org), str(self.user), **who)  # type: ignore[arg-type]
+    def session(self, who: dict[str, str], worker: uuid.UUID | None = None) -> object:
+        """A session as ``who``; ``worker`` is the worker it writes as, which
+        a model with a credential of its own names (docs/adr/0115)."""
+        return tenant_session(  # type: ignore[call-overload]
+            str(self.org), str(self.user), worker_id=worker, **who
+        )
 
     async def worker(self, label: str, who: dict[str, str] = AGENT) -> uuid.UUID:
         """A worker is bound to the credential that opens it, so a test that
@@ -1360,7 +1364,8 @@ async def _set_verifier(
     o: _Org, who: dict[str, str], task_id: uuid.UUID, verifier: uuid.UUID | None
 ) -> None:
     version = await o.version(task_id)
-    async with o.session(who) as s:  # type: ignore[attr-defined]
+    worker = await o.worker("verifier", who) if who is AGENT else None
+    async with o.session(who, worker) as s:  # type: ignore[attr-defined]
         await tasks_svc.set_verifier(
             s,
             org_id=o.org,
@@ -2022,7 +2027,8 @@ async def test_a_change_of_workflow_never_puts_a_task_into_a_state_that_closes_w
     for who in (AGENT, PERSON):
         task_id = await o.task()
         await o.move(PERSON, task_id, "working")
-        async with o.session(who) as s:  # type: ignore[attr-defined]
+        worker = await o.worker("realign") if who is AGENT else None
+        async with o.session(who, worker) as s:  # type: ignore[attr-defined]
             await tasks_svc.attach_tag(
                 s, org_id=o.org, actor_id=o.user, task_id=task_id, tag_id=project.id
             )
@@ -2236,8 +2242,8 @@ async def test_the_database_records_every_move_whatever_wrote_it(_embedder: None
     """Every change of ``tasks.state_id`` is recorded by the database
     (``trg_tasks_record_move``, migration 0063), so a path written later
     cannot forget it (sixth verification of b871a510). A write the service
-    did not arm is a model's work with no worker and a principal nobody
-    named: only a person closes that round. What the service arms is for
+    did not arm is a model's work with no worker armed for the move and a
+    principal nobody named: only a person closes that round. What the service arms is for
     one task and one write: it is spent by the first, and not inherited by
     a write of another task."""
     from sqlalchemy import update
@@ -2247,12 +2253,16 @@ async def test_the_database_records_every_move_whatever_wrote_it(_embedder: None
     o = await _org()
     task_id = await o.task()
     other = await o.task()
-    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+    # The model's session names a worker, as every write of a model with a
+    # credential of its own on a task must (docs/adr/0115); naming one is
+    # not arming a move, so the move still records none.
+    unarmed = await o.worker("unarmed")
+    async with o.session(AGENT, unarmed) as s:  # type: ignore[attr-defined]
         await s.execute(update(Task).where(Task.id == task_id).values(state_id=o.states["working"]))
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
         await s.execute(update(Task).where(Task.id == other).values(state_id=o.states["working"]))
     worker = await o.worker("armed")
-    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+    async with o.session(AGENT, worker) as s:  # type: ignore[attr-defined]
         await leases_svc.arm_move(
             s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=worker
         )

@@ -40,6 +40,11 @@ class ActivityLog(UUIDPKMixin, OrgScopedMixin, Base):
     # the ``id`` of that subject (agent_run.id, agent_tokens.id). NULL
     # for human_* and system; their identity is fully in ``actor_id``.
     actor_subject_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
+    # The working session the caller named (``agent_workers``), NULL when it
+    # named none. Written by the database from ``app.current_worker`` on
+    # insert (migration 0079), whatever the insert carries: what tells apart
+    # the sessions that share one credential (docs/adr/0115).
+    worker_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
     entity: Mapped[str] = mapped_column(String(80), nullable=False)
     entity_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
     action: Mapped[str] = mapped_column(String(80), nullable=False)

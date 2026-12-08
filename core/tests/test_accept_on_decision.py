@@ -15,11 +15,13 @@ MCP is ``mcp_token`` with the token id as subject.
 from __future__ import annotations
 
 import uuid
-from contextlib import AbstractAsyncContextManager
+from collections.abc import AsyncIterator
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from tests_helpers import open_agent_worker
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.errors import DomainError
@@ -41,17 +43,25 @@ class _World:
     def __init__(self, org: uuid.UUID, user: uuid.UUID, agent: uuid.UUID) -> None:
         self.org, self.user, self.agent = org, user, agent
         self.token = uuid.uuid4()
+        self.worker: uuid.UUID | None = None
 
     def person(self) -> AbstractAsyncContextManager[AsyncSession]:
         return tenant_session(str(self.org), str(self.user), actor_kind="human_api")
 
-    def through_agent(self) -> AbstractAsyncContextManager[AsyncSession]:
-        return tenant_session(
+    @asynccontextmanager
+    async def through_agent(self) -> AsyncIterator[AsyncSession]:
+        """As the agent's token, writing as a worker it opened, as a model
+        with a credential of its own must (docs/adr/0115)."""
+        if self.worker is None:
+            self.worker = await open_agent_worker(self.org, self.user, self.token)
+        async with tenant_session(
             str(self.org),
             str(self.user),
             actor_kind="mcp_token",
             actor_subject_id=str(self.token),
-        )
+            worker_id=self.worker,
+        ) as s:
+            yield s
 
 
 async def _world() -> _World:

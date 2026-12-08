@@ -148,3 +148,23 @@ async def as_agent(raw: str) -> AsyncIterator[None]:
     finally:
         _PRINCIPAL_SCOPE.reset(reset_scope)
         _PRINCIPAL.reset(reset)
+
+
+async def open_agent_worker(
+    org_id: uuid.UUID, user_id: uuid.UUID, token_id: uuid.UUID
+) -> uuid.UUID:
+    """Open a worker as the agent token ``token_id``, the way a session of
+    that token does before it writes (``worker_open``), and return its id.
+
+    A model with a credential of its own writes on a task only as a worker
+    it opened (docs/adr/0115): a test that plays such a model passes this id
+    to ``tenant_session(worker_id=...)``, to a tool's ``worker_id`` or to
+    the ``X-Mycelium-Worker`` header, as the model would."""
+    from mycelium_core.db import tenant_session
+    from mycelium_core.services import agent_workers as workers_svc
+
+    async with tenant_session(
+        str(org_id), str(user_id), actor_kind="mcp_token", actor_subject_id=str(token_id)
+    ) as s:
+        worker = await workers_svc.open_worker(s, org_id=org_id, actor_id=user_id)
+    return worker.id

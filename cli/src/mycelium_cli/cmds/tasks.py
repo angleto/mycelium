@@ -1045,6 +1045,7 @@ def _transition(
         )
     worker_id = worker_cmd.parse_worker(raw_worker)
     with client() as c:
+        c.worker = worker_id
         full = _resolve_task(c, task_id)
         task = get_json(c.get(f"/tasks/{full}"))
         states = get_json(c.get(f"/tasks/{full}/states"))
@@ -1304,6 +1305,8 @@ def escalate(
     raw_worker = worker_cmd.current_worker(worker)
     worker_id = worker_cmd.parse_worker(raw_worker) if raw_worker is not None else None
     with client() as c:
+        if worker_id is not None:
+            c.worker = worker_id
         full = _resolve_task(c, task_id)
         body: dict[str, Any] = {"task_id": full, "reason": reason, "proposal": proposal}
         if worker_id is not None:

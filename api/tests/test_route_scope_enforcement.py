@@ -328,7 +328,11 @@ async def test_bare_agent_token_keeps_its_work_but_not_human_only_routes() -> No
         owner = await _signup_owner(c)
         _tid, pat = await _bare_token(c, owner, "cli")
 
-        r = await c.post("/tasks", headers=pat, json={"title": "allowed"})
+        # Its work on a task is done as a worker it opens (docs/adr/0115).
+        worker = await c.post("/tasks/workers", headers=pat, json={"label": "shell"})
+        assert worker.status_code == 200, worker.text
+        as_worker = pat | {"X-Mycelium-Worker": worker.json()["id"]}
+        r = await c.post("/tasks", headers=as_worker, json={"title": "allowed"})
         assert r.status_code in (200, 201), r.text
 
         r = await c.post("/agent-tokens", headers=pat, json={"name": "x", "scope": "cli"})
@@ -563,9 +567,11 @@ async def test_refiling_a_task_through_patch_costs_tags_assign_not_tags_write() 
             assert r.json()["params"]["scope"] == "tags:assign"
 
         narrow = await _assistant_headers(c, owner, ["tasks:read", "tasks:write", "tags:assign"])
+        worker = await c.post("/tasks/workers", headers=narrow, json={"label": "refile"})
+        assert worker.status_code == 200, worker.text
         r = await c.patch(
             f"/tasks/{task['id']}",
-            headers=narrow,
+            headers=narrow | {"X-Mycelium-Worker": worker.json()["id"]},
             json={"expected_version": task["version"], "project_tag_id": project["id"]},
         )
         assert r.status_code == 200, r.text

@@ -423,6 +423,7 @@ async def _tenant_scope(
     *,
     x_workspace_role: str | None,
     x_admin_mode: str | None,
+    x_mycelium_worker: str | None = None,
     actor_subject_id: str | None = None,
     scope: list[str] | None = None,
 ) -> AsyncIterator[TenantCtx]:
@@ -439,13 +440,18 @@ async def _tenant_scope(
     written on the credential would have fenced MCP and left this, the
     other door into the same services, open: exactly the asymmetry the
     scope maps exist to prevent. The issuer-key and capability branches
-    already published theirs."""
+    already published theirs.
+
+    ``X-Mycelium-Worker`` is the working session the caller writes as, the
+    REST form of the MCP ``worker_id`` argument (docs/adr/0115): accepted
+    here, once, for every route, and validated by ``tenant_session``."""
     async with tenant_session(
         str(org_id),
         str(user.id),
         str(project_id) if project_id else None,
         actor_kind="human_api",
         actor_subject_id=actor_subject_id,
+        worker_id=worker_header(x_mycelium_worker),
     ) as session:
         try:
             membership: Role | None = await get_role(session, org_id, user.id)
@@ -480,6 +486,17 @@ async def _tenant_scope(
             agent_token_id=uuid.UUID(actor_subject_id) if actor_subject_id else None,
             scope=frozenset(scope) if scope is not None else None,
         )
+
+
+def worker_header(raw: str | None) -> uuid.UUID | None:
+    """The ``X-Mycelium-Worker`` header as a worker id. A value that is not
+    one names no worker anybody opened, and gets that answer."""
+    if raw is None or not raw.strip():
+        return None
+    try:
+        return uuid.UUID(raw.strip())
+    except ValueError:
+        raise NotFoundError(MessageCode.WORKER_NOT_FOUND) from None
 
 
 def _agent_token_id(claims: dict[str, Any]) -> str | None:
@@ -552,6 +569,7 @@ async def tenant_ctx(
     x_project_id: Annotated[str | None, Header()] = None,
     x_workspace_role: Annotated[str | None, Header()] = None,
     x_admin_mode: Annotated[str | None, Header()] = None,
+    x_mycelium_worker: Annotated[str | None, Header()] = None,
 ) -> AsyncIterator[TenantCtx]:
     # Header is X-Workspace-Id (user-facing). Internally the tenant is
     # still org_id (RLS unchanged, ADR-0015); the rename lives here in
@@ -565,6 +583,7 @@ async def tenant_ctx(
         project_id,
         x_workspace_role=x_workspace_role,
         x_admin_mode=x_admin_mode,
+        x_mycelium_worker=x_mycelium_worker,
         actor_subject_id=_agent_token_id(claims),
         scope=claims.get("assistant_scope"),
     ) as ctx:
@@ -733,6 +752,7 @@ async def _capability_or_bearer(
     x_project_id: str | None,
     x_workspace_role: str | None,
     x_admin_mode: str | None,
+    x_mycelium_worker: str | None,
 ) -> AsyncIterator[tuple[TenantCtx, capability_tokens.AuthenticatedCapability | None]]:
     """Shared capability-or-bearer tenant context for every block route.
 
@@ -772,6 +792,9 @@ async def _capability_or_bearer(
                 text("SELECT set_config('app.current_role', :r, true)"),
                 {"r": Role.member.value},
             )
+            # The worker is the minting call's, on the row; a header here is
+            # not read, since whoever holds the URL is not the session.
+            await capability_tokens.arm_worker(session, principal=princ)
             yield (
                 TenantCtx(
                     session=session,
@@ -800,6 +823,7 @@ async def _capability_or_bearer(
         project_id,
         x_workspace_role=x_workspace_role,
         x_admin_mode=x_admin_mode,
+        x_mycelium_worker=x_mycelium_worker,
         actor_subject_id=_agent_token_id(claims),
         scope=claims.get("assistant_scope"),
     ) as ctx:
@@ -838,6 +862,7 @@ async def part_body_write_ctx(
     x_project_id: Annotated[str | None, Header()] = None,
     x_workspace_role: Annotated[str | None, Header()] = None,
     x_admin_mode: Annotated[str | None, Header()] = None,
+    x_mycelium_worker: Annotated[str | None, Header()] = None,
 ) -> AsyncIterator[TenantCtx]:
     """Note-part body stream: bearer OR a single-use ``note_part_body:write``
     capability scoped to this ``part_id`` (consumed on success)."""
@@ -851,6 +876,7 @@ async def part_body_write_ctx(
         x_project_id=x_project_id,
         x_workspace_role=x_workspace_role,
         x_admin_mode=x_admin_mode,
+        x_mycelium_worker=x_mycelium_worker,
     ) as (ctx, _princ):
         yield ctx
 
@@ -862,6 +888,7 @@ async def attachment_read_ctx(
     x_project_id: Annotated[str | None, Header()] = None,
     x_workspace_role: Annotated[str | None, Header()] = None,
     x_admin_mode: Annotated[str | None, Header()] = None,
+    x_mycelium_worker: Annotated[str | None, Header()] = None,
 ) -> AsyncIterator[TenantCtx]:
     """Attachment binary download: bearer OR a parent-scoped, multi-use
     ``attachment:read`` capability (one mint downloads every attachment of
@@ -881,6 +908,7 @@ async def attachment_read_ctx(
         x_project_id=x_project_id,
         x_workspace_role=x_workspace_role,
         x_admin_mode=x_admin_mode,
+        x_mycelium_worker=x_mycelium_worker,
     ) as (ctx, princ):
         if princ is not None:
             await _assert_attachment_parent(ctx.session, attachment_id, princ)
@@ -902,6 +930,7 @@ async def note_attachment_write_ctx(
     x_project_id: Annotated[str | None, Header()] = None,
     x_workspace_role: Annotated[str | None, Header()] = None,
     x_admin_mode: Annotated[str | None, Header()] = None,
+    x_mycelium_worker: Annotated[str | None, Header()] = None,
 ) -> AsyncIterator[TenantCtx]:
     """Note attachment upload: bearer OR a single-use ``attachment:write``
     capability scoped to this note."""
@@ -915,6 +944,7 @@ async def note_attachment_write_ctx(
         x_project_id=x_project_id,
         x_workspace_role=x_workspace_role,
         x_admin_mode=x_admin_mode,
+        x_mycelium_worker=x_mycelium_worker,
     ) as (ctx, _princ):
         yield ctx
 
@@ -926,6 +956,7 @@ async def task_attachment_write_ctx(
     x_project_id: Annotated[str | None, Header()] = None,
     x_workspace_role: Annotated[str | None, Header()] = None,
     x_admin_mode: Annotated[str | None, Header()] = None,
+    x_mycelium_worker: Annotated[str | None, Header()] = None,
 ) -> AsyncIterator[TenantCtx]:
     """Task attachment upload: bearer OR a single-use ``attachment:write``
     capability scoped to this task."""
@@ -939,6 +970,7 @@ async def task_attachment_write_ctx(
         x_project_id=x_project_id,
         x_workspace_role=x_workspace_role,
         x_admin_mode=x_admin_mode,
+        x_mycelium_worker=x_mycelium_worker,
     ) as (ctx, _princ):
         yield ctx
 
@@ -951,6 +983,7 @@ async def attachment_stream_write_ctx(
     x_project_id: Annotated[str | None, Header()] = None,
     x_workspace_role: Annotated[str | None, Header()] = None,
     x_admin_mode: Annotated[str | None, Header()] = None,
+    x_mycelium_worker: Annotated[str | None, Header()] = None,
 ) -> AsyncIterator[TenantCtx]:
     """Streaming attachment upload: bearer OR a single-use ``attachment:write``
     capability scoped to the parent the query names.
@@ -977,6 +1010,7 @@ async def attachment_stream_write_ctx(
         x_project_id=x_project_id,
         x_workspace_role=x_workspace_role,
         x_admin_mode=x_admin_mode,
+        x_mycelium_worker=x_mycelium_worker,
     ) as (ctx, _princ):
         yield ctx
 
@@ -988,6 +1022,7 @@ async def part_body_read_ctx(
     x_project_id: Annotated[str | None, Header()] = None,
     x_workspace_role: Annotated[str | None, Header()] = None,
     x_admin_mode: Annotated[str | None, Header()] = None,
+    x_mycelium_worker: Annotated[str | None, Header()] = None,
 ) -> AsyncIterator[TenantCtx]:
     """Note-part body raw download: bearer OR a single-use
     ``note_part_body:read`` capability scoped to this part (spent by
@@ -1002,6 +1037,7 @@ async def part_body_read_ctx(
         x_project_id=x_project_id,
         x_workspace_role=x_workspace_role,
         x_admin_mode=x_admin_mode,
+        x_mycelium_worker=x_mycelium_worker,
     ) as (ctx, _princ):
         yield ctx
 
@@ -1013,6 +1049,7 @@ async def part_body_patch_ctx(
     x_project_id: Annotated[str | None, Header()] = None,
     x_workspace_role: Annotated[str | None, Header()] = None,
     x_admin_mode: Annotated[str | None, Header()] = None,
+    x_mycelium_worker: Annotated[str | None, Header()] = None,
 ) -> AsyncIterator[TenantCtx]:
     """Note-part body patch: bearer OR a single-use ``note_part_body:patch``
     capability scoped to this part (consumed on success)."""
@@ -1026,6 +1063,7 @@ async def part_body_patch_ctx(
         x_project_id=x_project_id,
         x_workspace_role=x_workspace_role,
         x_admin_mode=x_admin_mode,
+        x_mycelium_worker=x_mycelium_worker,
     ) as (ctx, _princ):
         yield ctx
 
@@ -1037,6 +1075,7 @@ async def task_description_read_ctx(
     x_project_id: Annotated[str | None, Header()] = None,
     x_workspace_role: Annotated[str | None, Header()] = None,
     x_admin_mode: Annotated[str | None, Header()] = None,
+    x_mycelium_worker: Annotated[str | None, Header()] = None,
 ) -> AsyncIterator[TenantCtx]:
     """Task description raw download: bearer OR a single-use
     ``task_description:read`` capability scoped to this task (spent by
@@ -1051,6 +1090,7 @@ async def task_description_read_ctx(
         x_project_id=x_project_id,
         x_workspace_role=x_workspace_role,
         x_admin_mode=x_admin_mode,
+        x_mycelium_worker=x_mycelium_worker,
     ) as (ctx, _princ):
         yield ctx
 
@@ -1062,6 +1102,7 @@ async def task_description_write_ctx(
     x_project_id: Annotated[str | None, Header()] = None,
     x_workspace_role: Annotated[str | None, Header()] = None,
     x_admin_mode: Annotated[str | None, Header()] = None,
+    x_mycelium_worker: Annotated[str | None, Header()] = None,
 ) -> AsyncIterator[TenantCtx]:
     """Task description full-replace stream: bearer OR a single-use
     ``task_description:write`` capability scoped to this task."""
@@ -1075,6 +1116,7 @@ async def task_description_write_ctx(
         x_project_id=x_project_id,
         x_workspace_role=x_workspace_role,
         x_admin_mode=x_admin_mode,
+        x_mycelium_worker=x_mycelium_worker,
     ) as (ctx, _princ):
         yield ctx
 
@@ -1086,6 +1128,7 @@ async def task_description_patch_ctx(
     x_project_id: Annotated[str | None, Header()] = None,
     x_workspace_role: Annotated[str | None, Header()] = None,
     x_admin_mode: Annotated[str | None, Header()] = None,
+    x_mycelium_worker: Annotated[str | None, Header()] = None,
 ) -> AsyncIterator[TenantCtx]:
     """Task description patch: bearer OR a single-use
     ``task_description:patch`` capability scoped to this task (consumed on
@@ -1100,6 +1143,7 @@ async def task_description_patch_ctx(
         x_project_id=x_project_id,
         x_workspace_role=x_workspace_role,
         x_admin_mode=x_admin_mode,
+        x_mycelium_worker=x_mycelium_worker,
     ) as (ctx, _princ):
         yield ctx
 
@@ -1111,6 +1155,7 @@ async def annotation_body_read_ctx(
     x_project_id: Annotated[str | None, Header()] = None,
     x_workspace_role: Annotated[str | None, Header()] = None,
     x_admin_mode: Annotated[str | None, Header()] = None,
+    x_mycelium_worker: Annotated[str | None, Header()] = None,
 ) -> AsyncIterator[TenantCtx]:
     """Comment/annotation body raw download: bearer OR a single-use
     ``annotation_body:read`` capability scoped to this annotation (spent by
@@ -1125,6 +1170,7 @@ async def annotation_body_read_ctx(
         x_project_id=x_project_id,
         x_workspace_role=x_workspace_role,
         x_admin_mode=x_admin_mode,
+        x_mycelium_worker=x_mycelium_worker,
     ) as (ctx, _princ):
         yield ctx
 
@@ -1136,6 +1182,7 @@ async def annotation_body_write_ctx(
     x_project_id: Annotated[str | None, Header()] = None,
     x_workspace_role: Annotated[str | None, Header()] = None,
     x_admin_mode: Annotated[str | None, Header()] = None,
+    x_mycelium_worker: Annotated[str | None, Header()] = None,
 ) -> AsyncIterator[TenantCtx]:
     """Comment/annotation body stream edit: bearer OR a single-use
     ``annotation_body:write`` capability scoped to this annotation."""
@@ -1149,6 +1196,7 @@ async def annotation_body_write_ctx(
         x_project_id=x_project_id,
         x_workspace_role=x_workspace_role,
         x_admin_mode=x_admin_mode,
+        x_mycelium_worker=x_mycelium_worker,
     ) as (ctx, _princ):
         yield ctx
 
@@ -1160,6 +1208,7 @@ async def annotation_body_patch_ctx(
     x_project_id: Annotated[str | None, Header()] = None,
     x_workspace_role: Annotated[str | None, Header()] = None,
     x_admin_mode: Annotated[str | None, Header()] = None,
+    x_mycelium_worker: Annotated[str | None, Header()] = None,
 ) -> AsyncIterator[TenantCtx]:
     """Comment/annotation body patch: bearer OR a single-use
     ``annotation_body:patch`` capability scoped to this annotation (consumed
@@ -1174,6 +1223,7 @@ async def annotation_body_patch_ctx(
         x_project_id=x_project_id,
         x_workspace_role=x_workspace_role,
         x_admin_mode=x_admin_mode,
+        x_mycelium_worker=x_mycelium_worker,
     ) as (ctx, _princ):
         yield ctx
 

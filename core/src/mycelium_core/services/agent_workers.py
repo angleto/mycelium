@@ -36,10 +36,11 @@ import datetime as dt
 import uuid
 from collections.abc import Sequence
 
-from sqlalchemy import and_, func, select, update
+from sqlalchemy import and_, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mycelium_core.errors import ForbiddenError, NotFoundError
+from mycelium_core import db
+from mycelium_core.errors import ForbiddenError, NotFoundError, UnprocessableError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.agent_session import AgentSession, hash_join_key
 from mycelium_core.models.agent_token import AgentToken
@@ -323,6 +324,87 @@ async def touch(session: AsyncSession, *, worker_id: uuid.UUID) -> None:
     ).scalar_one_or_none()
     if stamped is None:
         raise NotFoundError(MessageCode.WORKER_NOT_FOUND)
+
+
+async def admit(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    worker_id: uuid.UUID,
+    caller: caller_svc.Caller,
+    delegated_by_token_id: uuid.UUID | None = None,
+) -> None:
+    """Refuse a worker this caller may not act under, and stamp it otherwise.
+
+    The one rule for acting as a worker, asked by every door that accepts
+    one (``tenant_session`` through :func:`declare`, and the possession
+    verbs through ``task_leases.resolve_holder``): the worker exists in
+    this workspace, is open, and was opened by the credential asking
+    (:func:`belongs_to`). Another caller's worker is refused as not found,
+    the same answer as an id that does not exist, so acting under it would
+    neither record this caller as that session nor say that it exists.
+
+    ``delegated_by_token_id`` is for a capability token, which speaks for
+    the agent token that minted it: the worker is matched against that
+    token, the credential whose session the worker is."""
+    token_id = delegated_by_token_id if delegated_by_token_id is not None else caller.token_id
+    worker = await get_worker(session, org_id=org_id, worker_id=worker_id)
+    if worker.closed_at is not None or not belongs_to(
+        worker,
+        actor_id=actor_id,
+        assistant_identity_id=await assistant_identity(session, org_id=org_id, token_id=token_id),
+        token_id=token_id,
+        is_model=caller.is_model,
+    ):
+        raise NotFoundError(MessageCode.WORKER_NOT_FOUND)
+    # The UPDATE, not the read above, is what refuses a worker closed in
+    # between (see :func:`touch`).
+    await touch(session, worker_id=worker_id)
+
+
+async def session_worker(session: AsyncSession) -> uuid.UUID | None:
+    """The worker this transaction writes as, once :func:`declare` set it."""
+    raw = (
+        await session.execute(text("SELECT current_setting('app.current_worker', true)"))
+    ).scalar()
+    try:
+        return uuid.UUID(str(raw)) if raw else None
+    except ValueError:
+        return None
+
+
+async def declare(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    worker_id: uuid.UUID,
+    delegated_by_token_id: uuid.UUID | None = None,
+) -> None:
+    """Make ``worker_id`` the author of every write of this transaction.
+
+    Validated by :func:`admit`, then set in ``app.current_worker``, which the
+    database stamps on each revision and activity row (migration 0079,
+    docs/adr/0115). A transaction is one session's work: naming a second,
+    different worker in it is refused (``worker.mismatch``) rather than
+    splitting its writes between two authors, and naming the same one again
+    stamps it again and changes nothing else."""
+    current = await session_worker(session)
+    if current is not None:
+        if current != worker_id:
+            raise UnprocessableError(MessageCode.WORKER_MISMATCH)
+        await touch(session, worker_id=worker_id)
+        return
+    await admit(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        worker_id=worker_id,
+        caller=await caller_svc.current(session),
+        delegated_by_token_id=delegated_by_token_id,
+    )
+    await db.arm_worker(session, worker_id)
 
 
 async def list_workers(

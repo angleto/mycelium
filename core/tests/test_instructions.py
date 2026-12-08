@@ -18,12 +18,13 @@ is ``human_api`` with no subject, an agent token over MCP is ``mcp_token``.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Awaitable
-from contextlib import AbstractAsyncContextManager
+from collections.abc import AsyncIterator, Awaitable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from tests_helpers import open_agent_worker
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.errors import DomainError, ForbiddenError
@@ -45,17 +46,25 @@ class _World:
     def __init__(self, org: uuid.UUID, user: uuid.UUID, me: uuid.UUID, agent: uuid.UUID) -> None:
         self.org, self.user, self.me, self.agent = org, user, me, agent
         self.token = uuid.uuid4()
+        self.worker: uuid.UUID | None = None
 
     def person(self) -> AbstractAsyncContextManager[AsyncSession]:
         return tenant_session(str(self.org), str(self.user), actor_kind="human_api")
 
-    def through_agent(self) -> AbstractAsyncContextManager[AsyncSession]:
-        return tenant_session(
+    @asynccontextmanager
+    async def through_agent(self) -> AsyncIterator[AsyncSession]:
+        """As the agent's token, writing as a worker it opened, as a model
+        with a credential of its own must (docs/adr/0115)."""
+        if self.worker is None:
+            self.worker = await open_agent_worker(self.org, self.user, self.token)
+        async with tenant_session(
             str(self.org),
             str(self.user),
             actor_kind="mcp_token",
             actor_subject_id=str(self.token),
-        )
+            worker_id=self.worker,
+        ) as s:
+            yield s
 
 
 async def _world() -> _World:
