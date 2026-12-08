@@ -71,6 +71,7 @@ from mycelium_core.services import agent_runtime as runtime
 from mycelium_core.services import coordination as coord
 from mycelium_core.services import dependencies as deps
 from mycelium_core.services import executors as exec_svc
+from mycelium_core.services import note_derivation
 from mycelium_core.services import notes as notes_svc
 from mycelium_core.services import scheduler as sch
 from mycelium_core.services import tasks as tasks_svc
@@ -350,7 +351,9 @@ async def test_handoff_to_llm_pending_then_in_context_then_consumed(
         # _build_context for the successor surfaces the handoff
         # (predecessor title + message + artifact body), deterministic.
         succ_obj = await tasks_svc.get_task(s, org_id=org, task_id=succ.id)
-        ctx = await runtime._build_context(s, org_id=org, task=succ_obj)
+        ctx = await runtime._build_context(
+            s, org_id=org, task=succ_obj, reads=note_derivation.ReadSet()
+        )
         blob = ctx[0][1]
         assert "Handoff from [UpstreamWork]:" in blob
         assert "UpstreamWork" in ho.message and ho.message in blob
@@ -366,7 +369,9 @@ async def test_handoff_to_llm_pending_then_in_context_then_consumed(
         assert ho.consumed_at is not None
         # Idempotent: it is no longer pending, so it is no longer in a
         # fresh context build, and a second consume finds nothing.
-        ctx2 = await runtime._build_context(s, org_id=org, task=succ_obj)
+        ctx2 = await runtime._build_context(
+            s, org_id=org, task=succ_obj, reads=note_derivation.ReadSet()
+        )
         assert "Handoff from [UpstreamWork]:" not in ctx2[0][1]
         again = await coord.mark_incoming_consumed(s, org_id=org, actor_id=user, task_id=succ.id)
         assert again == 0
