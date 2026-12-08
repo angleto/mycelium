@@ -15,9 +15,10 @@ The contract pinned here:
   join to the body exactly;
 - a cursor read after the text changed is ``concurrency.stale_version`` with
   the current version, never a splice of two revisions;
-- every READ operation bound as an MCP tool that returns free text is
-  windowed, says why its text is short, or names the task that will bound
-  it, so a new one cannot ship unbounded the way the note reads did.
+- every operation bound as an MCP tool that returns free text names it for
+  the budget or says why it is short, so a new one cannot ship unbounded the
+  way the note reads did (the task texts, which followed, are pinned in
+  ``test_task_read_budget.py``).
 
 Observed against the sources of 98f5fe4e (2026-11-27), with the window tests
 left out since their module did not exist: four of the five MCP tests
@@ -261,29 +262,38 @@ async def test_a_long_proposal_is_cut_and_read_on_through_the_review_tools() -> 
 
 
 # --------------------------------------------------------------------------
-# Every free-text read is accounted for
+# Every free-text answer is accounted for
 # --------------------------------------------------------------------------
 
 #: Field names that carry free text a person or a model wrote.
-_FREE_TEXT = {"body", "transcript", "text", "description", "summary", "content"}
+_FREE_TEXT = {"body", "transcript", "text", "description", "summary", "content", "memo"}
 
-#: Each MCP-bound READ operation whose result has an unbounded free-text
-#: field, with what bounds it on this surface. A new one fails the test
-#: below until it is windowed or its text is shown to be short.
-_ACCOUNTED: dict[str, str] = {
-    "notes.get": "windowed: read_budget.note, continued by get_note_part",
-    "notes.parts.list": "windowed: read_budget.parts, continued by get_note_part",
-    "notes.list": "windowed: read_budget.note_rows on the transcripts",
-    "garden.review.read": "windowed: text_window.shares, continued by read_source",
-    "garden.review.read_source": "windowed: one window of READ_BUDGET_BYTES",
-    # Open, not bounded: every task's whole description and every comment.
-    # Tracked as task 0fa73a5c with the hand-written task tools (get_task's
-    # full_description, task_pull's brief), which this registry walk cannot see.
-    "tasks.work_digest": "open: task 0fa73a5c",
+#: Each free-text field of an MCP-bound operation's answer that no ``Mark``
+#: budgets, with what bounds it instead. A new one fails the test below
+#: until it is marked or shown to be short.
+_ACCOUNTED: dict[tuple[str, tuple[str, ...]], str] = {
+    # garden.review.read windows its texts in the operation, from one budget
+    # shared among proposal, original and sources (text_window.shares), and
+    # read_source continues any of them.
+    ("garden.review.read", ("body",)): "windowed in the operation",
+    ("garden.review.read", ("revises", "body")): "windowed in the operation",
+    ("garden.review.read", ("revised_by", "*", "body")): "windowed in the operation",
+    ("garden.review.read", ("sources", "*", "body")): "windowed in the operation",
+    ("garden.review.read_source", ("text",)): "one window of READ_BUDGET_BYTES",
+    # A check's summary is capped where it is written (CheckIn, 2,000
+    # characters); the number of checks is not, which ADR-0064 records.
+    ("garden.review.read", ("checks", "*", "summary")): "2,000 characters each, at write",
+    ("garden.review.check", ("summary",)): "2,000 characters, at write",
+    # One sentence the server composes, never text a person wrote.
+    ("garden.learning.rollback", ("summary",)): "a fixed sentence",
 }
 
 
-def _free_text_fields(tp: Any, seen: frozenset[type] = frozenset()) -> set[str]:
+def _free_text_paths(
+    tp: Any, prefix: tuple[str, ...] = (), seen: frozenset[type] = frozenset()
+) -> set[tuple[str, ...]]:
+    """The path of every uncapped free-text field of ``tp``, ``*`` for the
+    elements of a list, which is how a ``Mark`` names one."""
     import types
     import typing
 
@@ -291,34 +301,62 @@ def _free_text_fields(tp: Any, seen: frozenset[type] = frozenset()) -> set[str]:
 
     origin = typing.get_origin(tp)
     if origin is not None:
-        return set().union(*(_free_text_fields(a, seen) for a in typing.get_args(tp)))
+        step = ("*",) if origin in (list, tuple, set, frozenset) else ()
+        return set().union(*(_free_text_paths(a, prefix + step, seen) for a in typing.get_args(tp)))
     if not (isinstance(tp, type) and issubclass(tp, BaseModel)) or tp in seen:
         return set()
-    out: set[str] = set()
+    out: set[tuple[str, ...]] = set()
     for name, field in tp.model_fields.items():
         ann = field.annotation
         union = typing.get_origin(ann) in (typing.Union, types.UnionType)
         is_str = ann is str or (union and str in typing.get_args(ann))
         capped = any(getattr(m, "max_length", None) for m in field.metadata)
         if is_str and name in _FREE_TEXT and not capped:
-            out.add(name)
+            out.add((*prefix, name))
         else:
-            out |= _free_text_fields(ann, seen | {tp})
+            out |= _free_text_paths(ann, (*prefix, name), seen | {tp})
     return out
 
 
-def test_every_free_text_read_on_mcp_is_windowed_or_says_why_not() -> None:
+def _unmarked() -> set[tuple[str, str, tuple[str, ...]]]:
     import mycelium_mcp.server  # noqa: F401  (binds every tool)
-    from mycelium_mcp.op_tools import TOOL_OPERATIONS
+    from mycelium_mcp.op_tools import TOOL_OPERATIONS, TOOL_TEXTS
 
-    unaccounted = sorted(
-        op_id
-        for op_id in set(TOOL_OPERATIONS.values())
-        if ops.get(op_id).kind is ops.Kind.READ
-        and _free_text_fields(ops.get(op_id).result)
-        and op_id not in _ACCOUNTED
-    )
+    return {
+        (tool, op_id, path)
+        for tool, op_id in TOOL_OPERATIONS.items()
+        for path in _free_text_paths(ops.get(op_id).result)
+        if path not in {m.path for m in TOOL_TEXTS[tool]}
+    }
+
+
+def test_every_free_text_answer_on_mcp_is_budgeted_or_says_why_not() -> None:
+    """Every operation bound as an MCP tool, reads and writes alike, since a
+    write that echoes a 1 MiB body breaks a client as a read does. The
+    hand-written tools are not in this registry; each has its own test of
+    behaviour (``test_task_read_budget.py`` and the tests above)."""
+    unaccounted = sorted(t for t in _unmarked() if (t[1], t[2]) not in _ACCOUNTED)
     assert not unaccounted, (
-        f"{unaccounted} return free text over MCP with nothing bounding it: window it "
-        "(mycelium_mcp.read_budget) or record here why it is short"
+        f"{unaccounted} return free text over MCP with nothing bounding it: name it in the "
+        "tool's texts= (mycelium_mcp.read_budget.Mark) or record here why it is short"
     )
+
+
+def test_every_mark_names_a_field_the_answer_has() -> None:
+    """The other half of the agreement: a mark whose path the operation's
+    answer does not have budgets nothing, and reads as if it did."""
+    import mycelium_mcp.server  # noqa: F401  (binds every tool)
+    from mycelium_mcp.op_tools import TOOL_OPERATIONS, TOOL_TEXTS
+
+    stale = sorted(
+        (tool, m.path)
+        for tool, op_id in TOOL_OPERATIONS.items()
+        for m in TOOL_TEXTS[tool]
+        if m.path not in _free_text_paths(ops.get(op_id).result)
+    )
+    assert not stale, f"{stale} mark a path the operation's answer does not have"
+
+
+def test_every_accounted_entry_is_still_unmarked_free_text() -> None:
+    live = {(op_id, path) for _tool, op_id, path in _unmarked()}
+    assert set(_ACCOUNTED) <= live, sorted(set(_ACCOUNTED) - live)

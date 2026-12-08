@@ -235,9 +235,8 @@ a quote is two bytes on the wire and a control character six, which the
 margin to the client's limit absorbs for markdown and not for text made of
 nothing else. The checks attached to a proposal are outside the budget: each
 is capped where it is written (a 2,000-character summary, 50 findings), but
-their number is not. Task text is not covered yet: `work_digest`, `get_task` with
-`full_description` and the brief that `task_pull` delivers are still whole
-(task 0fa73a5c).
+their number is not. Task text was not covered by this amendment; the next
+one covers it, and moves the cut out of the note tools.
 
 **And a read capability is single-use** (same task, 2026-11-27). Point 4
 above offered `get_text_block_capability` as the way to a whole text. Its
@@ -256,3 +255,63 @@ What it does not close: the window between minting a token and its first
 use, for reads and for the single-use write and patch tokens alike, and
 `attachment:read`, which stays multi-use for its TTL because one token
 downloads every file of a parent.
+
+## Amendment (2026-12-08, task 0fa73a5c): every long text, cut in one place
+
+The note amendment left the task texts whole, and they broke a client the
+same way. Measured on 2026-12-08 through the gateway, over one task with a
+124,000-byte description and three comments as long: `work_digest` answered
+513,059 bytes (about 245,700 tokens at 2.87 bytes a token), `get_task` with
+`full_description` 128,629 and `task_pull` 129,046, against the 24,000 of
+text the note reads are held to. And the note budget was spent by each note
+tool calling it, so a tool that forgot to was unbounded and nothing said so.
+
+**Decision.** The budget belongs to the answer, not to the tool. A
+serializer wraps each long text in a marker that is still a `str` and also
+names what it is and where the rest is read (`mycelium_mcp/read_budget.py`);
+a tool bound to an operation names its texts by path instead. The registry
+every tool is added to renders each answer after the tool returns, so the
+cut is made in one place for every tool on both transports, and spends one
+budget of 24,000 bytes over all the texts of the answer in the order it
+lists them. A list of texts each under the budget is held to it in total:
+the later ones come back empty, declared, with a cursor.
+
+What is covered: a task's description (`get_task`, the work-handing tools,
+`work_digest`), a comment's body (every comment and annotation tool,
+`work_digest`), a note part, a note's summary and transcript, a
+conversation turn, a time entry's memo. A cut text says so under its own
+key `K`: `K_truncated`, the whole `K_bytes`, and `K_cursor` (`next_cursor`
+on a note part, the name it already had). One tool, `read_text`, continues
+any of them from the cursor; its scope is the read scope of the kind of
+text the cursor names, and the read goes through the same service read as
+the tool that showed the text, so a cursor naming another workspace's text
+reads as absent. `read_text` takes a smaller `max_bytes`; a larger one gets
+the ceiling and the answer says which applied.
+
+Decision 4 changes with it. `get_task` still answers a head of 1,200 by
+default, now in bytes like the budget, with `description_bytes` in place of
+`description_chars` and a cursor. `full_description=True` is a first window
+of the full budget rather than the whole text, since a description of 1 MiB
+in one answer is a refused answer. The work-handing tools are budgeted, not
+headed: the brief is what they deliver, in windows.
+
+A cursor now carries the kind and the id of its text with the offset and
+the digest, and a window ends, where it holds one, at a line end outside a
+markdown code block, so a reader is not handed half a fenced block.
+
+**Alternatives rejected.** Re-running the tool to serve the next window,
+with the tool's arguments in the cursor: generic, and wrong for the tools
+that matter most here, since re-running `task_pull` takes another task.
+Cutting in the gateway's `execute_tool`: one place, but not the stdio
+surface's. A `shares`-style fair split among the texts of a list, as
+`garden_review_read` does among its sources: in a digest of thirty tasks it
+gives each a sliver of every text and a cursor on all of them, where the
+order of the answer gives the first ones whole.
+
+**Limits.** The budget is on the texts, not on the rows around them: a
+digest of many events is as long as its events, and every cut text adds
+about 150 bytes of markers to its row. Still whole on this surface, each a
+text column with no cap at write: the quoted and proposed texts of a
+suggestion, comment and note revision snapshots, a memory blob read whole,
+a checklist item, and client, project, workflow and link descriptions.
+`garden_review_read` keeps the window it makes in the operation.

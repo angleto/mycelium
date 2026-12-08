@@ -22,6 +22,7 @@ from typing import Any
 
 from mycelium_mcp.op_context import op_ctx
 from mycelium_mcp.op_tools import bind_tool
+from mycelium_mcp.read_budget import Mark, TextKind
 from mycelium_mcp.server import mcp
 
 TOOLS: dict[str, Any] = {
@@ -49,7 +50,23 @@ TOOLS: dict[str, Any] = {
     ),
     # Lean: an event carries a dozen optional fields and most are empty on
     # any one kind (a comment has no duration, a time entry no reply_to).
+    #
+    # Every description and every comment of the window, in full, used to
+    # come back whole: 513,059 bytes for one task with a 124 kB description
+    # and three comments as long (2026-12-08). They are spent from the read
+    # budget in the order the answer lists them, and each cut one carries a
+    # cursor ``read_text`` continues. An event's text is a comment's body or
+    # a time entry's memo, told apart by which id the event carries.
     "work_digest": bind_tool(
-        mcp, op_ctx, "tasks.work_digest", name="work_digest", lean_answer=True
+        mcp,
+        op_ctx,
+        "tasks.work_digest",
+        name="work_digest",
+        lean_answer=True,
+        texts=(
+            Mark(("tasks", "*", "description"), kind=TextKind.task, ref="task_id"),
+            Mark(("tasks", "*", "events", "*", "text"), kind=TextKind.comment, ref="comment_id"),
+            Mark(("tasks", "*", "events", "*", "text"), kind=TextKind.memo, ref="entry_id"),
+        ),
     ),
 }

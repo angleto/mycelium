@@ -24,7 +24,7 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from mycelium_core import operations as ops
-from mycelium_mcp import tool_scopes
+from mycelium_mcp import read_budget, tool_scopes
 
 #: tool name -> operation id, for every bound tool.
 TOOL_OPERATIONS: dict[str, str] = {}
@@ -32,6 +32,10 @@ TOOL_OPERATIONS: dict[str, str] = {}
 #: tool name -> the operation arguments it does not offer (``fixed``), so a
 #: check of the tool against its operation can tell a decision from a drift.
 TOOL_FIXED: dict[str, frozenset[str]] = {}
+
+#: tool name -> the long texts of its answer (``texts``), so a check of the
+#: answer's free-text fields can tell a budgeted one from one left whole.
+TOOL_TEXTS: dict[str, tuple[read_budget.Mark, ...]] = {}
 
 OpenCtx = Callable[[str, str], AbstractAsyncContextManager[ops.OpCtx]]
 
@@ -117,6 +121,7 @@ def bind_tool(
     lean_answer: bool = False,
     extras: dict[str, tuple[Any, Any, str]] | None = None,
     lean_keep: frozenset[str] = frozenset(),
+    texts: tuple[read_budget.Mark, ...] = (),
 ) -> Callable[..., Any]:
     """Expose ``op_id`` as the MCP tool ``name``.
 
@@ -138,7 +143,12 @@ def bind_tool(
     ``extras`` are arguments of this surface only, ``{name: (type, default,
     description)}``: they shape the answer (which columns to keep), never
     which rows the operation returns, and they reach ``present`` as keyword
-    arguments instead of reaching the operation."""
+    arguments instead of reaching the operation.
+
+    ``texts`` names the long texts of the operation's answer, by path in its
+    dumped shape (before ``present``), with the kind and
+    the id that address each for ``read_text``. They are cut where every
+    tool's answer is, by the registry (``read_budget``), and not here."""
     op = ops.get(op_id)
     if op.only == "rest":
         raise RuntimeError(f"{op_id} is declared REST-only ({op.why}); it cannot bind {name}")
@@ -181,7 +191,10 @@ def bind_tool(
         arguments = op.parse({**kwargs, **(fixed or {})})
         async with open_ctx(token, org_id) as ctx:
             result = await op(ctx, arguments)
-        data = op.dump(result)
+        # Marked before ``present`` reshapes it, so a mark names a text by
+        # its path in the operation's own answer, which is the shape the
+        # registry walk in the tests checks the marks against.
+        data = read_budget.mark(op.dump(result), texts)
         if present is not None:
             data = present(data, **shaping) if extras else present(data)
         return lean(data, keep=lean_keep) if lean_answer else data
@@ -191,7 +204,10 @@ def bind_tool(
     tool.__signature__ = signature  # type: ignore[attr-defined]
     tool.__annotations__ = {p.name: p.annotation for p in params} | {"return": Any}
 
-    registry.tool(
+    # What the registry hands back is the callable a client reaches, the
+    # answer rendered (``read_budget``), and that is what a Python caller of
+    # this binding gets too.
+    registered = registry.tool(
         name=name,
         description=description,
         annotations=ToolAnnotations(
@@ -204,7 +220,16 @@ def bind_tool(
     TOOL_OPERATIONS[name] = op_id
     if fixed:
         TOOL_FIXED[name] = frozenset(fixed)
-    return tool
+    TOOL_TEXTS[name] = texts
+    return registered
 
 
-__all__ = ["LEAN_NOTE", "TOOL_FIXED", "TOOL_OPERATIONS", "OpenCtx", "bind_tool", "lean"]
+__all__ = [
+    "LEAN_NOTE",
+    "TOOL_FIXED",
+    "TOOL_OPERATIONS",
+    "TOOL_TEXTS",
+    "OpenCtx",
+    "bind_tool",
+    "lean",
+]

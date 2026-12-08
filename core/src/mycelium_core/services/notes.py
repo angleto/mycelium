@@ -2142,6 +2142,25 @@ async def list_turns(
     return list((await session.execute(stmt)).scalars().all())
 
 
+async def get_turn(
+    session: AsyncSession, *, org_id: uuid.UUID, turn_id: uuid.UUID
+) -> tuple[NoteTurn, int]:
+    """One conversation turn with the version of its note, under the same
+    gate as :func:`list_turns`: a turn of a note that is not effective is
+    not found. A turn is never edited, so its note's version is the one a
+    stale read is told to re-read against."""
+    row = (
+        await session.execute(
+            select(NoteTurn, Note.version)
+            .join(Note, Note.id == NoteTurn.note_id)
+            .where(NoteTurn.id == turn_id, NoteTurn.org_id == org_id, effective_note_clause())
+        )
+    ).one_or_none()
+    if row is None:
+        raise NotFoundError(MessageCode.NOTE_NOT_FOUND)
+    return row[0], row[1]
+
+
 async def synthesize(
     session: AsyncSession,
     *,

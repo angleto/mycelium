@@ -9,10 +9,23 @@ from __future__ import annotations
 
 from typing import Any
 
-from mycelium_mcp import read_budget
 from mycelium_mcp.op_context import op_ctx
 from mycelium_mcp.op_tools import bind_tool
+from mycelium_mcp.read_budget import Mark, TextKind
 from mycelium_mcp.server import mcp
+
+#: A part's body, continued by ``get_note_part`` or ``read_text`` from the
+#: cursor key note reads have always used.
+_PART: dict[str, Any] = {
+    "kind": TextKind.part,
+    "ref": "id",
+    "digest": "body_sha256",
+    "cursor_key": "next_cursor",
+}
+#: A note's summary has no ceiling (it can be appended to), so it is
+#: budgeted like a body. Its transcript is the parts joined: it is cut and
+#: says so, with no cursor of its own, since the parts reach every byte.
+_SUMMARY: dict[str, Any] = {"kind": TextKind.summary, "ref": "id"}
 
 
 def _without_note_id(part: dict[str, Any]) -> dict[str, Any]:
@@ -26,11 +39,11 @@ def _note(data: dict[str, Any]) -> dict[str, Any]:
     if outline is not None:
         data["parts"] = outline
     data["parts"] = [_without_note_id(p) for p in data.get("parts") or []]
-    return read_budget.note(data)
+    return data
 
 
 def _parts(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return read_budget.parts([_without_note_id(p) for p in rows])
+    return [_without_note_id(p) for p in rows]
 
 
 def _page(data: dict[str, Any], fields: list[str] | None = None) -> dict[str, Any]:
@@ -39,7 +52,6 @@ def _page(data: dict[str, Any], fields: list[str] | None = None) -> dict[str, An
     if fields is not None:
         keep = set(fields) | {"id"}
         data["items"] = [{k: v for k, v in row.items() if k in keep} for row in data["items"]]
-    data["items"] = read_budget.note_rows(data["items"])
     return data
 
 
@@ -54,6 +66,10 @@ TOOLS: dict[str, Any] = {
         # The paged-list contract every list_* tool keeps: the envelope is
         # whole even on the last page.
         lean_keep=frozenset({"items", "next_cursor", "truncated"}),
+        texts=(
+            Mark(("items", "*", "summary"), **_SUMMARY),
+            Mark(("items", "*", "transcript")),
+        ),
         extras={
             "fields": (
                 list[str] | None,
@@ -71,6 +87,12 @@ TOOLS: dict[str, Any] = {
         present=_note,
         defaults={"include_transcript": False},
         lean_answer=True,
+        texts=(
+            Mark(("summary",), **_SUMMARY),
+            Mark(("parts", "*", "body"), **_PART),
+            Mark(("outline", "*", "body"), **_PART),
+            Mark(("transcript",)),
+        ),
     ),
     # A person's pins (migration 0033); ``list_notes(pinned=true)`` reads
     # them back.
@@ -89,5 +111,6 @@ TOOLS: dict[str, Any] = {
         present=_parts,
         defaults={"include_body": False},
         lean_answer=True,
+        texts=(Mark(("*", "body"), **_PART),),
     ),
 }

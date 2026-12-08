@@ -81,7 +81,8 @@ class Window:
 
 def window(whole: str, *, start: int = 0, budget: int = READ_BUDGET_BYTES) -> Window:
     """The longest piece of ``whole`` from ``start`` that fits ``budget``
-    bytes, ending after its last newline if it has one. A budget of zero
+    bytes, ending after its last newline outside a markdown code block, or
+    after its last newline when there is none outside one. A budget of zero
     gives an empty window, which is how a reading that has spent its budget
     still says a text is there."""
     total_chars = len(whole)
@@ -99,10 +100,67 @@ def window(whole: str, *, start: int = 0, budget: int = READ_BUDGET_BYTES) -> Wi
         piece = raw[:budget].decode("utf-8", errors="ignore")
     end = start + len(piece)
     if end < total_chars:
-        newline = piece.rfind("\n")
-        if newline >= 0:
-            end = start + newline + 1
+        end = start + _cut_point(piece, fence=_fence_at(whole, start))
     return Window(whole[start:end], start, end, total_bytes, total_chars)
+
+
+def _fence_opener(line: str) -> str | None:
+    """The fence a markdown line opens or closes (three backticks or three
+    tildes, after at most three spaces of indent), or None."""
+    body = line.lstrip(" ")
+    if len(line) - len(body) > 3:
+        return None
+    for mark in ("```", "~~~"):
+        if body.startswith(mark):
+            return mark
+    return None
+
+
+def _fence_step(fence: str | None, line: str) -> str | None:
+    """The fence still open after ``line``: a line of the open fence's kind
+    closes it, a fence of either kind opens one when none is open, and
+    anything else, a tilde line inside a backtick block included, leaves it
+    as it was."""
+    mark = _fence_opener(line)
+    if mark is None:
+        return fence
+    if fence is None:
+        return mark
+    return None if mark == fence else fence
+
+
+def _fence_at(whole: str, start: int) -> str | None:
+    """The code fence open where ``start`` is, which is a line start in
+    every window this module cuts after the first."""
+    fence: str | None = None
+    for line in whole[:start].split("\n"):
+        fence = _fence_step(fence, line)
+    return fence
+
+
+def _cut_point(piece: str, *, fence: str | None) -> int:
+    """Where a window that cannot hold the rest of the text ends, as an
+    offset into ``piece``: after the last line end at which no code fence is
+    open, so a reader is not handed a code block without its closing fence
+    (or the next window one without its opening); failing that after the
+    last line end, when one code block is longer than the window; failing
+    that the whole piece, when one line is."""
+    last_line_end = -1
+    last_outside = -1
+    pos = 0
+    # Lines are what ``\n`` ends, the only separator a window cuts after:
+    # ``splitlines`` would also split on a form feed or U+2028.
+    for line in piece.split("\n")[:-1]:
+        pos += len(line) + 1
+        fence = _fence_step(fence, line)
+        last_line_end = pos
+        if fence is None:
+            last_outside = pos
+    if last_outside > 0:
+        return last_outside
+    if last_line_end > 0:
+        return last_line_end
+    return len(piece)
 
 
 def shares(sizes: Sequence[int], budget: int = READ_BUDGET_BYTES) -> list[int]:
@@ -120,26 +178,54 @@ def shares(sizes: Sequence[int], budget: int = READ_BUDGET_BYTES) -> list[int]:
     return out
 
 
-def cursor(w: Window, digest: str) -> str | None:
+def cursor(w: Window, digest: str, address: Sequence[str] = ()) -> str | None:
     """The cursor that continues after ``w`` on the text whose SHA-256 is
-    ``digest``, or None when ``w`` reached the end."""
+    ``digest``, or None when ``w`` reached the end. ``address`` names the
+    text for a reader that serves more than one (which kind, which row), and
+    :func:`resume` refuses the cursor anywhere else."""
     if w.next_start is None:
         return None
-    return encode_cursor([w.next_start, digest[:_DIGEST_CHARS]])
+    return encode_cursor([*address, w.next_start, digest[:_DIGEST_CHARS]])
 
 
-def resume(token: str | None, whole: str, *, version: int, operation: str) -> int:
+def address(token: str, *, length: int, operation: str) -> tuple[str, ...]:
+    """The first ``length`` values of a cursor, the address of the text it
+    was cut from, before anything is read: a reader that serves several
+    kinds of text needs it to know which text to load and check."""
+    try:
+        raw = decode_cursor(token)
+    except ValueError as exc:
+        raise _invalid(operation) from exc
+    head = raw[:length]
+    if len(raw) != length + 2 or not all(isinstance(v, str) for v in head):
+        raise _invalid(operation)
+    return tuple(head)
+
+
+def resume(
+    token: str | None,
+    whole: str,
+    *,
+    version: int,
+    operation: str,
+    address: Sequence[str] = (),
+) -> int:
     """Where the window a cursor names starts, after checking the cursor was
-    cut from ``whole`` as it is now. None starts at the beginning. A cursor
-    from an earlier text is a stale read: ``concurrency.stale_version`` with
-    ``version``, so the caller re-reads from the start."""
+    cut from ``whole`` as it is now, at ``address``. None starts at the
+    beginning. A cursor from an earlier text is a stale read:
+    ``concurrency.stale_version`` with ``version``, so the caller re-reads
+    from the start. A cursor issued for another address is not one this
+    read issued, whatever its offset."""
     if token is None:
         return 0
     try:
         raw = decode_cursor(token)
     except ValueError as exc:
         raise _invalid(operation) from exc
-    start, digest = raw if len(raw) == 2 else (None, None)
+    n = len(address)
+    if len(raw) != n + 2 or raw[:n] != list(address):
+        raise _invalid(operation)
+    start, digest = raw[n], raw[n + 1]
     if not isinstance(start, int) or isinstance(start, bool) or not isinstance(digest, str):
         raise _invalid(operation)
     if body_sha256(whole)[:_DIGEST_CHARS] != digest:
@@ -157,4 +243,4 @@ def _invalid(operation: str) -> UnprocessableError:
     )
 
 
-__all__ = ["READ_BUDGET_BYTES", "Window", "cursor", "resume", "shares", "window"]
+__all__ = ["READ_BUDGET_BYTES", "Window", "address", "cursor", "resume", "shares", "window"]

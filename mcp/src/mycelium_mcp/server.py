@@ -28,7 +28,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mycelium_core import __version__, text_window
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.embedder import embedder_available
-from mycelium_core.errors import AuthError, DomainError, ForbiddenError, NotFoundError
+from mycelium_core.errors import (
+    AuthError,
+    DomainError,
+    ForbiddenError,
+    NotFoundError,
+    UnprocessableError,
+)
 from mycelium_core.i18n import MessageCode
 from mycelium_core.markdown_inline import md_link_label
 from mycelium_core.mcp_scopes import HUMAN_ONLY
@@ -209,7 +215,9 @@ _CALLING_REGISTRY = (
 
 _INSTRUCTIONS = _INSTRUCTIONS_BODY + _CALLING_REGISTRY
 
-mcp: FastMCP = FastMCP("mycelium", instructions=_INSTRUCTIONS)
+# Every tool's answer is rendered by ``read_budget`` as the tool is added:
+# the one place the long texts of an answer are cut to the read budget.
+mcp: FastMCP = read_budget.Registry("mycelium", instructions=_INSTRUCTIONS)
 
 
 # Per-request principal published by the HTTP transport's bearer
@@ -2135,22 +2143,22 @@ async def set_task_state(
 
 
 #: What ``get_task`` shows of a description when nobody asked for the whole
-#: thing. Same reasoning as ``_RECALL_SNIPPET_CHARS`` and the same shape of
-#: escape hatch, applied to the field that turned out to dominate this
-#: surface: measured over 32 recorded sessions on 2026-09-17, descriptions
-#: were 29% of every token Mycelium put into a context window, and
-#: ``get_task`` alone was 31% of the server's context weight.
+#: thing, in UTF-8 bytes. Measured over 32 recorded sessions on 2026-09-17,
+#: descriptions were 29% of every token Mycelium put into a context window,
+#: and ``get_task`` alone was 31% of the server's context weight.
 #:
 #: 1200 is where the saving flattens on the recorded corpus (p50 description
 #: is 701 characters, p90 is 8081): at 1200 the head still orients a reader
 #: who is about to go and read the code, while the 85 descriptions above it
 #: stop being charged in full. Lower thresholds save little more and start
-#: cutting descriptions that were never the problem.
+#: cutting descriptions that were never the problem. It was 1200 characters
+#: until the description joined the read budget (task 0fa73a5c), which counts
+#: bytes: on the measured corpus, mostly ASCII, the two differ by a few bytes.
 #:
-#: What it does not cover: a caller that fetches the rest and reads it into
-#: context anyway saves nothing. The saving is real when the rest is fetched
-#: to a FILE with ``get_text_block_capability`` and worked there.
-_TASK_DESCRIPTION_CHARS = 1200
+#: What it does not cover: a caller that reads on with ``read_text`` puts the
+#: rest in context anyway and saves nothing. The saving is real when the rest
+#: is fetched to a FILE with ``get_text_block_capability`` and worked there.
+_TASK_DESCRIPTION_HEAD_BYTES = 1200
 
 
 def _task_full(
@@ -2161,7 +2169,7 @@ def _task_full(
     owner_handle: str | None = None,
     collaborators: list[dict[str, str]] | None = None,
     state: WorkflowState | None = None,
-    snippet_chars: int | None = None,
+    head_bytes: int | None = None,
     verifier: tuple[str, str] | None = None,
 ) -> dict[str, Any]:
     # Full attribute set for editing one task. Unset nullable columns
@@ -2169,24 +2177,21 @@ def _task_full(
     # dropped via _compact: a typical task leaves most of these empty, so
     # emitting them as null is pure token overhead. Booleans/empties stay.
     #
-    # ``snippet_chars`` defaults to UNCAPPED, and only ``get_task`` passes a
-    # cap. The other callers -- task_offer / task_claim / task_decline /
-    # task_pull -- are handing an agent the work it is about to start, and the
-    # description is the brief: capping it there would buy a few tokens by
-    # withholding the thing the call exists to deliver.
-    description = t.description or ""
-    # Says so when it bites, exactly as ``_blob`` does: a silently shortened
-    # body is worse than an absent one, because a caller cannot tell a
-    # description that ends there from one that was cut and will act on the
-    # cut as if it were the whole.
-    description_truncated = snippet_chars is not None and len(description) > snippet_chars
+    # ``head_bytes`` defaults to the whole read budget, and only ``get_task``
+    # passes a head. The other callers -- task_offer / task_claim /
+    # task_decline / task_pull -- are handing an agent the work it is about
+    # to start, and the description is the brief: a short head there would
+    # buy a few tokens by withholding the thing the call exists to deliver.
+    # The budget still applies, since a brief of 120 kB breaks the client the
+    # same way, and the cut says so with a cursor ``read_text`` continues
+    # (``read_budget``).
     return _compact(
         {
             "id": str(t.id),
             "title": t.title,
-            "description": description[:snippet_chars] if description_truncated else t.description,
-            "description_truncated": True if description_truncated else None,
-            "description_chars": len(description) if description_truncated else None,
+            "description": read_budget.long(
+                t.description, read_budget.TextKind.task, t.id, cap=head_bytes
+            ),
             "state_id": str(t.state_id),
             # Resolved state name + its workflow (see _task): read the state
             # directly, and navigate to the machine via workflow_states.
@@ -2267,18 +2272,23 @@ async def get_task(
     ``workflow_states`` / ``workflow_transitions`` for the rest of the
     machine -- no inferring states from other tasks.
 
-    The ``description`` is CAPPED at 1200 characters and says so when it
-    bites (``description_truncated`` + the full ``description_chars``). Two
-    ways to the whole, and they are not equivalent:
+    The ``description`` comes as its first 1,200 bytes, cut at the end of a
+    line, and says so when it is longer: ``description_truncated``, the whole
+    ``description_bytes`` and a ``description_cursor``. Three ways to the
+    rest, and they are not equivalent:
 
     - ``get_text_block_capability(kind='task_description', resource_id=<task
       id>)`` returns a ``curl`` that writes the description to a FILE. Prefer
       it: the bytes never enter the conversation, so reading a long design
       note costs nothing and stays readable with the tools you read files
       with.
-    - ``full_description=True`` inlines it. Use it when you are going to read
-      the prose end to end anyway; it puts every character in context and
-      leaves it there for the rest of the session."""
+    - ``read_text(cursor=<description_cursor>)`` returns the next window of
+      up to 24,000 bytes, with a cursor for the one after, until there is
+      none.
+    - ``full_description=True`` starts with a window of 24,000 bytes
+      instead of the head. Use it when you are going to read the prose end
+      to end anyway; it puts every character in context and leaves it there
+      for the rest of the session."""
     from mycelium_core.services import identities as identities_svc
 
     async with _tenant(token, org_id) as (s, org, _user):
@@ -2302,7 +2312,7 @@ async def get_task(
         return _task_full(
             t,
             tagmap.get(t.id, []),
-            snippet_chars=None if full_description else _TASK_DESCRIPTION_CHARS,
+            head_bytes=None if full_description else _TASK_DESCRIPTION_HEAD_BYTES,
             assignee_handle=assignee_handle,
             owner_handle=owner_handle,
             collaborators=collaborators,
@@ -2701,7 +2711,7 @@ def _annotation_dict(a: Any) -> dict[str, Any]:
         "doc_kind": a.doc_kind,
         "doc_id": str(doc_id),
         "kind": a.kind,
-        "body": a.body,
+        "body": read_budget.long(a.body, read_budget.TextKind.comment, a.id),
         "status": a.status,
         "anchor_quote": a.anchor_quote,
         "original_text": a.original_text,
@@ -4302,7 +4312,7 @@ def _time_entry(
         "parallel": e.parallel,
         "rate_snapshot": (str(e.rate_snapshot) if e.rate_snapshot is not None else None),
         "currency": e.currency,
-        "memo": e.memo,
+        "memo": read_budget.long(e.memo, read_budget.TextKind.memo, e.id),
         "note_id": str(e.note_id) if e.note_id else None,
         "note_title": note_title,
         "entered_by_kind": e.entered_by_kind,
@@ -6257,7 +6267,7 @@ async def memory_channel_delete(token: str, org_id: str, channel_id: str) -> dic
 # --- F6b: notes / conversation / canonical intent (FR-16) ---
 
 
-def _note_part(p: Any) -> dict[str, Any]:
+def _note_part(p: Any, *, start: int = 0) -> dict[str, Any]:
     """Project a NotePart ORM row to a JSON-serialisable dict for the
     MCP get_note payload (task 7070a456 Phase 3). The UI collapse
     state is web-only and not returned over MCP -- LLM consumers
@@ -6271,7 +6281,16 @@ def _note_part(p: Any) -> dict[str, Any]:
         # of the blocks it was reading -- and a tool that had just
         # written a title got a part back without it.
         "title": p.title,
-        "body": p.body or "",
+        # Windowed by ``read_budget`` under the cursor key note reads have
+        # always used, which ``get_note_part`` and ``read_text`` both take.
+        "body": read_budget.long(
+            p.body or "",
+            read_budget.TextKind.part,
+            p.id,
+            start=start,
+            digest=text_patch.body_sha256(p.body or ""),
+            cursor_key="next_cursor",
+        ),
         # The same digest the outline publishes, so a caller that read
         # the body can write back against it without hashing the string
         # itself -- which is where client and server stop agreeing byte
@@ -6447,7 +6466,7 @@ def _note(
     if n.review_state is not None:
         out["review_state"] = n.review_state
     if n.summary is not None:
-        out["summary"] = n.summary
+        out["summary"] = read_budget.long(n.summary, read_budget.TextKind.summary, n.id)
     if n.deleted_at is not None:
         out["deleted_at"] = n.deleted_at.isoformat()
     # ``transcript`` is emitted ONLY when the caller supplied no parts, i.e.
@@ -6466,19 +6485,19 @@ def _note(
     # build it -- it holds every piece -- and one that wants only the flat
     # body asks for it by not requesting parts.
     if include_transcript and parts is None:
-        out["transcript"] = transcript
+        # No cursor of its own: it is the parts joined, and they reach every
+        # byte of it.
+        out["transcript"] = read_budget.long(transcript)
     if parts is not None:
         out["parts"] = [(_note_part(p) if part_bodies else _note_part_outline(p)) for p in parts]
-    # Every body above is spent from one budget, so no note answer is
-    # larger than a client takes (read_budget).
-    return read_budget.note(out)
+    return out
 
 
 def _turn(t: NoteTurn) -> dict[str, Any]:
     return {
         "id": str(t.id),
         "role": t.role.value,
-        "content": t.content,
+        "content": read_budget.long(t.content, read_budget.TextKind.turn, t.id),
         "ord": t.ord,
     }
 
@@ -6643,9 +6662,7 @@ async def reorder_note_parts(
             note_id=uuid.UUID(note_id),
             part_ids=[uuid.UUID(p) for p in part_ids],
         )
-        # The parts come back with their bodies, so from the same budget as
-        # every other note read (read_budget); get_note_part reads on.
-        return read_budget.parts([_note_part(p) for p in rows])
+        return [_note_part(p) for p in rows]
 
 
 @mcp.tool()
@@ -6701,7 +6718,7 @@ async def restore_note_part(token: str, org_id: str, part_id: str) -> dict[str, 
             actor_id=user,
             part_id=uuid.UUID(part_id),
         )
-        return read_budget.Budget().part(_note_part(part))
+        return _note_part(part)
 
 
 @mcp.tool()
@@ -6724,7 +6741,8 @@ async def list_trashed_note_parts(
                 "note_id": str(r.note_id),
                 "ord": r.ord,
                 "title": r.title,
-                "body": r.body or "",
+                # No cursor: a trashed part is read whole by restoring it.
+                "body": read_budget.long(r.body or ""),
                 "lang": r.lang,
                 "trashed_at": r.trashed_at.isoformat() if r.trashed_at else None,
             }
@@ -6774,9 +6792,90 @@ async def get_note_part(
     async with _tenant(token, org_id) as (s, org, _user):
         part = await note_parts_svc.get_part(s, org_id=org, part_id=uuid.UUID(part_id))
         start = text_window.resume(
-            cursor, part.body or "", version=part.version, operation="get_note_part"
+            cursor,
+            part.body or "",
+            version=part.version,
+            operation="get_note_part",
+            address=(read_budget.TextKind.part.value, str(part.id)),
         )
-        return read_budget.Budget().part(_note_part(part), start=start)
+        return _note_part(part, start=start)
+
+
+async def _text_source(
+    s: AsyncSession, org: uuid.UUID, user: uuid.UUID, kind: read_budget.TextKind, ref: uuid.UUID
+) -> tuple[str, int]:
+    """The whole text a cursor addresses and the version a stale read is
+    told about, through the same service read as the tool that first showed
+    it: a text the caller may not read is not found, as it would be there."""
+    match kind:
+        case read_budget.TextKind.task:
+            t = await tasks.get_task(s, org_id=org, task_id=ref)
+            return t.description or "", t.version
+        case read_budget.TextKind.comment:
+            # As ``get_comment`` reads it, soft-deleted rows included.
+            a = await annotations_svc.get_annotation(
+                s, org_id=org, annotation_id=ref, include_deleted=True
+            )
+            return a.body or "", a.version
+        case read_budget.TextKind.part:
+            p = await note_parts_svc.get_part(s, org_id=org, part_id=ref)
+            return p.body or "", p.version
+        case read_budget.TextKind.summary:
+            n = await notes_svc.get_note(s, org_id=org, note_id=ref)
+            return n.summary or "", n.version
+        case read_budget.TextKind.turn:
+            turn, version = await notes_svc.get_turn(s, org_id=org, turn_id=ref)
+            return turn.content, version
+        case read_budget.TextKind.memo:
+            e = await time_svc.get_entry(s, org_id=org, actor_id=user, entry_id=ref)
+            return e.memo or "", e.version
+
+
+@mcp.tool()
+async def read_text(
+    token: str, org_id: str, cursor: str, max_bytes: int | None = None
+) -> dict[str, Any]:
+    """Read on in a long text that an answer cut: a task's description, a
+    comment, a note part, a note's summary, a conversation turn or a time
+    entry's memo.
+
+    Any answer that carries such a text spends one budget of 24,000 bytes
+    across all of them, and a text it cannot hold whole says so beside
+    itself: ``<field>_truncated``, the whole ``<field>_bytes`` and a
+    ``<field>_cursor`` (``next_cursor`` on a note part). Pass that cursor
+    here: the answer is the next window as ``text``, ending at the end of a
+    line and, where it can, outside a code block, with ``text_cursor`` for
+    the window after it until there is none. The windows joined in order are
+    the text exactly.
+
+    ``max_bytes`` asks for a smaller window; more than 24,000 gets 24,000,
+    and ``max_bytes`` in the answer is what was applied. If the text changed
+    since the cursor was given the answer is ``concurrency.stale_version``
+    with the current version: read it again from the tool that showed it."""
+    operation = "read_text"
+    raw_kind, raw_ref = text_window.address(cursor, length=2, operation=operation)
+    try:
+        kind = read_budget.TextKind(raw_kind)
+        ref = uuid.UUID(raw_ref)
+    except ValueError as exc:
+        raise UnprocessableError(
+            MessageCode.OPERATION_INVALID_ARGUMENT,
+            operation=operation,
+            detail="cursor: not one this read issued",
+        ) from exc
+    budget = read_budget.cap(max_bytes, operation=operation)
+    async with _tenant(token, org_id) as (s, org, user):
+        whole, version = await _text_source(s, org, user, kind, ref)
+        start = text_window.resume(
+            cursor, whole, version=version, operation=operation, address=(raw_kind, raw_ref)
+        )
+        return {
+            "kind": kind.value,
+            "id": raw_ref,
+            "version": version,
+            "max_bytes": budget,
+            "text": read_budget.long(whole, kind, ref, start=start, cap=budget),
+        }
 
 
 @mcp.tool()

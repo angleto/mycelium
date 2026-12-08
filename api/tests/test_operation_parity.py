@@ -1033,6 +1033,10 @@ UNBOUND_TOOLS: frozenset[str] = frozenset(
         "propose_suggestion_instructions",
         "protect_note",
         "purge_comment",
+        # Not an operation: its scope follows the kind of text its cursor
+        # names, which an operation's static access cannot state, and it
+        # reads on in the MCP read budget, which the web does not have.
+        "read_text",
         "recompute_schedule",
         "record_task_artifact",
         "reject_email_draft",

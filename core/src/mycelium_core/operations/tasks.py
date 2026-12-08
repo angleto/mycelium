@@ -238,7 +238,12 @@ async def work_digest(ctx: OpCtx, p: WorkDigestIn) -> WorkDigestOut:
     ``running``. Tasks in the bin are left out, archived ones kept.
     Without client or project, the whole workspace. Sections the
     credential may not read (tasks, comments, time) are named in
-    ``withheld``. To write the report, compose from this and cite each task."""
+    ``withheld``. To write the report, compose from this and cite each task.
+
+    Over MCP the descriptions and the event texts share one budget of
+    24,000 bytes, in the order listed: a text cut to fit says
+    ``<field>_truncated`` and its whole ``<field>_bytes``, and read_text
+    with its ``<field>_cursor`` reads on."""
     readable = frozenset(s for s in digest_svc.Section if ctx.may(s.value))
     d = await digest_svc.digest(
         ctx.session,
