@@ -33,6 +33,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref }}
+      # Seconds, so it runs before the proofs. A push that only touches tests
+      # does not start this workflow: a test that stops naming its theorem is
+      # caught when CI runs (ci.yml, which every release needs), not on push.
+      - name: every theorem the README cites is named by a test
+        run: theory/untested.sh
       - uses: actions/setup-java@v4
         with:
           distribution: temurin

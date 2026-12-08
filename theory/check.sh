@@ -40,7 +40,7 @@ sed -n 's/^define \([A-Z][A-Za-z0-9_]*\).*/\1/p' *.sym >> "$work/known"
 sed -n 's/^datatype [a-z][A-Za-z0-9_]* *= *//p' *.sym | tr '|' '\n' \
   | sed -n 's/^ *\([A-Z][A-Za-z0-9_]*\).*/\1/p' >> "$work/known"
 sort -u "$work/known" -o "$work/known"
-grep -oE '`[A-Z][A-Z0-9_]+`' README.md | tr -d '`' | sort -u > "$work/cited"
+./cited.sh | cut -d' ' -f2 | sort -u > "$work/cited"
 missing=$(comm -23 "$work/cited" "$work/known")
 if [ -n "$missing" ]; then
   echo "check.sh: the README cites names that no document proves or defines:" >&2
