@@ -51,8 +51,8 @@ Consequences of drawing the line here:
 
 ## Alternatives rejected
 
-- **A server-side session/working-memory store** (Letta-style core
-  blocks). Rejected: it fuses agent state with the memory substrate,
+- **A server-side session/working-memory store** (editable core
+  blocks held by the server). Rejected: it fuses agent state with the memory substrate,
   couples mycelium to one caller's context policy, and re-creates the
   state the stateless MCP/REST surface deliberately avoids. The
   economics that justify memory-as-agent (thin callers, long autonomous
