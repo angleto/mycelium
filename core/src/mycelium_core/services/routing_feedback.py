@@ -33,9 +33,10 @@ Called from the one place a note's project changes,
 ``tag_assignment.set_structural``, which is why this module imports no
 service but ``caller``: the router (``services.ingest_routing``) moves notes
 through ``tag_assignment``, and a module both sides import would close a
-cycle. Nothing here locks or writes the item: the router holds the item's
-row lock and then takes the note's, so a mover that holds the note's lock
-must not wait on the item's.
+cycle. Nothing here locks or writes the item: the mover holds the note's
+row lock, and the order is the note, then the item (the router's and the
+erasure's, ``ingest_routing.route_one``), so reading the item is all a move
+may do with it.
 
 Not recorded: the move of the connector that delivered the note (the
 router's own move, or a re-delivery naming a project), and a move by the

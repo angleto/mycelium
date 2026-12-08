@@ -37,18 +37,20 @@ model's. Every other note counts: it predates the router or came another way.
 
 The thresholds are measured, not chosen: see the comment on ``MIN_SCORE``.
 
-**Idempotent.** An item is decided once, in one transaction that locks it
-(``FOR UPDATE SKIP LOCKED``), moves the note and records the decision: a
-replica that finds it locked skips it, and one that finds it decided finds
-nothing. A re-delivery of the same reference does not queue it again.
+**Idempotent.** The note is scored in a transaction that locks nothing; the
+item is then decided once, in a transaction that locks the note and then the
+item (``FOR UPDATE SKIP LOCKED``), moves the note and records the decision:
+a replica that finds the item locked skips it, and one that finds it decided
+finds nothing. The note before the item is the order of the erasure and of
+every move (:func:`route_one`). A re-delivery of the same reference does not
+queue it again.
 
 **What it skips.** A note that is gone (deleted, or erased, leaving the item
 as a tombstone with ``note_id`` NULL) is ``skipped``/``target_gone`` and is
 never moved. A note somebody already moved out of the fallback is
 ``skipped``/``placed_by_person``: they decided first. That holds while the
-router scores, too: the move is conditional on the note still being in the
-fallback, checked under the note's row lock (``notes.move_if_in``), so a
-move committed between the router's read and its write wins.
+router scores, too: both are checked again under the note's row lock, so a
+move or an erasure committed while the note was scored wins.
 
 **One item cannot stall the queue.** Whatever a decision raises (a domain
 refusal, a statement timeout, a deadlock), its transaction rolls back, the
@@ -65,10 +67,11 @@ import datetime
 import logging
 import uuid
 from collections.abc import Sequence
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import Float, and_, bindparam, exists, func, literal, select, text
+from sqlalchemy import Float, Select, and_, bindparam, exists, func, literal, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -489,29 +492,105 @@ async def _unplaced_tags(session: AsyncSession, connector_id: uuid.UUID) -> list
     )
 
 
-async def _decide_and_apply(
-    session: AsyncSession, *, item: IngestItem, connector: IngestConnector
-) -> RoutingState | None:
-    """Decide one locked, pending item. None: not decided yet, looked at again
-    later."""
-    now = _now()
-    org_id, actor_id = connector.org_id, connector.acting_user_id
-    note = await session.get(Note, item.note_id) if item.note_id is not None else None
+def _due_item(job: Due) -> Select[tuple[IngestItem]]:
+    return select(IngestItem).where(
+        IngestItem.id == job.item_id,
+        IngestItem.routing_state == RoutingState.pending.value,
+        IngestItem.routing_due_at <= func.now(),
+    )
+
+
+def _connector_session(job: Due) -> AbstractAsyncContextManager[AsyncSession]:
+    """The connector's person, as the connector: the session every read and
+    write of the router runs in."""
+    return tenant_session(
+        str(job.org_id),
+        str(job.acting_user_id),
+        actor_kind="ingest_connector",
+        actor_subject_id=str(job.connector_id),
+    )
+
+
+async def _gate(
+    session: AsyncSession,
+    *,
+    item: IngestItem,
+    connector: IngestConnector,
+    note: Note | None,
+    now: datetime.datetime,
+) -> Decision | datetime.datetime | None:
+    """What settles a pending item before any score: a decision to record
+    (the note is gone, routing is off, a person placed it), a time to look
+    again (a recording's text is still arriving), or None when the note is
+    to be scored. A read: the scoring transaction asks it to know whether to
+    score, the deciding one asks it again under the locks."""
     if note is None or note.deleted_at is not None:
-        _record(item, Decision(RoutingState.skipped, RoutingReason.target_gone), now)
-        return RoutingState.skipped
+        return Decision(RoutingState.skipped, RoutingReason.target_gone)
     if not connector.routing_enabled or connector.revoked_at is not None:
-        _record(item, Decision(RoutingState.kept, RoutingReason.disabled), now)
-        return RoutingState.kept
+        return Decision(RoutingState.kept, RoutingReason.disabled)
     current = await notes.project_tag_for_note(session, note_id=note.id)
     if current != item.routing_fallback_project_id:
-        _record(item, Decision(RoutingState.skipped, RoutingReason.placed_by_person), now)
-        return RoutingState.skipped
+        return Decision(RoutingState.skipped, RoutingReason.placed_by_person)
     until = _sections_awaited_until(item, now)
     if until is not None:
-        item.routing_due_at = min(until, now + AWAIT_SECTIONS_DELAY)
+        return min(until, now + AWAIT_SECTIONS_DELAY)
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class _Scored:
+    """What the scoring transaction read: the note it scored and its scores,
+    None when the note has no vector of a calibrated model yet."""
+
+    note_id: uuid.UUID
+    scores: Scores | None
+
+
+async def _score(job: Due) -> _Scored | None:
+    """Score the item's note in a transaction that takes no row lock, so the
+    vector queries hold nothing anybody else waits on. None when there is
+    nothing to score: the item is not due, or :func:`_gate` settles it."""
+    async with _connector_session(job) as s:
+        item = (await s.execute(_due_item(job))).scalar_one_or_none()
+        if item is None or item.note_id is None:
+            return None
+        connector = await s.get(IngestConnector, item.connector_id)
+        if connector is None:
+            return None
+        note = await s.get(Note, item.note_id)
+        if await _gate(s, item=item, connector=connector, note=note, now=_now()) is not None:
+            return None
+        return _Scored(
+            item.note_id,
+            await score_projects(s, org_id=connector.org_id, note_id=item.note_id),
+        )
+
+
+async def _decide_and_apply(
+    session: AsyncSession,
+    *,
+    item: IngestItem,
+    connector: IngestConnector,
+    note: Note | None,
+    scored: _Scored | None,
+) -> RoutingState | None:
+    """Decide one pending item, with the note and the item locked. None: not
+    decided yet, looked at again later."""
+    now = _now()
+    org_id, actor_id = connector.org_id, connector.acting_user_id
+    gate = await _gate(session, item=item, connector=connector, note=note, now=now)
+    if isinstance(gate, Decision):
+        _record(item, gate, now)
+        return gate.state
+    if gate is not None:
+        item.routing_due_at = gate
         return None
-    scores = await score_projects(session, org_id=org_id, note_id=note.id)
+    if note is None or scored is None or scored.note_id != note.id:
+        # Placed, disabled or awaited when it was scored, ready now: it is
+        # still due, and the next pass scores it. (A note that is gone never
+        # gets here: the gate settles it.)
+        return None
+    scores = scored.scores
     if scores is None:
         item.routing_attempts += 1
         if item.routing_attempts < MAX_ATTEMPTS:
@@ -535,8 +614,7 @@ async def _decide_and_apply(
             from_project=item.routing_fallback_project_id,
             to_project=decision.suggested_project_id,
         )
-        if not moved:
-            # Somebody moved the note while it was being scored: they win.
+        if not moved:  # the gate above holds the note's lock: not expected
             _record(item, Decision(RoutingState.skipped, RoutingReason.placed_by_person), now)
             return RoutingState.skipped
         # The unplaced tags say "fell into the fallback" (docs/adr/0092); a
@@ -576,32 +654,58 @@ async def _decide_and_apply(
 
 
 async def route_one(job: Due) -> RoutingState | None:
-    """Claim and decide one item, as the connector's person, in one
-    transaction. None when another replica holds it, it was already decided,
-    or it is not ready yet."""
-    async with tenant_session(
-        str(job.org_id),
-        str(job.acting_user_id),
-        actor_kind="ingest_connector",
-        actor_subject_id=str(job.connector_id),
-    ) as s:
+    """Decide one item, as the connector's person. None when another replica
+    holds it, it was already decided, or it is not ready yet.
+
+    Two transactions. The first scores the note and locks nothing
+    (:func:`_score`). The second locks the note, then the item, asks
+    :func:`_gate` again and applies the decision, so a move or an erasure
+    committed while the note was scored wins.
+
+    **Lock order: the note, then the item.** It is the erasure's
+    (``notes.gdpr_erase_note`` deletes the note, then writes the item) and
+    every move's (``tag_assignment`` locks the note; the feedback a move
+    writes reads the item without locking it). The router held the item
+    across the scoring and then asked for the note, and an erasure started
+    meanwhile deadlocked with it, every time; Postgres cancelled the
+    erasure. The item is taken ``SKIP LOCKED``, so the router never waits on
+    it while holding the note: a re-delivery of the same reference locks
+    the item and then writes the note, the other order, and finds the router
+    gone rather than waiting on it. The item stays due and the next pass
+    decides it.
+
+    What it costs: two replicas can both score one item; the second waits
+    on the note, then finds the item decided."""
+    scored = await _score(job)
+    async with _connector_session(job) as s:
+        note_id = scored.note_id if scored is not None else None
+        if note_id is None:
+            note_id = (
+                await s.execute(select(IngestItem.note_id).where(IngestItem.id == job.item_id))
+            ).scalar_one_or_none()
+        note = (
+            (
+                await s.execute(select(Note).where(Note.id == note_id).with_for_update(of=Note))
+            ).scalar_one_or_none()
+            if note_id is not None
+            else None
+        )
         item = (
-            await s.execute(
-                select(IngestItem)
-                .where(
-                    IngestItem.id == job.item_id,
-                    IngestItem.routing_state == RoutingState.pending.value,
-                    IngestItem.routing_due_at <= func.now(),
-                )
-                .with_for_update(skip_locked=True)
-            )
+            await s.execute(_due_item(job).with_for_update(skip_locked=True))
         ).scalar_one_or_none()
         if item is None:
             return None
+        if item.note_id != note_id:
+            # Erased between the two reads (the foreign key set it NULL):
+            # the gate reads the note as gone. Anything else is looked at
+            # again on the next pass, with the note it names now.
+            if item.note_id is not None:
+                return None
+            note = None
         connector = await s.get(IngestConnector, item.connector_id)
         if connector is None:  # the item cascades with its connector
             return None
-        return await _decide_and_apply(s, item=item, connector=connector)
+        return await _decide_and_apply(s, item=item, connector=connector, note=note, scored=scored)
 
 
 async def _defer_after_failure(job: Due) -> None:
@@ -609,12 +713,7 @@ async def _defer_after_failure(job: Due) -> None:
     mid-move) rolled back whole. Count it, look again later, and after
     ``MAX_ATTEMPTS`` keep the note where it is, so one item cannot be retried
     on every pass for ever."""
-    async with tenant_session(
-        str(job.org_id),
-        str(job.acting_user_id),
-        actor_kind="ingest_connector",
-        actor_subject_id=str(job.connector_id),
-    ) as s:
+    async with _connector_session(job) as s:
         item = (
             await s.execute(
                 select(IngestItem)

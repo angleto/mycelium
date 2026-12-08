@@ -25,6 +25,20 @@
     ``note_id`` (every item with a routing state) is what a later move of the
     note, and the centroid's choice of labels, look the item up by.
 
+``ingest_items.routing_model`` and ``classification_feedback.model_version``
+are ``text``. The first holds ``ingest_routing.Calibration.version``, the
+calibration's prefix followed by ``memory_blobs.model_id`` (up to 160
+characters), and the second copies it into the feedback a later move writes.
+A ``varchar(64)`` would refuse every decision of a model whose id is longer
+than 46 characters. Widening ``varchar`` to ``text`` rewrites no row.
+
+``ingest_items.routing_suggested_project_id`` and
+``routing_fallback_project_id`` reference ``tags`` on ``(id, org_id)``, like
+the routing list, so a decision cannot name a project of another workspace
+whoever writes the row. Their ``ON DELETE SET NULL`` names the project
+column alone (PostgreSQL 15 and later): a deleted project leaves the decision
+readable without it, and the item keeps its ``org_id``.
+
 ``classification_feedback.suggestion_type`` admits ``project``: a move of a
 note a routing connector delivered, by anybody but that connector and the
 system, is recorded there as feedback.
@@ -134,7 +148,7 @@ def upgrade() -> None:
     op.add_column("ingest_items", sa.Column("routing_reason", sa.String(32), nullable=True))
     op.add_column("ingest_items", sa.Column("routing_score", sa.Float(), nullable=True))
     op.add_column("ingest_items", sa.Column("routing_margin", sa.Float(), nullable=True))
-    op.add_column("ingest_items", sa.Column("routing_model", sa.String(64), nullable=True))
+    op.add_column("ingest_items", sa.Column("routing_model", sa.Text(), nullable=True))
     op.add_column(
         "ingest_items",
         sa.Column("routing_suggested_project_id", PG_UUID(as_uuid=True), nullable=True),
@@ -153,24 +167,20 @@ def upgrade() -> None:
         "ingest_items",
         sa.Column("routing_attempts", sa.SmallInteger(), nullable=False, server_default="0"),
     )
-    # SET NULL: a project deleted later leaves the decision readable, with the
-    # project gone, rather than taking the record of the decision with it.
-    op.create_foreign_key(
-        "fk_ingest_items_routing_suggested_project_id",
-        "ingest_items",
-        "tags",
-        ["routing_suggested_project_id"],
-        ["id"],
-        ondelete="SET NULL",
-    )
-    op.create_foreign_key(
-        "fk_ingest_items_routing_fallback_project_id",
-        "ingest_items",
-        "tags",
-        ["routing_fallback_project_id"],
-        ["id"],
-        ondelete="SET NULL",
-    )
+    # Composite with org_id, like the routing list: the table refuses a
+    # project of another workspace whoever writes the row. SET NULL names the
+    # project column only: a project deleted later leaves the decision
+    # readable, with the project gone, and the item keeps its org_id (a bare
+    # SET NULL would null org_id too, which is NOT NULL).
+    for col in ("routing_suggested_project_id", "routing_fallback_project_id"):
+        op.create_foreign_key(
+            f"fk_ingest_items_{col}",
+            "ingest_items",
+            "tags",
+            [col, "org_id"],
+            ["id", "org_id"],
+            ondelete=f"SET NULL ({col})",
+        )
     op.create_check_constraint(
         "routing_state",
         "ingest_items",
@@ -201,6 +211,14 @@ def upgrade() -> None:
     )
 
     _replace_feedback_check(_FEEDBACK_TYPES_NEW)
+    # A project move copies the item's routing_model here (see the docstring).
+    op.alter_column(
+        "classification_feedback",
+        "model_version",
+        type_=sa.Text(),
+        existing_type=sa.String(64),
+        existing_nullable=False,
+    )
     # The router reads the latest project move of each note it compares with
     # (services.routing_feedback.labelled_by_person).
     op.create_index(
@@ -215,6 +233,18 @@ def downgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '10s'")
     op.drop_index("ix_classification_feedback_project_node", table_name="classification_feedback")
     op.execute("DELETE FROM classification_feedback WHERE suggestion_type = 'project'")
+    # The routing rows, the ones that carry a model id, are gone above. A row
+    # of another type longer than 64 characters can only have been written
+    # after this revision (garden_apply takes the caller's version): the old
+    # column cannot hold it, so it is cut rather than failing the downgrade.
+    op.alter_column(
+        "classification_feedback",
+        "model_version",
+        type_=sa.String(64),
+        existing_type=sa.Text(),
+        existing_nullable=False,
+        postgresql_using="left(model_version, 64)",
+    )
     _replace_feedback_check(_FEEDBACK_TYPES_OLD)
     op.drop_index("ix_ingest_items_routing_note", table_name="ingest_items")
     op.drop_index("ix_ingest_items_routing_due", table_name="ingest_items")

@@ -36,8 +36,12 @@ two together are a classifier with no new model.
 3. **Asynchronous and idempotent.** The delivery (push) or the sync (pull)
    queues the item in the transaction that creates the note
    (`ingest_items.routing_state = pending`, `routing_due_at`); the worker
-   decides it later, locking it `FOR UPDATE SKIP LOCKED`, and records the
-   decision in the same transaction as the move. A decided item is never
+   scores the note later in a transaction that locks nothing, then decides
+   in one that locks the note and then the item (`FOR UPDATE SKIP LOCKED`),
+   and records the decision in the same transaction as the move. The note
+   before the item is the erasure's order and every move's: the router held
+   the item while it scored and then asked for the note, and an erasure of
+   the note started meanwhile deadlocked with it. A decided item is never
    queued again: a re-delivery of the same reference, unchanged or changed,
    leaves it as it is. A pulled recording whose summary or transcript has not
    arrived yet waits for it (at most 30 minutes per look) instead of being
@@ -72,8 +76,14 @@ two together are a classifier with no new model.
    committed while the router was scoring makes the decision
    `skipped`/`placed_by_person`, and nothing is overwritten.
 8. **Recorded and visible.** The item carries state, reason, score, margin,
-   model, suggested and fallback project, and the time of the decision; the
-   decision is audited on the item, and the note shows it
+   model, suggested and fallback project, and the time of the decision. The
+   suggested and the fallback project are keyed on `(id, org_id)` too, so a
+   decision cannot name a project of another workspace, and a project
+   deleted later leaves the decision without it (`SET NULL` of the project
+   column alone). The model is the calibration's version, which carries the
+   embedding model's id, so it is `text`, and so is
+   `classification_feedback.model_version`, which a later move copies it
+   into. The decision is audited on the item, and the note shows it
    (`NoteOut.ingest_routing`) with one button: back to the fallback for a
    routed note, to the suggestion for a kept one.
 9. **Every move is the feedback.** A move of a note a routing connector
@@ -143,6 +153,8 @@ before the feedback says so.
   feedback says whether the thresholds hold on recordings.
 - `classification_feedback.suggestion_type` admits `project`, with an index
   on the latest move of a note; garden_apply's own set is unchanged.
+  `classification_feedback.model_version` is `text`: a version longer than
+  64 characters given to garden_apply, which the column refused, is stored.
 - `tags` and `ingest_connectors` carry `UNIQUE (id, org_id)`, the target of
   the composite keys; it is implied by each primary key and refuses nothing.
 - Every move of a note locks the note's row, so two moves of one note are

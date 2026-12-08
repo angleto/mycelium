@@ -981,3 +981,116 @@ async def test_a_person_labels_a_note_for_the_centroid_and_an_agent_unlabels_it(
         )
     # Back where the person had put it, but by an agent: two notes, no centroid.
     assert await phishing_notes() is None
+
+
+async def test_the_router_takes_the_note_before_the_item() -> None:
+    # The erasure locks the note (it deletes the row) and then writes the
+    # item (the foreign key sets note_id NULL). The router must take the two
+    # in that order: holding the item while it waits on the note is a
+    # deadlock with the erasure, and Postgres cancels one of the two.
+    # Observed failing (DeadlockDetectedError) with route_one locking the item
+    # FOR UPDATE before the note, on this file's revision.
+    w = await _world()
+    _, raw = await _connector(w)
+    res = await _deliver(raw, "rec-lock-order", PHISHING)
+    assert res.target_id is not None
+    note_id = res.target_id
+    locked, release = asyncio.Event(), asyncio.Event()
+
+    async def eraser() -> None:
+        async with tenant_session(str(w.org), str(w.user), actor_kind="human_api") as s:
+            await s.execute(select(Note.id).where(Note.id == note_id).with_for_update())
+            locked.set()
+            await release.wait()
+            await s.execute(text("DELETE FROM notes WHERE id = :n"), {"n": note_id})
+
+    erasing = asyncio.create_task(eraser())
+    await locked.wait()
+    router = asyncio.create_task(_route(w, res.item_id))
+    await asyncio.sleep(0.5)  # the router has scored and waits on the note
+    assert not router.done()
+    release.set()
+    e_out, r_out = await asyncio.gather(erasing, router, return_exceptions=True)
+    assert not isinstance(e_out, BaseException), f"the erasure failed: {e_out!r}"
+    assert r_out is RoutingState.skipped
+    item = await _item(w, res.item_id)
+    assert (item.note_id, item.routing_reason) == (None, RoutingReason.target_gone.value)
+
+
+async def test_a_decision_of_a_long_model_id_is_recorded_and_so_is_the_move_after_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Calibration.version is a prefix and memory_blobs.model_id (up to 160
+    # characters); the item records it and a later move copies it into the
+    # feedback. Observed failing with classification_feedback.model_version
+    # left at varchar(64): the person's move raised StringDataRightTruncation.
+    long_id = "m" * 160
+    w = await _world()
+    _, raw = await _connector(w)
+    res = await _deliver(raw, "rec-long-model-move", PHISHING)
+    assert res.target_id is not None
+    async with tenant_session(str(w.org), str(w.user)) as s:
+        blob_ids = select(NotePartIndexPointer.blob_id).where(NotePartIndexPointer.org_id == w.org)
+        await s.execute(
+            update(MemoryBlob).where(MemoryBlob.id.in_(blob_ids)).values(model_id=long_id)
+        )
+    cal = routing.Calibration(long_id, min_score=routing.MIN_SCORE, min_margin=routing.MIN_MARGIN)
+    monkeypatch.setattr(routing, "CALIBRATIONS", {long_id: cal})
+    assert await _route(w, res.item_id) is RoutingState.routed
+    await _move_as_person(w, res.target_id, w.projects["ledger"])
+    [fb] = await _feedback(w, res.target_id)
+    assert fb.model_version == cal.version
+
+
+async def test_deleting_a_project_a_decision_names_keeps_the_decision() -> None:
+    # The keys are composite with org_id and SET NULL names the project
+    # column alone: the decision stays, without the project, in its
+    # workspace. Observed failing with a bare SET NULL (org_id is NOT NULL).
+    w = await _world()
+    _, raw = await _connector(w)
+    res = await _deliver(raw, "rec-project-deleted", PHISHING)
+    assert await _route(w, res.item_id) is RoutingState.routed
+    async with tenant_session(str(w.org), str(w.user)) as s:
+        await s.execute(text("DELETE FROM tags WHERE id = :t"), {"t": w.projects["phishing"]})
+    item = await _item(w, res.item_id)
+    assert (item.org_id, item.routing_state, item.routing_suggested_project_id) == (
+        w.org,
+        RoutingState.routed.value,
+        None,
+    )
+    assert item.routing_fallback_project_id == w.projects["inbox"]
+
+
+async def test_the_router_does_not_wait_on_an_item_a_redelivery_holds() -> None:
+    # A re-delivery of the same reference locks the item and then writes the
+    # note: the other order. The router, holding the note, must not wait on
+    # the item, or the two deadlock; it leaves the item due for the next pass.
+    # Observed failing (DeadlockDetectedError) with the item taken FOR UPDATE
+    # without SKIP LOCKED, on this file's revision.
+    w = await _world()
+    _, raw = await _connector(w)
+    res = await _deliver(raw, "rec-redelivery-order", PHISHING)
+    assert res.target_id is not None
+    note_id = res.target_id
+    locked, release = asyncio.Event(), asyncio.Event()
+
+    async def redelivery() -> None:
+        async with tenant_session(str(w.org), str(w.user)) as s:
+            await s.execute(
+                select(IngestItem.id).where(IngestItem.id == res.item_id).with_for_update()
+            )
+            locked.set()
+            await release.wait()
+            await s.execute(select(Note.id).where(Note.id == note_id).with_for_update())
+
+    redelivering = asyncio.create_task(redelivery())
+    await locked.wait()
+    router = asyncio.create_task(_route(w, res.item_id))
+    await asyncio.sleep(0.5)
+    release.set()
+    d_out, r_out = await asyncio.gather(redelivering, router, return_exceptions=True)
+    assert not isinstance(d_out, BaseException), f"the re-delivery failed: {d_out!r}"
+    assert r_out is None
+    item = await _item(w, res.item_id)
+    assert item.routing_state == RoutingState.pending.value
+    assert await _route(w, res.item_id) is RoutingState.routed

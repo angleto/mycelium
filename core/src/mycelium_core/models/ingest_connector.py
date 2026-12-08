@@ -394,6 +394,21 @@ class IngestItem(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base
             "note_id",
             postgresql_where=text("routing_state IS NOT NULL"),
         ),
+        # Composite with org_id, so a decision cannot name a project of
+        # another workspace (migration 0066). SET NULL names the project
+        # column alone: a bare SET NULL would null org_id too.
+        ForeignKeyConstraint(
+            ["routing_suggested_project_id", "org_id"],
+            ["tags.id", "tags.org_id"],
+            name="fk_ingest_items_routing_suggested_project_id",
+            ondelete="SET NULL (routing_suggested_project_id)",
+        ),
+        ForeignKeyConstraint(
+            ["routing_fallback_project_id", "org_id"],
+            ["tags.id", "tags.org_id"],
+            name="fk_ingest_items_routing_fallback_project_id",
+            ondelete="SET NULL (routing_fallback_project_id)",
+        ),
     )
 
     connector_id: Mapped[uuid.UUID] = mapped_column(
@@ -432,13 +447,13 @@ class IngestItem(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base
     routing_margin: Mapped[float | None] = mapped_column(Float, nullable=True)
     #: The classifier, its version and the embedding model whose vectors it
     #: read (``ingest_routing.Calibration.version``).
-    routing_model: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    routing_model: Mapped[str | None] = mapped_column(Text, nullable=True)
     routing_suggested_project_id: Mapped[uuid.UUID | None] = mapped_column(
-        PG_UUID(as_uuid=True), ForeignKey("tags.id", ondelete="SET NULL"), nullable=True
+        PG_UUID(as_uuid=True), nullable=True
     )
     #: The project the note was created in, before the router ran.
     routing_fallback_project_id: Mapped[uuid.UUID | None] = mapped_column(
-        PG_UUID(as_uuid=True), ForeignKey("tags.id", ondelete="SET NULL"), nullable=True
+        PG_UUID(as_uuid=True), nullable=True
     )
     routing_due_at: Mapped[datetime.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True

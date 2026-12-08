@@ -19,7 +19,7 @@ import datetime
 import uuid
 from typing import Any
 
-from sqlalchemy import ForeignKey, String, text
+from sqlalchemy import ForeignKey, String, Text, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -63,7 +63,9 @@ class ClassificationFeedback(UUIDPKMixin, OrgScopedMixin, Base):
     ts: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")
     )
-    model_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    # Text since migration 0066: a project move copies the router's version,
+    # which carries an embedding model id of up to 160 characters.
+    model_version: Mapped[str] = mapped_column(Text, nullable=False)
     # Copy of the signals that produced the suggestion (transparency +
     # replay). Defaults to an empty object so a bare reject/ignore is legal.
     signals_snapshot: Mapped[dict[str, Any]] = mapped_column(
