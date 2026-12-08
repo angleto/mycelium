@@ -90,6 +90,7 @@ from mycelium_core.models.google_calendar import (
 from mycelium_core.models.index_scope import IndexScope
 from mycelium_core.models.ingest_connector import (
     IngestConnector,
+    IngestConnectorRouteProject,
     IngestConnectorTag,
     IngestConnectorTagRole,
     IngestItem,
@@ -301,6 +302,7 @@ __all__ = [
     "IdentityKind",
     "IndexScope",
     "IngestConnector",
+    "IngestConnectorRouteProject",
     "IngestConnectorTag",
     "IngestConnectorTagRole",
     "IngestItem",

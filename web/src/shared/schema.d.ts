@@ -14121,6 +14121,13 @@ export interface components {
             /** Takes Over Connector Id */
             takes_over_connector_id?: string | null;
             takeover?: components["schemas"]["IngestTakeoverTallyOut"] | null;
+            /**
+             * Routing Enabled
+             * @default false
+             */
+            routing_enabled?: boolean;
+            /** Route Project Ids */
+            route_project_ids?: string[];
             /** Raw */
             raw: string;
         };
@@ -14204,6 +14211,13 @@ export interface components {
             /** Takes Over Connector Id */
             takes_over_connector_id?: string | null;
             takeover?: components["schemas"]["IngestTakeoverTallyOut"] | null;
+            /**
+             * Routing Enabled
+             * @default false
+             */
+            routing_enabled?: boolean;
+            /** Route Project Ids */
+            route_project_ids?: string[];
         };
         /**
          * IngestConnectorUpdateIn
@@ -14229,6 +14243,10 @@ export interface components {
             sync_interval?: components["schemas"]["SyncInterval"] | null;
             /** Type From Speakers */
             type_from_speakers?: boolean | null;
+            /** Routing Enabled */
+            routing_enabled?: boolean | null;
+            /** Route Project Ids */
+            route_project_ids?: string[] | null;
         };
         /**
          * IngestDeliveryIn
@@ -14270,6 +14288,7 @@ export interface components {
             outcome: components["schemas"]["IngestOutcome"];
             /** Project Tag Id */
             project_tag_id: string | null;
+            routing_state?: components["schemas"]["RoutingState"] | null;
         };
         /**
          * IngestKind
@@ -16283,6 +16302,7 @@ export interface components {
             parts?: components["schemas"]["NotePartOut"][];
             /** Outline */
             outline?: components["schemas"]["NotePartRow"][] | null;
+            ingest_routing?: components["schemas"]["NoteRoutingOut"] | null;
         };
         /**
          * NotePartAppendIn
@@ -16598,6 +16618,39 @@ export interface components {
         NotePromoteIn: {
             /** Title */
             title?: string | null;
+        };
+        /**
+         * NoteRoutingOut
+         * @description What the router of the inbound connector that delivered the note
+         *     decided about it (docs/adr/0107). ``state`` ``pending`` until the worker
+         *     decides; then ``routed`` (moved out of ``fallback_project_id`` into
+         *     ``suggested_project_id``), ``kept`` (left in the fallback, with the
+         *     project the router would have chosen when it had one) or ``skipped``.
+         *     Moving the note is how a person reverses or confirms it, and the move is
+         *     recorded as feedback for the router's next evaluation.
+         */
+        NoteRoutingOut: {
+            /**
+             * Connector Id
+             * Format: uuid
+             */
+            connector_id: string;
+            /** Connector Name */
+            connector_name: string;
+            state: components["schemas"]["RoutingState"];
+            reason?: components["schemas"]["RoutingReason"] | null;
+            /** Score */
+            score?: number | null;
+            /** Margin */
+            margin?: number | null;
+            /** Model */
+            model?: string | null;
+            /** Suggested Project Id */
+            suggested_project_id?: string | null;
+            /** Fallback Project Id */
+            fallback_project_id?: string | null;
+            /** Decided At */
+            decided_at?: string | null;
         };
         /** NoteSetMaturityIn */
         NoteSetMaturityIn: {
@@ -18288,6 +18341,20 @@ export interface components {
             /** Signing Secret */
             signing_secret?: string | null;
         };
+        /**
+         * RoutingReason
+         * @description Why the router decided what it did. Each value is a closed outcome of
+         *     ``services.ingest_routing``; a value it does not know fails to load.
+         * @enum {string}
+         */
+        RoutingReason: "confident" | "below_threshold" | "not_allowed" | "fallback_best" | "no_candidates" | "no_embedding" | "target_gone" | "placed_by_person" | "disabled" | "failed";
+        /**
+         * RoutingState
+         * @description Where an item stands with the router (migration 0066, docs/adr/0107).
+         *     NULL on an item nobody asked to route.
+         * @enum {string}
+         */
+        RoutingState: "pending" | "routed" | "kept" | "skipped";
         /** ScalewayModelsOut */
         ScalewayModelsOut: {
             /** Models */

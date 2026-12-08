@@ -300,6 +300,14 @@ class Settings(BaseSettings):
     payment_connector_max_body_bytes: int = 1_048_576
     payment_connector_poll_interval_seconds: int = 10
 
+    # --- routing of inbound connectors (docs/adr/0107) ---
+    # How often the worker decides the queued notes of connectors that route
+    # by content: the wait between a delivery and its move.
+    ingest_routing_poll_interval_seconds: int = 30
+    # Items decided per pass, across workspaces. Each costs one vector query
+    # over the workspace's indexed notes; the rest wait for the next pass.
+    ingest_routing_batch: int = 20
+
     # --- pull connectors (docs/adr/0097) ---
     # How often the worker looks for a pull connector that is due or that a
     # person asked to sync now: the wait a "Sync now" can have.

@@ -31,6 +31,7 @@ from mycelium_worker import (
     fuel_retention,
     garden,
     google_calendar,
+    ingest_routing,
     note_search_backfill,
     oauth_sweep,
     payment_connectors,
@@ -72,7 +73,9 @@ def _enabled_jobs() -> list[Callable[[], Awaitable[None]]]:
        projection does not match the text; no model, so NOT gated either);
      - embedding backfill (both tiers, per-org hosted via resolver);
      - pull connectors (docs/adr/0097): reads the external sources people
-       connected, when due or asked (no-op without a pull connector).
+       connected, when due or asked (no-op without a pull connector);
+     - routing of inbound connectors (docs/adr/0107): decides the notes a
+       connector with routing on queued (no-op when none is queued).
 
     Opt-in:
      - garden seasonal-rule sweep (maturity transitions + garden-health
@@ -99,6 +102,7 @@ def _enabled_jobs() -> list[Callable[[], Awaitable[None]]]:
         body_references.run_forever,
         embedding_migration.run_forever,
         source_sync.run_forever,
+        ingest_routing.run_forever,
         # One-shot, not gated on webhooks_enabled (ADR-0090).
         webhooks.seal_legacy_urls,
     ]

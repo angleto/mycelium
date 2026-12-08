@@ -2702,6 +2702,29 @@ export const it: Catalog = {
     },
   },
   notes: {
+    routing: {
+      pending: '“{{connector}}” non ha ancora deciso dove va questa nota.',
+      routed: '“{{connector}}” ha spostato questa nota da {{from}} a {{to}}.',
+      kept: '“{{connector}}” ha lasciato questa nota in {{from}}.',
+      suggested: 'Progetto suggerito: {{project}}.',
+      skipped: '“{{connector}}” non ha smistato questa nota.',
+      detail: 'punteggio {{score}}, distacco {{margin}}, {{model}}',
+      moveBack: 'Riporta in {{project}}',
+      moveTo: 'Sposta in {{project}}',
+      noProject: 'nessun progetto',
+      reasons: {
+        confident: 'il contenuto corrisponde chiaramente',
+        below_threshold: 'nessun progetto corrisponde abbastanza chiaramente',
+        not_allowed: 'il progetto migliore non è tra quelli in cui il connettore può smistare',
+        fallback_best: 'il progetto predefinito è quello che corrisponde meglio',
+        no_candidates: 'nessun progetto ha abbastanza note per un confronto',
+        no_embedding: 'il testo non è stato confrontabile',
+        target_gone: 'è stata eliminata',
+        placed_by_person: 'qualcuno l’aveva già spostata',
+        disabled: 'lo smistamento è stato spento',
+        failed: 'la decisione è fallita a ogni tentativo',
+      },
+    },
     nav: 'Note',
     title: 'Note e conversazione',
     // Editor della nota multi-parte (NotePartsEditor). Prima era solo
@@ -3277,6 +3300,13 @@ export const it: Catalog = {
       'Revocare il collegamento OAuth di “{{client}}”? I suoi token smettono subito di funzionare; l’applicazione va collegata di nuovo.',
     grantRevoked: 'revocato il {{when}}',
     showRevokedGrants: 'Mostra i collegamenti revocati',
+    routing: {
+      label: 'Smistamento per contenuto',
+      hint: 'Una nota arrivata senza progetto viene spostata in uno dei progetti qui sotto quando il contenuto corrisponde chiaramente; altrimenti resta nel progetto predefinito, con il progetto suggerito indicato sulla nota.',
+      allowed: 'Può smistare in',
+      none: 'nessun progetto: ogni nota resta nel progetto predefinito, con un suggerimento',
+      enable: 'Smista per contenuto',
+    },
     pull: {
       modeLabel: 'Come arrivano gli elementi',
       modePush: 'Li invia un sistema esterno con una chiave',

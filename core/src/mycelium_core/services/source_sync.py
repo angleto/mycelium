@@ -50,7 +50,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.config import get_settings
-from mycelium_core.db import admin_session, tenant_session
+from mycelium_core.db import tenant_session
 from mycelium_core.errors import ConflictError, DomainError, NotFoundError, UnprocessableError
 from mycelium_core.i18n import DEFAULT_LOCALE, MessageCode, render
 from mycelium_core.models.ingest_connector import (
@@ -63,19 +63,19 @@ from mycelium_core.models.ingest_connector import (
     SyncOutcome,
 )
 from mycelium_core.models.mcp_connection import McpConnection, McpConnectionStatus
-from mycelium_core.models.membership import Membership, Role
 from mycelium_core.models.note import Note, NoteKind
 from mycelium_core.models.note_part import NotePart
-from mycelium_core.models.organization import Organization
 from mycelium_core.models.tag import Tag, TagKind
 from mycelium_core.models.user import User
 from mycelium_core.services import (
     attachments,
+    ingest_routing,
     mcp_connections,
     note_parts,
     notes,
     source_takeover,
     tag_assignment,
+    worker_scope,
 )
 from mycelium_core.services import ingest_connectors as connectors
 from mycelium_core.services.source_session import SourceNetwork, open_session
@@ -123,27 +123,6 @@ class Claim:
     started_at: datetime.datetime
 
 
-async def _workspaces() -> list[tuple[uuid.UUID, uuid.UUID]]:
-    """(org, a member to open its tenant session with). The member only sets
-    the session's tenant: a claim touches ``ingest_connectors``, whose policy
-    is the workspace alone."""
-    async with admin_session() as s:
-        orgs = (await s.execute(select(Organization.id).order_by(Organization.id))).scalars().all()
-        out: list[tuple[uuid.UUID, uuid.UUID]] = []
-        for org_id in orgs:
-            member = (
-                await s.execute(
-                    select(Membership.user_id)
-                    .where(Membership.org_id == org_id, Membership.role == Role.owner)
-                    .order_by(Membership.created_at, Membership.user_id)
-                    .limit(1)
-                )
-            ).scalar_one_or_none()
-            if member is not None:
-                out.append((org_id, member))
-        return out
-
-
 _CLAIM_SQL = text(
     """
     UPDATE ingest_connectors c
@@ -171,7 +150,7 @@ async def claim_due(limit: int = 10) -> list[Claim]:
     follows runs under a lease another replica sees."""
     lease = get_settings().source_sync_lease_seconds
     claims: list[Claim] = []
-    for org_id, member in await _workspaces():
+    for org_id, member in await worker_scope.workspaces_with_owner():
         if len(claims) >= limit:
             break
         async with tenant_session(str(org_id), str(member), actor_kind="system") as s:
@@ -826,6 +805,10 @@ async def _create_note(
     missing = still_missing(recording, state)
     state["missing"] = sorted(missing)
     item.note_id = note.id
+    if connector.routing_enabled:
+        # A recording names no project: the router may place it once its
+        # text has arrived (docs/adr/0107).
+        ingest_routing.enqueue(item, fallback_project_id=project)
     if missing:
         item.recheck_until = _now() + datetime.timedelta(
             days=get_settings().source_sync_recheck_days
