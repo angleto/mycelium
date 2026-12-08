@@ -433,3 +433,47 @@ async def test_a_stopped_test_server_leaves_no_shutdown_flag_behind() -> None:
         await _use_mcp(f"{base}/mcp", headers={"Authorization": f"Bearer {secret}"})
     await asyncio.sleep(1.5)
     assert AppStatus.should_exit is False
+
+
+async def test_an_argument_written_beside_name_is_refused_over_http() -> None:
+    """The HTTP surface, as a host reaches it (task 675955a7): an argument of
+    the tool written one level too high comes back as an error result naming
+    it and showing the call with it inside ``arguments``. Before the fix the
+    key was dropped and the count ran unfiltered."""
+    async with _server() as (base, _edge):
+        person = _Person(base)
+        await person.sign_up()
+        async with httpx.AsyncClient(timeout=_HELPER_TIMEOUT) as h:
+            created = await h.post(
+                f"{base}/api/ai-assistants",
+                headers=person.headers,
+                json={"label": "static", "scope": ["tasks:read"]},
+            )
+        assert created.status_code == 200, created.text
+        secret = created.json()["raw_secret"]
+        client = httpx.AsyncClient(
+            headers={"Authorization": f"Bearer {secret}"},
+            follow_redirects=False,
+            timeout=httpx.Timeout(30.0, read=300.0),
+        )
+        async with (
+            client,
+            streamable_http_client(f"{base}/mcp", http_client=client) as (read, write, _),
+            ClientSession(read, write) as session,
+        ):
+            await session.initialize()
+            right = await session.call_tool(
+                "execute_tool", {"name": "count_tasks", "arguments": {"q": "zz-none"}}
+            )
+            wrong = await session.call_tool("execute_tool", {"name": "count_tasks", "q": "zz-none"})
+            inner = await session.call_tool(
+                "execute_tool", {"name": "count_tasks", "arguments": {"Q": "zz-none"}}
+            )
+    assert not right.isError
+    assert json.loads(right.content[0].text)["total"] == 0  # type: ignore[union-attr]
+    assert wrong.isError
+    err = json.loads(wrong.content[0].text)["error"]  # type: ignore[union-attr]
+    assert err["code"] == "invalid_arguments" and err["unknown"] == ["q"]
+    assert err["example"] == "execute_tool(name='count_tasks', arguments={'q': 'zz-none'})"
+    inner_err = json.loads(inner.content[0].text)["error"]  # type: ignore[union-attr]
+    assert inner_err["unknown"] == ["Q"] and "did you mean 'q'" in inner_err["detail"]

@@ -1,0 +1,279 @@
+"""An argument the tool does not take is refused, by name, at every level.
+
+``execute_tool`` has two levels: its own (``name``, ``arguments``) and the
+concrete tool's, inside ``arguments``. Until task 675955a7 only the inner one
+refused a key it did not know. A key written one level too high --
+``execute_tool(name='count_tasks', q='...')`` instead of
+``arguments={'q': '...'}`` -- was dropped by the argument model of
+``execute_tool`` itself, the tool ran with no filter, and a count over the
+whole organisation came back looking like the answer to the filtered
+question. The same drop happened on every tool the stdio transport serves
+directly, because both servers are FastMCP and FastMCP's argument models
+ignore an extra key.
+
+The rule now holds in one place (``mycelium_mcp.arg_shape``): a key outside the
+published schema is refused with an ``invalid_arguments`` envelope that names
+it, says where it belonged, and shows the call in the right shape. The
+published schemas say so too (``additionalProperties: false``), and the parity
+tests below check the two against each other for every tool, so the schema a
+client reads and the check the server runs cannot drift apart.
+
+Observed failing before the change (2026-12-08, on 8d8d3452):
+``test_a_filter_written_beside_name_is_refused_not_dropped`` counted 1 task
+for a string that matches none, and every stdio and parity test found the
+extra key accepted.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import uuid
+from typing import Any
+
+import pytest
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+from mcp.server.fastmcp.exceptions import ToolError
+from mcp.shared.memory import create_connected_server_and_client_session
+
+from mycelium_core.db import admin_session
+from mycelium_core.services.auth import signup
+from mycelium_mcp.gateway import _AUTH_PARAMS, describe_tools, execute_tool, gateway
+from mycelium_mcp.server import _PRINCIPAL
+from mycelium_mcp.server import mcp as registry
+
+_IMPOSSIBLE = "zz-no-task-has-this-title-" + uuid.uuid4().hex
+_BOGUS = "zz_not_an_argument"
+
+
+async def _principal() -> tuple[uuid.UUID, uuid.UUID, None]:
+    async with admin_session() as s:
+        r = await signup(
+            s,
+            email=f"{uuid.uuid4().hex[:10]}@example.test",
+            password="pw-strong-123",
+            org_name="ArgShape",
+        )
+    # No token id: a made-up one would be written as the creator's token and
+    # break its foreign key.
+    return r.user_id, r.org_id, None
+
+
+def _envelope(exc: BaseException) -> dict[str, Any]:
+    """The refusal raised on the MCP call path carries the same envelope the
+    inner level returns, as JSON, so a client branches on one shape."""
+    body = json.loads(str(exc))
+    assert body["error"]["code"] == "invalid_arguments", body
+    return dict(body["error"])
+
+
+# --- the outer level: execute_tool's own arguments ---------------------------
+
+
+async def test_a_filter_written_beside_name_is_refused_not_dropped() -> None:
+    """The reproduction from the task, on the real gateway call path: the
+    filtered count is 0, and the misplaced filter used to give the org total."""
+    tok = _PRINCIPAL.set(await _principal())
+    try:
+        made = await execute_tool(name="create_task", arguments={"title": "one task"})
+        assert "id" in made, made
+        right = await gateway.call_tool(
+            "execute_tool", {"name": "count_tasks", "arguments": {"q": _IMPOSSIBLE}}
+        )
+        assert json.loads(right[0].text)["total"] == 0  # type: ignore[index, union-attr]
+        with pytest.raises(ToolError) as caught:
+            await gateway.call_tool("execute_tool", {"name": "count_tasks", "q": _IMPOSSIBLE})
+    finally:
+        _PRINCIPAL.reset(tok)
+    err = _envelope(caught.value)
+    assert err["tool"] == "execute_tool"
+    assert err["unknown"] == ["q"]
+    assert "inside 'arguments'" in err["detail"]
+    # The example is the call the caller meant, with its own value moved in.
+    assert err["example"] == f"execute_tool(name='count_tasks', arguments={{'q': '{_IMPOSSIBLE}'}})"
+
+
+async def test_misplaced_keys_join_the_arguments_already_given() -> None:
+    with pytest.raises(ToolError) as caught:
+        await gateway.call_tool(
+            "execute_tool",
+            {"name": "list_tasks", "arguments": {"limit": 5}, "project": "x"},
+        )
+    err = _envelope(caught.value)
+    assert err["unknown"] == ["project"]
+    assert err["example"] == (
+        "execute_tool(name='list_tasks', arguments={'limit': 5, 'project': 'x'})"
+    )
+
+
+async def test_a_null_beside_name_is_still_a_key_in_the_wrong_place() -> None:
+    """Null against absent: a key present with a null value was still written
+    somewhere, and it is refused like any other; an absent ``arguments`` (or a
+    null one) is the tool with no arguments, which is legal."""
+    with pytest.raises(ToolError) as caught:
+        await gateway.call_tool("execute_tool", {"name": "ping", "project": None})
+    assert _envelope(caught.value)["unknown"] == ["project"]
+    for call in ({"name": "ping"}, {"name": "ping", "arguments": None}):
+        out = await gateway.call_tool("execute_tool", call)
+        assert "error" not in out[0].text  # type: ignore[index, union-attr]
+
+
+@pytest.mark.parametrize(
+    ("tool", "args", "unknown"),
+    [
+        ("ping", {"verbose": True}, "verbose"),
+        ("search_tools", {"query": "tasks", "Limit": 3}, "Limit"),
+        ("describe_tools", {"names": ["ping"], "full": True}, "full"),
+    ],
+)
+async def test_every_meta_tool_refuses_a_key_it_does_not_take(
+    tool: str, args: dict[str, Any], unknown: str
+) -> None:
+    with pytest.raises(ToolError) as caught:
+        await gateway.call_tool(tool, args)
+    err = _envelope(caught.value)
+    assert err["tool"] == tool and err["unknown"] == [unknown]
+
+
+async def test_a_case_slip_is_refused_and_the_right_key_suggested() -> None:
+    """Keys are case-sensitive and nothing is folded silently: folding would be
+    a second, unpublished set of names. The refusal points at the real one."""
+    with pytest.raises(ToolError) as caught:
+        await gateway.call_tool("search_tools", {"Query": "tasks"})
+    err = _envelope(caught.value)
+    assert err["unknown"] == ["Query"]
+    assert "did you mean 'query'" in err["detail"]
+    assert err["example"] == "search_tools(query='tasks')"
+
+
+# --- the inner level: the concrete tool's arguments ---------------------------
+
+
+async def test_an_unknown_inner_key_is_named_with_the_tool_and_an_example() -> None:
+    res = await execute_tool(name="count_tasks", arguments={"Q": "x", "open_only": True})
+    err = res["error"]
+    assert err["code"] == "invalid_arguments" and err["tool"] == "count_tasks"
+    assert err["unknown"] == ["Q"]
+    assert "did you mean 'q'" in err["detail"]
+    assert (
+        err["example"]
+        == "execute_tool(name='count_tasks', arguments={'q': 'x', 'open_only': True})"
+    )
+    assert "describe_tools(['count_tasks'])" in err["hint"]
+
+
+async def test_a_tool_with_no_arguments_refuses_any() -> None:
+    res = await execute_tool(name="whoami", arguments={"verbose": True})
+    err = res["error"]
+    assert err["unknown"] == ["verbose"] and err["accepted"] == []
+    assert err["example"] == "execute_tool(name='whoami', arguments={})"
+
+
+async def test_credential_arguments_are_refused_where_they_would_be_ignored() -> None:
+    """With a principal bound (every HTTP call) the credential comes from it
+    and a ``token`` in ``arguments`` would be dropped, so it is refused and the
+    refusal says why. Without one (the in-process person path the evaluation
+    harness uses), ``token`` is how the call authenticates, and it passes."""
+    tok = _PRINCIPAL.set(await _principal())
+    try:
+        res = await execute_tool(name="list_tags", arguments={"token": "abc", "org_id": "x"})
+    finally:
+        _PRINCIPAL.reset(tok)
+    err = res["error"]
+    assert err["unknown"] == ["token", "org_id"]
+    assert "from your credential" in err["detail"]
+    assert err["example"] == "execute_tool(name='list_tags', arguments={})"
+    # no principal: not refused for its shape (the bad token fails auth later)
+    res = await execute_tool(name="list_tags", arguments={"token": "abc", "org_id": "x"})
+    assert not (isinstance(res, dict) and res.get("error", {}).get("code") == "invalid_arguments")
+
+
+# --- parity: the published schema and the check are the same set ---------------
+
+
+def _registry_tools() -> list[str]:
+    return sorted(t.name for t in registry._tool_manager.list_tools())
+
+
+async def test_every_published_gateway_schema_is_closed_and_matches_the_check() -> None:
+    """For every tool: ``describe_tools`` says ``additionalProperties: false``,
+    and ``execute_tool`` given every published key plus one bogus one refuses
+    exactly the bogus one. That is both directions at once: no published key is
+    refused, no unpublished key is accepted. No principal is bound, so the scope
+    gate lets every tool through to the check, and nothing runs."""
+    names = _registry_tools()
+    assert len(names) > 300  # the instrument sees the whole registry
+    for minimal in (True, False):
+        described = {d["name"]: d for d in await describe_tools(names, minimal=minimal)}
+        assert set(described) == set(names)
+        for name in names:
+            schema = described[name]["inputSchema"]
+            assert schema.get("additionalProperties") is False, name
+    described = {d["name"]: d["inputSchema"] for d in await describe_tools(names)}
+    for name in names:
+        published = list(described[name].get("properties", {}))
+        res = await execute_tool(name=name, arguments={**dict.fromkeys(published), _BOGUS: None})
+        err = res.get("error") if isinstance(res, dict) else None
+        assert isinstance(err, dict) and err.get("code") == "invalid_arguments", (name, res)
+        assert err["unknown"] == [_BOGUS], (name, err)
+        assert err["accepted"] == published, name
+
+
+async def test_every_stdio_schema_is_closed_and_matches_the_check() -> None:
+    """The stdio server serves the registry directly, auth arguments included."""
+    listed = {t.name: t.inputSchema for t in await registry.list_tools()}
+    assert sorted(listed) == _registry_tools()
+    for name, schema in listed.items():
+        assert schema.get("additionalProperties") is False, name
+        published = list(schema.get("properties", {}))
+        with pytest.raises(ToolError) as caught:
+            await registry.call_tool(name, {**dict.fromkeys(published), _BOGUS: None})
+        err = _envelope(caught.value)
+        assert err["unknown"] == [_BOGUS] and err["accepted"] == published, name
+
+
+async def test_the_meta_tools_publish_closed_schemas() -> None:
+    for tool in await gateway.list_tools():
+        assert tool.inputSchema.get("additionalProperties") is False, tool.name
+
+
+def test_auth_params_are_the_ones_the_registry_declares() -> None:
+    """The credential pair the gateway strips and refuses is the pair the
+    registry tools actually take; a rename on one side would turn the refusal
+    into a silent accept."""
+    with_auth = [
+        t.name
+        for t in registry._tool_manager.list_tools()
+        if set(_AUTH_PARAMS) <= set(t.parameters.get("properties", {}))
+    ]
+    assert len(with_auth) > 300
+
+
+# --- the transports: what a real client receives -------------------------------
+
+
+async def test_the_refusal_reaches_a_client_as_an_error_result() -> None:
+    """Over a real client session (the lowlevel handler both transports use),
+    the refusal is ``isError`` with the envelope as its text."""
+    async with create_connected_server_and_client_session(gateway._mcp_server) as client:
+        res = await client.call_tool("execute_tool", {"name": "count_tasks", "q": _IMPOSSIBLE})
+    assert res.isError
+    err = _envelope(Exception(res.content[0].text))  # type: ignore[union-attr]
+    assert err["unknown"] == ["q"]
+
+
+async def test_the_stdio_entrypoint_refuses_an_extra_key() -> None:
+    """The stdio process itself, spawned as a host spawns it."""
+    params = StdioServerParameters(
+        command=sys.executable, args=["-m", "mycelium_mcp.main"], env=dict(os.environ)
+    )
+    async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
+        await session.initialize()
+        ok = await session.call_tool("ping", {})
+        bad = await session.call_tool("ping", {"verbose": True})
+    assert not ok.isError
+    assert bad.isError
+    err = _envelope(Exception(bad.content[0].text))  # type: ignore[union-attr]
+    assert err["tool"] == "ping" and err["unknown"] == ["verbose"]

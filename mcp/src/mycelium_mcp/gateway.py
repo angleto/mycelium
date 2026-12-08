@@ -56,6 +56,11 @@ from mycelium_core.i18n import MessageCode
 from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_core.models.billing import CostBasis
 from mycelium_core.services import billing
+from mycelium_mcp.arg_shape import (
+    ClosedArgsFastMCP,
+    render_call,
+    unknown_argument_error,
+)
 from mycelium_mcp.op_tools import TOOL_OPERATIONS
 from mycelium_mcp.server import _INSTRUCTIONS_BODY, _PRINCIPAL, _scope_permits
 from mycelium_mcp.server import mcp as _registry
@@ -91,7 +96,17 @@ _CALLING_GATEWAY = (
 # The convention comes FIRST here, unlike on the registry surface. The body's
 # second sentence is an imperative -- run 'whoami' -- and an instruction on how
 # to act is worth nothing after the instruction to act.
-gateway: FastMCP = FastMCP("mycelium", instructions=f"{_CALLING_GATEWAY} {_INSTRUCTIONS_BODY}")
+# Closed arguments, as on the registry (task 675955a7; see ``arg_shape``), with
+# one difference in the refusal: a key written beside ``execute_tool``'s
+# ``name`` is almost always an argument of the tool being run, written one
+# level too high, so the refusal says it goes inside ``arguments`` and shows
+# the call with it moved there. It is never moved for the caller: the call is
+# refused, and nothing runs.
+gateway: FastMCP = ClosedArgsFastMCP(
+    "mycelium",
+    instructions=f"{_CALLING_GATEWAY} {_INSTRUCTIONS_BODY}",
+    nested_arguments={"execute_tool": "arguments"},
+)
 
 # A platform usage fee denominated in payload tokens for the MCP gateway
 # path (decision 2026-06-02; 90e4db3e §6/§13.2, task e30d188e). It is NOT a
@@ -934,10 +949,12 @@ async def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> An
     pattern-matching prose:
 
     - unknown tool name -> ``{"error": "unknown tool: ...; call search_tools first"}``
-    - wrong/missing/extra arguments -> ``{"error": {"code": "invalid_arguments",
-      "detail", "tool", "hint"}}`` pointing back at ``describe_tools`` for
-      the schema (args are validated against the signature *before* the
-      tool runs, so a typo never surfaces as a raw Python ``TypeError``)
+    - an argument the tool does not take, here or inside ``arguments`` ->
+      ``{"error": {"code": "invalid_arguments", "tool", "unknown", "accepted",
+      "detail", "example"}}``: it is refused, never ignored, and ``example``
+      is your call in the right shape. Keys are case-sensitive.
+    - a missing argument -> the same code, pointing back at ``describe_tools``
+      for the schema
     - a domain/validation failure -> ``{"error": {"code", "detail", "params"}}``
       mirroring the HTTP adapter's envelope: ``code`` is the stable
       ``MessageCode`` (e.g. ``note.link.kind_invalid``) and ``params``
@@ -988,6 +1005,32 @@ async def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> An
                 "required_scope": req if req is not UNMAPPED else None,
             }
         }
+    # Keys first, against the schema describe_tools publishes, so what a client
+    # reads and what is enforced are one list (task 675955a7). After the scope
+    # gate, because the refusal lists the accepted keys and a caller that may
+    # not run the tool must not get its schema from an error either; before
+    # prefix expansion, which would otherwise look ids up for a call that is
+    # about to be refused.
+    #
+    # The credential pair is never published here. With a principal bound
+    # (every HTTP call) a value written for it would be ignored in favour of
+    # the principal, so it is refused and the refusal says why. Without one,
+    # the in-process person path (the evaluation harness's human actors), the
+    # pair is how the call authenticates, so it passes.
+    props = (tool.parameters or {}).get("properties", {})
+    auth = [p for p in _AUTH_PARAMS if p in props]
+    bound = _PRINCIPAL.get() is not None
+    refusal = unknown_argument_error(
+        tool=name,
+        given=args,
+        accepted=[p for p in props if p not in _AUTH_PARAMS],
+        injected=auth if bound else (),
+        tolerated=() if bound else auth,
+        render=lambda fixed: render_call("execute_tool", {"name": name, "arguments": fixed}),
+        hint=f"call describe_tools(['{name}']) for the input schema",
+    )
+    if refusal is not None:
+        return refusal
     # Short ids are expanded here, AFTER the scope gate on purpose: a caller
     # that may not run this tool must not learn from the refusal whether an id
     # exists, which is the same reasoning that puts the gate before argument
@@ -995,13 +1038,11 @@ async def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> An
     prefix_error = await _expand_prefixes(args)
     if prefix_error is not None:
         return prefix_error
-    props = (tool.parameters or {}).get("properties", {})
-    for p in _AUTH_PARAMS:
-        if p in props:
-            args.setdefault(p, "")
+    for p in auth:
+        args.setdefault(p, "")
     # Validate the call shape against the real signature BEFORE running:
-    # a wrong/missing/extra argument otherwise leaks as a raw Python
-    # ``TypeError`` from ``fn(**args)``. Point the caller at describe_tools
+    # a missing argument otherwise leaks as a raw Python ``TypeError`` from
+    # ``fn(**args)`` (an extra one was refused above, by name). Point the caller at describe_tools
     # (the schema), not at search_tools (names only). ``signature`` can
     # fail on exotic callables -> skip the precheck rather than block.
     try:

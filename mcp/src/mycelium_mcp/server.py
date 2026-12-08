@@ -114,6 +114,7 @@ from mycelium_core.services.time_tracking import AgentMode, ReportGroup
 from mycelium_core.services.workflow import StateEdit, StateSpec
 from mycelium_core.timewindow import resolve_tz, split_due
 from mycelium_mcp import read_budget
+from mycelium_mcp.arg_shape import ClosedArgsFastMCP
 from mycelium_mcp.tool_scopes import DYNAMIC_TOOL_SCOPES, TOOL_SCOPES, required_keys
 
 #: What Mycelium is and how to behave in it. Surface-NEUTRAL on purpose: it
@@ -209,7 +210,11 @@ _CALLING_REGISTRY = (
 
 _INSTRUCTIONS = _INSTRUCTIONS_BODY + _CALLING_REGISTRY
 
-mcp: FastMCP = FastMCP("mycelium", instructions=_INSTRUCTIONS)
+# Closed arguments: a key a tool does not publish is refused by name instead of
+# being dropped by FastMCP's argument model (task 675955a7; see ``arg_shape``).
+# The stdio transport serves this registry directly, so this is what makes
+# ``list_tasks(project='x')`` an error there rather than an unfiltered list.
+mcp: FastMCP = ClosedArgsFastMCP("mycelium", instructions=_INSTRUCTIONS)
 
 
 # Per-request principal published by the HTTP transport's bearer
