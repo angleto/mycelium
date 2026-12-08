@@ -22,6 +22,16 @@ Claude Code 2.1.332: ``CLAUDE_CODE_MESSAGING_SOCKET``,
 a child of. The token stays in this process's memory; it is never written to
 a file or sent to the server.
 
+A message may also ask the relay to end its session (docs/adr/0079,
+amendment of 2026-12-08). Writing ``/exit`` into the inbox does not do it:
+measured on Claude Code 2.1.340, the text reaches the model as a message
+from another session, and the model declines to end a session a peer asked
+it to end. What does: ``SIGTERM`` to the Claude Code process, measured on
+the same version to end it within four seconds and to run its
+``SessionEnd`` hook, which closes the session on the server as an exit
+typed in the terminal would. If the process is still there after
+:data:`CLOSE_GRACE_S`, its tmux pane is killed, and then the process.
+
 The relay exits at the first poll that finds that process gone. A dead
 process's pid is not taken again within one poll: on the machine this was
 measured on, pids advanced by about a hundred a second against a
@@ -34,7 +44,9 @@ import contextlib
 import fcntl
 import json
 import os
+import signal
 import socket
+import subprocess
 import tempfile
 import time
 from collections.abc import Mapping
@@ -61,6 +73,19 @@ _WRITE_TIMEOUT_S = 5.0
 #: The longest failure the server stores.
 _FAILURE_CHARS = 300
 
+#: What this relay carries out, said at every claim. ``close`` is in it:
+#: a relay that leaves it out is never handed one by the server.
+KINDS = ("text", "close")
+
+#: How long a process asked to end with SIGTERM is given before its pane is
+#: killed. Measured: Claude Code 2.1.340 ended in under four seconds, hooks
+#: included; ``SessionEnd`` waits on the server for at most four more.
+CLOSE_GRACE_S = 10.0
+
+#: After the pane, and again after SIGKILL, how long to wait for the
+#: process to be gone.
+_KILL_WAIT_S = 3.0
+
 
 @dataclass(frozen=True, slots=True)
 class Inbox:
@@ -69,6 +94,9 @@ class Inbox:
     socket_path: str
     token: str
     host_pid: int
+    #: The tmux pane the session runs in, when it runs in one: what is
+    #: killed when the process does not end on its own.
+    tmux_pane: str | None = None
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> Inbox | None:
@@ -79,7 +107,13 @@ class Inbox:
         pid = env.get("CLAUDE_PID") or ""
         if not (path and token and pid.isdigit()):
             return None
-        return cls(socket_path=path, token=token, host_pid=int(pid))
+        pane = env.get("TMUX_PANE") or ""
+        return cls(
+            socket_path=path,
+            token=token,
+            host_pid=int(pid),
+            tmux_pane=pane if pane.startswith("%") else None,
+        )
 
 
 def frames(token: str, text: str) -> bytes:
@@ -106,6 +140,52 @@ def write(inbox: Inbox, text: str) -> str | None:
             :_FAILURE_CHARS
         ]
     return None
+
+
+def _gone_within(pid: int, seconds: float) -> bool:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if not alive(pid):
+            return True
+        time.sleep(0.2)
+    return not alive(pid)
+
+
+def end(inbox: Inbox, *, grace_s: float = CLOSE_GRACE_S) -> str | None:
+    """End the session's process, as an exit typed in it would. The
+    failure, or None once the process is gone.
+
+    SIGTERM first: the host exits as it does on an exit typed in it, and
+    runs its ``SessionEnd`` hook. A process still there after ``grace_s``
+    loses its tmux pane, which also closes the window when it was the only
+    pane; then SIGKILL. The relay is not in the process's group (it was
+    started in a session of its own), so none of this reaches it."""
+    pid = inbox.host_pid
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return None
+    except PermissionError as exc:
+        return f"the session's process could not be signalled: {exc}"[:_FAILURE_CHARS]
+    if _gone_within(pid, grace_s):
+        return None
+    if inbox.tmux_pane:
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            subprocess.run(  # noqa: S603  # tmux by name, a pane id read from the host's own environment and checked to start with %
+                ["tmux", "kill-pane", "-t", inbox.tmux_pane],  # noqa: S607  # tmux is found on PATH as the person's shell finds it
+                check=False,
+                timeout=_KILL_WAIT_S,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        if _gone_within(pid, _KILL_WAIT_S):
+            return None
+    with contextlib.suppress(ProcessLookupError):
+        os.kill(pid, signal.SIGKILL)
+    if _gone_within(pid, _KILL_WAIT_S):
+        return None
+    return "the session's process is still running after SIGTERM and SIGKILL"
 
 
 def alive(pid: int) -> bool:
@@ -183,7 +263,9 @@ class Relay:
         session_id = _current_session(self.inbox.host_pid)
         if session_id is None:
             return
-        resp = self.client.post("/sessions/messages/claim", json={"session_id": session_id})
+        resp = self.client.post(
+            "/sessions/messages/claim", json={"session_id": session_id, "kinds": list(KINDS)}
+        )
         if resp.status_code == 404:
             # Closed by the server while the process lives (three silent
             # days); the session's next hook reopens it. Not a reason to exit.
@@ -191,7 +273,10 @@ class Relay:
         message = get_json(resp)["message"]
         if message is None:
             return
-        failure = write(self.inbox, str(message["text"]))
+        if message.get("kind") == "close":
+            failure = end(self.inbox, grace_s=CLOSE_GRACE_S)
+        else:
+            failure = write(self.inbox, str(message["text"]))
         self._settle(
             {"message_id": message["id"], "delivered": failure is None, "failure": failure}
         )

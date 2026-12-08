@@ -48,6 +48,10 @@ function row(id: string, over: Partial<Row>): Row {
     heard_at: ago(10),
     group: 'working',
     held: [],
+    turn: null,
+    touched: [],
+    touched_more: 0,
+    seen_at: null,
     can_send: false,
     ...over,
   }
@@ -57,7 +61,12 @@ function page(rows: Row[]): Page {
   const count = (g: Row['group']) => rows.filter((r) => r.group === g).length
   return {
     sessions: rows,
-    counts: { needs_you: count('needs_you'), working: count('working'), quiet: count('quiet') },
+    counts: {
+      needs_you: count('needs_you'),
+      working: count('working'),
+      seen: count('seen'),
+      quiet: count('quiet'),
+    },
     quiet_after_seconds: 900,
     now: NOW,
   }
@@ -239,6 +248,7 @@ describe('writing to a session', () => {
             {
               id: '00000000-0000-4000-8000-0000000000d1',
               session_id: SID,
+              kind: 'text',
               body: 'rebase onto 2.4',
               status: 'queued',
               status_since: NOW,

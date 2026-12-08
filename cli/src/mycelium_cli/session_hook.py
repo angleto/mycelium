@@ -5,12 +5,16 @@ whether the session needs its person.
 | hook | what is sent |
 |---|---|
 | SessionStart | the session is opened, the agent is told its join key, the relay starts |
-| UserPromptSubmit, PostToolUse, PostToolUseFailure | working |
+| UserPromptSubmit | working, with the person's prompt, redacted |
+| PostToolUse, PostToolUseFailure | working |
 | Notification permission_prompt | blocked on a permission |
 | Notification elicitation_dialog | blocked on a question |
-| Stop, StopFailure | your turn; and the machine's live sessions, at most once a minute |
+| Stop | your turn, with the agent's last answer, redacted; and the machine's live sessions |
+| StopFailure | your turn; and the machine's live sessions |
 | SessionEnd | the session is closed |
 | PreCompact | nothing to the server; the reset shadow records the compaction |
+
+The machine's live sessions are sent at most once a minute.
 
 ``--with-relay`` is how a machine opts in to messages from the sessions page
 (``session_relay``, docs/adr/0079): ``install-hooks --relay`` writes it on
@@ -51,6 +55,14 @@ from mycelium_cli import agent_host
 #: ``mycelium worker open``. Not imported from ``cmds.worker``, which pulls
 #: in typer and the HTTP client on the hook's fast path.
 ENV_SESSION_KEY = "MYCELIUM_SESSION_KEY"
+
+#: The longest prompt and answer the server keeps
+#: (``models/agent_session_exchange`` in the core); a test holds the two
+#: sides together. A longer answer keeps its head and its end, where its
+#: status and its question are.
+MAX_PROMPT_CHARS = 4000
+MAX_REPLY_CHARS = 16000
+_REPLY_HEAD = 4000
 
 #: What the hook sends for each event, before reading the payload further.
 _WORKING = ("working", None)
@@ -106,6 +118,29 @@ def desired(event: str, payload: dict[str, Any]) -> tuple[str, str | None] | Non
     if event == "Notification":
         return _BLOCKING_NOTIFICATIONS.get(str(payload.get("notification_type") or ""))
     return None
+
+
+def turn_text(event: str, payload: dict[str, Any]) -> dict[str, str]:
+    """The exchange an event carries, redacted and clipped, as the report's
+    keyword: the prompt a turn begins with, or the answer it ends with
+    (docs/adr/0079, amendment of 2026-12-08). Every prompt and every answer
+    is sent, even when the attention did not change: the row shows the last
+    turn, and a turn that is not sent leaves the previous one on it.
+
+    The answer is ``last_assistant_message``, which Claude Code passes to
+    ``Stop`` (measured on 2.1.340). A host that does not pass it sends no
+    answer, and the row shows the prompt alone."""
+    from mycelium_cli import redact
+
+    if event == "UserPromptSubmit":
+        prompt = str(payload.get("prompt") or "").strip()
+        if prompt:
+            return {"prompt": redact.redact(prompt)[:MAX_PROMPT_CHARS]}
+    if event == "Stop":
+        reply = str(payload.get("last_assistant_message") or "").strip()
+        if reply:
+            return {"reply": redact.clip(redact.redact(reply), MAX_REPLY_CHARS, head=_REPLY_HEAD)}
+    return {}
 
 
 def context_for_agent(session: dict[str, Any], key: str) -> str:
@@ -205,14 +240,15 @@ def handle(payload: dict[str, Any], *, relay: bool = False) -> int:
     want = desired(event, payload)
     if want is None:
         return 0
+    exchange = turn_text(event, payload)
     state = agent_host.load_state(ref)
     unchanged = state is not None and state.sent == f"{want[0]}:{want[1] or ''}"
-    if not unchanged:
+    if not unchanged or exchange:
         from mycelium_cli import session_sync as sync
 
         if not sync.logged_in():
             return 0
-        sync.report(ref, str(payload.get("cwd") or ""), want[0], want[1])
+        sync.report(ref, str(payload.get("cwd") or ""), want[0], want[1], **exchange)
     if event in ("Stop", "StopFailure"):
         from mycelium_cli import session_sync as sync
 

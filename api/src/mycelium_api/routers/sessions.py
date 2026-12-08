@@ -21,6 +21,8 @@ _ROUTES: tuple[tuple[str, str, str, str], ...] = (
     ("GET", "/messages", "sessions.messages", "list_session_messages"),
     ("POST", "/messages/claim", "sessions.messages_claim", "claim_session_message"),
     ("POST", "/messages/outcome", "sessions.message_outcome", "record_session_message_outcome"),
+    ("POST", "/request-close", "sessions.request_close", "request_session_close"),
+    ("POST", "/seen", "sessions.mark_seen", "mark_session_seen"),
 )
 
 for _method, _path, _op_id, _name in _ROUTES:

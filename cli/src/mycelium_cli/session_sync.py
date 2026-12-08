@@ -97,10 +97,13 @@ def report(
     blocked_on: str | None,
     *,
     title: str | None = None,
+    prompt: str | None = None,
+    reply: str | None = None,
 ) -> None:
     """Send the session's attention, opening the session first if this
     machine never opened it (hooks installed mid-session) or the server
-    closed it."""
+    closed it. ``prompt`` and ``reply`` are the turn's exchange, already
+    redacted by the hook."""
     state = agent_host.load_state(host_ref)
     if state is None:
         open_session(host_ref, cwd, title=title)
@@ -113,6 +116,10 @@ def report(
         "blocked_on": blocked_on,
         "title": title,
     }
+    if prompt is not None:
+        body["prompt"] = prompt
+    if reply is not None:
+        body["reply"] = reply
     with client(timeout=HOOK_TIMEOUT_S) as c:
         resp = c.post("/sessions/report", json=body)
         if resp.status_code == 404 and "session.not_found" in resp.text:

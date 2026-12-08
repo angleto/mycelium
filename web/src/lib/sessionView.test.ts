@@ -36,6 +36,10 @@ function row(over: Partial<SessionRow> = {}): SessionRow {
     heard_at: ago(5),
     group: 'working',
     held: [],
+    turn: null,
+    touched: [],
+    touched_more: 0,
+    seen_at: null,
     can_send: false,
     ...over,
   }
@@ -122,6 +126,7 @@ describe('messageState', () => {
   const msg = (over: Partial<SessionMessage>): SessionMessage => ({
     id: '00000000-0000-4000-8000-0000000000m1',
     session_id: '00000000-0000-4000-8000-0000000000aa',
+    kind: 'text',
     body: 'rebase onto 2.4',
     status: 'queued',
     status_since: '2026-11-26T12:41:00Z',

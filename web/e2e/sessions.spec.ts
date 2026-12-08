@@ -24,6 +24,13 @@ async function login(page: Page) {
 
 interface Host {
   report: (attention: string, blockedOn?: string) => Promise<void>
+  /** What the hooks send on UserPromptSubmit and on Stop (docs/adr/0079,
+   *  amendment of 2026-12-08): the prompt with working, the answer with
+   *  your_turn. */
+  turn: (exchange: { prompt?: string; reply?: string }) => Promise<void>
+  /** What a relay that can end its session does with a close: take it,
+   *  end the process (nothing to end here), say it is done. */
+  carryOutClose: () => Promise<boolean>
   /** What a relay does (docs/adr/0079): take the next message, say it arrived. */
   deliver: () => Promise<string | null>
   close: () => Promise<void>
@@ -62,6 +69,34 @@ async function hostSession(project: string, acceptsMessages = false): Promise<Ho
         data: { session_id: id, attention, blocked_on: blockedOn ?? null },
       })
       expect(r.ok(), await r.text()).toBeTruthy()
+    },
+    turn: async (exchange) => {
+      const r = await ctx.post('/sessions/report', {
+        headers: hooks,
+        data: {
+          session_id: id,
+          attention: exchange.reply === undefined ? 'working' : 'your_turn',
+          blocked_on: null,
+          ...exchange,
+        },
+      })
+      expect(r.ok(), await r.text()).toBeTruthy()
+    },
+    carryOutClose: async () => {
+      const claimed = await ctx.post('/sessions/messages/claim', {
+        headers: hooks,
+        data: { session_id: id, kinds: ['text', 'close'] },
+      })
+      expect(claimed.ok(), await claimed.text()).toBeTruthy()
+      const message = ((await claimed.json()) as { message: { id: string; kind: string } | null })
+        .message
+      if (message === null || message.kind !== 'close') return false
+      const settled = await ctx.post('/sessions/messages/outcome', {
+        headers: hooks,
+        data: { message_id: message.id, delivered: true },
+      })
+      expect(settled.ok(), await settled.text()).toBeTruthy()
+      return true
     },
     deliver: async () => {
       const claimed = await ctx.post('/sessions/messages/claim', {
@@ -170,6 +205,53 @@ test('a session whose machine runs no relay offers nothing to write in', async (
     const row = page.getByRole('listitem').filter({ hasText: project }).first()
     await expect(row).toBeVisible({ timeout: 20_000 })
     await expect(row.getByRole('textbox')).toHaveCount(0)
+  } finally {
+    await host.close()
+  }
+})
+
+test('the row shows what the last turn asked and answered, and a close from the page ends the session', async ({
+  page,
+}) => {
+  const project = `e2e-turn-${Date.now()}`
+  const host = await hostSession(project, true)
+  try {
+    await host.turn({ prompt: 'Deliver the task.' })
+    await host.turn({
+      reply:
+        'Status: delivered to verify, CI is yours to start.\n\n' +
+        'x'.repeat(1600) +
+        '\n\nShall I start CI now, or wait for the second branch?',
+    })
+    await login(page)
+    await page.goto('/sessions')
+
+    const row = page.getByRole('listitem').filter({ hasText: project }).first()
+    const turn = row.getByRole('region', { name: /(The last turn of|L’ultimo turno di)/ })
+    await expect(turn).toBeVisible({ timeout: 20_000 })
+    // The state and the question, though the question is past character 1500.
+    await expect(turn).toContainText('Status: delivered to verify, CI is yours to start.')
+    await expect(turn).toContainText('Shall I start CI now, or wait for the second branch?')
+    await expect(turn).toContainText('Deliver the task.')
+
+    // The next turn replaces the last: only the new exchange is on the row.
+    await host.turn({ prompt: 'Start it.' })
+    await host.turn({ reply: 'Status: CI started, nothing waits for you.' })
+    await expect(turn).toContainText('Status: CI started, nothing waits for you.', {
+      timeout: 30_000,
+    })
+    await expect(turn).not.toContainText('Shall I start CI now')
+    await expect(turn).not.toContainText('Deliver the task.')
+
+    // Close, confirmed; the relay carries it out, and the row leaves the page.
+    await row.getByRole('button', { name: new RegExp(`^(Close|Chiudi) ${project}$`) }).click()
+    const confirm = row.getByRole('group', { name: new RegExp(`^(Close|Chiudi) ${project}$`) })
+    await expect(confirm).toContainText('e2e-box')
+    await confirm.getByRole('button', { name: /^(Close it|Chiudila)$/ }).click()
+    await expect.poll(() => host.carryOutClose(), { timeout: 20_000 }).toBe(true)
+    await expect(page.getByRole('listitem').filter({ hasText: project })).toHaveCount(0, {
+      timeout: 30_000,
+    })
   } finally {
     await host.close()
   }

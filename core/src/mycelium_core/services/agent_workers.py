@@ -414,6 +414,39 @@ async def close_worker(
         is_model=True,
     ):
         raise NotFoundError(MessageCode.WORKER_NOT_FOUND)
+    freed = await _close_and_release(session, org_id=org_id, actor_id=actor_id, worker=worker)
+    return worker, freed
+
+
+async def close_for_person(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    person_id: uuid.UUID,
+    worker_ids: list[uuid.UUID],
+) -> list[uuid.UUID]:
+    """Close these workers and free what they hold, on a person's word that
+    their session is over: the close a person asks for from the sessions
+    page, carried out once its relay has ended the session's process
+    (docs/adr/0079, amendment of 2026-12-08).
+
+    The caller is the relay, whose credential is not the one the agent's
+    worker is bound to, so :func:`close_worker` would refuse it, rightly.
+    The authority here is the person's, recorded on the request they wrote
+    and checked when they wrote it; a person closes any worker of the
+    workspace (see :func:`close_worker`), and ``person_id`` is who the
+    closes are logged as. Returns the tasks freed."""
+    freed: list[uuid.UUID] = []
+    for worker_id in worker_ids:
+        worker = await get_worker(session, org_id=org_id, worker_id=worker_id)
+        freed += await _close_and_release(session, org_id=org_id, actor_id=person_id, worker=worker)
+    return freed
+
+
+async def _close_and_release(
+    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, worker: AgentWorker
+) -> list[uuid.UUID]:
+    worker_id = worker.id
     # Imported here rather than at module scope: task_leases imports this
     # module for holder resolution, and the cycle is real.
     from mycelium_core.services import task_leases as _leases
@@ -447,7 +480,7 @@ async def close_worker(
             action="close",
             diff={"freed": str(len(freed))},
         )
-    return worker, freed
+    return freed
 
 
 async def close_idle(

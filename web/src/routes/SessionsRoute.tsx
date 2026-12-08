@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
-import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { api, errMessage, workspaceHeader } from '../api/client'
 import { copyToClipboard } from '../lib/clipboard'
@@ -13,7 +12,8 @@ import {
   type SessionMessage,
   type SessionRow,
 } from '../lib/sessionView'
-import { serverNowMs, useSessions } from '../lib/useSessions'
+import { refreshSessions, serverNowMs, useSessions } from '../lib/useSessions'
+import { SessionActions, SessionTasks, SessionTurn } from '../components/SessionTurn'
 
 // The sessions a person runs, read top to bottom in the order the
 // questions are asked (docs/adr/0078): which one needs me, what the others
@@ -62,6 +62,7 @@ export function SessionsRoute() {
   const byGroup = (g: SessionRow['group']) => rows.filter((r) => r.group === g)
   const needsYou = byGroup('needs_you')
   const working = byGroup('working')
+  const seen = byGroup('seen')
   const quiet = byGroup('quiet')
   const inbox = useInbox(rows.some((r) => r.can_send), s.receivedAtMs)
 
@@ -99,6 +100,15 @@ export function SessionsRoute() {
               id="working"
               title={t('sessions.group.working', { count: working.length })}
               rows={working}
+              now={now}
+              inbox={inbox}
+            />
+          )}
+          {seen.length > 0 && (
+            <Group
+              id="seen"
+              title={t('sessions.group.seen', { count: seen.length })}
+              rows={seen}
               now={now}
               inbox={inbox}
             />
@@ -174,19 +184,8 @@ function SessionItem({ row, now, inbox }: { row: SessionRow; now: number; inbox:
           <span className="sessionrow__name">{name}</span>
           <span className="sessionrow__state">{sessionState(row, now, t)}</span>
         </div>
-        {row.held.length > 0 ? (
-          <ul className="sessionrow__tasks" aria-label={t('sessions.holds', { name })}>
-            {row.held.map((h) => (
-              <li key={h.task_id}>
-                <Link to={`/tasks/${h.task_id}`} className="sessionrow__task" title={h.title}>
-                  {h.title}
-                </Link>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <div className="sessionrow__notask muted">{t('sessions.noTask')}</div>
-        )}
+        <SessionTurn row={row} name={name} />
+        <SessionTasks row={row} name={name} />
         <div className="sessionrow__meta muted">{sessionMeta(row, now, t).join(' · ')}</div>
         {row.can_send && row.session_id && (
           <Composer
@@ -197,13 +196,21 @@ function SessionItem({ row, now, inbox }: { row: SessionRow; now: number; inbox:
             onSent={inbox.reload}
           />
         )}
+        <SessionActions
+          row={row}
+          name={name}
+          onDone={() => {
+            inbox.reload()
+            void refreshSessions()
+          }}
+        />
       </div>
     </li>
   )
 }
 
 // One line to write to the session, and what became of the last few sent.
-// The answer is in the terminal and the transcript; nothing here copies it.
+// What the session answered is above, in its last turn.
 function Composer({
   sessionId,
   name,
@@ -266,7 +273,9 @@ function Composer({
         <ul className="sessioncompose__mine" aria-label={t('sessions.compose.mine', { name })}>
           {messages.map((m) => (
             <li key={m.id} className={`sessionmsg sessionmsg--${m.status}`}>
-              <span className="sessionmsg__body">{m.body}</span>
+              <span className="sessionmsg__body">
+                {m.kind === 'close' ? t('sessions.close.message') : m.body}
+              </span>
               <span className="sessionmsg__state">{messageState(m, t, i18n.language)}</span>
             </li>
           ))}
