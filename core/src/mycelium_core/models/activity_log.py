@@ -24,7 +24,8 @@ class ActivityLog(UUIDPKMixin, OrgScopedMixin, Base):
     actor_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
     # The kind of caller that produced this entry. One of
     # human_direct (SPA), human_api (REST/JWT outside the SPA),
-    # human_telegram (conversational bot), agent_run (an LLM agent
+    # human_telegram (conversational bot), human_stdio (an MCP client
+    # over stdio holding the person's session token), agent_run (an LLM agent
     # loop driven by services/agent_runtime), mcp_token (an MCP call
     # authenticated via a long-lived agent token), system (migrations,
     # workers, schedulers). Propagated via the GUC

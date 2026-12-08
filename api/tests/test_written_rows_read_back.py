@@ -175,7 +175,7 @@ async def test_an_escalation_and_a_decision_are_answered_as_recorded() -> None:
     from mycelium_mcp import tools_tasks
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
-        owner, raw_owner, org = await _signup(c)
+        owner, _raw_owner, _org = await _signup(c)
         agent = await _cli_token(c, owner)
         raw = agent["Authorization"].split(" ", 1)[1]
 
@@ -220,7 +220,10 @@ async def test_an_escalation_and_a_decision_are_answered_as_recorded() -> None:
         assert r.json()["revoked_at"] is not None
         assert r.json() == (await decisions(tid))[r.json()["id"]]
 
-        # MCP: the same four writes, read back over REST.
+        # MCP: the agent's write, read back over REST. Resolving, deciding and
+        # revoking are a person's: over MCP they are proposals, and the row is
+        # written when the person confirms it over REST, read back above
+        # (task 6568cd4d).
         tid = await _task(c, owner)
         async with as_agent(raw):
             raised = await tools_tasks.TOOLS["escalate_task"](
@@ -228,20 +231,3 @@ async def test_an_escalation_and_a_decision_are_answered_as_recorded() -> None:
             )
         raised = raised.model_dump(mode="json") if hasattr(raised, "model_dump") else raised
         assert raised == (await escalations(tid))[raised["id"]]
-        resolved = await tools_tasks.TOOLS["resolve_escalation"](
-            token=raw_owner, org_id=org, task_id=tid, resolution="split"
-        )
-        resolved = resolved.model_dump(mode="json") if hasattr(resolved, "model_dump") else resolved
-        assert resolved["resolved_at"] is not None
-        assert resolved == (await escalations(tid))[resolved["id"]]
-        decided = await tools_tasks.TOOLS["task_decide"](
-            token=raw_owner, org_id=org, kind="wontfix", task_ids=[tid], reason="no"
-        )
-        decided = decided.model_dump(mode="json") if hasattr(decided, "model_dump") else decided
-        assert decided == (await decisions(tid))[decided["id"]]
-        revoked = await tools_tasks.TOOLS["task_revoke_decision"](
-            token=raw_owner, org_id=org, decision_id=decided["id"]
-        )
-        revoked = revoked.model_dump(mode="json") if hasattr(revoked, "model_dump") else revoked
-        assert revoked["revoked_at"] is not None
-        assert revoked == (await decisions(tid))[revoked["id"]]

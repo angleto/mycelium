@@ -353,13 +353,21 @@ async def test_a_decided_suggestion_still_needs_write_on_the_document() -> None:
     assert await _description(w, task_id) == "ship on friday"
 
 
-def test_the_agent_reaches_this_tool_and_still_not_the_plain_accept() -> None:
-    from mycelium_mcp.server import _PRINCIPAL_SCOPE, _scope_permits
+async def test_the_agent_reaches_this_tool_and_still_not_the_plain_accept() -> None:
+    from mycelium_mcp.server import _PRINCIPAL_SCOPE, _scope_permits, mcp
 
     tok = _PRINCIPAL_SCOPE.set(["comments:write", "notes:write"])
     try:
         assert _scope_permits("accept_suggestion_on_decision")
-        assert not _scope_permits("accept_suggestion")
+    finally:
+        _PRINCIPAL_SCOPE.reset(tok)
+    # The plain accept is a person's: listed as a proposal, which these keys
+    # do not reach (task 6568cd4d).
+    listed = {t.name for t in await mcp.list_tools()}
+    tok = _PRINCIPAL_SCOPE.set(["comments:write", "notes:write"])
+    try:
+        for name in ("accept_suggestion", "reject_suggestion"):
+            assert name in listed and not _scope_permits(name), name
     finally:
         _PRINCIPAL_SCOPE.reset(tok)
 

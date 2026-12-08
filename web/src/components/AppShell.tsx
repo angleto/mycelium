@@ -492,6 +492,7 @@ export function AppShell() {
       items: [
         { to: '/email', label: t('email.nav'), icon: 'email' },
         { to: '/notifications', label: t('notif.nav'), icon: 'notifications' },
+        { to: '/confirmations', label: t('confirmations.nav'), icon: 'shield' },
       ],
     },
   ]

@@ -78,6 +78,16 @@ SCOPE_CATALOG: tuple[ScopeDef, ...] = (
     ),
     ScopeDef("time:write", "write", "Write time", "Start, stop and edit time entries."),
     ScopeDef(
+        "person:propose",
+        "write",
+        "Propose a person's act",
+        "Ask the person to confirm an act reserved to them: deciding about "
+        "tasks, resolving an escalation, approving generated text, editing a "
+        "workflow, correcting time, erasing a note. Nothing happens until the "
+        "person confirms it in the app, and the request expires; it lets the "
+        "assistant ask, never decide.",
+    ),
+    ScopeDef(
         "tags:write",
         "write",
         "Write taxonomy",

@@ -180,6 +180,24 @@ class SelfNotifyResult:
     already_queued: list[NotificationChannelKind]
 
 
+async def reachable_channels(
+    session: AsyncSession, *, org_id: uuid.UUID, user_id: uuid.UUID
+) -> list[NotificationChannelKind]:
+    """The channels of ``user_id`` that can reach them in this workspace: on,
+    and with a destination they proved (a device, for Web Push)."""
+    has_push = (
+        await session.execute(
+            select(PushSubscription.id).where(PushSubscription.user_id == user_id).limit(1)
+        )
+    ).first() is not None
+    return [
+        p.channel
+        for p in await list_prefs(session, org_id=org_id, user_id=user_id)
+        if p.enabled
+        and (p.target if p.channel is not NotificationChannelKind.webpush else has_push)
+    ]
+
+
 async def notify_self(
     session: AsyncSession,
     *,
@@ -204,17 +222,7 @@ async def notify_self(
     Refused when no channel can reach the caller (so the caller learns
     nothing would arrive) and past ``SELF_NOTIFY_PER_HOUR`` on any channel."""
     await require_role(session, org_id, actor_id, Role.member)
-    has_push = (
-        await session.execute(
-            select(PushSubscription.id).where(PushSubscription.user_id == actor_id).limit(1)
-        )
-    ).first() is not None
-    channels = [
-        p.channel
-        for p in await list_prefs(session, org_id=org_id, user_id=actor_id)
-        if p.enabled
-        and (p.target if p.channel is not NotificationChannelKind.webpush else has_push)
-    ]
+    channels = await reachable_channels(session, org_id=org_id, user_id=actor_id)
     if not channels:
         raise UnprocessableError(MessageCode.NOTIFICATION_NO_REACHABLE_CHANNEL)
     since = dt.datetime.now(tz=dt.UTC) - dt.timedelta(hours=1)

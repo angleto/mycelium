@@ -435,6 +435,14 @@ _NOT_AN_ENTITY_ID = {
     # their own tables, which resolve_prefix does not reach.
     "proposal_id",
     "proposal_ids",
+    # A proposal of any kind (garden_proposal_decide / _reopen, ADR-0075): a
+    # note, a link proposal or a fact by ``kind``. The bare ``id`` is too
+    # generic to expand, and this surface never shortens it in a result
+    # outside ``_ENTITY_ROW_TOOLS``, so the caller holds the full one.
+    "id",
+    # A person's act proposed over MCP (task 6568cd4d): a row of
+    # person_confirmations, which resolve_prefix does not reach.
+    "confirmation_id",
     "reference_id",
     "entity",
     "entry_id",

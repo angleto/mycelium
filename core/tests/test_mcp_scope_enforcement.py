@@ -75,13 +75,8 @@ def test_tool_scopes_reference_only_catalog_keys() -> None:
     frozenset is never a key: the check would have gone quiet exactly
     where it was needed most.
 
-    ``HUMAN_ONLY`` is skipped alongside ``None``, and for the same reason
-    rather than as a second exception: neither names a key, so neither can
-    name one that is not in the catalogue. The two differ in what they mean
-    to the GATE -- everything reaches a META tool, nothing reaches a
-    HUMAN_ONLY one -- and that difference is asserted where it belongs, in
-    the gate's own tests, not here."""
-    skip = (None, HUMAN_ONLY)
+    ``None`` (META) is skipped: it names no key."""
+    skip = (None,)
     bad = {
         n: sorted(required_keys(n) - VALID_SCOPE_KEYS)  # type: ignore[operator]
         for n, s in TOOL_SCOPES.items()
@@ -219,31 +214,27 @@ def test_meta_tools_are_exactly_the_bootstrap_trio() -> None:
 
 def test_no_scope_list_keeps_full_access() -> None:
     """The stdio transport with a person's JWT has no principal and no scope
-    list, and reaches everything, the HUMAN_ONLY tools included."""
+    list, and holds every scope key."""
     assert _PRINCIPAL.get() is None
     assert _PRINCIPAL_SCOPE.get() is None
     assert _scope_permits("create_task")
     assert _scope_permits("memory_erase")
     assert _scope_permits("a_tool_that_does_not_exist")
-    assert _scope_permits("accept_suggestion")
 
 
-def test_bare_agent_token_never_reaches_a_human_only_tool() -> None:
-    """Over HTTP every bearer is an agent token. One with no assistant bound
-    (no scope list) keeps every scope key, but it is a stored credential any
-    agent session can read, so it is never a person: the HUMAN_ONLY tools are
-    refused AND left out of the catalogue (the listing check, arguments=None,
-    goes through the same function)."""
-    human_only = sorted(n for n, k in TOOL_SCOPES.items() if k is HUMAN_ONLY)
-    assert human_only, "the test needs at least one HUMAN_ONLY tool to mean anything"
+def test_no_tool_is_reserved_to_a_person() -> None:
+    """Over HTTP every bearer is an agent token, and over stdio a model holds
+    the person's session token: no MCP caller is known to be the person (task
+    6568cd4d). So no tool on this surface is ``HUMAN_ONLY``: a person's act is
+    a tool that proposes it (``person:propose``), and the act runs when the
+    person confirms it in the app. A bare token (no scope list) keeps every
+    key, and that is the whole of what it reaches."""
+    assert not [n for n, k in TOOL_SCOPES.items() if k is HUMAN_ONLY]
     tok = _PRINCIPAL.set((uuid.uuid4(), uuid.uuid4(), uuid.uuid4()))
     try:
         assert _PRINCIPAL_SCOPE.get() is None
         assert _scope_permits("create_task", {})
         assert _scope_permits("memory_erase", {})
-        for name in human_only:
-            assert not _scope_permits(name, {}), name
-            assert not _scope_permits(name), name
     finally:
         _PRINCIPAL.reset(tok)
 
@@ -499,11 +490,12 @@ def test_credit_spending_tools_sit_on_a_danger_key() -> None:
 
 
 def test_irreversible_erasure_requires_the_delete_scope() -> None:
-    """``gdpr_erase_note`` hard-erases a note AND cascades to its memory blobs,
-    so notes:write must not be enough to destroy memory -- otherwise the
-    memory:delete danger scope is decorative."""
-    for tool in ("gdpr_erase_note", "memory_erase", "memory_delete_blob"):
+    """Erasing memory must not be reachable with notes:write -- otherwise the
+    memory:delete danger scope is decorative. The erasure of a whole note is
+    a person's act, which MCP only proposes (task 6568cd4d)."""
+    for tool in ("memory_erase", "memory_delete_blob"):
         assert TOOL_SCOPES[tool] == "memory:delete"
+    assert TOOL_SCOPES["gdpr_erase_note"] == "person:propose"
 
 
 async def test_whoami_withholds_scoped_payloads_from_a_narrow_assistant() -> None:
@@ -577,100 +569,39 @@ async def test_whoami_withholds_scoped_payloads_from_a_narrow_assistant() -> Non
     assert any("memory_lane" in w for w in me["withheld"])
 
 
-async def test_disposing_of_a_suggestion_is_not_an_assistant_act() -> None:
-    """The property this fence exists for, and it is the server's own words.
-
-    ``_INSTRUCTIONS`` tells every client that agents "execute and PROPOSE,
-    never impose", while the map priced proposing, accepting and rejecting
-    at the same key: whoever proposed disposed. Accepting SPLICES the
-    proposed text into the note part's body or the task description, which
-    makes it the only whole-document decision primitive there is.
-
-    The assistant here holds both keys that used to be enough. Rejecting is
-    fenced with accepting because it disposes of somebody ELSE's decision;
-    retracting one's own pending proposal is ``delete_comment`` and stays
-    on ``comments:write``, so an agent can still undo its own mistake."""
-    tok = _PRINCIPAL_SCOPE.set(["comments:write", "notes:write", "tasks:write"])
+async def test_disposing_and_judging_are_proposals() -> None:
+    """The property this fence exists for, and it is the server's own words:
+    agents "execute and PROPOSE, never impose". Accepting a suggestion
+    splices its text into the document, rejecting one disposes of somebody
+    else's decision, approving a generated summary makes it effective and
+    rejecting it disposes of it. Over MCP each only proposes the act for the
+    person to confirm (task 6568cd4d), and the keys that write the document
+    do not reach even that: proposing costs ``person:propose``. What stays
+    an agent's is proposing a suggestion, retracting its own, asking for a
+    summary, and carrying out a decision a person wrote down."""
+    listed = _registry_names()
+    acts = (
+        "accept_suggestion",
+        "reject_suggestion",
+        "garden_review_approve",
+        "garden_review_reject",
+    )
+    tok = _PRINCIPAL_SCOPE.set(["comments:write", "notes:write", "notes:read", "ai:generate"])
     try:
-        assert not _scope_permits("accept_suggestion")
-        assert not _scope_permits("reject_suggestion")
-        # ... and proposing is still its own.
-        assert _scope_permits("propose_suggestion")
-        assert _scope_permits("delete_comment")
-    finally:
-        _PRINCIPAL_SCOPE.reset(tok)
-
-
-async def test_a_fenced_tool_leaves_the_catalogue_too() -> None:
-    """Never advertise a capability that will be refused. The listing
-    surfaces filter through the same predicate, so the fence reaches
-    discovery without a second rule to keep in step."""
-    tok = _PRINCIPAL_SCOPE.set(["comments:write", "notes:write"])
-    try:
+        for name in acts:
+            assert name in listed and TOOL_SCOPES[name] == "person:propose", name
+            assert not _scope_permits(name), name
+        for name in (
+            "propose_suggestion",
+            "delete_comment",
+            "accept_suggestion_on_decision",
+            "garden_review_pending",
+            "distill_note",
+            "garden_review_approve_on_decision",
+            "garden_review_reject_on_decision",
+        ):
+            assert name in listed and _scope_permits(name), name
         hits = await search_tools(query="accept a suggestion", limit=50)
-        found = {h["name"] for h in hits}
-        assert "accept_suggestion" not in found
-        assert "reject_suggestion" not in found
-    finally:
-        _PRINCIPAL_SCOPE.reset(tok)
-
-
-async def test_the_refusal_says_no_scope_would_help_and_serialises() -> None:
-    """The refusal path, which is the one nobody exercises until it matters.
-
-    Two things at once. ``required_scope`` used to be filled from a value
-    that is now a SENTINEL, so a branch handling only UNMAPPED would put an
-    enum member in the envelope and break the JSON on the denial path. And
-    the wording has to differ: "your scope does not permit this" tells an
-    agent to go and ask for a key, which here does not exist -- it would
-    ask, be refused, and ask again."""
-    import json
-
-    tok = _PRINCIPAL_SCOPE.set(["comments:write", "notes:write"])
-    try:
-        res = await execute_tool("accept_suggestion", {"annotation_id": "x", "expected_version": 1})
-    finally:
-        _PRINCIPAL_SCOPE.reset(tok)
-
-    err = res["error"]
-    assert err["required_scope"] is None
-    assert err["scope_would_not_help"] is True
-    assert "a person can do it" in err["detail"]
-    # The envelope is JSON, not a repr of one.
-    json.dumps(res)
-
-
-async def test_a_caller_without_a_scope_list_still_reaches_it() -> None:
-    """The stated limit, asserted so it is a decision and not a surprise.
-
-    HUMAN_ONLY binds a credential that CARRIES a scope list. A bare agent
-    token and the stdio surface publish none, so they pass -- the same
-    property the 84 REST routes already marked HUMAN_ONLY have had in
-    production, not a hole opened here. Closing it is a separate question
-    about what an unscoped credential means."""
-    tok = _PRINCIPAL_SCOPE.set(None)
-    try:
-        assert _scope_permits("accept_suggestion")
-    finally:
-        _PRINCIPAL_SCOPE.reset(tok)
-
-
-def test_reviewing_generated_text_is_a_persons_act() -> None:
-    """Approving a generated summary makes it effective and, for a
-    distillation, marks its source humus; rejecting it disposes of it. Both
-    cost ``notes:write`` like the proposal itself, so an agent could approve
-    what it had just written. The summaries come from models nobody has yet
-    validated on fidelity, and the person whose notes they summarise is the
-    one who has to look at them first. Asking for a summary stays open, and
-    so does carrying out a review the person wrote down: the service, not
-    the scope, verifies that decision."""
-    tok = _PRINCIPAL_SCOPE.set(["notes:write", "notes:read", "ai:generate"])
-    try:
-        assert not _scope_permits("garden_review_approve")
-        assert not _scope_permits("garden_review_reject")
-        assert _scope_permits("garden_review_pending")
-        assert _scope_permits("distill_note")
-        assert _scope_permits("garden_review_approve_on_decision")
-        assert _scope_permits("garden_review_reject_on_decision")
+        assert not {h["name"] for h in hits} & {"accept_suggestion", "reject_suggestion"}
     finally:
         _PRINCIPAL_SCOPE.reset(tok)

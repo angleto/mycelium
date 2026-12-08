@@ -253,7 +253,8 @@ async def test_mcp_carries_the_verifier_and_the_evidence() -> None:
     async with tenant_session(org, str(su.user_id)) as s:
         raw = (await tokens_svc.mint(s, org_id=su.org_id, actor_id=su.user_id, name="a")).raw
 
-    # The person (stdio, a session token) names themselves verifier.
+    # Naming a person verifier is open to a model too: over stdio (a model
+    # holding the person's session token) the person names themselves.
     task = await get_task(token=su.token, org_id=org, task_id=tid)
     named = await tools_tasks.TOOLS["set_task_verifier"](
         token=su.token,
@@ -290,9 +291,23 @@ async def test_mcp_carries_the_verifier_and_the_evidence() -> None:
         assert refused == "task.verifier_person_only"
 
     task = await get_task(token=su.token, org_id=org, task_id=tid)
-    await tools_tasks.TOOLS["set_task_verifier"](
-        token=su.token, org_id=org, task_id=tid, expected_version=task["version"]
+    # stdio is a model holding the person's session (task 6568cd4d), so it is
+    # refused the removal too; the person removes themselves in the app.
+    refused = await _call(
+        tools_tasks.TOOLS["set_task_verifier"],
+        token=su.token,
+        org_id=org,
+        task_id=tid,
+        expected_version=task["version"],
     )
+    assert refused == "task.verifier_person_only"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        r = await c.post(
+            "/tasks/verifier",
+            headers=owner,
+            json={"task_id": tid, "expected_version": task["version"]},
+        )
+        assert r.status_code == 200 and r.json()["verifier_id"] is None, r.text
     task = await get_task(token=su.token, org_id=org, task_id=tid)
     async with as_agent(raw):
         await task_lease_acquire(token="", org_id="", task_id=tid, worker_id=worker)

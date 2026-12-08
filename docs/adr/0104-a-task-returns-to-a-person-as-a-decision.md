@@ -306,10 +306,10 @@ many send-backs as that leaves before an escalation stops it.
   like any refusal; the sweep, ending the possession that spent it, writes
   it. A possession the sweep ends is counted to the sweep, not to its
   deadline, so the spend it records can exceed what was held.
-- The rule is as good as the caller's class. The MCP stdio transport opens
-  its sessions as a person (`human_api` with no subject), though a model
-  chooses every call made through it, and so does a terminal unlocked with
-  a person's session (ADR-0084): writes through either are not refused.
+- The rule is as good as the caller's class. The MCP stdio transport is a
+  model since migration 0074 (ADR-0066 amendment of 2026-12-08). A
+  terminal unlocked with a person's session (ADR-0084) is still a person,
+  and a model that reaches it is not refused (ADR-0112, proposed).
 - An agent that splits a task by creating new ones, without dropping this
   one, is not detected; `scope` is the agent's to raise.
 - The list of what waits for a person scans every task of the workspace

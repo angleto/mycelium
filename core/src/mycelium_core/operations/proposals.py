@@ -15,13 +15,20 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from mycelium_core.mcp_scopes import HUMAN_ONLY
-from mycelium_core.operations import Kind, OpCtx, operation, paging
+from mycelium_core.operations import Kind, OpCtx, Target, operation, paging
 from mycelium_core.services import decomposition as decomposition_svc
 from mycelium_core.services import note_history as history_svc
 from mycelium_core.services import proposals as proposals_svc
 from mycelium_core.services.proposals import Listing, ProposalKind, Verdict
 
 GARDEN = "garden"
+
+#: Where each kind of proposal lives, for the state a confirmation compares.
+_PROPOSAL_TABLES = {
+    ProposalKind.synthesis.value: "notes",
+    ProposalKind.link.value: "link_proposal",
+    ProposalKind.fact.value: "kg_edge",
+}
 
 
 class ProposalNoteRef(BaseModel):
@@ -157,6 +164,7 @@ async def proposals_list(ctx: OpCtx, p: ProposalListIn) -> ProposalPage:
     access=HUMAN_ONLY,
     params=ProposalDecideIn,
     result=ProposalActionOut,
+    targets=(Target(_PROPOSAL_TABLES, "id", by="kind"),),
 )
 async def proposals_decide(ctx: OpCtx, p: ProposalDecideIn) -> ProposalActionOut:
     """Accept or decline one proposal, of any kind. A person's act: an
@@ -182,6 +190,7 @@ async def proposals_decide(ctx: OpCtx, p: ProposalDecideIn) -> ProposalActionOut
     access=HUMAN_ONLY,
     params=ProposalRefIn,
     result=ProposalActionOut,
+    targets=(Target(_PROPOSAL_TABLES, "id", by="kind"),),
 )
 async def proposals_reopen(ctx: OpCtx, p: ProposalRefIn) -> ProposalActionOut:
     """Take a decision back: the proposal is pending again, as before (an

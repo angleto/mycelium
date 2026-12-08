@@ -27,12 +27,33 @@ from mycelium_api.op_routes import OPERATION_ATTR
 from mycelium_core import operations as ops
 from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_mcp import tool_scopes
-from mycelium_mcp.op_tools import TOOL_FIXED, TOOL_OPERATIONS
+from mycelium_mcp.op_tools import PROPOSE_NOTE, PROPOSE_SCOPE, TOOL_FIXED, TOOL_OPERATIONS
 
 #: Operations that should be reachable on a surface and are not yet, with
-#: what is missing. Empty: every declared operation is bound on every
-#: surface it does not declare itself absent from.
-KNOWN_GAPS: dict[str, str] = {}
+#: what is missing.
+#:
+#: The twelve below were MCP tools written by hand; they became operations
+#: so that one path carries every act reserved to a person (task 6568cd4d).
+#: Their REST routes are still the hand-written ones, which serve the same
+#: service under a contract ``bind_route`` cannot express yet: an id in the
+#: path beside a body, PATCH and DELETE, 204 answers, a richer read model.
+#: Binding them changes what the web app and the CLI call, so it is its own
+#: change.
+_HAND_ROUTE = "REST is the hand-written {route}, whose contract bind_route would change"
+KNOWN_GAPS: dict[str, str] = {
+    "annotations.suggestion.accept": _HAND_ROUTE.format(route="POST /annotations/{id}/accept"),
+    "annotations.suggestion.reject": _HAND_ROUTE.format(route="POST /annotations/{id}/reject"),
+    "time.timer.pause": _HAND_ROUTE.format(route="POST /time/pause"),
+    "time.timer.resume": _HAND_ROUTE.format(route="POST /time/resume"),
+    "time.entry.update": _HAND_ROUTE.format(route="PATCH /time/entries/{id}"),
+    "time.entry.delete": _HAND_ROUTE.format(route="DELETE /time/entries/{id}"),
+    "workflows.create": _HAND_ROUTE.format(route="POST /workflows"),
+    "workflows.update": _HAND_ROUTE.format(route="PATCH /workflows/{id}"),
+    "workflows.delete": _HAND_ROUTE.format(route="DELETE /workflows/{id}"),
+    "workflows.set_default": _HAND_ROUTE.format(route="POST /workflows/{id}/default"),
+    "workflows.set_project": _HAND_ROUTE.format(route="PATCH /projects/{id}/workflow"),
+    "notes.gdpr_erase": _HAND_ROUTE.format(route="POST /notes/{id}/erase"),
+}
 
 
 #: Arguments a tool declares for its own surface only (they shape the answer,
@@ -141,6 +162,9 @@ def test_an_operation_is_bound_at_most_once_per_surface(app: Any) -> None:
 def _expected_scope(op: ops.Operation, *, surface: str) -> object:
     if op.access is ops.META:
         return route_scopes.META if surface == "rest" else None
+    if op.access is HUMAN_ONLY and surface == "mcp":
+        # A person's act is a proposal on MCP, and asking costs this key.
+        return PROPOSE_SCOPE
     return op.access
 
 
@@ -194,7 +218,9 @@ def test_a_bound_tool_serves_the_operations_arguments_and_kind() -> None:
         expected = {"token", "org_id"} | offered | _EXTRAS.get(name, set())
         if props != expected:
             problems.append(f"{name}: parameters {sorted(props)} != {sorted(expected)}")
-        if not (tool.description or "").startswith(op.doc):
+        # A proposal says so first, then carries the act's own description.
+        doc = f"{PROPOSE_NOTE} {op.doc}" if op.access is HUMAN_ONLY else op.doc
+        if not (tool.description or "").startswith(doc):
             problems.append(f"{name}: description is not the operation's")
         ann = tool.annotations
         if ann is None or ann.readOnlyHint != (op.kind is ops.Kind.READ):
@@ -231,7 +257,9 @@ def test_every_operation_documents_itself() -> None:
 
 def test_writing_or_judging_generated_text_stays_a_persons_act() -> None:
     """The fence of ADR-0043 now lives in one declaration, so it is asserted
-    on the declaration and on both derived maps."""
+    on the declaration and on both surfaces: REST reserves it to a person,
+    and MCP, where no caller is known to be the person, proposes it for the
+    person to confirm (task 6568cd4d)."""
     for op_id in (
         "garden.review.approve",
         "garden.review.reject",
@@ -240,9 +268,9 @@ def test_writing_or_judging_generated_text_stays_a_persons_act() -> None:
     ):
         assert ops.get(op_id).access is HUMAN_ONLY
     for tool in ("garden_review_approve", "garden_review_reject"):
-        assert tool_scopes.TOOL_SCOPES[tool] is HUMAN_ONLY
+        assert tool_scopes.TOOL_SCOPES[tool] == PROPOSE_SCOPE
     for tool in ("kg_review_approve", "kg_review_reject"):
-        assert tool_scopes.TOOL_SCOPES[tool] is HUMAN_ONLY
+        assert tool_scopes.TOOL_SCOPES[tool] == PROPOSE_SCOPE
     create_app()
     for path in (
         "/garden/review/approve",
@@ -861,7 +889,6 @@ UNBOUND_ROUTES: frozenset[tuple[str, str]] = frozenset(
 
 UNBOUND_TOOLS: frozenset[str] = frozenset(
     {
-        "accept_suggestion",
         "accept_suggestion_on_decision",
         "add_annotation",
         "add_checklist_item",
@@ -909,7 +936,6 @@ UNBOUND_TOOLS: frozenset[str] = frozenset(
         "create_tag",
         "create_task",
         "create_task_note",
-        "create_workflow",
         "delete_annotation",
         "delete_attachment",
         "delete_budget",
@@ -919,8 +945,6 @@ UNBOUND_TOOLS: frozenset[str] = frozenset(
         "delete_note",
         "delete_note_part",
         "delete_task",
-        "delete_time_entry",
-        "delete_workflow",
         "derive_task_from_note",
         "dispatch_approve",
         "dispatch_deny",
@@ -940,7 +964,6 @@ UNBOUND_TOOLS: frozenset[str] = frozenset(
         "executor_delete",
         "executor_update",
         "executors_list",
-        "gdpr_erase_note",
         "get_comment",
         "get_comment_revision",
         "get_invoice",
@@ -1022,7 +1045,6 @@ UNBOUND_TOOLS: frozenset[str] = frozenset(
         "move_task_to_project",
         "patch_note_part_body_capability",
         "patch_text_block_capability",
-        "pause_timer",
         "ping",
         "prepend_note_part",
         "prepend_to_comment",
@@ -1036,7 +1058,6 @@ UNBOUND_TOOLS: frozenset[str] = frozenset(
         "recompute_schedule",
         "record_task_artifact",
         "reject_email_draft",
-        "reject_suggestion",
         "remove_dependency",
         "remove_holiday",
         "remove_item",
@@ -1059,12 +1080,10 @@ UNBOUND_TOOLS: frozenset[str] = frozenset(
         "restore_note_revision",
         "restore_task",
         "restore_task_revision",
-        "resume_timer",
         "run_command",
         "scan_reminders",
         "search",
         "send_email",
-        "set_default_workflow",
         "set_email_auto_draft_replies",
         "set_email_default_tags",
         "set_email_ingest_to_memory",
@@ -1075,7 +1094,6 @@ UNBOUND_TOOLS: frozenset[str] = frozenset(
         "set_note_part_body_capability",
         "set_note_part_body_instructions",
         "set_notification_pref",
-        "set_project_workflow",
         "set_tag_scope",
         "set_task_assignee",
         "set_task_client",
@@ -1121,8 +1139,6 @@ UNBOUND_TOOLS: frozenset[str] = frozenset(
         "update_project",
         "update_tag",
         "update_task",
-        "update_time_entry",
-        "update_workflow",
         "upload_attachment",
         "upload_attachment_capability",
         "upload_attachment_instructions",

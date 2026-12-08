@@ -15,8 +15,8 @@ the activity log records, ``app.current_actor_kind`` and
 logged row alike.
 
 - **person**: ``human_api`` with no subject: a person's own session, from the
-  web app or stdio. What the person typed or clicked is what reaches the
-  service. The CLI's token is not one: ``mycelium auth login`` stores an
+  web app or the REST API. What the person typed or clicked is what reaches
+  the service. The CLI's token is not one: ``mycelium auth login`` stores an
   agent token in a file every process of that user can read, so a call made
   with it may come from any agent on the machine. A terminal the person
   unlocks (``mycelium auth unlock``, docs/adr/0084) calls with a person's
@@ -26,9 +26,12 @@ logged row alike.
   payment connector. A kind this module does not know is an agent too: the
   question is asked to decide what may be skipped, and an unknown caller
   skips nothing.
-- **mediated**: ``human_telegram``. The instruction is a person's, but a model
-  turns it into the calls the server receives, so a call can be something
-  the person did not ask for. It is not a person for the acts reserved to a
+- **mediated**: ``human_telegram`` and ``human_stdio``. The instruction, or
+  the credential, is a person's, but a model turns it into the calls the
+  server receives, so a call can be something the person did not ask for.
+  The stdio MCP transport is one: only a person's session token opens it,
+  and the model client holding that token chooses every call (task
+  6568cd4d, docs/adr/0066). It is not a person for the acts reserved to a
   person until the person confirms the act through a channel the model does
   not write (task 04d8b905).
 - **system**: ``system``, the worker and the scheduler acting on their own;
@@ -50,6 +53,9 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 _PERSON_KIND = "human_api"
+# The database classifies with ``caller_class()`` (migration 0074) for its
+# own guards; a test compares the two on every kind its CHECK admits.
+_MEDIATED_KINDS = frozenset({"human_telegram", "human_stdio"})
 _SYSTEM_KINDS = frozenset({"system", "human_direct"})
 # The kinds whose subject is the id of a token an agent presents: an agent
 # token or a capability. A dispatched run's subject is the run, which is not
@@ -107,7 +113,7 @@ def classify(kind: str | None, subject: object = None) -> Caller:
     has_subject = subject_id is not None or bool(subject)
     if k == _PERSON_KIND and not has_subject:
         cls = CallerClass.person
-    elif k == "human_telegram":
+    elif k in _MEDIATED_KINDS:
         cls = CallerClass.mediated
     elif k in _SYSTEM_KINDS and not has_subject:
         cls = CallerClass.system

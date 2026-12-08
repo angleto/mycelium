@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 
 from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_core.models.escalation import EscalationReason, TaskEscalation
-from mycelium_core.operations import Kind, OpCtx, operation
+from mycelium_core.operations import Kind, OpCtx, Target, operation
 from mycelium_core.operations.paging import decode_cursor, invalid, page
 from mycelium_core.services import economics
 from mycelium_core.services import escalations as svc
@@ -264,6 +264,7 @@ class ResolveIn(BaseModel):
     access=HUMAN_ONLY,
     params=ResolveIn,
     result=EscalationOut,
+    targets=(Target("tasks", "task_id"),),
 )
 async def resolve_escalation(ctx: OpCtx, p: ResolveIn) -> EscalationOut:
     """A person's decision on one reason a task waits for; once none is
@@ -296,6 +297,7 @@ class SetBudgetIn(BaseModel):
     access=HUMAN_ONLY,
     params=SetBudgetIn,
     result=TaskBudgetOut,
+    targets=(Target("tasks", "task_id"),),
 )
 async def set_budget(ctx: OpCtx, p: SetBudgetIn) -> TaskBudgetOut:
     """What a task's possessions may cost before it comes back to a person:
@@ -338,6 +340,7 @@ class ThresholdOut(BaseModel):
     access=HUMAN_ONLY,
     params=ThresholdIn,
     result=ThresholdOut,
+    targets=(Target("workflow_defs", "workflow_id"),),
 )
 async def set_escalation_threshold(ctx: OpCtx, p: ThresholdIn) -> ThresholdOut:
     """How many times a workflow's tasks may be sent back from a checking

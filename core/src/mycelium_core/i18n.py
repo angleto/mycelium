@@ -302,6 +302,13 @@ class MessageCode(enum.StrEnum):
     PERSON_DECISION_INVALID = "task.decision_invalid"
     PERSON_DECISION_ROUND_CHANGED = "task.decision_round_changed"
     WORKFLOW_PERSON_ONLY = "workflow.person_only"
+    CONFIRMATION_NOT_FOUND = "confirmation.not_found"
+    CONFIRMATION_PERSON_ONLY = "confirmation.person_only"
+    CONFIRMATION_NOT_YOURS = "confirmation.not_yours"
+    CONFIRMATION_DECIDED = "confirmation.decided"
+    CONFIRMATION_EXPIRED = "confirmation.expired"
+    CONFIRMATION_ARGUMENTS_CHANGED = "confirmation.arguments_changed"
+    CONFIRMATION_TARGET_CHANGED = "confirmation.target_changed"
     WORKER_NOT_FOUND = "worker.not_found"
     WORKER_NEEDS_CREDENTIAL = "worker.needs_credential"
     SESSION_NOT_FOUND = "session.not_found"
@@ -883,7 +890,8 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         # not exist, and the CLI read it as a login problem.
         MessageCode.AGENT_PERSON_ONLY: (
             "This request is reserved to a person, and an agent's credential is not "
-            "one: neither is the CLI's token. Make it from the web app, or from a "
+            "one: neither is the CLI's token, nor a person's session a model calls with "
+            "(the MCP stdio transport). Make it from the web app, or from a "
             "terminal unlocked with: mycelium auth unlock"
         ),
         MessageCode.AGENT_WORKSPACE_MISMATCH: ("This credential belongs to another workspace"),
@@ -996,6 +1004,30 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         # Says what is missing (``missing``: lease | handoff) and the way
         # through, because the caller meeting it is usually an agent that
         # finished the work and is about to report it done.
+        MessageCode.CONFIRMATION_NOT_FOUND: "No such confirmation in this workspace.",
+        MessageCode.CONFIRMATION_PERSON_ONLY: (
+            "A confirmation is a person's act, made in their own session in the web app; "
+            "no agent credential and no MCP session confirms one."
+        ),
+        MessageCode.CONFIRMATION_NOT_YOURS: (
+            "This confirmation asks another person: only the person it was proposed to "
+            "confirms or declines it."
+        ),
+        MessageCode.CONFIRMATION_DECIDED: (
+            "This confirmation was already decided; a decided one is not used again. Ask "
+            "for a new proposal."
+        ),
+        MessageCode.CONFIRMATION_EXPIRED: (
+            "This confirmation expired before it was confirmed. Ask for a new proposal."
+        ),
+        MessageCode.CONFIRMATION_ARGUMENTS_CHANGED: (
+            "What you confirmed is not what was proposed: the arguments differ. Reload "
+            "the confirmation and read it again."
+        ),
+        MessageCode.CONFIRMATION_TARGET_CHANGED: (
+            "Something this act touches changed after it was proposed ({table} {id}), so "
+            "it is not the act you were shown. Ask for a new proposal."
+        ),
         MessageCode.WORKFLOW_PERSON_ONLY: (
             "Workflows are edited by a person, from the web app: they decide "
             "where an agent's work needs another worker's check. Propose the change "
@@ -1057,7 +1089,8 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.PERSON_DECISION_PERSON_ONLY: (
             "Only a person records a decision about tasks, with their own credential: it "
             "is what lets an agent close them as not to be done, which an agent does not "
-            "decide. Ask the person"
+            "decide. Ask the person, who records it in the web app or from a terminal "
+            "unlocked with: mycelium auth unlock"
         ),
         MessageCode.PERSON_DECISION_INVALID: (
             "This decision cannot be recorded as asked ({reason}). reason_missing: say why. "
@@ -1074,7 +1107,8 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.TASK_ESCALATION_PERSON_ONLY: (
             "Only a person resolves an escalation or sets a task's budget: the escalation "
             "is the decision the agents may not take, and a budget an agent could raise "
-            "would bound nothing"
+            "would bound nothing. Ask the person, who does it in the web app or from a "
+            "terminal unlocked with: mycelium auth unlock"
         ),
         MessageCode.TASK_VERIFIER_PERSON_ONLY: (
             "A person is this task's verifier, and only a person removes or replaces "

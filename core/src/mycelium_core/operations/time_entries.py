@@ -1,0 +1,168 @@
+"""A person's own time, on the registry (ADR-0068): pausing and resuming
+their timer, and correcting or deleting an entry.
+
+An agent's time runs beside the person's on its own worker and is never
+paused, corrected or deleted by it (docs/adr/0083); the service refuses
+every caller that is not a person, and the declaration says the same.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import uuid
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+from mycelium_core.mcp_scopes import HUMAN_ONLY
+from mycelium_core.models.time_entry import TimeEntry
+from mycelium_core.operations import Kind, OpCtx, Target, operation
+from mycelium_core.services import time_tracking as svc
+
+TIME = "time"
+
+
+class TimerIn(BaseModel):
+    task_id: uuid.UUID | None = Field(
+        None, description="The task's timer; omitted, the serial timer."
+    )
+
+
+class TimeEntryOut(BaseModel):
+    entry_id: uuid.UUID
+    task_id: uuid.UUID | None
+    started_at: dt.datetime
+    ended_at: dt.datetime | None
+    paused: bool = Field(description="Open and frozen: the elapsed does not tick.")
+    version: int
+
+
+def _entry(e: TimeEntry) -> TimeEntryOut:
+    return TimeEntryOut(
+        entry_id=e.id,
+        task_id=e.task_id,
+        started_at=e.started_at,
+        ended_at=e.ended_at,
+        paused=e.ended_at is None and e.resumed_at is None,
+        version=e.version,
+    )
+
+
+@operation(
+    "time.timer.pause",
+    domain=TIME,
+    kind=Kind.WRITE,
+    access=HUMAN_ONLY,
+    params=TimerIn,
+    result=TimeEntryOut,
+    targets=(Target("tasks", "task_id"),),
+)
+async def pause_timer(ctx: OpCtx, p: TimerIn) -> TimeEntryOut:
+    """Pause the person's running timer without finalizing it: banks the
+    elapsed so far and freezes it, and the entry stays open. A no-op if it
+    is already paused; refused if nothing is open. A person's act."""
+    e = await svc.pause_timer(
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.actor_id, task_id=p.task_id
+    )
+    return _entry(e)
+
+
+@operation(
+    "time.timer.resume",
+    domain=TIME,
+    kind=Kind.WRITE,
+    access=HUMAN_ONLY,
+    params=TimerIn,
+    result=TimeEntryOut,
+    targets=(Target("tasks", "task_id"),),
+)
+async def resume_timer(ctx: OpCtx, p: TimerIn) -> TimeEntryOut:
+    """Resume the person's paused timer: the elapsed ticks again from the
+    banked total. A no-op if it is running; refused if nothing is open. A
+    person's act."""
+    e = await svc.resume_timer(
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.actor_id, task_id=p.task_id
+    )
+    return _entry(e)
+
+
+class EntryUpdateIn(BaseModel):
+    entry_id: uuid.UUID
+    expected_version: int = Field(description="The entry's version you read.")
+    memo: str | None = None
+    billable: bool | None = None
+    task_id: uuid.UUID | None = Field(
+        None, description="Reassign to this task (project and client follow)."
+    )
+    note_id: uuid.UUID | None = Field(
+        None, description="Link this work note; it must share the entry's task."
+    )
+    clear_note_id: bool = Field(False, description="Unlink the work note.")
+    started_at: dt.datetime | None = None
+    ended_at: dt.datetime | None = Field(
+        None, description="Omitted, kept; given, set (duration recomputed)."
+    )
+
+
+class EntryVersionOut(BaseModel):
+    entry_id: uuid.UUID
+    version: int
+
+
+@operation(
+    "time.entry.update",
+    domain=TIME,
+    kind=Kind.WRITE,
+    access=HUMAN_ONLY,
+    params=EntryUpdateIn,
+    result=EntryVersionOut,
+    targets=(Target("time_entries", "entry_id"),),
+)
+async def update_entry(ctx: OpCtx, p: EntryUpdateIn) -> EntryVersionOut:
+    """Correct a time entry: its memo, billability, task, work note or
+    interval. Only the fields given change. A person's act."""
+    values: dict[str, Any] = {}
+    for name in ("memo", "billable", "task_id", "started_at", "ended_at"):
+        value = getattr(p, name)
+        if value is not None:
+            values[name] = value
+    if p.clear_note_id:
+        values["note_id"] = None
+    elif p.note_id is not None:
+        values["note_id"] = p.note_id
+    version = await svc.update_entry(
+        ctx.session,
+        org_id=ctx.org_id,
+        actor_id=ctx.actor_id,
+        entry_id=p.entry_id,
+        expected_version=p.expected_version,
+        values=values,
+    )
+    return EntryVersionOut(entry_id=p.entry_id, version=version)
+
+
+class EntryIn(BaseModel):
+    entry_id: uuid.UUID
+
+
+class EntryDeletedOut(BaseModel):
+    entry_id: uuid.UUID
+    deleted: bool
+
+
+@operation(
+    "time.entry.delete",
+    domain=TIME,
+    kind=Kind.WRITE,
+    access=HUMAN_ONLY,
+    params=EntryIn,
+    result=EntryDeletedOut,
+    targets=(Target("time_entries", "entry_id"),),
+)
+async def delete_entry(ctx: OpCtx, p: EntryIn) -> EntryDeletedOut:
+    """Delete a time entry, its interval and memo with it: what the reports
+    count changes. A person's act."""
+    await svc.delete_entry(
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.actor_id, entry_id=p.entry_id
+    )
+    return EntryDeletedOut(entry_id=p.entry_id, deleted=True)

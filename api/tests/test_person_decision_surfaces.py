@@ -13,7 +13,6 @@ import uuid
 
 from httpx import ASGITransport, AsyncClient
 from test_verification_record_surfaces import (  # type: ignore[import-not-found]
-    _call,
     _cli_token,
     _owner,
     _task,
@@ -24,6 +23,7 @@ from mycelium_api.main import app
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.services import agent_tokens as tokens_svc
 from mycelium_core.services.auth import signup
+from mycelium_mcp import tools_person_acts
 
 
 async def test_rest_records_a_person_s_decision_and_refuses_an_agent_s() -> None:
@@ -78,15 +78,12 @@ async def test_mcp_reads_decisions_and_does_not_record_one() -> None:
 
     tools = tools_tasks.TOOLS
     async with as_agent(raw):
-        refused = await _call(
-            tools["task_decide"],
-            token="",
-            org_id="",
-            kind="wontfix",
-            task_ids=[tid],
-            reason="an agent's own decision",
+        # Deciding is a person's act: the tool proposes it, and nothing is
+        # decided until the person confirms (task 6568cd4d).
+        proposed = await tools_person_acts.TOOLS["task_decide"](
+            token="", org_id="", kind="wontfix", task_ids=[tid], reason="an agent's own"
         )
-        assert refused == "task.decision_person_only", refused
+        assert proposed["status"] == "pending", proposed
         got = await tools["task_decisions"](token="", org_id="", task_id=tid)
         assert [d["reason"] for d in got["decisions"]] == ["not needed"]
         waiting = await tools["tasks_waiting_for_person"](token="", org_id="")

@@ -27,7 +27,7 @@ from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_core.models.garden_health import GardenHealthDaily
 from mycelium_core.models.note import Note
 from mycelium_core.models.precomputed_suggestion import PrecomputedSuggestion
-from mycelium_core.operations import Kind, OpCtx, executor_identity, operation
+from mycelium_core.operations import Kind, OpCtx, Target, executor_identity, operation
 from mycelium_core.operations.garden_views import (
     GardenAcceptRatioOut,
     GardenApplyIn,
@@ -739,6 +739,7 @@ def _action_out(note: Note) -> GardenReviewActionOut:
     access=HUMAN_ONLY,
     params=GardenReviewActionIn,
     result=GardenReviewActionOut,
+    targets=(Target("notes", "note_id"),),
 )
 async def review_approve(ctx: OpCtx, p: GardenReviewActionIn) -> GardenReviewActionOut:
     """Approve a generated note, pending or declined (ADR-0043, ADR-0075): it
@@ -765,6 +766,7 @@ async def review_approve(ctx: OpCtx, p: GardenReviewActionIn) -> GardenReviewAct
     access=HUMAN_ONLY,
     params=GardenReviewActionIn,
     result=GardenReviewActionOut,
+    targets=(Target("notes", "note_id"),),
 )
 async def review_reject(ctx: OpCtx, p: GardenReviewActionIn) -> GardenReviewActionOut:
     """Decline a generated note (ADR-0043, ADR-0075): it stays out of the
@@ -1144,6 +1146,7 @@ async def review_reopen(ctx: OpCtx, p: GardenReviewGuardedIn) -> GardenReviewAct
     access=HUMAN_ONLY,
     params=GardenReviewGuardedIn,
     result=GardenReviewRemoveOut,
+    targets=(Target("notes", "note_id"),),
 )
 async def review_remove(ctx: OpCtx, p: GardenReviewGuardedIn) -> GardenReviewRemoveOut:
     """Delete a declined note for good, with its text, links and search
@@ -1270,6 +1273,7 @@ async def delegation_decisions(ctx: OpCtx, p: GardenListIn) -> list[GardenDelega
     access=HUMAN_ONLY,
     params=GardenDelegatedRevertIn,
     result=GardenDelegatedDecisionOut,
+    targets=(Target("delegated_decision", "decision_id"),),
 )
 async def delegation_revert(ctx: OpCtx, p: GardenDelegatedRevertIn) -> GardenDelegatedDecisionOut:
     """Take back a decision an assistant took: the thing is pending again,
@@ -1473,6 +1477,7 @@ async def written_backlinks(ctx: OpCtx, p: GardenWrittenBacklinksIn) -> GardenWr
     access=HUMAN_ONLY,
     params=GardenReferenceChooseIn,
     result=GardenReferenceChooseOut,
+    targets=(Target("body_reference", "reference_id"),),
 )
 async def choose_reference(ctx: OpCtx, p: GardenReferenceChooseIn) -> GardenReferenceChooseOut:
     """Say which entity an ambiguous written code means (ADR-0073): its id
@@ -1564,6 +1569,7 @@ async def proposal_queue(ctx: OpCtx, p: GardenProposalQueueIn) -> GardenProposal
     access=HUMAN_ONLY,
     params=GardenProposalShownIn,
     result=GardenProposalShownOut,
+    targets=(Target("link_proposal", "proposal_ids"),),
 )
 async def proposal_shown(ctx: OpCtx, p: GardenProposalShownIn) -> GardenProposalShownOut:
     """Record that these proposals were shown to the calling person, in this
@@ -1585,6 +1591,7 @@ async def proposal_shown(ctx: OpCtx, p: GardenProposalShownIn) -> GardenProposal
     access=HUMAN_ONLY,
     params=GardenProposalAcceptIn,
     result=GardenProposalAcceptOut,
+    targets=(Target("link_proposal", "proposal_id"),),
 )
 async def proposal_accept(ctx: OpCtx, p: GardenProposalAcceptIn) -> GardenProposalAcceptOut:
     """Accept a proposed link with the kind the person chooses. A typed link
@@ -1613,6 +1620,7 @@ async def proposal_accept(ctx: OpCtx, p: GardenProposalAcceptIn) -> GardenPropos
     access=HUMAN_ONLY,
     params=GardenProposalRejectIn,
     result=GardenProposalRejectOut,
+    targets=(Target("link_proposal", "proposal_id"),),
 )
 async def proposal_reject(ctx: OpCtx, p: GardenProposalRejectIn) -> GardenProposalRejectOut:
     """Reject a proposed link. The pair is remembered and no proposer

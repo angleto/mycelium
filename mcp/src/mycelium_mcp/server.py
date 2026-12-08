@@ -31,7 +31,6 @@ from mycelium_core.embedder import embedder_available
 from mycelium_core.errors import AuthError, DomainError, ForbiddenError, NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.markdown_inline import md_link_label
-from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_core.models.agent_run import AgentRun
 from mycelium_core.models.agent_worker import AgentWorker
 from mycelium_core.models.billing import CostBasis, RateCard, UsageRecord
@@ -67,7 +66,6 @@ from mycelium_core.models.task_lease import LeaseRelease, TaskLease
 from mycelium_core.models.time_entry import TimeEntry
 from mycelium_core.models.user import User
 from mycelium_core.models.workflow import (
-    CloseEvidence,
     WorkflowDefinition,
     WorkflowState,
     WorkflowTransition,
@@ -113,7 +111,6 @@ from mycelium_core.services.economics import EconomicGrant
 from mycelium_core.services.rbac import get_role
 from mycelium_core.services.taxonomy import ClientInput
 from mycelium_core.services.time_tracking import AgentMode, ReportGroup
-from mycelium_core.services.workflow import StateEdit, StateSpec
 from mycelium_core.timewindow import resolve_tz, split_due
 from mycelium_mcp import read_budget
 from mycelium_mcp.tool_scopes import DYNAMIC_TOOL_SCOPES, TOOL_SCOPES, required_keys
@@ -200,7 +197,14 @@ _INSTRUCTIONS_BODY = (
     "PROPOSE, never impose. A suggestion a person left is a request to you: verify it "
     "against the document and the facts it touches; if it holds, accept it with "
     "'accept_suggestion_on_decision' and no comment id; if it does not, reply under it "
-    "with what you measured and leave it open."
+    "with what you measured and leave it open. "
+    "Every call made here is treated as a model's, whatever credential carries it, "
+    "even when a person asked for it: the acts reserved to a person (deciding that "
+    "tasks will not be done, resolving an escalation, approving or rejecting "
+    "generated text, editing a workflow, correcting time, erasing a note) are "
+    "PROPOSED by their tools, not done. The call answers with status pending and a "
+    "confirm_url: give the person that link, they confirm in the web app, and the "
+    "act runs then as theirs; read where it stands with 'confirmation_status'."
 )
 
 #: The registry surface (stdio / the test suite): every tool is a tool.
@@ -230,8 +234,8 @@ _PRINCIPAL: ContextVar[tuple[uuid.UUID, uuid.UUID, uuid.UUID | None] | None] = C
 
 # The bound assistant's granted scope list, published by the HTTP bearer
 # middleware alongside ``_PRINCIPAL`` (task c19f2f63, enabler B). ``None`` for a
-# bare token (every scope key, never a HUMAN_ONLY tool: see ``_scope_permits``)
-# and for the stdio path with a person's JWT (everything). Kept as a
+# bare token and for the stdio path with a person's JWT: every scope key (see
+# ``_scope_permits``). Kept as a
 # separate ContextVar (not folded into ``_PRINCIPAL``) so the many existing
 # 3-tuple readers/setters -- tests, eval_scenarios -- are untouched, and so the
 # gateway scope gate filters ~250 tools from memory with no DB round-trip.
@@ -251,7 +255,8 @@ async def _tenant(
       as ``actor_kind='mcp_token'`` with ``actor_subject_id`` = token id.
     - stdio transport (legacy): the caller passes a session JWT (a
       human's bearer used outside the SPA) plus ``org_id`` as
-      positional args; tagged ``actor_kind='human_api'``.
+      positional args; tagged ``actor_kind='human_stdio'``, a person's
+      credential carried out by a model (``services.caller``).
     """
     principal = _PRINCIPAL.get()
     if principal is not None:
@@ -259,11 +264,9 @@ async def _tenant(
         actor_kind = "mcp_token"
         actor_subject = str(token_id) if token_id is not None else None
     else:
-        # stdio has no scope gate on a direct tool call, and it opens the
-        # session as ``human_api``: it is a person's transport, and only a
-        # person's session token may open it. ``decode_token_async`` also
-        # accepts an agent token, which here would have reached every tool,
-        # person-only ones included, recorded as a person (task f34a0292).
+        # Only a person's session token opens stdio. ``decode_token_async``
+        # also accepts an agent token, which here would have reached every
+        # tool with no scope gate (task f34a0292).
         if agent_tokens_svc.is_agent_token(token):
             raise AuthError(MessageCode.AUTH_STDIO_PERSON_ONLY)
         claims = await decode_token_async(token)
@@ -276,7 +279,12 @@ async def _tenant(
             org = uuid.UUID(token_org)
         else:
             org = uuid.UUID(org_id)
-        actor_kind = "human_api"
+        # The token is the person's, the calls are a model's: an MCP client
+        # chooses every one, and nothing on this transport shows the person
+        # chose it. Opened as ``human_api`` with no subject, the session was
+        # a person to every guard, and a model decided, revoked and closed
+        # unchecked as the person (task 6568cd4d).
+        actor_kind = "human_stdio"
         actor_subject = None
     async with tenant_session(
         str(org),
@@ -362,18 +370,13 @@ def _scope_permits(tool_name: str, arguments: dict[str, Any] | None = None) -> b
     enabler B). Pure/in-memory: reads the scope list published into
     ``_PRINCIPAL_SCOPE`` by the HTTP bearer middleware.
 
-    - ``_PRINCIPAL_SCOPE`` is None and ``_PRINCIPAL`` is None -> the stdio
-      transport with a person's JWT: everything allowed.
-    - ``_PRINCIPAL_SCOPE`` is None and ``_PRINCIPAL`` is set -> an HTTP agent
-      token with no assistant bound (what ``mycelium auth login`` stores): every
-      scope key, but never a ``HUMAN_ONLY`` tool. The file it lives in is
-      readable by every agent session on the machine, so it is not a person
-      whoever minted it (task f34a0292).
+    - ``_PRINCIPAL_SCOPE`` is None -> every scope key: an HTTP agent token
+      with no assistant bound (what ``mycelium auth login`` stores), or the
+      stdio transport with a person's JWT. Neither does an act reserved to a
+      person: its tool only proposes it, for the person to confirm in the app
+      (``tools_person_acts``, ``person:propose``).
     - the tool maps to ``None`` in ``TOOL_SCOPES`` -> META (whoami/help/ping):
       always allowed so an agent can bootstrap and discover its own scope.
-    - the tool maps to ``HUMAN_ONLY`` -> denied, and NOT because the scope is
-      too small: no scope reaches it. It leaves discovery with the same
-      call, since the listing surfaces filter through here.
     - the tool is absent from both maps -> FAIL-CLOSED, denied (a drift-guard
       test keeps them jointly total so this never bites a real tool).
     - otherwise the granted list must contain the tool's required key, or
@@ -389,8 +392,6 @@ def _scope_permits(tool_name: str, arguments: dict[str, Any] | None = None) -> b
       closed. Static tools ignore ``arguments`` entirely."""
     scope = _PRINCIPAL_SCOPE.get()
     if scope is None:
-        if _PRINCIPAL.get() is not None and TOOL_SCOPES.get(tool_name) is HUMAN_ONLY:
-            return False  # an agent credential is never a person
         return True
     dyn = DYNAMIC_TOOL_SCOPES.get(tool_name)
     if dyn is not None:
@@ -401,18 +402,6 @@ def _scope_permits(tool_name: str, arguments: dict[str, Any] | None = None) -> b
         return req_dyn is not None and req_dyn in scope
     if tool_name not in TOOL_SCOPES:
         return False  # UNMAPPED, and not dynamic either: fail closed
-    if TOOL_SCOPES[tool_name] is HUMAN_ONLY:
-        # No scope reaches it. Checked against TOOL_SCOPES and not against
-        # ``required_keys``, which answers None for this AND for META: the
-        # two are the same answer to "which keys satisfy it" and opposite
-        # answers to "may this caller call it".
-        #
-        # Consequence, deliberate and visible: the tool leaves DISCOVERY
-        # too, because ``search_tools`` and ``describe_tools`` filter with
-        # this same function. A scoped assistant stops seeing it in the
-        # catalogue, which is the right way round -- never advertise a
-        # capability that will be refused.
-        return False
     req = required_keys(tool_name)
     if req is None:
         return True  # META
@@ -3059,30 +3048,10 @@ async def reopen_annotation(
         return {"id": annotation_id, "version": v, "status": "open"}
 
 
-@mcp.tool()
-async def accept_suggestion(
-    token: str, org_id: str, annotation_id: str, expected_version: int
-) -> dict[str, Any]:
-    """Accept a suggestion: splice the proposed text into the document
-    body and mark it accepted. Errors with a stale signal (and changes
-    nothing) if the target text has moved or gone."""
-    async with _tenant(token, org_id) as (s, org, user):
-        by, _tok = await _resolve_agent_context(s, org)
-        v = await annotations_svc.accept_suggestion(
-            s,
-            org_id=org,
-            actor_id=user,
-            annotation_id=uuid.UUID(annotation_id),
-            expected_version=expected_version,
-            resolved_by_identity_id=by,
-            # Accepting rewrites the target note/task body, so the service
-            # requires write on that family too, not just comments:write
-            # (task c19f2f63, enabler B). None for a full-access caller.
-            granted_scopes=_PRINCIPAL_SCOPE.get(),
-        )
-        return {"id": annotation_id, "version": v, "status": "accepted"}
-
-
+# Accepting or rejecting a suggestion on its own judgement is a person's act:
+# over MCP ``accept_suggestion`` and ``reject_suggestion`` only propose it
+# (``tools_person_acts``). What an agent does here is carry out a person's
+# decision to accept, which the service verifies.
 @mcp.tool()
 async def accept_suggestion_on_decision(
     token: str,
@@ -3125,24 +3094,6 @@ async def accept_suggestion_on_decision(
             "status": "accepted",
             "decision_comment_id": decision_comment_id,
         }
-
-
-@mcp.tool()
-async def reject_suggestion(
-    token: str, org_id: str, annotation_id: str, expected_version: int
-) -> dict[str, Any]:
-    """Reject a pending suggestion; the document body is untouched."""
-    async with _tenant(token, org_id) as (s, org, user):
-        by, _tok = await _resolve_agent_context(s, org)
-        v = await annotations_svc.reject_suggestion(
-            s,
-            org_id=org,
-            actor_id=user,
-            annotation_id=uuid.UUID(annotation_id),
-            expected_version=expected_version,
-            resolved_by_identity_id=by,
-        )
-        return {"id": annotation_id, "version": v, "status": "rejected"}
 
 
 # --- task dependencies: remove + list (FR-3) ---
@@ -4446,51 +4397,10 @@ async def stop_timer(
         )
 
 
-@mcp.tool()
-async def pause_timer(
-    token: str,
-    org_id: str,
-    task_id: str | None = None,
-) -> dict[str, Any]:
-    """Pause a person's running timer without finalizing it: the one for
-    ``task_id`` if given, else the serial timer. Banks the elapsed so
-    far and freezes it; the entry stays open and can be resumed. No-op
-    if already paused; NO_RUNNING_TIMER if nothing is open. Reserved to a
-    person: an agent stops its timer and starts it again."""
-    async with _tenant(token, org_id) as (s, org, user):
-        e = await time_svc.pause_timer(
-            s,
-            org_id=org,
-            actor_id=user,
-            task_id=uuid.UUID(task_id) if task_id else None,
-        )
-        return await _time_entry_one(
-            s, e, grant=await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
-        )
-
-
-@mcp.tool()
-async def resume_timer(
-    token: str,
-    org_id: str,
-    task_id: str | None = None,
-) -> dict[str, Any]:
-    """Resume a person's paused timer: the one for ``task_id`` if given,
-    else the serial timer. The elapsed ticks again from the banked total.
-    No-op if already running; NO_RUNNING_TIMER if there is no open
-    (paused) entry. Reserved to a person."""
-    async with _tenant(token, org_id) as (s, org, user):
-        e = await time_svc.resume_timer(
-            s,
-            org_id=org,
-            actor_id=user,
-            task_id=uuid.UUID(task_id) if task_id else None,
-        )
-        return await _time_entry_one(
-            s, e, grant=await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
-        )
-
-
+# Pausing and resuming a timer, and correcting or deleting an entry, are a
+# person's (``time_tracking._person_only``): over MCP their tools only propose
+# them for the person to confirm (``tools_person_acts``). An agent stops its
+# own timer and starts it again.
 @mcp.tool()
 async def add_time_entry(
     token: str,
@@ -4612,66 +4522,6 @@ async def list_running_timers(
         return await _time_entries_many(
             s, rows, grant=await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
         )
-
-
-@mcp.tool()
-async def update_time_entry(
-    token: str,
-    org_id: str,
-    entry_id: str,
-    expected_version: int,
-    memo: str | None = None,
-    billable: bool | None = None,
-    task_id: str | None = None,
-    note_id: str | None = None,
-    clear_note_id: bool = False,
-    started_at: str | None = None,
-    ended_at: str | None = None,
-) -> dict[str, Any]:
-    """Correct a time entry (reserved to a person). Reassign with ``task_id`` (transitively
-    changes project/client). Fix interval with ``started_at``/
-    ``ended_at`` (ISO-8601; duration recomputed). Omit ``ended_at`` to
-    keep; pass to set/clear. Proposal-A work-note: ``note_id`` to set
-    (note must share the entry's task) or ``clear_note_id=True`` to
-    unlink; omit both to preserve."""
-    values: dict[str, Any] = {}
-    if memo is not None:
-        values["memo"] = memo
-    if billable is not None:
-        values["billable"] = billable
-    if task_id is not None:
-        values["task_id"] = uuid.UUID(task_id)
-    if clear_note_id:
-        values["note_id"] = None
-    elif note_id is not None:
-        values["note_id"] = uuid.UUID(note_id)
-    if started_at is not None:
-        values["started_at"] = dt.datetime.fromisoformat(started_at)
-    if ended_at is not None:
-        values["ended_at"] = dt.datetime.fromisoformat(ended_at)
-    async with _tenant(token, org_id) as (s, org, user):
-        version = await time_svc.update_entry(
-            s,
-            org_id=org,
-            actor_id=user,
-            entry_id=uuid.UUID(entry_id),
-            expected_version=expected_version,
-            values=values,
-        )
-        return {"entry_id": entry_id, "version": version}
-
-
-@mcp.tool()
-async def delete_time_entry(token: str, org_id: str, entry_id: str) -> dict[str, Any]:
-    """Delete a time entry (reserved to a person)."""
-    async with _tenant(token, org_id) as (s, org, user):
-        await time_svc.delete_entry(
-            s,
-            org_id=org,
-            actor_id=user,
-            entry_id=uuid.UUID(entry_id),
-        )
-        return {"entry_id": entry_id, "deleted": True}
 
 
 @mcp.tool()
@@ -5794,7 +5644,7 @@ async def kg_extract(token: str, org_id: str, note_id: str) -> dict[str, Any]:
     """Extract a TEMPORAL KNOWLEDGE GRAPH (typed entities + relation facts)
     from a note's body using the org's metered LLM (ADR-0044). Entities are
     resolved/deduped; facts are born PROPOSED and take effect only once a
-    person approves them (kg_review_pending / kg_review_approve, ADR-0071),
+    person approves them in the app (kg_review_pending lists them, ADR-0071),
     with bi-temporal validity (valid_from/valid_to), idempotent per triple.
     Only entities a fact uses are created. Returns the entity/fact counts +
     the edge ids."""
@@ -7273,26 +7123,10 @@ async def restore_note(
         return {"note_id": note_id, "version": version}
 
 
-@mcp.tool()
-async def gdpr_erase_note(token: str, org_id: str, note_id: str) -> dict[str, Any]:
-    """GDPR hard-erasure of a note: cascades to its memory blobs (by note
-    provenance) and conversation turns, then deletes the note. Returns
-    the count of memory blobs removed and the S3 ``audio_ref`` (if any)
-    for the caller/worker to delete out-of-band. Distinct from
-    ``delete_note`` (recoverable soft-delete) and from ``memory_erase``
-    (memory-only). Member role."""
-    async with _tenant(token, org_id) as (s, org, user):
-        res = await notes_svc.gdpr_erase_note(
-            s,
-            org_id=org,
-            actor_id=user,
-            note_id=uuid.UUID(note_id),
-        )
-        return {
-            "note_id": note_id,
-            "memory_blobs_deleted": res.memory_blobs_deleted,
-            "audio_ref": res.audio_ref,
-        }
+# The GDPR erasure of a note is a person's act: nothing undoes it, and it acts
+# on the person's right over their data. Over MCP ``gdpr_erase_note`` only
+# proposes it (``tools_person_acts``); it runs when the person confirms it.
+# Until 2026-12-08 the tool erased, over stdio as the person (task 6568cd4d).
 
 
 @mcp.tool()
@@ -9536,33 +9370,6 @@ def _workflow(w: WorkflowDefinition) -> dict[str, Any]:
     }
 
 
-def _closes_work_arg(st: dict[str, Any]) -> bool | None:
-    """``closes_work`` from a state dict: absent or null means "not stated",
-    which the service resolves (``workflow._closes_work``)."""
-    raw = st.get("closes_work")
-    return None if raw is None else bool(raw)
-
-
-def _close_evidence_arg(st: dict[str, Any]) -> CloseEvidence | None:
-    """``close_evidence`` from a state dict: absent or null means "not
-    stated", which the service resolves (``workflow._close_evidence``). An
-    unknown value is refused, never read as ``check``."""
-    raw = st.get("close_evidence")
-    if raw is None:
-        return None
-    try:
-        return CloseEvidence(str(raw))
-    except ValueError:
-        raise DomainError(MessageCode.WORKFLOW_INVALID) from None
-
-
-def _checks_work_arg(st: dict[str, Any]) -> bool | None:
-    """``checks_work`` from a state dict: absent or null means "not stated",
-    which the service resolves (``workflow._checks_work``)."""
-    raw = st.get("checks_work")
-    return None if raw is None else bool(raw)
-
-
 def _state(st: WorkflowState) -> dict[str, Any]:
     return {
         "id": str(st.id),
@@ -9696,158 +9503,9 @@ async def workflow_transitions(token: str, org_id: str, workflow_id: str) -> lis
         return [_transition(tr) for tr in rows]
 
 
-@mcp.tool()
-async def create_workflow(
-    token: str,
-    org_id: str,
-    name: str,
-    states: list[dict[str, Any]],
-    transitions: list[list[str]],
-    description: str | None = None,
-) -> dict[str, Any]:
-    """Create a workflow. ``states`` items: {name, ord?, is_initial?,
-    is_terminal?, closes_work?, checks_work?, close_evidence?, is_hidden?,
-    description?}
-    (exactly one initial). ``transitions``: [from, to] name pairs.
-
-    ``closes_work`` marks the state that declares the work done: an agent
-    enters it only after a check by another worker. Omitted, it follows
-    ``is_terminal``; set it false on a terminal state that ends the work
-    without claiming it was done (``wontfix``, ``duplicated``).
-
-    ``checks_work`` marks a checking station: only a handoff into such a
-    state counts as work passed on for a check. Omitted, a state is not
-    one. A terminal or closing state cannot be one.
-
-    ``close_evidence`` is what an agent names, beyond the check, to enter a
-    closing state: ``duplicate_of`` (the task this one duplicates) or
-    ``person_decision`` (a comment in which a person decided the work will
-    not be done). Omitted, ``check``: nothing more.
-
-    Write the descriptions. A state name is a label, not a contract: only
-    the workflow's own description says what `verify` is for, who moves a
-    task into it, and what has to be true before it leaves. An agent given
-    the names alone guesses, and a guess about a terminal state is not
-    recoverable by the agent that made it."""
-    async with _tenant(token, org_id) as (s, org, user):
-        w = await workflow_svc.create_workflow(
-            s,
-            org_id=org,
-            actor_id=user,
-            name=name,
-            description=description,
-            states=[
-                StateSpec(
-                    name=st["name"],
-                    ord=int(st.get("ord", 0)),
-                    is_initial=bool(st.get("is_initial", False)),
-                    is_terminal=bool(st.get("is_terminal", False)),
-                    closes_work=_closes_work_arg(st),
-                    checks_work=_checks_work_arg(st),
-                    close_evidence=_close_evidence_arg(st),
-                    is_hidden=bool(st.get("is_hidden", False)),
-                    description=st.get("description"),
-                )
-                for st in states
-            ],
-            transitions=[(t[0], t[1]) for t in transitions],
-        )
-        return _workflow(w)
-
-
-@mcp.tool()
-async def update_workflow(
-    token: str,
-    org_id: str,
-    workflow_id: str,
-    name: str,
-    states: list[dict[str, Any]],
-    transitions: list[list[str]],
-    description: str | None = None,
-) -> dict[str, Any]:
-    """Rename + reconcile a workflow's states (match by ``id``; new
-    ones omit it; dropped only if unused) and replace transitions.
-
-    This is a REPLACE, including the descriptions: a state dict without a
-    ``description`` clears the one it had, exactly as it clears an ``ord``
-    it does not send. Read the states first and send them back whole.
-    ``closes_work``, ``checks_work`` and ``close_evidence`` are the
-    exception: omitted, an existing state keeps them."""
-    async with _tenant(token, org_id) as (s, org, user):
-        await workflow_svc.update_workflow(
-            s,
-            org_id=org,
-            actor_id=user,
-            workflow_id=uuid.UUID(workflow_id),
-            name=name,
-            description=description,
-            states=[
-                StateEdit(
-                    id=uuid.UUID(st["id"]) if st.get("id") else None,
-                    name=st["name"],
-                    ord=int(st.get("ord", 0)),
-                    is_initial=bool(st.get("is_initial", False)),
-                    is_terminal=bool(st.get("is_terminal", False)),
-                    closes_work=_closes_work_arg(st),
-                    checks_work=_checks_work_arg(st),
-                    close_evidence=_close_evidence_arg(st),
-                    is_hidden=bool(st.get("is_hidden", False)),
-                    description=st.get("description"),
-                )
-                for st in states
-            ],
-            transitions=[(t[0], t[1]) for t in transitions],
-        )
-        return {"workflow_id": workflow_id, "updated": True}
-
-
-@mcp.tool()
-async def delete_workflow(token: str, org_id: str, workflow_id: str) -> dict[str, Any]:
-    """Delete a workflow (refused for the default or if its states
-    still hold tasks)."""
-    async with _tenant(token, org_id) as (s, org, user):
-        await workflow_svc.delete_workflow(
-            s,
-            org_id=org,
-            actor_id=user,
-            workflow_id=uuid.UUID(workflow_id),
-        )
-        return {"workflow_id": workflow_id, "deleted": True}
-
-
-@mcp.tool()
-async def set_default_workflow(token: str, org_id: str, workflow_id: str) -> dict[str, Any]:
-    """Promote a workflow to the org default (keeps exactly one)."""
-    async with _tenant(token, org_id) as (s, org, user):
-        await workflow_svc.set_default_workflow(
-            s,
-            org_id=org,
-            actor_id=user,
-            workflow_id=uuid.UUID(workflow_id),
-        )
-        return {"workflow_id": workflow_id, "is_default": True}
-
-
-@mcp.tool()
-async def set_project_workflow(
-    token: str,
-    org_id: str,
-    project_tag_id: str,
-    expected_version: int,
-    workflow_id: str | None = None,
-) -> dict[str, Any]:
-    """Set (or clear, with ``workflow_id=None``) a project's workflow
-    override. None falls back to the org default."""
-    async with _tenant(token, org_id) as (s, org, user):
-        version = await workflow_svc.set_project_workflow(
-            s,
-            org_id=org,
-            actor_id=user,
-            project_tag_id=uuid.UUID(project_tag_id),
-            workflow_id=uuid.UUID(workflow_id) if workflow_id else None,
-            expected_version=expected_version,
-        )
-        return {"project_tag_id": project_tag_id, "version": version}
+# Writing a workflow is a person's act (``workflow._require_not_a_model``): it
+# decides where an agent's work needs another worker's check. Over MCP the
+# writers only propose it, for the person to confirm (``tools_person_acts``).
 
 
 # ---------------------------------------------------------------------------
@@ -10683,6 +10341,7 @@ from mycelium_mcp import (  # noqa: E402,F401
     tools_kg,
     tools_notes,
     tools_notifications,
+    tools_person_acts,
     tools_sessions,
     tools_tasks,
 )

@@ -85,6 +85,8 @@ def _takes_from_leases() -> str:
 REST_AGENT = {"actor_kind": "human_api", "actor_subject_id": str(uuid.uuid4())}
 PERSON = {"actor_kind": "human_api"}
 TELEGRAM = {"actor_kind": "human_telegram"}
+# The MCP stdio transport: a model holding the person's session token (task 6568cd4d).
+STDIO = {"actor_kind": "human_stdio"}
 # An agent sending work back from the station names why (docs/adr/0103).
 SENT_BACK = CheckReport(cause=FailureCause.implementation)
 
@@ -277,6 +279,7 @@ async def _org() -> _Org:
         ("agent_run", uuid.uuid4(), caller_svc.CallerClass.agent),
         ("issuer_api_key", uuid.uuid4(), caller_svc.CallerClass.agent),
         ("human_telegram", None, caller_svc.CallerClass.mediated),
+        ("human_stdio", None, caller_svc.CallerClass.mediated),
         ("system", None, caller_svc.CallerClass.system),
         ("human_direct", None, caller_svc.CallerClass.system),
         ("human_direct", uuid.uuid4(), caller_svc.CallerClass.agent),
@@ -731,13 +734,19 @@ async def test_ending_the_work_without_doing_it_needs_no_check(_embedder: None) 
     await o.move(AGENT, task_id, "dropped", w)
 
 
-async def test_a_telegram_turn_does_not_close_work(_embedder: None) -> None:
+@pytest.mark.parametrize("who", [TELEGRAM, STDIO], ids=["telegram", "stdio"])
+async def test_a_model_carrying_a_persons_words_does_not_close_work(
+    _embedder: None, who: dict[str, str]
+) -> None:
+    """A Telegram turn and an MCP stdio session hold the person's identity
+    and no credential of their own (task 6568cd4d): the close is a model's,
+    and needs the lease a model can only take under a worker."""
     o = await _org()
     task_id = await o.task()
     await o.move(PERSON, task_id, "working")
     await o.move(PERSON, task_id, "checking")
     with pytest.raises(ConflictError) as exc:
-        await o.move(TELEGRAM, task_id, "closed")
+        await o.move(who, task_id, "closed")
     assert exc.value.params == {"missing": "lease"}
 
 
@@ -891,6 +900,7 @@ async def test_the_guard_itself_refuses_a_lease_held_by_another_worker(_embedder
         (AGENT, "agent"),
         (PERSON, "human"),
         (TELEGRAM, "human"),
+        (STDIO, "human"),
         ({"actor_kind": "system"}, "system"),
     ],
 )
@@ -937,7 +947,9 @@ async def test_the_digest_marks_a_move_by_an_agent_token_over_rest_as_an_agent_s
 # ----- the workflow is the person's -------------------------------------------
 
 
-@pytest.mark.parametrize("who", [AGENT, REST_AGENT, TELEGRAM], ids=["mcp", "rest", "telegram"])
+@pytest.mark.parametrize(
+    "who", [AGENT, REST_AGENT, TELEGRAM, STDIO], ids=["mcp", "rest", "telegram", "stdio"]
+)
 async def test_a_model_cannot_rewrite_the_workflow_that_guards_it(
     _embedder: None, who: dict[str, str]
 ) -> None:
@@ -1021,11 +1033,17 @@ async def test_a_model_cannot_rewrite_the_workflow_that_guards_it(
         await writes["update"](s)
 
 
-def test_no_tool_lets_a_scoped_credential_write_a_workflow() -> None:
-    from mycelium_core.mcp_scopes import HUMAN_ONLY, VALID_SCOPE_KEYS
+async def test_no_tool_writes_a_workflow() -> None:
+    """Writing a workflow is a person's act and no MCP caller is known to be
+    the person (task 6568cd4d): the writers only propose, for the person to
+    confirm, on every transport."""
+    from mycelium_core.mcp_scopes import VALID_SCOPE_KEYS
+    from mycelium_mcp import server as mcp_server
+    from mycelium_mcp.op_tools import PROPOSE_NOTE
     from mycelium_mcp.tool_scopes import TOOL_SCOPES
 
     assert "workflows:write" not in VALID_SCOPE_KEYS
+    listed = {t.name: t for t in await mcp_server.mcp.list_tools()}
     for tool in (
         "create_workflow",
         "update_workflow",
@@ -1033,7 +1051,8 @@ def test_no_tool_lets_a_scoped_credential_write_a_workflow() -> None:
         "set_default_workflow",
         "set_project_workflow",
     ):
-        assert TOOL_SCOPES[tool] is HUMAN_ONLY, tool
+        assert TOOL_SCOPES[tool] == "person:propose", tool
+        assert (listed[tool].description or "").startswith(PROPOSE_NOTE), tool
 
 
 async def test_a_pull_into_a_working_state_is_not_work_handed_over_for_a_check(
@@ -1290,68 +1309,6 @@ async def test_another_member_s_worker_is_not_found(_embedder: None) -> None:
     await o.move(PERSON, task_id, "working")
     with pytest.raises(NotFoundError):
         await o.take(PERSON, task_id, theirs)
-
-
-async def test_the_mcp_workflow_tools_carry_the_checking_station(_embedder: None) -> None:
-    """``create_workflow`` and ``update_workflow`` over MCP pass the flag to
-    the service, and an update that leaves it out keeps it. Writing a
-    workflow is a person's act, so the path is stdio, with a person's
-    session token: the HTTP gateway refuses both tools to an assistant."""
-    from mycelium_mcp import server as mcp_server
-
-    async with admin_session() as s:
-        r = await signup(
-            s,
-            email=f"{uuid.uuid4().hex[:10]}@example.test",
-            password="pw-strong-123",
-            org_name="MCPWF",
-        )
-    assert r.token is not None
-    token, org = r.token, str(r.org_id)
-    states: list[dict[str, object]] = [
-        {"name": "open", "ord": 0, "is_initial": True},
-        {"name": "review", "ord": 1, "checks_work": True},
-        {"name": "shut", "ord": 2, "is_terminal": True},
-    ]
-    transitions = [["open", "review"], ["review", "shut"]]
-
-    async def flags(wf_id: str) -> dict[str, bool]:
-        rows = await mcp_server.workflow_states(token=token, org_id=org, workflow_id=wf_id)
-        return {st["name"]: st["checks_work"] for st in rows}
-
-    made = await mcp_server.create_workflow(
-        token=token, org_id=org, name="stations", states=states, transitions=transitions
-    )
-    wf_id = str(made["id"])
-    assert await flags(wf_id) == {"open": False, "review": True, "shut": False}
-    ids = {
-        st["name"]: st["id"]
-        for st in await mcp_server.workflow_states(token=token, org_id=org, workflow_id=wf_id)
-    }
-    edited = [
-        {**{k: v for k, v in st.items() if k != "checks_work"}, "id": ids[str(st["name"])]}
-        for st in states
-    ]
-    await mcp_server.update_workflow(
-        token=token,
-        org_id=org,
-        workflow_id=wf_id,
-        name="stations",
-        states=edited,
-        transitions=transitions,
-    )
-    assert await flags(wf_id) == {"open": False, "review": True, "shut": False}
-    edited[0]["checks_work"] = True
-    edited[1]["checks_work"] = False
-    await mcp_server.update_workflow(
-        token=token,
-        org_id=org,
-        workflow_id=wf_id,
-        name="stations",
-        states=edited,
-        transitions=transitions,
-    )
-    assert await flags(wf_id) == {"open": True, "review": False, "shut": False}
 
 
 # ----- the round, the verifier and what a close names (docs/adr/0102) -------
@@ -1728,7 +1685,7 @@ async def test_a_model_takes_only_under_a_worker(_embedder: None) -> None:
     o = await _org()
     task_id = await o.task()
     await o.move(PERSON, task_id, "working")
-    for who in (AGENT, REST_AGENT, TELEGRAM):
+    for who in (AGENT, REST_AGENT, TELEGRAM, STDIO):
         with pytest.raises(ForbiddenError) as exc:
             await o.take(who, task_id, None)  # type: ignore[arg-type]
         assert exc.value.code == MessageCode.LEASE_NEEDS_WORKER
