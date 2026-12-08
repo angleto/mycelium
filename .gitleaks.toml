@@ -39,6 +39,28 @@ regexes = [
 ]
 
 [[allowlists]]
+# Inspected on 2026-12-08 (task fcdd05c4): the 16-byte `auth` value of a fake
+# browser push subscription, which a test needs to register a device. It
+# authenticates nothing on any server: the first is the example of the
+# web-push libraries, the second the bytes 0..15. Committed on the
+# notification-destination branches, so the scan over every ref reported them
+# and turned the secret scan red for every commit. A fixture of a different
+# value is reported again, as with the passwords above.
+description = "Web Push subscription auth values of test fixtures"
+condition = "AND"
+paths = [
+  '''(^|/)tests?/''',
+  '''(^|/)e2e/''',
+  '''(^|/)test_[^/]*\.py$''',
+  '''\.spec\.ts$''',
+]
+regexTarget = "secret"
+regexes = [
+  '''^tBHItJI5svbpez7KI4CCXg$''',
+  '''^AAECAwQFBgcICQoLDA0ODw$''',
+]
+
+[[allowlists]]
 description = "localStorage key name for the recents list, not a secret"
 condition = "AND"
 paths = ['''^web/src/lib/recents\.ts$''']
