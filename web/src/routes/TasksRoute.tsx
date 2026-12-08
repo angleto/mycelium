@@ -428,47 +428,66 @@ export function TasksRoute() {
   // are on their own page now (``SessionsSummary`` links to it). Refreshed on the same triggers as the task list: every
   // mutation this view makes that moves a state also ends a lease, and a
   // badge that outlives the hold it describes is worse than none.
+  // Like ``loadTasks``, it says its own failure rather than rejecting: it
+  // is started without being awaited.
   const loadPossession = useCallback(async () => {
     const h = workspaceHeader()
-    const [ls, ho] = await Promise.all([
-      api.GET('/tasks/leases', { params: { header: h, query: { limit: LEASE_PAGE } } }),
-      api.GET('/tasks/leases/last-handoff', {
-        params: { header: h, query: { limit: LEASE_PAGE } },
-      }),
-    ])
+    let ls, ho
+    try {
+      ;[ls, ho] = await Promise.all([
+        api.GET('/tasks/leases', { params: { header: h, query: { limit: LEASE_PAGE } } }),
+        api.GET('/tasks/leases/last-handoff', {
+          params: { header: h, query: { limit: LEASE_PAGE } },
+        }),
+      ])
+    } catch {
+      setErr(t('taskMove.listRereadFailed'))
+      return
+    }
     if (ls.data) {
       setLeases(ls.data)
       setLeasesCapped(ls.data.length >= LEASE_PAGE)
     }
     if (ho.data) setHandedOff(ho.data)
-  }, [])
+  }, [t])
 
   // Whether a hold still stands depends on the clock as much as on the
   // row, so the hook owns the clock and moves it at the next deadline
   // rather than on a poll.
   const possessions = usePossessions(leases, handedOff)
 
+  // The reread after every write of this view, a move's included: it says
+  // its own failure above the list rather than rejecting, so neither a
+  // move's settle, nor the selection's loop, nor the change watch leaks a
+  // rejection when the network drops.
   const loadTasks = useCallback(async () => {
     setErr(null)
     void loadPossession()
-    const { data, error } = await api.GET('/tasks', {
-      params: {
-        header: workspaceHeader(),
-        // include_checklist=true so the free-text filter in
-        // lib/taskFilter can match item text (e.g. "pane") on a
-        // task whose title is just "Shopping list".
-        query: {
-          ...(filter ? { tag_id: filter } : {}),
-          include_checklist: true,
+    let got
+    try {
+      got = await api.GET('/tasks', {
+        params: {
+          header: workspaceHeader(),
+          // include_checklist=true so the free-text filter in
+          // lib/taskFilter can match item text (e.g. "pane") on a
+          // task whose title is just "Shopping list".
+          query: {
+            ...(filter ? { tag_id: filter } : {}),
+            include_checklist: true,
+          },
         },
-      },
-    })
+      })
+    } catch {
+      setErr(t('taskMove.listRereadFailed'))
+      return
+    }
+    const { data, error } = got
     if (error || !data) {
       setErr(errMessage(error))
       return
     }
     setTasks(data)
-  }, [filter, loadPossession])
+  }, [filter, loadPossession, t])
 
   // Where each task may go, in its own workflow, and the moves of the rows
   // and of the board: a refusal is shown at the task it is about.
@@ -670,8 +689,11 @@ export function TasksRoute() {
       setSel(new Set())
       setBulkState('')
       setBulkCloseReason('')
-      await loadTasks()
-      setBulkMsg(t('tasks.bulkResult', { applied: picked.length, skipped: 0 }))
+      try {
+        await loadTasks()
+      } finally {
+        setBulkMsg(t('tasks.bulkResult', { applied: picked.length, skipped: 0 }))
+      }
       return
     }
     let applied = 0
@@ -679,26 +701,31 @@ export function TasksRoute() {
     const kept = new Set<string>()
     // Each move ends in words whatever happens to its request, so a request
     // that never answers is one refused task and the loop goes on to the next.
-    for (const tk of picked) {
-      const outcome = await sendMove(async () => {
-        const { error, response } = await api.POST('/tasks/{task_id}/state', {
-          params: { header: workspaceHeader(), path: { task_id: tk.id } },
-          body: { expected_version: tk.version, state_id: target.id },
+    // The result line is written in ``finally``: whatever the reread does,
+    // the person reads what the loop did.
+    try {
+      for (const tk of picked) {
+        const outcome = await sendMove(async () => {
+          const { error, response } = await api.POST('/tasks/{task_id}/state', {
+            params: { header: workspaceHeader(), path: { task_id: tk.id } },
+            body: { expected_version: tk.version, state_id: target.id },
+          })
+          return { error, status: response.status }
         })
-        return { error, status: response.status }
-      })
-      if (!outcome.ok) {
-        kept.add(tk.id)
-        refused.push(t('taskMove.bulkRefused', { title: tk.title, reason: outcome.refusal }))
-      } else applied += 1
+        if (!outcome.ok) {
+          kept.add(tk.id)
+          refused.push(t('taskMove.bulkRefused', { title: tk.title, reason: outcome.refusal }))
+        } else applied += 1
+      }
+      // What was refused stays selected, beside its reason.
+      setSel(kept)
+      setBulkState('')
+      setBulkCloseReason('')
+      setBulkRefusals(refused)
+      await loadTasks()
+    } finally {
+      setBulkMsg(t('tasks.bulkResult', { applied, skipped: refused.length }))
     }
-    // What was refused stays selected, beside its reason.
-    setSel(kept)
-    setBulkState('')
-    setBulkCloseReason('')
-    setBulkRefusals(refused)
-    await loadTasks()
-    setBulkMsg(t('tasks.bulkResult', { applied, skipped: refused.length }))
   }
 
   // Bulk tagging is FREE-FORM only (docs/adr/0050). A client or a
@@ -715,7 +742,7 @@ export function TasksRoute() {
     let applied = 0
     let skipped = 0
     for (const tk of tasks.filter((x) => sel.has(x.id))) {
-      const { error } = add
+      const { response } = add
         ? await api.POST('/tasks/{task_id}/tags', {
             params: { header: workspaceHeader(), path: { task_id: tk.id } },
             body: { tag_id: tag.id },
@@ -726,7 +753,7 @@ export function TasksRoute() {
               path: { task_id: tk.id, tag_id: tag.id },
             },
           })
-      if (error) skipped += 1
+      if (!response.ok) skipped += 1
       else applied += 1
     }
     setSel(new Set())
@@ -760,11 +787,11 @@ export function TasksRoute() {
     setErr(null)
     let done = 0
     for (const tk of picked) {
-      const { error } = await api.POST('/tasks/{task_id}/delete', {
+      const { response } = await api.POST('/tasks/{task_id}/delete', {
         params: { header: workspaceHeader(), path: { task_id: tk.id } },
         body: { expected_version: tk.version },
       })
-      if (!error) done += 1
+      if (response.ok) done += 1
     }
     setSel(new Set())
     await loadTasks()
@@ -810,11 +837,11 @@ export function TasksRoute() {
       } else {
         body.assignee_handle = rawValue
       }
-      const { error } = await api.PATCH('/tasks/{task_id}', {
+      const { error, response } = await api.PATCH('/tasks/{task_id}', {
         params: { header: workspaceHeader(), path: { task_id: tk.id } },
         body: body as components['schemas']['TaskPatchIn'],
       })
-      if (error) {
+      if (!response.ok) {
         skipped += 1
         // Keep WHY. Bulk assign is the one surface that submits a
         // free-text handle rather than a picked one, so it is where the
@@ -859,11 +886,11 @@ export function TasksRoute() {
     setErr(null)
     let done = 0
     for (const tk of picked) {
-      const { error } = await api.POST('/tasks/{task_id}/archive', {
+      const { response } = await api.POST('/tasks/{task_id}/archive', {
         params: { header: workspaceHeader(), path: { task_id: tk.id } },
         body: { expected_version: tk.version },
       })
-      if (!error) done += 1
+      if (response.ok) done += 1
     }
     setSel(new Set())
     await loadTasks()

@@ -75,7 +75,7 @@ const ORIGINAL = {
   tags: [],
 }
 
-let refusal: { status: number; body: Record<string, unknown> } | null = null
+let refusal: { status: number; body: unknown } | null = null
 // The request never answers: the fetch rejects, as it does with the network
 // down, and openapi-fetch rethrows.
 let unreachable = false
@@ -382,6 +382,32 @@ describe('TaskStateControl', () => {
       'La mossa non ha raggiunto il server, o la sua risposta non è tornata: il task mostra lo stato in cui è.',
     )
     expect(onMoved).toHaveBeenCalledWith('t-1')
+  })
+
+  // A refusal the server did not word (an empty 502 from a proxy) is a
+  // refusal named by its status, not a success and not a generic line.
+  // Observed failing against dd00843c (second verification of task
+  // 774fed68): the select said nothing, the move having been taken for done.
+  it('names an unworded refusal by its status', async () => {
+    refusal = { status: 502, body: '' }
+    await render({ id: 't-1', version: 3, state_id: S.todo.id, state: 'todo' })
+    await choose(S.doing.id)
+    expect(select().value).toBe(S.todo.id)
+    expect(host.querySelector('[aria-live="polite"]')!.textContent).toBe(
+      i18n.t('taskMove.refusedStatus', { status: 502 }),
+    )
+  })
+
+  // The reread is part of settling the move: one that throws is said beside
+  // the control on its own line, the move's outcome being known. Observed
+  // failing against dd00843c: the rejection escaped the controller.
+  it('says beside the control that the task could not be read again', async () => {
+    const onMoved = vi.fn(() => Promise.reject(new TypeError('Failed to fetch')))
+    await render({ id: 't-1', version: 3, state_id: S.todo.id, state: 'todo' }, onMoved)
+    await choose(S.doing.id)
+    expect(onMoved).toHaveBeenCalledWith('t-1')
+    expect(select().disabled).toBe(false)
+    expect(host.textContent).toContain(i18n.t('taskMove.rereadFailed'))
   })
 
   it('cancels the evidence and leaves the task where it is', async () => {

@@ -59,6 +59,11 @@ export function TaskStateControl({
       <span id={errId} className={m.error ? "statemove__err err" : "statemove__err"} role="status" aria-live="polite">
         {m.error ?? ''}
       </span>
+      {m.rereadFailed && (
+        <span className="statemove__err err" role="status">
+          {t('taskMove.rereadFailed')}
+        </span>
+      )}
     </span>
   )
 }

@@ -142,3 +142,46 @@ describe('TaskDetailRoute verifier', () => {
     expect(posts).toEqual([{ path: '/tasks/verifier', body: { task_id: ID, expected_version: 4 } }])
   })
 })
+
+// The page's reread says its own failure rather than rejecting: every write
+// of the page (a move's settle, the verifier, an autosave) awaits it, so a
+// reread that throws used to escape as an unhandled rejection with nothing
+// on the page. Observed failing against dd00843c (second verification of
+// task 774fed68).
+describe('TaskDetailRoute reread', () => {
+  it('says on the page that the task could not be read again, and nothing escapes', async () => {
+    type Listener = (r: unknown) => void
+    const proc = (
+      globalThis as unknown as {
+        process: { on: (e: string, f: Listener) => void; off: (e: string, f: Listener) => void }
+      }
+    ).process
+    const unhandled: unknown[] = []
+    const onUnhandled = (r: unknown) => unhandled.push(r)
+    proc.on('unhandledRejection', onUnhandled)
+    try {
+      task = { ...TASK, verifier_id: 'p', verifier_handle: 'angelo', verifier_kind: 'user' }
+      await mount()
+      const answer = fetchMock.getMockImplementation()!
+      fetchMock.mockImplementation(async (input: unknown, ...rest: unknown[]) => {
+        const req = input as Request
+        const path = new URL(req.url, 'http://t').pathname.replace(/^\/api/, '')
+        if (req.method === 'GET' && path === `/tasks/${ID}`) throw new TypeError('Failed to fetch')
+        return answer(input, ...rest)
+      })
+      const clear = verifier().querySelector(
+        `button[title="${i18n.t('verifierPicker.clear')}"]`,
+      ) as HTMLButtonElement
+      await act(async () => clear.click())
+      for (let i = 0; i < 5; i++) {
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 0))
+        })
+      }
+      expect(host.textContent).toContain(i18n.t('taskMove.rereadFailed'))
+      expect(unhandled).toEqual([])
+    } finally {
+      proc.off('unhandledRejection', onUnhandled)
+    }
+  })
+})

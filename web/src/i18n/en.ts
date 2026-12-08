@@ -720,6 +720,9 @@ export const en = {
     bulkDuplicate: '{{state}} names the original of each task: move them one at a time.',
     bulkRefused: '{{title}}: {{reason}}',
     unreached: 'The move did not reach the server, or its answer did not come back: the task shows the state it is in.',
+    refusedStatus: 'The server refused the move without saying why (HTTP {{status}}).',
+    rereadFailed: 'The task could not be read again: the state shown may be out of date.',
+    listRereadFailed: 'The tasks could not be read again: what is shown may be out of date.',
   },
   verifierPicker: {
     label: 'Verifier',

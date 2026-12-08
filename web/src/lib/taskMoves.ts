@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, errCode, errMessage, errParam, workspaceHeader } from '../api/client'
 import { useSession } from '../auth/useSession'
 import i18n from '../i18n'
@@ -126,6 +126,9 @@ export type MoveState = {
   /** The server's refusal of the last move, as a person reads it. */
   error?: string
   busy?: boolean
+  /** The move ended (its outcome is known) but the view could not read the
+   *  task again, so what it shows may be out of date. */
+  rereadFailed?: boolean
 }
 
 export type TaskMoves = {
@@ -143,7 +146,9 @@ export type TaskMoves = {
 /** The refusal of a move, in words: the server's own message, which names
  *  the move and the states allowed (``params`` ``from_state``, ``to_state``,
  *  ``allowed``) in the caller's language; a hold, which the server words
- *  for agents, in the person's terms. */
+ *  for agents, in the person's terms. A refusal the server did not word
+ *  (an empty body, a proxy's HTML page) is named by its status, never by a
+ *  generic line that could be read as anything. */
 export function moveRefusal(error: unknown, status: number): string {
   if (errCode(error) === 'task.lease.held_by_other') {
     const holder = errParam(error, 'holder')
@@ -155,7 +160,9 @@ export function moveRefusal(error: unknown, status: number): string {
   if (errCode(error) === 'conflict.stale_version' || (status === 409 && !errCode(error))) {
     return i18n.t('tasks.conflict')
   }
-  return errMessage(error)
+  const worded =
+    error !== null && typeof error === 'object' && ('code' in error || 'detail' in error)
+  return worded ? errMessage(error) : i18n.t('taskMove.refusedStatus', { status })
 }
 
 /** How a move ended: recorded, or refused with the reason a person reads.
@@ -163,22 +170,32 @@ export function moveRefusal(error: unknown, status: number): string {
  *  needs a parameter of it (the task a refused act is about). */
 export type MoveOutcome = { ok: true } | { ok: false; refusal: string; error?: unknown }
 
+/** What a move's request answered: the HTTP status, and the parsed body of
+ *  a refusal when there was one. */
+export type MoveAnswer = { error?: unknown; status: number }
+
 /** Send one move and say how it ended, whatever happens to the request.
+ *
+ *  The outcome is the HTTP status (2xx, which is what ``Response.ok``
+ *  means), and ``error`` only supplies the words. openapi-fetch 0.17 sets
+ *  ``error`` to ``''`` for a refusal with an empty body and leaves it
+ *  ``undefined`` with ``Content-Length: 0``: both falsy, so testing
+ *  ``error`` took a bare 502 from a proxy for a recorded move (second
+ *  verification of task 774fed68).
+ *
  *  A request that throws (the network is down, the connection drops before
  *  the answer, openapi-fetch rethrows) is a refusal like a 4xx one, worded
  *  as the move not having reached the server: it may have reached it and
  *  lost its answer, which is why every caller rereads the task after. This
  *  is the one place a move's request is awaited, so a control, the board's
  *  drop and the selection's loop cannot be left waiting on a request that
- *  never answers in words (verification of task 774fed68). Not a retry: a
- *  move that may have been recorded is not sent twice. */
-export async function sendMove(
-  request: () => Promise<{ error?: unknown; status: number }>,
-): Promise<MoveOutcome> {
+ *  never answers in words. Not a retry: a move that may have been recorded
+ *  is not sent twice. */
+export async function sendMove(request: () => Promise<MoveAnswer>): Promise<MoveOutcome> {
   try {
     const { error, status } = await request()
-    if (error) return { ok: false, refusal: moveRefusal(error, status), error }
-    return { ok: true }
+    if (status >= 200 && status < 300) return { ok: true }
+    return { ok: false, refusal: moveRefusal(error, status), error }
   } catch {
     return { ok: false, refusal: i18n.t('taskMove.unreached') }
   }
@@ -189,12 +206,25 @@ export async function sendMove(
  *  selection all report a refusal at the task it is about. ``onMoved``
  *  reloads whatever the view shows; it is called after a refusal too,
  *  because a refusal for a stale version or a hold means the view is out
- *  of date. */
+ *  of date.
+ *
+ *  No method of the controller rejects: a move ends in words beside its
+ *  control whatever happens to its request or to the reread after it, so a
+ *  control may hand the promise to ``void``. */
 export function useTaskMoves(
   graph: TransitionGraph,
   onMoved: (taskId: string) => Promise<void> | void,
 ): TaskMoves {
   const [moves, setMoves] = useState<Map<string, MoveState>>(new Map())
+  // The latest move started on each task. Two moves can be in flight on one
+  // task (a second drop on the board before the first is answered), and only
+  // the latest writes the control's state: the earlier one answering first
+  // used to clear the busy flag of the one still in flight. The earlier
+  // answer is not lost, the reread after it shows what the server recorded.
+  // Refusing the second move at the controller was the alternative; the
+  // second verification of task 774fed68 pins that the second request is
+  // sent, and the server is what refuses it as stale.
+  const latest = useRef(new Map<string, number>())
 
   const put = useCallback((taskId: string, m: MoveState | null) => {
     setMoves((prev) => {
@@ -205,25 +235,30 @@ export function useTaskMoves(
     })
   }, [])
 
-  // The one point that ends a move, whatever its outcome: the pending
-  // target and the busy flag are dropped in ``finally``, so the select goes
-  // back to the state the task is in (it is controlled by the task) and is
-  // enabled again even if the request never answered; a refusal of either
-  // kind is written beside the control, and the view rereads the task.
+  // The one point that ends a move, whatever its outcome: once the move has
+  // an answer (``sendMove`` never rejects) the pending target and the busy
+  // flag are dropped, so the select goes back to the state the task is in
+  // (it is controlled by the task) and is enabled again; a refusal of either
+  // kind is written beside the control. The reread is part of settling the
+  // move: one that throws is said beside the control on a line of its own,
+  // since the move's outcome is known and only the view is out of date, and
+  // it never escapes as a rejection.
   const settle = useCallback(
-    async (
-      task: MovableTask,
-      toId: string,
-      request: () => Promise<{ error?: unknown; status: number }>,
-    ): Promise<boolean> => {
+    async (task: MovableTask, toId: string, request: () => Promise<MoveAnswer>): Promise<boolean> => {
+      const seq = (latest.current.get(task.id) ?? 0) + 1
+      latest.current.set(task.id, seq)
+      const isLatest = () => latest.current.get(task.id) === seq
       put(task.id, { pending: graph.stateById.get(toId), busy: true })
-      let outcome: MoveOutcome = { ok: false, refusal: i18n.t('taskMove.unreached') }
+      const outcome = await sendMove(request)
+      const ended: MoveState | null = outcome.ok ? null : { error: outcome.refusal }
+      if (isLatest()) put(task.id, ended)
+      let reread = true
       try {
-        outcome = await sendMove(request)
-      } finally {
-        put(task.id, outcome.ok ? null : { error: outcome.refusal })
+        await onMoved(task.id)
+      } catch {
+        reread = false
       }
-      await onMoved(task.id)
+      if (!reread && isLatest()) put(task.id, { ...ended, rereadFailed: true })
       return outcome.ok
     },
     [graph, onMoved, put],

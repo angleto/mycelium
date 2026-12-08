@@ -251,17 +251,27 @@ export function TaskDetailRoute({
     setBill(tk.billable == null ? '' : tk.billable ? 'yes' : 'no')
   }, [])
 
+  // The reread after every write of this page, a move's included: it says
+  // its own failure on the page rather than rejecting, so no caller (a
+  // move's settle, an autosave) leaks a rejection when the network drops.
   const reload = useCallback(async () => {
     setErr(null)
-    const { data, error } = await api.GET('/tasks/{task_id}', {
-      params: { header: workspaceHeader(), path: { task_id: id } },
-    })
+    let got
+    try {
+      got = await api.GET('/tasks/{task_id}', {
+        params: { header: workspaceHeader(), path: { task_id: id } },
+      })
+    } catch {
+      setErr(t('taskMove.rereadFailed'))
+      return
+    }
+    const { data, error } = got
     if (error || !data) {
       setErr(errMessage(error))
       return
     }
     apply(data)
-  }, [id, apply])
+  }, [id, apply, t])
 
   // Where the task may go from its state, in its own workflow, and the move
   // itself: a refusal is shown beside the select (task 774fed68).
@@ -393,11 +403,11 @@ export function TaskDetailRoute({
     if (!task) return
     if (!window.confirm(t('tasks.confirmDelete', { title: task.title }))) return
     setErr(null)
-    const { error } = await api.POST('/tasks/{task_id}/delete', {
+    const { error, response } = await api.POST('/tasks/{task_id}/delete', {
       params: { header: workspaceHeader(), path: { task_id: id } },
       body: { expected_version: task.version },
     })
-    if (error) {
+    if (!response.ok) {
       setErr(errMessage(error))
       return
     }
@@ -407,11 +417,11 @@ export function TaskDetailRoute({
   async function onArchive() {
     if (!task) return
     setErr(null)
-    const { error } = await api.POST('/tasks/{task_id}/archive', {
+    const { error, response } = await api.POST('/tasks/{task_id}/archive', {
       params: { header: workspaceHeader(), path: { task_id: id } },
       body: { expected_version: task.version },
     })
-    if (error) {
+    if (!response.ok) {
       setErr(errMessage(error))
       return
     }
@@ -421,11 +431,11 @@ export function TaskDetailRoute({
   async function onRestore() {
     if (!task) return
     setErr(null)
-    const { error } = await api.POST('/tasks/{task_id}/restore', {
+    const { error, response } = await api.POST('/tasks/{task_id}/restore', {
       params: { header: workspaceHeader(), path: { task_id: id } },
       body: { expected_version: task.version },
     })
-    if (error) {
+    if (!response.ok) {
       setErr(errMessage(error))
       return
     }
@@ -435,11 +445,11 @@ export function TaskDetailRoute({
   async function onUnarchive() {
     if (!task) return
     setErr(null)
-    const { error } = await api.POST('/tasks/{task_id}/unarchive', {
+    const { error, response } = await api.POST('/tasks/{task_id}/unarchive', {
       params: { header: workspaceHeader(), path: { task_id: id } },
       body: { expected_version: task.version },
     })
-    if (error) {
+    if (!response.ok) {
       setErr(errMessage(error))
       return
     }
@@ -541,7 +551,7 @@ export function TaskDetailRoute({
         },
       })
       if (response.status === 409) setErr(t('tasks.conflict'))
-      else if (error) setErr(errMessage(error))
+      else if (!response.ok) setErr(errMessage(error))
       await reload()
     })
     autosaveChain.current = run.catch(() => undefined)
@@ -792,7 +802,7 @@ export function TaskDetailRoute({
 
   async function removeReminder(rid: string) {
     setErr(null)
-    const { error } = await api.DELETE(
+    const { error, response } = await api.DELETE(
       '/tasks/{task_id}/reminders/{reminder_id}',
       {
         params: {
@@ -801,7 +811,7 @@ export function TaskDetailRoute({
         },
       },
     )
-    if (error) {
+    if (!response.ok) {
       setErr(errMessage(error))
       return
     }
@@ -844,10 +854,10 @@ export function TaskDetailRoute({
   async function onTakeBack() {
     if (!task) return
     setErr(null)
-    const { error } = await api.POST('/tasks/{task_id}/leases/preempt', {
+    const { error, response } = await api.POST('/tasks/{task_id}/leases/preempt', {
       params: { header: workspaceHeader(), path: { task_id: id } },
     })
-    if (error) {
+    if (!response.ok) {
       setErr(errMessage(error))
       return
     }
@@ -860,11 +870,11 @@ export function TaskDetailRoute({
   // refused by the API anyway (TAG_STRUCTURAL_REQUIRED).
   async function addTag(tagId: string) {
     setTagErr(null)
-    const { error } = await api.POST('/tasks/{task_id}/tags', {
+    const { error, response } = await api.POST('/tasks/{task_id}/tags', {
       params: { header: workspaceHeader(), path: { task_id: id } },
       body: { tag_id: tagId },
     })
-    if (error) {
+    if (!response.ok) {
       setTagErr(errMessage(error))
       return
     }
@@ -873,13 +883,13 @@ export function TaskDetailRoute({
 
   async function removeTag(tagId: string) {
     setTagErr(null)
-    const { error } = await api.DELETE('/tasks/{task_id}/tags/{tag_id}', {
+    const { error, response } = await api.DELETE('/tasks/{task_id}/tags/{tag_id}', {
       params: {
         header: workspaceHeader(),
         path: { task_id: id, tag_id: tagId },
       },
     })
-    if (error) {
+    if (!response.ok) {
       setTagErr(errMessage(error))
       return
     }
