@@ -16,12 +16,27 @@
 # a name the line must also contain the document, for example
 # "Close.sym, ``CREATE_OK``".
 #
+# A theorem can be a contract for code not yet written, and then no test can
+# name it until that code exists. Such a theorem is declared in the list
+# below, with the task that will bring the code and its test, and the README
+# cites it like any other. The list fails the run in three cases: a name that
+# no document declares as a theorem, because a contract for nothing hides a
+# typo; a name some test already names, because the entry has done its work
+# and is to be removed; and an entry without a task id, because a contract
+# nobody is to fulfil is a theorem left untested.
+#
 # What this does not catch: a test that names a theorem but exercises
 # something else, and a theorem cited under the wrong slice. Both are read in
 # review.
 set -eu
 cd "$(dirname "$0")"
 tests="../core/tests ../api/tests"
+# The contracts: a theorem, then the task whose code will carry its test.
+contracts='
+SCOPE_CONFLICT_FLAGGED c2404273
+LOCK_ORDER_NO_CYCLE d997654d
+OPPOSITE_ORDER_DEADLOCKS d997654d
+'
 missing=0
 cited=0
 pairs=$(./cited.sh)
@@ -48,10 +63,29 @@ resolved=$(printf '%s\n' "$pairs" | while read -r doc name; do
   fi
 done | sort -u)
 for_name() { printf '%s\n' "$declared" | awk -v n="$1" '$2 == n' | grep -c .; }
+# shellcheck disable=SC2086 # $tests is a list of directories
+named() { grep -rqw "$1" $tests --include='*.py' --include='*.ts'; }
+bad=0
+listed=$(printf '%s\n' "$contracts" | while read -r name task rest; do
+  [ -n "$name" ] || continue
+  if [ "$(for_name "$name")" = 0 ]; then
+    echo "contract: $name is not a theorem of any document" >&2
+    echo BAD
+  elif named "$name"; then
+    echo "contract: $name is named by a test, remove it from the contracts" >&2
+    echo BAD
+  elif ! printf '%s' "$task" | grep -qxE '[0-9a-f]{8}' || [ -n "$rest" ]; then
+    echo "contract: $name names no task id, as in '$name c2404273'" >&2
+    echo BAD
+  fi
+  echo "$name"
+done)
+printf '%s\n' "$listed" | grep -qx BAD && bad=1
 printf '%s\n' "$resolved" | {
   while read -r doc name; do
     [ -n "$name" ] || continue
     cited=$((cited + 1))
+    printf '%s\n' "$listed" | grep -qxF -e "$name" && continue
     if [ "$(for_name "$name")" -gt 1 ]; then
       # shellcheck disable=SC2086 # $tests is a list of directories
       grep -rhw "$name" $tests --include='*.py' --include='*.ts' | grep -qF -e "$doc" && continue
@@ -62,6 +96,6 @@ printf '%s\n' "$resolved" | {
     echo "untested: $doc $name"
     missing=$((missing + 1))
   done
-  echo "== $cited theorems cited by the README; named by no test: $missing"
-  [ "$missing" = 0 ]
+  echo "== $cited theorems cited by the README; named by no test: $missing; contracts: $(printf '%s\n' "$listed" | grep -vcx -e BAD -e '' || true)"
+  [ "$missing" = 0 ] && [ "$bad" = 0 ]
 }
