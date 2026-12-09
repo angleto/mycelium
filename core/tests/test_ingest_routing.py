@@ -54,6 +54,7 @@ from mycelium_core.services import ingest_connectors as svc
 from mycelium_core.services import ingest_routing as routing
 from mycelium_core.services import notes as notes_svc
 from mycelium_core.services import taxonomy
+from mycelium_core.services import trash as trash_svc
 from mycelium_core.services.auth import signup
 
 # Vocabularies with no word in common, so the bag-of-words vectors of two
@@ -652,6 +653,80 @@ async def test_an_erased_note_leaves_a_tombstone_that_is_not_routed() -> None:
         RoutingReason.target_gone.value,
         None,
     )
+
+
+async def _blocked_by(pid: int) -> None:
+    """Return once some backend waits on a lock held by backend ``pid``."""
+    while True:
+        async with admin_session() as s:
+            blocked = (
+                await s.execute(
+                    text(
+                        "SELECT count(*) FROM pg_stat_activity"
+                        " WHERE CAST(:pid AS int) = ANY(pg_blocking_pids(pid))"
+                    ),
+                    {"pid": pid},
+                )
+            ).scalar_one()
+        if blocked:
+            return
+        await asyncio.sleep(0.02)
+
+
+@pytest.mark.parametrize("deleter", ["erasure", "purge"])
+async def test_a_deletion_locks_the_note_before_it_touches_the_notes_blobs(deleter: str) -> None:
+    # One lock order for every path that writes a note's rows: the note
+    # first. A move (and the router's move) holds the note and then
+    # re-scopes the note's blobs; a deletion that took the blobs first and
+    # the note last deadlocked with it, and Postgres cancelled the erasure.
+    # Here a transaction holds the note; the deletion must wait on the note
+    # without having locked a single blob of it yet.
+    w = await _world()
+    _, raw = await _connector(w)
+    res = await _deliver(raw, f"rec-order-{deleter}", PHISHING)
+    note_id = res.target_id
+    assert note_id is not None
+    async with tenant_session(str(w.org), str(w.user)) as s:
+        blob_ids = [
+            str(b)
+            for b in (
+                await s.execute(
+                    select(NotePartIndexPointer.blob_id).where(
+                        NotePartIndexPointer.note_id == note_id
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        ]
+    assert blob_ids, "the delivered note has no search blob to fight over"
+
+    async def delete_it() -> None:
+        async with tenant_session(str(w.org), str(w.user), actor_kind="human_api") as s:
+            if deleter == "erasure":
+                await notes_svc.gdpr_erase_note(s, org_id=w.org, actor_id=w.user, note_id=note_id)
+            else:
+                await trash_svc.purge_rows(s, task_ids=[], note_ids=[note_id])
+
+    async with tenant_session(str(w.org), str(w.user)) as holder:
+        await holder.execute(select(Note.id).where(Note.id == note_id).with_for_update())
+        holder_pid = (await holder.execute(text("SELECT pg_backend_pid()"))).scalar_one()
+        deletion = asyncio.create_task(delete_it())
+        await asyncio.wait_for(_blocked_by(holder_pid), 20)
+        async with tenant_session(str(w.org), str(w.user)) as probe:
+            free = (
+                await probe.execute(
+                    text(
+                        "SELECT count(*) FROM (SELECT id FROM memory_blobs"
+                        " WHERE id = ANY(CAST(:ids AS uuid[])) FOR UPDATE NOWAIT) b"
+                    ),
+                    {"ids": blob_ids},
+                )
+            ).scalar_one()
+        assert free == len(blob_ids)
+    await asyncio.wait_for(deletion, 20)
+    async with tenant_session(str(w.org), str(w.user)) as s:
+        assert await s.get(Note, note_id) is None
 
 
 async def test_a_note_without_a_vector_is_retried_then_kept() -> None:
