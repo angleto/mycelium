@@ -153,17 +153,22 @@ async def test_it_is_a_guest_where_its_holder_is_a_guest() -> None:
 
         # In its own workspace the holder is the owner, so the credential
         # writes there within its scope.
+        # It writes on a task as a working session of its own (docs/adr/0115).
+        home = {"Authorization": f"Bearer {secret}", "X-Workspace-Id": mine["X-Workspace-Id"]}
+        w = await c.post("/tasks/workers", headers=home, json={"label": "w"})
+        assert w.status_code == 200, w.text
         wrote_here = await c.post(
             "/tasks",
-            headers={"Authorization": f"Bearer {secret}", "X-Workspace-Id": mine["X-Workspace-Id"]},
+            headers={**home, "X-Mycelium-Worker": str(w.json()["id"])},
             json={"title": "mine"},
         )
         assert wrote_here.status_code in (200, 201), wrote_here.text
 
         # As a guest elsewhere it may not, and the refusal is about the
-        # role rather than about the credential.
+        # role rather than about the credential or its worker.
         wrote_there = await c.post("/tasks", headers=headers, json={"title": "theirs"})
         assert wrote_there.status_code == 403, wrote_there.text
+        assert wrote_there.json()["code"] != "task.write.needs_worker", wrote_there.text
 
 
 async def test_the_scope_list_still_applies_in_every_workspace() -> None:

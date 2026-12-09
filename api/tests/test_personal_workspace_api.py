@@ -165,7 +165,12 @@ async def test_a_workspace_credential_minted_in_the_personal_workspace_works() -
         status, secret = await _credential(c, owner, "workspace")
         assert status in (200, 201), secret
         headers = {"Authorization": f"Bearer {secret}", "X-Workspace-Id": home}
-        assert (await c.post("/tasks", headers=headers, json={"title": "bp"})).status_code == 200
+        # A connector writes on a task as a working session of its own
+        # (docs/adr/0115).
+        w = await c.post("/tasks/workers", headers=headers, json={"label": "connector"})
+        assert w.status_code == 200, w.text
+        writes = {**headers, "X-Mycelium-Worker": str(w.json()["id"])}
+        assert (await c.post("/tasks", headers=writes, json={"title": "bp"})).status_code == 200
         assert (await c.get("/tasks", headers=headers)).status_code == 200
 
 
