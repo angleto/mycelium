@@ -1422,6 +1422,20 @@ async def consolidate(
     for m in members:
         if m.org_id != org_id or m.project_id != project_id:
             raise DomainError(MessageCode.MEMORY_CROSS_SUBJECT)
+    # The project of a NULL-perimeter member is its project tag (ADR-0114):
+    # two such members tagged with two projects are two subjects, and the
+    # concept, which takes the union of their tags, would name both.
+    project_tags = (
+        await session.execute(
+            select(MemoryBlobTag.blob_id, MemoryBlobTag.tag_id).where(
+                MemoryBlobTag.blob_id.in_([m.id for m in members]),
+                MemoryBlobTag.tag_kind == TagKind.project,
+            )
+        )
+    ).all()
+    tag_of = {blob_id: tag_id for blob_id, tag_id in project_tags}
+    if len({tag_of.get(m.id) for m in members}) > 1:
+        raise DomainError(MessageCode.MEMORY_CROSS_SUBJECT)
     cluster_id = uuid.uuid4()
     merged_text = "\n\n".join(sorted((m.text or "") for m in members))
     consolidated = await write_blob(
