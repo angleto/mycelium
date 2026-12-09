@@ -66,7 +66,6 @@ async def _propose(
             actor_id=ctx.actor_id,
             op=op,
             params=arguments,
-            proposed_by_identity_id=await ops.executor_identity(ctx),
         )
         return {
             "status": "pending",

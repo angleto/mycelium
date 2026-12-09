@@ -135,10 +135,10 @@ async def propose(
     actor_id: uuid.UUID,
     op: ops.Operation,
     params: BaseModel,
-    proposed_by_identity_id: uuid.UUID | None,
 ) -> PersonConfirmation:
     """Write down ``op`` with ``params`` for the person ``actor_id`` to
-    confirm. Who proposes, and when it expires, the database writes."""
+    confirm. Who proposes (the session's kind, its token, the assistant
+    behind the token), and when it expires, the database writes."""
     raw = params.model_dump(mode="json")
     row = PersonConfirmation(
         org_id=org_id,
@@ -147,7 +147,6 @@ async def propose(
         params=raw,
         params_digest=digest(raw),
         targets=await state(session, op, raw),
-        proposed_by_identity_id=proposed_by_identity_id,
     )
     session.add(row)
     await session.flush()
@@ -178,10 +177,22 @@ async def _tell_the_person(
     from mycelium_core.models.notification import Notification
     from mycelium_core.services import notifications as notify_svc
 
-    since = (await session.execute(text("SELECT now() - interval '1 hour'"))).scalar_one()
-    for channel in await notify_svc.reachable_channels(
+    channels = await notify_svc.reachable_channels(
         session, org_id=row.org_id, user_id=row.person_id
-    ):
+    )
+    # One order for every proposal, so two that lock the same channels never
+    # wait on each other crosswise.
+    for channel in sorted(channels, key=lambda c: c.value):
+        # Count and send under one lock per (workspace, person, channel), held
+        # to the end of the transaction that writes the notification: without
+        # it, proposals made together each counted the committed rows only,
+        # and 20 at once sent 16 emails against a cap of 10. The next proposal
+        # waits for this one to commit and counts its row.
+        await session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+            {"k": f"person_confirmation_notify:{row.org_id}:{row.person_id}:{channel.value}"},
+        )
+        since = (await session.execute(text("SELECT now() - interval '1 hour'"))).scalar_one()
         sent = (
             await session.execute(
                 select(func.count())
@@ -402,7 +413,7 @@ def _render(value: Any) -> str | None:
     if isinstance(value, list):
         if value and all(isinstance(v, dict) for v in value):
             return "; ".join(
-                ", ".join(f"{k}: {_render(v)}" for k, v in item.items() if v not in (None, False))
+                ", ".join(f"{k}: {_render(v)}" for k, v in item.items() if v is not None)
                 for item in value
             )
         return ", ".join(str(_render(v)) for v in value)
@@ -448,7 +459,11 @@ async def describe(session: AsyncSession, row: PersonConfirmation) -> list[Field
                 )
             )
             continue
-        if value is None or value is False:
+        # None is an argument not given: the act leaves that field alone. Any
+        # other value, False, 0 and "" included, is one the act runs with,
+        # so it is shown: a False skipped here was a change confirmed unseen
+        # (``update_time_entry(billable=False)`` showed only its memo).
+        if value is None:
             continue
         out.append(
             Field(

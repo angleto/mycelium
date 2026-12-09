@@ -140,13 +140,19 @@ from mycelium_mcp.worker_arg import Registry, current_worker
 #: text says that instead. The danger of a command found in the store, that a
 #: reader runs it because it is written there, is closed on the reading side:
 #: forbidding the writing removes the useful commands and not a hostile one.
-_INSTRUCTIONS_BODY = (
+_ABOUT = (
     "You are working through Mycelium, a shared work hub that is ALSO your durable, "
     "portable memory: it persists across machines and MCP clients, so agents coordinate "
     "through it rather than through machine-local files. AT SESSION START run the "
     "'whoami' tool -- it returns your identity and granted scope, your open assigned "
     "tasks, and a recall of your durable memory lane, so you resume from Mycelium "
-    "instead of a local file. TAKE work, do not merely move it: open a working session "
+    "instead of a local file. "
+)
+
+#: Taking and checking work needs a credential of the caller's own: a worker
+#: is opened by an agent token. The surfaces that carry one say this.
+_TAKE_WORK = (
+    "TAKE work, do not merely move it: open a working session "
     "once with the 'worker_open' tool and keep the id it returns, pass it as worker_id "
     "on every call that writes (each write is recorded as that worker's), then take a task with "
     "'task_pull' (or 'task_lease_acquire' for one you were handed). Several sessions "
@@ -161,7 +167,21 @@ _INSTRUCTIONS_BODY = (
     "request): then you leave the close to them. The move out of the station records "
     "your check: pass report (sha, the acceptance commands with exit codes, and a cause "
     "when you send it back: spec, implementation, gate or tool) and cost, and open your "
-    "worker with model and provider. A task comes back to a PERSON as a decision, and "
+    "worker with model and provider. "
+)
+
+#: The stdio transport carries a person's session and no credential of its
+#: own, so it lists none of the tools that take or check work
+#: (``tool_scopes.NEEDS_OWN_CREDENTIAL``). Naming them in its instructions sent
+#: a model after tools its client did not have (task 6568cd4d).
+_TAKE_WORK_STDIO = (
+    "This transport carries a person's session and no credential of its own: it "
+    "opens no worker, takes no task and closes none, checks included. An agent that "
+    "does task work connects over HTTP at /mcp with an agent token. "
+)
+
+_SHARED = (
+    "A task comes back to a PERSON as a decision, and "
     "then no agent moves or takes it until a person resolves it: when its work has been "
     "sent back as many times as its workflow allows, when a check blames the "
     "specification (the move that does it carries a proposal in report), when its "
@@ -209,13 +229,17 @@ _INSTRUCTIONS_BODY = (
     "act runs then as theirs; read where it stands with 'confirmation_status'."
 )
 
+_INSTRUCTIONS_BODY = _ABOUT + _TAKE_WORK + _SHARED
+
 #: The registry surface (stdio / the test suite): every tool is a tool.
 _CALLING_REGISTRY = (
     " This surface lists every Mycelium tool directly, so a tool named in a description "
     "or in a result -- 'whoami', 'help', 'search_tools' -- is called by that name."
 )
 
-_INSTRUCTIONS = _INSTRUCTIONS_BODY + _CALLING_REGISTRY
+#: The registry's instructions reach a client only over stdio (HTTP serves the
+#: gateway), so they are stdio's.
+_INSTRUCTIONS = _ABOUT + _TAKE_WORK_STDIO + _SHARED + _CALLING_REGISTRY
 
 # Its write tools take ``worker_id``, accepted there once for every tool
 # (``worker_arg``, docs/adr/0115).
@@ -809,9 +833,14 @@ async def whoami(token: str = "", org_id: str = "") -> dict[str, Any]:
                 # turn 1 mentioned it. An efficiency that has to be asked
                 # for is an efficiency nobody gets; so is a coordination
                 # mechanism.
+                # stdio lists neither tool (``NEEDS_OWN_CREDENTIAL``): naming
+                # them there sent a model after tools it did not have.
                 "possession": (
                     "take a task before working it: the 'worker_open' tool once, then "
                     "'task_pull'. A task nobody holds reads as free to every other session"
+                    if _PRINCIPAL.get() is not None
+                    else "this transport takes no task: an agent that works a task "
+                    "connects over HTTP at /mcp with an agent token"
                 ),
                 "tools": "the 'search_tools' tool finds an MCP tool",
                 "docs": "the 'help' tool, argument 'topic', serves platform documentation",

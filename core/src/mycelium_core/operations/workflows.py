@@ -227,7 +227,7 @@ class ProjectWorkflowOut(BaseModel):
     access=HUMAN_ONLY,
     params=ProjectWorkflowIn,
     result=ProjectWorkflowOut,
-    targets=(Target("tags", "project_tag_id"),),
+    targets=(Target("tags", "project_tag_id"), Target("workflow_defs", "workflow_id")),
 )
 async def set_project_workflow(ctx: OpCtx, p: ProjectWorkflowIn) -> ProjectWorkflowOut:
     """Set or clear a project's workflow override. A person's act."""

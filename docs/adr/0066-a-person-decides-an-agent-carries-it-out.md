@@ -231,22 +231,29 @@ own guard on a task waiting for a person (`caller_is_model()`) let it write.
   to a person is, on MCP, a proposal: its tool keeps the act's name and
   arguments, writes the act down for the person (`person_confirmations`,
   migration 0077) and answers `pending` with a link. The person reads the
-  act on that page, each argument named in words and each object by its
-  title, with who proposed it, and confirms it in their own session; the
-  operation runs then, as the person's act, and the row and the activity log
-  keep the proposer. A proposal is bound to the person whose credential made
-  it and to its workspace, carries the digest of its arguments and the state
-  of every object it touches, expires after 30 minutes, and is decided once.
-  A confirmation is refused to any session that is not a person's (an agent
-  token, MCP, a Telegram turn), to another person, after expiry, with
-  arguments other than the ones shown, and when an object changed since the
-  proposal. The database enforces the person, the once, the expiry and the
-  fixed arguments itself (a trigger and column privileges). The channel the
-  model cannot reach is the person's web session: no MCP tool confirms, and
-  the confirmation routes are `HUMAN_ONLY`.
+  act on that page, every argument the act runs with named in words (an
+  argument is left out only when it is not given, never because it is false,
+  zero or empty) and every object by its title, with who proposed it, and
+  confirms it in their own session; the operation runs then, as the person's
+  act, and the row and the activity log keep the proposer. A proposal is
+  bound to the person whose credential made it and to its workspace, carries
+  the digest of its arguments and the state of every object it touches,
+  expires after 30 minutes, and is decided once. A confirmation is refused to
+  any session that is not a person's (an agent token, MCP, a Telegram turn),
+  to another person, after expiry, with arguments other than the ones shown,
+  and when an object changed since the proposal. The database enforces the
+  person, the once, the expiry and the fixed arguments itself (a trigger and
+  column privileges), and writes every proposer column from the inserting
+  session: its kind, its token, and the assistant identity behind that
+  token, which the page shows. No MCP tool confirms, and the confirmation
+  routes are `HUMAN_ONLY`; what that does not yet make true is the first of
+  the limits below.
 - Every operation declared `HUMAN_ONLY` is such a proposal on MCP unless it
   is declared `only="rest"`, and it names the objects it touches
-  (`operations.Target`), which the registry checks. Proposing costs the scope
+  (`operations.Target`). The registry refuses at import an act whose
+  arguments name an object (a `uuid`, optional or in a list) that is not a
+  target, so no object reaches the page as a bare id or escapes the state
+  comparison. Proposing costs the scope
   `person:propose`, which no other key implies: an assistant granted
   `tasks:write` does not reach it. The 29 acts so exposed are the 17
   registry operations declared `HUMAN_ONLY` (deciding and revoking a
@@ -271,7 +278,9 @@ own guard on a task waiting for a person (`caller_is_model()`) let it write.
   only as a Telegram turn does, which is never. The stdio entry point does
   not list those tools (`tool_scopes.NEEDS_OWN_CREDENTIAL`). An agent
   that does task work connects over HTTP at `/mcp` with an agent token, as
-  the refusal of an agent token on stdio already told it.
+  the refusal of an agent token on stdio already told it. The stdio
+  instructions and `whoami`'s pointers say so, and name none of those
+  tools.
 
 **Consequences.**
 
@@ -279,7 +288,10 @@ own guard on a task waiting for a person (`caller_is_model()`) let it write.
   confirmation in the app per act. Before, over stdio, the model did it as
   the person, unseen; over HTTP it was refused.
 - A model that loops on proposals fills the person's list, not the
-  workspace: nothing runs, and each proposal expires.
+  workspace: nothing runs, and each proposal expires. The person hears of
+  at most ten an hour per channel and workspace: the count and the send
+  hold a lock per person and channel to the end of the transaction, so
+  proposals made together do not each count below the cap.
 - A suggestion written over stdio is a model's: an agent accepts it only on
   a person's comment (the amendment of 2026-11-26 asks every write to the
   suggestion to be the person's own).
@@ -290,6 +302,17 @@ own guard on a task waiting for a person (`caller_is_model()`) let it write.
 
 **Limits.**
 
+- **Open: a model on stdio holds a credential the web app accepts as the
+  person's.** The token stdio is started with is the person's session JWT,
+  the same kind the web app sends, and the model passes it on every call.
+  Measured on 2.6 at e67cb8cd: a proposal made over stdio and then `POST
+  /confirmations/confirm` with that token, as the workspace owner, answer
+  200 confirmed; and the same token calls the act's REST route directly
+  (`POST /tasks/budget`, 200) with no proposal at all. So the confirmation is
+  out of band only for a model that does not use the token outside stdio.
+  Closing it means stdio stops taking a person's session token and takes a
+  credential of its own that the REST surface refuses; that changes how a
+  person starts stdio, and is the person's to decide.
 - `NEEDS_OWN_CREDENTIAL` is written by hand. A test calls each of its tools
   over stdio and fails on one that is not refused; a new tool bound to the
   caller's own worker that nobody adds there is listed on stdio and refused

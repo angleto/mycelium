@@ -32,7 +32,7 @@ import inspect
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 from pydantic import BaseModel, TypeAdapter, ValidationError
 from sqlalchemy import select
@@ -237,6 +237,16 @@ class Target:
     by: str | None = None
 
 
+def _names_an_object(annotation: Any) -> bool:
+    """Whether an argument's type holds an object's id: ``uuid.UUID``, alone,
+    optional or in a list. An act reserved to a person declares every such
+    argument a target, so the page names the object by its title and the
+    confirmation compares its state."""
+    if annotation is uuid.UUID:
+        return True
+    return any(_names_an_object(a) for a in get_args(annotation))
+
+
 def _check_access(op_id: str, access: Access) -> None:
     if access is HUMAN_ONLY or access is META:
         return
@@ -298,6 +308,19 @@ def operation(
         for t in targets or ():
             if t.field not in params.model_fields or (t.by and t.by not in params.model_fields):
                 raise ValueError(f"operation {op_id}: target {t.field!r} is not an argument")
+        if proposable:
+            declared = {t.field for t in targets or ()}
+            unnamed = sorted(
+                name
+                for name, fi in params.model_fields.items()
+                if name not in declared and _names_an_object(fi.annotation)
+            )
+            if unnamed:
+                raise ValueError(
+                    f"operation {op_id}: the ids {unnamed} name objects the act reaches and "
+                    "are not targets: the person would read a bare id, and a change to the "
+                    "object would not refuse the confirmation"
+                )
         if not inspect.iscoroutinefunction(fn):
             raise ValueError(f"operation {op_id}: must be an async function")
         _check_access(op_id, access)

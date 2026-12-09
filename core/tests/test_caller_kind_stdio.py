@@ -34,6 +34,15 @@ Mutants, each run against these tests on 2026-12-08 and reverted:
 * ``stdio_surface`` removing nothing: the subprocess test fails, listing
   ``start_timer``, ``stop_timer``, ``task_lease_*``, ``task_pull``.
 
+Observed on 2026-12-09, on 2.6 at e67cb8cd before the correction of the
+verification of 6568cd4d: the registry declared three acts with ids that
+were not targets and ``whoami`` over stdio pointed at 'worker_open' and
+'task_pull', and the two tests written for them failed there. With the
+import check of ``operations.operation`` turned off and the target of
+``workflows.set_project.workflow_id`` removed, the verification's
+``test_every_object_an_act_names_is_shown_by_its_title`` fails; with the
+target removed and the check on, the registry refuses to import.
+
 The mutants of the proposal path are recorded in ``test_person_confirmations``.
 """
 
@@ -330,7 +339,52 @@ def test_the_registry_refuses_a_persons_act_that_names_nothing_it_touches() -> N
     assert "tasks._probe_person_act" not in ops.REGISTRY
 
 
+def test_the_registry_refuses_a_persons_act_with_an_id_that_is_not_a_target() -> None:
+    """Every id an act reserved to a person takes names an object the person
+    must read by its title, and whose change must refuse the confirmation.
+    An optional id or a list of ids is one too. Before 6568cd4d's
+    correction, ``workflows.set_project.workflow_id``,
+    ``garden.references.choose.target_id`` and ``time.entry.update``'s
+    ``task_id`` and ``note_id`` were bare ids on the page; with this check
+    removed the three declarations import again without their targets."""
+
+    class _In(BaseModel):
+        task_id: uuid.UUID
+        note_id: uuid.UUID | None = None
+        tag_ids: list[uuid.UUID] = []
+
+    async def fn(_ctx: ops.OpCtx, _p: _In) -> None:
+        return None
+
+    for declared, missing in (
+        ((ops.Target("tasks", "task_id"),), "note_id"),
+        ((ops.Target("tasks", "task_id"), ops.Target("notes", "note_id")), "tag_ids"),
+    ):
+        with pytest.raises(ValueError, match=f"'{missing}'"):
+            ops.operation(
+                "tasks._probe_person_act",
+                domain="tasks",
+                kind=ops.Kind.WRITE,
+                access=HUMAN_ONLY,
+                params=_In,
+                result=None,
+                targets=declared,
+            )(fn)
+    assert "tasks._probe_person_act" not in ops.REGISTRY
+
+
 # ----- what the stdio process lists ----------------------------------------
+
+
+async def test_whoami_over_stdio_points_at_no_tool_stdio_lacks(_embedder: None) -> None:
+    """``whoami`` is what a session reads first. Over stdio it pointed at
+    'worker_open' and 'task_pull', which stdio does not list; the HTTP
+    surface keeps the pointer (``test_task_possession``)."""
+    token, org, _ = await _person()
+    me = await server.whoami(token=token, org_id=org)
+    pointers = " ".join(str(v) for v in me["pointers"].values())
+    named = set(re.findall(r"'([a-z_]+)'", pointers))
+    assert not named & NEEDS_OWN_CREDENTIAL, sorted(named & NEEDS_OWN_CREDENTIAL)
 
 
 async def test_a_stdio_model_has_no_worker() -> None:

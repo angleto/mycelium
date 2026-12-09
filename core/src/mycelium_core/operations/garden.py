@@ -1477,7 +1477,10 @@ async def written_backlinks(ctx: OpCtx, p: GardenWrittenBacklinksIn) -> GardenWr
     access=HUMAN_ONLY,
     params=GardenReferenceChooseIn,
     result=GardenReferenceChooseOut,
-    targets=(Target("body_reference", "reference_id"),),
+    targets=(
+        Target("body_reference", "reference_id"),
+        Target({"note": "notes", "task": "tasks"}, "target_id", by="target_kind"),
+    ),
 )
 async def choose_reference(ctx: OpCtx, p: GardenReferenceChooseIn) -> GardenReferenceChooseOut:
     """Say which entity an ambiguous written code means (ADR-0073): its id

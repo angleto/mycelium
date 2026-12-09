@@ -35,6 +35,25 @@ Mutants, each run against these tests and ``test_caller_kind_stdio`` on
 One survives: the membership check of ``_for_decision`` removed, every test
 passes, because the REST door refuses a person who left the workspace
 before the service runs. It stays as the service's own guard.
+
+The verification of 2026-12-09 (``test_person_confirmations_verify``) found
+four more, corrected the same day; each mutant was run against that file,
+this one and ``test_caller_kind_stdio`` and reverted, and each fails exactly
+the test named:
+
+* the advisory lock of ``_tell_the_person`` removed:
+  ``test_the_cap_holds_when_proposals_arrive_together`` (20 at once);
+* the trigger's ``proposed_by_identity_id`` assignment removed:
+  ``test_the_database_writes_every_proposer_column``;
+* ``describe`` skipping ``False`` again:
+  ``test_every_argument_the_act_runs_with_is_shown``;
+* the stdio registry given the HTTP instructions again:
+  ``test_the_stdio_instructions_name_only_tools_stdio_lists``.
+
+``test_a_model_on_stdio_does_not_confirm_its_own_proposal`` passes and
+proves nothing: its 403 is ``economics.owner_only`` (no owner role header),
+not a refusal of the model. With the owner header the same confirmation
+answers 200; that is the open limit of docs/adr/0066's amendment.
 """
 
 from __future__ import annotations

@@ -9,8 +9,9 @@ person (task 6568cd4d, docs/adr/0066 amendment of 2026-12-08).
 The guarantees are the database's, for every session of the application:
 
 - the proposer is the inserting session (``app.current_actor_kind`` and
-  ``app.current_actor_subject``), never a value the caller sends, and the
-  row's clock is the database's: created now, expiring ``_TTL`` later;
+  ``app.current_actor_subject``, and the assistant identity behind that
+  subject's token), never a value the caller sends, and the row's clock
+  is the database's: created now, expiring ``_TTL`` later;
 - the application role may update only the decision's columns, so the
   operation, the arguments, their digest and the objects' state are fixed
   once proposed;
@@ -55,6 +56,20 @@ BEGIN
     NEW.proposed_by_kind := coalesce(nullif(current_setting('app.current_actor_kind', true), ''),
                                      'system');
     NEW.proposed_by_subject := CASE WHEN subj ~ '^[0-9a-fA-F-]{{36}}$' THEN subj::uuid END;
+    -- The assistant behind the token, read from the token, never taken from
+    -- the row: the page names the proposer by this identity, and a session
+    -- that could write it could name anyone, the person included. The same
+    -- join as ``operations.executor_identity``; none for a person's session,
+    -- for stdio, and for a token bound to no assistant.
+    NEW.proposed_by_identity_id := CASE
+        WHEN NEW.proposed_by_kind IN ('mcp_token', 'human_api')
+             AND NEW.proposed_by_subject IS NOT NULL
+        THEN (SELECT i.id
+                FROM agent_tokens t
+                JOIN identities i ON i.ai_assistant_id = t.assistant_id
+               WHERE t.id = NEW.proposed_by_subject
+                 AND i.org_id = NEW.org_id)
+    END;
     NEW.created_at := now();
     NEW.expires_at := now() + interval '{_TTL}';
     NEW.decided_at := NULL;

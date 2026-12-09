@@ -116,7 +116,11 @@ class EntryVersionOut(BaseModel):
     access=HUMAN_ONLY,
     params=EntryUpdateIn,
     result=EntryVersionOut,
-    targets=(Target("time_entries", "entry_id"),),
+    targets=(
+        Target("time_entries", "entry_id"),
+        Target("tasks", "task_id"),
+        Target("notes", "note_id"),
+    ),
 )
 async def update_entry(ctx: OpCtx, p: EntryUpdateIn) -> EntryVersionOut:
     """Correct a time entry: its memo, billability, task, work note or
