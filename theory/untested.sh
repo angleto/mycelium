@@ -25,6 +25,14 @@
 # and is to be removed; and an entry without a task id, because a contract
 # nobody is to fulfil is a theorem left untested.
 #
+# A step lemma (a theorem whose name ends in _KEEPS or _GROWS) is covered by
+# the test of the operation whose step it proves, and the README's row of
+# that operation says which test that is, as `test_file.py::test_name`. The
+# run fails when such a row names no test, when a test it names does not
+# exist, and when none of the tests it names names the lemma in its own
+# text (its definition, docstring and body), with the document for a name
+# several documents declare.
+#
 # What this does not catch: a test that names a theorem but exercises
 # something else, and a theorem cited under the wrong slice. Both are read in
 # review.
@@ -81,6 +89,50 @@ listed=$(printf '%s\n' "$contracts" | while read -r name task rest; do
   echo "$name"
 done)
 printf '%s\n' "$listed" | grep -qx BAD && bad=1
+# The text of one test function, from its def to the next statement at the
+# top level of its file; fails when no file under the tests defines it.
+body() {
+  # shellcheck disable=SC2086 # $tests is a list of directories
+  file=$(find $tests -name "${1%%::*}" -type f | head -n 1)
+  [ -n "$file" ] || return 1
+  awk -v t="${1#*::}" '
+    $0 ~ "^(async )?def " t "\\(" { on = 1; found = 1; print; next }
+    on && /^[^ \t#)]/ { exit }
+    on { print }
+    END { exit !found }
+  ' "$file"
+}
+# Each (row, step lemma) the README cites, and those a test on the row names.
+rows=$(./cited.sh --rows)
+needed=$(printf '%s\n' "$rows" | while read -r line doc name test; do
+  case $name in *_KEEPS | *_GROWS) ;; *) continue ;; esac
+  [ "$(for_name "$name")" -gt 0 ] && echo "$line $name"
+done | sort -u)
+covered=$(printf '%s\n' "$rows" | while read -r line doc name test; do
+  [ "$test" = - ] && continue
+  case $name in *_KEEPS | *_GROWS) ;; *) continue ;; esac
+  text=$(body "$test") || continue
+  if [ "$(for_name "$name")" -gt 1 ]; then
+    printf '%s\n' "$text" | grep -w -e "$name" | grep -qF -e "$doc" || continue
+  else
+    printf '%s\n' "$text" | grep -qw -e "$name" || continue
+  fi
+  echo "$line $name"
+done | sort -u)
+for test in $(printf '%s\n' "$rows" | awk '$4 != "-" { print $4 }' | sort -u); do
+  if ! body "$test" > /dev/null; then
+    echo "README names a test no file defines: $test"
+    bad=1
+  fi
+done
+uncovered=$(printf '%s\n' "$needed" | grep -vxF -e "$covered" -e '' || true)
+if [ -n "$uncovered" ]; then
+  printf '%s\n' "$uncovered" | while read -r line name; do
+    echo "README line $line: no test on the row names the step lemma $name"
+  done
+  bad=1
+fi
+echo "== $(printf '%s\n' "$needed" | grep -c . || true) step lemmas cited in table rows; with no test on the row that names them: $(printf '%s\n' "$uncovered" | grep -c . || true)"
 printf '%s\n' "$resolved" | {
   while read -r doc name; do
     [ -n "$name" ] || continue

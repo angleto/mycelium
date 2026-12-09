@@ -280,6 +280,47 @@ async def test_a_second_worker_cannot_take_what_is_already_held(_embedder: None)
     assert "expires_at" in err.value.params
 
 
+async def test_a_second_worker_cannot_renew_what_another_holds(_embedder: None) -> None:
+    """A renewal is work under the lease, and only the holder works under
+    it: another worker renewing it is refused, with the holder's fence too,
+    and the deadline stays where the holder left it.
+
+    theory/Close.sym, ``UNDER_OWN_ONLY``, for ``renew``: observed failing on
+    2026-12-09 with renew not asking ``Holder.holds``, the intruder's
+    renewal extending the holder's lease (verification of task afe570cd).
+    """
+    org, user = await _org()
+    (task_id,) = await _make_tasks(org, user, 1)
+    holder_w = await _worker(org, user, "holder")
+    tok = {"actor_kind": "mcp_token", "actor_subject_id": str(uuid.uuid4())}
+    intruder_w = await _worker(org, user, "intruder", **tok)
+
+    async with tenant_session(str(org), str(user)) as s:
+        held = await leases_svc.acquire(
+            s, org_id=org, actor_id=user, task_id=task_id, worker_id=holder_w, ttl_seconds=60
+        )
+        lease_id, fence, deadline = held.id, int(held.fence), held.expires_at
+
+    for presented in (None, fence):
+        async with tenant_session(str(org), str(user), **tok) as s:
+            with pytest.raises(ConflictError) as err:
+                await leases_svc.renew(
+                    s,
+                    org_id=org,
+                    actor_id=user,
+                    task_id=task_id,
+                    worker_id=intruder_w,
+                    ttl_seconds=3600,
+                    fence=presented,
+                )
+        assert err.value.code == MessageCode.LEASE_NOT_HELD
+
+    async with tenant_session(str(org), str(user)) as s:
+        live = await leases_svc.live_lease(s, task_id=task_id)
+    assert live is not None
+    assert (live.id, live.holder_worker_id, live.expires_at) == (lease_id, holder_w, deadline)
+
+
 async def test_re_acquiring_your_own_lease_extends_it_instead_of_failing(
     _embedder: None,
 ) -> None:

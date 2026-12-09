@@ -44,6 +44,15 @@ two lines (`.github/workflows/theory.yml`), on every push that touches
 `theory/` and as a job of every release. A document written in forms a later
 Symbolum introduced moves the pin in the same commit.
 
+A theorem holds of the model; whether the code does what the model says is
+for the tests. The last column of each table names the tests that exercise
+the row's operation, and a test there that covers a step lemma (a name
+ending in _KEEPS or _GROWS) names the lemma in its docstring, with the break
+of the code it was seen failing under. `theory/untested.sh`, the first step
+of the theory job, fails when a theorem cited here is named by no test, and
+when a row citing a step lemma names no test, a test that does not exist, or
+only tests that do not name the lemma.
+
 For writing proofs, `theory/warm.py serve` keeps one checker alive and
 `theory/warm.py check FILE` answers in seconds; see its docstring.
 
@@ -51,13 +60,13 @@ For writing proofs, `theory/warm.py serve` keeps one checker alive and
 
 Invariant: the state of a task belongs to the workflow of its project.
 
-| operation | code (2.6) | the invariant |
-|---|---|---|
-| create | `services/tasks.py:287-288`, `:379` | holds (`CREATE_OK`) |
-| set the state | `services/tasks.py:1517-1522` | kept (`SETSTATE_KEEPS`) |
-| move to another project, before task e052b320 | `services/tag_assignment.py`, `move_to_project` | **broken** (`MOVE_BREAKS`) |
-| give the project another workflow, before task e052b320 | `services/workflow.py`, `set_project_workflow` | **broken** (`SETPWF_BREAKS`) |
-| both, and a new default workflow, since task e052b320 | `services/tag_assignment.py:278`, `services/workflow.py:435`, `:657` | kept (`FSTEP_KEEPS`) |
+| operation | code (2.6) | the invariant | test |
+|---|---|---|---|
+| create | `services/tasks.py:287-288`, `:379` | holds (`CREATE_OK`) | `test_task_workflow_realign.py::test_a_task_is_created_in_the_initial_state_of_its_projects_workflow` |
+| set the state | `services/tasks.py:1517-1522` | kept (`SETSTATE_KEEPS`) | `test_task_workflow_realign.py::test_set_state_refuses_a_state_of_another_workflow` |
+| move to another project, before task e052b320 | `services/tag_assignment.py`, `move_to_project` | **broken** (`MOVE_BREAKS`) | |
+| give the project another workflow, before task e052b320 | `services/workflow.py`, `set_project_workflow` | **broken** (`SETPWF_BREAKS`) | |
+| both, and a new default workflow, since task e052b320 | `services/tag_assignment.py:278`, `services/workflow.py:435`, `:657` | kept (`FSTEP_KEEPS`) | `test_task_workflow_realign.py::test_a_task_moved_to_a_project_with_another_workflow_can_still_move`, `test_task_workflow_realign.py::test_a_project_given_another_workflow_takes_its_tasks_along`, `test_task_workflow_realign.py::test_another_default_takes_along_the_tasks_of_projects_without_their_own` |
 
 The two counterexamples are proved, not observed: a configuration, a task and
 one step from a coherent state to an incoherent one. A task left there could
@@ -86,13 +95,13 @@ The graph is the relation "some dependency has p as predecessor and s as
 successor", whatever its type, which is the graph the cycle check reads.
 Invariant: no walk of one or more edges comes back to where it started.
 
-| operation | code (2.6, task 10cad1bb) | the invariant |
-|---|---|---|
-| add p -> s, refused when a walk leads from s to p (the empty one too, so p = s is refused) | `services/dependencies.py:74-91` | kept (`ADD_KEEPS`) |
-| remove a dependency | `services/dependencies.py:116-129` | kept (`DEL_KEEPS`) |
-| any sequence of the two, one at a time, from no dependencies | | holds (`EVERY_REACHABLE_ACYCLIC`) |
-| two additions at the same time, as the code ran before task 10cad1bb | a plain read of the graph with no lock | **broken** (`CONCURRENT_ADDS_BREAK`) |
-| the same, with the workspace's graph locked from the read to the commit | `services/dependencies.py:78-88` | one addition at a time, so `EVERY_REACHABLE_ACYCLIC` applies |
+| operation | code (2.6, task 10cad1bb) | the invariant | test |
+|---|---|---|---|
+| add p -> s, refused when a walk leads from s to p (the empty one too, so p = s is refused) | `services/dependencies.py:74-91` | kept (`ADD_KEEPS`) | `test_dependency_sequences.py::test_any_sequence_of_additions_and_removals_stays_acyclic` |
+| remove a dependency | `services/dependencies.py:116-129` | kept (`DEL_KEEPS`) | `test_dependency_sequences.py::test_removing_a_dependency_keeps_the_graph_acyclic_and_frees_its_walk` |
+| any sequence of the two, one at a time, from no dependencies | | holds (`EVERY_REACHABLE_ACYCLIC`) | `test_dependency_sequences.py::test_any_sequence_of_additions_and_removals_stays_acyclic` |
+| two additions at the same time, as the code ran before task 10cad1bb | a plain read of the graph with no lock | **broken** (`CONCURRENT_ADDS_BREAK`) | |
+| the same, with the workspace's graph locked from the read to the commit | `services/dependencies.py:78-88` | one addition at a time, so `EVERY_REACHABLE_ACYCLIC` applies | |
 
 The check is exactly the precondition the proof needs: `ADD_KEEPS` assumes
 nothing else. What broke it was the interleaving. Each addition read the
@@ -209,24 +218,24 @@ workflow by a model the server cannot name recorded its work under one
 principal (`REALIGN`); it is `REALIGNU`, under every principal, as the
 code's trigger records it.
 
-| operation | code (2.6, task b871a510) | the invariant |
-|---|---|---|
-| a lease under a worker, recorded as a take by its insert | `services/task_leases.py`, `_insert_lease`; trigger `trg_task_leases_record_take` | kept (`RW_KEEPS`) |
-| a lease a model took with no worker, before 2.6 refused it, under the credential's principal | on record; `services/task_leases.py`, `_admit` now refuses it | kept (`RC_KEEPS`) |
-| a move by a model, with the guard, recorded under its worker; it names its worker as the one that handed the task in only when it ends that worker's own lease (a handoff) into a station | `services/tasks.py`, `set_state` and `reopens`; `services/task_leases.py`, `arm_move` and the trigger `trg_tasks_record_move`, `assert_may_close`, `round_author`, `release_on_transition` | kept (`RECORDED_MOVE_KEEPS`) |
-| a move by a model naming no worker, holding nothing (a dispatched run, a Telegram turn), which closes nothing and is recorded under its principal | `services/task_leases.py`, `arm_move` and the trigger `trg_tasks_record_move`, `mover_principal`, `assert_may_close` (rule 1) | kept (`RECORDED_MOVE_KEEPS`, `NO_WORKER_NO_CLOSE`) |
-| the same by a model whose principal the server cannot name, recorded under every principal | `services/task_leases.py`, `mover_principal` (`principal_named` false), `round_author` | kept (`RU_KEEPS`) |
-| a change of workflow, caused by a model or by a person, never into a state that closes work from one that does not | `services/tasks.py`, `realign_state`; `services/workflow.py`, `counterpart_state` | kept, and never closes (`REALIGN_NEVER_CLOSES`, `REALIGNP_NEVER_CLOSES`) |
-| the same, caused by a model whose principal nobody named, recorded under every principal | `services/task_leases.py`, `arm_move`; trigger `trg_tasks_record_move` | kept, and never closes (`REALIGNU_NEVER_CLOSES`) |
-| a person edits the workflow: transitions, the states that close or end the work | `services/workflow.py`, `update_workflow` | kept (`WFSET`; `RUN` takes each step under its own configuration) |
-| a move by a person or the system, a realignment | `services/tasks.py`, `set_state`, `realign_state` | kept (`MOVED_KEEPS`) |
-| the verifier, by a person or by a model | `services/tasks.py`, `set_verifier` | kept (`SAMEBUT_KEEPS`) |
-| the station flags rewritten | `services/workflow.py`, `update_workflow` | kept (`SAMEBUT_KEEPS`) |
-| a person's take from their own session, no worker and no token | `services/task_leases.py`, `acquire`, `_insert_lease` | kept (`SAMEBUT_KEEPS`) |
-| a model's work under the lease of its own worker: a renewal, a take again, a move as holder | `services/task_leases.py`, `Holder.holds`, `renew`, `acquire`, `assert_may_move` | kept (`UNDER_KEEPS`) |
-| a model's work under another worker's lease or a person's | `services/task_leases.py`, `Holder.holds` | refused (`UNDER_OWN_ONLY`, `NOT_UNDER_A_PERSON`) |
-| any sequence of them from creation | | holds (`RUN_KEEPS`, `CREATE_OK`) |
-| any step, and any sequence of steps, on the records the guard reads | `task_moves`: the takes (trigger `trg_task_leases_record_take`), the moves (`trg_tasks_record_move`) and the handoffs, which the application's role may insert and never update nor delete (migrations 0060, 0063) | only grow (`STEP_GROWS`, `RUN_GROWS`) |
+| operation | code (2.6, task b871a510) | the invariant | test |
+|---|---|---|---|
+| a lease under a worker, recorded as a take by its insert | `services/task_leases.py`, `_insert_lease`; trigger `trg_task_leases_record_take` | kept (`RW_KEEPS`) | `test_round10_corrections.py::test_a_lease_gone_or_rewritten_leaves_its_holder_an_author` |
+| a lease a model took with no worker, before 2.6 refused it, under the credential's principal | on record; `services/task_leases.py`, `_admit` now refuses it | kept (`RC_KEEPS`) | `test_task_close_check.py::test_work_without_a_worker_binds_its_principal` |
+| a move by a model, with the guard, recorded under its worker; it names its worker as the one that handed the task in only when it ends that worker's own lease (a handoff) into a station | `services/tasks.py`, `set_state` and `reopens`; `services/task_leases.py`, `arm_move` and the trigger `trg_tasks_record_move`, `assert_may_close`, `round_author`, `release_on_transition` | kept (`RECORDED_MOVE_KEEPS`) | `test_close_sequences.py::test_any_sequence_keeps_every_worker_that_worked_an_author` |
+| a move by a model naming no worker, holding nothing (a dispatched run, a Telegram turn), which closes nothing and is recorded under its principal | `services/task_leases.py`, `arm_move` and the trigger `trg_tasks_record_move`, `mover_principal`, `assert_may_close` (rule 1) | kept (`RECORDED_MOVE_KEEPS`, `NO_WORKER_NO_CLOSE`) | `test_task_close_check.py::test_a_move_a_model_made_holding_nothing_makes_its_principal_an_author` |
+| the same by a model whose principal the server cannot name, recorded under every principal | `services/task_leases.py`, `mover_principal` (`principal_named` false), `round_author` | kept (`RU_KEEPS`) | `test_task_close_check.py::test_work_nobody_can_be_named_for_makes_no_worker_its_author` |
+| a change of workflow, caused by a model or by a person, never into a state that closes work from one that does not | `services/tasks.py`, `realign_state`; `services/workflow.py`, `counterpart_state` | kept, and never closes (`REALIGN_NEVER_CLOSES`, `REALIGNP_NEVER_CLOSES`) | |
+| the same, caused by a model whose principal nobody named, recorded under every principal | `services/task_leases.py`, `arm_move`; trigger `trg_tasks_record_move` | kept, and never closes (`REALIGNU_NEVER_CLOSES`) | |
+| a person edits the workflow: transitions, the states that close or end the work | `services/workflow.py`, `update_workflow` | kept (`WFSET`; `RUN` takes each step under its own configuration) | |
+| a move by a person or the system, a realignment | `services/tasks.py`, `set_state`, `realign_state` | kept (`MOVED_KEEPS`) | `test_close_sequences.py::test_any_sequence_keeps_every_worker_that_worked_an_author` |
+| the verifier, by a person or by a model | `services/tasks.py`, `set_verifier` | kept (`SAMEBUT_KEEPS`) | `test_close_sequences.py::test_any_sequence_keeps_every_worker_that_worked_an_author` |
+| the station flags rewritten | `services/workflow.py`, `update_workflow` | kept (`SAMEBUT_KEEPS`) | `test_close_sequences.py::test_any_sequence_keeps_every_worker_that_worked_an_author` |
+| a person's take from their own session, no worker and no token | `services/task_leases.py`, `acquire`, `_insert_lease` | kept (`SAMEBUT_KEEPS`) | `test_close_sequences.py::test_any_sequence_keeps_every_worker_that_worked_an_author` |
+| a model's work under the lease of its own worker: a renewal, a take again, a move as holder | `services/task_leases.py`, `Holder.holds`, `renew`, `acquire`, `assert_may_move` | kept (`UNDER_KEEPS`) | `test_close_sequences.py::test_any_sequence_keeps_every_worker_that_worked_an_author` |
+| a model's work under another worker's lease or a person's | `services/task_leases.py`, `Holder.holds` | refused (`UNDER_OWN_ONLY`, `NOT_UNDER_A_PERSON`) | `test_task_possession.py::test_a_second_worker_cannot_renew_what_another_holds`, `test_verify_round4_attacks.py::test_work_a_model_did_under_a_persons_lease_makes_it_an_author` |
+| any sequence of them from creation | | holds (`RUN_KEEPS`, `CREATE_OK`) | `test_close_sequences.py::test_any_sequence_keeps_every_worker_that_worked_an_author`, `test_close_sequences.py::test_a_new_task_has_no_author_and_no_record` |
+| any step, and any sequence of steps, on the records the guard reads | `task_moves`: the takes (trigger `trg_task_leases_record_take`), the moves (`trg_tasks_record_move`) and the handoffs, which the application's role may insert and never update nor delete (migrations 0060, 0063) | only grow (`STEP_GROWS`, `RUN_GROWS`) | `test_close_sequences.py::test_any_sequence_keeps_every_worker_that_worked_an_author`, `test_round10_corrections.py::test_the_record_of_a_round_is_not_rewritten_whoever_the_session_says_it_is` |
 
 The records the guard reads (`LS`, `LC`, `HB`) only grow: no step removes a
 row (`STEP_GROWS`, `RUN_GROWS`). This is an assumption the database imposes
@@ -321,19 +330,19 @@ budget, because a model's take is granted at most what the budget leaves
 and a renewal past it ends the possession. The third verification measured
 86400 seconds over a budget through a pull, which granted what was asked.
 
-| operation | code (2.6, task f17b0650) | the invariant |
-|---|---|---|
-| a send-back by an agent, or by a person on a task that does not wait | `services/escalations.py`, `after_check`, `failures_since_last`; `services/tasks.py`, `set_state` | kept (`BACK_KEEPS`) |
-| any other move, a take, a renewal, or a budget set, that may reach the budget | `services/escalations.py`, `after_spend`, `set_budget`; `services/task_leases.py`, `_admit` (for `acquire`, `pull`, `renew`), `release` | kept (`SPEND_KEEPS`) |
-| an agent's own escalation, for scope or spec | `services/escalations.py`, `escalate` | kept (`WAIT_KEEPS`) |
-| an agent deleting, archiving or restoring the task | `services/tasks.py`, `_set`; trigger `tasks_waiting_guard` | kept (`ESC_STEP_KEEPS`) |
-| an agent purging the task with its project or client | `services/taxonomy.py`, `purge_project`, `purge_client`; triggers `tasks_waiting_guard`, `task_tags_waiting_guard` | kept (`ESC_STEP_KEEPS`) |
-| an agent moving the task to another project, whose workflow has another threshold; out of a checking station unclosed, a send-back counted against the threshold it leaves | `services/tag_assignment.py`, `set_structural`; `services/tasks.py`, `realign_state` (cause `realigned`); trigger `task_tags_waiting_guard` | kept (`HOME_KEEPS`, `ESC_STEP_KEEPS`), counted (`BK`) |
-| any of the agent's moves on a waiting task, a take or a renewal included | migration 0062, the triggers; `services/escalations.py`, `assert_not_waiting` for the readable refusal, asked by `task_leases._admit` for every take and renewal; `pull` skips the task | refused (`MSTEP_IDLE`) |
-| a person's send-back or move on a waiting task | `services/tasks.py`, `set_state` | kept (`WAIT_KEEPS`) |
-| a person moving the task to another project, giving a project another workflow, or changing a threshold | `services/workflow.py`, `set_project_workflow`; `services/escalations.py`, `set_threshold` | kept (`HOME_KEEPS`) |
-| the resolution of one reason, or a person's move into a state that ends the work | `services/escalations.py`, `resolve`, `resolve_by_move` | kept, and the count starts again; the task still waits while another reason that stops the models is open (`RES_KEEPS`) |
-| any sequence of them from creation | | holds (`ESC_RUN_KEEPS`, `ESC_CREATE_OK`) |
+| operation | code (2.6, task f17b0650) | the invariant | test |
+|---|---|---|---|
+| a send-back by an agent, or by a person on a task that does not wait | `services/escalations.py`, `after_check`, `failures_since_last`; `services/tasks.py`, `set_state` | kept (`BACK_KEEPS`) | `test_escalation.py::test_the_send_back_that_reaches_the_threshold_returns_the_task` |
+| any other move, a take, a renewal, or a budget set, that may reach the budget | `services/escalations.py`, `after_spend`, `set_budget`; `services/task_leases.py`, `_admit` (for `acquire`, `pull`, `renew`), `release` | kept (`SPEND_KEEPS`) | `test_escalation.py::test_a_task_whose_budget_is_spent_returns_to_a_person` |
+| an agent's own escalation, for scope or spec | `services/escalations.py`, `escalate` | kept (`WAIT_KEEPS`) | `test_escalation.py::test_an_agent_escalates_scope_with_a_proposal_and_lets_go` |
+| an agent deleting, archiving or restoring the task | `services/tasks.py`, `_set`; trigger `tasks_waiting_guard` | kept (`ESC_STEP_KEEPS`) | `test_escalation.py::test_no_model_deletes_archives_or_rehomes_a_waiting_task`, `test_escalation.py::test_the_database_refuses_a_model_what_a_waiting_task_forbids` |
+| an agent purging the task with its project or client | `services/taxonomy.py`, `purge_project`, `purge_client`; triggers `tasks_waiting_guard`, `task_tags_waiting_guard` | kept (`ESC_STEP_KEEPS`) | `test_verify_round3_attacks.py::test_a_model_cannot_purge_the_project_of_a_waiting_task` |
+| an agent moving the task to another project, whose workflow has another threshold; out of a checking station unclosed, a send-back counted against the threshold it leaves | `services/tag_assignment.py`, `set_structural`; `services/tasks.py`, `realign_state` (cause `realigned`); trigger `task_tags_waiting_guard` | kept (`HOME_KEEPS`, `ESC_STEP_KEEPS`), counted (`BK`) | `test_escalation_sequences.py::test_a_rehome_out_of_no_station_keeps_the_count_and_takes_the_new_threshold`, `test_escalation.py::test_no_model_deletes_archives_or_rehomes_a_waiting_task` |
+| any of the agent's moves on a waiting task, a take or a renewal included | migration 0062, the triggers; `services/escalations.py`, `assert_not_waiting` for the readable refusal, asked by `task_leases._admit` for every take and renewal; `pull` skips the task | refused (`MSTEP_IDLE`) | |
+| a person's send-back or move on a waiting task | `services/tasks.py`, `set_state` | kept (`WAIT_KEEPS`) | `test_escalation.py::test_the_count_starts_again_after_the_task_came_back` |
+| a person moving the task to another project, giving a project another workflow, or changing a threshold | `services/workflow.py`, `set_project_workflow`; `services/escalations.py`, `set_threshold` | kept (`HOME_KEEPS`) | `test_escalation_sequences.py::test_a_rehome_out_of_no_station_keeps_the_count_and_takes_the_new_threshold` |
+| the resolution of one reason, or a person's move into a state that ends the work | `services/escalations.py`, `resolve`, `resolve_by_move` | kept, and the count starts again; the task still waits while another reason that stops the models is open (`RES_KEEPS`) | `test_escalation.py::test_the_count_starts_again_after_the_task_came_back` |
+| any sequence of them from creation | | holds (`ESC_RUN_KEEPS`, `ESC_CREATE_OK`) | `test_escalation_sequences.py::test_any_sequence_keeps_a_task_that_does_not_wait_below_the_highest_threshold`, `test_escalation_sequences.py::test_a_new_task_starts_counted_at_zero_and_not_waiting` |
 
 The count starts again at the resolution, not at the escalation: a person's
 send-back while the task waits is counted until they decide and not after,
@@ -349,13 +358,13 @@ task does not wait. With that move modelled, the run is bounded by the
 highest threshold a person set (from 1 to 100) and not by the one the task
 started under.
 
-| operation on a possession | code (2.6, task f17b0650) | `HINV` |
-|---|---|---|
-| a model's take, granted at most what the budget leaves | `services/task_leases.py`, `_admit`; `services/escalations.py`, `seconds_left` | kept (`HSTEP_KEEPS`) |
-| a person's take or renewal, which the budget does not bound | `services/task_leases.py`, `_admit` | kept |
-| a model's renewal, granted within the budget or refused, the possession ended; none while the task waits (`MMOVE`) | `services/task_leases.py`, `_admit`; `services/escalations.py`, `renewal_over_budget`, `refuse_renewal` | kept |
-| the end of a possession | `release`, `release_on_transition`, `sweep_expired` | kept |
-| any sequence of them | | holds (`HRUN_KEEPS`, `NO_OVERRUN`) |
+| operation on a possession | code (2.6, task f17b0650) | `HINV` | test |
+|---|---|---|---|
+| a model's take, granted at most what the budget leaves | `services/task_leases.py`, `_admit`; `services/escalations.py`, `seconds_left` | kept (`HSTEP_KEEPS`) | `test_escalation.py::test_a_take_is_granted_no_more_than_the_budget_leaves` |
+| a person's take or renewal, which the budget does not bound | `services/task_leases.py`, `_admit` | kept (`HSTEP_KEEPS`) | `test_escalation.py::test_a_take_is_granted_no_more_than_the_budget_leaves` |
+| a model's renewal, granted within the budget or refused, the possession ended; none while the task waits (`MMOVE`) | `services/task_leases.py`, `_admit`; `services/escalations.py`, `renewal_over_budget`, `refuse_renewal` | kept (`HSTEP_KEEPS`) | `test_escalation.py::test_a_renewal_past_the_seconds_budget_is_refused_and_ends_the_possession` |
+| the end of a possession | `release`, `release_on_transition`, `sweep_expired` | kept (`HSTEP_KEEPS`) | `test_escalation_sequences.py::test_spent_and_granted_never_pass_the_budget_across_possessions` |
+| any sequence of them | | holds (`HRUN_KEEPS`, `NO_OVERRUN`) | `test_escalation_sequences.py::test_spent_and_granted_never_pass_the_budget_across_possessions` |
 
 What the model leaves out: in the loop bound the budget is a boolean per
 move, not the sums the code adds; in the possession bound the budget is
@@ -442,13 +451,13 @@ row is ever deleted), each unreleased or not, with its fence, its holder,
 Invariant (`LINV`): an unreleased row is the last one inserted, and the
 fences grow with the rows.
 
-| operation | code (2.6) | the invariant |
-|---|---|---|
-| acquire a new possession, after ending the row it found (expired, the caller's own with no worker, or preempted by the owner), under the task's row lock, fence one past the highest ever issued | `services/task_leases.py`, `acquire`, `_lock_task`, `_reclaim_expired`, `_next_fence`, `_insert_lease` | kept (`LSTEP_KEEPS`) |
-| pull a task nobody holds, ending an expired row first | `pull`, `_unheld`, `_take` | kept |
-| renew with a fence, renew or acquire again with none, as the holder of the unreleased row | `renew`, `acquire`, `Holder.holds`, `_extend` | kept |
-| the end of a row: release, a move out of its state, a worker closing, preempt, the sweep, a reclaim | `_end_leases` and its callers | kept |
-| any sequence of them from no lease | | at most one unreleased row (`ONE_LIVE_LEASE`) |
+| operation | code (2.6) | the invariant | test |
+|---|---|---|---|
+| acquire a new possession, after ending the row it found (expired, the caller's own with no worker, or preempted by the owner), under the task's row lock, fence one past the highest ever issued | `services/task_leases.py`, `acquire`, `_lock_task`, `_reclaim_expired`, `_next_fence`, `_insert_lease` | kept (`LSTEP_KEEPS`) | `test_lease_theory.py::test_any_sequence_of_lease_operations_keeps_one_unreleased_row` |
+| pull a task nobody holds, ending an expired row first | `pull`, `_unheld`, `_take` | kept (`LSTEP_KEEPS`) | `test_lease_theory.py::test_any_sequence_of_lease_operations_keeps_one_unreleased_row` |
+| renew with a fence, renew or acquire again with none, as the holder of the unreleased row | `renew`, `acquire`, `Holder.holds`, `_extend` | kept (`LSTEP_KEEPS`) | `test_lease_theory.py::test_any_sequence_of_lease_operations_keeps_one_unreleased_row` |
+| the end of a row: release, a move out of its state, a worker closing, preempt, the sweep, a reclaim | `_end_leases` and its callers | kept (`LSTEP_KEEPS`) | `test_lease_theory.py::test_any_sequence_of_lease_operations_keeps_one_unreleased_row` |
+| any sequence of them from no lease | | at most one unreleased row (`ONE_LIVE_LEASE`) | `test_lease_theory.py::test_any_sequence_of_lease_operations_keeps_one_unreleased_row` |
 
 `ONE_LIVE_LEASE` follows from the steps alone: `uq_task_leases_live` is a
 second line, not the reason. Measured on 2026-12-09: with the index dropped,
