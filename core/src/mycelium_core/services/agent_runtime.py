@@ -49,6 +49,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from sqlalchemy import select
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core import db as db_ctx
@@ -56,6 +57,7 @@ from mycelium_core.ai_providers import LLMProvider, LocalLLM, get_llm
 from mycelium_core.errors import DomainError, NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.agent_run import AgentRun, AgentRunStatus
+from mycelium_core.models.agent_worker import AgentWorker
 from mycelium_core.models.billing import CostBasis
 from mycelium_core.models.executor import Executor
 from mycelium_core.models.identity import Identity
@@ -532,15 +534,19 @@ async def start_run(
             model=executor.model_id,
             provider=executor.provider,
         )
-        await _drive(
-            session,
-            org_id=org_id,
-            actor_id=actor_id,
-            run=run,
-            task=task,
-            executor=executor,
-            provider=resolved,
-        )
+        try:
+            await _drive(
+                session,
+                org_id=org_id,
+                actor_id=actor_id,
+                run=run,
+                task=task,
+                executor=executor,
+                provider=resolved,
+            )
+        except BaseException:
+            await _close_after_failure(session, org_id=org_id, actor_id=actor_id, worker=worker)
+            raise
         # The run has begun and its context was built from the task's
         # PENDING incoming handoffs (the P4 LLM-recipient delivery
         # path): mark them consumed so a later run does not re-inject
@@ -567,6 +573,38 @@ async def start_run(
         # gives back anything it still holds.
         await workers_svc.close_hosted(session, org_id=org_id, actor_id=actor_id, worker=worker)
     return run
+
+
+#: Postgres ``in_failed_sql_transaction``: a statement in a transaction an
+#: earlier error aborted.
+_IN_FAILED_TRANSACTION = "25P02"
+
+
+async def _close_after_failure(
+    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, worker: AgentWorker
+) -> None:
+    """Close the worker of a run whose loop raised, before the exception
+    leaves ``start_run``.
+
+    The dispatch loop (``dispatch_loop._dispatch_one``) catches every
+    exception of ``start_run``, marks the request failed and commits the
+    same transaction, so a worker closed only after a loop that returned was
+    committed open, and only the idle sweep closed it, hours later
+    (verification of task 06283377). Closed here, inside the window
+    ``with_actor`` opened, so the close is logged as the run's like the
+    close of a run that ended.
+
+    A run that failed on the database left its transaction aborted: nothing
+    in it can commit any more, the worker minted in it included. The close
+    is then refused as ``in_failed_sql_transaction``, which leaves nothing
+    open, and that refusal must not replace the exception that explains
+    the failure. Any other error of the close is raised: the transaction
+    may still commit, and the worker would be committed open."""
+    try:
+        await workers_svc.close_hosted(session, org_id=org_id, actor_id=actor_id, worker=worker)
+    except DBAPIError as exc:
+        if getattr(exc.orig, "sqlstate", None) != _IN_FAILED_TRANSACTION:
+            raise
 
 
 async def _drive(
