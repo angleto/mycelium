@@ -253,3 +253,37 @@ describe('SessionActions', () => {
     expect(done).not.toHaveBeenCalled()
   })
 })
+
+// A prompt and an answer are whatever a person typed and a model wrote, and
+// every member of the workspace reads them: they render as text, never as
+// markup or as markdown that becomes a link.
+describe('SessionTurn against markup in a prompt or an answer', () => {
+  it('renders HTML and markdown links as literal text', async () => {
+    const evil = '<img src=x onerror="window.__pwned=1"><a href="javascript:alert(1)">x</a>'
+    const md = '[clicca](javascript:alert(1)) ![i](https://example.test/t.png) **grassetto**'
+    await mount(
+      <SessionTurn
+        row={row({
+          turn: {
+            started_at: NOW,
+            prompt: evil,
+            reply: `${md}\n\n${evil}`,
+            reply_at: NOW,
+            status: md,
+            ask: evil,
+            asks: false,
+          },
+        })}
+        name="humus"
+      />,
+    )
+    const turn = byRole('region', 'The last turn of humus')!
+    expect(turn).toBeDefined()
+    expect(turn.querySelector('img')).toBeNull()
+    expect(turn.querySelector('a')).toBeNull()
+    expect(turn.querySelector('strong, b')).toBeNull()
+    expect((window as unknown as { __pwned?: number }).__pwned).toBeUndefined()
+    expect(turn.textContent).toContain('<img src=x onerror=')
+    expect(turn.textContent).toContain('[clicca](javascript:alert(1))')
+  })
+})
