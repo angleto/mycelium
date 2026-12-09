@@ -34,7 +34,9 @@ from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import event, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import (
+    AsyncConnection,
     AsyncEngine,
     AsyncSession,
     async_sessionmaker,
@@ -354,6 +356,74 @@ def _refusal_from_trigger(context: Any) -> None:
         seen = seen.__cause__
 
 
+#: ``session.info`` key: the workers a transaction named, by id, with their
+#: workspace, to stamp as seen once it has committed (:func:`_stamp_seen`).
+WORKERS_SEEN = "workers_seen"
+#: How long the stamp of ``last_seen_at`` may wait on a lock that is not a
+#: row's (a row lock it skips) before it is dropped.
+STAMP_LOCK_TIMEOUT_MS = 200
+
+
+def note_worker_seen(session: AsyncSession, *, org_id: uuid.UUID, worker_id: uuid.UUID) -> None:
+    """Record that this transaction's call came from ``worker_id``: the
+    session stamps it as seen after the commit (:func:`_stamp_seen`)."""
+    session.info.setdefault(WORKERS_SEEN, {})[worker_id] = org_id
+
+
+async def _stamp_seen(conn: AsyncConnection, seen: dict[uuid.UUID, uuid.UUID]) -> None:
+    """Stamp ``last_seen_at`` on the workers a call named, on the call's own
+    connection, in a short transaction after the call's has committed.
+
+    A reading for a human, and what keeps a quiet session from being taken
+    for a dead one (``agent_workers.close_idle``). It is never written in the
+    call's transaction: an UPDATE there held the worker's row until the call
+    ended, and a long call of a worker held every other call of the same
+    worker (task 06283377). Nor on a connection of its own: a second
+    connection per call waited on a saturated pool and lost the stamp
+    exactly under load (``test_escalation_sequences`` in CI, run
+    48356406395; reproduced with a pool of one).
+
+    It never waits on a row: one another transaction holds (a live call of
+    the same worker, a close) is skipped. Any failure, a lock it waited on
+    for :data:`STAMP_LOCK_TIMEOUT_MS` included, is logged and dropped: the
+    call has already committed, and what refuses a closed worker is
+    ``agent_workers.hold_open``, not this reading. A worker whose every
+    stamp was dropped for ``agent_worker_idle_close_seconds`` may be closed
+    as idle; so may one quiet for that long between its call's commit and
+    this stamp if the call left it holding nothing. Its next call is refused
+    as not found and opens a new worker, as any quiet session's does."""
+    for worker_id, org_id in seen.items():
+        try:
+            async with conn.begin():
+                await conn.execute(
+                    text(
+                        "SELECT set_config('app.current_org', :org, true),"
+                        "       set_config('lock_timeout', :lt, true)"
+                    ),
+                    {"org": str(org_id), "lt": f"{STAMP_LOCK_TIMEOUT_MS}ms"},
+                )
+                await conn.execute(
+                    text(
+                        "UPDATE agent_workers SET last_seen_at = now() WHERE id = ("
+                        "SELECT id FROM agent_workers WHERE id = :w AND closed_at IS NULL "
+                        "FOR NO KEY UPDATE SKIP LOCKED)"
+                    ),
+                    {"w": worker_id},
+                )
+        except (SQLAlchemyError, OSError) as exc:
+            _log.warning("worker %s: last_seen_at not stamped (%r)", worker_id, exc)
+
+
+@asynccontextmanager
+async def _session_on_one_connection() -> AsyncIterator[tuple[AsyncSession, AsyncConnection]]:
+    """A session bound to one connection for its whole life, so the work
+    after its commit (:func:`_stamp_seen`) runs on the connection the call
+    already holds, never a second one."""
+    async with get_engine().connect() as conn:
+        async with AsyncSession(bind=conn, expire_on_commit=False, autoflush=False) as session:
+            yield session, conn
+
+
 def get_sessionmaker() -> async_sessionmaker[AsyncSession]:
     global _sessionmaker
     if _sessionmaker is None:
@@ -474,8 +544,7 @@ async def tenant_session(
     from mycelium_core.services.note_search import flush_note_search_dirty
     from mycelium_core.services.task_search import flush_task_search_dirty
 
-    sm = get_sessionmaker()
-    async with sm() as session:
+    async with _session_on_one_connection() as (session, conn):
         # Explicit begin/commit instead of the ``session.begin()`` context
         # manager: SQLAlchemy forbids further statements after a mid-CM
         # commit, and the two-phase transmit (ADR-0046) must be able to
@@ -558,6 +627,9 @@ async def tenant_session(
         except BaseException:
             await session.rollback()
             raise
+        seen = session.info.pop(WORKERS_SEEN, None)
+        if seen:
+            await _stamp_seen(conn, seen)
 
 
 # The models with no credential of their own whose host is the server: it
@@ -786,8 +858,7 @@ async def admin_session(*, actor_kind: ActorKind = "system") -> AsyncIterator[As
     callers can override (e.g. a CLI acting for a specific operator), but a
     non-system kind sees no org-scoped rows at all (fail-closed).
     """
-    sm = get_sessionmaker()
-    async with sm() as session:
+    async with _session_on_one_connection() as (session, conn):
         async with session.begin():
             await session.execute(
                 text(
@@ -797,6 +868,9 @@ async def admin_session(*, actor_kind: ActorKind = "system") -> AsyncIterator[As
                 {"ak": actor_kind},
             )
             yield session
+        seen = session.info.pop(WORKERS_SEEN, None)
+        if seen:
+            await _stamp_seen(conn, seen)
 
 
 @asynccontextmanager

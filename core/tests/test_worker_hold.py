@@ -5,9 +5,13 @@ Every call that names a worker stamps it as seen and checks it open. Until
 2026-12-09 both were one UPDATE in the call's transaction, so the row stayed
 locked until the call ended, and a long call of a worker held every other
 call of the same worker (``api/tests/test_worker_concurrent_writes``,
-measured over REST on 2.6 at 455e2420). Now the stamp is a short transaction
-of its own and the check a ``FOR SHARE`` read (``agent_workers.touch``).
-Asserted here, each with two transactions overlapping on purpose:
+measured over REST on 2.6 at 455e2420). Now the check is a ``FOR SHARE``
+read (``agent_workers.hold_open``), and the stamp a short transaction after
+the call's has committed, on the call's own connection (``db._stamp_seen``):
+on a connection of its own, as first corrected, it waited on a saturated
+pool and lost the stamp exactly under load (CI run 48356406395). Asserted
+here, each with two transactions overlapping on purpose, or a pool held
+full:
 
 * a close that comes during a call waits for the call to end, and the
   call's write is committed with the worker open;
@@ -15,20 +19,25 @@ Asserted here, each with two transactions overlapping on purpose:
   writes nothing;
 * a stamp that cannot be made does not fail the call: the call goes on,
   the reading stays as it was, and the loss is logged;
+* with every connection of the pool but one held, a call of a worker takes
+  no longer than without a worker, and is stamped: it asks no second
+  connection;
 * two calls closing their own worker at once, each holding it: one closes,
   the other is refused as a conflict (measured before the refusal: a
   ``DeadlockDetectedError``).
 
 Mutants, each run against these tests on 2026-12-09 and reverted:
 
-* ``hold_open`` reading without ``FOR SHARE``: the first test fails (the
+* ``hold_open`` reading without ``FOR SHARE``: the close-during-a-call test fails (the
   close does not wait, and the call commits under a closed worker);
-* ``hold_open`` dropping ``closed_at IS NULL``: the second test fails (the
+* ``hold_open`` dropping ``closed_at IS NULL``: the call-during-a-close test fails (the
   call writes under the worker the close just closed);
-* ``_stamp_seen`` letting the failure through: the third test fails (the
+* ``_stamp_seen`` letting the failure through: the stamp test fails (the
   call is refused for a reading);
+* the stamp made on a connection of its own again: the pool test fails
+  (the call waits for a connection the pool does not have);
 * the close's UPDATE outside its savepoint, or the deadlock let through:
-  the fourth test fails (a ``DeadlockDetectedError`` reaches the caller);
+  the two-closes test fails (a ``DeadlockDetectedError`` reaches the caller);
 * the stamp made in the call's own transaction again, as before:
   ``test_worker_concurrent_writes`` fails (the second write waits 1.5 s).
 """
@@ -44,8 +53,9 @@ from collections.abc import Iterator
 import pytest
 from _fake_embedder import FakeEmbedder
 from sqlalchemy import select, text
+from sqlalchemy.pool import QueuePool
 
-from mycelium_core.db import admin_session, tenant_session
+from mycelium_core.db import STAMP_LOCK_TIMEOUT_MS, admin_session, get_engine, tenant_session
 from mycelium_core.embedder import set_embedder_override
 from mycelium_core.errors import ConflictError, NotFoundError
 from mycelium_core.i18n import MessageCode
@@ -159,22 +169,53 @@ async def test_a_stamp_that_cannot_be_made_does_not_fail_the_call(
 ) -> None:
     """The stamp is kept from running by a table lock that lets the check
     through (``SHARE`` refuses the stamp's UPDATE and admits ``FOR SHARE``),
-    held until the stamp has given up."""
+    held until the stamp has given up, after its lock timeout."""
     org, user = await _org()
     w = await _worker(org, user)
     seen_before = (await _row(org, user, w)).last_seen_at
-    caplog.set_level(logging.WARNING, logger="mycelium.agent_workers")
+    caplog.set_level(logging.WARNING, logger="mycelium.db")
     async with admin_session() as blocker:
         await blocker.execute(text("LOCK TABLE agent_workers IN SHARE MODE"))
         t0 = time.monotonic()
         async with tenant_session(str(org), str(user), worker_id=w) as s:
             task = await tasks_svc.create_task(s, org_id=org, actor_id=user, title="unstamped")
         took = time.monotonic() - t0
-    assert took >= workers_svc.STAMP_TIMEOUT_SECONDS * 0.9, took
+    assert took >= STAMP_LOCK_TIMEOUT_MS / 1000 * 0.9, took
     async with tenant_session(str(org), str(user)) as s:
         assert await s.get(Task, task.id) is not None
     assert (await _row(org, user, w)).last_seen_at == seen_before
     assert any("last_seen_at not stamped" in r.getMessage() for r in caplog.records)
+
+
+async def test_a_call_of_a_worker_asks_no_second_connection(_embedder: None) -> None:
+    """Every connection of this process's pool but one is held, as a loaded
+    server's are: the call has the last one, and its stamp must not ask for
+    another. Measured with the stamp on a connection of its own: the call
+    waited for the stamp's connection and the stamp was lost."""
+    org, user = await _org()
+    w = await _worker(org, user)
+    async with tenant_session(str(org), str(user)) as s:
+        await s.execute(
+            text("UPDATE agent_workers SET last_seen_at = now() - interval '1 hour' WHERE id = :w"),
+            {"w": w},
+        )
+    aged = (await _row(org, user, w)).last_seen_at
+    assert aged is not None
+    pool = get_engine().pool
+    assert isinstance(pool, QueuePool)
+    free = pool.size() + pool._max_overflow - pool.checkedout()
+    held = [await get_engine().connect() for _ in range(free - 1)]
+    try:
+        t0 = time.monotonic()
+        async with tenant_session(str(org), str(user), worker_id=w) as s:
+            await tasks_svc.create_task(s, org_id=org, actor_id=user, title="under load")
+        took = time.monotonic() - t0
+    finally:
+        for conn in held:
+            await conn.close()
+    assert took < 0.5, f"the call of a worker waited {took:.2f}s for a connection"
+    seen = (await _row(org, user, w)).last_seen_at
+    assert seen is not None and seen > aged
 
 
 async def test_two_calls_closing_their_own_worker_at_once(_embedder: None) -> None:

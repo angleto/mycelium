@@ -32,14 +32,12 @@ open forever and the sessions panel counts the dead as working.
 
 from __future__ import annotations
 
-import asyncio
 import datetime as dt
-import logging
 import uuid
 from collections.abc import Sequence
 
 from sqlalchemy import and_, func, select, text, update
-from sqlalchemy.exc import DBAPIError, SQLAlchemyError
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core import db
@@ -54,8 +52,6 @@ from mycelium_core.models.task_lease import TaskLease
 from mycelium_core.services import audit
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services.rbac import require_role
-
-logger = logging.getLogger("mycelium.agent_workers")
 
 #: Postgres ``deadlock_detected``.
 _DEADLOCK_SQLSTATE = "40P01"
@@ -372,55 +368,6 @@ async def get_worker(
     return worker
 
 
-#: How long the stamp of ``last_seen_at`` may take, connection included,
-#: before the call goes on without it (:func:`_stamp_seen`).
-STAMP_TIMEOUT_SECONDS = 1.0
-
-
-async def _stamp_seen(org_id: uuid.UUID, worker_id: uuid.UUID) -> None:
-    """Stamp ``last_seen_at`` in a short transaction of its own, committed
-    before the caller's goes on.
-
-    A reading for a human, and since the idle close it is also what keeps a
-    quiet session from being taken for a dead one: :func:`close_idle` only
-    closes a worker whose ``last_seen_at`` is old. It used to be an UPDATE in
-    the caller's transaction, and the worker's row stayed locked until that
-    ended: a streamed upload that ran for minutes held every other write of
-    the same worker for as long (task 06283377, measured over REST on 2.6 at
-    455e2420, ``test_worker_concurrent_writes``).
-
-    Here it never waits. A row another transaction holds is skipped (``SKIP
-    LOCKED``): it is held by a live call of this worker, whose own stamp is
-    seconds old, or by a close, after which the stamp has nothing to keep.
-    And a stamp that fails or does not finish within
-    :data:`STAMP_TIMEOUT_SECONDS`, connection included, is logged and
-    dropped: the call it belongs to goes on, because what refuses a closed
-    worker is :func:`hold_open`, not this reading. What a dropped stamp can
-    cost is bounded by the idle close: a worker whose every stamp was
-    dropped for ``agent_worker_idle_close_seconds`` may be closed as idle,
-    and its next call is refused as not found and opens a new one, as any
-    quiet session's does."""
-
-    async def stamp() -> None:
-        async with db.get_sessionmaker()() as s, s.begin():
-            await s.execute(
-                text("SELECT set_config('app.current_org', :org, true)"), {"org": str(org_id)}
-            )
-            await s.execute(
-                text(
-                    "UPDATE agent_workers SET last_seen_at = now() WHERE id = ("
-                    "SELECT id FROM agent_workers WHERE id = :w AND closed_at IS NULL "
-                    "FOR NO KEY UPDATE SKIP LOCKED)"
-                ),
-                {"w": worker_id},
-            )
-
-    try:
-        await asyncio.wait_for(stamp(), timeout=STAMP_TIMEOUT_SECONDS)
-    except (TimeoutError, SQLAlchemyError, OSError) as exc:
-        logger.warning("worker %s: last_seen_at not stamped (%r)", worker_id, exc)
-
-
 async def hold_open(session: AsyncSession, *, worker_id: uuid.UUID) -> None:
     """Refuse a closed worker, and keep it open until this transaction ends.
 
@@ -451,12 +398,11 @@ async def hold_open(session: AsyncSession, *, worker_id: uuid.UUID) -> None:
 
 
 async def touch(session: AsyncSession, *, org_id: uuid.UUID, worker_id: uuid.UUID) -> None:
-    """Stamp the worker as seen (:func:`_stamp_seen`, its own transaction),
-    then hold it open for this one (:func:`hold_open`). In this order: the
-    stamp is committed before any close waiting on the hold re-reads the
-    row, so the idle close finds the worker seen."""
-    await _stamp_seen(org_id, worker_id)
+    """Hold the worker open for this transaction (:func:`hold_open`), and
+    have it stamped as seen once the transaction has committed, on the same
+    connection (``db.note_worker_seen``)."""
     await hold_open(session, worker_id=worker_id)
+    db.note_worker_seen(session, org_id=org_id, worker_id=worker_id)
 
 
 async def admit(
