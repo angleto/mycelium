@@ -334,8 +334,11 @@ async def test_a_loop_through_projects_of_different_thresholds_reaches_the_perso
     bot, _ = await _assistant_session(o, "bot")
     task_id = await o.task()
 
+    # The bot writes as a worker it opened (docs/adr/0115).
+    bot_worker = await o.worker("rehome", bot)
+
     async def rehome(to: uuid.UUID) -> None:
-        async with o.session(bot) as s:  # type: ignore[attr-defined]
+        async with o.session(bot, bot_worker) as s:  # type: ignore[attr-defined]
             await tasks_svc.attach_tag(s, org_id=o.org, actor_id=o.user, task_id=task_id, tag_id=to)
 
     async def state_name() -> str:

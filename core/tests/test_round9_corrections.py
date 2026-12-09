@@ -357,10 +357,12 @@ async def test_no_model_write_takes_the_round_off_the_view(_embedder: None, writ
     task_id = await o.task()
     await _run_moves_into_station(o, task_id, None)
     await o.move(PERSON, task_id, "working")
+    # A model writes on a task as a worker of its own (docs/adr/0115).
+    agent_worker = await o.worker("raw")
     args = {"t": task_id, "closed": o.states["closed"], "dropped": o.states["dropped"]}
     stmt = text(f"UPDATE tasks SET {write} WHERE id = :t")  # noqa: S608 - the list above
     if write == "state_id = :dropped":
-        async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        async with o.session(AGENT, agent_worker) as s:  # type: ignore[attr-defined]
             await s.execute(stmt, args)
         async with o.session(PERSON) as s:  # type: ignore[attr-defined]
             waiting = await escalations_svc.waiting_for_a_person(s, org_id=o.org, actor_id=o.user)
@@ -371,10 +373,10 @@ async def test_no_model_write_takes_the_round_off_the_view(_embedder: None, writ
         # every session (``tasks_round_only_on_reopen``), before the waiting
         # guard is asked.
         with pytest.raises(DBAPIError, match="new round by a reopen"):
-            async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+            async with o.session(AGENT, agent_worker) as s:  # type: ignore[attr-defined]
                 await s.execute(stmt, args)
         return
     with pytest.raises(ConflictError) as exc:
-        async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        async with o.session(AGENT, agent_worker) as s:  # type: ignore[attr-defined]
             await s.execute(stmt, args)
     assert exc.value.code == MessageCode.TASK_CLOSE_NEEDS_PERSON

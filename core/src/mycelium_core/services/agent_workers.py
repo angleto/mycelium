@@ -134,12 +134,18 @@ def belongs_to(
     - no token, a model (a Telegram turn, a dispatched run): none. Such a
       caller has no credential of its own to be told apart by: it would
       share the person's workers, and two runs would share each other's.
-      ``open_worker`` refuses it one for the same reason.
+      ``open_worker`` refuses it one for the same reason; the server mints
+      it one for the execution instead (:func:`mint_hosted`).
+    - a worker the server minted for an execution it hosts: nobody. It is
+      bound to that run or turn, which the server arms itself
+      (:func:`mint_hosted`); naming it from any door is refused, the
+      person's included, so it is never one of the person's workers though
+      it carries no token.
 
     A worker opened before the identity was recorded carries none, and is
     matched on its token.
     """
-    if worker.opened_by_user_id != actor_id:
+    if worker.opened_by_user_id != actor_id or worker.hosted_kind is not None:
         return False
     if assistant_identity_id is not None and worker.opened_by_identity_id is not None:
         return worker.opened_by_identity_id == assistant_identity_id
@@ -267,6 +273,68 @@ async def open_worker(
         diff={
             "label": worker.label or "",
             "session": str(session_id or ""),
+            "model": worker.model or "",
+            "provider": worker.provider or "",
+        },
+    )
+    return worker
+
+
+HOSTED_RUN = "agent_run"
+HOSTED_TELEGRAM_TURN = "telegram_turn"
+
+
+async def mint_hosted(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    kind: str,
+    key: str,
+    identity_id: uuid.UUID | None = None,
+    model: str | None = None,
+    provider: str | None = None,
+) -> AgentWorker:
+    """Mint the worker of an execution the server hosts, and make it the
+    worker of the rest of this transaction.
+
+    A dispatched run and a Telegram turn are a model's work with no
+    credential of its own: no client opens them a worker
+    (:func:`open_worker` refuses), and one opened on the person's session
+    would be the person's. The server is their host, so it mints one per
+    execution, bound to it (``hosted_kind``, ``hosted_key``) and to no
+    credential, and arms it here: every write of the execution is stamped
+    with it (docs/adr/0115) and none of them is refused for lacking one.
+    No caller can name it afterwards (:func:`belongs_to`).
+
+    ``model`` and ``provider`` are what the server knows of the execution,
+    not a declaration."""
+    worker = AgentWorker(
+        org_id=org_id,
+        opened_by_user_id=actor_id,
+        opened_by_identity_id=identity_id,
+        opened_by_token_id=None,
+        label=f"{kind}:{key}"[:128],
+        hosted_kind=kind,
+        hosted_key=key[:128],
+        model=_declared(model, 128),
+        provider=_declared(provider, 64),
+        opened_at=_now(),
+        last_seen_at=_now(),
+    )
+    session.add(worker)
+    await session.flush()
+    await db.arm_worker(session, worker.id)
+    await audit.log(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        entity="agent_worker",
+        entity_id=worker.id,
+        action="open",
+        diff={
+            "label": worker.label or "",
+            "hosted": kind,
             "model": worker.model or "",
             "provider": worker.provider or "",
         },
@@ -496,6 +564,22 @@ async def close_worker(
         is_model=True,
     ):
         raise NotFoundError(MessageCode.WORKER_NOT_FOUND)
+    return await _close(session, org_id=org_id, actor_id=actor_id, worker=worker)
+
+
+async def close_hosted(
+    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, worker: AgentWorker
+) -> None:
+    """End the worker of a hosted execution when the execution ends, giving
+    back what it holds as :func:`close_worker` does. Asked by the server for
+    the worker it minted, so no caller check: no caller can name it."""
+    await _close(session, org_id=org_id, actor_id=actor_id, worker=worker)
+
+
+async def _close(
+    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, worker: AgentWorker
+) -> tuple[AgentWorker, list[uuid.UUID]]:
+    worker_id = worker.id
     # Imported here rather than at module scope: task_leases imports this
     # module for holder resolution, and the cycle is real.
     from mycelium_core.services import task_leases as _leases

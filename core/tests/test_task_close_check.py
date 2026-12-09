@@ -15,12 +15,15 @@ for a person, ``human_telegram`` for a Telegram turn.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
 from _fake_embedder import FakeEmbedder
 from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+from tests_helpers import host_worker, hosted_kind
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.embedder import set_embedder_override
@@ -106,12 +109,23 @@ class _Org:
         self.user = user
         self.states = states
 
-    def session(self, who: dict[str, str], worker: uuid.UUID | None = None) -> object:
+    @asynccontextmanager
+    async def session(
+        self, who: dict[str, str], worker: uuid.UUID | None = None, hosted: bool = False
+    ) -> AsyncIterator[AsyncSession]:
         """A session as ``who``; ``worker`` is the worker it writes as, which
-        a model with a credential of its own names (docs/adr/0115)."""
-        return tenant_session(  # type: ignore[call-overload]
+        a model with a credential of its own names (docs/adr/0115).
+        ``hosted`` plays a dispatched run or a Telegram turn as its host, the
+        server, starts it: with the worker minted for the execution, which
+        such a model writes on a task as."""
+        async with tenant_session(  # type: ignore[call-overload]
             str(self.org), str(self.user), worker_id=worker, **who
-        )
+        ) as s:
+            kind = hosted_kind(who.get("actor_kind"))
+            if hosted and kind is not None:
+                key = who.get("actor_subject_id") or uuid.uuid4().hex
+                await host_worker(s, self.org, self.user, kind, key)
+            yield s
 
     async def worker(self, label: str, who: dict[str, str] = AGENT) -> uuid.UUID:
         """A worker is bound to the credential that opens it, so a test that
@@ -179,7 +193,8 @@ class _Org:
         report: CheckReport | None = None,
     ) -> int:
         version = await self.version(task_id)
-        async with self.session(who) as s:  # type: ignore[attr-defined]
+        # A run or a turn moves a task as the worker its host minted.
+        async with self.session(who, hosted=worker is None) as s:  # type: ignore[attr-defined]
             return await tasks_svc.set_state(
                 s,
                 org_id=self.org,
@@ -1823,6 +1838,8 @@ async def _run_moves(o: _Org, task_id: uuid.UUID, state: str, principal: uuid.UU
     version = await o.version(task_id)
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
         async with with_actor(s, actor_kind="agent_run", actor_subject_id=str(run_id)):
+            # What the run's host does at its start (docs/adr/0115).
+            await host_worker(s, o.org, o.user, "agent_run", str(run_id))
             await tasks_svc.set_state(
                 s,
                 org_id=o.org,

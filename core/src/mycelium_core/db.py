@@ -15,9 +15,10 @@ Caller GUCs, read by the audit writers and the database's guards:
 - ``app.current_worker`` the working session the caller named, once
   validated as open and its own (docs/adr/0115); every revision and activity
   row is stamped with it by the database (migration 0079)
-- ``app.task_write_needs_worker`` ``on`` for a model with a credential of its
-  own that named no worker while ``task_lease_required_for_agents`` is on:
-  its writes on a task are refused (``task.write.needs_worker``)
+- ``app.task_write_needs_worker`` ``on`` for a model that named no worker
+  while ``task_lease_required_for_agents`` is on (one with a credential of
+  its own, a dispatched run, a Telegram turn: :func:`_needs_worker`): its
+  writes on a task are refused (``task.write.needs_worker``)
 """
 
 from __future__ import annotations
@@ -526,27 +527,33 @@ async def tenant_session(
             raise
 
 
+# The models with no credential of their own whose host is the server: it
+# mints each execution a worker (``agent_workers.mint_hosted``), so they are
+# asked for one like a model with a token.
+_HOSTED_KINDS = frozenset({"agent_run", "human_telegram"})
+
+
 def _needs_worker(actor_kind: str, actor_subject_id: str | None) -> str:
     """The value of ``app.task_write_needs_worker`` for a caller that has
     named no worker yet.
 
-    A model with a credential of its own (an agent token, over MCP or REST)
-    that names no worker is the caller the database refuses on a task while
-    ``task_lease_required_for_agents`` is on: the same caller and the same
-    setting the possession rule reads (``task_leases.assert_may_move``). A
-    model with no credential of its own (a Telegram turn, the stdio
-    transport, a dispatched run) cannot open a worker
-    (``agent_workers.open_worker``), so requiring one would refuse it every
-    write; it is told apart by its subject, the run, or not at all, as
-    before. The classification is ``services.caller``'s."""
+    While ``task_lease_required_for_agents`` is on, the database refuses a
+    write on a task to a model that names no worker: a model with a
+    credential of its own (an agent token, over MCP or REST), whose session
+    opens one (``worker_open``); and a dispatched run or a Telegram turn,
+    whose worker the server mints for the execution
+    (``agent_workers.mint_hosted``). The same setting the possession rule
+    reads (``task_leases.assert_may_move``).
+
+    Not asked: the stdio transport, where the server cannot tell a person
+    from a model holding the person's session (``services.caller``), and
+    which cannot open a worker. The classification is ``services.caller``'s."""
     from mycelium_core.services import caller as caller_svc
 
+    if not get_settings().task_lease_required_for_agents:
+        return ""
     caller = caller_svc.classify(actor_kind, actor_subject_id)
-    needs = (
-        get_settings().task_lease_required_for_agents
-        and caller.is_model
-        and caller.token_id is not None
-    )
+    needs = caller.is_model and (caller.token_id is not None or caller.kind in _HOSTED_KINDS)
     return "on" if needs else ""
 
 
@@ -783,7 +790,9 @@ async def with_actor(
 
     The caller's worker is not the new actor's: inside the window the rows
     belong to the actor it names (a run), so the worker settings are armed
-    for that actor, with no worker, and restored on exit.
+    for that actor, with no worker, and restored on exit. A run is asked for
+    one (:func:`_needs_worker`), and its host mints it inside the window
+    (``agent_workers.mint_hosted``).
     """
     saved = (
         await session.execute(

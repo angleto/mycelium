@@ -23,14 +23,24 @@ docs/adr/0115).
     trigger. Its redemption is that session's act carried out by whoever
     holds the URL, and writes as that worker (``capability_tokens.arm_worker``).
 
+``agent_workers.hosted_kind`` and ``agent_workers.hosted_key``
+    The execution the server minted the worker for when the server is the
+    host: a dispatched run (``agent_run``, its id) or a Telegram turn
+    (``telegram_turn``, the update it answers). Such a worker is bound to
+    that execution and to no credential: no caller can name it
+    (``agent_workers.belongs_to``), so it is never one of the person's
+    workers, though it carries no token. Both or neither, by CHECK.
+
 ``tasks`` and ``comments``: ``trg_*_task_write_needs_worker``
-    A model with a credential of its own that writes on a task without a
-    worker is refused with SQLSTATE MW005, which ``db._refusal_from_trigger``
-    turns into ``task.write.needs_worker``. ``tenant_session`` arms
-    ``app.task_write_needs_worker`` for such a caller when
-    ``task_lease_required_for_agents`` is on; the classification stays in
-    ``services.caller`` and the setting in ``config``, and this only refuses.
-    A comment is a write on a task when it is anchored to one.
+    A model that writes on a task without a worker is refused with SQLSTATE
+    MW005, which ``db._refusal_from_trigger`` turns into
+    ``task.write.needs_worker``: a model with a credential of its own, a
+    dispatched run, a Telegram turn (``db._needs_worker`` says which).
+    ``tenant_session`` and ``with_actor`` arm ``app.task_write_needs_worker``
+    for such a caller when ``task_lease_required_for_agents`` is on; the
+    classification stays in ``services.caller`` and the setting in
+    ``config``, and this only refuses. A comment is a write on a task when it
+    is anchored to one.
 
 ``ix_activity_log_worker_ts`` and ``ix_entity_revision_worker_edit``
     What ``services.attribution.writes_by_workers`` reads: the writes of a
@@ -142,6 +152,15 @@ def upgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '10s'")
     for table in _TABLES:
         op.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS worker_id uuid")
+    op.execute("ALTER TABLE agent_workers ADD COLUMN IF NOT EXISTS hosted_kind varchar(32)")
+    op.execute("ALTER TABLE agent_workers ADD COLUMN IF NOT EXISTS hosted_key varchar(128)")
+    op.execute("ALTER TABLE agent_workers DROP CONSTRAINT IF EXISTS ck_agent_workers_hosted")
+    op.execute(
+        "ALTER TABLE agent_workers ADD CONSTRAINT ck_agent_workers_hosted CHECK ("
+        "(hosted_kind IS NULL AND hosted_key IS NULL) OR "
+        "(hosted_kind IN ('agent_run', 'telegram_turn') AND hosted_key IS NOT NULL "
+        "AND opened_by_token_id IS NULL))"
+    )
     op.execute(_STAMP)
     for table in _TABLES:
         op.execute(f"DROP TRIGGER IF EXISTS trg_{table}_stamp_worker ON {table}")
@@ -203,3 +222,6 @@ def downgrade() -> None:
     op.execute("DROP FUNCTION IF EXISTS stamp_current_worker()")
     for table in _TABLES:
         op.execute(f"ALTER TABLE {table} DROP COLUMN IF EXISTS worker_id")
+    op.execute("ALTER TABLE agent_workers DROP CONSTRAINT IF EXISTS ck_agent_workers_hosted")
+    op.execute("ALTER TABLE agent_workers DROP COLUMN IF EXISTS hosted_key")
+    op.execute("ALTER TABLE agent_workers DROP COLUMN IF EXISTS hosted_kind")

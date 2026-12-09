@@ -23,6 +23,7 @@ from test_task_close_check import (  # type: ignore[import-not-found]
     _words_decide_nothing,
     as_owner,
 )
+from tests_helpers import host_worker
 
 from mycelium_core.db import with_actor
 from mycelium_core.errors import ConflictError, DomainError, ForbiddenError
@@ -64,7 +65,10 @@ async def test_work_an_agent_run_did_makes_its_assistant_an_author(_embedder: No
     await o.move(PERSON, task_id, "working")
     version = await o.version(task_id)
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
-        async with with_actor(s, actor_kind="agent_run", actor_subject_id=str(uuid.uuid4())):
+        run_id = str(uuid.uuid4())
+        async with with_actor(s, actor_kind="agent_run", actor_subject_id=run_id):
+            # What the run's host does at its start (docs/adr/0115).
+            await host_worker(s, o.org, o.user, "agent_run", run_id)
             assert (await caller_svc.current(s)).is_model
             await tasks_svc.set_state(
                 s,

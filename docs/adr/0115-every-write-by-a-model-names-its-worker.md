@@ -10,8 +10,10 @@ every write. Relates to: [ADR-0072](0072-a-model-declares-work-done-only-as-the-
 This record decides how a write is attributed to the working session that
 made it: one transaction setting, validated once, stamped by the database on
 every revision and activity row, and accepted on each surface in one place.
-It also decides that a model with a credential of its own does not write on a
-task without naming its worker.
+It also decides that a model does not write on a task without a worker: the
+one its session opened when it has a credential of its own, the one the
+server mints for the execution when the server hosts it (a dispatched run, a
+Telegram turn).
 
 ## Context
 
@@ -72,15 +74,31 @@ a shell carried none.
    lease under one session and the writes under another. A verb's own worker
    on a call that declared none is declared at that point.
 
-5. **A model with a credential of its own does not write on a task without
-   a worker.** When `task_lease_required_for_agents` is on, `tenant_session`
-   arms `app.task_write_needs_worker` for such a caller that named none, and
-   triggers on `tasks` and on `comments` anchored to a task refuse the write
-   (SQLSTATE MW005, `task.write.needs_worker`, 403), whatever door reached
-   the database. A person is not affected, nor the server, nor a capability
-   a person minted.
+5. **The server mints the worker of an execution it hosts.** A dispatched
+   run and a Telegram turn are a model's work with no credential of its own,
+   so no client opens them a worker, and one opened on the person's session
+   would be the person's. The server is their host: `agent_runtime.start_run`
+   and `assistant.run_turn` mint one per run and per turn
+   (`agent_workers.mint_hosted`), arm it for the execution and close it when
+   the execution ends. It is bound to the execution (`hosted_kind`,
+   `hosted_key`, migration 0079) and to no credential: no caller can name it
+   from any door, the person's own session included (`belongs_to`), so it is
+   never one of the person's workers though it carries no token. Its model
+   and provider are what the server knows: the run's executor; none for a
+   Telegram turn, whose model is known only once it answers.
 
-6. **`attribution.writes_by_workers(session, worker_ids, since)`** reads the
+6. **A model does not write on a task without a worker.** When
+   `task_lease_required_for_agents` is on, `tenant_session` and `with_actor`
+   arm `app.task_write_needs_worker` for a model that named none: one with a
+   credential of its own, a dispatched run, a Telegram turn. Triggers on
+   `tasks` and on `comments` anchored to a task refuse the write (SQLSTATE
+   MW005, `task.write.needs_worker`, 403), whatever door reached the
+   database. An update that changes only the derived `actual_start` is not a
+   write on the task: it is the marker a time entry sets, allowed to a grant
+   (`time:log`) that cannot open a worker. A person is not affected, nor the
+   server, nor a capability a person minted.
+
+7. **`attribution.writes_by_workers(session, worker_ids, since)`** reads the
    tasks and notes those workers wrote from both tables, a comment counted for
    its task or note and a note part for its note, through partial indexes on
    `(worker_id, time) WHERE worker_id IS NOT NULL`, built concurrently.
@@ -97,7 +115,8 @@ a shell carried none.
   its description and publishing it as a string with an empty default rather
   than an optional one (56,000 for the first form). Over the HTTP surface a
   caller pays it only for the tools it describes.
-- `with_actor` arms no worker inside its window: a run's rows are the run's.
+- `with_actor` does not carry the caller's worker into its window: a run's
+  rows are the run's, written as the worker minted for the run.
 - The sessions row and the escalation for a stall can read a session's writes
   with one indexed query.
 
@@ -108,12 +127,14 @@ a shell carried none.
   service that forgot it would write unattributed rows, silently; the
   transaction setting is read by the database on every insert and cannot be
   forgotten.
-- **Requiring the worker of every model, including those with no credential
-  of their own.** A Telegram turn, the stdio transport and a dispatched run
-  cannot open a worker (`agent_workers.open_worker` refuses a model with no
-  token, since it would share the person's workers). Requiring one would
-  refuse them every write on a task. They are told apart as before: a run by
-  its subject, the others not at all.
+- **Exempting the models with no credential of their own.** The first version
+  of this record asked a worker only of a model with a token, because a
+  dispatched run and a Telegram turn cannot open one. Their writes then named
+  no session, and two runs on one task could not be told apart. The server
+  hosts both executions, so it mints their worker itself instead.
+- **Letting a run or a turn open a worker on the person's session.** The
+  worker would carry no token, which is what a person's own worker looks
+  like, and the person's session could name it and write as the run.
 - **A connection-level session id for MCP.** The transport is stateless since
   the 2026-07-28 revision, the choice ADR-0063 already made for possession.
 - **Refusing in the audit writers.** The write that records an act must
@@ -137,7 +158,10 @@ a shell carried none.
   attachment) is refused only when it also writes the task's row: a time
   entry that moves the task's actual start is, one that does not is not.
   What such a write logs is still stamped with the worker named, when one is.
-- Over stdio the argument is published but no worker can be opened, so a
-  worker passed there is refused as not found.
+- The stdio transport is not asked for a worker, and cannot open one: the
+  server cannot tell a person from a model holding the person's session
+  token there (`services.caller`, task 6568cd4d), so a worker it minted would
+  be the person's. Its writes name no session. The argument is published
+  there too, and a worker passed is refused as not found.
 - A capability a model minted without a worker writes with none and is
   refused on a task like the model would have been.

@@ -21,6 +21,7 @@ from test_task_close_check import (  # type: ignore[import-not-found]
     _Org,
     _org,
 )
+from tests_helpers import host_worker
 
 from mycelium_core.db import with_actor
 from mycelium_core.errors import ConflictError, DomainError, NotFoundError
@@ -56,6 +57,8 @@ async def _run_moves_into_station(o: _Org, task_id: uuid.UUID, assignee: uuid.UU
     version = await o.version(task_id)
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
         async with with_actor(s, actor_kind="agent_run", actor_subject_id=str(run_id)):
+            # What the run's host does at its start (docs/adr/0115).
+            await host_worker(s, o.org, o.user, "agent_run", str(run_id))
             await tasks_svc.set_state(
                 s,
                 org_id=o.org,

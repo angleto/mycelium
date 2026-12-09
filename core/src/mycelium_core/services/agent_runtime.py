@@ -63,6 +63,7 @@ from mycelium_core.models.membership import Role
 from mycelium_core.models.note import Note
 from mycelium_core.models.schedule import Schedule
 from mycelium_core.models.task import ExecKind, Task
+from mycelium_core.services import agent_workers as workers_svc
 from mycelium_core.services import audit, billing
 from mycelium_core.services import coordination as coordination_svc
 from mycelium_core.services import identities as identities_svc
@@ -517,6 +518,20 @@ async def start_run(
     # who triggered the dispatch. ``with_actor`` shifts the GUC for
     # the rest of this transaction and restores it on exit.
     async with db_ctx.with_actor(session, actor_kind="agent_run", actor_subject_id=str(run.id)):
+        # The run's working session, minted by its host, the server: every
+        # write of the run is stamped with it, and a run that wrote on its
+        # task without one would be refused (docs/adr/0115). Bound to this
+        # run and to no credential, so it is never one of the person's.
+        worker = await workers_svc.mint_hosted(
+            session,
+            org_id=org_id,
+            actor_id=actor_id,
+            kind=workers_svc.HOSTED_RUN,
+            key=str(run.id),
+            identity_id=principal,
+            model=executor.model_id,
+            provider=executor.provider,
+        )
         await _drive(
             session,
             org_id=org_id,
@@ -548,6 +563,9 @@ async def start_run(
                 diff={"error": str(exc)[:200]},
             )
         await _audit_run(session, org_id=org_id, actor_id=actor_id, run=run)
+        # The run is over, whatever its outcome: its session ends with it and
+        # gives back anything it still holds.
+        await workers_svc.close_hosted(session, org_id=org_id, actor_id=actor_id, worker=worker)
     return run
 
 

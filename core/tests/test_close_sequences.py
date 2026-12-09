@@ -34,6 +34,7 @@ from test_task_close_check import (  # type: ignore[import-not-found]
     _Org,
     _org,
 )
+from tests_helpers import host_worker
 
 from mycelium_core.db import with_actor
 from mycelium_core.models.agent_run import AgentRun, AgentRunStatus
@@ -148,7 +149,9 @@ async def test_a_new_task_has_no_author_and_no_record(_embedder: None) -> None:
     break had to be planted at the database."""
     o = await _org()
     workers = [await o.worker(f"w{i}") for i in range(2)]
-    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+    # The model creates it as a worker of its own (docs/adr/0115), which
+    # opening does not make the task's author.
+    async with o.session(AGENT, workers[0]) as s:  # type: ignore[attr-defined]
         task_id = (await tasks_svc.create_task(s, org_id=o.org, actor_id=o.user, title="m")).id
     assert await _round(o, task_id) == 0
     assert await _records(o, task_id) == set()
@@ -338,6 +341,8 @@ async def test_a_run_nobody_can_name_never_realigns_a_task_into_a_state_that_clo
         run_id = run.id
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
         async with with_actor(s, actor_kind="agent_run", actor_subject_id=str(run_id)):
+            # What the run's host does at its start (docs/adr/0115).
+            await host_worker(s, o.org, o.user, "agent_run", str(run_id))
             await tasks_svc.attach_tag(
                 s, org_id=o.org, actor_id=o.user, task_id=task_id, tag_id=project.id
             )

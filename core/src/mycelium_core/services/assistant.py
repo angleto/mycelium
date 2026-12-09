@@ -50,6 +50,7 @@ from mycelium_core.i18n import MessageCode, render
 from mycelium_core.models.billing import CostBasis
 from mycelium_core.models.note import NoteKind
 from mycelium_core.models.telegram import TelegramAssistantJob, TelegramConversation
+from mycelium_core.services import agent_workers as workers_svc
 from mycelium_core.services import billing
 from mycelium_core.services import notes as notes_svc
 from mycelium_core.services import task_search as task_search_svc
@@ -497,52 +498,91 @@ async def run_turn(
     llm = provider or get_llm()
     max_steps = max(1, settings.assistant_max_steps)
     budget = Decimal(str(settings.assistant_credit_budget))
-    spent = Decimal(0)
 
     history: list[tuple[str, str]] = [*(prior or []), ("user", text.strip())]
-    last_answer = ""
 
     try:
         async with tenant_session(
             str(org_id), str(user_id), actor_kind="human_telegram"
         ) as session:
-            for step in range(max_steps):
-                if budget > 0 and spent >= budget:
-                    return last_answer or render(MessageCode.TELEGRAM_ASSISTANT_BUDGET)
-                try:
-                    result = await llm.complete(system=_SYSTEM_PROMPT, messages=history)
-                except Exception:
-                    logger.exception("assistant provider error (turn=%s)", turn_key)
-                    return render(MessageCode.TELEGRAM_ASSISTANT_UNAVAILABLE)
-
-                rec = await billing.meter_if_billable(
-                    session,
-                    org_id=org_id,
-                    actor_id=user_id,
-                    operation_id=f"tg-assistant:{turn_key}:{step}",
-                    op="assistant_step",
-                    model_id=result.model_id,
-                    units_in=Decimal(result.tokens_in),
-                    units_out=Decimal(result.tokens_out),
-                    basis=CostBasis.local,
-                )
-                if rec is not None:
-                    spent += rec.credits
-
-                action = _parse_action(result.text)
-                if action.tool == "finish":
-                    last_answer = str(action.args.get("output") or result.text).strip()
-                    return last_answer or "Done."
-                if action.tool not in _TOOLS:
-                    obs = f"error: tool {action.tool} is not available"
-                else:
-                    obs = await _run_tool(session, org_id=org_id, actor_id=user_id, action=action)
-                history = [*history, ("assistant", result.text), ("user", obs)]
-            # Step cap hit without an explicit finish.
-            return last_answer or render(MessageCode.TELEGRAM_ASSISTANT_TIMEOUT)
+            # The turn's working session, minted by its host, the server:
+            # the turn's writes are stamped with it, and one on a task
+            # without it would be refused (docs/adr/0115). Bound to this
+            # turn and to no credential, so it is never one of the person's.
+            worker = await workers_svc.mint_hosted(
+                session,
+                org_id=org_id,
+                actor_id=user_id,
+                kind=workers_svc.HOSTED_TELEGRAM_TURN,
+                key=turn_key,
+            )
+            reply = await _turn_loop(
+                session,
+                org_id=org_id,
+                user_id=user_id,
+                llm=llm,
+                history=history,
+                turn_key=turn_key,
+                max_steps=max_steps,
+                budget=budget,
+            )
+            # The turn is over: its session ends with it. On a failure the
+            # transaction is rolled back, and the worker with it.
+            await workers_svc.close_hosted(session, org_id=org_id, actor_id=user_id, worker=worker)
+            return reply
     except Exception:
         logger.exception("assistant turn failed (turn=%s)", turn_key)
         return render(MessageCode.TELEGRAM_ASSISTANT_ERROR)
+
+
+async def _turn_loop(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    user_id: uuid.UUID,
+    llm: LLMProvider,
+    history: list[tuple[str, str]],
+    turn_key: str,
+    max_steps: int,
+    budget: Decimal,
+) -> str:
+    """The bounded ReAct loop of one turn, in the turn's session."""
+    spent = Decimal(0)
+    last_answer = ""
+    for step in range(max_steps):
+        if budget > 0 and spent >= budget:
+            return last_answer or render(MessageCode.TELEGRAM_ASSISTANT_BUDGET)
+        try:
+            result = await llm.complete(system=_SYSTEM_PROMPT, messages=history)
+        except Exception:
+            logger.exception("assistant provider error (turn=%s)", turn_key)
+            return render(MessageCode.TELEGRAM_ASSISTANT_UNAVAILABLE)
+
+        rec = await billing.meter_if_billable(
+            session,
+            org_id=org_id,
+            actor_id=user_id,
+            operation_id=f"tg-assistant:{turn_key}:{step}",
+            op="assistant_step",
+            model_id=result.model_id,
+            units_in=Decimal(result.tokens_in),
+            units_out=Decimal(result.tokens_out),
+            basis=CostBasis.local,
+        )
+        if rec is not None:
+            spent += rec.credits
+
+        action = _parse_action(result.text)
+        if action.tool == "finish":
+            last_answer = str(action.args.get("output") or result.text).strip()
+            return last_answer or "Done."
+        if action.tool not in _TOOLS:
+            obs = f"error: tool {action.tool} is not available"
+        else:
+            obs = await _run_tool(session, org_id=org_id, actor_id=user_id, action=action)
+        history = [*history, ("assistant", result.text), ("user", obs)]
+    # Step cap hit without an explicit finish.
+    return last_answer or render(MessageCode.TELEGRAM_ASSISTANT_TIMEOUT)
 
 
 # ---------------------------------------------------------------------------

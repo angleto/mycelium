@@ -164,7 +164,7 @@ async def test_the_threshold_reached_by_a_change_of_workflow_returns_the_task(
     await o.move(PERSON, task_id, "working")
     await o.move(PERSON, task_id, "checking")
     bot, _ = await _assistant_session(o, "bot")
-    async with o.session(bot) as s:  # type: ignore[attr-defined]
+    async with o.session(bot, await o.worker("bot", bot)) as s:  # type: ignore[attr-defined]
         await tasks_svc.attach_tag(s, org_id=o.org, actor_id=o.user, task_id=task_id, tag_id=aside)
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
         esc = await escalations_svc.open_for(s, task_id=task_id)
@@ -188,11 +188,11 @@ async def test_a_model_does_not_purge_a_round_only_a_person_closes(_embedder: No
     await _run_moves_into_station(o, task_id, None)
     bot, _ = await _assistant_session(o, "bot")
     with pytest.raises(ConflictError) as exc:
-        async with o.session(bot) as s:  # type: ignore[attr-defined]
+        async with o.session(bot, await o.worker("bot", bot)) as s:  # type: ignore[attr-defined]
             await s.execute(text("DELETE FROM tasks WHERE id = :t"), {"t": task_id})
     assert exc.value.code == MessageCode.TASK_CLOSE_NEEDS_PERSON
     with pytest.raises(ConflictError) as exc:
-        async with o.session(bot) as s:  # type: ignore[attr-defined]
+        async with o.session(bot, await o.worker("bot", bot)) as s:  # type: ignore[attr-defined]
             await s.execute(
                 text("UPDATE tasks SET is_archived = true WHERE id = :t"), {"t": task_id}
             )
@@ -227,7 +227,7 @@ async def test_a_round_out_of_the_station_is_still_no_model_s_to_archive(
     bot, _ = await _assistant_session(o, "bot")
 
     async def archive() -> None:
-        async with o.session(bot) as s:  # type: ignore[attr-defined]
+        async with o.session(bot, await o.worker("bot", bot)) as s:  # type: ignore[attr-defined]
             await tasks_svc.archive_task(
                 s,
                 org_id=o.org,
@@ -246,7 +246,7 @@ async def test_a_round_out_of_the_station_is_still_no_model_s_to_archive(
     # synchronisation in concurrency.optimistic_update), and the revision
     # written from it failed.
     before = await o.version(task_id)
-    async with o.session(bot) as s:  # type: ignore[attr-defined]
+    async with o.session(bot, await o.worker("bot", bot)) as s:  # type: ignore[attr-defined]
         after = await tasks_svc.archive_task(
             s, org_id=o.org, actor_id=o.user, task_id=task_id, expected_version=before
         )

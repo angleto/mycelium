@@ -168,3 +168,26 @@ async def open_agent_worker(
     ) as s:
         worker = await workers_svc.open_worker(s, org_id=org_id, actor_id=user_id)
     return worker.id
+
+
+async def host_worker(
+    session: AsyncSession, org_id: uuid.UUID, user_id: uuid.UUID, kind: str, key: str
+) -> uuid.UUID:
+    """Mint, in ``session``, the worker the server mints for an execution it
+    hosts (``agent_workers.mint_hosted``): ``kind`` is ``agent_run`` (``key``
+    the run's id) or ``telegram_turn`` (the turn's key). A test that plays a
+    dispatched run or a Telegram turn by opening its session by hand does
+    what the host does at the start of one, since such a model writes on a
+    task only as that worker (docs/adr/0115)."""
+    from mycelium_core.services import agent_workers as workers_svc
+
+    worker = await workers_svc.mint_hosted(
+        session, org_id=org_id, actor_id=user_id, kind=kind, key=key
+    )
+    return worker.id
+
+
+def hosted_kind(actor_kind: str | None) -> str | None:
+    """The hosted-worker kind of a session's actor kind, or None when the
+    server does not host such a caller."""
+    return {"agent_run": "agent_run", "human_telegram": "telegram_turn"}.get(actor_kind or "")
