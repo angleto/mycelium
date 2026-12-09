@@ -183,12 +183,18 @@ it is — visible, pullable, honest.
   (six hours by default, several lease TTLs). It releases nothing: a worker
   with an expired lease waits for the reclaim to run first. The race with a
   session taking work at that moment is closed in the database, not by
-  reading first: stamping `last_seen_at` is an UPDATE that matches only an
-  open worker, so whichever of the two commits first, the other re-reads the
-  row and backs off. A session that was only quiet is refused once with
-  `worker.not_found`, opens a new worker and carries on; it held nothing.
-  `last_seen_at` is therefore no longer only a reading: it decides when a
-  worker ends, though still never when a lease does.
+  reading first: every call that names a worker holds its row `FOR SHARE`,
+  matching only an open worker, until the call ends. A close that commits
+  first makes the call re-read the row and back off; a call that holds the
+  row first is skipped by the idle close, and waited for by an explicit one.
+  `last_seen_at` is stamped before the hold, in a short transaction of its
+  own that never waits, so calls of one worker do not wait on each other
+  (task 06283377: as an UPDATE in the call's transaction, the stamp held a
+  streamed upload's worker for the whole upload). A session that was only
+  quiet is refused once with `worker.not_found`, opens a new worker and
+  carries on; it held nothing. `last_seen_at` is therefore no longer only a
+  reading: it decides when a worker ends, though still never when a lease
+  does.
 - **The deadline is the only thing that frees a crashed holder, so the default
   is a real decision and it is not measured.** 3600s means a killed session can
   hold a task for up to an hour. Shorter recovers faster and starts stealing

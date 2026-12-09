@@ -32,15 +32,18 @@ open forever and the sessions panel counts the dead as working.
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
+import logging
 import uuid
 from collections.abc import Sequence
 
 from sqlalchemy import and_, func, select, text, update
+from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core import db
-from mycelium_core.errors import ForbiddenError, NotFoundError, UnprocessableError
+from mycelium_core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.agent_session import AgentSession, hash_join_key
 from mycelium_core.models.agent_token import AgentToken
@@ -51,6 +54,11 @@ from mycelium_core.models.task_lease import TaskLease
 from mycelium_core.services import audit
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services.rbac import require_role
+
+logger = logging.getLogger("mycelium.agent_workers")
+
+#: Postgres ``deadlock_detected``.
+_DEADLOCK_SQLSTATE = "40P01"
 
 
 def _now() -> dt.datetime:
@@ -364,34 +372,91 @@ async def get_worker(
     return worker
 
 
-async def touch(session: AsyncSession, *, worker_id: uuid.UUID) -> None:
-    """Stamp ``last_seen_at`` on an OPEN worker, and refuse a closed one.
+#: How long the stamp of ``last_seen_at`` may take, connection included,
+#: before the call goes on without it (:func:`_stamp_seen`).
+STAMP_TIMEOUT_SECONDS = 1.0
+
+
+async def _stamp_seen(org_id: uuid.UUID, worker_id: uuid.UUID) -> None:
+    """Stamp ``last_seen_at`` in a short transaction of its own, committed
+    before the caller's goes on.
 
     A reading for a human, and since the idle close it is also what keeps a
     quiet session from being taken for a dead one: :func:`close_idle` only
-    closes a worker whose ``last_seen_at`` is old.
+    closes a worker whose ``last_seen_at`` is old. It used to be an UPDATE in
+    the caller's transaction, and the worker's row stayed locked until that
+    ended: a streamed upload that ran for minutes held every other write of
+    the same worker for as long (task 06283377, measured over REST on 2.6 at
+    455e2420, ``test_worker_concurrent_writes``).
 
-    The refusal lives in the UPDATE, not in the read before it, because the
-    read can be stale. A caller that read the worker as open while the idle
-    close was committing would otherwise stamp a closed row and go on to
-    take a lease under it, and a lease on a closed worker is one no
-    ``worker_close`` will ever give back. With ``closed_at IS NULL`` in the
-    predicate the two orders both come out right: if the close commits
-    first, this UPDATE waits on its row lock, re-reads the row, finds it
-    closed and matches nothing; if this UPDATE runs first, the close waits
-    on the row lock this transaction now holds and re-reads a
-    ``last_seen_at`` that is no longer old.
-    """
-    stamped = (
+    Here it never waits. A row another transaction holds is skipped (``SKIP
+    LOCKED``): it is held by a live call of this worker, whose own stamp is
+    seconds old, or by a close, after which the stamp has nothing to keep.
+    And a stamp that fails or does not finish within
+    :data:`STAMP_TIMEOUT_SECONDS`, connection included, is logged and
+    dropped: the call it belongs to goes on, because what refuses a closed
+    worker is :func:`hold_open`, not this reading. What a dropped stamp can
+    cost is bounded by the idle close: a worker whose every stamp was
+    dropped for ``agent_worker_idle_close_seconds`` may be closed as idle,
+    and its next call is refused as not found and opens a new one, as any
+    quiet session's does."""
+
+    async def stamp() -> None:
+        async with db.get_sessionmaker()() as s, s.begin():
+            await s.execute(
+                text("SELECT set_config('app.current_org', :org, true)"), {"org": str(org_id)}
+            )
+            await s.execute(
+                text(
+                    "UPDATE agent_workers SET last_seen_at = now() WHERE id = ("
+                    "SELECT id FROM agent_workers WHERE id = :w AND closed_at IS NULL "
+                    "FOR NO KEY UPDATE SKIP LOCKED)"
+                ),
+                {"w": worker_id},
+            )
+
+    try:
+        await asyncio.wait_for(stamp(), timeout=STAMP_TIMEOUT_SECONDS)
+    except (TimeoutError, SQLAlchemyError, OSError) as exc:
+        logger.warning("worker %s: last_seen_at not stamped (%r)", worker_id, exc)
+
+
+async def hold_open(session: AsyncSession, *, worker_id: uuid.UUID) -> None:
+    """Refuse a closed worker, and keep it open until this transaction ends.
+
+    ``FOR SHARE`` on the worker's row: two calls of the same worker hold it
+    together and do not wait on each other, while a close, an UPDATE of the
+    row, waits for every call that holds it. The two orders both come out
+    right. If the close commits first, this SELECT waits on its row lock,
+    re-reads the row, finds it closed and matches nothing: refused. If this
+    SELECT runs first, the close waits until this transaction ends, and
+    whatever it wrote under the worker, a lease included, is committed
+    before the close reads what to give back. No write commits under a
+    closed worker.
+
+    The check lives in the locking read, not in the read before it, because
+    that read can be stale: a caller that read the worker as open while a
+    close was committing would otherwise go on to take a lease under it, and
+    a lease on a closed worker is one no ``worker_close`` will ever give
+    back."""
+    held = (
         await session.execute(
-            update(AgentWorker)
+            select(AgentWorker.id)
             .where(AgentWorker.id == worker_id, AgentWorker.closed_at.is_(None))
-            .values(last_seen_at=_now())
-            .returning(AgentWorker.id)
+            .with_for_update(read=True)
         )
     ).scalar_one_or_none()
-    if stamped is None:
+    if held is None:
         raise NotFoundError(MessageCode.WORKER_NOT_FOUND)
+
+
+async def touch(session: AsyncSession, *, org_id: uuid.UUID, worker_id: uuid.UUID) -> None:
+    """Stamp the worker as seen (:func:`_stamp_seen`, its own transaction),
+    then hold it open for this one (:func:`hold_open`). In this order: the
+    stamp is committed before any close waiting on the hold re-reads the
+    row, so the idle close finds the worker seen."""
+    await _stamp_seen(org_id, worker_id)
+    await hold_open(session, worker_id=worker_id)
 
 
 async def admit(
@@ -426,9 +491,9 @@ async def admit(
         is_model=caller.is_model,
     ):
         raise NotFoundError(MessageCode.WORKER_NOT_FOUND)
-    # The UPDATE, not the read above, is what refuses a worker closed in
-    # between (see :func:`touch`).
-    await touch(session, worker_id=worker_id)
+    # The locking read, not the read above, is what refuses a worker closed
+    # in between (see :func:`hold_open`).
+    await touch(session, org_id=org_id, worker_id=worker_id)
 
 
 async def session_worker(session: AsyncSession) -> uuid.UUID | None:
@@ -462,7 +527,7 @@ async def declare(
     if current is not None:
         if current != worker_id:
             raise UnprocessableError(MessageCode.WORKER_MISMATCH)
-        await touch(session, worker_id=worker_id)
+        # Stamped and held by the first declaration of this transaction.
         return
     await admit(
         session,
@@ -534,16 +599,17 @@ async def close_worker(
     not pollute it.
 
     **The worker row is written first, and conditionally.** Every path that
-    takes or keeps work under a worker stamps its row first (``touch``, an
-    UPDATE refused on a closed worker) and only then writes a lease. Closing
+    takes or keeps work under a worker holds its row first (``hold_open``, a
+    ``FOR SHARE`` read refused on a closed worker) and only then writes a
+    lease. Closing
     used to go the other way, leases and then the worker row, and the two
     orders deadlocked: a renewal holding the worker row and waiting on its
     lease, against a close holding the lease and waiting on the worker row
     (measured 3 runs out of 3). Taking the worker row first puts every path
     in one order, and it also decides the race with an acquire of the same
-    worker. If the close's UPDATE wins, the acquire's ``touch`` waits on it,
-    then finds the worker closed and is refused. If the acquire's ``touch``
-    wins, the close waits until the acquire commits its lease, and the
+    worker. If the close's UPDATE wins, the acquire's ``hold_open`` waits on
+    it, then finds the worker closed and is refused. If the acquire's
+    ``hold_open`` wins, the close waits until the acquire commits its lease, and the
     release that follows reads after that commit, so it gives the new lease
     back too. Either way no lease is left on a closed worker.
     """
@@ -612,15 +678,28 @@ async def _close_and_release(
     from mycelium_core.services import time_tracking as _time
 
     at = _now()
-    closed_now = (
-        await session.execute(
-            update(AgentWorker)
-            .where(AgentWorker.id == worker_id, AgentWorker.closed_at.is_(None))
-            .values(closed_at=at, version=AgentWorker.version + 1)
-            .returning(AgentWorker.id)
-            .execution_options(synchronize_session=False)
-        )
-    ).scalar_one_or_none()
+    # A call that names the worker it closes (``worker_close`` over MCP, the
+    # header over REST) already holds the row ``FOR SHARE`` (``hold_open``),
+    # and this UPDATE upgrades that hold. Two such closes of one worker at
+    # once each wait for the other's hold: Postgres breaks the cycle by
+    # cancelling one of them (measured: ``DeadlockDetectedError``). The
+    # cancelled one is refused as a conflict and its transaction ends, which
+    # lets the other close; asked again, it reads the outcome.
+    try:
+        async with session.begin_nested():
+            closed_now = (
+                await session.execute(
+                    update(AgentWorker)
+                    .where(AgentWorker.id == worker_id, AgentWorker.closed_at.is_(None))
+                    .values(closed_at=at, version=AgentWorker.version + 1)
+                    .returning(AgentWorker.id)
+                    .execution_options(synchronize_session=False)
+                )
+            ).scalar_one_or_none()
+    except DBAPIError as exc:
+        if getattr(exc.orig, "sqlstate", None) != _DEADLOCK_SQLSTATE:
+            raise
+        raise ConflictError(MessageCode.WORKER_CLOSE_CONCURRENT) from exc
     # A second close still gives back whatever is left: it frees nothing
     # when the first one did its job, and that costs one read.
     freed = await _leases.release_all_for_worker(
@@ -666,8 +745,11 @@ async def close_idle(
     releases anything, so it never competes with the paths that do.
 
     The decision is one conditional UPDATE, so nothing between a read and
-    a write can make it stale; :func:`touch` carries the other half of the
-    argument. A session that was only quiet and comes back is refused with
+    a write can make it stale, over the workers no call holds: one a call
+    holds open (:func:`hold_open`) is skipped, not waited on, since it is
+    plainly not idle, and a close re-checked after that call commits would
+    not see a lease it took (the re-check reads the leases as of the
+    statement's start). A session that was only quiet and comes back is refused with
     ``worker.not_found``, opens a new worker and carries on: it held
     nothing, so it lost nothing.
 
@@ -694,11 +776,12 @@ async def close_idle(
         .where(idle)
         .order_by(func.coalesce(AgentWorker.last_seen_at, AgentWorker.opened_at).asc())
         .limit(limit)
+        .with_for_update(skip_locked=True)
         .scalar_subquery()
     )
     # The predicate is repeated on the UPDATE itself: the candidates were
     # chosen on a snapshot, and only the UPDATE's own WHERE is re-checked
-    # against a row that a concurrent ``touch`` changed under it.
+    # against a row a concurrent stamp changed under it.
     closed = (
         await session.execute(
             update(AgentWorker)

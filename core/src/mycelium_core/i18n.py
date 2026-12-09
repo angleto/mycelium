@@ -314,6 +314,7 @@ class MessageCode(enum.StrEnum):
     WORKER_NOT_FOUND = "worker.not_found"
     WORKER_NEEDS_CREDENTIAL = "worker.needs_credential"
     WORKER_MISMATCH = "worker.mismatch"
+    WORKER_CLOSE_CONCURRENT = "worker.close_concurrent"
     SESSION_NOT_FOUND = "session.not_found"
     SESSION_NEEDS_CREDENTIAL = "session.needs_credential"
     SESSION_HOST_REF_REQUIRED = "session.host_ref_required"
@@ -1136,6 +1137,10 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "argument, the X-Mycelium-Worker header, MYCELIUM_WORKER) and another one in its "
             "arguments. A call is made by one working session; name the same worker in both, "
             "or only once"
+        ),
+        MessageCode.WORKER_CLOSE_CONCURRENT: (
+            "Another call is closing this worker at the same moment, and this close gave way "
+            "to it. Ask again: the worker is closed, or still open if that close failed"
         ),
         MessageCode.WORKER_NOT_FOUND: (
             "No open worker with this id in this workspace. A worker is closed by worker_close, "

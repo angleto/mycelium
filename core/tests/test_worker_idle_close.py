@@ -205,7 +205,7 @@ async def _a_worker_row_lock_is_awaited() -> bool:
             await s.execute(
                 text(
                     "SELECT count(*) FROM pg_stat_activity "
-                    "WHERE wait_event_type = 'Lock' AND query ILIKE 'UPDATE agent_workers%'"
+                    "WHERE wait_event_type = 'Lock' AND query ILIKE '%FROM agent_workers%'"
                 )
             )
         ).scalar_one()
@@ -219,19 +219,28 @@ async def _interleave(
     second: Callable[[], Coroutine[Any, Any, Any]],
     *,
     first_kind: str,
+    second_waits: bool = True,
 ) -> tuple[Any, Any]:
     """Run ``first`` in a transaction kept open until ``second`` waits on a
-    worker row lock, then commit ``first`` and let ``second`` finish."""
+    worker row lock, then commit ``first`` and let ``second`` finish. With
+    ``second_waits`` false, ``second`` must instead finish while ``first``
+    is still open: it does not wait on it."""
     async with tenant_session(str(org), str(user), actor_kind=first_kind) as s:
         a = await first(s)
         pending = asyncio.create_task(second())
-        for _ in range(200):
+        if not second_waits:
+            done, _ = await asyncio.wait({pending}, timeout=5)
+            if not done:
+                pending.cancel()
+                pytest.fail("the second path waited on the first one")
+        for _ in range(200 if second_waits else 0):
             if await _a_worker_row_lock_is_awaited():
                 break
             await asyncio.sleep(0.02)
         else:
-            pending.cancel()
-            pytest.fail("the second path never waited on the first one's row lock")
+            if second_waits:
+                pending.cancel()
+                pytest.fail("the second path never waited on the first one's row lock")
     try:
         b = await pending
     except Exception as exc:
@@ -266,9 +275,10 @@ async def test_a_take_racing_a_close_that_commits_first_is_refused(_embedder: No
 
 
 async def test_a_close_racing_a_take_that_commits_first_closes_nothing(_embedder: None) -> None:
-    """The session stamps its worker and takes a task; the close, which chose
-    the worker as idle on its snapshot, waits on the row lock. When the take
-    commits, the close re-reads a fresh ``last_seen_at`` and leaves it."""
+    """The session holds its worker open and takes a task; the close, which
+    would have chosen the worker as idle, skips the worker the take holds
+    instead of waiting on it (since 2026-12-09, task 06283377: it waited on
+    the row lock, and re-read the stamp after the take committed)."""
     org, user = await _org()
     task_id = await _task(org, user)
     w = await _worker(org, user, "busy")
@@ -278,7 +288,12 @@ async def test_a_close_racing_a_take_that_commits_first_closes_nothing(_embedder
         return await leases_svc.acquire(s, org_id=org, actor_id=user, task_id=task_id, worker_id=w)
 
     taken, closed = await _interleave(
-        org, user, take, lambda: _close_idle(org, user), first_kind="human_direct"
+        org,
+        user,
+        take,
+        lambda: _close_idle(org, user),
+        first_kind="human_direct",
+        second_waits=False,
     )
     assert isinstance(taken, TaskLease)
     assert closed == [], f"closed a worker that had just taken a task: {closed!r}"
