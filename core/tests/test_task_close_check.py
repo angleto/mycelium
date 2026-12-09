@@ -338,6 +338,40 @@ async def test_an_agent_cannot_close_work_nobody_handed_over(_embedder: None) ->
     assert exc.value.params == {"missing": "check_station"}
 
 
+async def _flag_checking(o: _Org, station: bool) -> None:
+    """A person makes ``checking`` a checking station, or no longer one."""
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        checking = await s.get(WorkflowState, o.states["checking"])
+        assert checking is not None
+        checking.checks_work = station
+
+
+async def test_a_checker_closes_nothing_from_a_state_that_is_no_longer_a_station(
+    _embedder: None,
+) -> None:
+    """theory/Close.sym, ``MODEL_CLOSES_ONLY_OTHERS_WORK``, the station's
+    conjunct (``ST a (S a)``) on its own: a checker that authored nothing
+    holds the task in the station, a person makes that state no station, and
+    the close is refused for the station and for nothing else. Made a
+    station again, the same checker closes.
+
+    The other tests of the station's refusal hold a worker that is also an
+    author, so with the station check gone they still fail, on authorship.
+    Observed failing on 2026-12-09 with the station check removed from
+    assert_may_close: the close went through (verification of task
+    afe570cd)."""
+    o = await _org()
+    task_id = await o.task()
+    checker = await _in_station_checked_by(o, task_id)
+    await _flag_checking(o, False)
+    with pytest.raises(ConflictError) as exc:
+        await o.move(AGENT, task_id, "closed", checker)
+    assert exc.value.code == MessageCode.TASK_CLOSE_REQUIRES_CHECK
+    assert exc.value.params == {"missing": "check_station"}
+    await _flag_checking(o, True)
+    await o.move(AGENT, task_id, "closed", checker)
+
+
 async def test_a_second_worker_closes_what_the_first_handed_off(_embedder: None) -> None:
     o = await _org()
     task_id = await o.task()
@@ -500,7 +534,12 @@ async def test_the_task_records_who_handed_it_over_even_without_a_lease_row(
     station and nothing else, recorded as a person's so that only the
     handoff clause of ``round_author`` can refuse the author. (Until the tenth
     correction the handoff was the column ``tasks.handed_over_by_worker_id``,
-    set here by an UPDATE; the record it is now is appended to.)"""
+    set here by an UPDATE; the record it is now is appended to.)
+
+    theory/Close.sym, ``MODEL_CLOSES_ONLY_OTHERS_WORK``, the conjunct of the
+    worker that handed the task in (``~HB a k (RND a) (S a)``): observed
+    failing on 2026-12-09 with the handoff clause removed from
+    ``round_author`` (verification of task afe570cd)."""
     o = await _org()
     task_id = await o.task()
     w = await o.worker("author")
@@ -1482,7 +1521,12 @@ async def _words_decide_nothing(o: _Org, body: str) -> None:
 
 async def test_a_person_as_verifier_keeps_the_close_for_the_person(_embedder: None) -> None:
     """A person named as verifier asked to check the work: the checker that
-    did not author it is refused all the same, and the person closes."""
+    did not author it is refused all the same, and the person closes.
+
+    theory/Close.sym, ``MODEL_CLOSES_ONLY_OTHERS_WORK``, the verifier's
+    conjunct (``~VP a``): observed failing on 2026-12-09 with the refusal of
+    a person as verifier removed from assert_may_close (verification of task
+    afe570cd)."""
     o = await _org()
     task_id = await o.task()
     checker = await _in_station_checked_by(o, task_id)
