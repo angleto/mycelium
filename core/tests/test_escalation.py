@@ -141,12 +141,20 @@ async def test_the_count_starts_again_after_the_task_came_back(_embedder: None) 
 
     theory/Escalate.sym, ``RES_KEEPS``: observed failing on 2026-12-08 with failures_since_last
     counting from the raising, not the resolution.
+
+    theory/Escalate.sym, ``WAIT_KEEPS``, for a person's send-back on a task
+    that waits: it is counted, and the task still waits, under the same
+    threshold. Observed failing on 2026-12-09 with ``set_state`` resolving
+    the escalation on every move, not only into a state that ends the work
+    (verification of task afe570cd).
     """
     o = await _org()
     task_id, author, checker = await _waiting(o, threshold=2)
     await o.move(PERSON, task_id, "checking")
     await o.move(PERSON, task_id, "working")
-    assert (await _state(o, task_id)).failures == 1
+    st = await _state(o, task_id)
+    assert (st.failures, st.threshold) == (1, 2)
+    assert await _open(o, task_id) is not None
     await _resolve(o, task_id)
     assert (await _state(o, task_id)).failures == 0
     await _round(o, task_id, author, checker, report=SENT_BACK)
@@ -521,7 +529,12 @@ async def test_a_renewal_past_the_seconds_budget_is_refused_and_ends_the_possess
     with ``task.lease.budget_spent`` and the escalation's id, the possession
     ends, and the escalation outlives the refusal; one within the budget is
     granted. Taking again what one holds is renewing. Second and third
-    verifications of f17b0650."""
+    verifications of f17b0650.
+
+    theory/Escalate.sym, ``HSTEP_KEEPS``, for a model's renewal: observed
+    failing on 2026-12-09 with ``renewal_over_budget`` answering never, so
+    the renewal was granted past the budget (verification of task
+    afe570cd)."""
     o = await _org()
     task_id = await o.task()
     await o.move(PERSON, task_id, "working")
