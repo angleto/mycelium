@@ -1,0 +1,472 @@
+"""The lease against theory/Lease.sym, one test per theorem of its first model.
+
+Lease.sym proves, of the lease rows of one task, that every operation keeps
+one unreleased row at most and fences growing with the rows
+(``LSTEP_KEEPS``, ``ONE_LIVE_LEASE``), that a renewal with an earlier
+possession's fence is refused (``STALE_FENCE_REFUSED``), that a pull does not
+receive a task another pull holds (``PULLS_DIFFER``,
+``CONCURRENT_PULLS_BREAK``), and that a deadline is the TTL counted from the
+start the row records (``TAKE_TTL``, ``PULL_TTL``, ``RENEW_TTL``,
+``D1_BREAKS``), within the budget of Escalate.sym (``TAKE_WITHIN_BUDGET``,
+``RENEW_WITHIN_BUDGET``). These tests run the operations of
+``services/task_leases.py`` against the database and read the rows back.
+
+Its second and third models (resource scopes, lock order) are contracts for
+code not yet written (tasks c2404273 and d997654d) and have no test here.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import random
+import types
+import uuid
+
+import pytest
+import sqlalchemy as sa
+from sqlalchemy import select
+from test_escalation import _budget_seconds, _state  # type: ignore[import-not-found]
+from test_task_close_check import as_owner  # type: ignore[import-not-found]
+from test_verification_record import (  # type: ignore[import-not-found]
+    AGENT,
+    PERSON,
+    _embedder,
+    _Org,
+    _org,
+)
+
+from mycelium_core.db import tenant_session
+from mycelium_core.errors import ConflictError, DomainError, NotFoundError
+from mycelium_core.i18n import MessageCode
+from mycelium_core.models.task_lease import LeaseRelease, TaskLease
+from mycelium_core.services import task_leases as leases_svc
+from mycelium_core.services import tasks as tasks_svc
+
+__all__ = ["_embedder"]
+
+
+async def _rows(o: _Org, task_id: uuid.UUID) -> list[TaskLease]:
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        return list(
+            (
+                await s.execute(
+                    select(TaskLease).where(TaskLease.task_id == task_id).order_by(TaskLease.fence)
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+
+def _assert_invariant(rows: list[TaskLease]) -> None:
+    """LINV of Lease.sym, read from the table: at most one unreleased row,
+    and it is the last one inserted; the fences grow with the rows. A fence
+    is one past the highest the task ever issued, so the fences of n rows are
+    exactly 1..n, and the unreleased row carries n."""
+    fences = [r.fence for r in rows]
+    assert fences == list(range(1, len(rows) + 1)), fences
+    unreleased = [r for r in rows if r.released_at is None]
+    assert len(unreleased) <= 1, [(r.fence, r.holder_worker_id) for r in unreleased]
+    if unreleased:
+        assert unreleased[0].fence == len(rows)
+
+
+async def _state_id(o: _Org, task_id: uuid.UUID) -> uuid.UUID:
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        return (await tasks_svc.get_task(s, org_id=o.org, task_id=task_id)).state_id
+
+
+def _seconds(a: dt.datetime, b: dt.datetime) -> float:
+    return (a - b).total_seconds()
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+async def test_any_sequence_of_lease_operations_keeps_one_unreleased_row(
+    seed: int, _embedder: None
+) -> None:
+    """Lease.sym, ``LSTEP_KEEPS`` and ``ONE_LIVE_LEASE``: from a task with no
+    lease, a seeded sequence of takes (acquire, pull, the owner preempting),
+    renewals with the current fence or an old one, releases, expiries and
+    sweeps, and moves of the task, leaves after every step at most one
+    unreleased row, the last one inserted, with fences 1..n. A refused
+    operation changes nothing; an insert the index refused would fail the
+    test as an IntegrityError, so the steps reach it on their own.
+
+    Observed failing on 2026-12-09 with ``_reclaim_expired`` returning True
+    without ending the row: pull and acquire inserted over an expired
+    unreleased row and the index refused the insert."""
+    rnd = random.Random(seed)  # noqa: S311 -- a seeded sequence of operations, not a secret
+    o = await _org()
+    task_id = await o.task()
+    await o.move(PERSON, task_id, "working")
+    workers = [await o.worker(f"w{i}") for i in range(3)]
+    fences: dict[uuid.UUID, int] = {}
+
+    # Every take over an expired row that nobody swept, first, then any
+    # sequence: a random one meets that case too rarely to be relied on.
+    prefix = [
+        ("acquire", 0),
+        ("expire", 0),
+        ("pull", 1),
+        ("expire", 1),
+        ("acquire", 2),
+        ("expire", 2),
+        ("preempt", 0),
+    ]
+    ops = ["acquire", "pull", "preempt", "renew", "release", "expire", "move"]
+    weights = [3, 3, 1, 2, 2, 3, 1]
+    for step in range(len(prefix) + 40):
+        if step < len(prefix):
+            op, n = prefix[step]
+            w = workers[n]
+            sweep = False
+        else:
+            op = rnd.choices(ops, weights)[0]
+            w = rnd.choice(workers)
+            sweep = rnd.random() < 0.5
+        try:
+            if op == "acquire":
+                async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+                    lease = await leases_svc.acquire(
+                        s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=w
+                    )
+                fences[w] = lease.fence
+            elif op == "pull":
+                state_id = await _state_id(o, task_id)
+                async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+                    _, lease = await leases_svc.pull(
+                        s,
+                        org_id=o.org,
+                        actor_id=o.user,
+                        state_id=state_id,
+                        worker_id=w,
+                        exclude_own_handoffs=False,
+                    )
+                fences[w] = lease.fence
+            elif op == "preempt":
+                async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+                    await leases_svc.acquire(
+                        s, org_id=o.org, actor_id=o.user, task_id=task_id, preempt=True
+                    )
+            elif op == "renew":
+                async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+                    await leases_svc.renew(
+                        s,
+                        org_id=o.org,
+                        actor_id=o.user,
+                        task_id=task_id,
+                        worker_id=w,
+                        fence=fences.get(w, 1),
+                    )
+            elif op == "release":
+                async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+                    await leases_svc.release(
+                        s,
+                        org_id=o.org,
+                        actor_id=o.user,
+                        task_id=task_id,
+                        reason=LeaseRelease.explicit,
+                        worker_id=w,
+                    )
+            elif op == "expire":
+                # The passing of time, planted: the deadline moves into the
+                # past, and the sweep finds it or nobody does.
+                as_owner(
+                    TaskLease.__table__.update()
+                    .where(TaskLease.task_id == task_id, TaskLease.released_at.is_(None))
+                    .values(expires_at=sa.func.now() - dt.timedelta(seconds=1))
+                )
+                if sweep:
+                    async with tenant_session(str(o.org), str(o.user), actor_kind="system") as s:
+                        await leases_svc.sweep_expired(s)
+            else:
+                here = await _state_id(o, task_id)
+                there = "checking" if here == o.states["working"] else "working"
+                await o.move(PERSON, task_id, there)
+        except (DomainError, NotFoundError):
+            pass
+        _assert_invariant(await _rows(o, task_id))
+
+
+async def test_a_renewal_with_an_earlier_possessions_fence_is_refused(_embedder: None) -> None:
+    """Lease.sym, ``STALE_FENCE_REFUSED``: a worker that held the task under
+    fence 1, gave it back and took it again under fence 2 is refused a
+    renewal presenting fence 1, and granted one presenting 2.
+
+    Observed failing on 2026-12-09 with the fence comparison removed from
+    ``renew``: the renewal with fence 1 extended the lease."""
+    o = await _org()
+    task_id = await o.task()
+    await o.move(PERSON, task_id, "working")
+    w = await o.worker("holder")
+    for _ in range(2):
+        async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+            first = await leases_svc.acquire(
+                s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=w
+            )
+        if first.fence == 1:
+            async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+                await leases_svc.release(
+                    s,
+                    org_id=o.org,
+                    actor_id=o.user,
+                    task_id=task_id,
+                    reason=LeaseRelease.explicit,
+                    worker_id=w,
+                )
+    assert first.fence == 2
+    with pytest.raises(ConflictError) as stale:
+        async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+            await leases_svc.renew(
+                s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=w, fence=1
+            )
+    assert stale.value.code == MessageCode.LEASE_FENCE_STALE
+    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        renewed = await leases_svc.renew(
+            s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=w, fence=2
+        )
+    assert renewed.id == first.id
+    _assert_invariant(await _rows(o, task_id))
+
+
+async def test_two_pulls_at_once_do_not_receive_the_same_task(_embedder: None) -> None:
+    """Lease.sym, ``PULLS_DIFFER``: with one task in the station, a second
+    pull while the first one's transaction is still open steps over the
+    locked row and finds the queue empty, and so does a pull after the first
+    committed, while its possession runs. One lease, the first puller's.
+
+    The pull refuses a held task three times over: ``_unheld`` among its
+    candidates, the skip of a live row it finds, and the deadline re-read in
+    ``_reclaim_expired``. Observed failing on 2026-12-09 with all three
+    removed: the pull after the commit ended the first possession and took
+    the task. With the first removed, or the first two, it passed."""
+    o = await _org()
+    task_id = await o.task()
+    await o.move(PERSON, task_id, "working")
+    first, second = await o.worker("first"), await o.worker("second")
+    state_id = o.states["working"]
+
+    async def pull(w: uuid.UUID) -> object:
+        async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+            try:
+                return await leases_svc.pull(
+                    s, org_id=o.org, actor_id=o.user, state_id=state_id, worker_id=w
+                )
+            except NotFoundError as exc:
+                return exc
+
+    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        got, lease = await leases_svc.pull(
+            s, org_id=o.org, actor_id=o.user, state_id=state_id, worker_id=first
+        )
+        meanwhile = await pull(second)
+    after = await pull(second)
+
+    assert got.id == task_id
+    for refused in (meanwhile, after):
+        assert isinstance(refused, NotFoundError), refused
+        assert refused.code == MessageCode.LEASE_QUEUE_EMPTY
+    rows = await _rows(o, task_id)
+    assert [(r.id, r.holder_worker_id) for r in rows] == [(lease.id, first)]
+
+
+async def test_the_index_refuses_a_second_unreleased_row(_embedder: None) -> None:
+    """Lease.sym, ``CONCURRENT_PULLS_BREAK``: two pulls that read the same
+    rows would each find the task unheld and each insert, with the same
+    fence. The row lock keeps that from happening; the index
+    ``uq_task_leases_live`` is the second line, and refuses the second row
+    written behind the services' back.
+
+    Observed failing on 2026-12-09 against a database with the index
+    dropped: the second row was inserted."""
+    o = await _org()
+    task_id = await o.task()
+    await o.move(PERSON, task_id, "working")
+    w = await o.worker("holder")
+    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        lease = await leases_svc.acquire(
+            s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=w
+        )
+    with pytest.raises(sa.exc.IntegrityError) as refused:
+        as_owner(
+            TaskLease.__table__.insert().values(
+                id=uuid.uuid4(),
+                org_id=o.org,
+                task_id=task_id,
+                holder_worker_id=w,
+                holder_user_id=o.user,
+                expires_at=lease.expires_at,
+                fence=lease.fence,
+            )
+        )
+    assert "uq_task_leases_live" in str(refused.value)
+    _assert_invariant(await _rows(o, task_id))
+
+
+async def test_a_takes_deadline_is_its_ttl_from_the_recorded_start(_embedder: None) -> None:
+    """Lease.sym, ``TAKE_TTL`` and ``PULL_TTL``: ``expires_at - acquired_at``
+    is the TTL asked for, to the microsecond, through acquire and through
+    pull.
+
+    Observed failing on 2026-12-09 with ``_now`` reading the server's clock,
+    as before the thirteenth verification of task b871a510: the difference
+    was the TTL plus the time between the two reads."""
+    o = await _org()
+    taken, pulled = await o.task(), await o.task()
+    for t in (taken, pulled):
+        await o.move(PERSON, t, "working")
+    w = await o.worker("holder")
+    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        a = await leases_svc.acquire(
+            s, org_id=o.org, actor_id=o.user, task_id=taken, worker_id=w, ttl_seconds=600
+        )
+    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        _, p = await leases_svc.pull(
+            s,
+            org_id=o.org,
+            actor_id=o.user,
+            state_id=o.states["working"],
+            worker_id=w,
+            ttl_seconds=900,
+        )
+    assert p.task_id == pulled
+    assert a.expires_at - a.acquired_at == dt.timedelta(seconds=600)
+    assert p.expires_at - p.acquired_at == dt.timedelta(seconds=900)
+
+
+async def test_a_renewal_counts_its_ttl_from_the_renewal_and_keeps_the_start(
+    _embedder: None,
+) -> None:
+    """Lease.sym, ``RENEW_TTL``: a renewal's deadline is its TTL counted from
+    ``renewed_at``, and ``acquired_at`` does not move, so ``expires_at -
+    acquired_at`` is the time held until the renewal plus its TTL.
+
+    Observed failing on 2026-12-09 with ``_extend`` writing ``renewed_at``
+    from the server's clock: the deadline and the renewal were 299.99
+    seconds apart, not the TTL."""
+    o = await _org()
+    task_id = await o.task()
+    await o.move(PERSON, task_id, "working")
+    w = await o.worker("holder")
+    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        lease = await leases_svc.acquire(
+            s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=w, ttl_seconds=600
+        )
+    start = lease.acquired_at
+    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        renewed = await leases_svc.renew(
+            s,
+            org_id=o.org,
+            actor_id=o.user,
+            task_id=task_id,
+            worker_id=w,
+            ttl_seconds=300,
+            fence=lease.fence,
+        )
+    assert renewed.renewed_at is not None
+    assert renewed.acquired_at == start
+    assert renewed.renewed_at > start
+    assert renewed.expires_at - renewed.renewed_at == dt.timedelta(seconds=300)
+
+
+async def test_the_deadline_does_not_read_the_servers_clock(
+    _embedder: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Lease.sym, ``D1_BREAKS``: with the server's clock an hour ahead of the
+    database's, a take still records ``expires_at - acquired_at`` as its
+    TTL, because the deadline is counted from the database's clock, the one
+    ``acquired_at`` is written by.
+
+    Observed failing on 2026-12-09 with ``_now`` returning
+    ``dt.datetime.now(dt.UTC)`` (the code of defect D1): the difference was
+    the TTL plus an hour."""
+
+    class _Ahead(dt.datetime):
+        @classmethod
+        def now(cls, tz: dt.tzinfo | None = None) -> _Ahead:  # type: ignore[override]
+            real = dt.datetime.now(tz)
+            return cls.fromtimestamp(real.timestamp() + 3600, tz)
+
+    monkeypatch.setattr(
+        leases_svc,
+        "dt",
+        types.SimpleNamespace(datetime=_Ahead, timedelta=dt.timedelta, UTC=dt.UTC),
+    )
+    o = await _org()
+    task_id = await o.task()
+    await o.move(PERSON, task_id, "working")
+    w = await o.worker("holder")
+    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        lease = await leases_svc.acquire(
+            s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=w, ttl_seconds=600
+        )
+    assert lease.expires_at - lease.acquired_at == dt.timedelta(seconds=600)
+
+
+async def test_a_models_take_records_a_deadline_within_the_budget(_embedder: None) -> None:
+    """Lease.sym, ``TAKE_WITHIN_BUDGET``: a model asking a day on a task
+    with 120 seconds of budget and nothing spent is granted 120, and the row
+    records it as ``expires_at - acquired_at``: the grant Escalate.sym's
+    ``HINV`` bounds is the deadline the row carries.
+
+    Observed failing on 2026-12-09 with the budget's bound removed from
+    ``_admit``: the row recorded a day."""
+    o = await _org()
+    task_id = await o.task()
+    await o.move(PERSON, task_id, "working")
+    await _budget_seconds(o, task_id, 120)
+    w = await o.worker("holder")
+    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        lease = await leases_svc.acquire(
+            s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=w, ttl_seconds=86400
+        )
+    spent = (await _state(o, task_id)).spend.seconds
+    assert lease.expires_at - lease.acquired_at == dt.timedelta(seconds=120 - spent)
+
+
+async def test_a_models_renewal_records_a_deadline_within_the_budget(_embedder: None) -> None:
+    """Lease.sym, ``RENEW_WITHIN_BUDGET``: a model's renewal on a task with
+    600 seconds of budget, a hundred seconds after its take, is granted, and
+    its deadline counted from the take is the time held plus the TTL, within
+    the budget; a renewal that would pass the budget is refused and the
+    possession ended (Escalate.sym, MRENEW), so no live row records a
+    deadline past it.
+
+    Observed failing on 2026-12-09 with ``renewal_over_budget`` answering
+    None: the second renewal was granted past the budget."""
+    o = await _org()
+    task_id = await o.task()
+    await o.move(PERSON, task_id, "working")
+    await _budget_seconds(o, task_id, 600)
+    w = await o.worker("holder")
+    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        lease = await leases_svc.acquire(
+            s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=w, ttl_seconds=60
+        )
+
+    def held_for(seconds: int) -> None:
+        # The time held, planted: the application never moves a start.
+        as_owner(
+            TaskLease.__table__.update()
+            .where(TaskLease.id == lease.id)
+            .values(acquired_at=sa.func.now() - dt.timedelta(seconds=seconds))
+        )
+
+    held_for(100)
+    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        renewed = await leases_svc.renew(
+            s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=w, ttl_seconds=60
+        )
+    assert renewed.renewed_at is not None
+    assert renewed.expires_at - renewed.renewed_at == dt.timedelta(seconds=60)
+    granted = _seconds(renewed.expires_at, renewed.acquired_at)
+    assert 160 <= granted <= 600
+
+    held_for(590)
+    with pytest.raises(ConflictError):
+        async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+            await leases_svc.renew(
+                s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=w, ttl_seconds=60
+            )
+    live = [r for r in await _rows(o, task_id) if r.released_at is None]
+    assert live == []

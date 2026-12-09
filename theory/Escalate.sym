@@ -73,9 +73,9 @@ datatype mop = MBACK bool | MMOVE bool | MESC | MHIDE | MPURGE | MHOME bool num
 --            this slice counting nothing for a person's move
 datatype pop = PBACK bool | PMOVE bool | PRES | PHOME bool num
 
-datatype op = M mop | P pop
+datatype escop = M mop | P pop
 
-datatype ops = ONIL | OCONS op ops
+datatype escops = ESC_NIL | ESC_CONS escop escops
 
 datatype mops = MNIL | MCONS mop mops
 
@@ -119,14 +119,14 @@ define PSTEP : num -> pop -> esc -> esc -> bool
   PSTEP n (PHOME x t) a b = (t <= n /\ (WT a ==> (((x ==> CT b = SUC (CT a)) /\ (~x ==> CT b = CT a)) /\ WT b /\ TH b = t)) /\ (~WT a ==> ((x ==> (((TH a <= SUC (CT a)) ==> (CT b = 0 /\ WT b /\ TH b = t)) /\ (~(TH a <= SUC (CT a)) ==> (CT b = SUC (CT a) /\ ~WT b /\ TH b = t)))) /\ (~x ==> (CT b = CT a /\ ~WT b /\ TH b = t)))))
 end
 
-define STEP : num -> op -> esc -> esc -> bool
-  STEP n (M o) a b = MSTEP n o a b
-  STEP n (P o) a b = PSTEP n o a b
+define ESC_STEP : num -> escop -> esc -> esc -> bool
+  ESC_STEP n (M o) a b = MSTEP n o a b
+  ESC_STEP n (P o) a b = PSTEP n o a b
 end
 
-define RUN : num -> ops -> esc -> esc -> bool
-  RUN n ONIL a b = (a = b)
-  RUN n (OCONS o os) a b = (?m:esc. STEP n o a m /\ RUN n os m b)
+define ESC_RUN : num -> escops -> esc -> esc -> bool
+  ESC_RUN n ESC_NIL a b = (a = b)
+  ESC_RUN n (ESC_CONS o os) a b = (?m:esc. ESC_STEP n o a m /\ ESC_RUN n os m b)
 end
 
 define RUNM : num -> mops -> esc -> esc -> bool
@@ -151,18 +151,18 @@ end
 
 -- The task's threshold is one a person set, and while the task does not
 -- wait, the count is below the highest of them.
-define INV : num -> esc -> bool
-  INV n (ESC f w t) = (t <= n /\ (~w ==> f < n))
+define ESC_INV : num -> esc -> bool
+  ESC_INV n (ESC f w t) = (t <= n /\ (~w ==> f < n))
 end
 
 -- The definitions above read through the accessors, for a state not
 -- written as ESC.
-theorem INV_AT : !n:num. !a. INV n a = (TH a <= n /\ (~WT a ==> CT a < n))
+theorem ESC_INV_AT : !n:num. !a. ESC_INV n a = (TH a <= n /\ (~WT a ==> CT a < n))
 proof
   fix n a
   induction a using ESC_INDUCT
   case 1 f w t:
-    simp [INV, CT, WT, TH]
+    simp [ESC_INV, CT, WT, TH]
   end
 qed
 
@@ -187,37 +187,37 @@ proof
 qed
 
 -- The invariant, made and used.
-theorem INV_MK : !n:num. !b. TH b <= n ==> (~WT b ==> CT b < n) ==> INV n b
+theorem INV_MK : !n:num. !b. TH b <= n ==> (~WT b ==> CT b < n) ==> ESC_INV n b
 proof
   fix n b
   assume h1 h2
-  rewrite INV_AT
+  rewrite ESC_INV_AT
   by lra from h1, h2
 qed
 
-theorem INV_TH : !n:num. !a. INV n a ==> TH a <= n
+theorem INV_TH : !n:num. !a. ESC_INV n a ==> TH a <= n
 proof
   fix n a
-  rewrite INV_AT
+  rewrite ESC_INV_AT
   assume h
   by lra from h
 qed
 
-theorem INV_IMP : !n:num. !a. INV n a ==> ~WT a ==> CT a < n
+theorem INV_IMP : !n:num. !a. ESC_INV n a ==> ~WT a ==> CT a < n
 proof
   fix n a
-  rewrite INV_AT
+  rewrite ESC_INV_AT
   assume h
   by lra from h
 qed
 
 -- A waiting task, with a threshold a person set, satisfies it.
-theorem INV_WAIT : !n:num. !b. TH b <= n ==> WT b ==> INV n b
+theorem INV_WAIT : !n:num. !b. TH b <= n ==> WT b ==> ESC_INV n b
 proof
   fix n b
   assume h1 h2
   have hw : ~WT b ==> CT b < n by lra from h2
-  have hk : TH b <= n ==> (~WT b ==> CT b < n) ==> INV n b by apply INV_MK
+  have hk : TH b <= n ==> (~WT b ==> CT b < n) ==> ESC_INV n b by apply INV_MK
   by lra from hk, h1, hw
 qed
 
@@ -256,11 +256,11 @@ proof
   end
 qed
 
-theorem BACK_KEEPS : !n:num. !s a b. INV n a ==> BACK s a b ==> INV n b
+theorem BACK_KEEPS : !n:num. !s a b. ESC_INV n a ==> BACK s a b ==> ESC_INV n b
 proof
   fix n s a b
   assume ha hb
-  have hth : INV n a ==> TH a <= n by apply INV_TH
+  have hth : ESC_INV n a ==> TH a <= n by apply INV_TH
   have hta : TH a <= n by lra from hth, ha
   have hc0 : BACK s a b ==> ((WT b /\ TH b = TH a) \/ (~WT b /\ TH b = TH a /\ CT b = SUC (CT a) /\ SUC (CT a) < TH a)) by apply BACK_CASES
   have hc : (WT b /\ TH b = TH a) \/ (~WT b /\ TH b = TH a /\ CT b = SUC (CT a) /\ SUC (CT a) < TH a) by lra from hc0, hb
@@ -277,11 +277,11 @@ proof
     have hx2 : SUC (CT a) < TH a by lra from hx
     by arith from hx1, hx2, hta
   qed
-  have hk : TH b <= n ==> (~WT b ==> CT b < n) ==> INV n b by apply INV_MK
+  have hk : TH b <= n ==> (~WT b ==> CT b < n) ==> ESC_INV n b by apply INV_MK
   by lra from hk, htb, hcb
 qed
 
-theorem SPEND_KEEPS : !n:num. !x a b. INV n a ==> SPEND x a b ==> INV n b
+theorem SPEND_KEEPS : !n:num. !x a b. ESC_INV n a ==> SPEND x a b ==> ESC_INV n b
 proof
   fix n x a b
   assume ha hb
@@ -289,12 +289,12 @@ proof
   cases hc : x
   case pos:
     have hx : CT b = 0 /\ WT b /\ TH b = TH a by lra from hy, hb, hc
-    have hth : INV n a ==> TH a <= n by apply INV_TH
+    have hth : ESC_INV n a ==> TH a <= n by apply INV_TH
     have hta : TH a <= n by lra from hth, ha
     have he : TH b = TH a by lra from hx
     have htb : TH b <= n by arith from he, hta
     have hwb : WT b by lra from hx
-    have hk : TH b <= n ==> WT b ==> INV n b by apply INV_WAIT
+    have hk : TH b <= n ==> WT b ==> ESC_INV n b by apply INV_WAIT
     by lra from hk, htb, hwb
   case neg:
     have he : b = a by lra from hy, hb, hc
@@ -304,24 +304,24 @@ proof
 qed
 
 -- A move that leaves the task waiting under the threshold it had.
-theorem WAIT_KEEPS : !n:num. !a b. INV n a ==> WT b ==> TH b = TH a ==> INV n b
+theorem WAIT_KEEPS : !n:num. !a b. ESC_INV n a ==> WT b ==> TH b = TH a ==> ESC_INV n b
 proof
   fix n a b
   assume ha hw he
-  have hth : INV n a ==> TH a <= n by apply INV_TH
+  have hth : ESC_INV n a ==> TH a <= n by apply INV_TH
   have hta : TH a <= n by lra from hth, ha
   have htb : TH b <= n by arith from he, hta
-  have hk : TH b <= n ==> WT b ==> INV n b by apply INV_WAIT
+  have hk : TH b <= n ==> WT b ==> ESC_INV n b by apply INV_WAIT
   by lra from hk, htb, hw
 qed
 
 -- A move to another project keeps the count, under a threshold a person set.
-theorem HOME_KEEPS : !n:num. !t a b. INV n a ==> t <= n ==> CT b = CT a ==> WT b = WT a ==> TH b = t ==> INV n b
+theorem HOME_KEEPS : !n:num. !t a b. ESC_INV n a ==> t <= n ==> CT b = CT a ==> WT b = WT a ==> TH b = t ==> ESC_INV n b
 proof
   fix n t a b
   assume ha ht hc hw he
   have htb : TH b <= n by arith from ht, he
-  have hi : INV n a ==> ~WT a ==> CT a < n by apply INV_IMP
+  have hi : ESC_INV n a ==> ~WT a ==> CT a < n by apply INV_IMP
   have hcb : ~WT b ==> CT b < n
   proof
     assume hnw
@@ -329,16 +329,16 @@ proof
     have hca : CT a < n by lra from hi, ha, hna
     by arith from hca, hc
   qed
-  have hk : TH b <= n ==> (~WT b ==> CT b < n) ==> INV n b by apply INV_MK
+  have hk : TH b <= n ==> (~WT b ==> CT b < n) ==> ESC_INV n b by apply INV_MK
   by lra from hk, htb, hcb
 qed
 
 -- A resolution starts the count again.
-theorem RES_KEEPS : !n:num. !a b. 1 <= n ==> INV n a ==> CT b = 0 ==> TH b = TH a ==> INV n b
+theorem RES_KEEPS : !n:num. !a b. 1 <= n ==> ESC_INV n a ==> CT b = 0 ==> TH b = TH a ==> ESC_INV n b
 proof
   fix n a b
   assume hn ha hz he
-  have hth : INV n a ==> TH a <= n by apply INV_TH
+  have hth : ESC_INV n a ==> TH a <= n by apply INV_TH
   have hta : TH a <= n by lra from hth, ha
   have htb : TH b <= n by arith from he, hta
   have hcb : ~WT b ==> CT b < n
@@ -346,55 +346,55 @@ proof
     assume _
     by arith from hz, hn
   qed
-  have hk : TH b <= n ==> (~WT b ==> CT b < n) ==> INV n b by apply INV_MK
+  have hk : TH b <= n ==> (~WT b ==> CT b < n) ==> ESC_INV n b by apply INV_MK
   by lra from hk, htb, hcb
 qed
 
-theorem STEP_KEEPS : !n:num. !o a b. 1 <= n ==> INV n a ==> STEP n o a b ==> INV n b
+theorem ESC_STEP_KEEPS : !n:num. !o a b. 1 <= n ==> ESC_INV n a ==> ESC_STEP n o a b ==> ESC_INV n b
 proof
   fix n o
-  induction o using OP_INDUCT
+  induction o using ESCOP_INDUCT
   case 1 m:
     induction m using MOP_INDUCT
     case 1 s:
       fix a b
-      rewrite STEP, MSTEP
+      rewrite ESC_STEP, MSTEP
       assume hn ha hs
       have hb : BACK s a b by lra from hs
-      have hk : INV n a ==> BACK s a b ==> INV n b by apply BACK_KEEPS
+      have hk : ESC_INV n a ==> BACK s a b ==> ESC_INV n b by apply BACK_KEEPS
       by lra from hk, ha, hb
     case 2 x:
       fix a b
-      rewrite STEP, MSTEP
+      rewrite ESC_STEP, MSTEP
       assume hn ha hs
       have hb : SPEND x a b by lra from hs
-      have hk : INV n a ==> SPEND x a b ==> INV n b by apply SPEND_KEEPS
+      have hk : ESC_INV n a ==> SPEND x a b ==> ESC_INV n b by apply SPEND_KEEPS
       by lra from hk, ha, hb
     case 3:
       fix a b
-      rewrite STEP, MSTEP
+      rewrite ESC_STEP, MSTEP
       assume hn ha hs
       have hw : WT b by lra from hs
       have he : TH b = TH a by lra from hs
-      have hk : INV n a ==> WT b ==> TH b = TH a ==> INV n b by apply WAIT_KEEPS
+      have hk : ESC_INV n a ==> WT b ==> TH b = TH a ==> ESC_INV n b by apply WAIT_KEEPS
       by lra from hk, ha, hw, he
     case 4:
       fix a b
-      rewrite STEP, MSTEP
+      rewrite ESC_STEP, MSTEP
       assume hn ha hs
       have he : b = a by lra from hs
       rewrite he
       by exact ha
     case 5:
       fix a b
-      rewrite STEP, MSTEP
+      rewrite ESC_STEP, MSTEP
       assume hn ha hs
       have he : b = a by lra from hs
       rewrite he
       by exact ha
     case 6 x t:
       fix a b
-      rewrite STEP, MSTEP
+      rewrite ESC_STEP, MSTEP
       assume hn ha hs
       have ht : t <= n by lra from hs
       have hwa : ~WT a by lra from hs
@@ -405,13 +405,13 @@ proof
           have hwb : WT b by lra from hs, hx, hr
           have he : TH b = t by lra from hs, hx, hr
           have htb : TH b <= n by arith from he, ht
-          have hk : TH b <= n ==> WT b ==> INV n b by apply INV_WAIT
+          have hk : TH b <= n ==> WT b ==> ESC_INV n b by apply INV_WAIT
           by lra from hk, htb, hwb
         case neg:
           have hcb : CT b = SUC (CT a) by lra from hs, hx, hr
           have he : TH b = t by lra from hs, hx, hr
           have htb : TH b <= n by arith from he, ht
-          have hth : INV n a ==> TH a <= n by apply INV_TH
+          have hth : ESC_INV n a ==> TH a <= n by apply INV_TH
           have hta : TH a <= n by lra from hth, ha
           have hl : ~(TH a <= SUC (CT a)) ==> SUC (CT a) < TH a by apply NOT_LE_LT
           have hlt : SUC (CT a) < TH a by lra from hl, hr
@@ -420,14 +420,14 @@ proof
             assume _
             by arith from hcb, hlt, hta
           qed
-          have hk : TH b <= n ==> (~WT b ==> CT b < n) ==> INV n b by apply INV_MK
+          have hk : TH b <= n ==> (~WT b ==> CT b < n) ==> ESC_INV n b by apply INV_MK
           by lra from hk, htb, hcn
         end
       case neg:
         have hc : CT b = CT a by lra from hs, hx
         have hw : WT b = WT a by lra from hs, hx, hwa
         have he : TH b = t by lra from hs, hx
-        have hk : INV n a ==> t <= n ==> CT b = CT a ==> WT b = WT a ==> TH b = t ==> INV n b by apply HOME_KEEPS
+        have hk : ESC_INV n a ==> t <= n ==> CT b = CT a ==> WT b = WT a ==> TH b = t ==> ESC_INV n b by apply HOME_KEEPS
         by lra from hk, ha, ht, hc, hw, he
       end
     end
@@ -435,22 +435,22 @@ proof
     induction p using POP_INDUCT
     case 1 s:
       fix a b
-      rewrite STEP, PSTEP
+      rewrite ESC_STEP, PSTEP
       assume hn ha hs
       cases hw : WT a
       case pos:
         have hwb : WT b by lra from hs, hw
         have he : TH b = TH a by lra from hs, hw
-        have hk : INV n a ==> WT b ==> TH b = TH a ==> INV n b by apply WAIT_KEEPS
+        have hk : ESC_INV n a ==> WT b ==> TH b = TH a ==> ESC_INV n b by apply WAIT_KEEPS
         by lra from hk, ha, hwb, he
       case neg:
         have hb : BACK s a b by lra from hs, hw
-        have hk : INV n a ==> BACK s a b ==> INV n b by apply BACK_KEEPS
+        have hk : ESC_INV n a ==> BACK s a b ==> ESC_INV n b by apply BACK_KEEPS
         by lra from hk, ha, hb
       end
     case 2 x:
       fix a b
-      rewrite STEP, PSTEP
+      rewrite ESC_STEP, PSTEP
       assume hn ha hs
       cases hw : WT a
       case pos:
@@ -459,20 +459,20 @@ proof
         by exact ha
       case neg:
         have hb : SPEND x a b by lra from hs, hw
-        have hk : INV n a ==> SPEND x a b ==> INV n b by apply SPEND_KEEPS
+        have hk : ESC_INV n a ==> SPEND x a b ==> ESC_INV n b by apply SPEND_KEEPS
         by lra from hk, ha, hb
       end
     case 3:
       fix a b
-      rewrite STEP, PSTEP
+      rewrite ESC_STEP, PSTEP
       assume hn ha hs
       have hz : CT b = 0 by lra from hs
       have he : TH b = TH a by lra from hs
-      have hk : 1 <= n ==> INV n a ==> CT b = 0 ==> TH b = TH a ==> INV n b by apply RES_KEEPS
+      have hk : 1 <= n ==> ESC_INV n a ==> CT b = 0 ==> TH b = TH a ==> ESC_INV n b by apply RES_KEEPS
       by lra from hk, hn, ha, hz, he
     case 4 x t:
       fix a b
-      rewrite STEP, PSTEP
+      rewrite ESC_STEP, PSTEP
       assume hn ha hs
       have ht : t <= n by lra from hs
       cases hwa : WT a
@@ -480,7 +480,7 @@ proof
         have hwb : WT b by lra from hs, hwa
         have he : TH b = t by lra from hs, hwa
         have htb : TH b <= n by arith from he, ht
-        have hk : TH b <= n ==> WT b ==> INV n b by apply INV_WAIT
+        have hk : TH b <= n ==> WT b ==> ESC_INV n b by apply INV_WAIT
         by lra from hk, htb, hwb
       case neg:
         cases hx : x
@@ -490,13 +490,13 @@ proof
             have hwb : WT b by lra from hs, hwa, hx, hr
             have he : TH b = t by lra from hs, hwa, hx, hr
             have htb : TH b <= n by arith from he, ht
-            have hk : TH b <= n ==> WT b ==> INV n b by apply INV_WAIT
+            have hk : TH b <= n ==> WT b ==> ESC_INV n b by apply INV_WAIT
             by lra from hk, htb, hwb
           case neg:
             have hcb : CT b = SUC (CT a) by lra from hs, hwa, hx, hr
             have he : TH b = t by lra from hs, hwa, hx, hr
             have htb : TH b <= n by arith from he, ht
-            have hth : INV n a ==> TH a <= n by apply INV_TH
+            have hth : ESC_INV n a ==> TH a <= n by apply INV_TH
             have hta : TH a <= n by lra from hth, ha
             have hl : ~(TH a <= SUC (CT a)) ==> SUC (CT a) < TH a by apply NOT_LE_LT
             have hlt : SUC (CT a) < TH a by lra from hl, hr
@@ -505,14 +505,14 @@ proof
               assume _
               by arith from hcb, hlt, hta
             qed
-            have hk : TH b <= n ==> (~WT b ==> CT b < n) ==> INV n b by apply INV_MK
+            have hk : TH b <= n ==> (~WT b ==> CT b < n) ==> ESC_INV n b by apply INV_MK
             by lra from hk, htb, hcn
           end
         case neg:
           have hc : CT b = CT a by lra from hs, hwa, hx
           have hw : WT b = WT a by lra from hs, hwa, hx
           have he : TH b = t by lra from hs, hwa, hx
-          have hk : INV n a ==> t <= n ==> CT b = CT a ==> WT b = WT a ==> TH b = t ==> INV n b by apply HOME_KEEPS
+          have hk : ESC_INV n a ==> t <= n ==> CT b = CT a ==> WT b = WT a ==> TH b = t ==> ESC_INV n b by apply HOME_KEEPS
           by lra from hk, ha, ht, hc, hw, he
         end
       end
@@ -520,35 +520,35 @@ proof
   end
 qed
 
-theorem RUN_KEEPS : !n:num. !os a b. 1 <= n ==> INV n a ==> RUN n os a b ==> INV n b
+theorem ESC_RUN_KEEPS : !n:num. !os a b. 1 <= n ==> ESC_INV n a ==> ESC_RUN n os a b ==> ESC_INV n b
 proof
   fix n os
-  induction os using OPS_INDUCT
+  induction os using ESCOPS_INDUCT
   case 1:
     fix a b
-    rewrite RUN
+    rewrite ESC_RUN
     assume hn ha h
-    have e : INV n b = INV n a by rewrite h
+    have e : ESC_INV n b = ESC_INV n a by rewrite h
     rewrite e
     by exact ha
   case 2 o os ih:
     fix a b
-    rewrite RUN
+    rewrite ESC_RUN
     assume hn ha h
     obtain m hm from h
-    have hs : 1 <= n ==> INV n a ==> STEP n o a m ==> INV n m by apply STEP_KEEPS
-    have hr : 1 <= n ==> INV n m ==> RUN n os m b ==> INV n b by apply ih
+    have hs : 1 <= n ==> ESC_INV n a ==> ESC_STEP n o a m ==> ESC_INV n m by apply ESC_STEP_KEEPS
+    have hr : 1 <= n ==> ESC_INV n m ==> ESC_RUN n os m b ==> ESC_INV n b by apply ih
     by auto from hs, hr, hm, ha, hn
   end
 qed
 
 -- A task is created with nothing counted and nothing open, under the
 -- threshold of the workflow it is created in.
-theorem CREATE_OK : !n:num. !t. 1 <= n ==> t <= n ==> INV n (ESC 0 F t)
+theorem ESC_CREATE_OK : !n:num. !t. 1 <= n ==> t <= n ==> ESC_INV n (ESC 0 F t)
 proof
   fix n t
   assume hn ht
-  simp [INV]
+  simp [ESC_INV]
   by arith from hn, ht
 qed
 
@@ -615,7 +615,7 @@ qed
 -- task to a person, with the send-back it counted (BK) within the bound,
 -- or it leaves the task not waiting, with the count it added, and the
 -- invariant kept.
-theorem MSTEP_BOUND : !n:num. !o a m. 1 <= n ==> INV n a ==> ~WT a ==> MSTEP n o a m ==> ((WT m /\ BK o + CT a <= n) \/ (~WT m /\ BK o + CT a = CT m /\ INV n m))
+theorem MSTEP_BOUND : !n:num. !o a m. 1 <= n ==> ESC_INV n a ==> ~WT a ==> MSTEP n o a m ==> ((WT m /\ BK o + CT a <= n) \/ (~WT m /\ BK o + CT a = CT m /\ ESC_INV n m))
 proof
   fix n o
   induction o using MOP_INDUCT
@@ -625,10 +625,10 @@ proof
     have hx : MSTEP n (MBACK s) a m = (~WT a /\ BACK s a m) by rewrite MSTEP
     have hb : BACK s a m by lra from hx, hs
     have hbk : BK (MBACK s) = 1 by rewrite BK
-    have hi : INV n a ==> ~WT a ==> CT a < n by apply INV_IMP
+    have hi : ESC_INV n a ==> ~WT a ==> CT a < n by apply INV_IMP
     have hf : CT a < n by lra from hi, ha, hw
-    have hkeep : INV n a ==> BACK s a m ==> INV n m by apply BACK_KEEPS
-    have him : INV n m by lra from hkeep, ha, hb
+    have hkeep : ESC_INV n a ==> BACK s a m ==> ESC_INV n m by apply BACK_KEEPS
+    have him : ESC_INV n m by lra from hkeep, ha, hb
     have hc0 : BACK s a m ==> ((WT m /\ TH m = TH a) \/ (~WT m /\ TH m = TH a /\ CT m = SUC (CT a) /\ SUC (CT a) < TH a)) by apply BACK_CASES
     have hc : (WT m /\ TH m = TH a) \/ (~WT m /\ TH m = TH a /\ CT m = SUC (CT a) /\ SUC (CT a) < TH a) by lra from hc0, hb
     cases hq from hc
@@ -651,7 +651,7 @@ proof
     have hsp : SPEND x a m by lra from hx, hs
     have hy : SPEND x a m = ((x ==> (CT m = 0 /\ WT m /\ TH m = TH a)) /\ (~x ==> m = a)) by apply SPEND_AT
     have hbk : BK (MMOVE x) = 0 by rewrite BK
-    have hi : INV n a ==> ~WT a ==> CT a < n by apply INV_IMP
+    have hi : ESC_INV n a ==> ~WT a ==> CT a < n by apply INV_IMP
     have hf : CT a < n by lra from hi, ha, hw
     cases hc : x
     case pos:
@@ -669,7 +669,7 @@ proof
       qed
       have hce : CT m = CT a by rewrite he
       have hsum : BK (MMOVE x) + CT a = CT m by arith from hbk, hce
-      have him : INV n m
+      have him : ESC_INV n m
       proof
         rewrite he
         by exact ha
@@ -683,7 +683,7 @@ proof
     have hx : MSTEP n MESC a m = (~WT a /\ CT m = 0 /\ WT m /\ TH m = TH a) by rewrite MSTEP
     have hwm : WT m by lra from hx, hs
     have hbk : BK MESC = 0 by rewrite BK
-    have hi : INV n a ==> ~WT a ==> CT a < n by apply INV_IMP
+    have hi : ESC_INV n a ==> ~WT a ==> CT a < n by apply INV_IMP
     have hf : CT a < n by lra from hi, ha, hw
     have hle : BK MESC + CT a <= n by arith from hf, hbk
     by lra from hwm, hle
@@ -701,7 +701,7 @@ proof
     qed
     have hce : CT m = CT a by rewrite he
     have hsum : BK MHIDE + CT a = CT m by arith from hbk, hce
-    have him : INV n m
+    have him : ESC_INV n m
     proof
       rewrite he
       by exact ha
@@ -721,7 +721,7 @@ proof
     qed
     have hce : CT m = CT a by rewrite he
     have hsum : BK MPURGE + CT a = CT m by arith from hbk, hce
-    have him : INV n m
+    have him : ESC_INV n m
     proof
       rewrite he
       by exact ha
@@ -734,11 +734,11 @@ proof
     have hy : ~WT a /\ t <= n /\ (x ==> (((TH a <= SUC (CT a)) ==> (CT m = 0 /\ WT m /\ TH m = t)) /\ (~(TH a <= SUC (CT a)) ==> (CT m = SUC (CT a) /\ ~WT m /\ TH m = t)))) /\ (~x ==> (CT m = CT a /\ ~WT m /\ TH m = t)) by lra from hx, hs
     have ht : t <= n by lra from hy
     have hbk0 : BK (MHOME x t) = COND x 1 0 by rewrite BK
-    have hi : INV n a ==> ~WT a ==> CT a < n by apply INV_IMP
+    have hi : ESC_INV n a ==> ~WT a ==> CT a < n by apply INV_IMP
     have hf : CT a < n by lra from hi, ha, hw
-    have hkeep : 1 <= n ==> INV n a ==> STEP n (M (MHOME x t)) a m ==> INV n m by apply STEP_KEEPS
-    have hst : STEP n (M (MHOME x t)) a m = MSTEP n (MHOME x t) a m by rewrite STEP
-    have him : INV n m by lra from hkeep, hst, hn, ha, hs
+    have hkeep : 1 <= n ==> ESC_INV n a ==> ESC_STEP n (M (MHOME x t)) a m ==> ESC_INV n m by apply ESC_STEP_KEEPS
+    have hst : ESC_STEP n (M (MHOME x t)) a m = MSTEP n (MHOME x t) a m by rewrite ESC_STEP
+    have him : ESC_INV n m by lra from hkeep, hst, hn, ha, hs
     cases hc : x
     case pos:
       have h1 : COND x (1:num) 0 = 1
@@ -779,7 +779,7 @@ qed
 -- The bound on one run of agents' moves from a task that does not wait and
 -- satisfies the invariant: the send-backs in the run and those already
 -- counted are at most the bound.
-theorem AGENT_LOOP_BOUNDED_FROM : !n:num. !os a b. 1 <= n ==> RUNM n os a b ==> ~WT a ==> INV n a ==> CNT os + CT a <= n
+theorem AGENT_LOOP_BOUNDED_FROM : !n:num. !os a b. 1 <= n ==> RUNM n os a b ==> ~WT a ==> ESC_INV n a ==> CNT os + CT a <= n
 proof
   fix n os
   induction os using MOPS_INDUCT
@@ -787,7 +787,7 @@ proof
     fix a b
     rewrite CNT
     assume hn _ hw ha
-    have hi : INV n a ==> ~WT a ==> CT a < n by apply INV_IMP
+    have hi : ESC_INV n a ==> ~WT a ==> CT a < n by apply INV_IMP
     have hf : CT a < n by lra from hi, ha, hw
     by arith from hf
   case 2 o os ih:
@@ -797,8 +797,8 @@ proof
     obtain m hm from h
     have hs : MSTEP n o a m by auto from hm
     have hr : RUNM n os m b by auto from hm
-    have hb0 : 1 <= n ==> INV n a ==> ~WT a ==> MSTEP n o a m ==> ((WT m /\ BK o + CT a <= n) \/ (~WT m /\ BK o + CT a = CT m /\ INV n m)) by apply MSTEP_BOUND
-    have hb : (WT m /\ BK o + CT a <= n) \/ (~WT m /\ BK o + CT a = CT m /\ INV n m) by lra from hb0, hn, ha, hw, hs
+    have hb0 : 1 <= n ==> ESC_INV n a ==> ~WT a ==> MSTEP n o a m ==> ((WT m /\ BK o + CT a <= n) \/ (~WT m /\ BK o + CT a = CT m /\ ESC_INV n m)) by apply MSTEP_BOUND
+    have hb : (WT m /\ BK o + CT a <= n) \/ (~WT m /\ BK o + CT a = CT m /\ ESC_INV n m) by lra from hb0, hn, ha, hw, hs
     cases hq from hb
     case left:
       have hwm : WT m by lra from hq
@@ -814,8 +814,8 @@ proof
     case right:
       have hwm : ~WT m by lra from hq
       have hsum : BK o + CT a = CT m by lra from hq
-      have him : INV n m by lra from hq
-      have hi : 1 <= n ==> RUNM n os m b ==> ~WT m ==> INV n m ==> CNT os + CT m <= n by apply ih
+      have him : ESC_INV n m by lra from hq
+      have hi : 1 <= n ==> RUNM n os m b ==> ~WT m ==> ESC_INV n m ==> CNT os + CT m <= n by apply ih
       have hc2 : CNT os + CT m <= n by lra from hi, hn, hr, hwm, him
       by arith from hc2, hsum
     end
@@ -825,13 +825,13 @@ qed
 -- The claim. Whatever happened to the task since it was created, by agents
 -- and people, a run of agents' moves from there holds at most n send-backs
 -- in all with those already counted, and none at all if the task waits.
-theorem AGENT_LOOP_BOUNDED : !n:num. !t os ms a b. 1 <= n ==> t <= n ==> RUN n os (ESC 0 F t) a ==> RUNM n ms a b ==> ((~WT a /\ CNT ms + CT a <= n) \/ (WT a /\ ms = MNIL))
+theorem AGENT_LOOP_BOUNDED : !n:num. !t os ms a b. 1 <= n ==> t <= n ==> ESC_RUN n os (ESC 0 F t) a ==> RUNM n ms a b ==> ((~WT a /\ CNT ms + CT a <= n) \/ (WT a /\ ms = MNIL))
 proof
   fix n t os ms a b
   assume hn ht hr hm
-  have h0 : 1 <= n ==> t <= n ==> INV n (ESC 0 F t) by apply CREATE_OK
-  have hk : 1 <= n ==> INV n (ESC 0 F t) ==> RUN n os (ESC 0 F t) a ==> INV n a by apply RUN_KEEPS
-  have ha : INV n a by lra from h0, hk, hn, ht, hr
+  have h0 : 1 <= n ==> t <= n ==> ESC_INV n (ESC 0 F t) by apply ESC_CREATE_OK
+  have hk : 1 <= n ==> ESC_INV n (ESC 0 F t) ==> ESC_RUN n os (ESC 0 F t) a ==> ESC_INV n a by apply ESC_RUN_KEEPS
+  have ha : ESC_INV n a by lra from h0, hk, hn, ht, hr
   cases hw : WT a
   case pos:
     right
@@ -840,7 +840,7 @@ proof
     by lra from hw, he
   case neg:
     left
-    have hb : 1 <= n ==> RUNM n ms a b ==> ~WT a ==> INV n a ==> CNT ms + CT a <= n by apply AGENT_LOOP_BOUNDED_FROM
+    have hb : 1 <= n ==> RUNM n ms a b ==> ~WT a ==> ESC_INV n a ==> CNT ms + CT a <= n by apply AGENT_LOOP_BOUNDED_FROM
     have hc : CNT ms + CT a <= n by lra from hb, hn, hm, hw, ha
     by lra from hw, hc
   end
@@ -866,7 +866,7 @@ datatype hold = HOLD num bool bool num
 -- The moves on it:
 --   MTAKE g     a model's take, granted g, which is at most what the budget
 --               leaves; refused when nothing is left (after_spend)
---   PTAKE g     a person's take: the budget bounds the agents only
+--   PHOLD g     a person's take: the budget bounds the agents only
 --   MRENEW x e  a model's renewal to x seconds from its take, e of them
 --               elapsed: granted within the budget, or the possession ends
 --               there (escalations.refuse_renewal). While the task waits
@@ -875,7 +875,7 @@ datatype hold = HOLD num bool bool num
 --   PRENEW x    a person's renewal
 --   END e       the possession ends after e seconds, given back, moved on
 --               or swept
-datatype hop = MTAKE num | PTAKE num | MRENEW num num | PRENEW num | END num
+datatype hop = MTAKE num | PHOLD num | MRENEW num num | PRENEW num | END num
 
 datatype hops = HNIL | HCONS hop hops
 
@@ -897,7 +897,7 @@ end
 
 define HSTEP : num -> hop -> hold -> hold -> bool
   HSTEP bud (MTAKE g) a b = (~HL a /\ SP a < bud /\ SP a + g <= bud /\ b = HOLD (SP a) T T g)
-  HSTEP bud (PTAKE g) a b = (~HL a /\ b = HOLD (SP a) T F g)
+  HSTEP bud (PHOLD g) a b = (~HL a /\ b = HOLD (SP a) T F g)
   HSTEP bud (MRENEW x e) a b = (HL a /\ HM a /\ (SP a + x <= bud ==> b = HOLD (SP a) T T x) /\ (~(SP a + x <= bud) ==> b = HOLD (SP a + e) F F 0))
   HSTEP bud (PRENEW x) a b = (HL a /\ ~HM a /\ b = HOLD (SP a) T F x)
   HSTEP bud (END e) a b = (HL a /\ b = HOLD (SP a + e) F F 0)

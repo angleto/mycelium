@@ -148,7 +148,7 @@ async def test_a_model_cannot_purge_the_project_of_a_waiting_task(_embedder: Non
     no scope) hard-deletes every task in it, the waiting one included, and
     its escalation with it.
 
-    theory/Escalate.sym, ``STEP_KEEPS`` for a purge: observed failing on 2026-12-08 with the
+    theory/Escalate.sym, ``ESC_STEP_KEEPS`` for a purge: observed failing on 2026-12-08 with the
     waiting_guard triggers disabled.
     """
     o = await _rec_org()

@@ -1,0 +1,976 @@
+-- Slice 6 of the core theory of Mycelium (task df71c84f): possession of a
+-- task, the lease.
+--
+-- Three models, each with its own state:
+--
+--   1. the lease rows of one task (acquire, pull, renew, release and the
+--      sweep), for at most one live lease, the fence, two pulls and the TTL;
+--   2. the leases of a workspace with a resource scope each, a contract for
+--      code not yet written (task c2404273);
+--   3. transactions waiting on locks, a contract for code not yet written
+--      (task d997654d).
+--
+-- It imports Escalate for the possession's budget (HSTEP, HINV), which this
+-- slice ties to the deadline the lease row records; Close for the holder's
+-- check (Holder.holds), which a renewal here passes as Close's step UNDER,
+-- so that the holder of the renewed row is the renewer by Close's
+-- UNDER_OWN_ONLY and not by a second statement of it; and Deps for walks
+-- (WALK), with which a cycle of waits is written as Deps writes a cycle of
+-- dependencies.
+--
+-- The proofs are in the forms Symbolum 7.0.9 accepts (symbolum.pin): every
+-- instance of a quantified fact is written out and every substitution is a
+-- rewrite.
+
+import Deps
+import Escalate
+import Close
+
+-- 1. The lease rows of one task.
+--
+-- The rows are never deleted (the application's role has no DELETE on
+-- task_leases, migration 0063), so they are numbered in the order they were
+-- inserted: LT n u f k ac ex rn holds n rows, and row i < n has
+--   u i   it is unreleased (released_at IS NULL)
+--   f i   its fence
+--   k i   its holder (the worker, or the person; Holder.holds compares it)
+--   ac i  acquired_at, written by the database at the row's birth
+--   ex i  expires_at
+--   rn i  the instant its deadline was counted from: acquired_at at the
+--         take, renewed_at after a renewal
+-- Time is a number of seconds. Every write of one transaction reads one
+-- clock, the database's now of that transaction (task_leases._now), which
+-- is the t of each operation.
+
+datatype lt = LT num (num -> bool) (num -> num) (num -> num) (num -> num) (num -> num) (num -> num)
+
+define NR : lt -> num
+  NR (LT n u f k ac ex rn) = n
+end
+
+define UR : lt -> num -> bool
+  UR (LT n u f k ac ex rn) = u
+end
+
+define FN : lt -> num -> num
+  FN (LT n u f k ac ex rn) = f
+end
+
+define HK : lt -> num -> num
+  HK (LT n u f k ac ex rn) = k
+end
+
+define AC : lt -> num -> num
+  AC (LT n u f k ac ex rn) = ac
+end
+
+define EXP : lt -> num -> num
+  EXP (LT n u f k ac ex rn) = ex
+end
+
+define RN : lt -> num -> num
+  RN (LT n u f k ac ex rn) = rn
+end
+
+-- The operations, each with the precondition the code checks:
+--   LTAKE k f t d    acquire, a new possession for holder k granted d
+--                    seconds with fence f, under the task's row lock
+--                    (_lock_task), after ending the row it found: expired
+--                    (_reclaim_expired), the caller's own taken with no
+--                    worker, or preempted by the owner. The fence is one
+--                    past the highest the task ever issued (_next_fence),
+--                    so above every row's.
+--   LPULL k f t d    pull, the same take of a task nobody holds at t: no
+--                    unreleased row with a deadline after t (_unheld), and
+--                    an expired one ended before the insert.
+--   LRENEW k f t d   renew by holder k presenting fence f: k must work
+--                    under the unreleased row's holder, Close's step UNDER
+--                    (Holder.holds), and the row must carry f
+--                    (LEASE_FENCE_STALE otherwise); its deadline becomes
+--                    t + d, counted from t (_extend).
+--   LEXTEND k t d    acquire by the holder of the unreleased row: the same
+--                    extension, with no fence presented.
+--   LEND j           the end of row j, whoever ends it: release,
+--                    release_on_transition, release_all_for_worker,
+--                    preempt, the sweep, a reclaim (_end_leases).
+datatype lop = LTAKE num num num num | LPULL num num num num | LRENEW num num num num | LEXTEND num num num | LEND num
+
+datatype lops = LNIL | LCONS lop lops
+
+define LSTEP : lop -> lt -> lt -> bool
+  LSTEP (LTAKE k f t d) a b = ((!i. i < NR a ==> FN a i < f) /\ NR b = SUC (NR a) /\ UR b (NR a) /\ FN b (NR a) = f /\ HK b (NR a) = k /\ AC b (NR a) = t /\ EXP b (NR a) = t + d /\ RN b (NR a) = t /\ (!i. i < NR a ==> (~UR b i /\ FN b i = FN a i /\ HK b i = HK a i /\ AC b i = AC a i /\ EXP b i = EXP a i /\ RN b i = RN a i)))
+  LSTEP (LPULL k f t d) a b = ((!i. i < NR a ==> UR a i ==> EXP a i <= t) /\ (!i. i < NR a ==> FN a i < f) /\ NR b = SUC (NR a) /\ UR b (NR a) /\ FN b (NR a) = f /\ HK b (NR a) = k /\ AC b (NR a) = t /\ EXP b (NR a) = t + d /\ RN b (NR a) = t /\ (!i. i < NR a ==> (~UR b i /\ FN b i = FN a i /\ HK b i = HK a i /\ AC b i = AC a i /\ EXP b i = EXP a i /\ RN b i = RN a i)))
+  LSTEP (LRENEW k f t d) a b = (?j. j < NR a /\ UR a j /\ (?tr cw en ky cr c c2. STEP tr cw en ky cr (UNDER k (HK a j)) c c2) /\ FN a j = f /\ NR b = NR a /\ UR b = UR a /\ FN b = FN a /\ HK b = HK a /\ AC b = AC a /\ EXP b j = t + d /\ RN b j = t /\ (!i. ~(i = j) ==> (EXP b i = EXP a i /\ RN b i = RN a i)))
+  LSTEP (LEXTEND k t d) a b = (?j. j < NR a /\ UR a j /\ (?tr cw en ky cr c c2. STEP tr cw en ky cr (UNDER k (HK a j)) c c2) /\ NR b = NR a /\ UR b = UR a /\ FN b = FN a /\ HK b = HK a /\ AC b = AC a /\ EXP b j = t + d /\ RN b j = t /\ (!i. ~(i = j) ==> (EXP b i = EXP a i /\ RN b i = RN a i)))
+  LSTEP (LEND j) a b = (j < NR a /\ UR a j /\ NR b = NR a /\ ~UR b j /\ (!i. ~(i = j) ==> UR b i = UR a i) /\ FN b = FN a /\ HK b = HK a /\ AC b = AC a /\ EXP b = EXP a /\ RN b = RN a)
+end
+
+define LRUN : lops -> lt -> lt -> bool
+  LRUN LNIL a b = (a = b)
+  LRUN (LCONS o os) a b = (?m:lt. LSTEP o a m /\ LRUN os m b)
+end
+
+-- The invariant: an unreleased row is the last one inserted, and the
+-- fences grow with the rows.
+define LINV : lt -> bool
+  LINV (LT n u f k ac ex rn) = ((!i. i < n ==> u i ==> SUC i = n) /\ (!i j. i < j ==> j < n ==> f i < f j))
+end
+
+theorem LINV_AT : !a. LINV a = ((!i. i < NR a ==> UR a i ==> SUC i = NR a) /\ (!i j. i < j ==> j < NR a ==> FN a i < FN a j))
+proof
+  fix a
+  induction a using LT_INDUCT
+  case 1 n u f k ac ex rn:
+    simp [LINV, NR, UR, FN]
+  end
+qed
+
+theorem LINV_MK : !a. (!i. i < NR a ==> UR a i ==> SUC i = NR a) ==> (!i j. i < j ==> j < NR a ==> FN a i < FN a j) ==> LINV a
+proof
+  fix a
+  assume h1 h2
+  rewrite LINV_AT
+  by lra from h1, h2
+qed
+
+theorem LINV_ONE : !a i. LINV a ==> i < NR a ==> UR a i ==> SUC i = NR a
+proof
+  fix a i
+  rewrite LINV_AT
+  assume h hi hu
+  have h1 : !x. x < NR a ==> UR a x ==> SUC x = NR a by auto from h
+  have hk : i < NR a ==> UR a i ==> SUC i = NR a by apply h1
+  by lra from hk, hi, hu
+qed
+
+theorem LINV_FENCE : !a i j. LINV a ==> i < j ==> j < NR a ==> FN a i < FN a j
+proof
+  fix a i j
+  rewrite LINV_AT
+  assume h hij hj
+  have h2 : !x y. x < y ==> y < NR a ==> FN a x < FN a y by auto from h
+  have hk : i < j ==> j < NR a ==> FN a i < FN a j by apply h2
+  by lra from hk, hij, hj
+qed
+
+-- A take, by acquire or by pull, keeps the invariant: every row it found
+-- is ended, and its fence is above theirs.
+theorem INSERT_KEEPS : !a b f. LINV a ==> (!i. i < NR a ==> FN a i < f) ==> NR b = SUC (NR a) ==> FN b (NR a) = f ==> (!i. i < NR a ==> (~UR b i /\ FN b i = FN a i)) ==> LINV b
+proof
+  fix a b f
+  assume ha hf hn hfn hold
+  have hmk : (!i. i < NR b ==> UR b i ==> SUC i = NR b) ==> (!i j. i < j ==> j < NR b ==> FN b i < FN b j) ==> LINV b by apply LINV_MK
+  have p1 : !i. i < NR b ==> UR b i ==> SUC i = NR b
+  proof
+    fix i
+    assume hi hu
+    have e : (i < NR b) = (i < SUC (NR a)) by rewrite hn
+    have hi2 : i < SUC (NR a) by lra from e, hi
+    have hcs : i < SUC (NR a) ==> i < NR a \/ i = NR a by apply NUM_LT_SUC_CASES
+    have ho : i < NR a ==> (~UR b i /\ FN b i = FN a i) by apply hold
+    cases hc : i = NR a
+    case pos:
+      rewrite hn, hc
+    case neg:
+      by lra from hcs, hi2, ho, hc, hu
+    end
+  qed
+  have p2 : !i j. i < j ==> j < NR b ==> FN b i < FN b j
+  proof
+    fix i j
+    assume hij hj
+    have e : (j < NR b) = (j < SUC (NR a)) by rewrite hn
+    have hj2 : j < SUC (NR a) by lra from e, hj
+    have hcs : j < SUC (NR a) ==> j < NR a \/ j = NR a by apply NUM_LT_SUC_CASES
+    have hle0 : j < SUC (NR a) ==> j <= NR a by apply NUM_LE_OF_LT_SUC
+    have hle : j <= NR a by lra from hle0, hj2
+    have hi : i < NR a by arith from hij, hle
+    have hoi : i < NR a ==> (~UR b i /\ FN b i = FN a i) by apply hold
+    have hfi : FN b i = FN a i by lra from hoi, hi
+    cases hc : j = NR a
+    case pos:
+      have hf0 : i < NR a ==> FN a i < f by apply hf
+      have hlt : FN a i < f by lra from hf0, hi
+      rewrite hfi, hc, hfn
+      by exact hlt
+    case neg:
+      have hjn : j < NR a by lra from hcs, hj2, hc
+      have hoj : j < NR a ==> (~UR b j /\ FN b j = FN a j) by apply hold
+      have hfj : FN b j = FN a j by lra from hoj, hjn
+      have hk2 : LINV a ==> i < j ==> j < NR a ==> FN a i < FN a j by apply LINV_FENCE
+      rewrite hfi, hfj
+      by lra from hk2, ha, hij, hjn
+    end
+  qed
+  by lra from hmk, p1, p2
+qed
+
+-- What a take writes on the rows it found, read as INSERT_KEEPS asks.
+theorem OLD_ROWS : !a b. (!i. i < NR a ==> (~UR b i /\ FN b i = FN a i /\ HK b i = HK a i /\ AC b i = AC a i /\ EXP b i = EXP a i /\ RN b i = RN a i)) ==> (!i. i < NR a ==> (~UR b i /\ FN b i = FN a i))
+proof
+  fix a b
+  assume h
+  fix i
+  assume hi
+  have hk : i < NR a ==> (~UR b i /\ FN b i = FN a i /\ HK b i = HK a i /\ AC b i = AC a i /\ EXP b i = EXP a i /\ RN b i = RN a i) by apply h
+  by lra from hk, hi
+qed
+
+-- Every operation keeps the invariant.
+theorem LSTEP_KEEPS : !o a b. LINV a ==> LSTEP o a b ==> LINV b
+proof
+  fix o
+  induction o using LOP_INDUCT
+  case 1 k f t d:
+    fix a b
+    rewrite LSTEP
+    assume ha h
+    have hk : LINV a ==> (!i. i < NR a ==> FN a i < f) ==> NR b = SUC (NR a) ==> FN b (NR a) = f ==> (!i. i < NR a ==> (~UR b i /\ FN b i = FN a i)) ==> LINV b by apply INSERT_KEEPS
+    have hbig : !i. i < NR a ==> (~UR b i /\ FN b i = FN a i /\ HK b i = HK a i /\ AC b i = AC a i /\ EXP b i = EXP a i /\ RN b i = RN a i) by auto from h
+    have ho : (!i. i < NR a ==> (~UR b i /\ FN b i = FN a i /\ HK b i = HK a i /\ AC b i = AC a i /\ EXP b i = EXP a i /\ RN b i = RN a i)) ==> (!i. i < NR a ==> (~UR b i /\ FN b i = FN a i)) by apply OLD_ROWS
+    have hf : !i. i < NR a ==> FN a i < f by auto from h
+    have hn : NR b = SUC (NR a) by auto from h
+    have hfn : FN b (NR a) = f by auto from h
+    by lra from hk, ha, hf, hn, hfn, ho, hbig
+  case 2 k f t d:
+    fix a b
+    rewrite LSTEP
+    assume ha h
+    have hk : LINV a ==> (!i. i < NR a ==> FN a i < f) ==> NR b = SUC (NR a) ==> FN b (NR a) = f ==> (!i. i < NR a ==> (~UR b i /\ FN b i = FN a i)) ==> LINV b by apply INSERT_KEEPS
+    have hbig : !i. i < NR a ==> (~UR b i /\ FN b i = FN a i /\ HK b i = HK a i /\ AC b i = AC a i /\ EXP b i = EXP a i /\ RN b i = RN a i) by auto from h
+    have ho : (!i. i < NR a ==> (~UR b i /\ FN b i = FN a i /\ HK b i = HK a i /\ AC b i = AC a i /\ EXP b i = EXP a i /\ RN b i = RN a i)) ==> (!i. i < NR a ==> (~UR b i /\ FN b i = FN a i)) by apply OLD_ROWS
+    have hf : !i. i < NR a ==> FN a i < f by auto from h
+    have hn : NR b = SUC (NR a) by auto from h
+    have hfn : FN b (NR a) = f by auto from h
+    by lra from hk, ha, hf, hn, hfn, ho, hbig
+  case 3 k f t d:
+    fix a b
+    rewrite LSTEP
+    assume ha h
+    obtain j hj from h
+    have h1 : NR b = NR a by auto from hj
+    have h2 : UR b = UR a by auto from hj
+    have h3 : FN b = FN a by auto from hj
+    have e : LINV b = LINV a by rewrite LINV_AT, h1, h2, h3
+    rewrite e
+    by exact ha
+  case 4 k t d:
+    fix a b
+    rewrite LSTEP
+    assume ha h
+    obtain j hj from h
+    have h1 : NR b = NR a by auto from hj
+    have h2 : UR b = UR a by auto from hj
+    have h3 : FN b = FN a by auto from hj
+    have e : LINV b = LINV a by rewrite LINV_AT, h1, h2, h3
+    rewrite e
+    by exact ha
+  case 5 j:
+    fix a b
+    rewrite LSTEP
+    assume ha h
+    have h1 : NR b = NR a by auto from h
+    have h3 : FN b = FN a by auto from h
+    have hu : !i. ~(i = j) ==> UR b i = UR a i by auto from h
+    have hnj : ~UR b j by auto from h
+    have hmk : (!i. i < NR b ==> UR b i ==> SUC i = NR b) ==> (!i k. i < k ==> k < NR b ==> FN b i < FN b k) ==> LINV b by apply LINV_MK
+    have p1 : !i. i < NR b ==> UR b i ==> SUC i = NR b
+    proof
+      fix i
+      assume hi hb
+      have hk : LINV a ==> i < NR a ==> UR a i ==> SUC i = NR a by apply LINV_ONE
+      have ei : (i < NR b) = (i < NR a) by rewrite h1
+      have hui : ~(i = j) ==> UR b i = UR a i by apply hu
+      cases hc : i = j
+      case pos:
+        have ex : UR b i = UR b j by rewrite hc
+        by lra from ex, hb, hnj
+      case neg:
+        rewrite h1
+        by lra from hk, ha, ei, hi, hui, hc, hb
+      end
+    qed
+    have p2 : !i k. i < k ==> k < NR b ==> FN b i < FN b k
+    proof
+      fix i k
+      have hk : LINV a ==> i < k ==> k < NR a ==> FN a i < FN a k by apply LINV_FENCE
+      rewrite h1, h3
+      by lra from hk, ha
+    qed
+    by lra from hmk, p1, p2
+  end
+qed
+
+theorem LRUN_KEEPS : !os a b. LINV a ==> LRUN os a b ==> LINV b
+proof
+  fix os
+  induction os using LOPS_INDUCT
+  case 1:
+    fix a b
+    rewrite LRUN
+    assume ha h
+    have e : LINV b = LINV a by rewrite h
+    rewrite e
+    by exact ha
+  case 2 o os ih:
+    fix a b
+    rewrite LRUN
+    assume ha h
+    obtain m hm from h
+    have hs : LINV a ==> LSTEP o a m ==> LINV m by apply LSTEP_KEEPS
+    have hr : LINV m ==> LRUN os m b ==> LINV b by apply ih
+    by lra from hs, hr, hm, ha
+  end
+qed
+
+-- A task with no lease row satisfies it.
+theorem LEMPTY_OK : !a. NR a = 0 ==> LINV a
+proof
+  fix a
+  assume h
+  have hmk : (!i. i < NR a ==> UR a i ==> SUC i = NR a) ==> (!i j. i < j ==> j < NR a ==> FN a i < FN a j) ==> LINV a by apply LINV_MK
+  have p1 : !i. i < NR a ==> UR a i ==> SUC i = NR a
+  proof
+    fix i
+    have hz : ~(i < 0) by apply NUM_NOT_LT_ZERO
+    rewrite h
+    by lra from hz
+  qed
+  have p2 : !i j. i < j ==> j < NR a ==> FN a i < FN a j
+  proof
+    fix i j
+    have hz : ~(j < 0) by apply NUM_NOT_LT_ZERO
+    rewrite h
+    by lra from hz
+  qed
+  by lra from hmk, p1, p2
+qed
+
+-- Claim 1. Whatever sequence of operations a task went through since it
+-- had no lease, it has at most one unreleased lease. The code reaches it
+-- by its own steps: uq_task_leases_live is a second line, not the reason.
+theorem ONE_LIVE_LEASE : !os a b i j. NR a = 0 ==> LRUN os a b ==> i < NR b ==> j < NR b ==> UR b i ==> UR b j ==> i = j
+proof
+  fix os a b i j
+  assume h0 hr hi hj hui huj
+  have h0k : NR a = 0 ==> LINV a by apply LEMPTY_OK
+  have hk : LINV a ==> LRUN os a b ==> LINV b by apply LRUN_KEEPS
+  have hb : LINV b by lra from h0k, h0, hk, hr
+  have hki : LINV b ==> i < NR b ==> UR b i ==> SUC i = NR b by apply LINV_ONE
+  have hkj : LINV b ==> j < NR b ==> UR b j ==> SUC j = NR b by apply LINV_ONE
+  have ei : SUC i = NR b by lra from hki, hb, hi, hui
+  have ej : SUC j = NR b by lra from hkj, hb, hj, huj
+  have hs : SUC i = SUC j by rewrite ei, ej
+  have hinj : SUC i = SUC j ==> i = j by apply NUM_SUC_INJECTIVE
+  by lra from hinj, hs
+qed
+
+-- Claim 2. A renewal presenting the fence of any possession before the one
+-- the task is in is refused. Fences are counted over released rows too
+-- (_next_fence), so a holder reclaimed and come back cannot present the
+-- current one.
+theorem STALE_FENCE_REFUSED : !a b i k t d. LINV a ==> SUC i < NR a ==> ~LSTEP (LRENEW k (FN a i) t d) a b
+proof
+  fix a b i k t d
+  assume ha hi
+  cases hs : LSTEP (LRENEW k (FN a i) t d) a b
+  case neg:
+    by exact hs
+  case pos:
+    have e : LSTEP (LRENEW k (FN a i) t d) a b = (?j. j < NR a /\ UR a j /\ (?tr cw en ky cr c c2. STEP tr cw en ky cr (UNDER k (HK a j)) c c2) /\ FN a j = FN a i /\ NR b = NR a /\ UR b = UR a /\ FN b = FN a /\ HK b = HK a /\ AC b = AC a /\ EXP b j = t + d /\ RN b j = t /\ (!x. ~(x = j) ==> (EXP b x = EXP a x /\ RN b x = RN a x))) by rewrite LSTEP
+    have hx : ?j. j < NR a /\ UR a j /\ (?tr cw en ky cr c c2. STEP tr cw en ky cr (UNDER k (HK a j)) c c2) /\ FN a j = FN a i /\ NR b = NR a /\ UR b = UR a /\ FN b = FN a /\ HK b = HK a /\ AC b = AC a /\ EXP b j = t + d /\ RN b j = t /\ (!x. ~(x = j) ==> (EXP b x = EXP a x /\ RN b x = RN a x)) by lra from e, hs
+    obtain j hj from hx
+    have hjn : j < NR a by auto from hj
+    have hju : UR a j by auto from hj
+    have hjf : FN a j = FN a i by auto from hj
+    have hk1 : LINV a ==> j < NR a ==> UR a j ==> SUC j = NR a by apply LINV_ONE
+    have ej : SUC j = NR a by lra from hk1, ha, hjn, hju
+    have e2 : (SUC i < NR a) = (SUC i < SUC j) by rewrite ej
+    have hsij : SUC i < SUC j by lra from e2, hi
+    have hij : i < j by arith from hsij
+    have hk2 : LINV a ==> i < j ==> j < NR a ==> FN a i < FN a j by apply LINV_FENCE
+    have hlt : FN a i < FN a j by lra from hk2, ha, hij, hjn
+    have e3 : (FN a i < FN a j) = (FN a i < FN a i) by rewrite hjf
+    have hirr : ~(FN a i < FN a i) by apply NUM_LT_IRREFL
+    by lra from e3, hlt, hirr
+  end
+qed
+
+-- Claim 3. Two pulls, one after the other as the row lock makes them, do
+-- not both receive a task while the first possession runs: after a pull
+-- granted until t1 + d1, a pull of the same task is refused before then.
+theorem PULLS_DIFFER : !a m b k1 f1 t1 d1 k2 f2 t2 d2. LSTEP (LPULL k1 f1 t1 d1) a m ==> LSTEP (LPULL k2 f2 t2 d2) m b ==> t1 + d1 <= t2
+proof
+  fix a m b k1 f1 t1 d1 k2 f2 t2 d2
+  rewrite LSTEP
+  assume h1 h2
+  have hn : NR m = SUC (NR a) by auto from h1
+  have hu : UR m (NR a) by auto from h1
+  have he : EXP m (NR a) = t1 + d1 by auto from h1
+  have hunheld : !i. i < NR m ==> UR m i ==> EXP m i <= t2 by auto from h2
+  have hx : NR a < NR m ==> UR m (NR a) ==> EXP m (NR a) <= t2 by apply hunheld
+  have hs : NR a < SUC (NR a) by apply NUM_LT_SUC
+  have e1 : (NR a < NR m) = (NR a < SUC (NR a)) by rewrite hn
+  have e2 : (EXP m (NR a) <= t2) = (t1 + d1 <= t2) by rewrite he
+  by lra from hx, hs, e1, e2, hu
+qed
+
+-- Without the lock two pulls read the same rows. From a task with no
+-- lease, a second pull is enabled on the rows the first one read (the
+-- same fence, 1, included), and refused on the rows it wrote, while the
+-- first possession runs. Only the row lock (FOR UPDATE ... SKIP LOCKED in
+-- pull, FOR UPDATE in acquire) makes the second read what the first wrote;
+-- uq_task_leases_live refuses the second row when it does not.
+theorem CONCURRENT_PULLS_BREAK : !a m1 b k1 k2 t d1 d2 f. NR a = 0 ==> LSTEP (LPULL k1 1 t d1) a m1 ==> (?m2. LSTEP (LPULL k2 1 t d2) a m2) /\ (0 < d1 ==> LSTEP (LPULL k2 f t d2) m1 b ==> F)
+proof
+  fix a m1 b k1 k2 t d1 d2 f
+  assume h0 h1
+  split
+  case left:
+    witness LT 1 (\i:num. T) (\i:num. 1) (\i:num. k2) (\i:num. t) (\i:num. t + d2) (\i:num. t)
+    rewrite LSTEP, h0
+    simp [NR, UR, FN, HK, AC, EXP, RN, NUM_NOT_LT_ZERO, NUM_ONE_SUC]
+  case right:
+    assume hd hs
+    have hk : LSTEP (LPULL k1 1 t d1) a m1 ==> LSTEP (LPULL k2 f t d2) m1 b ==> t + d1 <= t by apply PULLS_DIFFER
+    have hle : t + d1 <= t by lra from hk, h1, hs
+    have hlt : t < t + d1 by arith from hd
+    have hn : t < t + d1 ==> ~(t + d1 <= t) by apply NUM_LT_NOT_LE
+    by lra from hn, hlt, hle
+  end
+qed
+
+-- Claim 6. A take's deadline is its TTL counted from the start the row
+-- records, and a renewal's is counted from the renewal, which leaves the
+-- start where it was: expires_at - acquired_at is the TTL granted at the
+-- take, and after a renewal it is the time held until then plus the TTL
+-- granted then.
+theorem TAKE_TTL : !k f t d a b. LSTEP (LTAKE k f t d) a b ==> EXP b (NR a) = AC b (NR a) + d
+proof
+  fix k f t d a b
+  rewrite LSTEP
+  assume h
+  have he : EXP b (NR a) = t + d by auto from h
+  have hc : AC b (NR a) = t by auto from h
+  rewrite he, hc
+qed
+
+theorem PULL_TTL : !k f t d a b. LSTEP (LPULL k f t d) a b ==> EXP b (NR a) = AC b (NR a) + d
+proof
+  fix k f t d a b
+  rewrite LSTEP
+  assume h
+  have he : EXP b (NR a) = t + d by auto from h
+  have hc : AC b (NR a) = t by auto from h
+  rewrite he, hc
+qed
+
+theorem RENEW_TTL : !k f t d a b. LSTEP (LRENEW k f t d) a b ==> ?j. UR a j /\ HK a j = k /\ EXP b j = RN b j + d /\ RN b j = t /\ AC b j = AC a j
+proof
+  fix k f t d a b
+  rewrite LSTEP
+  assume h
+  obtain j hj from h
+  witness j
+  have hac : AC b = AC a by auto from hj
+  have he : EXP b j = t + d by auto from hj
+  have hr : RN b j = t by auto from hj
+  have hu : UR a j by auto from hj
+  have hw : ?tr cw en ky cr c c2. STEP tr cw en ky cr (UNDER k (HK a j)) c c2 by auto from hj
+  obtain tr hw1 from hw
+  obtain cw hw2 from hw1
+  obtain en hw3 from hw2
+  obtain ky hw4 from hw3
+  obtain cr hw5 from hw4
+  obtain c hw6 from hw5
+  obtain c2 hw7 from hw6
+  have ho : STEP tr cw en ky cr (UNDER k (HK a j)) c c2 ==> HK a j = k by apply UNDER_OWN_ONLY
+  have hk : HK a j = k by lra from ho, hw7
+  rewrite hac, he, hr
+  by simp [hu, hk]
+qed
+
+-- The holder's condition of a renewal is satisfiable: the holder of the
+-- unreleased row renews it, Close's step UNDER of a worker under its own
+-- lease. Without this, RENEW_TTL and every theorem about a renewal could
+-- hold of no step.
+theorem RENEW_ENABLED : !k f t d. ?a b. LSTEP (LRENEW k f t d) a b
+proof
+  fix k f t d
+  witness LT 1 (\i:num. T) (\i:num. f) (\i:num. k) (\i:num. 0) (\i:num. t + d) (\i:num. t)
+  witness LT 1 (\i:num. T) (\i:num. f) (\i:num. k) (\i:num. 0) (\i:num. t + d) (\i:num. t)
+  rewrite LSTEP
+  witness 0
+  simp [NR, UR, FN, HK, AC, EXP, RN, NUM_ONE_SUC, NUM_LT_SUC]
+  witness (\x:num. \y:num. F)
+  witness (\x:num. F)
+  witness (\x:num. F)
+  witness (\x:num. x)
+  witness (\x:num. x)
+  witness SYS 0 0 (\x:num. \y:num. \z:num. F) F (\x:num. \y:num. \z:bool. F) (\x:num. F) (\x:num. F) (\x:num. \y:num. \z:bool. F) (\x:num. F)
+  witness SYS 0 0 (\x:num. \y:num. \z:num. F) F (\x:num. \y:num. \z:bool. F) (\x:num. F) (\x:num. F) (\x:num. \y:num. \z:bool. F) (\x:num. F)
+  simp [S, RND, HB, VP, ST, LS, LC, WC, WK]
+qed
+
+-- The take as the code wrote it before the thirteenth verification of task
+-- b871a510 (defect D1): the deadline counted from the server's clock ta,
+-- the start written by the database's, tb.
+datatype oldtake = TAKE_D1 num num num num num
+
+define OSTEP : oldtake -> lt -> lt -> bool
+  OSTEP (TAKE_D1 k f ta tb d) a b = ((!i. i < NR a ==> FN a i < f) /\ NR b = SUC (NR a) /\ UR b (NR a) /\ FN b (NR a) = f /\ HK b (NR a) = k /\ AC b (NR a) = tb /\ EXP b (NR a) = ta + d /\ RN b (NR a) = tb /\ (!i. i < NR a ==> (~UR b i /\ FN b i = FN a i /\ HK b i = HK a i /\ AC b i = AC a i /\ EXP b i = EXP a i /\ RN b i = RN a i)))
+end
+
+-- With the two clocks a second apart, expires_at - acquired_at is not the
+-- TTL.
+theorem D1_BREAKS : !a b k f d. OSTEP (TAKE_D1 k f 1 0 d) a b ==> EXP b (NR a) = AC b (NR a) + d ==> F
+proof
+  fix a b k f d
+  rewrite OSTEP
+  assume h hx
+  have he : EXP b (NR a) = 1 + d by auto from h
+  have hc : AC b (NR a) = 0 by auto from h
+  have e : (EXP b (NR a) = AC b (NR a) + d) = (1 + d = 0 + d) by rewrite he, hc
+  have hy : 1 + d = 0 + d by lra from e, hx
+  have hle : 1 + d <= 0 + d by arith from hy
+  have hlt : 0 + d < 1 + d by arith
+  have hn : 0 + d < 1 + d ==> ~(1 + d <= 0 + d) by apply NUM_LT_NOT_LE
+  by lra from hn, hlt, hle
+qed
+
+-- With the budget of Escalate.sym. A model's take is granted g = d there
+-- (MTAKE) and here the row's deadline is acquired_at + d, so HINV holds of
+-- the deadline the row records: the seconds the task already spent and the
+-- deadline, counted from the start, stay within the budget.
+theorem TAKE_WITHIN_BUDGET : !bud k f t d a b h h2. LSTEP (LTAKE k f t d) a b ==> HSTEP bud (MTAKE d) h h2 ==> EXP b (NR a) = AC b (NR a) + d /\ SP h2 + d <= bud
+proof
+  fix bud k f t d a b h h2
+  assume hl hh
+  have ht : LSTEP (LTAKE k f t d) a b ==> EXP b (NR a) = AC b (NR a) + d by apply TAKE_TTL
+  have hi : HSTEP bud (MTAKE d) h h2 ==> HINV bud h2 by apply HSTEP_KEEPS
+  have hinv : HINV bud h2 by lra from hi, hh
+  have e : HSTEP bud (MTAKE d) h h2 = (~HL h /\ SP h < bud /\ SP h + d <= bud /\ h2 = HOLD (SP h) T T d) by rewrite HSTEP
+  have hb : h2 = HOLD (SP h) T T d by lra from e, hh
+  have hx : HINV bud h2 = ((HL h2 /\ HM h2) ==> SP h2 + GR h2 <= bud) by apply HINV_AT
+  have hg : GR h2 = d by rewrite hb, GR
+  have hhl : HL h2 by rewrite hb, HL
+  have hhm : HM h2 by rewrite hb, HM
+  have hsp : SP h2 + GR h2 <= bud by lra from hx, hinv, hhl, hhm
+  have e2 : (SP h2 + GR h2 <= bud) = (SP h2 + d <= bud) by rewrite hg
+  have hs2 : SP h2 + d <= bud by lra from e2, hsp
+  have hte : EXP b (NR a) = AC b (NR a) + d by lra from ht, hl
+  by lra from hte, hs2
+qed
+
+-- A model's renewal to x seconds from the take (MRENEW x e), as renew
+-- writes it: the deadline t + d is acquired_at + x. When the budget lets it
+-- through, the deadline the row records is within it.
+theorem RENEW_WITHIN_BUDGET : !bud k f t d x e a b h h2. LSTEP (LRENEW k f t d) a b ==> (!j. UR a j ==> HK a j = k ==> t + d = AC a j + x) ==> HSTEP bud (MRENEW x e) h h2 ==> HL h2 ==> ?j. UR a j /\ EXP b j = AC b j + x /\ SP h2 + x <= bud
+proof
+  fix bud k f t d x e a b h h2
+  assume hl hx hh hlive
+  have hr : LSTEP (LRENEW k f t d) a b ==> ?j. UR a j /\ HK a j = k /\ EXP b j = RN b j + d /\ RN b j = t /\ AC b j = AC a j by apply RENEW_TTL
+  have hj0 : ?j. UR a j /\ HK a j = k /\ EXP b j = RN b j + d /\ RN b j = t /\ AC b j = AC a j by lra from hr, hl
+  obtain j hj from hj0
+  have es : HSTEP bud (MRENEW x e) h h2 = (HL h /\ HM h /\ (SP h + x <= bud ==> h2 = HOLD (SP h) T T x) /\ (~(SP h + x <= bud) ==> h2 = HOLD (SP h + e) F F 0)) by rewrite HSTEP
+  have hin : SP h + x <= bud
+  proof
+    cases hc : SP h + x <= bud
+    case pos:
+      by exact hc
+    case neg:
+      have hb : h2 = HOLD (SP h + e) F F 0 by lra from es, hh, hc
+      have hf : HL h2 = F by rewrite hb, HL
+      by lra from hf, hlive
+    end
+  qed
+  have hb : h2 = HOLD (SP h) T T x by lra from es, hh, hin
+  have hsp : SP h2 = SP h by rewrite hb, SP
+  have hu : UR a j by auto from hj
+  have hk : HK a j = k by auto from hj
+  have htd0 : UR a j ==> HK a j = k ==> t + d = AC a j + x by apply hx
+  have htd : t + d = AC a j + x by lra from htd0, hu, hk
+  have hrn : RN b j = t by auto from hj
+  have hex0 : EXP b j = RN b j + d by auto from hj
+  have hac : AC b j = AC a j by auto from hj
+  have hex : EXP b j = AC b j + x by rewrite hex0, hrn, hac, htd
+  have e2 : (SP h2 + x <= bud) = (SP h + x <= bud) by rewrite hsp
+  have hs2 : SP h2 + x <= bud by lra from e2, hin
+  witness j
+  by lra from hu, hex, hs2
+qed
+
+-- 2. Resource scopes (task c2404273, a contract for code not yet written).
+--
+-- The leases of a workspace, across its tasks: SC n u s fl holds n rows,
+-- and row i < n has u i (unreleased), s i (its resource scope: a
+-- repository, a worktree, a branch) and fl i (flagged: taken knowing it
+-- conflicts). Which scopes conflict is c, universally quantified.
+--
+-- The take checks against every UNRELEASED lease, expired or not, because
+-- renew extends a lease that expired and was not swept yet
+-- (task_leases.renew): a check against unexpired leases only would let the
+-- expired holder renew into a conflict nobody flagged.
+
+datatype sc = SC num (num -> bool) (num -> num) (num -> bool)
+
+define SN : sc -> num
+  SN (SC n u s fl) = n
+end
+
+define SU : sc -> num -> bool
+  SU (SC n u s fl) = u
+end
+
+define SS : sc -> num -> num
+  SS (SC n u s fl) = s
+end
+
+define SF : sc -> num -> bool
+  SF (SC n u s fl) = fl
+end
+
+--   STAKE s x  a take with scope s, flagged when x: refused unless no
+--              unreleased lease has a scope in conflict with s, or x
+--   SEND j     the end of lease j
+datatype sop = STAKE num bool | SEND num
+
+datatype sops = SNIL | SCONS sop sops
+
+define SSTEP : (num -> num -> bool) -> sop -> sc -> sc -> bool
+  SSTEP c (STAKE s x) a b = ((x \/ (!i. i < SN a ==> SU a i ==> (~c s (SS a i) /\ ~c (SS a i) s))) /\ SN b = SUC (SN a) /\ SU b (SN a) /\ SS b (SN a) = s /\ SF b (SN a) = x /\ (!i. i < SN a ==> (SU b i = SU a i /\ SS b i = SS a i /\ SF b i = SF a i)))
+  SSTEP c (SEND j) a b = (j < SN a /\ SN b = SN a /\ ~SU b j /\ (!i. ~(i = j) ==> SU b i = SU a i) /\ SS b = SS a /\ SF b = SF a)
+end
+
+define SRUN : (num -> num -> bool) -> sops -> sc -> sc -> bool
+  SRUN c SNIL a b = (a = b)
+  SRUN c (SCONS o os) a b = (?m:sc. SSTEP c o a m /\ SRUN c os m b)
+end
+
+-- Two unreleased leases whose scopes conflict: one of them is flagged.
+define SINV : (num -> num -> bool) -> sc -> bool
+  SINV c (SC n u s fl) = (!i j. i < n ==> j < n ==> ~(i = j) ==> u i ==> u j ==> c (s i) (s j) ==> (fl i \/ fl j))
+end
+
+theorem SINV_AT : !c a. SINV c a = (!i j. i < SN a ==> j < SN a ==> ~(i = j) ==> SU a i ==> SU a j ==> c (SS a i) (SS a j) ==> (SF a i \/ SF a j))
+proof
+  fix c a
+  induction a using SC_INDUCT
+  case 1 n u s fl:
+    simp [SINV, SN, SU, SS, SF]
+  end
+qed
+
+-- A pair of rows of a take: both old, kept; or one of them the new one,
+-- which the take checked against the other.
+theorem STAKE_PAIR : !c s x a b i j. SINV c a ==> SSTEP c (STAKE s x) a b ==> i < SN a ==> j < SUC (SN a) ==> ~(i = j) ==> SU b i ==> SU b j ==> c (SS b i) (SS b j) \/ c (SS b j) (SS b i) ==> (SF b i \/ SF b j)
+proof
+  fix c s x a b i j
+  rewrite SSTEP
+  assume ha h hi hj hij hui huj hc
+  have hold : !y. y < SN a ==> (SU b y = SU a y /\ SS b y = SS a y /\ SF b y = SF a y) by auto from h
+  have hchk : x \/ (!y. y < SN a ==> SU a y ==> (~c s (SS a y) /\ ~c (SS a y) s)) by auto from h
+  have hs : SS b (SN a) = s by auto from h
+  have hx : SF b (SN a) = x by auto from h
+  have oi0 : i < SN a ==> (SU b i = SU a i /\ SS b i = SS a i /\ SF b i = SF a i) by apply hold
+  have oi : SU b i = SU a i /\ SS b i = SS a i /\ SF b i = SF a i by lra from oi0, hi
+  have hsi : SS b i = SS a i by lra from oi
+  have hfi : SF b i = SF a i by lra from oi
+  have hai : SU a i by lra from oi, hui
+  have hcs : j < SUC (SN a) ==> j < SN a \/ j = SN a by apply NUM_LT_SUC_CASES
+  cases cj : j = SN a
+  case pos:
+    have hsj : SS b j = s by rewrite cj, hs
+    have hfj : SF b j = x by rewrite cj, hx
+    have e1 : c (SS b i) (SS b j) = c (SS a i) s by rewrite hsi, hsj
+    have e2 : c (SS b j) (SS b i) = c s (SS a i) by rewrite hsi, hsj
+    cases hk from hchk
+    case left:
+      by lra from hk, hfj
+    case right:
+      have hno : i < SN a ==> SU a i ==> (~c s (SS a i) /\ ~c (SS a i) s) by apply hk
+      by lra from hno, hi, hai, e1, e2, hc
+    end
+  case neg:
+    have hjn : j < SN a by lra from hcs, hj, cj
+    have oj0 : j < SN a ==> (SU b j = SU a j /\ SS b j = SS a j /\ SF b j = SF a j) by apply hold
+    have oj : SU b j = SU a j /\ SS b j = SS a j /\ SF b j = SF a j by lra from oj0, hjn
+    have hsj : SS b j = SS a j by lra from oj
+    have hfj : SF b j = SF a j by lra from oj
+    have haj : SU a j by lra from oj, huj
+    have hinv : !y z. y < SN a ==> z < SN a ==> ~(y = z) ==> SU a y ==> SU a z ==> c (SS a y) (SS a z) ==> (SF a y \/ SF a z)
+    proof
+      have e : SINV c a = (!y z. y < SN a ==> z < SN a ==> ~(y = z) ==> SU a y ==> SU a z ==> c (SS a y) (SS a z) ==> (SF a y \/ SF a z)) by apply SINV_AT
+      by lra from e, ha
+    qed
+    have h1 : i < SN a ==> j < SN a ==> ~(i = j) ==> SU a i ==> SU a j ==> c (SS a i) (SS a j) ==> (SF a i \/ SF a j) by apply hinv
+    have hji : ~(j = i)
+    proof
+      cases cji : j = i
+      case neg:
+        by exact cji
+      case pos:
+        have hq : i = j by rewrite cji
+        by lra from hq, hij
+      end
+    qed
+    have h2 : j < SN a ==> i < SN a ==> ~(j = i) ==> SU a j ==> SU a i ==> c (SS a j) (SS a i) ==> (SF a j \/ SF a i) by apply hinv
+    have e1 : c (SS b i) (SS b j) = c (SS a i) (SS a j) by rewrite hsi, hsj
+    have e2 : c (SS b j) (SS b i) = c (SS a j) (SS a i) by rewrite hsi, hsj
+    by lra from h1, h2, hi, hjn, hij, hji, hai, haj, e1, e2, hc, hfi, hfj
+  end
+qed
+
+theorem SSTEP_KEEPS : !o c a b. SINV c a ==> SSTEP c o a b ==> SINV c b
+proof
+  fix o
+  induction o using SOP_INDUCT
+  case 1 s x:
+    fix c a b
+    assume ha h
+    have hn : SN b = SUC (SN a)
+    proof
+      have e : SSTEP c (STAKE s x) a b = ((x \/ (!i. i < SN a ==> SU a i ==> (~c s (SS a i) /\ ~c (SS a i) s))) /\ SN b = SUC (SN a) /\ SU b (SN a) /\ SS b (SN a) = s /\ SF b (SN a) = x /\ (!i. i < SN a ==> (SU b i = SU a i /\ SS b i = SS a i /\ SF b i = SF a i))) by rewrite SSTEP
+      by lra from e, h
+    qed
+    have hpair : !i j. i < SN a ==> j < SUC (SN a) ==> ~(i = j) ==> SU b i ==> SU b j ==> c (SS b i) (SS b j) \/ c (SS b j) (SS b i) ==> (SF b i \/ SF b j)
+    proof
+      fix i j
+      have hk : SINV c a ==> SSTEP c (STAKE s x) a b ==> i < SN a ==> j < SUC (SN a) ==> ~(i = j) ==> SU b i ==> SU b j ==> c (SS b i) (SS b j) \/ c (SS b j) (SS b i) ==> (SF b i \/ SF b j) by apply STAKE_PAIR
+      by lra from hk, ha, h
+    qed
+    have e : SINV c b = (!i j. i < SN b ==> j < SN b ==> ~(i = j) ==> SU b i ==> SU b j ==> c (SS b i) (SS b j) ==> (SF b i \/ SF b j)) by apply SINV_AT
+    rewrite e, hn
+    fix i j
+    assume hi hj hij hui huj hc
+    have hcs : i < SUC (SN a) ==> i < SN a \/ i = SN a by apply NUM_LT_SUC_CASES
+    have p1 : i < SN a ==> j < SUC (SN a) ==> ~(i = j) ==> SU b i ==> SU b j ==> c (SS b i) (SS b j) \/ c (SS b j) (SS b i) ==> (SF b i \/ SF b j) by apply hpair
+    cases ci : i = SN a
+    case neg:
+      by lra from hcs, hi, ci, p1, hj, hij, hui, huj, hc
+    case pos:
+      have hcj : j < SUC (SN a) ==> j < SN a \/ j = SN a by apply NUM_LT_SUC_CASES
+      have hji : ~(j = i)
+      proof
+        cases cji : j = i
+        case neg:
+          by exact cji
+        case pos:
+          have hq : i = j by rewrite cji
+          by lra from hq, hij
+        end
+      qed
+      have p2 : j < SN a ==> i < SUC (SN a) ==> ~(j = i) ==> SU b j ==> SU b i ==> c (SS b j) (SS b i) \/ c (SS b i) (SS b j) ==> (SF b j \/ SF b i) by apply hpair
+      have hjn : j < SN a
+      proof
+        cases cj : j = SN a
+        case pos:
+          have hf : i = j by rewrite ci, cj
+          by lra from hf, hij
+        case neg:
+          by lra from hcj, hj, cj
+        end
+      qed
+      by lra from p2, hjn, hi, hji, huj, hui, hc
+    end
+  case 2 j0:
+    fix c a b
+    rewrite SSTEP
+    assume ha h
+    have hn : SN b = SN a by auto from h
+    have hss : SS b = SS a by auto from h
+    have hsf : SF b = SF a by auto from h
+    have hu : !i. ~(i = j0) ==> SU b i = SU a i by auto from h
+    have hnj : ~SU b j0 by auto from h
+    have hinv : !y z. y < SN a ==> z < SN a ==> ~(y = z) ==> SU a y ==> SU a z ==> c (SS a y) (SS a z) ==> (SF a y \/ SF a z)
+    proof
+      have e : SINV c a = (!y z. y < SN a ==> z < SN a ==> ~(y = z) ==> SU a y ==> SU a z ==> c (SS a y) (SS a z) ==> (SF a y \/ SF a z)) by apply SINV_AT
+      by lra from e, ha
+    qed
+    have e : SINV c b = (!i j. i < SN b ==> j < SN b ==> ~(i = j) ==> SU b i ==> SU b j ==> c (SS b i) (SS b j) ==> (SF b i \/ SF b j)) by apply SINV_AT
+    rewrite e, hn, hss, hsf
+    fix i j
+    assume hi hj hij hui huj hc
+    have hai : SU a i
+    proof
+      have hui0 : ~(i = j0) ==> SU b i = SU a i by apply hu
+      cases ci : i = j0
+      case pos:
+        have ex : SU b i = SU b j0 by rewrite ci
+        by lra from ex, hui, hnj
+      case neg:
+        by lra from hui0, ci, hui
+      end
+    qed
+    have haj : SU a j
+    proof
+      have huj0 : ~(j = j0) ==> SU b j = SU a j by apply hu
+      cases cj : j = j0
+      case pos:
+        have ex : SU b j = SU b j0 by rewrite cj
+        by lra from ex, huj, hnj
+      case neg:
+        by lra from huj0, cj, huj
+      end
+    qed
+    have hk : i < SN a ==> j < SN a ==> ~(i = j) ==> SU a i ==> SU a j ==> c (SS a i) (SS a j) ==> (SF a i \/ SF a j) by apply hinv
+    by lra from hk, hi, hj, hij, hai, haj, hc
+  end
+qed
+
+theorem SRUN_KEEPS : !os c a b. SINV c a ==> SRUN c os a b ==> SINV c b
+proof
+  fix os
+  induction os using SOPS_INDUCT
+  case 1:
+    fix c a b
+    rewrite SRUN
+    assume ha h
+    have e : SINV c b = SINV c a by rewrite h
+    rewrite e
+    by exact ha
+  case 2 o os ih:
+    fix c a b
+    rewrite SRUN
+    assume ha h
+    obtain m hm from h
+    have hs : SINV c a ==> SSTEP c o a m ==> SINV c m by apply SSTEP_KEEPS
+    have hr : SINV c m ==> SRUN c os m b ==> SINV c b by apply ih
+    by lra from hs, hr, hm, ha
+  end
+qed
+
+-- Claim 4. Whatever leases a workspace took and ended since it had none,
+-- two unreleased leases whose scopes conflict are never both unflagged:
+-- the later one was refused, or taken flagged.
+theorem SCOPE_CONFLICT_FLAGGED : !c os a b i j. SN a = 0 ==> SRUN c os a b ==> i < SN b ==> j < SN b ==> ~(i = j) ==> SU b i ==> SU b j ==> c (SS b i) (SS b j) ==> (SF b i \/ SF b j)
+proof
+  fix c os a b i j
+  assume h0 hr hi hj hij hui huj hc
+  have ha : SINV c a
+  proof
+    have e : SINV c a = (!y z. y < SN a ==> z < SN a ==> ~(y = z) ==> SU a y ==> SU a z ==> c (SS a y) (SS a z) ==> (SF a y \/ SF a z)) by apply SINV_AT
+    rewrite e, h0
+    fix y z
+    have hz : ~(y < 0) by apply NUM_NOT_LT_ZERO
+    by lra from hz
+  qed
+  have hk : SINV c a ==> SRUN c os a b ==> SINV c b by apply SRUN_KEEPS
+  have hb : SINV c b by lra from hk, ha, hr
+  have e : SINV c b = (!y z. y < SN b ==> z < SN b ==> ~(y = z) ==> SU b y ==> SU b z ==> c (SS b y) (SS b z) ==> (SF b y \/ SF b z)) by apply SINV_AT
+  have hall : !y z. y < SN b ==> z < SN b ==> ~(y = z) ==> SU b y ==> SU b z ==> c (SS b y) (SS b z) ==> (SF b y \/ SF b z) by lra from e, hb
+  have h1 : i < SN b ==> j < SN b ==> ~(i = j) ==> SU b i ==> SU b j ==> c (SS b i) (SS b j) ==> (SF b i \/ SF b j) by apply hall
+  by lra from h1, hi, hj, hij, hui, huj, hc
+qed
+
+-- 3. Lock order (task d997654d, a contract for code not yet written).
+--
+-- Transactions and locks are numbers. hd x l: transaction x holds lock l;
+-- wt x l: x waits for l. x waits for y (W x y) when y holds a lock x waits
+-- for. Taking locks in one total order means waiting only for a lock above
+-- every lock one holds: what ORDER BY id ... FOR UPDATE, or updating rows
+-- one at a time in order of id, does. SKIP LOCKED never waits, so it adds
+-- no edge.
+--
+-- Along a walk of waits the lock waited for grows: the first edge's is at
+-- most the last one's, which the walk's end holds.
+theorem WAIT_WALK_GROWS : !zs W wt hd z x y. (!u:num. !v:num. W u v = (?l. wt u l /\ hd v l)) ==> (!x0:num. !l:num. !m:num. wt x0 l ==> hd x0 m ==> m < l) ==> WALK W (NCONS z zs) x y ==> ?l1 lk. wt x l1 /\ hd y lk /\ l1 <= lk
+proof
+  fix zs
+  induction zs using NLIST_INDUCT
+  case 1:
+    fix W wt hd z x y
+    rewrite WALK, WALK
+    assume hW hord h
+    have hxz : W x z by auto from h
+    have hzy : z = y by auto from h
+    have he : W x z = (?l. wt x l /\ hd z l) by apply hW
+    have hl : ?l. wt x l /\ hd z l by lra from he, hxz
+    obtain l hl1 from hl
+    witness l
+    witness l
+    have e : hd y l = hd z l by rewrite hzy
+    have hr : l <= l by apply NUM_LE_REFL
+    by lra from e, hl1, hr
+  case 2 z2 zs2 ih:
+    fix W wt hd z x y
+    rewrite WALK
+    assume hW hord h
+    have hxz : W x z by auto from h
+    have hrest : WALK W (NCONS z2 zs2) z y
+    proof
+      rewrite WALK
+      by lra from h
+    qed
+    have hk : (!u v. W u v = (?l. wt u l /\ hd v l)) ==> (!x0:num. !l:num. !m:num. wt x0 l ==> hd x0 m ==> m < l) ==> WALK W (NCONS z2 zs2) z y ==> ?l1 lk. wt z l1 /\ hd y lk /\ l1 <= lk by apply ih
+    have hm : ?l1 lk. wt z l1 /\ hd y lk /\ l1 <= lk by lra from hk, hW, hord, hrest
+    obtain m1 hm1 from hm
+    obtain mk hmk from hm1
+    have he : W x z = (?l. wt x l /\ hd z l) by apply hW
+    have hl : ?l. wt x l /\ hd z l by lra from he, hxz
+    obtain l hl1 from hl
+    have ho : wt z m1 ==> hd z l ==> l < m1 by apply hord
+    have hlt : l < m1 by lra from ho, hmk, hl1
+    have hle1 : m1 <= mk by lra from hmk
+    have hle : l <= mk by arith from hlt, hle1
+    witness l
+    witness mk
+    by lra from hl1, hmk, hle
+  end
+qed
+
+-- Claim 5. Locks taken in one total order form no cycle of waits: no walk
+-- of one or more waits comes back to where it started, so no deadlock.
+theorem LOCK_ORDER_NO_CYCLE : !W wt hd. (!u:num. !v:num. W u v = (?l. wt u l /\ hd v l)) ==> (!x:num. !l:num. !m:num. wt x l ==> hd x m ==> m < l) ==> (!z zs x. ~WALK W (NCONS z zs) x x)
+proof
+  fix W wt hd
+  assume hW hord
+  fix z zs x
+  cases hc : WALK W (NCONS z zs) x x
+  case neg:
+    by exact hc
+  case pos:
+    have hk : (!u v. W u v = (?l. wt u l /\ hd v l)) ==> (!x0:num. !l:num. !m:num. wt x0 l ==> hd x0 m ==> m < l) ==> WALK W (NCONS z zs) x x ==> ?l1 lk. wt x l1 /\ hd x lk /\ l1 <= lk by apply WAIT_WALK_GROWS
+    have hl : ?l1 lk. wt x l1 /\ hd x lk /\ l1 <= lk by lra from hk, hW, hord, hc
+    obtain l1 hl1 from hl
+    obtain lk hlk from hl1
+    have ho : wt x l1 ==> hd x lk ==> lk < l1 by apply hord
+    have hlt : lk < l1 by lra from ho, hlk
+    have hle : l1 <= lk by lra from hlk
+    have hn : lk < l1 ==> ~(l1 <= lk) by apply NUM_LT_NOT_LE
+    by lra from hn, hlt, hle
+  end
+qed
+
+-- Two transactions taking the same two locks in opposite orders (the
+-- deadlock of task d997654d): 0 holds 1 and waits for 2, 1 holds 2 and
+-- waits for 1. They wait for each other.
+theorem OPPOSITE_ORDER_DEADLOCKS : !W wt hd. (!u:num. !v:num. W u v = (?l. wt u l /\ hd v l)) ==> (!x:num. !l:num. wt x l = ((x = 0 /\ l = 2) \/ (x = 1 /\ l = 1))) ==> (!x:num. !l:num. hd x l = ((x = 0 /\ l = 1) \/ (x = 1 /\ l = 2))) ==> WALK W (NCONS 1 (NCONS 0 NNIL)) 0 0
+proof
+  fix W wt hd
+  assume hW hwt hhd
+  have h01 : W 0 1
+  proof
+    have he : W 0 1 = (?l. wt 0 l /\ hd 1 l) by apply hW
+    have hw : wt 0 2 = (((0:num) = 0 /\ (2:num) = 2) \/ ((0:num) = 1 /\ (2:num) = 1)) by apply hwt
+    have hh : hd 1 2 = (((1:num) = 0 /\ (2:num) = 1) \/ ((1:num) = 1 /\ (2:num) = 2)) by apply hhd
+    have hw2 : wt 0 2 by rewrite hw then simp
+    have hh2 : hd 1 2 by rewrite hh then simp
+    rewrite he
+    witness 2
+    by lra from hw2, hh2
+  qed
+  have h10 : W 1 0
+  proof
+    have he : W 1 0 = (?l. wt 1 l /\ hd 0 l) by apply hW
+    have hw : wt 1 1 = (((1:num) = 0 /\ (1:num) = 2) \/ ((1:num) = 1 /\ (1:num) = 1)) by apply hwt
+    have hh : hd 0 1 = (((0:num) = 0 /\ (1:num) = 1) \/ ((0:num) = 1 /\ (1:num) = 2)) by apply hhd
+    have hw2 : wt 1 1 by rewrite hw then simp
+    have hh2 : hd 0 1 by rewrite hh then simp
+    rewrite he
+    witness 1
+    by lra from hw2, hh2
+  qed
+  rewrite WALK
+  by simp [h01, h10]
+qed

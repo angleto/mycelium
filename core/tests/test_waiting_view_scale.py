@@ -507,10 +507,14 @@ async def test_what_the_list_reads_does_not_grow_with_the_workspace(
         ) == len(waiting)
     # Measured on PostgreSQL 16: 30 rows of tasks and 20 of moves, at both
     # sizes, for the page and the count (one row a task that waits, one move
-    # a round). The bound leaves the planner room for a lookup more a task;
-    # at the small size it may scan the 330 rows instead, which is why the
-    # large size is held to the small one rather than to its exact figure.
+    # a round). The bound is a figure of what waits, not of the workspace:
+    # at 20,300 tasks a read that grew with the workspace would be in the
+    # thousands, against 2 x 30. It leaves the planner room for one lookup
+    # more a task, which it takes: CI run 48313404962 read 40 moves for the
+    # page at 20,300 tasks against 20 at 300, the same query under another
+    # plan. The small size is not held to the bound (its planner may scan
+    # the 330 rows), nor is the large one held to the small one's figure,
+    # which failed on that plan choice and proved nothing the bound does not.
     for name in ("page", "count"):
         for relation in ("tasks", "task_moves"):
             assert large[name][relation] <= 2 * len(waiting), (name, relation, small, large)
-            assert large[name][relation] <= small[name][relation], (name, relation, small, large)

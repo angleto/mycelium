@@ -2,12 +2,12 @@
 
 ``test_escalation.py`` checks each operation once. These tests check what
 the theory proves about creation and about any sequence: a new task starts
-counted at zero and not waiting (Escalate.sym, ``CREATE_OK``); a change of
+counted at zero and not waiting (Escalate.sym, ``ESC_CREATE_OK``); a change of
 project or of threshold that takes the task out of no station keeps its
 count and its wait and takes the new threshold (``HOME_KEEPS``); after every
 step of a mixed sequence, a task that does not wait has counted fewer
 send-backs than the highest threshold a person set (Escalate.sym,
-``RUN_KEEPS``); and what a model is granted, added to what the task already
+``ESC_RUN_KEEPS``); and what a model is granted, added to what the task already
 spent, never passes its budget in seconds (``HRUN_KEEPS``, ``NO_OVERRUN``).
 """
 
@@ -83,7 +83,7 @@ async def _rehome(o: _Org, task_id: uuid.UUID, project: uuid.UUID) -> None:
 
 
 async def test_a_new_task_starts_counted_at_zero_and_not_waiting(_embedder: None) -> None:
-    """Escalate.sym, ``CREATE_OK``: a task is created with no send-back
+    """Escalate.sym, ``ESC_CREATE_OK``: a task is created with no send-back
     counted, no reason open, and its workflow's threshold, whatever the
     other tasks of the workspace went through.
 
@@ -138,7 +138,7 @@ async def test_a_rehome_out_of_no_station_keeps_the_count_and_takes_the_new_thre
 
 
 async def _inv(o: _Org, task_id: uuid.UUID, n: int) -> None:
-    """``INV n``: the threshold is one a person set, at most ``n``, and a
+    """``ESC_INV n``: the threshold is one a person set, at most ``n``, and a
     task that does not wait has counted fewer than ``n`` send-backs."""
     st = await _state(o, task_id)
     waits = await _open(o, task_id) is not None
@@ -149,9 +149,9 @@ async def _inv(o: _Org, task_id: uuid.UUID, n: int) -> None:
 async def test_any_sequence_keeps_a_task_that_does_not_wait_below_the_highest_threshold(
     _embedder: None,
 ) -> None:
-    """Escalate.sym, ``RUN_KEEPS``: from creation, after every step of a
+    """Escalate.sym, ``ESC_RUN_KEEPS``: from creation, after every step of a
     seeded sequence of agents' send-backs, a person's send-backs, changes of
-    threshold and the person's resolutions, the task satisfies ``INV n`` with
+    threshold and the person's resolutions, the task satisfies ``ESC_INV n`` with
     ``n`` the highest threshold set so far.
 
     Observed failing on 2026-12-08 with ``after_check`` never escalating on

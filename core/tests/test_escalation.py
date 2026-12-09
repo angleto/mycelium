@@ -452,7 +452,7 @@ async def test_no_model_deletes_archives_or_rehomes_a_waiting_task(_embedder: No
     on the same workflow; the person still may. Second verification of
     f17b0650.
 
-    theory/Escalate.sym, ``STEP_KEEPS`` for delete, archive and rehome: observed failing on
+    theory/Escalate.sym, ``ESC_STEP_KEEPS`` for delete, archive and rehome: observed failing on
     2026-12-08 only with both assert_not_waiting and the waiting_guard triggers off; either
     alone refuses.
     """
@@ -745,7 +745,7 @@ async def test_the_database_refuses_a_model_what_a_waiting_task_forbids(
     (third verification of f17b0650).
 
     theory/Escalate.sym, ``MSTEP_IDLE``, ``WAITING_STOPS_AGENTS`` and Escalate.sym
-    ``STEP_KEEPS``, the triggers' half: observed failing on 2026-12-08 with the three
+    ``ESC_STEP_KEEPS``, the triggers' half: observed failing on 2026-12-08 with the three
     waiting_guard triggers disabled.
     """
     import datetime as dt
