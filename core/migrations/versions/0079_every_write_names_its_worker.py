@@ -205,14 +205,16 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    with op.get_context().autocommit_block():
-        op.execute("SET lock_timeout = '10s'")
-        try:
-            for name, _definition in _INDEXES:
-                op.execute(f"DROP INDEX CONCURRENTLY IF EXISTS {name}")
-        finally:
-            op.execute("RESET lock_timeout")
+    # The indexes are dropped inside the migration's transaction, not
+    # CONCURRENTLY. A build is built concurrently because it reads the whole
+    # table while holding its lock; a drop holds the lock only for the
+    # catalog change, bounded here by lock_timeout. An autocommit block
+    # would instead commit every revision downgraded before this one, so a
+    # downgrade refused further down (0045's, docs/adr/0086) would leave
+    # the schema half-way rather than where it was.
     op.execute("SET LOCAL lock_timeout = '10s'")
+    for name, _definition in _INDEXES:
+        op.execute(f"DROP INDEX IF EXISTS {name}")
     for table in ("tasks", "comments"):
         op.execute(f"DROP TRIGGER IF EXISTS trg_{table}_task_write_needs_worker ON {table}")
     op.execute("DROP FUNCTION IF EXISTS tasks_write_needs_worker()")
