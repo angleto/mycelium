@@ -19,7 +19,20 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 
-from sqlalchemy import ColumnElement, and_, delete, func, or_, select, true, tuple_, update
+from sqlalchemy import (
+    ColumnElement,
+    any_,
+    cast,
+    delete,
+    func,
+    or_,
+    select,
+    true,
+    tuple_,
+    update,
+)
+from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -40,6 +53,7 @@ from mycelium_core.models.memory_blob import BlobSource, MemoryBlob, MemoryBlobT
 from mycelium_core.models.tag import Tag, TagKind
 from mycelium_core.models.task_tag import TaskTag
 from mycelium_core.services import audit, billing, taxonomy
+from mycelium_core.services.blob_locks import lock_blobs_for_tagging
 from mycelium_core.services.chunker import Chunker
 from mycelium_core.services.rbac import require_role
 from mycelium_core.services.retrieval.stages.rerank import RerankOutcome
@@ -399,14 +413,32 @@ def _project_pred(project_id: ProjectScope) -> ColumnElement[bool]:
     """Which blobs a retrieval perimeter admits (ADR-0114).
 
     A named project admits its MEMBERS: the blobs whose scalar names it, and
-    the blobs at the NULL perimeter that carry its tag. The second clause is
-    the whole of the change. Task blobs live at the NULL perimeter on purpose
-    so that they stay org-wide (ADR-0056), and so do email blobs and any blob
-    written with the project only as a tag; with the scalar alone, a search
-    filtered on the engineering-handbook project returned none of its tasks
-    even for a task's exact title (measured in production on 2026-12-08,
-    note 6f8309d1). A project tag id IS the project id, so the tag clause
-    needs no join on ``tags``.
+    the blobs that carry its tag. Task blobs live at the NULL perimeter on
+    purpose so that they stay org-wide (ADR-0056), and so do email blobs and
+    any blob written with the project only as a tag; with the scalar alone, a
+    search filtered on the engineering-handbook project returned none of its
+    tasks even for a task's exact title (measured in production on
+    2026-12-08, note 6f8309d1). A project tag id IS the project id, so the
+    tag clause needs no join on ``tags``.
+
+    The tag clause carries no ``project_id IS NULL`` guard because the
+    database makes it redundant: a project tag on a blob with a scalar names
+    that same project (migration 0081, constraint triggers), so "carries
+    tag X" already implies "scalar is NULL or X". Without the guard the
+    tagged members are an array read once from the tag index, and the
+    planner ORs it with the scalar index into one bitmap. Measured on
+    2026-12-09 with 20 000 blobs in one workspace (8 000 with a scalar,
+    8 000 with a tag only, 4 000 with neither; the verification scripts in
+    ``tests/verify_ba568e20_perf``), exact lexical branch, the project
+    with scalar members, in one run: 4.5 ms with the scalar-only
+    predicate, 65-80 ms with the correlated ``EXISTS`` under
+    ``project_id IS NULL``, 4.5 ms with this one (the project with tag
+    members: 12 ms). The correlated form bitmap-scanned the whole NULL
+    perimeter and filtered it; the guard kept with the array form still
+    cost 33 ms. Every branch is in ADR-0114, Consequences. What this does
+    not cover: the array holds every tagged member of the project, so the
+    cost of the tag clause grows with the project's tagged blobs (tasks
+    and email of that project), not with the workspace.
 
     ``None`` keeps its meaning, the NULL perimeter, tagged or not: narrowing
     it to untagged blobs would take every task out of the org-wide search the
@@ -420,16 +452,17 @@ def _project_pred(project_id: ProjectScope) -> ColumnElement[bool]:
         return true()
     if project_id is None:
         return MemoryBlob.project_id.is_(None)
-    tagged = (
-        select(MemoryBlobTag.blob_id)
-        .where(MemoryBlobTag.blob_id == MemoryBlob.id, MemoryBlobTag.tag_id == project_id)
-        # Explicit, so the clause can never compile as an uncorrelated
-        # subquery (a cross join that admits every NULL-perimeter blob as
-        # soon as ANY blob carries the tag).
-        .correlate(MemoryBlob)
-        .exists()
+    # ``= ANY(CAST((SELECT array_agg(...)) AS uuid[]))``: the cast makes the
+    # subquery an array expression (an InitPlan evaluated once) rather than
+    # the row-wise ``= ANY (subquery)``, which is the hashed SubPlan the
+    # planner cannot fold into a bitmap.
+    tagged = cast(
+        select(func.array_agg(MemoryBlobTag.blob_id))
+        .where(MemoryBlobTag.tag_id == project_id)
+        .scalar_subquery(),
+        ARRAY(PG_UUID(as_uuid=True)),
     )
-    return or_(MemoryBlob.project_id == project_id, and_(MemoryBlob.project_id.is_(None), tagged))
+    return or_(MemoryBlob.project_id == project_id, MemoryBlob.id == any_(tagged))
 
 
 async def _visible_tag_ids(session: AsyncSession, ids: Sequence[uuid.UUID]) -> set[uuid.UUID]:
@@ -1389,6 +1422,20 @@ async def consolidate(
     for m in members:
         if m.org_id != org_id or m.project_id != project_id:
             raise DomainError(MessageCode.MEMORY_CROSS_SUBJECT)
+    # The project of a NULL-perimeter member is its project tag (ADR-0114):
+    # two such members tagged with two projects are two subjects, and the
+    # concept, which takes the union of their tags, would name both.
+    project_tags = (
+        await session.execute(
+            select(MemoryBlobTag.blob_id, MemoryBlobTag.tag_id).where(
+                MemoryBlobTag.blob_id.in_([m.id for m in members]),
+                MemoryBlobTag.tag_kind == TagKind.project,
+            )
+        )
+    ).all()
+    tag_of = {blob_id: tag_id for blob_id, tag_id in project_tags}
+    if len({tag_of.get(m.id) for m in members}) > 1:
+        raise DomainError(MessageCode.MEMORY_CROSS_SUBJECT)
     cluster_id = uuid.uuid4()
     merged_text = "\n\n".join(sorted((m.text or "") for m in members))
     consolidated = await write_blob(
@@ -1682,12 +1729,23 @@ async def attach_blob_tag(
     """Curate memory by hand / by the AI: add an explicit tag to an
     existing blob. Idempotent (re-adding is a no-op)."""
     await require_role(session, org_id, actor_id, Role.member)
-    blob = await get_blob(session, org_id=org_id, blob_id=blob_id)
+    await get_blob(session, org_id=org_id, blob_id=blob_id)
     if not await _visible_tag_ids(session, [tag_id]):
         raise NotFoundError(MessageCode.TAG_NOT_FOUND)
     # The same rule write_blob applies, at the other door that writes a
     # blob's tags: a second project tag, or one naming another project than
     # the blob's scalar, would make the blob a member of two (ADR-0114).
+    # Read under the blob's row lock, and the scalar read again under it:
+    # what ``get_blob`` returned may be the session's copy, and a move or
+    # another tagging committed since is what the check has to see.
+    await lock_blobs_for_tagging(session, select(MemoryBlob.id).where(MemoryBlob.id == blob_id))
+    scalar = (
+        await session.execute(
+            select(MemoryBlob.project_id)
+            .where(MemoryBlob.id == blob_id, MemoryBlob.org_id == org_id)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one()
     current = set(
         (
             await session.execute(
@@ -1697,9 +1755,7 @@ async def attach_blob_tag(
         .scalars()
         .all()
     )
-    await _refuse_contradicting_project_tags(
-        session, project_id=blob.project_id, tag_ids=current | {tag_id}
-    )
+    await _refuse_contradicting_project_tags(session, project_id=scalar, tag_ids=current | {tag_id})
     try:
         async with session.begin_nested():
             session.add(MemoryBlobTag(blob_id=blob_id, org_id=org_id, tag_id=tag_id))

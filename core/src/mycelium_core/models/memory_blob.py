@@ -18,20 +18,25 @@ from decimal import Decimal
 from pgvector.sqlalchemy import HALFVEC, Vector
 from sqlalchemy import (
     DateTime,
+    FetchedValue,
     ForeignKey,
     ForeignKeyConstraint,
+    Index,
     Integer,
     Numeric,
     PrimaryKeyConstraint,
     String,
     Text,
     func,
+    text,
 )
+from sqlalchemy import Enum as SAEnum
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from mycelium_core.embed_dims import EMBED_DIM, EMBED_DIM_HOSTED
 from mycelium_core.models.base import Base, OrgScopedMixin, TimestampMixin
+from mycelium_core.models.tag import TagKind
 
 # Two embedding tiers, each a permanent store fused at search time (RRF):
 #  - LOCAL  (``embedding``): bge-m3, always-on rank-0 fallback, works
@@ -147,7 +152,15 @@ class MemoryBlobTag(Base):
     """Structured facet on a memory blob (docs/adr/0003, 0005). Tags
     narrow retrieval inside the (org, project) boundary, never across
     it. Composite FK to the hash-partitioned blob (like ``blob_sources``)
-    so erasing a blob cascades here."""
+    so erasing a blob cascades here.
+
+    A blob names at most one project, and a project tag agrees with the
+    blob's ``project_id`` when that is set (ADR-0114). The database holds
+    the rule (migration 0081): ``tag_kind`` is the tag's kind, copied onto
+    the row by a trigger and never written by the application, so that
+    ``uq_memory_blob_tags_one_project`` can be a partial unique index; two
+    deferred constraint triggers refuse a project tag against the scalar,
+    in either order of writing (SQLSTATE MW006)."""
 
     __tablename__ = "memory_blob_tags"
     __table_args__ = (
@@ -157,6 +170,12 @@ class MemoryBlobTag(Base):
             ["memory_blobs.id", "memory_blobs.org_id"],
             ondelete="CASCADE",
             name="fk_memory_blob_tags_blob_id_memory_blobs",
+        ),
+        Index(
+            "uq_memory_blob_tags_one_project",
+            "blob_id",
+            unique=True,
+            postgresql_where=text("tag_kind = 'project'"),
         ),
     )
 
@@ -170,4 +189,11 @@ class MemoryBlobTag(Base):
     )
     created_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    # Filled by the database (trigger ``memory_blob_tags_set_kind``); the
+    # ORM leaves it out of every INSERT.
+    tag_kind: Mapped[TagKind] = mapped_column(
+        SAEnum(TagKind, name="tag_kind", native_enum=True, create_type=False),
+        nullable=False,
+        server_default=FetchedValue(),
     )
