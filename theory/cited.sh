@@ -9,8 +9,8 @@
 # apart without anyone noticing, so both go through this file (task afe570cd).
 #
 # The document matters only for a name more than one document declares:
-# CREATE_OK, INV_AT, RUN_KEEPS and STEP_KEEPS each exist in several slices, and
-# a test of one says nothing about another.
+# CREATE_OK, INV_AT and RUN_KEEPS each exist in Workflow.sym and Close.sym, and
+# a test of one says nothing about the other.
 set -eu
 cd "$(dirname "$0")"
 awk '

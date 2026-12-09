@@ -304,7 +304,7 @@ already counted, where n bounds the thresholds of the workspace's
 workflows, and none at all if the task waits for a person
 (`AGENT_LOOP_BOUNDED`). The invariant is that the task's threshold is one a
 person set and that a task that does not wait has counted fewer than n
-(`INV`). The send-back that reaches the threshold of the task's workflow,
+(`ESC_INV`). The send-back that reaches the threshold of the task's workflow,
 one with a spec cause, an agent's own escalation and a possession that
 reaches the budget all leave the task waiting, and no agent's move is
 enabled on a waiting task (`WAITING_STOPS_AGENTS`), deleting, archiving,
@@ -326,14 +326,14 @@ and a renewal past it ends the possession. The third verification measured
 | a send-back by an agent, or by a person on a task that does not wait | `services/escalations.py`, `after_check`, `failures_since_last`; `services/tasks.py`, `set_state` | kept (`BACK_KEEPS`) |
 | any other move, a take, a renewal, or a budget set, that may reach the budget | `services/escalations.py`, `after_spend`, `set_budget`; `services/task_leases.py`, `_admit` (for `acquire`, `pull`, `renew`), `release` | kept (`SPEND_KEEPS`) |
 | an agent's own escalation, for scope or spec | `services/escalations.py`, `escalate` | kept (`WAIT_KEEPS`) |
-| an agent deleting, archiving or restoring the task | `services/tasks.py`, `_set`; trigger `tasks_waiting_guard` | kept (`STEP_KEEPS`) |
-| an agent purging the task with its project or client | `services/taxonomy.py`, `purge_project`, `purge_client`; triggers `tasks_waiting_guard`, `task_tags_waiting_guard` | kept (`STEP_KEEPS`) |
-| an agent moving the task to another project, whose workflow has another threshold; out of a checking station unclosed, a send-back counted against the threshold it leaves | `services/tag_assignment.py`, `set_structural`; `services/tasks.py`, `realign_state` (cause `realigned`); trigger `task_tags_waiting_guard` | kept (`HOME_KEEPS`, `STEP_KEEPS`), counted (`BK`) |
+| an agent deleting, archiving or restoring the task | `services/tasks.py`, `_set`; trigger `tasks_waiting_guard` | kept (`ESC_STEP_KEEPS`) |
+| an agent purging the task with its project or client | `services/taxonomy.py`, `purge_project`, `purge_client`; triggers `tasks_waiting_guard`, `task_tags_waiting_guard` | kept (`ESC_STEP_KEEPS`) |
+| an agent moving the task to another project, whose workflow has another threshold; out of a checking station unclosed, a send-back counted against the threshold it leaves | `services/tag_assignment.py`, `set_structural`; `services/tasks.py`, `realign_state` (cause `realigned`); trigger `task_tags_waiting_guard` | kept (`HOME_KEEPS`, `ESC_STEP_KEEPS`), counted (`BK`) |
 | any of the agent's moves on a waiting task, a take or a renewal included | migration 0062, the triggers; `services/escalations.py`, `assert_not_waiting` for the readable refusal, asked by `task_leases._admit` for every take and renewal; `pull` skips the task | refused (`MSTEP_IDLE`) |
 | a person's send-back or move on a waiting task | `services/tasks.py`, `set_state` | kept (`WAIT_KEEPS`) |
 | a person moving the task to another project, giving a project another workflow, or changing a threshold | `services/workflow.py`, `set_project_workflow`; `services/escalations.py`, `set_threshold` | kept (`HOME_KEEPS`) |
 | the resolution of one reason, or a person's move into a state that ends the work | `services/escalations.py`, `resolve`, `resolve_by_move` | kept, and the count starts again; the task still waits while another reason that stops the models is open (`RES_KEEPS`) |
-| any sequence of them from creation | | holds (`RUN_KEEPS`, `CREATE_OK`) |
+| any sequence of them from creation | | holds (`ESC_RUN_KEEPS`, `ESC_CREATE_OK`) |
 
 The count starts again at the resolution, not at the escalation: a person's
 send-back while the task waits is counted until they decide and not after,
@@ -485,25 +485,32 @@ clock (`task_leases._now`). This ties the row to Escalate.sym: the grant
 so a model's take and a model's renewal record a deadline within the budget
 (`TAKE_WITHIN_BUDGET`, `RENEW_WITHIN_BUDGET`, from `HSTEP_KEEPS`).
 
-Close.sym is not imported: it and Escalate.sym declare the same names
-(`op`, `INV` and `STEP` among them), and Symbolum refuses a document that
-imports two documents declaring one name.
+The holder's check is Close.sym's, imported rather than stated again: a
+renewal, with a fence or without, is enabled only as Close's step `UNDER`
+of the renewer under the holder of the unreleased row, so the row is the
+renewer's by `UNDER_OWN_ONLY` (used in the proof of `RENEW_TTL`). Symbolum
+refuses a document that imports two documents declaring one name, and
+Close.sym and Escalate.sym each declared their own operations and invariant
+under the same names, so Escalate.sym's carry the prefix ESC_ (`ESC_INV`,
+`ESC_STEP`, `ESC_STEP_KEEPS`, ...) and its person's take is `PHOLD`.
 
 Two more parts of the slice are contracts for code not yet written, and no
-test can exercise them until that code exists, so they are named here
-without the citation `untested.sh` requires a test for:
+test can exercise them until that code exists. Their theorems are in the
+contracts `untested.sh` declares, each with the task that will bring the
+code and its test, and the script fails once a test names one of them, so
+that the entry is removed:
 
 - resource scopes (task c2404273): whatever leases a workspace took and
   ended, two unreleased leases whose scopes conflict are never both
   unflagged, the later one refused or taken flagged
-  (SCOPE_CONFLICT_FLAGGED). The take checks against every unreleased
+  (`SCOPE_CONFLICT_FLAGGED`). The take checks against every unreleased
   lease, expired or not, because `renew` extends a lease that expired and
   was not swept yet: a check against unexpired leases only would let the
   expired holder renew into a conflict nobody flagged;
 - lock order (task d997654d): transactions that wait only for a lock above
-  every lock they hold form no cycle of waits (LOCK_ORDER_NO_CYCLE, over
+  every lock they hold form no cycle of waits (`LOCK_ORDER_NO_CYCLE`, over
   Deps.sym's walks), and two transactions taking two locks in opposite
-  orders wait for each other (OPPOSITE_ORDER_DEADLOCKS).
+  orders wait for each other (`OPPOSITE_ORDER_DEADLOCKS`).
 
 What the model leaves out: time is a number and every write of a
 transaction reads one clock, which is what `_now` makes true; the budget is

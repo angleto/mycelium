@@ -11,13 +11,12 @@
 --      (task d997654d).
 --
 -- It imports Escalate for the possession's budget (HSTEP, HINV), which this
--- slice ties to the deadline the lease row records, and Deps for walks
+-- slice ties to the deadline the lease row records; Close for the holder's
+-- check (Holder.holds), which a renewal here passes as Close's step UNDER,
+-- so that the holder of the renewed row is the renewer by Close's
+-- UNDER_OWN_ONLY and not by a second statement of it; and Deps for walks
 -- (WALK), with which a cycle of waits is written as Deps writes a cycle of
--- dependencies. Close.sym is not imported: it and Escalate.sym declare the
--- same names (op, INV, STEP, ...), and a document importing both is refused.
--- The holder check it proves (UNDER_OWN_ONLY: a model works under its own
--- worker's lease only) is the condition RENEW and EXTEND read here, HK a j =
--- k, which is the same comparison (Holder.holds).
+-- dependencies.
 --
 -- The proofs are in the forms Symbolum 7.0.9 accepts (symbolum.pin): every
 -- instance of a quantified fact is written out and every substitution is a
@@ -25,6 +24,7 @@
 
 import Deps
 import Escalate
+import Close
 
 -- 1. The lease rows of one task.
 --
@@ -64,8 +64,8 @@ define AC : lt -> num -> num
   AC (LT n u f k ac ex rn) = ac
 end
 
-define EX : lt -> num -> num
-  EX (LT n u f k ac ex rn) = ex
+define EXP : lt -> num -> num
+  EXP (LT n u f k ac ex rn) = ex
 end
 
 define RN : lt -> num -> num
@@ -83,8 +83,9 @@ end
 --   LPULL k f t d    pull, the same take of a task nobody holds at t: no
 --                    unreleased row with a deadline after t (_unheld), and
 --                    an expired one ended before the insert.
---   LRENEW k f t d   renew by holder k presenting fence f: the unreleased
---                    row must be k's (Holder.holds) and carry f
+--   LRENEW k f t d   renew by holder k presenting fence f: k must work
+--                    under the unreleased row's holder, Close's step UNDER
+--                    (Holder.holds), and the row must carry f
 --                    (LEASE_FENCE_STALE otherwise); its deadline becomes
 --                    t + d, counted from t (_extend).
 --   LEXTEND k t d    acquire by the holder of the unreleased row: the same
@@ -97,11 +98,11 @@ datatype lop = LTAKE num num num num | LPULL num num num num | LRENEW num num nu
 datatype lops = LNIL | LCONS lop lops
 
 define LSTEP : lop -> lt -> lt -> bool
-  LSTEP (LTAKE k f t d) a b = ((!i. i < NR a ==> FN a i < f) /\ NR b = SUC (NR a) /\ UR b (NR a) /\ FN b (NR a) = f /\ HK b (NR a) = k /\ AC b (NR a) = t /\ EX b (NR a) = t + d /\ RN b (NR a) = t /\ (!i. i < NR a ==> (~UR b i /\ FN b i = FN a i /\ HK b i = HK a i /\ AC b i = AC a i /\ EX b i = EX a i /\ RN b i = RN a i)))
-  LSTEP (LPULL k f t d) a b = ((!i. i < NR a ==> UR a i ==> EX a i <= t) /\ (!i. i < NR a ==> FN a i < f) /\ NR b = SUC (NR a) /\ UR b (NR a) /\ FN b (NR a) = f /\ HK b (NR a) = k /\ AC b (NR a) = t /\ EX b (NR a) = t + d /\ RN b (NR a) = t /\ (!i. i < NR a ==> (~UR b i /\ FN b i = FN a i /\ HK b i = HK a i /\ AC b i = AC a i /\ EX b i = EX a i /\ RN b i = RN a i)))
-  LSTEP (LRENEW k f t d) a b = (?j. j < NR a /\ UR a j /\ HK a j = k /\ FN a j = f /\ NR b = NR a /\ UR b = UR a /\ FN b = FN a /\ HK b = HK a /\ AC b = AC a /\ EX b j = t + d /\ RN b j = t /\ (!i. ~(i = j) ==> (EX b i = EX a i /\ RN b i = RN a i)))
-  LSTEP (LEXTEND k t d) a b = (?j. j < NR a /\ UR a j /\ HK a j = k /\ NR b = NR a /\ UR b = UR a /\ FN b = FN a /\ HK b = HK a /\ AC b = AC a /\ EX b j = t + d /\ RN b j = t /\ (!i. ~(i = j) ==> (EX b i = EX a i /\ RN b i = RN a i)))
-  LSTEP (LEND j) a b = (j < NR a /\ UR a j /\ NR b = NR a /\ ~UR b j /\ (!i. ~(i = j) ==> UR b i = UR a i) /\ FN b = FN a /\ HK b = HK a /\ AC b = AC a /\ EX b = EX a /\ RN b = RN a)
+  LSTEP (LTAKE k f t d) a b = ((!i. i < NR a ==> FN a i < f) /\ NR b = SUC (NR a) /\ UR b (NR a) /\ FN b (NR a) = f /\ HK b (NR a) = k /\ AC b (NR a) = t /\ EXP b (NR a) = t + d /\ RN b (NR a) = t /\ (!i. i < NR a ==> (~UR b i /\ FN b i = FN a i /\ HK b i = HK a i /\ AC b i = AC a i /\ EXP b i = EXP a i /\ RN b i = RN a i)))
+  LSTEP (LPULL k f t d) a b = ((!i. i < NR a ==> UR a i ==> EXP a i <= t) /\ (!i. i < NR a ==> FN a i < f) /\ NR b = SUC (NR a) /\ UR b (NR a) /\ FN b (NR a) = f /\ HK b (NR a) = k /\ AC b (NR a) = t /\ EXP b (NR a) = t + d /\ RN b (NR a) = t /\ (!i. i < NR a ==> (~UR b i /\ FN b i = FN a i /\ HK b i = HK a i /\ AC b i = AC a i /\ EXP b i = EXP a i /\ RN b i = RN a i)))
+  LSTEP (LRENEW k f t d) a b = (?j. j < NR a /\ UR a j /\ (?tr cw en ky cr c c2. STEP tr cw en ky cr (UNDER k (HK a j)) c c2) /\ FN a j = f /\ NR b = NR a /\ UR b = UR a /\ FN b = FN a /\ HK b = HK a /\ AC b = AC a /\ EXP b j = t + d /\ RN b j = t /\ (!i. ~(i = j) ==> (EXP b i = EXP a i /\ RN b i = RN a i)))
+  LSTEP (LEXTEND k t d) a b = (?j. j < NR a /\ UR a j /\ (?tr cw en ky cr c c2. STEP tr cw en ky cr (UNDER k (HK a j)) c c2) /\ NR b = NR a /\ UR b = UR a /\ FN b = FN a /\ HK b = HK a /\ AC b = AC a /\ EXP b j = t + d /\ RN b j = t /\ (!i. ~(i = j) ==> (EXP b i = EXP a i /\ RN b i = RN a i)))
+  LSTEP (LEND j) a b = (j < NR a /\ UR a j /\ NR b = NR a /\ ~UR b j /\ (!i. ~(i = j) ==> UR b i = UR a i) /\ FN b = FN a /\ HK b = HK a /\ AC b = AC a /\ EXP b = EXP a /\ RN b = RN a)
 end
 
 define LRUN : lops -> lt -> lt -> bool
@@ -205,13 +206,13 @@ proof
 qed
 
 -- What a take writes on the rows it found, read as INSERT_KEEPS asks.
-theorem OLD_ROWS : !a b. (!i. i < NR a ==> (~UR b i /\ FN b i = FN a i /\ HK b i = HK a i /\ AC b i = AC a i /\ EX b i = EX a i /\ RN b i = RN a i)) ==> (!i. i < NR a ==> (~UR b i /\ FN b i = FN a i))
+theorem OLD_ROWS : !a b. (!i. i < NR a ==> (~UR b i /\ FN b i = FN a i /\ HK b i = HK a i /\ AC b i = AC a i /\ EXP b i = EXP a i /\ RN b i = RN a i)) ==> (!i. i < NR a ==> (~UR b i /\ FN b i = FN a i))
 proof
   fix a b
   assume h
   fix i
   assume hi
-  have hk : i < NR a ==> (~UR b i /\ FN b i = FN a i /\ HK b i = HK a i /\ AC b i = AC a i /\ EX b i = EX a i /\ RN b i = RN a i) by apply h
+  have hk : i < NR a ==> (~UR b i /\ FN b i = FN a i /\ HK b i = HK a i /\ AC b i = AC a i /\ EXP b i = EXP a i /\ RN b i = RN a i) by apply h
   by lra from hk, hi
 qed
 
@@ -225,8 +226,8 @@ proof
     rewrite LSTEP
     assume ha h
     have hk : LINV a ==> (!i. i < NR a ==> FN a i < f) ==> NR b = SUC (NR a) ==> FN b (NR a) = f ==> (!i. i < NR a ==> (~UR b i /\ FN b i = FN a i)) ==> LINV b by apply INSERT_KEEPS
-    have hbig : !i. i < NR a ==> (~UR b i /\ FN b i = FN a i /\ HK b i = HK a i /\ AC b i = AC a i /\ EX b i = EX a i /\ RN b i = RN a i) by auto from h
-    have ho : (!i. i < NR a ==> (~UR b i /\ FN b i = FN a i /\ HK b i = HK a i /\ AC b i = AC a i /\ EX b i = EX a i /\ RN b i = RN a i)) ==> (!i. i < NR a ==> (~UR b i /\ FN b i = FN a i)) by apply OLD_ROWS
+    have hbig : !i. i < NR a ==> (~UR b i /\ FN b i = FN a i /\ HK b i = HK a i /\ AC b i = AC a i /\ EXP b i = EXP a i /\ RN b i = RN a i) by auto from h
+    have ho : (!i. i < NR a ==> (~UR b i /\ FN b i = FN a i /\ HK b i = HK a i /\ AC b i = AC a i /\ EXP b i = EXP a i /\ RN b i = RN a i)) ==> (!i. i < NR a ==> (~UR b i /\ FN b i = FN a i)) by apply OLD_ROWS
     have hf : !i. i < NR a ==> FN a i < f by auto from h
     have hn : NR b = SUC (NR a) by auto from h
     have hfn : FN b (NR a) = f by auto from h
@@ -236,8 +237,8 @@ proof
     rewrite LSTEP
     assume ha h
     have hk : LINV a ==> (!i. i < NR a ==> FN a i < f) ==> NR b = SUC (NR a) ==> FN b (NR a) = f ==> (!i. i < NR a ==> (~UR b i /\ FN b i = FN a i)) ==> LINV b by apply INSERT_KEEPS
-    have hbig : !i. i < NR a ==> (~UR b i /\ FN b i = FN a i /\ HK b i = HK a i /\ AC b i = AC a i /\ EX b i = EX a i /\ RN b i = RN a i) by auto from h
-    have ho : (!i. i < NR a ==> (~UR b i /\ FN b i = FN a i /\ HK b i = HK a i /\ AC b i = AC a i /\ EX b i = EX a i /\ RN b i = RN a i)) ==> (!i. i < NR a ==> (~UR b i /\ FN b i = FN a i)) by apply OLD_ROWS
+    have hbig : !i. i < NR a ==> (~UR b i /\ FN b i = FN a i /\ HK b i = HK a i /\ AC b i = AC a i /\ EXP b i = EXP a i /\ RN b i = RN a i) by auto from h
+    have ho : (!i. i < NR a ==> (~UR b i /\ FN b i = FN a i /\ HK b i = HK a i /\ AC b i = AC a i /\ EXP b i = EXP a i /\ RN b i = RN a i)) ==> (!i. i < NR a ==> (~UR b i /\ FN b i = FN a i)) by apply OLD_ROWS
     have hf : !i. i < NR a ==> FN a i < f by auto from h
     have hn : NR b = SUC (NR a) by auto from h
     have hfn : FN b (NR a) = f by auto from h
@@ -376,8 +377,8 @@ proof
   case neg:
     by exact hs
   case pos:
-    have e : LSTEP (LRENEW k (FN a i) t d) a b = (?j. j < NR a /\ UR a j /\ HK a j = k /\ FN a j = FN a i /\ NR b = NR a /\ UR b = UR a /\ FN b = FN a /\ HK b = HK a /\ AC b = AC a /\ EX b j = t + d /\ RN b j = t /\ (!x. ~(x = j) ==> (EX b x = EX a x /\ RN b x = RN a x))) by rewrite LSTEP
-    have hx : ?j. j < NR a /\ UR a j /\ HK a j = k /\ FN a j = FN a i /\ NR b = NR a /\ UR b = UR a /\ FN b = FN a /\ HK b = HK a /\ AC b = AC a /\ EX b j = t + d /\ RN b j = t /\ (!x. ~(x = j) ==> (EX b x = EX a x /\ RN b x = RN a x)) by lra from e, hs
+    have e : LSTEP (LRENEW k (FN a i) t d) a b = (?j. j < NR a /\ UR a j /\ (?tr cw en ky cr c c2. STEP tr cw en ky cr (UNDER k (HK a j)) c c2) /\ FN a j = FN a i /\ NR b = NR a /\ UR b = UR a /\ FN b = FN a /\ HK b = HK a /\ AC b = AC a /\ EXP b j = t + d /\ RN b j = t /\ (!x. ~(x = j) ==> (EXP b x = EXP a x /\ RN b x = RN a x))) by rewrite LSTEP
+    have hx : ?j. j < NR a /\ UR a j /\ (?tr cw en ky cr c c2. STEP tr cw en ky cr (UNDER k (HK a j)) c c2) /\ FN a j = FN a i /\ NR b = NR a /\ UR b = UR a /\ FN b = FN a /\ HK b = HK a /\ AC b = AC a /\ EXP b j = t + d /\ RN b j = t /\ (!x. ~(x = j) ==> (EXP b x = EXP a x /\ RN b x = RN a x)) by lra from e, hs
     obtain j hj from hx
     have hjn : j < NR a by auto from hj
     have hju : UR a j by auto from hj
@@ -405,12 +406,12 @@ proof
   assume h1 h2
   have hn : NR m = SUC (NR a) by auto from h1
   have hu : UR m (NR a) by auto from h1
-  have he : EX m (NR a) = t1 + d1 by auto from h1
-  have hunheld : !i. i < NR m ==> UR m i ==> EX m i <= t2 by auto from h2
-  have hx : NR a < NR m ==> UR m (NR a) ==> EX m (NR a) <= t2 by apply hunheld
+  have he : EXP m (NR a) = t1 + d1 by auto from h1
+  have hunheld : !i. i < NR m ==> UR m i ==> EXP m i <= t2 by auto from h2
+  have hx : NR a < NR m ==> UR m (NR a) ==> EXP m (NR a) <= t2 by apply hunheld
   have hs : NR a < SUC (NR a) by apply NUM_LT_SUC
   have e1 : (NR a < NR m) = (NR a < SUC (NR a)) by rewrite hn
-  have e2 : (EX m (NR a) <= t2) = (t1 + d1 <= t2) by rewrite he
+  have e2 : (EXP m (NR a) <= t2) = (t1 + d1 <= t2) by rewrite he
   by lra from hx, hs, e1, e2, hu
 qed
 
@@ -428,7 +429,7 @@ proof
   case left:
     witness LT 1 (\i:num. T) (\i:num. 1) (\i:num. k2) (\i:num. t) (\i:num. t + d2) (\i:num. t)
     rewrite LSTEP, h0
-    simp [NR, UR, FN, HK, AC, EX, RN, NUM_NOT_LT_ZERO, NUM_ONE_SUC]
+    simp [NR, UR, FN, HK, AC, EXP, RN, NUM_NOT_LT_ZERO, NUM_ONE_SUC]
   case right:
     assume hd hs
     have hk : LSTEP (LPULL k1 1 t d1) a m1 ==> LSTEP (LPULL k2 f t d2) m1 b ==> t + d1 <= t by apply PULLS_DIFFER
@@ -444,27 +445,27 @@ qed
 -- start where it was: expires_at - acquired_at is the TTL granted at the
 -- take, and after a renewal it is the time held until then plus the TTL
 -- granted then.
-theorem TAKE_TTL : !k f t d a b. LSTEP (LTAKE k f t d) a b ==> EX b (NR a) = AC b (NR a) + d
+theorem TAKE_TTL : !k f t d a b. LSTEP (LTAKE k f t d) a b ==> EXP b (NR a) = AC b (NR a) + d
 proof
   fix k f t d a b
   rewrite LSTEP
   assume h
-  have he : EX b (NR a) = t + d by auto from h
+  have he : EXP b (NR a) = t + d by auto from h
   have hc : AC b (NR a) = t by auto from h
   rewrite he, hc
 qed
 
-theorem PULL_TTL : !k f t d a b. LSTEP (LPULL k f t d) a b ==> EX b (NR a) = AC b (NR a) + d
+theorem PULL_TTL : !k f t d a b. LSTEP (LPULL k f t d) a b ==> EXP b (NR a) = AC b (NR a) + d
 proof
   fix k f t d a b
   rewrite LSTEP
   assume h
-  have he : EX b (NR a) = t + d by auto from h
+  have he : EXP b (NR a) = t + d by auto from h
   have hc : AC b (NR a) = t by auto from h
   rewrite he, hc
 qed
 
-theorem RENEW_TTL : !k f t d a b. LSTEP (LRENEW k f t d) a b ==> ?j. UR a j /\ HK a j = k /\ EX b j = RN b j + d /\ RN b j = t /\ AC b j = AC a j
+theorem RENEW_TTL : !k f t d a b. LSTEP (LRENEW k f t d) a b ==> ?j. UR a j /\ HK a j = k /\ EXP b j = RN b j + d /\ RN b j = t /\ AC b j = AC a j
 proof
   fix k f t d a b
   rewrite LSTEP
@@ -472,12 +473,43 @@ proof
   obtain j hj from h
   witness j
   have hac : AC b = AC a by auto from hj
-  have he : EX b j = t + d by auto from hj
+  have he : EXP b j = t + d by auto from hj
   have hr : RN b j = t by auto from hj
   have hu : UR a j by auto from hj
-  have hk : HK a j = k by auto from hj
+  have hw : ?tr cw en ky cr c c2. STEP tr cw en ky cr (UNDER k (HK a j)) c c2 by auto from hj
+  obtain tr hw1 from hw
+  obtain cw hw2 from hw1
+  obtain en hw3 from hw2
+  obtain ky hw4 from hw3
+  obtain cr hw5 from hw4
+  obtain c hw6 from hw5
+  obtain c2 hw7 from hw6
+  have ho : STEP tr cw en ky cr (UNDER k (HK a j)) c c2 ==> HK a j = k by apply UNDER_OWN_ONLY
+  have hk : HK a j = k by lra from ho, hw7
   rewrite hac, he, hr
   by simp [hu, hk]
+qed
+
+-- The holder's condition of a renewal is satisfiable: the holder of the
+-- unreleased row renews it, Close's step UNDER of a worker under its own
+-- lease. Without this, RENEW_TTL and every theorem about a renewal could
+-- hold of no step.
+theorem RENEW_ENABLED : !k f t d. ?a b. LSTEP (LRENEW k f t d) a b
+proof
+  fix k f t d
+  witness LT 1 (\i:num. T) (\i:num. f) (\i:num. k) (\i:num. 0) (\i:num. t + d) (\i:num. t)
+  witness LT 1 (\i:num. T) (\i:num. f) (\i:num. k) (\i:num. 0) (\i:num. t + d) (\i:num. t)
+  rewrite LSTEP
+  witness 0
+  simp [NR, UR, FN, HK, AC, EXP, RN, NUM_ONE_SUC, NUM_LT_SUC]
+  witness (\x:num. \y:num. F)
+  witness (\x:num. F)
+  witness (\x:num. F)
+  witness (\x:num. x)
+  witness (\x:num. x)
+  witness SYS 0 0 (\x:num. \y:num. \z:num. F) F (\x:num. \y:num. \z:bool. F) (\x:num. F) (\x:num. F) (\x:num. \y:num. \z:bool. F) (\x:num. F)
+  witness SYS 0 0 (\x:num. \y:num. \z:num. F) F (\x:num. \y:num. \z:bool. F) (\x:num. F) (\x:num. F) (\x:num. \y:num. \z:bool. F) (\x:num. F)
+  simp [S, RND, HB, VP, ST, LS, LC, WC, WK]
 qed
 
 -- The take as the code wrote it before the thirteenth verification of task
@@ -486,19 +518,19 @@ qed
 datatype oldtake = TAKE_D1 num num num num num
 
 define OSTEP : oldtake -> lt -> lt -> bool
-  OSTEP (TAKE_D1 k f ta tb d) a b = ((!i. i < NR a ==> FN a i < f) /\ NR b = SUC (NR a) /\ UR b (NR a) /\ FN b (NR a) = f /\ HK b (NR a) = k /\ AC b (NR a) = tb /\ EX b (NR a) = ta + d /\ RN b (NR a) = tb /\ (!i. i < NR a ==> (~UR b i /\ FN b i = FN a i /\ HK b i = HK a i /\ AC b i = AC a i /\ EX b i = EX a i /\ RN b i = RN a i)))
+  OSTEP (TAKE_D1 k f ta tb d) a b = ((!i. i < NR a ==> FN a i < f) /\ NR b = SUC (NR a) /\ UR b (NR a) /\ FN b (NR a) = f /\ HK b (NR a) = k /\ AC b (NR a) = tb /\ EXP b (NR a) = ta + d /\ RN b (NR a) = tb /\ (!i. i < NR a ==> (~UR b i /\ FN b i = FN a i /\ HK b i = HK a i /\ AC b i = AC a i /\ EXP b i = EXP a i /\ RN b i = RN a i)))
 end
 
 -- With the two clocks a second apart, expires_at - acquired_at is not the
 -- TTL.
-theorem D1_BREAKS : !a b k f d. OSTEP (TAKE_D1 k f 1 0 d) a b ==> EX b (NR a) = AC b (NR a) + d ==> F
+theorem D1_BREAKS : !a b k f d. OSTEP (TAKE_D1 k f 1 0 d) a b ==> EXP b (NR a) = AC b (NR a) + d ==> F
 proof
   fix a b k f d
   rewrite OSTEP
   assume h hx
-  have he : EX b (NR a) = 1 + d by auto from h
+  have he : EXP b (NR a) = 1 + d by auto from h
   have hc : AC b (NR a) = 0 by auto from h
-  have e : (EX b (NR a) = AC b (NR a) + d) = (1 + d = 0 + d) by rewrite he, hc
+  have e : (EXP b (NR a) = AC b (NR a) + d) = (1 + d = 0 + d) by rewrite he, hc
   have hy : 1 + d = 0 + d by lra from e, hx
   have hle : 1 + d <= 0 + d by arith from hy
   have hlt : 0 + d < 1 + d by arith
@@ -510,11 +542,11 @@ qed
 -- (MTAKE) and here the row's deadline is acquired_at + d, so HINV holds of
 -- the deadline the row records: the seconds the task already spent and the
 -- deadline, counted from the start, stay within the budget.
-theorem TAKE_WITHIN_BUDGET : !bud k f t d a b h h2. LSTEP (LTAKE k f t d) a b ==> HSTEP bud (MTAKE d) h h2 ==> EX b (NR a) = AC b (NR a) + d /\ SP h2 + d <= bud
+theorem TAKE_WITHIN_BUDGET : !bud k f t d a b h h2. LSTEP (LTAKE k f t d) a b ==> HSTEP bud (MTAKE d) h h2 ==> EXP b (NR a) = AC b (NR a) + d /\ SP h2 + d <= bud
 proof
   fix bud k f t d a b h h2
   assume hl hh
-  have ht : LSTEP (LTAKE k f t d) a b ==> EX b (NR a) = AC b (NR a) + d by apply TAKE_TTL
+  have ht : LSTEP (LTAKE k f t d) a b ==> EXP b (NR a) = AC b (NR a) + d by apply TAKE_TTL
   have hi : HSTEP bud (MTAKE d) h h2 ==> HINV bud h2 by apply HSTEP_KEEPS
   have hinv : HINV bud h2 by lra from hi, hh
   have e : HSTEP bud (MTAKE d) h h2 = (~HL h /\ SP h < bud /\ SP h + d <= bud /\ h2 = HOLD (SP h) T T d) by rewrite HSTEP
@@ -526,19 +558,19 @@ proof
   have hsp : SP h2 + GR h2 <= bud by lra from hx, hinv, hhl, hhm
   have e2 : (SP h2 + GR h2 <= bud) = (SP h2 + d <= bud) by rewrite hg
   have hs2 : SP h2 + d <= bud by lra from e2, hsp
-  have hte : EX b (NR a) = AC b (NR a) + d by lra from ht, hl
+  have hte : EXP b (NR a) = AC b (NR a) + d by lra from ht, hl
   by lra from hte, hs2
 qed
 
 -- A model's renewal to x seconds from the take (MRENEW x e), as renew
 -- writes it: the deadline t + d is acquired_at + x. When the budget lets it
 -- through, the deadline the row records is within it.
-theorem RENEW_WITHIN_BUDGET : !bud k f t d x e a b h h2. LSTEP (LRENEW k f t d) a b ==> (!j. UR a j ==> HK a j = k ==> t + d = AC a j + x) ==> HSTEP bud (MRENEW x e) h h2 ==> HL h2 ==> ?j. UR a j /\ EX b j = AC b j + x /\ SP h2 + x <= bud
+theorem RENEW_WITHIN_BUDGET : !bud k f t d x e a b h h2. LSTEP (LRENEW k f t d) a b ==> (!j. UR a j ==> HK a j = k ==> t + d = AC a j + x) ==> HSTEP bud (MRENEW x e) h h2 ==> HL h2 ==> ?j. UR a j /\ EXP b j = AC b j + x /\ SP h2 + x <= bud
 proof
   fix bud k f t d x e a b h h2
   assume hl hx hh hlive
-  have hr : LSTEP (LRENEW k f t d) a b ==> ?j. UR a j /\ HK a j = k /\ EX b j = RN b j + d /\ RN b j = t /\ AC b j = AC a j by apply RENEW_TTL
-  have hj0 : ?j. UR a j /\ HK a j = k /\ EX b j = RN b j + d /\ RN b j = t /\ AC b j = AC a j by lra from hr, hl
+  have hr : LSTEP (LRENEW k f t d) a b ==> ?j. UR a j /\ HK a j = k /\ EXP b j = RN b j + d /\ RN b j = t /\ AC b j = AC a j by apply RENEW_TTL
+  have hj0 : ?j. UR a j /\ HK a j = k /\ EXP b j = RN b j + d /\ RN b j = t /\ AC b j = AC a j by lra from hr, hl
   obtain j hj from hj0
   have es : HSTEP bud (MRENEW x e) h h2 = (HL h /\ HM h /\ (SP h + x <= bud ==> h2 = HOLD (SP h) T T x) /\ (~(SP h + x <= bud) ==> h2 = HOLD (SP h + e) F F 0)) by rewrite HSTEP
   have hin : SP h + x <= bud
@@ -559,9 +591,9 @@ proof
   have htd0 : UR a j ==> HK a j = k ==> t + d = AC a j + x by apply hx
   have htd : t + d = AC a j + x by lra from htd0, hu, hk
   have hrn : RN b j = t by auto from hj
-  have hex0 : EX b j = RN b j + d by auto from hj
+  have hex0 : EXP b j = RN b j + d by auto from hj
   have hac : AC b j = AC a j by auto from hj
-  have hex : EX b j = AC b j + x by rewrite hex0, hrn, hac, htd
+  have hex : EXP b j = AC b j + x by rewrite hex0, hrn, hac, htd
   have e2 : (SP h2 + x <= bud) = (SP h + x <= bud) by rewrite hsp
   have hs2 : SP h2 + x <= bud by lra from e2, hin
   witness j
