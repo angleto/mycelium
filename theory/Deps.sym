@@ -20,9 +20,11 @@ end
 
 -- A graph is acyclic when no walk of length one or more comes back to
 -- where it started: !z zs x. ~WALK E (NCONS z zs) x x. It is written out in
--- each statement rather than defined, because a non-recursive definition
--- here would take NLIST_INDUCT away from the proofs below (Mycelium task
--- edee8027, a Symbolum defect).
+-- each statement rather than defined. It was so because a non-recursive
+-- definition took NLIST_INDUCT away from the proofs below (Mycelium task
+-- edee8027, a Symbolum defect corrected in the release this file needs),
+-- and it stays so because Ready.sym states and applies these theorems in
+-- the written-out form: defining it changes both files at once.
 
 theorem WALK_NAPP : !a m E x y w. WALK E a x y ==> WALK E m y w ==> WALK E (NAPP a m) x w
 proof
@@ -32,15 +34,12 @@ proof
     fix m E x y w
     rewrite WALK, NAPP
     assume h1 h2
-    have e : WALK E m x w = WALK E m y w by rewrite h1
-    rewrite e
-    by exact h2
+    by auto from h1, h2
   case 2 z zs ih:
     fix m E x y w
     rewrite WALK, NAPP
     assume h1 h2
-    have hk : WALK E zs z y ==> WALK E m y w ==> WALK E (NAPP zs m) z w by apply ih
-    by auto from h1, h2, hk
+    by auto from h1, h2, ih m E z y w
   end
 qed
 
@@ -62,20 +61,11 @@ proof
     fix E H p s x y
     rewrite WALK
     assume hF h
-    have hfz : H x z by auto from h
+    have he : E x z \/ (x = p /\ z = s) by auto from h, hF x z
     have hw : WALK H zs z y by auto from h
-    have hfx : H x z = (E x z \/ (x = p /\ z = s)) by apply hF
-    have hi : H x z ==> (E x z \/ (x = p /\ z = s))
-    proof
-      rewrite hfx
-      by auto
-    qed
-    have he : E x z \/ (x = p /\ z = s) by auto from hi, hfz
-    have hk : (!u v. H u v = (E u v \/ (u = p /\ v = s))) ==> WALK H zs z y ==> (?m. WALK E m z y) \/ ((?m. WALK E m z p) /\ (?m. WALK E m s y)) by apply ih
-    have hr : (?m. WALK E m z y) \/ ((?m. WALK E m z p) /\ (?m. WALK E m s y)) by auto from hk, hF, hw
     cases hc from he
     case left:
-      cases hd from hr
+      cases hd from ih E H p s z y hF hw
       case left:
         obtain m hm from hd
         left
@@ -84,7 +74,6 @@ proof
         by auto from hc, hm
       case right:
         have hd1 : ?m. WALK E m z p by auto from hd
-        have hd2 : ?m. WALK E m s y by auto from hd
         obtain m1 hm1 from hd1
         right
         split
@@ -93,26 +82,22 @@ proof
           rewrite WALK
           by auto from hc, hm1
         case right:
-          by exact hd2
+          by auto from hd
         end
       end
     case right:
-      have hx : x = p by auto from hc
-      have hz : z = s by auto from hc
       right
       split
       case left:
         witness NNIL
         rewrite WALK
-        by exact hx
+        by auto from hc
       case right:
-        cases hd from hr
+        cases hd from ih E H p s z y hF hw
         case left:
           obtain m hm from hd
           witness m
-          have e : WALK E m s y = WALK E m z y by rewrite hz
-          rewrite e
-          by exact hm
+          by auto from hc, hm
         case right:
           by auto from hd
         end
@@ -131,71 +116,38 @@ proof
   assume hF hA hN
   fix z zs x
   rewrite WALK
-  cases hc : H x z /\ WALK H zs z x
-  case neg:
-    by exact hc
-  case pos:
-    have hfz : H x z by auto from hc
-    have hw : WALK H zs z x by auto from hc
-    have hfx : H x z = (E x z \/ (x = p /\ z = s)) by apply hF
-    have hi : H x z ==> (E x z \/ (x = p /\ z = s))
-    proof
-      rewrite hfx
-      by auto
-    qed
-    have he : E x z \/ (x = p /\ z = s) by auto from hi, hfz
-    have hk : (!u v. H u v = (E u v \/ (u = p /\ v = s))) ==> WALK H zs z x ==> (?m. WALK E m z x) \/ ((?m. WALK E m z p) /\ (?m. WALK E m s x)) by apply SPLIT
-    have hr : (?m. WALK E m z x) \/ ((?m. WALK E m z p) /\ (?m. WALK E m s x)) by auto from hk, hF, hw
-    cases hd from hr
+  assume hc
+  have he : E x z \/ (x = p /\ z = s) by auto from hc, hF x z
+  have hw : WALK H zs z x by auto from hc
+  cases hd from SPLIT hF hw
+  case left:
+    obtain m hm from hd
+    cases hq from he
     case left:
-      obtain m hm from hd
-      cases hq from he
-      case left:
-        have hn : ~WALK E (NCONS z m) x x by apply hA
-        have hy : WALK E (NCONS z m) x x
-        proof
-          rewrite WALK
-          by auto from hq, hm
-        qed
-        by lra from hn, hy
-      case right:
-        have hx : x = p by auto from hq
-        have hz : z = s by auto from hq
-        have hn : ~WALK E m s p by apply hN
-        have e : WALK E m s p = WALK E m z x by rewrite hx, hz
-        have hy : WALK E m s p
-        proof
-          rewrite e
-          by exact hm
-        qed
-        by lra from hn, hy
-      end
+      have hy : WALK E (NCONS z m) x x
+      proof
+        rewrite WALK
+        by auto from hq, hm
+      qed
+      by auto from hA z m x, hy
     case right:
-      have hd1 : ?m. WALK E m z p by auto from hd
-      have hd2 : ?m. WALK E m s x by auto from hd
-      obtain m1 hm1 from hd1
-      obtain m2 hm2 from hd2
-      cases hq from he
-      case left:
-        have hxp : WALK E (NCONS z m1) x p
-        proof
-          rewrite WALK
-          by auto from hq, hm1
-        qed
-        have hj : WALK E m2 s x ==> WALK E (NCONS z m1) x p ==> WALK E (NAPP m2 (NCONS z m1)) s p by apply WALK_NAPP
-        have hn : ~WALK E (NAPP m2 (NCONS z m1)) s p by apply hN
-        by lra from hj, hn, hm2, hxp
-      case right:
-        have hx : x = p by auto from hq
-        have hn : ~WALK E m2 s p by apply hN
-        have e : WALK E m2 s p = WALK E m2 s x by rewrite hx
-        have hy : WALK E m2 s p
-        proof
-          rewrite e
-          by exact hm2
-        qed
-        by lra from hn, hy
-      end
+      by auto from hq, hm, hN m
+    end
+  case right:
+    have hd1 : ?m. WALK E m z p by auto from hd
+    have hd2 : ?m. WALK E m s x by auto from hd
+    obtain m1 hm1 from hd1
+    obtain m2 hm2 from hd2
+    cases hq from he
+    case left:
+      have hxp : WALK E (NCONS z m1) x p
+      proof
+        rewrite WALK
+        by auto from hq, hm1
+      qed
+      by auto from hN (NAPP m2 (NCONS z m1)), WALK_NAPP hm2 hxp
+    case right:
+      by auto from hq, hm2, hN m2
     end
   end
 qed
@@ -213,9 +165,7 @@ proof
     fix E H x y
     rewrite WALK
     assume hs h
-    have hk : (!u v. H u v ==> E u v) ==> WALK H zs z y ==> WALK E zs z y by apply ih
-    have he : H x z ==> E x z by apply hs
-    by auto from hk, hs, he, h
+    by auto from h, hs x z, ih E H z y hs
   end
 qed
 
@@ -227,9 +177,8 @@ proof
   fix E H
   assume hs hA
   fix z zs x
-  have hk : (!u v. H u v ==> E u v) ==> WALK H (NCONS z zs) x x ==> WALK E (NCONS z zs) x x by apply WALK_MONO
-  have hn : ~WALK E (NCONS z zs) x x by apply hA
-  by lra from hk, hs, hn
+  assume hw
+  by auto from hA z zs x, WALK_MONO hs hw
 qed
 
 -- The operations on the graph, each with the precondition the service
@@ -250,14 +199,12 @@ proof
     fix E H
     rewrite DSTEP
     assume h hA
-    have hk : (!u v. H u v = (E u v \/ (u = p /\ v = s))) ==> (!z zs x. ~WALK E (NCONS z zs) x x) ==> (!m. ~WALK E m s p) ==> (!z zs x. ~WALK H (NCONS z zs) x x) by apply ADD_KEEPS
-    by lra from hk, h, hA
+    by auto from h, hA, ADD_KEEPS E H p s
   case 2:
     fix E H
     rewrite DSTEP
     assume h hA
-    have hk : (!u v. H u v ==> E u v) ==> (!z zs x. ~WALK E (NCONS z zs) x x) ==> (!z zs x. ~WALK H (NCONS z zs) x x) by apply DEL_KEEPS
-    by lra from hk, h, hA
+    by exact DEL_KEEPS h hA
   end
 qed
 
@@ -276,17 +223,14 @@ proof
     fix E H
     rewrite DRUN
     assume h hA
-    have e : (!z zs x. ~WALK H (NCONS z zs) x x) = (!z zs x. ~WALK E (NCONS z zs) x x) by rewrite h
-    rewrite e
+    rewrite <- h
     by exact hA
   case 2 o os ih:
     fix E H
     rewrite DRUN
     assume h hA
     obtain K hG from h
-    have hs : DSTEP o E K ==> (!z zs x. ~WALK E (NCONS z zs) x x) ==> (!z zs x. ~WALK K (NCONS z zs) x x) by apply DSTEP_KEEPS
-    have hr : DRUN os K H ==> (!z zs x. ~WALK K (NCONS z zs) x x) ==> (!z zs x. ~WALK H (NCONS z zs) x x) by apply ih
-    by lra from hs, hr, hG, hA
+    by auto from hG, hA, DSTEP_KEEPS o E K, ih K H
   end
 qed
 
@@ -301,11 +245,9 @@ proof
   proof
     fix z zs x
     rewrite WALK
-    have hn : ~E x z by apply h0
-    by lra from hn
+    by auto from h0 x z
   qed
-  have hr : DRUN os E H ==> (!z zs x. ~WALK E (NCONS z zs) x x) ==> (!z zs x. ~WALK H (NCONS z zs) x x) by apply DRUN_KEEPS
-  by lra from hr, h, hA
+  by exact DRUN_KEEPS h hA
 qed
 
 -- Two additions that check the same graph each pass, yet together they
@@ -320,38 +262,30 @@ proof
   split
   case left:
     fix m
-    have hcs : m = NNIL \/ (?z zs. m = NCONS z zs) by apply NLIST_CASES
-    cases hm from hcs
+    cases hm from NLIST_CASES m
     case left:
       rewrite hm, WALK
-      by rewrite NUM_ONE_SUC then simp
+      by arith
     case right:
-      obtain z hz0 from hm
-      obtain zs hz from hz0
+      obtain z zs hz from hm
       rewrite hz, WALK
-      have hn : ~E 1 z by apply h0
-      by lra from hn
+      by auto from h0 1 z
     end
   case right:
     split
     case left:
       fix m
-      have hcs : m = NNIL \/ (?z zs. m = NCONS z zs) by apply NLIST_CASES
-      cases hm from hcs
+      cases hm from NLIST_CASES m
       case left:
         rewrite hm, WALK
-        by rewrite NUM_ONE_SUC then simp
+        by arith
       case right:
-        obtain z hz0 from hm
-        obtain zs hz from hz0
+        obtain z zs hz from hm
         rewrite hz, WALK
-        have hn : ~E 0 z by apply h0
-        by lra from hn
+        by auto from h0 0 z
       end
     case right:
-      have h01 : H 0 1 = (E 0 1 \/ ((0:num) = 0 /\ (1:num) = 1) \/ ((0:num) = 1 /\ (1:num) = 0)) by apply hF
-      have h10 : H 1 0 = (E 1 0 \/ ((1:num) = 0 /\ (0:num) = 1) \/ ((1:num) = 1 /\ (0:num) = 0)) by apply hF
-      rewrite WALK, WALK, WALK, h01, h10
+      rewrite WALK, WALK, WALK, hF
       by simp
     end
   end

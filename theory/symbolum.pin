@@ -2,5 +2,5 @@
 # A theory written in forms a later release introduced moves this pin in the
 # same commit, so the check never runs the documents against a checker that
 # cannot read them. The digest is of the release asset, as GitHub serves it.
-version=7.0.9
-sha256=78bcdc6e58e33b03d7eb64942c366c5dc8e76ad817f7024b8649b2a319eef22c
+version=7.0.10
+sha256=348f03efa2e11912d06c0875579c27adb55a4485c7f4c2b979a869fe20f1cfe4

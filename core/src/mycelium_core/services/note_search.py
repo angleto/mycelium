@@ -82,6 +82,7 @@ from mycelium_core.models.note import Note
 from mycelium_core.models.note_part import NotePart
 from mycelium_core.models.note_part_index_pointer import NotePartIndexPointer
 from mycelium_core.services import body_references
+from mycelium_core.services.blob_locks import lock_blobs_for_tagging
 from mycelium_core.services.chunker import (
     Chunk,
     approx_tokens,
@@ -731,7 +732,14 @@ async def _refresh_pointers_note(
     part: NotePart,
 ) -> None:
     """A part moved to another note (merge) but its body is unchanged:
-    re-point the whole set + re-scope every chunk's project, no re-embed."""
+    re-point the whole set + re-scope every chunk's project, no re-embed.
+
+    The structural tags move with the scalar (:func:`sync_note_blob_tags`):
+    a part merged out of a project into a personal note kept the project's
+    tag and so stayed a member of it (ADR-0114), and one merged into a note
+    of another project was refused by the database at commit, its scalar
+    against its old tag (migration 0081). Observed failing before this by
+    ``test_note_chunked_index.test_the_perimeter_reaches_every_chunk``."""
     project_id = await _project_of_note(session, note_id=part.note_id)
     await session.execute(
         update(MemoryBlob)
@@ -743,6 +751,8 @@ async def _refresh_pointers_note(
     )
     for pointer in pointers:
         pointer.note_id = part.note_id
+    await session.flush()
+    await sync_note_blob_tags(session, note_ids=[part.note_id])
 
 
 async def _part_ids_of_note(session: AsyncSession, note_id: uuid.UUID) -> list[uuid.UUID]:
@@ -799,6 +809,10 @@ async def rescope_note_blobs(
     Set-shaped already: the subquery selects the note's pointer rows, which
     is every chunk of every part, so a long part is rescoped whole."""
     project_id = await _project_of_note(session, note_id=note_id)
+    # The UPDATE takes each blob's row lock, which ``attach_blob_tag`` also
+    # takes (``blob_locks``): a hand tag being written on one of these blobs
+    # is committed first and then seen by the tag sync below, or waits and
+    # sees the new scalar.
     await session.execute(
         update(MemoryBlob)
         .where(
@@ -826,12 +840,22 @@ async def sync_note_blob_tags(
     ``task_search.sync_task_blob_tags`` for a task's blob (ADR-0114).
 
     ``note_ids`` is a sequence or a scalar subquery, so the bulk re-tag of
-    ``tag_assignment.rebind_project_client`` stays one statement."""
+    ``tag_assignment.rebind_project_client`` stays one statement.
+
+    The blobs are locked first (``blob_locks``): a hand tag written on one of
+    them at the same time is then either seen and removed here, or sees
+    this and is refused, instead of landing on a blob whose scalar it
+    contradicts."""
     from sqlalchemy.dialects.postgresql import insert as pg_insert
 
     from mycelium_core.models.memory_blob import MemoryBlobTag
     from mycelium_core.models.note_tag import NoteTag
     from mycelium_core.models.tag import STRUCTURAL_TAG_KINDS, Tag
+
+    await lock_blobs_for_tagging(
+        session,
+        select(NotePartIndexPointer.blob_id).where(NotePartIndexPointer.note_id.in_(note_ids)),
+    )
 
     structural = select(Tag.id).where(Tag.kind.in_(STRUCTURAL_TAG_KINDS))
     owned_by_note = (

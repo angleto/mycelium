@@ -81,10 +81,10 @@ class RetrievalContext:
     embedder: Embedder
     # Pre-computed SQL predicates so stages don't recompute them.
     # ``project_pred`` is ``memory._project_pred``: the NULL perimeter, the
-    # members of project X (scalar X, or NULL carrying X's tag, ADR-0114),
-    # or no clause at all under ``ANY_PROJECT``; ``tag_clauses``
-    # is the (possibly empty) tuple of tag/
-    # channel constraints to AND into both lexical and semantic branches.
+    # members of project X (scalar X, or carrying X's tag, ADR-0114), or no
+    # clause at all under ``ANY_PROJECT``; ``tag_clauses`` is the (possibly
+    # empty) tuple of tag/channel constraints. Every stage that brings a
+    # blob into the pool ANDs both: lexical, semantic, graph.
     project_pred: ColumnElement[bool]
     tag_clauses: tuple[ColumnElement[bool], ...]
     # The query embedding (already metered upstream). None when the

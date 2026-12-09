@@ -30,9 +30,11 @@ from test_escalation import SENT_BACK, _threshold  # type: ignore[import-not-fou
 from test_task_close_check import (  # type: ignore[import-not-found]
     AGENT,
     PERSON,
+    _agent_identity,
     _embedder,
     _Org,
     _org,
+    _set_verifier,
 )
 from tests_helpers import host_worker
 
@@ -188,7 +190,19 @@ async def test_any_sequence_keeps_every_worker_that_worked_an_author(
     station and back, which changes no record: work done outside a station
     stays work. Observed failing on 2026-12-08, every seed, with
     ``round_author`` reading whether the state a take was made in is a
-    station now, instead of what it was then.
+    station now, instead of what it was then. The two other steps of the
+    lemma are in the sequence too (verification of task afe570cd): a person
+    or a model names an agent as the verifier, or nobody, and a person takes
+    the task from their own session and gives it back. Observed failing on
+    2026-12-09 with ``round_author`` reading a take that names no principal,
+    a person's own, as every worker's (seed 2 only: seeds 1 and 3 pass
+    under that break); and, every seed, with ``set_verifier`` ending the
+    possession it found.
+
+    theory/Close.sym, ``RECORDED_MOVE_KEEPS``, for a model's move under its
+    worker: each move of the holder is recorded under it, and a move into a
+    station as its handoff. Observed failing on 2026-12-09, every seed, with
+    ``arm_move`` never arming the handoff.
 
     theory/Close.sym, ``STEP_GROWS`` and ``RUN_GROWS``: the records after
     every step include those before it. The database's half, that no
@@ -203,15 +217,33 @@ async def test_any_sequence_keeps_every_worker_that_worked_an_author(
     task_id = await o.task()
     m = _Model()
     before = await _records(o, task_id)
-    seen = dict.fromkeys(("take", "renew", "handoff", "close", "reopen", "flag"), 0)
+    seen = dict.fromkeys(
+        ("take", "renew", "handoff", "close", "reopen", "flag", "verifier", "person_take"), 0
+    )
+    verifiers = [None, await _agent_identity(o)]
 
-    ops = ["take", "take", "renew", "move", "move", "move", "release", "person", "person", "flag"]
-    for step in range(80):
+    ops = [
+        "take",
+        "take",
+        "renew",
+        "move",
+        "move",
+        "move",
+        "release",
+        "person",
+        "person",
+        "flag",
+        "verifier",
+        "person_take",
+    ]
+    for step in range(140):
         op = rng.choice(ops)
         if op == "take" and m.holder is None and m.state != "closed":
             # In a station only a worker that authored nothing takes it:
             # the queue would not hand it to an author.
             free = [w for w in workers if m.state not in m.stations or w not in m.authors()]
+            if not free:
+                continue
             k = rng.choice(free)
             async with o.session(AGENT) as s:  # type: ignore[attr-defined]
                 await leases_svc.acquire(
@@ -270,6 +302,16 @@ async def test_any_sequence_keeps_every_worker_that_worked_an_author(
             await _flag_working(o, station)
             m.stations ^= {"working"}
             seen["flag"] += 1
+        elif op == "verifier":
+            # Never a person: a person as verifier keeps every close for
+            # themselves, and the sequence is about who worked.
+            await _set_verifier(o, rng.choice([AGENT, PERSON]), task_id, rng.choice(verifiers))
+            seen["verifier"] += 1
+        elif op == "person_take" and m.holder is None and m.state != "closed":
+            # A person's own possession is the person's work: no worker's.
+            await o.take(PERSON, task_id, None)  # type: ignore[arg-type]
+            await o.release(PERSON, task_id, None)  # type: ignore[arg-type]
+            seen["person_take"] += 1
 
         assert await _authors(o, task_id, workers) == m.authors(), (step, op, m)
         assert await _round(o, task_id) == m.round, step

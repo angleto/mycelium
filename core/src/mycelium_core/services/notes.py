@@ -2214,10 +2214,23 @@ async def gdpr_erase_note(
     Trashed parts (``note_part_trash``, migration 0089) hold bodies too;
     they go with the note row via the FK CASCADE, and their blobs were
     already dropped when they were trashed -- so an erase leaves nothing
-    of them behind either."""
+    of them behind either.
+
+    **The note's row is locked first, before anything of it is deleted.**
+    It is the order of every path that moves, erases or purges a note: a
+    move (``tag_assignment`` locks the note, then re-scopes its blobs), the
+    inbound router (the note, then its item, then the move), the purge
+    (:func:`trash.purge_rows`) and the retention sweep. The erasure used to
+    delete the blobs first and the note last, so a router that held the
+    note and re-scoped its blobs while the erasure held them deadlocked with
+    it, and Postgres cancelled the erasure a person had asked for (10 to 15
+    times out of 20 random interleavings, task e78478c3). Locked first, the
+    erasure waits for the move to commit, or the move waits for the erasure
+    and finds the note gone."""
     from mycelium_core.models.note_part import NotePart
 
     await require_role(session, org_id, actor_id, Role.member)
+    await session.execute(select(Note.id).where(Note.id == note_id).with_for_update(of=Note))
     note = await get_note(session, org_id=org_id, note_id=note_id)
     # Erasure is the most irreversible write there is, so it gets the
     # same rule rather than an exemption: a danger-scoped tool must not

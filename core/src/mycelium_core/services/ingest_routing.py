@@ -523,13 +523,25 @@ async def _gate(
     (the note is gone, routing is off, a person placed it), a time to look
     again (a recording's text is still arriving), or None when the note is
     to be scored. A read: the scoring transaction asks it to know whether to
-    score, the deciding one asks it again under the locks."""
+    score, the deciding one asks it again under the locks.
+
+    Somebody placed the note when it is no longer in the fallback, or when a
+    move of it was recorded while the item was pending, wherever it ended:
+    a person who moved the note away and back into the fallback put it
+    there, and the router's later move would overwrite that. Comparing only
+    the current project with the fallback missed exactly that round trip.
+    The move is read from the feedback it wrote, which is the record of
+    every move but the connector's own and the system's
+    (:mod:`routing_feedback`); a read needs no lock beyond the note's, which
+    every move holds while it writes its row."""
     if note is None or note.deleted_at is not None:
         return Decision(RoutingState.skipped, RoutingReason.target_gone)
     if not connector.routing_enabled or connector.revoked_at is not None:
         return Decision(RoutingState.kept, RoutingReason.disabled)
     current = await notes.project_tag_for_note(session, note_id=note.id)
-    if current != item.routing_fallback_project_id:
+    if current != item.routing_fallback_project_id or await routing_feedback.moved_while_pending(
+        session, note_id=note.id, item_id=item.id
+    ):
         return Decision(RoutingState.skipped, RoutingReason.placed_by_person)
     until = _sections_awaited_until(item, now)
     if until is not None:
@@ -662,10 +674,12 @@ async def route_one(job: Due) -> RoutingState | None:
     :func:`_gate` again and applies the decision, so a move or an erasure
     committed while the note was scored wins.
 
-    **Lock order: the note, then the item.** It is the erasure's
-    (``notes.gdpr_erase_note`` deletes the note, then writes the item) and
-    every move's (``tag_assignment`` locks the note; the feedback a move
-    writes reads the item without locking it). The router held the item
+    **Lock order: the note, then the item, then the note's blobs.** It is
+    the erasure's and the purge's (``notes.gdpr_erase_note`` and
+    ``trash.purge_rows`` lock the note before they drop its blobs; the row
+    delete then writes the item) and every move's (``tag_assignment`` locks
+    the note and re-scopes its blobs; the feedback a move writes reads the
+    item without locking it). The router held the item
     across the scoring and then asked for the note, and an erasure started
     meanwhile deadlocked with it, every time; Postgres cancelled the
     erasure. The item is taken ``SKIP LOCKED``, so the router never waits on

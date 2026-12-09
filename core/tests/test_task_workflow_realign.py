@@ -208,6 +208,12 @@ async def _move_to_project(ws: _Ws, task_id: uuid.UUID, project: uuid.UUID) -> N
 
 
 async def test_a_task_moved_to_a_project_with_another_workflow_can_still_move() -> None:
+    """A task moved to a project with another workflow goes to the
+    counterpart of its state there, and moves on from it.
+
+    Workflow.sym, ``FSTEP_KEEPS``: observed failing on 2026-12-09 with
+    ``realign_state`` returning at once, which is the code before task
+    e052b320 (verification of task afe570cd)."""
     ws = await _workspace()
     home = await _project(ws, None)
     there = await _project(ws, ws.b)
@@ -253,6 +259,12 @@ async def test_the_same_station_and_finished_work_keep_their_meaning() -> None:
 
 
 async def test_a_project_given_another_workflow_takes_its_tasks_along() -> None:
+    """A project given another workflow takes its tasks into it, and leaves
+    the tasks of other projects where they were.
+
+    Workflow.sym, ``FSTEP_KEEPS``: observed failing on 2026-12-09 with
+    ``realign_state`` returning at once, which is the code before task
+    e052b320 (verification of task afe570cd)."""
     ws = await _workspace()
     project = await _project(ws, None)
     elsewhere = await _project(ws, None)
@@ -268,6 +280,12 @@ async def test_a_project_given_another_workflow_takes_its_tasks_along() -> None:
 
 
 async def test_another_default_takes_along_the_tasks_of_projects_without_their_own() -> None:
+    """Another default workflow takes along the tasks of every project
+    without a workflow of its own, and leaves the others.
+
+    Workflow.sym, ``FSTEP_KEEPS``: observed failing on 2026-12-09 with
+    ``realign_state`` returning at once, which is the code before task
+    e052b320 (verification of task afe570cd)."""
     ws = await _workspace()
     plain = await _project(ws, None)
     own = await _project(ws, ws.a)

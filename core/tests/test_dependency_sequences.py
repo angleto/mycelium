@@ -138,7 +138,11 @@ async def test_any_sequence_of_additions_and_removals_stays_acyclic(seed: int) -
     would close a cycle is refused and changes nothing.
 
     Observed failing on 2026-12-08, for every seed, with the walk check in
-    ``add_dependency`` removed (only p = s still refused)."""
+    ``add_dependency`` removed (only p = s still refused).
+
+    Deps.sym, ``ADD_KEEPS``: every addition is a step of the sequence, and
+    the graph is read back after it. The same break fails it (2026-12-09,
+    every seed; verification of task afe570cd)."""
     rng = random.Random(seed)  # noqa: S311 -- a seeded sequence of operations, not a secret
     org, user, ids = await _workspace(6)
     refused = 0

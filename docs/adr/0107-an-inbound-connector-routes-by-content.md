@@ -38,12 +38,18 @@ two together are a classifier with no new model.
    (`ingest_items.routing_state = pending`, `routing_due_at`); the worker
    scores the note later in a transaction that locks nothing, then decides
    in one that locks the note and then the item (`FOR UPDATE SKIP LOCKED`),
-   and records the decision in the same transaction as the move. The note
-   before the item is the erasure's order and every move's: the router held
-   the item while it scored and then asked for the note, and an erasure of
-   the note started meanwhile deadlocked with it. A decided item is never
-   queued again: a re-delivery of the same reference, unchanged or changed,
-   leaves it as it is. A pulled recording whose summary or transcript has not
+   and records the decision in the same transaction as the move. A path that
+   moves, erases or purges a note takes the note's row lock first: a move
+   (which then re-scopes the note's search blobs), the router (the note, then
+   the item, then the move), the erasure and the purge (the note, then its
+   blobs, then the row). The router used to hold the item while it scored and
+   then ask for the note, and the erasure used to delete the blobs before it
+   reached the note: either way an erasure started meanwhile deadlocked with
+   the router, and Postgres cancelled the erasure a person had asked for. The
+   re-delivery of a reference still locks the item before it writes the note
+   (task 0ece0fc0); the router takes the item `SKIP LOCKED` so it never waits
+   on one. A decided item is never queued again: a re-delivery of the same
+   reference, unchanged or changed, leaves it as it is. A pulled recording whose summary or transcript has not
    arrived yet waits for it (at most 30 minutes per look) instead of being
    decided on its header. Whatever a decision raises, a domain refusal or a
    database error such as a statement timeout, rolls back that item alone:
@@ -72,8 +78,10 @@ two together are a classifier with no new model.
    connector's `unplaced` tags (ADR-0092): it is placed.
 7. **A person who moves first wins.** The router's move is conditional on the
    note still being in the fallback, checked under the note's row lock
-   (`notes.move_if_in`); every move of a note takes that lock. A move
-   committed while the router was scoring makes the decision
+   (`notes.move_if_in`); every move of a note takes that lock. A move of the
+   note recorded while the item is pending (point 9) settles it too, wherever
+   the move left the note: a person who moves it away and back into the
+   fallback has placed it there. Either way the decision is
    `skipped`/`placed_by_person`, and nothing is overwritten.
 8. **Recorded and visible.** The item carries state, reason, score, margin,
    model, suggested and fallback project, and the time of the decision. The

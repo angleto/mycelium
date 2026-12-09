@@ -17,6 +17,7 @@ import datetime as dt
 import random
 import uuid
 
+import pytest
 from sqlalchemy import select
 from test_escalation import (  # type: ignore[import-not-found]
     SENT_BACK,
@@ -38,8 +39,10 @@ from test_verification_record import (  # type: ignore[import-not-found]
 from test_verify_round9_attacks import _project_on  # type: ignore[import-not-found]
 
 from mycelium_core.errors import ConflictError, DomainError
+from mycelium_core.models.project_profile import ProjectProfile
 from mycelium_core.models.task_lease import LeaseRelease, TaskLease
 from mycelium_core.models.workflow import WorkflowState
+from mycelium_core.services import escalations as esc_svc
 from mycelium_core.services import task_leases as leases_svc
 from mycelium_core.services import tasks as tasks_svc
 from mycelium_core.services import workflow as wf_svc
@@ -75,11 +78,26 @@ async def _state_name(o: _Org, task_id: uuid.UUID) -> str:
         return (await s.get(WorkflowState, t.state_id)).name  # type: ignore[union-attr]
 
 
-async def _rehome(o: _Org, task_id: uuid.UUID, project: uuid.UUID) -> None:
-    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+async def _rehome(
+    o: _Org, task_id: uuid.UUID, project: uuid.UUID, who: dict[str, str] = PERSON
+) -> None:
+    # An agent writes as a worker of its own.
+    worker = await o.worker("mover") if who is AGENT else None
+    async with o.session(who, worker) as s:  # type: ignore[attr-defined]
         await tasks_svc.attach_tag(
             s, org_id=o.org, actor_id=o.user, task_id=task_id, tag_id=project
         )
+
+
+async def _workflow_of(o: _Org, project: uuid.UUID) -> uuid.UUID:
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        wid = (
+            await s.execute(
+                select(ProjectProfile.workflow_id).where(ProjectProfile.tag_id == project)
+            )
+        ).scalar_one()
+    assert wid is not None
+    return wid
 
 
 async def test_a_new_task_starts_counted_at_zero_and_not_waiting(_embedder: None) -> None:
@@ -106,18 +124,27 @@ async def test_a_new_task_starts_counted_at_zero_and_not_waiting(_embedder: None
     assert (st.failures, st.threshold, st.escalations) == (0, 3, [])
 
 
+@pytest.mark.parametrize(
+    "how", ["agent moves it", "person moves it", "project's workflow", "threshold"]
+)
 async def test_a_rehome_out_of_no_station_keeps_the_count_and_takes_the_new_threshold(
-    _embedder: None,
+    _embedder: None, how: str
 ) -> None:
-    """Escalate.sym, ``HOME_KEEPS``: moving a task that sits outside any
-    checking station to a project whose workflow has another threshold
-    leaves its count and its wait as they were, and the threshold it is
-    measured against becomes the new workflow's. A count above the new
-    threshold is allowed (the bound is the highest threshold, not the
-    task's own), and waits for the next send-back to return the task.
+    """Escalate.sym, ``HOME_KEEPS``: a task that sits outside any checking
+    station and comes under another threshold keeps its count and its wait
+    as they were, and the threshold it is measured against becomes the new
+    one. A count above the new threshold is allowed (the bound is the
+    highest threshold, not the task's own), and waits for the next
+    send-back to return the task. The four ways a task comes under another
+    threshold, one per case: an agent or a person moves it to a project
+    whose workflow has another, a person gives its project another
+    workflow, a person changes its workflow's threshold.
 
     Observed failing on 2026-12-08 with ``realign_state`` counting every
-    change of workflow into a state that is not a station as a send-back."""
+    change of workflow into a state that is not a station as a send-back;
+    on 2026-12-09 the same break fails all four cases (verification of task
+    afe570cd), the fourth only in its setup, the first move into a project:
+    a change of threshold moves no task, and no break of it was tried."""
     o = await _org()
     low = await _project_on(o, 2, stations=True)
     high = await _project_on(o, 4, stations=True)
@@ -130,7 +157,32 @@ async def test_a_rehome_out_of_no_station_keeps_the_count_and_takes_the_new_thre
     before = await _state(o, task_id)
     assert (before.failures, before.threshold, await _open(o, task_id)) == (3, 4, None)
 
-    await _rehome(o, task_id, low)
+    if how == "agent moves it":
+        await _rehome(o, task_id, low, AGENT)
+    elif how == "person moves it":
+        await _rehome(o, task_id, low)
+    elif how == "project's workflow":
+        async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+            version = (
+                await s.execute(select(ProjectProfile.version).where(ProjectProfile.tag_id == high))
+            ).scalar_one()
+            await wf_svc.set_project_workflow(
+                s,
+                org_id=o.org,
+                actor_id=o.user,
+                project_tag_id=high,
+                workflow_id=await _workflow_of(o, low),
+                expected_version=version,
+            )
+    else:
+        async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+            await esc_svc.set_threshold(
+                s,
+                org_id=o.org,
+                actor_id=o.user,
+                workflow_id=await _workflow_of(o, high),
+                failures=2,
+            )
 
     assert await _state_name(o, task_id) == "working"
     after = await _state(o, task_id)
@@ -208,7 +260,12 @@ async def test_spent_and_granted_never_pass_the_budget_across_possessions(
 
     Observed failing on 2026-12-08 with ``seconds_left`` reading the budget
     without what was spent: the second take was granted the whole budget
-    again."""
+    again.
+
+    Escalate.sym, ``HSTEP_KEEPS``, for the end of a possession: after it
+    nothing is granted and what was spent stays within the budget. Observed
+    failing on 2026-12-09 with ``release`` not ending the row it found
+    (verification of task afe570cd)."""
     o = await _org()
     task_id = await o.task()
     await o.move(PERSON, task_id, "working")

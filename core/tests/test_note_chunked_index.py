@@ -285,6 +285,61 @@ async def test_the_perimeter_reaches_every_chunk(_embedder: None) -> None:
         pointers = await _pointers(s, part_id)
         assert len(pointers) > 1
         assert {p.note_id for p in pointers} == {target_id}
+        # The project tag left with the scalar: a NULL-perimeter blob that
+        # kept it would still be a member of the project (ADR-0114).
+        left = (
+            await s.execute(
+                select(func.count())
+                .select_from(MemoryBlobTag)
+                .where(
+                    MemoryBlobTag.blob_id.in_([p.blob_id for p in pointers]),
+                    MemoryBlobTag.tag_id == project_id,
+                )
+            )
+        ).scalar_one()
+        assert left == 0
+
+
+async def test_a_part_merged_into_a_note_of_another_project_moves_there(
+    _embedder: None,
+) -> None:
+    """Merged from a note of P into a note of Q, every chunk takes scalar Q
+    and tag Q. Before the tag followed the scalar the database refused the
+    merge at commit (migration 0081): scalar Q against tag P."""
+    org, user = await _org()
+    note_id, part_id = await _long_part(org, user, _long_body())
+    async with tenant_session(str(org), str(user)) as s:
+        p = await taxonomy.create_project(s, org_id=org, actor_id=user, name="P-merge")
+        q = await taxonomy.create_project(s, org_id=org, actor_id=user, name="Q-merge")
+        await nt.attach_tag(s, org_id=org, actor_id=user, note_id=note_id, tag_id=p.id)
+        target = await nt.create_note(
+            s, org_id=org, actor_id=user, kind=NoteKind.text, project_id=q.id, text="in Q"
+        )
+    async with tenant_session(str(org), str(user)) as s:
+        await np.merge_notes(
+            s, org_id=org, actor_id=user, source_note_id=note_id, target_note_id=target.id
+        )
+    async with tenant_session(str(org), str(user)) as s:
+        blobs = [p_.blob_id for p_ in await _pointers(s, part_id)]
+        assert len(blobs) > 1
+        scalars = set(
+            (await s.execute(select(MemoryBlob.project_id).where(MemoryBlob.id.in_(blobs))))
+            .scalars()
+            .all()
+        )
+        tags = set(
+            (
+                await s.execute(
+                    select(MemoryBlobTag.tag_id).where(
+                        MemoryBlobTag.blob_id.in_(blobs),
+                        MemoryBlobTag.tag_kind == TagKind.project,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert (scalars, tags) == ({q.id}, {q.id})
 
 
 # ------------------------------------------------------------------ 5

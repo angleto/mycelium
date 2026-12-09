@@ -19,8 +19,10 @@ the new project as the override.
 A routed note moved back to where the router had put it (after a move to
 the fallback) is the person agreeing with the router, hence ``accept``. A
 move before the router decided is recorded too, as ``pending``: it is a
-label like any other, and the router then skips the note
-(``placed_by_person``).
+label like any other, and it settles the item: the router then skips the
+note (``placed_by_person``) wherever the move left it, the fallback
+included (:func:`moved_while_pending`). The item itself is not written
+here: the decision is the router's to record, under its own locks.
 
 The same rows decide which notes are labels for the router's centroids
 (:func:`labelled_by_person`): a note a routing connector delivered counts
@@ -133,6 +135,28 @@ async def on_note_project_changed(
         await session.flush()
 
 
+async def moved_while_pending(
+    session: AsyncSession, *, note_id: uuid.UUID, item_id: uuid.UUID
+) -> bool:
+    """True when a move of the note was recorded against this item while it
+    was still pending. Read by the router's gate, which holds the note's
+    row lock, so a move committed before it is seen and one after it waits."""
+    row = (
+        await session.execute(
+            select(ClassificationFeedback.id)
+            .where(
+                ClassificationFeedback.node_id == note_id,
+                ClassificationFeedback.suggestion_type == PROJECT_ROUTING,
+                ClassificationFeedback.suggestion_value["decision"].astext
+                == RoutingState.pending.value,
+                ClassificationFeedback.signals_snapshot["item_id"].astext == str(item_id),
+            )
+            .limit(1)
+        )
+    ).first()
+    return row is not None
+
+
 def labelled_by_person(
     note_id: ColumnElement[uuid.UUID] | InstrumentedAttribute[uuid.UUID],
     project_id: ColumnElement[uuid.UUID] | InstrumentedAttribute[uuid.UUID],
@@ -164,4 +188,4 @@ def _str(value: uuid.UUID | None) -> str | None:
     return str(value) if value is not None else None
 
 
-__all__ = ["labelled_by_person", "on_note_project_changed"]
+__all__ = ["labelled_by_person", "moved_while_pending", "on_note_project_changed"]

@@ -43,7 +43,7 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.util import await_only
 
 from mycelium_core.config import get_settings
-from mycelium_core.errors import ConflictError, ForbiddenError
+from mycelium_core.errors import ConflictError, ForbiddenError, UnprocessableError
 from mycelium_core.i18n import MessageCode
 
 if TYPE_CHECKING:  # import-time cost + no runtime need: typing only
@@ -294,6 +294,15 @@ _DECISION_ROUND_SQLSTATE = "MW002"
 # What the triggers on ``tasks`` and ``comments`` raise when a model with a
 # credential of its own writes on a task naming no worker (migration 0079).
 _NEEDS_WORKER_SQLSTATE = "MW005"
+# What the triggers on ``memory_blob_tags`` and ``memory_blobs`` raise when a
+# blob would name two projects, or a project tag against its scalar
+# (migration 0081): ``memory_project_tag_mismatch:<scalar|none>:<tags>``.
+# The partial unique index behind the same rule raises a unique violation
+# under its own name when two writes overlap.
+_PROJECT_TAG_SQLSTATE = "MW006"
+_PROJECT_TAG_PREFIX = "memory_project_tag_mismatch:"
+_ONE_PROJECT_INDEX = "uq_memory_blob_tags_one_project"
+_UNIQUE_VIOLATION = "23505"
 
 
 def _refusal_from_trigger(context: Any) -> None:
@@ -302,11 +311,34 @@ def _refusal_from_trigger(context: Any) -> None:
     (``task.escalated``, 409), whatever door reached the database, and its
     refusal of a decision whose task was reopened meanwhile becomes
     ``task.decision_round_changed`` (409), and its refusal of a model's
-    write on a task with no worker becomes ``task.write.needs_worker`` (403).
+    write on a task with no worker becomes ``task.write.needs_worker`` (403),
+    and its refusal of a blob in two projects, by trigger or by the unique
+    index, becomes ``memory.project_tag_mismatch`` (422).
     Raising from this hook replaces the driver error; any other error is
     left as it was."""
     seen: BaseException | None = context.original_exception
     while seen is not None:
+        if getattr(seen, "sqlstate", None) == _PROJECT_TAG_SQLSTATE:
+            text_ = str(seen)
+            parts = (
+                text_.split(_PROJECT_TAG_PREFIX, 1)[1].split()[0].split(":", 1)
+                if _PROJECT_TAG_PREFIX in text_
+                else []
+            )
+            raise UnprocessableError(
+                MessageCode.MEMORY_PROJECT_TAG_MISMATCH,
+                project_id=parts[0] if parts else "unknown",
+                project_tags=parts[1].replace(",", ", ") if len(parts) > 1 else "unknown",
+            )
+        if (
+            getattr(seen, "sqlstate", None) == _UNIQUE_VIOLATION
+            and getattr(seen, "constraint_name", None) == _ONE_PROJECT_INDEX
+        ):
+            raise UnprocessableError(
+                MessageCode.MEMORY_PROJECT_TAG_MISMATCH,
+                project_id="unknown",
+                project_tags="two, written at the same time",
+            )
         if getattr(seen, "sqlstate", None) == _NEEDS_WORKER_SQLSTATE:
             raise ForbiddenError(MessageCode.TASK_WRITE_NEEDS_WORKER)
         if getattr(seen, "sqlstate", None) == _DECISION_ROUND_SQLSTATE:
