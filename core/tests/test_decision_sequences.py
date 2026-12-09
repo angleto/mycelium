@@ -103,7 +103,12 @@ async def test_any_sequence_keeps_every_decision_within_its_round(
     theory/Close.sym, ``WONTFIX_ONLY_ON_A_LIVE_DECISION_OF_THIS_ROUND`` and
     ``REOPEN_RETIRES_THE_DECISIONS``: a close citing a decision succeeds
     exactly when the model says it may. Observed failing on 2026-12-08,
-    every seed, with ``check_for_close`` not comparing the rounds.
+    every seed, with ``check_for_close`` not comparing the rounds. The
+    theorem's first conjunct, a decision about this task (``EX a d``), is a
+    step of its own: the person also decides about another task, and a close
+    citing that decision is refused. Observed failing on 2026-12-09, every
+    seed, with ``check_for_close`` returning the decision when it does not
+    list the task (verification of task afe570cd).
 
     theory/Close.sym, ``REVOKED_CLOSES_NOTHING``: observed failing on
     2026-12-08, every seed, with ``check_for_close`` not reading the
@@ -123,14 +128,19 @@ async def test_any_sequence_keeps_every_decision_within_its_round(
     await _threshold(o, 100)
     task_id = await o.task()
     rnd, _ = await _read(o, task_id)
+    other = await o.task()
     model: dict[uuid.UUID, _Decision] = {}
+    # Decisions about the other task only: none exists for this one.
+    elsewhere: list[uuid.UUID] = []
     where = "queued"
-    seen = {"closed": 0, "revoked": 0, "another_round": 0, "reopened": 0}
+    seen = {"closed": 0, "revoked": 0, "another_round": 0, "another_task": 0, "reopened": 0}
 
     for step in range(40):
-        op = rng.choice(["decide", "revoke", "close", "close", "reopen"])
+        op = rng.choice(["decide", "decide_other", "revoke", "close", "close", "reopen"])
         if op == "decide" and where != "wontfix":
             model[await _decide(o, PERSON, [task_id])] = _Decision(rnd)
+        elif op == "decide_other":
+            elsewhere.append(await _decide(o, PERSON, [other]))
         elif op == "revoke" and model:
             d = rng.choice(list(model))
             if model[d].revoked:
@@ -140,26 +150,36 @@ async def test_any_sequence_keeps_every_decision_within_its_round(
             else:
                 await _revoke(o, PERSON, d)
                 model[d].revoked = True
-        elif op == "close" and model and where != "wontfix":
-            # The newest, the oldest or any: live ones and ones of earlier
-            # rounds are both cited.
-            # In order of creation, which is the order of the rounds: the ids
-            # are random, and sorting them would make the seed choose
+        elif op == "close" and (model or elsewhere) and where != "wontfix":
+            # One case of the theorem's at a time, each with the same chance
+            # whatever the sequence made of the others: a live decision, a
+            # revoked one, one of an earlier round, one about the other
+            # task. The lists keep the order of creation: the ids are
+            # random, and sorting them would make the seed choose
             # differently on every run.
-            by_round = list(model)
-            d = rng.choice([by_round[-1], by_round[0], rng.choice(by_round)])
+            cases = {
+                "closed": [d for d, m in model.items() if not m.revoked and m.round == rnd],
+                "revoked": [d for d, m in model.items() if m.revoked],
+                "another_round": [d for d, m in model.items() if not m.revoked and m.round < rnd],
+                "another_task": elsewhere,
+            }
+            case = rng.choice([c for c, ds in cases.items() if ds])
+            d = rng.choice(cases[case])
             checker = await _into_station(o, task_id, where)
-            live = not model[d].revoked and model[d].round == rnd
             try:
                 await _close(o, task_id, "wontfix", checker, decision_id=d)
             except DomainError as exc:
-                assert not live, (step, exc.params)
-                why = "decision_revoked" if model[d].revoked else "decision_of_another_round"
+                assert case != "closed", (step, exc.params)
+                why = {
+                    "revoked": "decision_revoked",
+                    "another_round": "decision_of_another_round",
+                    "another_task": "decision_not_about_the_task",
+                }[case]
                 assert exc.params == {"reason": why}, (step, exc.params)
-                seen["revoked" if model[d].revoked else "another_round"] += 1
+                seen[case] += 1
                 where = "checking"
             else:
-                assert live, (step, "closed on a decision the model says closes nothing")
+                assert case == "closed", (step, case, "closed on a decision that closes nothing")
                 seen["closed"] += 1
                 where = "wontfix"
         elif op == "reopen" and where == "wontfix":
