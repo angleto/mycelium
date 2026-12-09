@@ -129,17 +129,31 @@ def random_ula48() -> str:
     return f"fd{a:02x}:{b:x}:{c:x}"
 
 
+#: The worker ``stdio_agent`` opened for each agent token it minted, by token.
+_STDIO_WORKERS: dict[uuid.UUID, uuid.UUID] = {}
+
+
 @asynccontextmanager
 async def as_agent(raw: str) -> AsyncIterator[None]:
     """Call MCP tools the way an agent token reaches them, on either
     transport: authenticated, with the principal and its scope list
     published (``server.acting_as``) for the duration of the block. The
-    tools read them, never their ``token`` argument."""
+    tools read them, never their ``token`` argument.
+
+    The worker the calls name by default is this token's own, the one
+    ``stdio_agent`` opened for it, or none: a worker belongs to the token
+    that opened it, and another token's would be refused as not found."""
+    from mycelium_mcp.worker_arg import _WORKER
+
     principal = await agent_tokens_svc.authenticate(raw)
     if principal is None:
         raise RuntimeError("the agent token did not authenticate")
-    with acting_as(principal):
-        yield
+    worker = _WORKER.set(_STDIO_WORKERS.get(principal.token_id))
+    try:
+        with acting_as(principal):
+            yield
+    finally:
+        _WORKER.reset(worker)
 
 
 async def stdio_agent(
@@ -189,7 +203,9 @@ async def stdio_agent(
         raise RuntimeError("the agent token did not authenticate")
     _PRINCIPAL.set((principal.user_id, principal.org_id, principal.token_id))
     _PRINCIPAL_SCOPE.set(principal.assistant_scope)
-    _WORKER.set(await open_agent_worker(org, user_id, principal.token_id))
+    worker = await open_agent_worker(org, user_id, principal.token_id)
+    _STDIO_WORKERS[principal.token_id] = worker
+    _WORKER.set(worker)
     return minted.raw
 
 

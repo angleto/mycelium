@@ -12,6 +12,7 @@ import secrets
 import uuid
 
 import pytest
+from tests_helpers import stdio_agent
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.errors import ForbiddenError
@@ -41,6 +42,7 @@ async def test_mcp_invoice_read_tools() -> None:
     async with admin_session() as s:
         r = await signup(s, email=_email(), password="pw-strong-123", org_name="MCPR")
     org, user, token = str(r.org_id), r.user_id, r.token
+    await stdio_agent(token, org)
     async with tenant_session(org, str(user)) as s:
         client = await create_client(
             s,
@@ -58,7 +60,8 @@ async def test_mcp_invoice_read_tools() -> None:
             ),
         )
         client_id = str(client.id)
-    # Compose + transmit via the (write) MCP tools -- stdio flow, gate inert.
+    # Compose + transmit via the (write) MCP tools, as a stdio agent token
+    # with no assistant: every scope.
     await set_issuer_profile(
         token,
         org,

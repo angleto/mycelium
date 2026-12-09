@@ -24,7 +24,7 @@ from test_verification_record_surfaces import (  # type: ignore[import-not-found
     _task,
     _to,
 )
-from tests_helpers import as_agent
+from tests_helpers import as_agent, stdio_agent
 
 from mycelium_api.main import app
 from mycelium_core.config import get_settings
@@ -140,11 +140,13 @@ async def test_mcp_answers_a_lease_as_it_is_recorded() -> None:
         states = await _states(c, owner, tid)
         assert (await _to(c, owner, tid, states["in_progress"])).status_code == 200
     raw = agent["Authorization"].split(" ", 1)[1]
+    owners_model = await stdio_agent(raw_owner, org)
 
     async def recorded(lease_id: str) -> dict[str, Any]:
-        rows = await task_leases_list(
-            token=raw_owner, org_id=org, task_id=tid, include_released=True
-        )
+        async with as_agent(owners_model):
+            rows = await task_leases_list(
+                token=raw_owner, org_id=org, task_id=tid, include_released=True
+            )
         return next(x for x in rows["items"] if x["lease_id"] == lease_id)
 
     async with as_agent(raw):

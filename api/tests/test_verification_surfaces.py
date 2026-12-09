@@ -18,7 +18,7 @@ from typing import Any
 import httpx
 import pytest
 from httpx import ASGITransport, AsyncClient
-from tests_helpers import as_agent
+from tests_helpers import as_agent, stdio_agent
 
 from mycelium_api.main import app
 from mycelium_cli.cmds import tasks as tasks_cmd
@@ -254,7 +254,8 @@ async def test_mcp_carries_the_verifier_and_the_evidence() -> None:
         raw = (await tokens_svc.mint(s, org_id=su.org_id, actor_id=su.user_id, name="a")).raw
 
     # Naming a person verifier is open to a model too: over stdio (a model
-    # holding the person's session token) the person names themselves.
+    # with an agent token of the person's) the person names themselves.
+    await stdio_agent(su.token, org)
     task = await get_task(token=su.token, org_id=org, task_id=tid)
     named = await tools_tasks.TOOLS["set_task_verifier"](
         token=su.token,

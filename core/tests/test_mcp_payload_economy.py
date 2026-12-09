@@ -28,10 +28,11 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 import pytest
-from tests_helpers import stdio_agent
+from tests_helpers import as_agent, stdio_agent
 
 from mycelium_core import operations as ops
 from mycelium_core.db import admin_session
+from mycelium_core.i18n import MessageCode
 from mycelium_core.services.auth import signup
 from mycelium_mcp.gateway import execute_tool
 from mycelium_mcp.op_tools import TOOL_OPERATIONS
@@ -48,6 +49,9 @@ from mycelium_mcp.server import (
 #: bearer middleware would publish (for gateway calls).
 _Org = tuple[str, str, uuid.UUID]
 
+#: The agent token a model of the org's person calls with, by org.
+_MODEL_TOKENS: dict[str, str] = {}
+
 
 async def _org() -> _Org:
     async with admin_session() as s:
@@ -58,20 +62,18 @@ async def _org() -> _Org:
             org_name="ECON",
         )
     assert r.token is not None
-    await stdio_agent(r.token, r.org_id)
+    _MODEL_TOKENS[str(r.org_id)] = await stdio_agent(r.token, r.org_id)
     return r.token, str(r.org_id), r.user_id
 
 
 @asynccontextmanager
 async def _as_principal(org: _Org) -> AsyncIterator[None]:
     """Run inside the gateway's authenticated-principal context, which is what
-    the bearer middleware publishes in production."""
-    _token, org_id, user_id = org
-    reset = _PRINCIPAL.set((user_id, uuid.UUID(org_id), None))
-    try:
+    the bearer middleware publishes in production: the org's agent token,
+    whose worker the calls name."""
+    _token, org_id, _user_id = org
+    async with as_agent(_MODEL_TOKENS[org_id]):
         yield
-    finally:
-        _PRINCIPAL.reset(reset)
 
 
 async def _task_with_description(token: str, org_id: str, body: str) -> str:
@@ -221,19 +223,22 @@ async def test_a_short_id_is_accepted_wherever_it_is_handed_out() -> None:
     assert got["title"] == "reachable"
 
 
-async def test_a_person_without_a_principal_can_pass_a_short_id_back() -> None:
-    """The short form is handed to every caller of the gateway, a person
-    included: a person carries the session in ``token``/``org_id`` instead of
-    a principal. Expansion used to run only for a principal, so a person was
-    given ids it could not use and got a uuid parse error back."""
+async def test_a_caller_without_a_principal_is_refused_whatever_it_passes() -> None:
+    """A person's session in ``token``/``org_id`` used to reach the gateway's
+    tools as the person, and expansion was then extended to that caller
+    (short ids handed to a person came back as uuid parse errors). Since
+    2026-12-09 (task 6568cd4d) no MCP caller is the person and no argument
+    authenticates: without a published principal the call is refused."""
     token, org_id, _uid = await _org()
-    assert _PRINCIPAL.get() is None
-    session = {"token": token, "org_id": org_id}
-    created = await execute_tool(name="create_task", arguments={**session, "title": "a person's"})
-    assert len(created["id"]) == 8
-    got = await execute_tool(name="get_task", arguments={**session, "task_id": created["id"]})
-    assert got["id"] == created["id"]
-    assert got["title"] == "a person's"
+    reset = _PRINCIPAL.set(None)
+    try:
+        session = {"token": token, "org_id": org_id}
+        refused = await execute_tool(
+            name="create_task", arguments={**session, "title": "a person's"}
+        )
+    finally:
+        _PRINCIPAL.reset(reset)
+    assert refused["error"]["code"] == MessageCode.AUTH_STDIO_AGENT_TOKEN.value, refused
 
 
 async def test_an_unknown_prefix_is_refused_by_name() -> None:

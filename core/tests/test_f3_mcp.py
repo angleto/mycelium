@@ -92,6 +92,7 @@ async def test_mcp_task_participants() -> None:
         b = await signup(s, email=b_email, password="pw-strong-123", org_name="MCP3pB")
     token, org_uuid, owner = a.token, a.org_id, a.user_id
     org = str(org_uuid)
+    await stdio_agent(token, org)
     # Make user B a member of A's org so we can pin them as a participant.
     from mycelium_core.services import memberships as mem_svc
 
