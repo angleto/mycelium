@@ -114,7 +114,6 @@ async def test_whoami_recall_spans_every_project_and_labels_each_entry() -> None
     from _fake_embedder import FakeEmbedder
 
     from mycelium_core.embedder import set_embedder_override
-    from mycelium_core.models.memory_blob import MemoryBlobTag
     from mycelium_core.services import memory, taxonomy
 
     async with admin_session() as s:
@@ -131,13 +130,12 @@ async def test_whoami_recall_spans_every_project_and_labels_each_entry() -> None
                 # A NULL perimeter riding a project TAG, the way task blobs are
                 # filed by design: labelled by its tag, not as projectless.
                 (None, [beta.id], "agent memory index protocol operational state tagged"),
-                # Two project tags: both named, not whichever came first. Since
-                # ADR-0114 ``write_blob`` refuses this shape, so it is written
-                # with one tag and given the second directly, as a row written
-                # before the refusal existed still carries it.
-                (None, [beta.id], "agent memory index protocol operational state both"),
+                # A blob in two projects is not written here: the database
+                # refuses the second project tag (migration 0081), and the
+                # migration refuses to run while one exists, so the label of
+                # such a blob is no longer a case.
             ):
-                blob = await memory.write_blob(
+                await memory.write_blob(
                     s,
                     org_id=org,
                     actor_id=user,
@@ -148,9 +146,6 @@ async def test_whoami_recall_spans_every_project_and_labels_each_entry() -> None
                     channel_key="agent",
                     tag_ids=tag_ids,
                 )
-                if text.endswith(" both"):
-                    s.add(MemoryBlobTag(blob_id=blob.id, org_id=org, tag_id=alpha.id))
-                    await s.flush()
         reset = _PRINCIPAL.set((user, org, None))
         try:
             me = await whoami("", "")
@@ -160,11 +155,10 @@ async def test_whoami_recall_spans_every_project_and_labels_each_entry() -> None
         set_embedder_override(None)
 
     by_text = {e["blob"]["text"].rsplit(" ", 1)[-1]: e for e in me["memory_lane"]["recall"]}
-    assert set(by_text) == {"alpha", "beta", "tagged", "both"}
+    assert set(by_text) == {"alpha", "beta", "tagged"}
     assert by_text["alpha"]["from_projects"] == ["Alpha"]
     assert by_text["beta"]["from_projects"] == ["Beta"]
     assert by_text["tagged"]["from_projects"] == ["Beta"]
-    assert by_text["both"]["from_projects"] == ["Alpha", "Beta"]
     assert all(len(e["written_on"]) == 10 for e in by_text.values())
     assert "hypothesis" in me["memory_lane"]["recall_scope"]
 

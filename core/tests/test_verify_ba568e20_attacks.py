@@ -16,18 +16,25 @@ one token per test that no other row contains.
 
 from __future__ import annotations
 
+import asyncio
+import importlib.util
 import uuid
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
+from pathlib import Path
+from types import ModuleType
 
 import pytest
+import sqlalchemy as sa
 from _fake_embedder import FakeEmbedder
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from mycelium_core.config import get_settings
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.embedder import set_embedder_override
 from mycelium_core.errors import DomainError, UnprocessableError
 from mycelium_core.i18n import MessageCode
-from mycelium_core.models.memory_blob import MemoryBlob, MemoryBlobTag
+from mycelium_core.models.memory_blob import BlobSource, MemoryBlob, MemoryBlobTag
 from mycelium_core.models.note import NoteKind
 from mycelium_core.models.note_part_index_pointer import NotePartIndexPointer
 from mycelium_core.models.tag import Tag, TagKind
@@ -36,11 +43,13 @@ from mycelium_core.models.task_tag import TaskTag
 from mycelium_core.models.user import User
 from mycelium_core.services import memory as memory_svc
 from mycelium_core.services import notes as nt
+from mycelium_core.services import task_search, taxonomy
 from mycelium_core.services import tasks as tk
-from mycelium_core.services import taxonomy
 from mycelium_core.services.auth import signup
 from mycelium_core.services.memberships import add_member
 from mycelium_core.services.retrieval.types import ProjectScope
+
+_ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.fixture
@@ -50,6 +59,15 @@ def _embedder() -> Iterator[None]:
         yield
     finally:
         set_embedder_override(None)
+
+
+def _migration_0081() -> ModuleType:
+    path = next((_ROOT / "core" / "migrations" / "versions").glob("0081_*.py"))
+    spec = importlib.util.spec_from_file_location("m0081", path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def _email() -> str:
@@ -244,35 +262,97 @@ async def test_a_guest_reads_no_memory_with_or_without_a_project_filter(
 # ----------------------------------------------------------------- c. refusal
 
 
+async def _overlap(
+    first: Callable[[AsyncSession], Awaitable[None]],
+    second: Callable[[], Awaitable[None]],
+    org: uuid.UUID,
+    user: uuid.UUID,
+) -> BaseException | None:
+    """Two overlapping requests, the second starting while the first has
+    written and not committed.
+
+    The first runs in an open session; the second is started as its own task
+    and the first commits only once the second is either finished or waiting
+    on a lock the first holds (``pg_blocking_pids``), then the second is
+    awaited. Returns what the second raised, if anything.
+
+    Amended by the correction of task ba568e20. The verification wrote the
+    overlap as two NESTED sessions in one coroutine: the inner one had to
+    finish before the outer could commit. Any fix that serialises the two
+    writes (a lock on the blob, the unique index, a trigger that reads under
+    a lock) makes the inner wait for the outer, which waits for the inner:
+    measured on 2026-12-09, both tests hung until killed at 60 s with the
+    second backend in ``Lock/transactionid``, blocked by the first's pid.
+    The overlap is the same here; only the waiting is allowed to happen.
+    The assertions are the verification's, unchanged.
+    """
+    async with tenant_session(str(org), str(user)) as a:
+        await first(a)
+        a_pid = (await a.execute(select(func.pg_backend_pid()))).scalar_one()
+        b = asyncio.create_task(second())
+        async with admin_session() as probe:
+            for _ in range(200):
+                if b.done():
+                    break
+                blocked = (
+                    await probe.execute(
+                        text(
+                            "SELECT count(*) FROM pg_stat_activity "
+                            "WHERE :pid = ANY(pg_blocking_pids(pid))"
+                        ),
+                        {"pid": a_pid},
+                    )
+                ).scalar_one()
+                if blocked:
+                    break
+                await asyncio.sleep(0.05)
+            else:
+                raise AssertionError("the second request neither finished nor waited on the first")
+    try:
+        await b
+    except Exception as exc:  # what the second request did is the result
+        return exc
+    return None
+
+
 async def test_red_two_overlapping_hand_taggings_put_a_blob_in_two_projects(
     _embedder: None,
 ) -> None:
     """Claim: a blob names at most one project; ``attach_blob_tag`` refuses
     a second. The refusal reads the blob's committed tags and then inserts,
     with no lock on the blob and no constraint in the database. Two requests
-    that overlap (two workers, two pods, an agent and a person) are modelled
-    exactly by two open transactions: A tags P and has not committed yet; B
-    tags Q, reads "no project", inserts. Neither blocks the other (different
-    primary keys; the FK takes KEY SHARE on the blob row, which does not
-    conflict). Both commit.
+    that overlap (two workers, two pods, an agent and a person): A tags P and
+    has not committed yet; B tags Q, reads "no project", inserts. Neither
+    blocks the other (different primary keys; the FK takes KEY SHARE on the
+    blob row, which does not conflict). Both commit.
 
     Deterministic on purpose: an ``asyncio.gather`` of N sessions in one
     process does not show it, because the first coroutine's SQLAlchemy
     compile work runs ahead of the others on the single event loop and its
     commit lands before their read (measured: 1 ok, 7 refused, no DB lock
-    wait in ``pg_locks``). That is an artefact of one process, not a lock."""
+    wait in ``pg_locks``). That is an artefact of one process, not a lock.
+
+    After the correction B waits on the blob's lock, reads A's tag, and is
+    refused with the readable error."""
     org, user = await _org()
     p = await _project(org, user, "P")
     q = await _project(org, user, "Q")
     blob = await _write(org, user, _token(), project=None, tags=[])
 
-    async with tenant_session(str(org), str(user)) as a:
+    async def tag_p(a: AsyncSession) -> None:
         await memory_svc.attach_blob_tag(a, org_id=org, actor_id=user, blob_id=blob, tag_id=p)
+
+    async def tag_q() -> None:
         async with tenant_session(str(org), str(user)) as b:
             await memory_svc.attach_blob_tag(b, org_id=org, actor_id=user, blob_id=blob, tag_id=q)
 
+    second = await _overlap(tag_p, tag_q, org, user)
+
     landed = await _project_tags_of(org, user, blob)
     assert len(landed) <= 1, f"blob is in {len(landed)} projects: {landed}"
+    assert isinstance(second, UnprocessableError), second
+    assert second.code == MessageCode.MEMORY_PROJECT_TAG_MISMATCH
+    assert str(p) in second.params["project_tags"]
 
 
 async def test_red_a_hand_tag_overlapping_a_note_move_contradicts_the_scalar(
@@ -290,7 +370,10 @@ async def test_red_a_hand_tag_overlapping_a_note_move_contradicts_the_scalar(
     on that blob is then refused (see the legacy-blob test).
 
     Also observed non-deterministically with an ``asyncio.Barrier`` between
-    the two sessions: 2 of 6 rounds ended in this state."""
+    the two sessions: 2 of 6 rounds ended in this state.
+
+    After the correction the move waits on the blob's lock, sees A's tag,
+    and removes it as a structural tag the note does not carry."""
     org, user = await _org()
     p = await _project(org, user, "P")
     q = await _project(org, user, "Q")
@@ -300,10 +383,15 @@ async def test_red_a_hand_tag_overlapping_a_note_move_contradicts_the_scalar(
         )
     blob = await _note_blob(org, user, note.id)
 
-    async with tenant_session(str(org), str(user)) as a:
+    async def tag_q(a: AsyncSession) -> None:
         await memory_svc.attach_blob_tag(a, org_id=org, actor_id=user, blob_id=blob, tag_id=q)
+
+    async def move_to_p() -> None:
         async with tenant_session(str(org), str(user)) as b:
             await nt.attach_tag(b, org_id=org, actor_id=user, note_id=note.id, tag_id=p)
+
+    second = await _overlap(tag_q, move_to_p, org, user)
+    assert second is None, second
 
     async with tenant_session(str(org), str(user)) as s:
         scalar = (
@@ -311,19 +399,113 @@ async def test_red_a_hand_tag_overlapping_a_note_move_contradicts_the_scalar(
         ).scalar_one()
     tags = await _project_tags_of(org, user, blob)
     assert not (scalar == p and q in tags), f"scalar={scalar} project tags={tags}"
+    assert (scalar, tags) == (p, {p})
 
 
-async def test_there_is_no_database_constraint_behind_the_refusal(_embedder: None) -> None:
-    """The rule lives only in the service: the app role inserts a second
-    project tag on a blob directly and the database accepts it."""
+async def test_a_hand_tag_written_while_a_note_moves_waits_and_is_refused(
+    _embedder: None,
+) -> None:
+    """The same overlap in the other order: the move holds the blob, the
+    hand tag waits for it, then reads scalar P and is refused for naming Q.
+    Added by the correction of task ba568e20."""
+    org, user = await _org()
+    p = await _project(org, user, "P")
+    q = await _project(org, user, "Q")
+    async with tenant_session(str(org), str(user)) as s:
+        note = await nt.create_note(
+            s, org_id=org, actor_id=user, kind=NoteKind.text, project_id=None, text=_token()
+        )
+    blob = await _note_blob(org, user, note.id)
+
+    async def move_to_p(a: AsyncSession) -> None:
+        await nt.attach_tag(a, org_id=org, actor_id=user, note_id=note.id, tag_id=p)
+
+    async def tag_q() -> None:
+        async with tenant_session(str(org), str(user)) as b:
+            await memory_svc.attach_blob_tag(b, org_id=org, actor_id=user, blob_id=blob, tag_id=q)
+
+    second = await _overlap(move_to_p, tag_q, org, user)
+    assert isinstance(second, UnprocessableError), second
+    # Refused by the service's own check, which read the move under the
+    # blob's lock and names the project; the database's backstop alone
+    # would have refused it too, naming neither.
+    assert second.params["project_id"] == str(p)
+    assert await _project_tags_of(org, user, blob) == {p}
+
+
+async def test_a_hand_tag_written_while_a_source_task_moves_is_replaced_by_the_move(
+    _embedder: None,
+) -> None:
+    """The overlap on a blob derived from tasks. Its sources are in P and in
+    R, so it names no project (``sync_task_blob_tags``). A tags it Q by hand
+    and has not committed; B moves the R task into P, so the sources agree on
+    P. The move waits for A, then removes Q as a structural tag its sources
+    do not give it and writes P. Without the wait the move's insert of P met
+    A's Q on the unique index, and the MOVE was refused for a tag it never
+    wrote. A task blob cannot show this: a task always has a project, so a
+    second one by hand is refused whatever the timing. Added by the
+    correction of task ba568e20."""
+    org, user = await _org()
+    p = await _project(org, user, "P")
+    q = await _project(org, user, "Q")
+    r = await _project(org, user, "R")
+    async with tenant_session(str(org), str(user)) as s:
+        in_p = await tk.create_task(s, org_id=org, actor_id=user, title=_token(), tag_ids=[p])
+        in_r = await tk.create_task(s, org_id=org, actor_id=user, title=_token(), tag_ids=[r])
+    blob = await _write(
+        org, user, _token(), project=None, tags=[], sources=[("task", str(in_p.id))]
+    )
+    async with tenant_session(str(org), str(user)) as s:
+        s.add(BlobSource(blob_id=blob, org_id=org, source_kind="task", source_id=str(in_r.id)))
+        await s.flush()
+        await task_search.sync_task_blob_tags(s, task_ids=[in_r.id])
+    assert await _project_tags_of(org, user, blob) == set()
+
+    async def tag_q(a: AsyncSession) -> None:
+        await memory_svc.attach_blob_tag(a, org_id=org, actor_id=user, blob_id=blob, tag_id=q)
+
+    async def move_to_p() -> None:
+        async with tenant_session(str(org), str(user)) as b:
+            await tk.attach_tag(b, org_id=org, actor_id=user, task_id=in_r.id, tag_id=p)
+
+    second = await _overlap(tag_q, move_to_p, org, user)
+    assert second is None, second
+    assert await _project_tags_of(org, user, blob) == {p}
+
+
+async def test_the_database_refuses_a_second_project_written_around_the_service(
+    _embedder: None,
+) -> None:
+    """Inverted by the correction of task ba568e20. The verification pinned
+    that the rule lived only in the service: the app role inserted a second
+    project tag on a blob directly and the database accepted it
+    (``test_there_is_no_database_constraint_behind_the_refusal``). The rule
+    is now in the database (migration 0081): the same insert is refused,
+    and so is a scalar set against the blob's project tag, each as
+    ``memory.project_tag_mismatch``."""
     org, user = await _org()
     p = await _project(org, user, "P")
     q = await _project(org, user, "Q")
     blob = await _write(org, user, _token(), project=None, tags=[p])
+    with pytest.raises(UnprocessableError) as err:
+        async with tenant_session(str(org), str(user)) as s:
+            s.add(MemoryBlobTag(blob_id=blob, org_id=org, tag_id=q))
+            await s.flush()
+    assert err.value.code == MessageCode.MEMORY_PROJECT_TAG_MISMATCH
+    assert await _project_tags_of(org, user, blob) == {p}
+    with pytest.raises(UnprocessableError) as err:
+        async with tenant_session(str(org), str(user)) as s:
+            await s.execute(
+                MemoryBlob.__table__.update()
+                .where(MemoryBlob.__table__.c.id == blob)
+                .values(project_id=q)
+            )
+    assert err.value.code == MessageCode.MEMORY_PROJECT_TAG_MISMATCH
     async with tenant_session(str(org), str(user)) as s:
-        s.add(MemoryBlobTag(blob_id=blob, org_id=org, tag_id=q))
-        await s.flush()
-    assert await _project_tags_of(org, user, blob) == {p, q}
+        scalar = (
+            await s.execute(select(MemoryBlob.project_id).where(MemoryBlob.id == blob))
+        ).scalar_one()
+    assert scalar is None
 
 
 async def test_a_hand_tagged_project_on_a_personal_note_blob_is_dropped_when_the_note_moves(
@@ -371,13 +553,15 @@ async def test_a_blob_written_from_tasks_of_two_projects_is_refused(_embedder: N
 # ------------------------------------------------------------- d. existing data
 
 
-async def test_a_blob_derived_from_a_task_stays_in_the_project_the_task_left(
+async def test_a_blob_derived_from_a_task_follows_it_to_another_project(
     _embedder: None,
 ) -> None:
-    """Observation. ``write_blob(sources=[task])`` copies the task's project
-    tag onto an agent blob; the resync of decision 4 follows only the task's
-    own index blob (``TaskIndexPointer``), so when the task moves from P to
-    Q the derived blob stays a member of P and never becomes one of Q."""
+    """Inverted by the correction of task ba568e20. The verification
+    observed that ``write_blob(sources=[task])`` copies the task's project
+    tag onto an agent blob and the resync followed only the task's own
+    index blob, so when the task moved from P to Q the derived blob stayed
+    a member of P (``test_a_blob_derived_from_a_task_stays_in_the_project_the_task_left``).
+    The sync now follows the blobs derived from the task too."""
     org, user = await _org()
     p = await _project(org, user, "P")
     q = await _project(org, user, "Q")
@@ -387,19 +571,21 @@ async def test_a_blob_derived_from_a_task_stays_in_the_project_the_task_left(
     derived = await _write(org, user, word, project=None, tags=[], sources=[("task", str(task.id))])
     async with tenant_session(str(org), str(user)) as s:
         await tk.attach_tag(s, org_id=org, actor_id=user, task_id=task.id, tag_id=q)
-    assert derived in await _search(org, user, p, word)
-    assert derived not in await _search(org, user, q, word)
+    assert derived not in await _search(org, user, p, word)
+    assert derived in await _search(org, user, q, word)
 
 
-async def test_a_task_moved_before_the_fix_is_still_filed_under_its_old_project(
+async def test_a_task_moved_before_the_fix_is_realigned_by_the_migration(
     _embedder: None,
 ) -> None:
-    """Observation on existing data. Before 5f785844 a task move left the
-    blob's old project tag in place (the defect decision 4 fixes). The
-    state is reproduced by moving the task's junction row without the new
-    sync, as the old code did. Nothing in the delivery resyncs blobs written
-    before it: such a task is returned under the project it left and not
-    under the one it is in, until its tags change again."""
+    """Inverted by the correction of task ba568e20. Before 5f785844 a task
+    move left the blob's old project tag in place; the verification
+    reproduced that state by moving the task's junction row without the
+    sync, as the old code did, and observed that nothing realigned it
+    (``test_a_task_moved_before_the_fix_is_still_filed_under_its_old_project``).
+    Migration 0081 realigns every task and note blob before it adds the
+    constraint: run here on that state, the task is filed under the project
+    it is in."""
     org, user = await _org()
     p = await _project(org, user, "P")
     q = await _project(org, user, "Q")
@@ -412,37 +598,76 @@ async def test_a_task_moved_before_the_fix_is_still_filed_under_its_old_project(
             await s.execute(select(TaskTag).where(TaskTag.task_id == task.id, TaskTag.tag_id == p))
         ).scalar_one()
         row.tag_id = q
-    assert blob in await _search(org, user, p, word)
-    assert blob not in await _search(org, user, q, word)
+    assert blob in await _search(org, user, p, word)  # the state the migration finds
+
+    engine = sa.create_engine(get_settings().database_url_sync)
+    try:
+        with engine.begin() as conn:
+            _migration_0081().realign(conn)
+    finally:
+        engine.dispose()
+
+    assert blob not in await _search(org, user, p, word)
+    assert blob in await _search(org, user, q, word)
 
 
-async def test_a_legacy_blob_in_two_projects_blocks_even_an_unrelated_facet(
+async def test_a_legacy_blob_in_two_projects_stops_the_migration_and_cannot_be_written_again(
     _embedder: None,
 ) -> None:
-    """Observation on existing data. A blob that already carries two project
-    tags is a member of both (ADR-0114 consequences). The refusal then fires
-    on ANY later ``attach_blob_tag`` to it, a generic facet included, since
-    the check reads ``current | {tag}``: the legacy blob cannot be curated
-    until someone repairs it by hand, and the error names a rule the caller
-    did not break."""
+    """Inverted by the correction of task ba568e20. The verification
+    observed that a blob already carrying two project tags was a member of
+    both, and that every later ``attach_blob_tag`` on it was refused, a
+    generic facet included, with an error naming a rule the caller had not
+    broken (``test_a_legacy_blob_in_two_projects_blocks_even_an_unrelated_facet``).
+
+    Such a blob cannot be written any more (the database refuses the second
+    tag). One that exists when migration 0081 runs, with no task or note to
+    decide between its projects, stops the migration with its id (ADR-0114,
+    decision 7): the state is built here with the constraint lifted inside
+    a transaction that is rolled back. A blob in one project takes a facet."""
     org, user = await _org()
     p = await _project(org, user, "P")
     q = await _project(org, user, "Q")
     word = _token()
     blob = await _write(org, user, word, project=None, tags=[p])
-    async with tenant_session(str(org), str(user)) as s:
-        s.add(MemoryBlobTag(blob_id=blob, org_id=org, tag_id=q))
+    with pytest.raises(UnprocessableError):
+        async with tenant_session(str(org), str(user)) as s:
+            s.add(MemoryBlobTag(blob_id=blob, org_id=org, tag_id=q))
+
+    engine = sa.create_engine(get_settings().database_url_sync)
+    try:
+        with engine.connect() as conn:
+            tx = conn.begin()
+            try:
+                conn.execute(sa.text("DROP INDEX uq_memory_blob_tags_one_project"))
+                kind = "ALTER TABLE memory_blob_tags {} TRIGGER trg_memory_blob_tags_set_kind"
+                conn.execute(sa.text(kind.format("DISABLE")))
+                conn.execute(
+                    sa.text(
+                        "INSERT INTO memory_blob_tags (blob_id, org_id, tag_id, tag_kind) "
+                        "VALUES (:b, :o, :t, 'project')"
+                    ),
+                    {"b": blob, "o": org, "t": q},
+                )
+                # The deferred check fires now (scalar NULL: it passes), so
+                # the table has no pending event and can be altered again.
+                conn.execute(sa.text("SET CONSTRAINTS ALL IMMEDIATE"))
+                conn.execute(sa.text(kind.format("ENABLE")))
+                with pytest.raises(RuntimeError, match=str(blob)):
+                    _migration_0081().realign(conn)
+            finally:
+                tx.rollback()
+    finally:
+        engine.dispose()
+
     async with tenant_session(str(org), str(user)) as s:
         facet = await taxonomy.create_tag(
             s, org_id=org, actor_id=user, kind=TagKind.generic, name="facet"
         )
-    assert blob in await _search(org, user, p, word)
-    assert blob in await _search(org, user, q, word)
-    with pytest.raises(UnprocessableError):
-        async with tenant_session(str(org), str(user)) as s:
-            await memory_svc.attach_blob_tag(
-                s, org_id=org, actor_id=user, blob_id=blob, tag_id=facet.id
-            )
+    async with tenant_session(str(org), str(user)) as s:
+        await memory_svc.attach_blob_tag(
+            s, org_id=org, actor_id=user, blob_id=blob, tag_id=facet.id
+        )
     async with tenant_session(str(org), str(user)) as s:
         n = (
             await s.execute(
@@ -450,6 +675,7 @@ async def test_a_legacy_blob_in_two_projects_blocks_even_an_unrelated_facet(
             )
         ).scalar_one()
     assert n == 2
+    assert await _project_tags_of(org, user, blob) == {p}
 
 
 # ------------------------------------------------------ a. the unified search
@@ -498,16 +724,17 @@ async def test_the_unified_task_branch_scoped_to_a_project_returns_its_tasks_onl
     assert all(b != bq for _k, b in hits)
 
 
-async def test_an_archived_task_of_the_project_comes_back_as_an_opaque_blob(
+async def test_an_archived_task_of_the_project_stays_hidden_from_the_blob_branch(
     _embedder: None,
 ) -> None:
-    """Observation. The unified search drops an archived task (or one that
+    """Inverted by the correction of task ba568e20. The verification
+    observed that the unified search drops an archived task (or one that
     fails a due/assignee/state facet) from its task branch, but its blob
-    branch does not apply those filters. Before ADR-0114 a project-scoped
-    blob branch could not reach a task blob (NULL perimeter); now it admits
-    every task blob of the project, so the hidden task returns as
-    ``kind='blob'``. The unscoped search (blob branch on ANY_PROJECT) did
-    this before; the scoped one now does too."""
+    branch did not apply those filters: a project-scoped blob branch now
+    admits every task blob of the project, so the hidden task came back as
+    ``kind='blob'``, as the unscoped search already did
+    (``test_an_archived_task_of_the_project_comes_back_as_an_opaque_blob``).
+    The task branch now owns its blobs whenever 'task' is asked for."""
     org, user = await _org()
     p = await _project(org, user, "P")
     word = _token()
@@ -520,5 +747,5 @@ async def test_an_archived_task_of_the_project_comes_back_as_an_opaque_blob(
     blob = await _task_blob(org, user, task.id)
     scoped = await _unified(org, user, p, word, "org")
     unscoped = await _unified(org, user, None, word, "org")
-    assert ("blob", blob) in scoped
-    assert ("blob", blob) in unscoped
+    assert all(b != blob for _k, b in scoped)
+    assert all(b != blob for _k, b in unscoped)

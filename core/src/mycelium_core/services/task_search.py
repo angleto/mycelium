@@ -64,7 +64,22 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Select, delete, event, select, update
+from sqlalchemy import (
+    ColumnElement,
+    Select,
+    String,
+    and_,
+    case,
+    cast,
+    delete,
+    event,
+    func,
+    or_,
+    select,
+    tuple_,
+    update,
+)
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -83,6 +98,7 @@ from mycelium_core.models.task import Task
 from mycelium_core.models.task_checklist_item import TaskChecklistItem
 from mycelium_core.models.task_index_pointer import TaskIndexPointer
 from mycelium_core.services import body_references
+from mycelium_core.services.blob_locks import lock_blobs_for_tagging
 from mycelium_core.services.fts_language import detect_fts_language
 from mycelium_core.services.note_effective import note_is_effective
 from mycelium_core.services.retrieval.stages.rerank import combine_outcomes
@@ -561,22 +577,56 @@ async def _attach_inherited_tags(
         await session.flush()
 
 
+# A source id of kind ``task`` is ``str(task.id)`` when a service wrote it,
+# but ``memory_write`` takes its sources from the caller: the guard keeps a
+# malformed one from failing the cast. Migration 0081 spells the same guard.
+_UUID_TEXT = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+
+
+def _task_of_source(source_id: ColumnElement[str]) -> ColumnElement[uuid.UUID | None]:
+    return case(
+        (source_id.regexp_match(_UUID_TEXT), cast(source_id, PG_UUID(as_uuid=True))),
+        else_=None,
+    )
+
+
+def _derived_from(
+    task_ids: Sequence[uuid.UUID] | Select[tuple[uuid.UUID]],
+) -> Select[tuple[uuid.UUID]]:
+    """The blobs derived from these tasks: they name one as a source and are
+    not the index blob of a task or of a note part, which follow their own
+    source. ``memory.write_blob(sources=[("task", id)])`` copies the task's
+    tags onto them (the agent runtime's memory, an assistant's
+    ``memory_write``)."""
+    as_text = select(cast(Task.id, String)).where(Task.id.in_(task_ids))
+    return select(BlobSource.blob_id).where(
+        BlobSource.source_kind == "task",
+        BlobSource.source_id.in_(as_text),
+        ~select(TaskIndexPointer.blob_id)
+        .where(TaskIndexPointer.blob_id == BlobSource.blob_id)
+        .exists(),
+        ~select(NotePartIndexPointer.blob_id)
+        .where(NotePartIndexPointer.blob_id == BlobSource.blob_id)
+        .exists(),
+    )
+
+
 async def sync_task_blob_tags(
     session: AsyncSession, *, task_ids: Sequence[uuid.UUID] | Select[tuple[uuid.UUID]]
 ) -> None:
-    """Bring each indexed task's blob back in line with the task's tags.
+    """Bring the blobs of each task back in line with the task's tags: its
+    own index blob, and the blobs derived from it.
 
     ``task_ids`` is a sequence of ids or a scalar subquery of them, so a bulk
     re-tag (``tag_assignment.rebind_project_client``) stays one statement.
 
-    The blob copies the task's tags once, when it is created
+    The index blob copies the task's tags once, when it is created
     (:func:`_attach_inherited_tags`), and the resync never revisits them: a
     tag change leaves the rendered text alone, so the content hash matches and
     :func:`_resync_task_blob` returns before it reaches the blob. A task moved
     from one project to another therefore kept the old project's tag on its
     blob (observed failing on 2.6 at 8d8d3452 by
-    ``test_a_task_moved_to_another_project_leaves_the_old_one``). That was
-    invisible while the project filter read only the scalar; under the
+    ``test_a_task_moved_to_another_project_leaves_the_old_one``). Under the
     membership filter of ADR-0114 the tag decides which project a task blob is
     in, so it has to follow the task. Called from every writer of
     ``task_tags``, all of which live in ``tag_assignment``.
@@ -594,14 +644,33 @@ async def sync_task_blob_tags(
     blob. The ``memory_channel`` tag is a facet and so is kept. Blobs not yet
     created have no pointer and are left to the creation path, which reads
     the tags as they are at commit.
+
+    A blob DERIVED from tasks follows them the same way, structural tags
+    only (it was written by somebody, and its facets are theirs): it takes
+    the client tags of its source tasks, and their project tag when they
+    agree on one and the blob has no scalar of its own. When its sources
+    name two projects, which ``write_blob`` refuses but a later move of one
+    source can produce, it names no project tag: the move is not refused for
+    a blob it did not write, and the blob does not stay in a project its
+    source left (``test_a_blob_derived_from_a_task_follows_it_to_another_project``,
+    observed failing before this). A scalar set by the writer is left alone
+    and decides, as everywhere. Migration 0081 applied this rule once to the
+    blobs written before it.
+
+    Every blob touched is locked first (``blob_locks``), so a hand tag being
+    written on it at the same time is either seen and removed here, or sees
+    this and is refused.
     """
     from sqlalchemy.dialects.postgresql import insert as pg_insert
 
     from mycelium_core.models.memory_blob import MemoryBlobTag
-    from mycelium_core.models.tag import STRUCTURAL_TAG_KINDS, Tag
+    from mycelium_core.models.tag import STRUCTURAL_TAG_KINDS, Tag, TagKind
     from mycelium_core.models.task_tag import TaskTag
 
     pointers = select(TaskIndexPointer.blob_id).where(TaskIndexPointer.task_id.in_(task_ids))
+    derived = _derived_from(task_ids)
+    await lock_blobs_for_tagging(session, pointers.union(derived))
+
     owned_by_task = (
         select(TaskTag.tag_id)
         .join(TaskIndexPointer, TaskIndexPointer.task_id == TaskTag.task_id)
@@ -623,6 +692,67 @@ async def sync_task_blob_tags(
             .join(TaskTag, TaskTag.task_id == TaskIndexPointer.task_id)
             .where(TaskIndexPointer.task_id.in_(task_ids)),
         )
+        .on_conflict_do_nothing()
+    )
+
+    # Derived blobs: what ALL their task sources give them, not only the
+    # tasks that moved.
+    sources = BlobSource.__table__.alias("src")
+    owned_rows = (
+        select(sources.c.blob_id, sources.c.org_id, TaskTag.tag_id, Tag.kind)
+        .join(TaskTag, TaskTag.task_id == _task_of_source(sources.c.source_id))
+        .join(Tag, Tag.id == TaskTag.tag_id)
+        .where(
+            sources.c.source_kind == "task",
+            sources.c.blob_id.in_(derived),
+            Tag.kind.in_(STRUCTURAL_TAG_KINDS),
+        )
+        .cte("owned")
+    )
+    others = owned_rows.alias("o2")
+    projects_named = (
+        select(func.count(func.distinct(others.c.tag_id)))
+        .where(others.c.blob_id == MemoryBlob.id, others.c.kind == TagKind.project)
+        .correlate(MemoryBlob)
+        .scalar_subquery()
+    )
+    desired = (
+        select(owned_rows.c.blob_id, owned_rows.c.org_id, owned_rows.c.tag_id)
+        .join(
+            MemoryBlob,
+            and_(MemoryBlob.id == owned_rows.c.blob_id, MemoryBlob.org_id == owned_rows.c.org_id),
+        )
+        .where(
+            or_(
+                owned_rows.c.kind == TagKind.client,
+                and_(MemoryBlob.project_id.is_(None), projects_named == 1),
+            )
+        )
+        .distinct()
+    )
+    desired_cte = desired.cte("desired")
+    blob_scalar = (
+        select(MemoryBlob.project_id)
+        .where(MemoryBlob.id == MemoryBlobTag.blob_id, MemoryBlob.org_id == MemoryBlobTag.org_id)
+        .correlate(MemoryBlobTag)
+        .scalar_subquery()
+    )
+    await session.execute(
+        delete(MemoryBlobTag)
+        .where(
+            MemoryBlobTag.blob_id.in_(derived),
+            MemoryBlobTag.tag_id.in_(structural),
+            # A writer's scalar decides; the database keeps its tag agreeing.
+            ~and_(MemoryBlobTag.tag_kind == TagKind.project, blob_scalar.is_not(None)),
+            tuple_(MemoryBlobTag.blob_id, MemoryBlobTag.tag_id).not_in(
+                select(desired_cte.c.blob_id, desired_cte.c.tag_id)
+            ),
+        )
+        .add_cte(desired_cte)
+    )
+    await session.execute(
+        pg_insert(MemoryBlobTag)
+        .from_select(["blob_id", "org_id", "tag_id"], desired)
         .on_conflict_do_nothing()
     )
 
@@ -790,18 +920,19 @@ async def search_unified_with_meta(
     Project scoping is split per kind and each hit carries a ``scope``
     ('org' | 'project') saying which boundary it was retrieved under, so a
     caller passing ``project_id`` is never misled about what was scoped.
-    ``note`` / ``blob`` hits run project-scoped against the caller's
-    project (scope 'project' when ``project_id`` is set). The ``task``
-    branch is org-wide by default (task entities have no ``project_id``
-    column; project filtering rides the project tag) -- pass
-    ``task_scope='project'`` to AND the caller's project tag into the task
-    branch so its hits are project-scoped too. ``due_before`` /
+    ``note`` / ``blob`` hits run against the caller's project when
+    ``project_id`` is set (scope 'project'), across every perimeter when it
+    is not. The ``task`` branch is org-wide by default; with
+    ``task_scope='project'`` it takes the caller's project as its
+    perimeter, which admits the project's tasks by their project tag
+    (ADR-0114), so its hits are project-scoped too. ``due_before`` /
     ``assignee_handles`` / ``task_state_id`` are post-retrieval facets on
     the task branch (so 'tasks due today assigned to X' is answerable via
     search too). Each kind is an independent retrieve; results merge by
-    score descending (RRF already applied inside each branch), then dedup
-    so a blob that resolved to a task/note isn't also surfaced as an opaque
-    ``blob`` row.
+    score descending (RRF already applied inside each branch). A task's or
+    a note's own blob is never an opaque ``blob`` row when its kind was
+    asked for: its typed branch either shows it or, archived, deleted or
+    filtered out, hides it.
 
     A NOTE TAKES ONE SLOT, however many of its parts matched: the best part
     wins the row and the others ride on it as ``other_part_ids`` (task
@@ -1095,14 +1226,29 @@ async def search_unified_with_meta(
         )
         metas.append(blob_rmeta)
         if blob_hits:
+            # A task's or a note's own blob belongs to its typed branch when
+            # that kind was asked for: the branch decides whether it shows
+            # (archived, deleted, a due/assignee/state facet), and a blob it
+            # left out must not come back here as an opaque row. Before
+            # ADR-0114 only the unscoped search could reach a task blob from
+            # this branch; under membership the scoped one does too, and an
+            # archived task of the project came back as ``kind='blob'``
+            # (verification of task ba568e20). When only 'blob' is asked
+            # for, they are surfaced as opaque blobs.
+            owned_by_branch: set[uuid.UUID] = set()
+            if want_task:
+                owned_by_branch |= set(
+                    await _resolve_task_ids(session, [h.blob.id for h in blob_hits])
+                )
+            if want_note:
+                owned_by_branch |= set(
+                    await _resolve_note_refs(session, [h.blob.id for h in blob_hits])
+                )
+            blob_hits = [h for h in blob_hits if h.blob.id not in owned_by_branch]
+        if blob_hits:
             blob_ids = [h.blob.id for h in blob_hits]
             snippets = await _ts_headlines(session, blob_ids=blob_ids, query=query)
             for h in blob_hits:
-                # Skip blobs that also have a task pointer when 'task'
-                # was already requested: they were emitted as kind=task
-                # above. When only kind='blob' is requested, surface them
-                # as opaque blobs (the namespace='task' is informative
-                # but doesn't change the row shape).
                 hits.append(
                     UnifiedHit(
                         kind="blob",

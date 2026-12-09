@@ -1,7 +1,12 @@
 # ADR-0114: A project filter admits the project's members
 
 Status: Accepted (2026-12-08, by Angelo; task ba568e20, project mycelium, branch
-memory-project-membership-2.6; analysis in note 6f8309d1). Amends
+memory-project-membership-2.6; analysis in note 6f8309d1). Amended 2026-12-09
+by the correction of task ba568e20 after its verification: the rule that a
+blob names one project moved into the database (decision 3), the blobs written
+before it are realigned once (decision 5), blobs derived from a task follow it
+(decision 6), and a blob no source can place stops the migration (decision 7);
+the filter's cost is measured. Amends
 [ADR-0050](0050-structural-tag-cardinality.md) (a blob's perimeter) and
 [ADR-0056](0056-index-scope-opt-out-from-automatic-indexing.md) (task blobs at
 the NULL perimeter). Relates to: [ADR-0101](0101-personal-data-lives-in-a-personal-workspace.md)
@@ -10,8 +15,9 @@ the NULL perimeter). Relates to: [ADR-0101](0101-personal-data-lives-in-a-person
 
 This record decides what a memory search filtered on a project returns: the
 blobs that belong to the project, whether the project is their scalar
-perimeter or a tag at the NULL perimeter. It also decides that a blob names at
-most one project, and that a task's blob follows its tags when they change.
+perimeter or their tag. It decides that a blob names at most one project, that
+the database holds that rule, and that a blob's project follows its source:
+the task or note it indexes, or the tasks it was derived from.
 
 ## Context
 
@@ -44,27 +50,57 @@ Two further defects sat behind the first:
   old project's tag on its blob (observed failing on 2.6 at 8d8d3452 by
   `test_a_task_moved_to_another_project_leaves_the_old_one`).
 
+The first delivery (5f785844) fixed these in the services. Its verification
+(2026-12-09, `core/tests/test_verify_ba568e20_attacks.py`) found that this was
+not enough:
+
+- The one-project rule was a read of the blob's tags followed by an insert, with
+  no lock and no constraint. Two overlapping `attach_blob_tag` calls both read
+  "no project" and left a blob in two projects; a hand tag written while its
+  note moved into another project left the scalar naming one project and the
+  tag another.
+- Blobs written before the delivery were never realigned: a task moved earlier
+  stayed filed under the project it had left, and a blob already carrying two
+  project tags blocked every later tagging of it, a facet included.
+- A blob derived from a task (`write_blob(sources=[task])`, the agent runtime's
+  memory) inherits the task's project tag, and did not follow the task when it
+  moved.
+- The filter made every project-filtered search read the whole NULL perimeter:
+  on 20 000 blobs, 4.5 ms became 65-80 ms on the exact lexical branch.
+
 ## Decision
 
 1. **A named project admits its members.** `memory._project_pred(X)` is
-   `project_id = X OR (project_id IS NULL AND the blob carries tag X)`. A
-   project tag id is the project id, so the clause is one correlated `EXISTS`
-   on `memory_blob_tags`, served by its primary key. `None` keeps its meaning,
-   the NULL perimeter, tagged or not; `ANY_PROJECT` still applies no clause.
-   The scalar stays authoritative wherever it is set: a blob with a scalar is a
-   member of that project only.
+   `project_id = X OR id = ANY(the blobs tagged X)`. A project tag id is the
+   project id, so the tag clause reads `memory_blob_tags` by tag alone, once,
+   as an array. It carries no `project_id IS NULL` guard, because decision 3
+   makes it redundant: a project tag on a blob with a scalar names the same
+   project. `None` keeps its meaning, the NULL perimeter, tagged or not;
+   `ANY_PROJECT` still applies no clause. A blob with a scalar is a member of
+   that project only.
 2. **One definition.** Every reader takes the perimeter from `_project_pred`.
    The task branch of the unified search passes the project as its perimeter
-   instead of ANDing the tag. The baselines of `eval_baselines`, which spelled
-   the scalar-only rule out in SQL text, are built on `_project_pred`.
-3. **A blob names at most one project.** `write_blob` and `attach_blob_tag`,
-   the two doors that write a blob's tags, refuse with
-   `memory.project_tag_mismatch` a blob that would end up with two project
-   tags, or with a project tag naming another project than its `project_id`.
-   Agreement is accepted, and so is a tag alone at the NULL perimeter, the
-   shape of task and email blobs. The tag is not turned into the scalar: that
-   would move the blob out of the NULL perimeter, which the org-wide task
-   search reads, and would be a second rule for where a blob lives.
+   instead of ANDing the tag. The baselines of `eval_baselines` are built on
+   `_project_pred`. The graph-proximity stage, which injects the blobs of
+   notes reached by a link, applies it too.
+3. **A blob names at most one project, and the database holds the rule**
+   (migration 0081). `memory_blob_tags.tag_kind` is the tag's kind, copied
+   onto the row by a trigger (a tag keeps its kind: a trigger on `tags`
+   refuses a change), and a partial unique index allows one `project` row per
+   blob. Two constraint triggers, deferred to commit, refuse a project tag
+   naming another project than the blob's scalar, and a scalar set against
+   the blob's project tag; each reads the other side under the blob's row
+   lock, so the two cannot both pass by missing each other. The refusal is
+   SQLSTATE MW006, and the unique index's violation under its own name;
+   `db._refusal_from_trigger` turns both into `memory.project_tag_mismatch`
+   (422). The services keep their own check, `write_blob` and
+   `attach_blob_tag`, so the ordinary caller gets the error with the
+   projects named; the database is what holds when two writes overlap or a
+   door forgets. Agreement is accepted, and so is a tag alone at the NULL
+   perimeter, the shape of task and email blobs. The tag is not turned into
+   the scalar: that would move the blob out of the NULL perimeter, which the
+   org-wide task search reads, and would be a second rule for where a blob
+   lives.
 4. **A blob's structural tags follow its source; its other tags are only
    added.** The structural tags are a task's or a note's client and project,
    the kinds it carries exactly one of (`STRUCTURAL_TAG_KINDS`, one
@@ -72,20 +108,61 @@ Two further defects sat behind the first:
    blob lives, so they are exact. Every other tag is a facet, and a facet may
    have been attached by hand (`attach_blob_tag`), which the tag row does not
    record; a resync that made the set equal the source's would delete what
-   was curated. This is the rule the note indexer already followed for
-   facets. Concretely:
+   was curated. Concretely:
    - `task_search.sync_task_blob_tags`, called from every writer of
      `task_tags` (`set_structural`, `attach_generic`, `detach_generic`,
      `rebind_project_client`, all in `tag_assignment`), removes from a task's
      blob the structural tags the task no longer carries and adds the task's
      tags, set-based.
    - `note_search.sync_note_blob_tags` does the same for a note's blobs and
-     structural tags. It runs on every structural change of a note
-     (`set_structural`, through `rescope_note_blobs` when the project
-     changes) and on `rebind_project_client`. Without it a note taken out of
-     its project went back to the personal perimeter still carrying the tag,
-     and so stayed a member of the project it had left (`test_f6b_notes`,
-     unshare test, observed failing on this branch before the fix).
+     structural tags, on every structural change of a note (through
+     `rescope_note_blobs` when the project changes), on
+     `rebind_project_client`, and when a part is merged into another note.
+   - Every writer of a blob's project, `attach_blob_tag` and the syncs, holds
+     the blob's row lock before it reads (`services/blob_locks`; a note's
+     rescope holds it through its UPDATE). Two of them on one blob run one
+     after the other: a hand tag written while a note or a source task moves
+     is seen and removed by the move, or waits, sees the move, and is
+     refused. Without the lock the database would still refuse the
+     contradiction, but it would refuse whichever committed second, the move
+     included.
+5. **The blobs written before this record are realigned once**, by migration
+   0081, before it creates the constraint: each note blob takes its note's
+   project as scalar and its note's structural tags; each task blob takes its
+   task's tags; each derived blob follows decision 6; any other blob with a
+   scalar loses a project tag naming another project, which the predicate
+   already ignored, so no search result changes. The statements are those the
+   sync functions issue, frozen in the migration; a test runs both on the same
+   stale state and asserts the same result
+   (`test_memory_one_project_migration`). The migration logs the blobs that
+   contradict themselves before and after, and what each step changed.
+6. **A blob derived from tasks follows them**, structural tags only (it was
+   written by somebody, and its facets are theirs). It takes the client tags
+   of its source tasks, and their project tag when they agree on one and the
+   blob has no scalar. When its sources name two projects, which `write_blob`
+   refuses but a later move of one source produces, it names no project tag:
+   the move is not refused for a blob it did not write, and the blob does not
+   stay in a project its source left. A scalar set by the writer is left alone
+   and decides.
+7. **A blob that no source can place is refused, not guessed.** After the
+   realignment, a blob still in two projects has neither a task nor a note to
+   decide between them (an agent blob tagged twice by hand before the rule,
+   for instance). Migration 0081 stops, naming the count and the first twenty
+   ids; a person removes one tag from each (`memory_detach_tag`) and runs it
+   again. Picking one of the two would file a memory under a project nobody
+   chose, and keeping both is what the constraint exists to forbid. Before
+   deploying, the candidates are one query:
+
+   ```sql
+   SELECT bt.blob_id
+     FROM memory_blob_tags bt
+     JOIN tags t ON t.id = bt.tag_id AND t.kind = 'project'
+    GROUP BY bt.blob_id HAVING count(*) > 1;
+   ```
+
+   A blob listed there that indexes a task or a note, or derives from tasks,
+   is resolved by the migration and does not stop it; one that does neither
+   stops it.
 
 ## Consequences
 
@@ -93,19 +170,39 @@ Two further defects sat behind the first:
   and tagged blobs in one call. Its MCP description says what the perimeter
   is, and that omitting `project_id` searches the blobs written in no project
   (every task, no note of a project).
-- A writer that sends contradictory project tags now gets an error instead of
-  a blob nobody can place. Every caller of `write_blob` was checked on
-  2026-12-08: the email ingest passes the mailbox's default tags, whose
-  structural rule (at most one project) is checked when they are configured;
-  the agent runtime inherits one task's tags; consolidation and the bench
-  write the scalar. The legacy re-chunk job passes a legacy blob's tags back
-  unchanged, so a legacy blob that already contradicts itself now stops that
-  job with the error naming it, which is the defect surfacing rather than a
-  new one.
-- Blobs written before this record with two project tags still exist and are
-  members of both projects. `whoami` names both, as before.
-- The filter costs one `EXISTS` per candidate blob on the project-filtered
-  path. Not measured against production volumes.
+- A writer that sends contradictory project tags gets an error instead of a
+  blob nobody can place, through any door. Every caller of `write_blob` was
+  checked on 2026-12-08: the email ingest passes the mailbox's default tags,
+  whose structural rule (at most one project) is checked when they are
+  configured; the agent runtime inherits one task's tags; consolidation and
+  the bench write the scalar. Consolidation now also refuses members whose
+  project tags differ, as it refused members whose scalars differ
+  (`memory.cross_subject`): the concept takes the union of their tags.
+- The unified search no longer returns a task's or a note's own blob as an
+  opaque `blob` row when that kind was asked for: the typed branch decides
+  whether it shows, so an archived task stays hidden in a project-scoped
+  search as in an unscoped one.
+- Cost, measured on 2026-12-09 with the verification's scripts
+  (`core/tests/verify_ba568e20_perf`: 20 000 blobs in one workspace, 8 000
+  with a scalar, 8 000 with a tag only, 4 000 with neither; ten projects of
+  2 000 members each). Milliseconds of execution, `EXPLAIN ANALYZE` of each
+  branch as `memory.retrieve` issues it; the columns of one run are on the
+  same data:
+
+  | branch | scalar only (before ADR-0114) | correlated `EXISTS` (5f785844) | this record, project of scalars | this record, project of tags |
+  |---|---|---|---|---|
+  | lexical exact, run 1 | 4.5-4.7 | 65-80 | 4.5 | 12.0 |
+  | lexical stem, run 1 | 12.7-17.9 | 116-144 | 12.7 | 19.8 |
+  | dense, run 1 | 21-32 | 78-144 | 21.6 | 28.5 |
+  | lexical exact, run 2 | 2.6-3.5 | | 2.4-2.8 | 6.3-6.6 |
+  | lexical stem, run 2 | 6.2-8.4 | | 6.2-6.8 | 9.6-10.3 |
+  | dense, run 2 | 11.1-12.7 | | 11.3-12.0 | 15.2-19.3 |
+
+  Run 1 is before migration 0081 on that database, run 2 after it (the
+  rewrite of `memory_blob_tags` lowers every figure, the old predicate's
+  too). The correlated form bitmap-scanned the whole NULL perimeter and
+  filtered it; keeping the `IS NULL` guard with the array form still cost
+  33 ms on a project of tags.
 
 ## Alternatives rejected
 
@@ -119,6 +216,15 @@ Two further defects sat behind the first:
 - **Derive `project_id` from a lone project tag on write.** See decision 3.
 - **Refuse a lone tag at the NULL perimeter.** It is the shape the task and
   email indexers write by design.
+- **Keep the rule in the services and lock the blob there only.** It holds for
+  the doors that take the lock and for nobody else, which is the defect the
+  verification found; the lock is kept (decision 4), for the outcome, not as
+  the rule.
+- **Immediate constraint triggers.** They judge every statement, and the
+  syncs move a blob's scalar and its tags in two: the order of the statements
+  would become part of the rule. Deferred to commit, the end state is judged.
+- **Resolve a blob in two projects by its oldest tag, or drop both.** See
+  decision 7.
 
 ## Limits
 
@@ -127,18 +233,24 @@ Two further defects sat behind the first:
   `project_id = app.current_project` when a request arms the project
   (`tenant_session(..., project_id)`, the HTTP header `X-Project-Id`). Under an
   armed project, NULL-perimeter blobs, every task among them, are invisible
-  whatever this predicate says: a probe on 2026-12-08 found a task blob once
-  with no project armed and zero times with its own project armed. That is
-  the symptom this record removes, on the surface where the person works, and
-  it was already there before, for the unified search's task branch too. It is
-  not folded in here because it changes a security policy, with a migration,
-  and the choice between moving membership into the policy and removing the
-  project term (ADR-0101: a project is not a reading boundary) is a decision of
-  its own. The MCP surface does not arm the project, so the measurement that
-  opened this record is fixed by it.
+  whatever this predicate says. It changes a security policy, with a
+  migration, and the choice between moving membership into the policy and
+  removing the project term (ADR-0101: a project is not a reading boundary) is
+  a decision of its own. The MCP surface does not arm the project. The
+  triggers of decision 3 read the blob with the project cleared, so they are
+  not blinded by it.
+- The array of decision 1 holds every tagged member of the project, so the
+  tag clause costs in proportion to the project's tasks and email, not to the
+  workspace. Not measured beyond 2 000 tagged members per project.
+- `purge_project` deletes the blobs whose scalar names the project. The
+  members by tag (task, email and derived blobs not deleted with the
+  project's subgraph) lose the tag by cascade when the project's tag is
+  deleted, and stay at the NULL perimeter, members of no project.
 - A blob tagged with a project that is later deleted loses the tag by cascade
   and falls back to the NULL perimeter; nothing here changes that.
 - A facet detached from a task or a note stays on its blobs, so a facet
-  filter can still return the blob. It was already so for notes; it is the
-  price of decision 4 until a blob tag records whether it was inherited or
-  curated, which needs a column and a migration.
+  filter can still return the blob. It is the price of decision 4 until a blob
+  tag records whether it was inherited or curated, which needs a column and a
+  migration. The same is why a derived blob's facets do not follow its tasks.
+- A project tag attached by hand to a task's or a note's blob is removed at
+  the next structural sync of its source: the source decides the project.
