@@ -20,7 +20,7 @@ import datetime as dt
 import enum
 import uuid
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, String, Text
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, String, Text, text
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -47,6 +47,16 @@ class MessageState(enum.StrEnum):
     NOT_DELIVERED = "not_delivered"
 
 
+class MessageKind(enum.StrEnum):
+    #: Text written into the session, for its agent to read.
+    TEXT = "text"
+    #: The person asks the session to end. The relay ends the host's process
+    #: rather than writing anything into it (docs/adr/0079, amendment of
+    #: 2026-12-08), and its outcome closes the session on the server. Its
+    #: body is empty.
+    CLOSE = "close"
+
+
 class AgentSessionMessage(UUIDPKMixin, OrgScopedMixin, TimestampMixin, Base):
     __tablename__ = "agent_session_messages"
     __table_args__ = (
@@ -55,9 +65,11 @@ class AgentSessionMessage(UUIDPKMixin, OrgScopedMixin, TimestampMixin, Base):
             name="ck_agent_session_messages_state",
         ),
         CheckConstraint(
-            f"char_length(body) BETWEEN 1 AND {MAX_BODY_CHARS}",
+            f"(kind = 'text' AND char_length(body) BETWEEN 1 AND {MAX_BODY_CHARS}) "
+            "OR (kind = 'close' AND body = '')",
             name="ck_agent_session_messages_body",
         ),
+        CheckConstraint("kind IN ('text', 'close')", name="ck_agent_session_messages_kind"),
     )
 
     session_id: Mapped[uuid.UUID] = mapped_column(
@@ -65,6 +77,9 @@ class AgentSessionMessage(UUIDPKMixin, OrgScopedMixin, TimestampMixin, Base):
     )
     author_user_id: Mapped[uuid.UUID] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    kind: Mapped[str] = mapped_column(
+        String(8), nullable=False, server_default=text("'text'"), default=MessageKind.TEXT.value
     )
     body: Mapped[str] = mapped_column(Text, nullable=False)
     state: Mapped[str] = mapped_column(String(16), nullable=False)

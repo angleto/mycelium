@@ -8766,6 +8766,70 @@ button.btn--danger:hover {
   font-size: 0.82rem;
 }
 
+.sessionrow__taskstate {
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+/* The last turn of a session (docs/adr/0079, amendment of 2026-12-08): what
+   was asked, where things stand, and what the session asks back. */
+.sessionturn {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  margin: var(--sp-4) 0;
+  min-width: 0;
+}
+.sessionturn p {
+  margin: 0;
+}
+.sessionturn__prompt {
+  font-size: 0.82rem;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sessionturn__who {
+  font-weight: 600;
+}
+.sessionturn__status {
+  font-weight: 500;
+  color: var(--text-h);
+}
+.sessionturn__ask {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.sessionturn__ask--question {
+  padding-left: var(--sp-8);
+  border-left: 2px solid var(--info);
+}
+.sessionturn__whole > summary {
+  cursor: pointer;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+.sessionturn__reply {
+  margin-top: var(--sp-4);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 0.88rem;
+}
+.sessionactions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-8);
+  margin-top: var(--sp-4);
+}
+.sessionactions__confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-8);
+}
+
 /* Writing to a session (docs/adr/0079): one line, and the last few sent. */
 .sessioncompose {
   display: flex;

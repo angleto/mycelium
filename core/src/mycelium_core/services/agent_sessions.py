@@ -38,7 +38,8 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Literal, get_args
 
-from sqlalchemy import and_, select, true, update
+from sqlalchemy import and_, delete, func, literal, select, true, union_all, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.errors import ForbiddenError, NotFoundError, UnprocessableError
@@ -51,16 +52,27 @@ from mycelium_core.models.agent_session import (
     SessionCloseReason,
     hash_join_key,
 )
+from mycelium_core.models.agent_session_exchange import (
+    MAX_PROMPT_CHARS,
+    MAX_REPLY_CHARS,
+    AgentSessionExchange,
+    AgentSessionSeen,
+)
 from mycelium_core.models.agent_session_message import AgentSessionMessage, MessageState
 from mycelium_core.models.agent_worker import AgentWorker
+from mycelium_core.models.escalation import TaskEscalation
 from mycelium_core.models.membership import Role
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_lease import TaskLease
+from mycelium_core.models.task_move import TaskMove
+from mycelium_core.models.verification import Verification
+from mycelium_core.models.workflow import WorkflowState
 from mycelium_core.services import agent_workers as workers_svc
 from mycelium_core.services import audit
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import time_tracking as time_svc
 from mycelium_core.services.rbac import require_role
+from mycelium_core.session_excerpt import Excerpt, excerpt
 
 #: A session that says it is working and has not been heard from for this
 #: long is shown as gone quiet. Only ``working``: a session waiting for its
@@ -241,17 +253,27 @@ async def report(
     attention: Attention,
     blocked_on: BlockedOn | None = None,
     title: str | None = None,
+    prompt: str | None = None,
+    reply: str | None = None,
 ) -> AgentSession:
     """Record what the session says about itself now.
 
     ``blocked_on`` goes with ``blocked`` and with nothing else, refused
     rather than dropped: a caller that sends ``working`` with a reason has a
     bug the row should not hide. Not audited: it changes on every turn, and
-    the row itself is the record of the last claim."""
+    the row itself is the record of the last claim.
+
+    ``prompt`` begins a turn and ``reply`` ends it (:func:`record_turn`):
+    the host sends the person's prompt with ``working`` and the agent's
+    answer with ``your_turn``, already redacted on its machine."""
     if (attention is Attention.BLOCKED) != (blocked_on is not None):
         raise UnprocessableError(MessageCode.SESSION_BLOCKED_ON_MISMATCH)
     row = await own_open(session, org_id=org_id, actor_id=actor_id, session_id=session_id)
     at = _now()
+    if prompt is not None or reply is not None:
+        await record_turn(
+            session, org_id=org_id, session_id=row.id, prompt=prompt, reply=reply, at=at
+        )
     changed = row.attention != attention.value or row.blocked_on != (
         blocked_on.value if blocked_on else None
     )
@@ -290,6 +312,21 @@ async def _abandon_queued(
     )
 
 
+async def _forget_turns(session: AsyncSession, session_ids: Sequence[uuid.UUID]) -> None:
+    """A closed session keeps nothing of what was said in it: its last
+    exchange and every person's seen mark go in the transaction that closes
+    it (docs/adr/0079, amendment of 2026-12-08). Called by each of the three
+    close paths, beside :func:`_abandon_queued`."""
+    if not session_ids:
+        return
+    for model in (AgentSessionExchange, AgentSessionSeen):
+        await session.execute(
+            delete(model)
+            .where(model.session_id.in_(session_ids))
+            .execution_options(synchronize_session=False)
+        )
+
+
 async def _workers_of(session: AsyncSession, session_ids: Sequence[uuid.UUID]) -> list[uuid.UUID]:
     if not session_ids:
         return []
@@ -326,6 +363,7 @@ async def close_session(
     row.version += 1
     await session.flush()
     await _abandon_queued(session, [row.id], at)
+    await _forget_turns(session, [row.id])
     await audit.log(
         session,
         org_id=org_id,
@@ -414,6 +452,7 @@ async def reconcile(
         .all()
     )
     await _abandon_queued(session, gone, at)
+    await _forget_turns(session, gone)
     # Gone without saying so: its agents' timers end at their last sign of
     # life, not at this reconcile (docs/adr/0083).
     await time_svc.end_for_workers(
@@ -477,6 +516,7 @@ async def close_idle(
         )
     ).all()
     await _abandon_queued(session, [row.id for row in closed], at)
+    await _forget_turns(session, [row.id for row in closed])
     for row in closed:
         await audit.log(
             session,
@@ -490,6 +530,162 @@ async def close_idle(
     return [row.id for row in closed]
 
 
+def _clip_text(value: str | None, n: int) -> str | None:
+    if value is None:
+        return None
+    value = value.strip()
+    return value[:n] or None
+
+
+async def record_turn(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    session_id: uuid.UUID,
+    prompt: str | None = None,
+    reply: str | None = None,
+    at: dt.datetime | None = None,
+) -> None:
+    """Overwrite the session's last exchange.
+
+    A prompt begins a turn: the previous prompt and answer are replaced, not
+    kept beside it, so the row says only what the last turn was about and
+    the store never holds more than one turn (the retention bound of
+    docs/adr/0079, amendment of 2026-12-08). An answer ends the turn it
+    belongs to and leaves its prompt in place. Called with the session row
+    already checked by the caller: by :func:`report` for the opening
+    credential, and by the delivery of a person's message, which is a prompt
+    too."""
+    at = at or _now()
+    p = _clip_text(prompt, MAX_PROMPT_CHARS)
+    r = _clip_text(reply, MAX_REPLY_CHARS)
+    stmt = pg_insert(AgentSessionExchange).values(
+        session_id=session_id,
+        org_id=org_id,
+        turn_started_at=at,
+        prompt=p,
+        reply=r,
+        reply_at=at if r is not None else None,
+    )
+    if prompt is not None:
+        stmt = stmt.on_conflict_do_update(
+            index_elements=[AgentSessionExchange.session_id],
+            set_={
+                "turn_started_at": at,
+                "prompt": p,
+                "reply": r,
+                "reply_at": at if r is not None else None,
+            },
+        )
+    else:
+        stmt = stmt.on_conflict_do_update(
+            index_elements=[AgentSessionExchange.session_id],
+            set_={"reply": r, "reply_at": at},
+        )
+    await session.execute(stmt)
+
+
+async def mark_seen(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    session_id: uuid.UUID,
+) -> dt.datetime:
+    """The caller has read the session's last turn. A finished session
+    leaves the group that waits for this person, and for nobody else, until
+    its next turn ends; it stays open, and a blocked one stays where it is,
+    because it cannot go on whatever the person has read.
+
+    A person's act: an agent that could mark sessions seen could empty the
+    group that tells the person who needs them."""
+    if not (await caller_svc.current(session)).is_person:
+        raise ForbiddenError(MessageCode.AGENT_PERSON_ONLY)
+    await require_role(session, org_id, actor_id, Role.member)
+    found = (
+        await session.execute(
+            select(AgentSession.id).where(
+                AgentSession.id == session_id,
+                AgentSession.org_id == org_id,
+                AgentSession.closed_at.is_(None),
+            )
+        )
+    ).scalar_one_or_none()
+    if found is None:
+        raise NotFoundError(MessageCode.SESSION_NOT_FOUND)
+    at = _now()
+    await session.execute(
+        pg_insert(AgentSessionSeen)
+        .values(session_id=session_id, user_id=actor_id, org_id=org_id, seen_at=at)
+        .on_conflict_do_update(
+            index_elements=[AgentSessionSeen.session_id, AgentSessionSeen.user_id],
+            set_={"seen_at": at},
+        )
+    )
+    return at
+
+
+async def close_on_request(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    session_id: uuid.UUID,
+    person_id: uuid.UUID,
+) -> list[uuid.UUID]:
+    """Close a session a person asked to close, once its relay says the
+    host's process has ended, and free what its agents held. Returns the
+    tasks freed.
+
+    The session may already be closed: ending the process runs the host's
+    own ``SessionEnd``, which closes it through :func:`close_session` and
+    usually arrives first. Its workers are closed either way. That is what
+    this path adds to a session that ends on its own, whose workers are left
+    to their own close and deadlines: here a person said the work is over,
+    and the process is known to be gone, so nothing is still writing under
+    those leases (docs/adr/0079, amendment of 2026-12-08)."""
+    row = (
+        await session.execute(
+            select(AgentSession)
+            .where(AgentSession.id == session_id, AgentSession.org_id == org_id)
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        return []
+    worker_ids = list(
+        (
+            await session.execute(
+                select(AgentWorker.id).where(
+                    AgentWorker.session_id == row.id, AgentWorker.closed_at.is_(None)
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if row.closed_at is None:
+        at = _now()
+        row.closed_at = at
+        row.closed_reason = SessionCloseReason.ENDED.value
+        row.last_seen_at = at
+        row.version += 1
+        await session.flush()
+        await _abandon_queued(session, [row.id], at)
+        await _forget_turns(session, [row.id])
+        await audit.log(
+            session,
+            org_id=org_id,
+            actor_id=person_id,
+            entity="agent_session",
+            entity_id=row.id,
+            action="close",
+            diff={"reason": SessionCloseReason.ENDED.value, "asked_by": "person"},
+        )
+    return await workers_svc.close_for_person(
+        session, org_id=org_id, person_id=person_id, worker_ids=worker_ids
+    )
+
+
 # ---------------------------------------------------------------------------
 # The read a person makes.
 # ---------------------------------------------------------------------------
@@ -500,6 +696,37 @@ class HeldTask:
     task_id: uuid.UUID
     title: str
     expires_at: dt.datetime
+
+
+@dataclass(frozen=True, slots=True)
+class TouchedTask:
+    """A task the session acted on in its last turn, with its state now."""
+
+    task_id: uuid.UUID
+    title: str
+    state: str
+    #: An escalation on it is open: it waits for a person's decision.
+    escalated: bool
+    touched_at: dt.datetime
+
+
+@dataclass(frozen=True, slots=True)
+class Turn:
+    """The session's last exchange (docs/adr/0079, amendment of
+    2026-12-08): what the person asked, what the agent answered, and the
+    two pieces of the answer the row shows."""
+
+    started_at: dt.datetime
+    prompt: str | None
+    reply: str | None
+    reply_at: dt.datetime | None
+    excerpt: Excerpt
+
+
+#: How many touched tasks a row lists; the rest are counted. Three, because
+#: a turn that touched more is a batch, and the row says how many more
+#: rather than growing into a list the page has to scroll past.
+TOUCHED_SHOWN = 3
 
 
 @dataclass(slots=True)
@@ -523,23 +750,151 @@ class SessionView:
     heard_at: dt.datetime
     group: Group
     held: list[HeldTask] = field(default_factory=list)
+    turn: Turn | None = None
+    touched: list[TouchedTask] = field(default_factory=list)
+    #: Touched in the last turn beyond :data:`TOUCHED_SHOWN`.
+    touched_more: int = 0
+    #: When the caller last marked this session's turn as seen.
+    seen_at: dt.datetime | None = None
     #: The caller opened it, and its host delivers messages to it: what
     #: ``can_send`` is made of, with the caller being a person.
     opened_by_caller: bool = False
     accepts_messages: bool = False
 
 
-#: Read top to bottom, as the questions are asked.
-Group = Literal["needs_you", "working", "quiet"]
+#: Read top to bottom, as the questions are asked. ``seen``: finished, and
+#: the caller has already read what it said; below the sessions at work,
+#: because nothing in it is new to this person.
+Group = Literal["needs_you", "working", "seen", "quiet"]
 GROUPS: tuple[Group, ...] = get_args(Group)
 
 
-def _group(attention: str | None, heard_at: dt.datetime, at: dt.datetime) -> Group:
-    if attention in (Attention.BLOCKED.value, Attention.YOUR_TURN.value):
+def _group(
+    attention: str | None,
+    heard_at: dt.datetime,
+    at: dt.datetime,
+    *,
+    attention_since: dt.datetime | None = None,
+    answered_at: dt.datetime | None = None,
+    seen_at: dt.datetime | None = None,
+) -> Group:
+    if attention == Attention.YOUR_TURN.value:
+        # Seen after the turn ended: the person read this turn. The turn
+        # ended at the later of the two: when the session said it was the
+        # person's turn, and when its answer arrived. The answer is needed
+        # too because a repeated state keeps the time it was entered: a
+        # message from the page answered without a tool call goes from
+        # your_turn to your_turn, attention_since does not move, and a mark
+        # older than the new answer would hide it.
+        ended = max((t for t in (attention_since, answered_at) if t is not None), default=None)
+        if seen_at is not None and ended is not None and seen_at >= ended:
+            return "seen"
+        return "needs_you"
+    if attention == Attention.BLOCKED.value:
         return "needs_you"
     if at - heard_at > QUIET_AFTER:
         return "quiet"
     return "working"
+
+
+async def touched_in_turn(
+    session: AsyncSession, *, org_id: uuid.UUID, since: dict[uuid.UUID, dt.datetime]
+) -> dict[uuid.UUID, list[TouchedTask]]:
+    """The tasks each session acted on since its turn began, with their
+    state now, ordered for the row.
+
+    Read from what the workers of the session wrote, closed workers
+    included, and not from what they hold: moving a task into a checking
+    station gives its lease back, so a session that has just delivered holds
+    nothing, and "no task" was true and useless (measured by Angelo on
+    2026-12-08). An act counts when it is a move, a lease taken or given
+    back, a verification recorded or an escalation raised.
+
+    Ordered: a task waiting for a person's decision first, then by how far
+    along its workflow it stands (the state's ``ord``, furthest first: what
+    the session delivered before what it only started), then most recent."""
+    if not since:
+        return {}
+    workers = (
+        await session.execute(
+            select(AgentWorker.id, AgentWorker.session_id).where(
+                AgentWorker.org_id == org_id, AgentWorker.session_id.in_(list(since))
+            )
+        )
+    ).all()
+    session_of = {w: s for w, s in workers}
+    if not session_of:
+        return {}
+    ids = list(session_of)
+    floor = min(since.values())
+    touches = union_all(
+        select(
+            TaskMove.worker_id.label("worker_id"), TaskMove.task_id, TaskMove.moved_at.label("at")
+        ).where(TaskMove.worker_id.in_(ids), TaskMove.moved_at >= floor),
+        select(TaskLease.holder_worker_id, TaskLease.task_id, TaskLease.acquired_at).where(
+            TaskLease.holder_worker_id.in_(ids), TaskLease.acquired_at >= floor
+        ),
+        select(TaskLease.holder_worker_id, TaskLease.task_id, TaskLease.released_at).where(
+            TaskLease.holder_worker_id.in_(ids), TaskLease.released_at >= floor
+        ),
+        select(Verification.worker_id, Verification.task_id, Verification.recorded_at).where(
+            Verification.worker_id.in_(ids), Verification.recorded_at >= floor
+        ),
+        select(TaskEscalation.worker_id, TaskEscalation.task_id, TaskEscalation.raised_at).where(
+            TaskEscalation.worker_id.in_(ids), TaskEscalation.raised_at >= floor
+        ),
+        # Where the revisions and activity entries a worker wrote join this
+        # union when the attribution of writes to workers lands (task
+        # 06283377, services/attribution.py, writes_by_workers): one more
+        # branch of (worker_id, task_id, at).
+    ).subquery()
+    rows = (
+        await session.execute(
+            select(touches.c.worker_id, touches.c.task_id, func.max(touches.c.at)).group_by(
+                touches.c.worker_id, touches.c.task_id
+            )
+        )
+    ).all()
+    latest: dict[uuid.UUID, dict[uuid.UUID, dt.datetime]] = {}
+    for worker_id, task_id, at in rows:
+        sid = session_of[worker_id]
+        if at < since[sid]:
+            continue
+        per = latest.setdefault(sid, {})
+        per[task_id] = max(at, per.get(task_id, at))
+    task_ids = {t for per in latest.values() for t in per}
+    if not task_ids:
+        return {}
+    open_escalation = (
+        select(literal(1))
+        .where(TaskEscalation.task_id == Task.id, TaskEscalation.resolved_at.is_(None))
+        .exists()
+    )
+    facts = {
+        tid: (title, state, ord_, escalated)
+        for tid, title, state, ord_, escalated in (
+            await session.execute(
+                select(Task.id, Task.title, WorkflowState.name, WorkflowState.ord, open_escalation)
+                .join(WorkflowState, WorkflowState.id == Task.state_id)
+                .where(Task.id.in_(task_ids), Task.deleted_at.is_(None))
+            )
+        ).all()
+    }
+    out: dict[uuid.UUID, list[TouchedTask]] = {}
+    for sid, per in latest.items():
+        known = [(tid, at) for tid, at in per.items() if tid in facts]
+        known.sort(key=lambda x: (not facts[x[0]][3], -facts[x[0]][2], -x[1].timestamp()))
+        out[sid] = [
+            TouchedTask(
+                task_id=tid,
+                title=facts[tid][0],
+                state=facts[tid][1],
+                escalated=bool(facts[tid][3]),
+                touched_at=at,
+            )
+            for tid, at in known
+        ]
+    return out
 
 
 def _sort_key(v: SessionView) -> tuple[int, int, float]:
@@ -617,6 +972,38 @@ async def overview(
                 HeldTask(task_id=task_id, title=title, expires_at=expires_at)
             )
 
+    session_ids = [s.id for s in sessions]
+    turns: dict[uuid.UUID, AgentSessionExchange] = {}
+    seen: dict[uuid.UUID, dt.datetime] = {}
+    if session_ids:
+        turns = {
+            e.session_id: e
+            for e in (
+                await session.execute(
+                    select(AgentSessionExchange).where(
+                        AgentSessionExchange.session_id.in_(session_ids)
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        }
+        seen = dict(
+            (
+                await session.execute(
+                    select(AgentSessionSeen.session_id, AgentSessionSeen.seen_at).where(
+                        AgentSessionSeen.session_id.in_(session_ids),
+                        AgentSessionSeen.user_id == actor_id,
+                    )
+                )
+            )
+            .tuples()
+            .all()
+        )
+    touched = await touched_in_turn(
+        session, org_id=org_id, since={sid: e.turn_started_at for sid, e in turns.items()}
+    )
+
     by_session: dict[uuid.UUID, list[AgentWorker]] = {}
     orphans: list[AgentWorker] = []
     open_ids = {s.id for s in sessions}
@@ -630,6 +1017,8 @@ async def overview(
     for s in sessions:
         mine = by_session.get(s.id, [])
         heard = max([s.last_seen_at, *[w.last_seen_at or w.opened_at for w in mine]])
+        e = turns.get(s.id)
+        did = touched.get(s.id, [])
         views.append(
             SessionView(
                 session_id=s.id,
@@ -644,8 +1033,27 @@ async def overview(
                 attention_since=s.attention_since,
                 opened_at=s.opened_at,
                 heard_at=heard,
-                group=_group(s.attention, heard, at),
+                group=_group(
+                    s.attention,
+                    heard,
+                    at,
+                    attention_since=s.attention_since,
+                    answered_at=e.reply_at if e is not None else None,
+                    seen_at=seen.get(s.id),
+                ),
                 held=[t for w in mine for t in held.get(w.id, [])],
+                turn=None
+                if e is None
+                else Turn(
+                    started_at=e.turn_started_at,
+                    prompt=e.prompt,
+                    reply=e.reply,
+                    reply_at=e.reply_at,
+                    excerpt=excerpt(e.reply),
+                ),
+                touched=did[:TOUCHED_SHOWN],
+                touched_more=max(0, len(did) - TOUCHED_SHOWN),
+                seen_at=seen.get(s.id),
                 opened_by_caller=s.opened_by_user_id == actor_id,
                 accepts_messages=s.accepts_messages,
             )

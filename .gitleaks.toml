@@ -73,3 +73,19 @@ condition = "AND"
 paths = ['''^core/src/mycelium_core/services/payment_connectors\.py$''']
 regexTarget = "line"
 regexes = ['''current=self\.signing_secret, previous=self\.previous_signing_secret''']
+
+[[allowlists]]
+# Inspected on 2026-12-09 (task 7150f74f): two fixtures of the redaction test,
+# which must contain values shaped like credentials to prove they are redacted
+# before a session excerpt leaves the machine. The JWT is the public example
+# token (subject "1234567890"); the other is a made-up value after a token
+# variable name. Neither authenticates anything. A fixture of a different
+# value is reported again, as with the passwords above.
+description = "Credential-shaped fixtures of the session excerpt redaction test"
+condition = "AND"
+paths = ['''^cli/tests/test_session_turn\.py$''']
+regexTarget = "secret"
+regexes = [
+  '''^eyJhbGciOiJIUzI1NiJ9\.eyJzdWIiOiIxMjM0NTY3ODkwIn0\.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U$''',
+  '''^abc123def456$''',
+]

@@ -23,7 +23,8 @@ from mycelium_core.models.agent_session import (
     SessionAgent,
     SessionCloseReason,
 )
-from mycelium_core.models.agent_session_message import MAX_BODY_CHARS
+from mycelium_core.models.agent_session_exchange import MAX_PROMPT_CHARS, MAX_REPLY_CHARS
+from mycelium_core.models.agent_session_message import MAX_BODY_CHARS, MessageKind
 from mycelium_core.operations import Kind, OpCtx, operation
 from mycelium_core.services import agent_sessions as svc
 from mycelium_core.services import caller as caller_svc
@@ -153,6 +154,18 @@ class SessionReportIn(BaseModel):
         default=None, description="With blocked, and only with it: permission or question."
     )
     title: str | None = Field(default=None, max_length=200)
+    prompt: str | None = Field(
+        default=None,
+        max_length=MAX_PROMPT_CHARS,
+        description="The person's prompt that begins a turn, sent with working. Replaces the "
+        "session's last exchange. Secrets the host recognises are redacted before it is sent.",
+    )
+    reply: str | None = Field(
+        default=None,
+        max_length=MAX_REPLY_CHARS,
+        description="The agent's answer that ends the turn, sent with your_turn. Redacted "
+        "like the prompt.",
+    )
 
 
 @operation(
@@ -177,6 +190,8 @@ async def report(ctx: OpCtx, p: SessionReportIn) -> SessionOut:
         attention=p.attention,
         blocked_on=p.blocked_on,
         title=p.title,
+        prompt=p.prompt,
+        reply=p.reply,
     )
     return _out(row)
 
@@ -249,6 +264,30 @@ class HeldTaskOut(BaseModel):
     expires_at: dt.datetime
 
 
+class TouchedTaskOut(BaseModel):
+    task_id: uuid.UUID
+    title: str
+    state: str = Field(description="The task's workflow state now.")
+    escalated: bool = Field(description="An escalation on it waits for a person's decision.")
+    touched_at: dt.datetime
+
+
+class TurnOut(BaseModel):
+    started_at: dt.datetime = Field(description="When the last prompt reached the session.")
+    prompt: str | None = Field(description="The person's last prompt, redacted on the machine.")
+    reply: str | None = Field(
+        description="The agent's last answer, whole, redacted on the machine. Null while the "
+        "turn is running."
+    )
+    reply_at: dt.datetime | None
+    status: str | None = Field(description="The answer's first line: where things stand.")
+    ask: str | None = Field(
+        description="The paragraph of the answer's last question, or its last paragraph when "
+        "it asks nothing. Null when it would repeat the status."
+    )
+    asks: bool = Field(description="Whether ask is a question.")
+
+
 class SessionRowOut(BaseModel):
     session_id: uuid.UUID | None = Field(
         description="None for a worker that joined no session: a host that does not report."
@@ -267,19 +306,33 @@ class SessionRowOut(BaseModel):
         description="The last time the session or one of its workers was heard from."
     )
     group: Group = Field(
-        description="needs_you (blocked or finished), working, quiet (said it was working and "
-        "has not been heard from for quiet_after_seconds)."
+        description="needs_you (blocked, or finished and not yet seen by the caller), working, "
+        "seen (finished, and the caller marked its last turn seen), quiet (said it was working "
+        "and has not been heard from for quiet_after_seconds)."
     )
     held: list[HeldTaskOut]
+    turn: TurnOut | None = Field(
+        description="The last exchange: only the last, overwritten at every turn and deleted "
+        "when the session closes."
+    )
+    touched: list[TouchedTaskOut] = Field(
+        description="Tasks the session acted on in its last turn, with their state now, held "
+        "or not: a task delivered to a checking station is no longer held."
+    )
+    touched_more: int = Field(description="Touched in the last turn beyond those listed.")
+    seen_at: dt.datetime | None = Field(
+        description="When the caller last marked this session's turn seen."
+    )
     can_send: bool = Field(
         description="The caller is a person, opened this session, and its machine delivers "
-        "messages to it: sessions.send will accept a message for it."
+        "messages to it: sessions.send and sessions.request_close will accept it."
     )
 
 
 class SessionCounts(BaseModel):
     needs_you: int
     working: int
+    seen: int
     quiet: int
 
 
@@ -331,6 +384,29 @@ async def list_(ctx: OpCtx, p: SessionsListIn) -> SessionsPage:
                 HeldTaskOut(task_id=t.task_id, title=t.title, expires_at=t.expires_at)
                 for t in v.held
             ],
+            turn=None
+            if v.turn is None
+            else TurnOut(
+                started_at=v.turn.started_at,
+                prompt=v.turn.prompt,
+                reply=v.turn.reply,
+                reply_at=v.turn.reply_at,
+                status=v.turn.excerpt.status,
+                ask=v.turn.excerpt.ask,
+                asks=v.turn.excerpt.asks,
+            ),
+            touched=[
+                TouchedTaskOut(
+                    task_id=t.task_id,
+                    title=t.title,
+                    state=t.state,
+                    escalated=t.escalated,
+                    touched_at=t.touched_at,
+                )
+                for t in v.touched
+            ],
+            touched_more=v.touched_more,
+            seen_at=v.seen_at,
             can_send=is_person and v.opened_by_caller and v.accepts_messages,
         )
         for v in views
@@ -338,6 +414,7 @@ async def list_(ctx: OpCtx, p: SessionsListIn) -> SessionsPage:
     counts = SessionCounts(
         needs_you=sum(1 for r in rows if r.group == "needs_you"),
         working=sum(1 for r in rows if r.group == "working"),
+        seen=sum(1 for r in rows if r.group == "seen"),
         quiet=sum(1 for r in rows if r.group == "quiet"),
     )
     return SessionsPage(
@@ -366,6 +443,7 @@ _RELAY_ONLY = (
 class SessionMessageOut(BaseModel):
     id: uuid.UUID
     session_id: uuid.UUID
+    kind: MessageKind = Field(description="text, or close: a request to end the session.")
     body: str
     status: Status = Field(
         description="queued; claimed (its relay took it); uncertain (claimed over two minutes "
@@ -381,6 +459,7 @@ def _message_out(m: messages_svc.MessageView) -> SessionMessageOut:
     return SessionMessageOut(
         id=m.id,
         session_id=m.session_id,
+        kind=m.kind,
         body=m.body,
         status=m.status,
         status_since=m.status_since,
@@ -450,11 +529,23 @@ async def messages(ctx: OpCtx, p: SessionMessagesIn) -> SessionMessagesOut:
 
 class SessionMessageClaimIn(BaseModel):
     session_id: uuid.UUID
+    kinds: list[MessageKind] = Field(
+        default_factory=lambda: [MessageKind.TEXT],
+        max_length=len(MessageKind),
+        description="The kinds this relay carries out. A relay that cannot end its session's "
+        "process leaves close out, and is never given one.",
+    )
 
 
 class SessionMessageClaimedBody(BaseModel):
     id: uuid.UUID
-    text: str = Field(description="Write it into the session whole: it names its sender.")
+    kind: MessageKind = Field(
+        description="text: write it into the session. close: end the session's process, "
+        "write nothing, and report delivered once it is gone."
+    )
+    text: str = Field(
+        description="Write it into the session whole: it names its sender. Empty for close."
+    )
 
 
 class SessionMessageClaimedOut(BaseModel):
@@ -477,12 +568,16 @@ async def messages_claim(ctx: OpCtx, p: SessionMessageClaimIn) -> SessionMessage
     """Take the oldest queued message of a session this credential opened.
     Report what became of it with sessions.message_outcome."""
     claimed = await messages_svc.claim(
-        ctx.session, org_id=ctx.org_id, actor_id=ctx.actor_id, session_id=p.session_id
+        ctx.session,
+        org_id=ctx.org_id,
+        actor_id=ctx.actor_id,
+        session_id=p.session_id,
+        kinds=frozenset(p.kinds),
     )
     return SessionMessageClaimedOut(
         message=None
         if claimed is None
-        else SessionMessageClaimedBody(id=claimed.id, text=claimed.text)
+        else SessionMessageClaimedBody(id=claimed.id, kind=claimed.kind, text=claimed.text)
     )
 
 
@@ -506,7 +601,9 @@ class SessionMessageOutcomeIn(BaseModel):
 )
 async def message_outcome(ctx: OpCtx, p: SessionMessageOutcomeIn) -> SessionMessageOut:
     """Say what became of a claimed message. Only the first outcome counts;
-    a repeat answers the one stored."""
+    a repeat answers the one stored. A text delivered becomes the prompt of
+    the session's turn; a close delivered closes the session and frees what
+    its agents held."""
     return _message_out(
         await messages_svc.record_outcome(
             ctx.session,
@@ -517,3 +614,62 @@ async def message_outcome(ctx: OpCtx, p: SessionMessageOutcomeIn) -> SessionMess
             failure=p.failure,
         )
     )
+
+
+class SessionRequestCloseIn(BaseModel):
+    session_id: uuid.UUID
+
+
+@operation(
+    "sessions.request_close",
+    domain=SESSIONS,
+    kind=Kind.WRITE,
+    access="tasks:write",
+    params=SessionRequestCloseIn,
+    result=SessionMessageOut,
+    only="rest",
+    why=_PERSON_ONLY,
+)
+async def request_close(ctx: OpCtx, p: SessionRequestCloseIn) -> SessionMessageOut:
+    """Ask an open session you opened to end. Its relay ends the session's
+    process; the server then closes the session and frees the tasks its
+    agents held. A request already waiting is returned, not doubled."""
+    return _message_out(
+        await messages_svc.request_close(
+            ctx.session, org_id=ctx.org_id, actor_id=ctx.actor_id, session_id=p.session_id
+        )
+    )
+
+
+_SEEN_PERSON_ONLY = (
+    "it decides which sessions the person is told need them; an agent that could mark them "
+    "seen could empty that group"
+)
+
+
+class SessionSeenIn(BaseModel):
+    session_id: uuid.UUID
+
+
+class SessionSeenOut(BaseModel):
+    session_id: uuid.UUID
+    seen_at: dt.datetime
+
+
+@operation(
+    "sessions.mark_seen",
+    domain=SESSIONS,
+    kind=Kind.WRITE,
+    access="tasks:write",
+    params=SessionSeenIn,
+    result=SessionSeenOut,
+    only="rest",
+    why=_SEEN_PERSON_ONLY,
+)
+async def mark_seen(ctx: OpCtx, p: SessionSeenIn) -> SessionSeenOut:
+    """Mark a session's last turn as seen by you. A finished session leaves
+    the group that waits for you until its next turn ends; it stays open."""
+    at = await svc.mark_seen(
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.actor_id, session_id=p.session_id
+    )
+    return SessionSeenOut(session_id=p.session_id, seen_at=at)

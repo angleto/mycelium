@@ -58,13 +58,33 @@ _KEYS = "123456789abcdefghijklmnopqrstuvwxyz"
 _GROUP_TITLES = {
     "needs_you": "NEEDS YOU",
     "working": "WORKING",
+    "seen": "SEEN",
     "quiet": "GONE QUIET",
 }
+
+#: The server's groups, in its order (``services/agent_sessions.GROUPS`` in
+#: the core); a test holds the two together, so a group the server adds is
+#: not dropped from this view without a failure.
+GROUPS = tuple(_GROUP_TITLES)
 
 
 # ---------------------------------------------------------------------------
 # Words
 # ---------------------------------------------------------------------------
+
+
+def tasks_words(row: dict[str, Any]) -> str:
+    """The tasks of a row: what it touched in its last turn, with the state
+    each is in now (a task it delivered to verify is no longer held), then
+    what it holds and did not touch."""
+    touched = row.get("touched") or []
+    seen = {t["task_id"] for t in touched}
+    parts = [f"{t['title']} ({t['state']})" for t in touched]
+    parts += [h["title"] for h in row.get("held") or [] if h["task_id"] not in seen]
+    more = int(row.get("touched_more") or 0)
+    if more:
+        parts.append(f"+{more}")
+    return ", ".join(parts)
 
 
 def duration(seconds: float) -> str:
@@ -264,11 +284,16 @@ def render(view: View, *, keys: bool) -> RichGroup:
     )
     index = 0
     width = 5 if keys else 4
-    for group in ("needs_you", "working", "quiet"):
+    for group in GROUPS:
         rows = [r for r in view.rows if r.get("group") == group]
         if not rows:
             continue
-        style = {"needs_you": "bold yellow", "working": "bold", "quiet": "bold dim"}[group]
+        style = {
+            "needs_you": "bold yellow",
+            "working": "bold",
+            "seen": "bold dim",
+            "quiet": "bold dim",
+        }[group]
         title = Text(f"{_GROUP_TITLES[group]} ({len(rows)})", style=style)
         if index:
             t.add_row(*([""] * width))
@@ -278,7 +303,7 @@ def render(view: View, *, keys: bool) -> RichGroup:
             word_style = {"blocked": "yellow", "your_turn": "green"}.get(attention or "", "")
             if r.get("group") == "quiet":
                 word_style = "dim"
-            held = ", ".join(h["title"] for h in r.get("held") or [])
+            held = tasks_words(r)
             cells: list[Any] = []
             if keys:
                 cells.append(_KEYS[index] if index < len(_KEYS) else "")
@@ -298,7 +323,7 @@ def render(view: View, *, keys: bool) -> RichGroup:
 
 
 def _pickable(view: View) -> list[dict[str, Any]]:
-    return [r for g in ("needs_you", "working", "quiet") for r in view.rows if r.get("group") == g]
+    return [r for g in GROUPS for r in view.rows if r.get("group") == g]
 
 
 # ---------------------------------------------------------------------------

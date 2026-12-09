@@ -15,7 +15,9 @@ Code 2.1.332, the decision (a host-neutral message record on the server; per
 host, a relay that polls it; for Claude Code, a relay per session started by
 its hooks, writing into the session's documented inbox socket), the delivery
 states, who may send and who may read, the phases, the alternatives
-rejected, and what the design does not cover.
+rejected, and what the design does not cover. Its amendment of 2026-12-08
+keeps each session's last prompt and answer on its row, and lets the person
+close the session through the same inbox.
 
 ## Context
 
@@ -89,7 +91,8 @@ one already closed, is answered as absent, never as forbidden.
 **Only the person who wrote a message reads it.** The sessions list is read
 by every member and, over MCP, by their agents (ADR-0078 §6); a message may
 hold anything the person types, personal data included. Messages are
-therefore never in `sessions.list`. A separate read, REST only and person
+therefore never in `sessions.list` (the amendment of 2026-12-08 puts the
+session's last exchange there, and only that). A separate read, REST only and person
 only, returns the caller's own messages to their open sessions. Each list row
 gains `can_send`, true when the caller is a person, opened the session, and
 the session accepts messages (§3), so the page shows a composer exactly where
@@ -186,7 +189,8 @@ the terminal, which is the honest outcome, and the row says the session is
 blocked. Under the composer, the row shows the person's last five messages
 to it, each with its state in words ("delivered 12:41", "not delivered: the
 session ended", "may not have arrived, check the terminal"). The answer
-itself is in the terminal and the transcript; this record does not copy it.
+itself was left in the terminal and the transcript; since the amendment of
+2026-12-08 the row keeps the last one.
 
 ### 5. Operations
 
@@ -311,3 +315,128 @@ that already closes stale sessions, and with the session if it is erased.
   relay and shows no composer.
 - **Windows**, where the auth line is required and the socket is a named
   pipe, is not built.
+
+## Amendment (2026-12-08, task 7150f74f): the row keeps the last exchange, and a person closes a session through its inbox
+
+§4 said the answer is in the terminal and the transcript and that this
+record does not copy it. Measured by Angelo on 2026-12-08: from the page he
+could not tell what to write to a session without going to its terminal to
+read what it had said, and he could not end a session from the page at all.
+The first draft of this amendment showed the first 1 500 characters of the
+answer, and that cut off exactly what he had to answer: the answers follow
+the rule "state in the first line, question at the end", and in three
+measured answers of 2 415, 2 415 and 1 705 characters the question began at
+characters 2 096, 2 096 and 1 606.
+
+**Decision.**
+
+- **The last exchange is kept, and only the last.**
+  `agent_session_exchanges` (migration 0080) holds, per session, one row:
+  the person's last prompt (at most 4 000 characters), the agent's last
+  answer whole (at most 16 000), when the turn began and when it was
+  answered. The hooks send the prompt on `UserPromptSubmit` and the answer on
+  `Stop` (`last_assistant_message`, which Claude Code passes to `Stop`); a
+  message from the page delivered by the relay is the prompt of the turn it
+  starts. A prompt replaces the whole row, an answer completes it. The row is
+  deleted in the transaction that closes the session, on every close path
+  (`close_session`, `reconcile`, `close_idle`, and the close below), and
+  with the session or the person who opened it.
+- **Secrets are redacted on the machine, before the text is sent**
+  (`mycelium_cli/redact.py`): private key blocks, credentials with a
+  published prefix (Mycelium's, Anthropic, OpenAI, GitHub, GitLab, Slack,
+  Stripe, Google, AWS key ids), JSON Web Tokens, the value after `Bearer`,
+  the password in a URL, and the value assigned to a name that says it is a
+  secret. What never left the machine cannot leak from the server.
+- **The row shows two pieces of the answer, chosen without a model**
+  (`core/src/mycelium_core/session_excerpt.py`): its first non-empty line
+  (the state) and the paragraph holding its last question mark that ends a
+  sentence, with the numbered options written under it; when the answer
+  asks nothing, its last paragraph. A `?` in a URL, in inline code or in a
+  fenced block is not a question. The whole answer is one click away on the
+  row, and the composer stays where it was.
+- **Who reads it: the members who see the session.** The exchange is part
+  of `sessions.list`, which every member of the workspace reads, and over
+  MCP (`sessions_list`) their agents too, as they read the rest of the row
+  (ADR-0078 §6). This reverses, for the last exchange only, §1's "messages
+  are never in `sessions.list`": a person's messages to a session stay
+  readable by their author alone, and the prompt that a delivered message
+  becomes is readable as the row is.
+- **A close is a message of its own kind.** `agent_session_messages.kind`
+  is `text` or `close` (migration 0080); a close has an empty body.
+  `sessions.request_close` (REST, person only, the person who opened the
+  session, like `sessions.send`) queues one, and answers the waiting one
+  instead of queueing a second. A relay says at every claim which kinds it
+  carries out, and a relay released before closes existed says nothing and
+  is given text only: it would write the empty body into the session and
+  report it delivered. The Claude Code relay ends the session's process with
+  `SIGTERM`, which ends it as an exit typed in it does and runs its
+  `SessionEnd`; if the process is still there after 10 seconds it kills the
+  session's tmux pane (`TMUX_PANE`, which closes the window when it was the
+  only pane), then sends `SIGKILL`, and reports `delivered` only once the
+  process is gone, `failed` otherwise. Writing `/exit` into the inbox was
+  measured not to do it on Claude Code 2.1.340: the text reaches the model
+  as a message from another session, and the model declines to end its
+  session on a peer's word. A `delivered` close closes the session on the
+  server, if `SessionEnd` has not already, and closes its workers, freeing
+  every task they held, logged as the person's act: the person said the work
+  is over and the process is known to be gone, so nothing still writes under
+  those leases. A `failed` close changes nothing.
+- **A person marks a finished session seen** (`agent_session_seen`,
+  `sessions.mark_seen`, REST, person only). A session whose turn has ended
+  and whose last answer this person marked seen leaves the group that waits
+  for them, into a group of its own below the working sessions, for that
+  person only; it stays open. The next answer, or a new change of state,
+  brings it back. A blocked session is never seen: it cannot go on whatever
+  the person has read. Only a person marks: an agent that could would empty
+  the group that tells the person who needs them.
+
+**The store, by the rule for stores of personal data.**
+
+| | |
+|---|---|
+| name | `agent_session_exchanges` (and `agent_session_seen`, a time per person and session) |
+| what | the last prompt and the last answer of each open session, redacted on the machine |
+| how long | one turn, and only while the session is open: overwritten at every prompt, deleted when the session closes by any path, the idle sweep's included (three silent days with no open worker). Decided by Angelo on 2026-12-08 (task 7150f74f) |
+| who reads it | the members who see the session, and their agents over MCP |
+| erasing one person's data | closing their sessions (from the page, from the terminal, or by the sweep) deletes their exchanges; deleting the person deletes their sessions and everything above with them |
+| what it does not protect | an answer can quote a client's data or a secret the redaction does not recognise (a bare random string, a password written as prose, one split across lines). It stays in the workspace of the session's project, the boundary every other record there has, and no further |
+
+**Consequences.**
+
+- The row answers "what should I write to it" without the terminal: the
+  state, the question, the prompt it answered, the whole answer on demand.
+- Measured on 2026-12-09 over the final answers of 1 078 local Claude Code
+  transcripts (4 291 answers, median 808 characters, the longest 5 554, none
+  over the 16 000 kept): 1 113 end a sentence with a question mark, and in
+  552 of them the last question begins past character 1 500, where the first
+  draft would have cut it. The last question is on the row in 1 106 of the
+  1 113 by an independent reference (the last `?` followed by a space or the
+  end); in the other 7 the row shows a later question that reference does
+  not count (a `?` before a closing parenthesis or emphasis), so in none is
+  a question cut off. The transcripts were read on the machine and nothing
+  of them is in the repository.
+- The CLI view and the page say what a session touched in its last turn
+  (ADR-0078, amendment of the same day), so a session that has just
+  delivered a task no longer reads "no task".
+- A close from the page frees the leases of a session whose agent may not
+  have given them back, which until now only the lease deadline did.
+
+**Limits.**
+
+- The redaction recognises shapes, not secrets. What it misses reaches every
+  member of the workspace.
+- The hooks run asynchronously and the server orders what they send by
+  arrival, as it already does for attention. An answer that arrives before
+  the prompt of its own turn (a turn shorter than the hook's start, about
+  a second) is replaced by that prompt, and the row shows the turn as
+  running until the next answer.
+- `last_assistant_message` is Claude Code's. A host that does not pass the
+  answer to its stop hook shows the prompt alone.
+- A `SIGTERM` ends a turn in progress; the person is asked to confirm on the
+  page for that reason, and nothing is asked of the session first.
+- A close claimed by a relay that crashed before reporting stays `claimed`,
+  is shown as uncertain after two minutes, and closes nothing: the session
+  then ends as any other session whose process is gone, by the next
+  reconcile.
+- The tmux pane is the one the session's environment names. A session not
+  started in tmux has no second step before `SIGKILL`.

@@ -35,6 +35,7 @@ from mycelium_core.models.agent_session import AgentSession
 from mycelium_core.models.agent_session_message import (
     MAX_BODY_CHARS,
     AgentSessionMessage,
+    MessageKind,
     MessageState,
 )
 from mycelium_core.models.membership import Role
@@ -64,6 +65,7 @@ Status = Literal["queued", "claimed", "uncertain", "delivered", "failed", "not_d
 class MessageView:
     id: uuid.UUID
     session_id: uuid.UUID
+    kind: MessageKind
     body: str
     status: Status
     status_since: dt.datetime
@@ -74,8 +76,10 @@ class MessageView:
 @dataclass(frozen=True, slots=True)
 class Claimed:
     id: uuid.UUID
+    kind: MessageKind
     #: What the relay writes into the session, whole: composed here so every
     #: relay, of every host, says where the text came from the same way.
+    #: Empty for a close, which writes nothing.
     text: str
 
 
@@ -93,6 +97,7 @@ def _view(m: AgentSessionMessage, at: dt.datetime) -> MessageView:
     return MessageView(
         id=m.id,
         session_id=m.session_id,
+        kind=MessageKind(m.kind),
         body=m.body,
         status=status_of(m, at),
         status_since=m.state_since,
@@ -107,25 +112,17 @@ async def _require_person(session: AsyncSession, org_id: uuid.UUID, actor_id: uu
     await require_role(session, org_id, actor_id, Role.member)
 
 
-async def send(
-    session: AsyncSession,
-    *,
-    org_id: uuid.UUID,
-    actor_id: uuid.UUID,
-    session_id: uuid.UUID,
-    body: str,
-) -> MessageView:
-    """Queue a message for an open session the caller opened."""
-    await _require_person(session, org_id, actor_id)
-    text = body.strip()
-    if not text or len(text) > MAX_BODY_CHARS:
-        raise UnprocessableError(MessageCode.SESSION_MESSAGE_BODY, max=MAX_BODY_CHARS)
-    # FOR SHARE, held to the commit: a reconcile or the idle sweep closes a
-    # session with a plain UPDATE, which this waits out or makes wait. Read
-    # without it, a close could commit under an open send, the message would
-    # commit as queued on a closed session, and a resume would deliver it
-    # (measured: the guard in test_session_messages failed that way). If the
-    # close commits first, the row no longer matches and the send is absent.
+async def _own_target(
+    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, session_id: uuid.UUID
+) -> AgentSession:
+    """An open session the caller opened, whose machine delivers messages.
+
+    FOR SHARE, held to the commit: a reconcile or the idle sweep closes a
+    session with a plain UPDATE, which this waits out or makes wait. Read
+    without it, a close could commit under an open send, the message would
+    commit as queued on a closed session, and a resume would deliver it
+    (measured: the guard in test_session_messages failed that way). If the
+    close commits first, the row no longer matches and the send is absent."""
     target = (
         await session.execute(
             select(AgentSession)
@@ -142,11 +139,29 @@ async def send(
         raise NotFoundError(MessageCode.SESSION_NOT_FOUND)
     if not target.accepts_messages:
         raise UnprocessableError(MessageCode.SESSION_MESSAGES_NOT_ACCEPTED)
+    return target
+
+
+async def send(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    session_id: uuid.UUID,
+    body: str,
+) -> MessageView:
+    """Queue a message for an open session the caller opened."""
+    await _require_person(session, org_id, actor_id)
+    text = body.strip()
+    if not text or len(text) > MAX_BODY_CHARS:
+        raise UnprocessableError(MessageCode.SESSION_MESSAGE_BODY, max=MAX_BODY_CHARS)
+    await _own_target(session, org_id=org_id, actor_id=actor_id, session_id=session_id)
     at = _now()
     msg = AgentSessionMessage(
         org_id=org_id,
         session_id=session_id,
         author_user_id=actor_id,
+        kind=MessageKind.TEXT.value,
         body=text,
         state=MessageState.QUEUED.value,
         state_since=at,
@@ -161,6 +176,61 @@ async def send(
         entity="agent_session_message",
         entity_id=msg.id,
         action="send",
+        diff={"session_id": str(session_id)},
+    )
+    return _view(msg, at)
+
+
+async def request_close(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    session_id: uuid.UUID,
+) -> MessageView:
+    """Ask the relay of an open session the caller opened to end it.
+
+    It travels as a message, through the same inbox and the same claim, so
+    the relay is the one thing that acts on the machine and the server
+    knows no host (docs/adr/0079 section 6). The relay ends the host's
+    process instead of writing into it, and its outcome closes the session
+    and frees what its agents held (:func:`record_outcome`). A request
+    already waiting is answered again rather than doubled: closing twice
+    asks nothing more."""
+    await _require_person(session, org_id, actor_id)
+    await _own_target(session, org_id=org_id, actor_id=actor_id, session_id=session_id)
+    at = _now()
+    pending = (
+        await session.execute(
+            select(AgentSessionMessage).where(
+                AgentSessionMessage.session_id == session_id,
+                AgentSessionMessage.kind == MessageKind.CLOSE.value,
+                AgentSessionMessage.state.in_(
+                    [MessageState.QUEUED.value, MessageState.CLAIMED.value]
+                ),
+            )
+        )
+    ).scalar_one_or_none()
+    if pending is not None:
+        return _view(pending, at)
+    msg = AgentSessionMessage(
+        org_id=org_id,
+        session_id=session_id,
+        author_user_id=actor_id,
+        kind=MessageKind.CLOSE.value,
+        body="",
+        state=MessageState.QUEUED.value,
+        state_since=at,
+    )
+    session.add(msg)
+    await session.flush()
+    await audit.log(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        entity="agent_session_message",
+        entity_id=msg.id,
+        action="request_close",
         diff={"session_id": str(session_id)},
     )
     return _view(msg, at)
@@ -224,10 +294,16 @@ async def claim(
     org_id: uuid.UUID,
     actor_id: uuid.UUID,
     session_id: uuid.UUID,
+    kinds: frozenset[MessageKind] = frozenset({MessageKind.TEXT}),
 ) -> Claimed | None:
     """Take the oldest queued message of a session this credential opened,
     or None. The session's row is locked for the claim, so two relays of one
-    session take different messages or none."""
+    session take different messages or none.
+
+    ``kinds`` is what the relay can carry out. A relay released before
+    closes existed says nothing and is given text only: it would write a
+    close's empty body into the session and report it delivered, and the
+    server would close a session whose process is still running."""
     await sessions_svc.own_open(session, org_id=org_id, actor_id=actor_id, session_id=session_id)
     msg = (
         await session.execute(
@@ -235,6 +311,7 @@ async def claim(
             .where(
                 AgentSessionMessage.session_id == session_id,
                 AgentSessionMessage.state == MessageState.QUEUED.value,
+                AgentSessionMessage.kind.in_(sorted(k.value for k in kinds)),
             )
             .order_by(AgentSessionMessage.created_at.asc())
             .limit(1)
@@ -245,6 +322,8 @@ async def claim(
     msg.state = MessageState.CLAIMED.value
     msg.state_since = _now()
     await session.flush()
+    if msg.kind == MessageKind.CLOSE.value:
+        return Claimed(id=msg.id, kind=MessageKind.CLOSE, text="")
     author = (
         await session.execute(
             select(func.coalesce(User.display_name, User.email)).where(
@@ -252,7 +331,7 @@ async def claim(
             )
         )
     ).scalar_one()
-    return Claimed(id=msg.id, text=_compose(author, msg.id, msg.body))
+    return Claimed(id=msg.id, kind=MessageKind.TEXT, text=_compose(author, msg.id, msg.body))
 
 
 async def record_outcome(
@@ -268,7 +347,13 @@ async def record_outcome(
     ``claimed``, and only the first time: a repeat answers what is stored.
 
     The session need not be open: one that closed between the write and the
-    report was still written to, and saying so is the truth."""
+    report was still written to, and saying so is the truth.
+
+    What a first ``delivered`` does besides (docs/adr/0079, amendment of
+    2026-12-08): a text written into the session is the prompt of its next
+    turn, and the row shows it as such; a close carried out closes the
+    session and frees what its agents held, on the authority of the person
+    who asked for it."""
     token_id = (await caller_svc.current(session)).token_id
     if token_id is None:
         raise ForbiddenError(MessageCode.SESSION_NEEDS_CREDENTIAL)
@@ -293,7 +378,25 @@ async def record_outcome(
         msg.failure = None if delivered else (failure or "").strip()[:300] or None
         msg.state_since = at
         await session.flush()
+        if delivered and msg.kind == MessageKind.CLOSE.value:
+            await sessions_svc.close_on_request(
+                session, org_id=org_id, session_id=msg.session_id, person_id=msg.author_user_id
+            )
+        elif delivered and await _is_open(session, msg.session_id):
+            # Only on an open session: a closed one keeps no turn.
+            await sessions_svc.record_turn(
+                session, org_id=org_id, session_id=msg.session_id, prompt=msg.body, at=at
+            )
     return _view(msg, at)
+
+
+async def _is_open(session: AsyncSession, session_id: uuid.UUID) -> bool:
+    closed_at = (
+        await session.execute(
+            select(AgentSession.closed_at).where(AgentSession.id == session_id).with_for_update()
+        )
+    ).one_or_none()
+    return closed_at is not None and closed_at[0] is None
 
 
 async def purge_closed(session: AsyncSession, *, now: dt.datetime | None = None) -> int:

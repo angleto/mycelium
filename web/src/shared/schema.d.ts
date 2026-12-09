@@ -7733,9 +7733,54 @@ export interface paths {
         /**
          * Record Session Message Outcome
          * @description Say what became of a claimed message. Only the first outcome counts;
-         *     a repeat answers the one stored.
+         *     a repeat answers the one stored. A text delivered becomes the prompt of
+         *     the session's turn; a close delivered closes the session and frees what
+         *     its agents held.
          */
         post: operations["record_session_message_outcome_sessions_messages_outcome_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/request-close": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Request Session Close
+         * @description Ask an open session you opened to end. Its relay ends the session's
+         *     process; the server then closes the session and frees the tasks its
+         *     agents held. A request already waiting is returned, not doubled.
+         */
+        post: operations["request_session_close_sessions_request_close_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/seen": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mark Session Seen
+         * @description Mark a session's last turn as seen by you. A finished session leaves
+         *     the group that waits for you until its next turn ends; it stays open.
+         */
+        post: operations["mark_session_seen_sessions_seen_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -16076,6 +16121,11 @@ export interface components {
             /** Channel Key */
             channel_key?: string | null;
         };
+        /**
+         * MessageKind
+         * @enum {string}
+         */
+        MessageKind: "text" | "close";
         /** MeterIn */
         MeterIn: {
             /** Operation Id */
@@ -19068,6 +19118,8 @@ export interface components {
             needs_you: number;
             /** Working */
             working: number;
+            /** Seen */
+            seen: number;
             /** Quiet */
             quiet: number;
         };
@@ -19078,6 +19130,11 @@ export interface components {
              * Format: uuid
              */
             session_id: string;
+            /**
+             * Kinds
+             * @description The kinds this relay carries out. A relay that cannot end its session's process leaves close out, and is never given one.
+             */
+            kinds?: components["schemas"]["MessageKind"][];
         };
         /** SessionMessageClaimedBody */
         SessionMessageClaimedBody: {
@@ -19086,9 +19143,11 @@ export interface components {
              * Format: uuid
              */
             id: string;
+            /** @description text: write it into the session. close: end the session's process, write nothing, and report delivered once it is gone. */
+            kind: components["schemas"]["MessageKind"];
             /**
              * Text
-             * @description Write it into the session whole: it names its sender.
+             * @description Write it into the session whole: it names its sender. Empty for close.
              */
             text: string;
         };
@@ -19109,6 +19168,8 @@ export interface components {
              * Format: uuid
              */
             session_id: string;
+            /** @description text, or close: a request to end the session. */
+            kind: components["schemas"]["MessageKind"];
             /** Body */
             body: string;
             /**
@@ -19267,6 +19328,24 @@ export interface components {
             blocked_on?: components["schemas"]["BlockedOn"] | null;
             /** Title */
             title?: string | null;
+            /**
+             * Prompt
+             * @description The person's prompt that begins a turn, sent with working. Replaces the session's last exchange. Secrets the host recognises are redacted before it is sent.
+             */
+            prompt?: string | null;
+            /**
+             * Reply
+             * @description The agent's answer that ends the turn, sent with your_turn. Redacted like the prompt.
+             */
+            reply?: string | null;
+        };
+        /** SessionRequestCloseIn */
+        SessionRequestCloseIn: {
+            /**
+             * Session Id
+             * Format: uuid
+             */
+            session_id: string;
         };
         /** SessionRowOut */
         SessionRowOut: {
@@ -19310,17 +19389,55 @@ export interface components {
             heard_at: string;
             /**
              * Group
-             * @description needs_you (blocked or finished), working, quiet (said it was working and has not been heard from for quiet_after_seconds).
+             * @description needs_you (blocked, or finished and not yet seen by the caller), working, seen (finished, and the caller marked its last turn seen), quiet (said it was working and has not been heard from for quiet_after_seconds).
              * @enum {string}
              */
-            group: "needs_you" | "working" | "quiet";
+            group: "needs_you" | "working" | "seen" | "quiet";
             /** Held */
             held: components["schemas"]["HeldTaskOut"][];
+            /** @description The last exchange: only the last, overwritten at every turn and deleted when the session closes. */
+            turn: components["schemas"]["TurnOut"] | null;
+            /**
+             * Touched
+             * @description Tasks the session acted on in its last turn, with their state now, held or not: a task delivered to a checking station is no longer held.
+             */
+            touched: components["schemas"]["TouchedTaskOut"][];
+            /**
+             * Touched More
+             * @description Touched in the last turn beyond those listed.
+             */
+            touched_more: number;
+            /**
+             * Seen At
+             * @description When the caller last marked this session's turn seen.
+             */
+            seen_at: string | null;
             /**
              * Can Send
-             * @description The caller is a person, opened this session, and its machine delivers messages to it: sessions.send will accept a message for it.
+             * @description The caller is a person, opened this session, and its machine delivers messages to it: sessions.send and sessions.request_close will accept it.
              */
             can_send: boolean;
+        };
+        /** SessionSeenIn */
+        SessionSeenIn: {
+            /**
+             * Session Id
+             * Format: uuid
+             */
+            session_id: string;
+        };
+        /** SessionSeenOut */
+        SessionSeenOut: {
+            /**
+             * Session Id
+             * Format: uuid
+             */
+            session_id: string;
+            /**
+             * Seen At
+             * Format: date-time
+             */
+            seen_at: string;
         };
         /** SessionSendIn */
         SessionSendIn: {
@@ -20521,6 +20638,31 @@ export interface components {
             /** Ends At */
             ends_at?: string | null;
         };
+        /** TouchedTaskOut */
+        TouchedTaskOut: {
+            /**
+             * Task Id
+             * Format: uuid
+             */
+            task_id: string;
+            /** Title */
+            title: string;
+            /**
+             * State
+             * @description The task's workflow state now.
+             */
+            state: string;
+            /**
+             * Escalated
+             * @description An escalation on it waits for a person's decision.
+             */
+            escalated: boolean;
+            /**
+             * Touched At
+             * Format: date-time
+             */
+            touched_at: string;
+        };
         /** TransitionIn */
         TransitionIn: {
             /** From State */
@@ -20565,6 +20707,42 @@ export interface components {
              * @default 0
              */
             note_parts?: number;
+        };
+        /** TurnOut */
+        TurnOut: {
+            /**
+             * Started At
+             * Format: date-time
+             * @description When the last prompt reached the session.
+             */
+            started_at: string;
+            /**
+             * Prompt
+             * @description The person's last prompt, redacted on the machine.
+             */
+            prompt: string | null;
+            /**
+             * Reply
+             * @description The agent's last answer, whole, redacted on the machine. Null while the turn is running.
+             */
+            reply: string | null;
+            /** Reply At */
+            reply_at: string | null;
+            /**
+             * Status
+             * @description The answer's first line: where things stand.
+             */
+            status: string | null;
+            /**
+             * Ask
+             * @description The paragraph of the answer's last question, or its last paragraph when it asks nothing. Null when it would repeat the status.
+             */
+            ask: string | null;
+            /**
+             * Asks
+             * @description Whether ask is a question.
+             */
+            asks: boolean;
         };
         /**
          * TurnRole
@@ -37221,6 +37399,82 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SessionMessageOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    request_session_close_sessions_request_close_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionRequestCloseIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionMessageOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    mark_session_seen_sessions_seen_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionSeenIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionSeenOut"];
                 };
             };
             /** @description Validation Error */

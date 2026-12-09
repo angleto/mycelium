@@ -13,7 +13,8 @@ working on. It records what was measured on 2.4.26, the decision (a session
 entity above the worker, published by the agent host's hooks, joined to the
 agent's worker by a secret only that session was given), the CLI and web
 surfaces, the phases, the alternatives rejected, and what the design does not
-cover.
+cover. Its amendment of 2026-12-08 lets the person who opened a session close
+it, and makes the row list the tasks the session touched in its last turn.
 
 ## Context
 
@@ -149,7 +150,8 @@ the state file whether the state changed, which costs 150 to 170 ms for the
 client and calls the server, 0.5 to 0.9 s in an async hook.
 
 Only the credential that opened a session may report on it or close it, the
-same predicate shape as `belongs_to`. Any member may read it. A repeated state
+same predicate shape as `belongs_to`; since the amendment of 2026-12-08 the
+person who opened it may also close it, through its inbox. Any member may read it. A repeated state
 keeps the time it was entered, so "working for 40 min" is not reset by every
 tool call.
 
@@ -315,3 +317,50 @@ that nothing held together is held on the part this record touches.
   under that row until the session closes.
 - **A dishonest host.** Attention is a claim by the credential that opened
   the session. It is shown as one, never used to decide anything.
+
+## Amendment (2026-12-08, task 7150f74f): the person who opened a session closes it, and the row says what its last turn did
+
+§3 said that only the credential that opened a session may report on it or
+close it. A person on the page could not end a session at all, and the row
+said "no task taken" for a session that had just delivered one: moving a
+task into a checking station gives its lease back, so the session held
+nothing, which was true and useless (measured by Angelo on 2026-12-08).
+
+**Decision.**
+
+- **A session is closed by the credential that opened it, or by the person
+  who opened it, through its inbox.** The person's close is a message of
+  kind `close` carried out by the session's relay, as ADR-0079's amendment
+  of the same day decides; the server closes the session when the relay
+  says its process is gone, and then also closes its workers and frees what
+  they held. Reporting on a session stays with the opening credential
+  alone. The page asks for a confirmation before it sends the close.
+- **The row lists the tasks the session touched in its last turn, with
+  their state now**, whether or not it still holds them, before the tasks
+  it holds and did not touch. A task is touched when a worker of the
+  session (closed ones included) moved it, took or gave back its lease,
+  recorded a verification on it or raised an escalation on it since the
+  turn began (`task_moves`, `task_leases`, `task_verifications` and
+  `task_escalations` by `worker_id`, joined to `agent_workers.session_id`;
+  `touched_in_turn` in `services/agent_sessions.py`). Three are listed, a
+  task waiting for a person's decision first, then the one furthest along
+  its workflow, then the most recent; the rest are counted. The revisions
+  and activity entries a worker wrote are not read yet: they join the same
+  union, as one more branch, when the attribution of writes to workers
+  lands.
+- **A fourth group, `seen`**, between working and gone quiet: a finished
+  session whose last answer the reading person marked seen. The order and
+  the groups stay computed once, in the service, for the CLI and the page.
+
+**Consequences.**
+
+- A session that delivered a task to a checking station shows that task in
+  its checking state, after its lease is gone.
+- Closing from the page ends the session on its machine and takes the row
+  out of every active group, with the leases its agents held.
+
+**Limits.**
+
+- A task touched only by an edit of its text or a comment is not listed
+  until the attribution of writes to workers is read here.
+- A worker that joined no session touches nothing on any row.
