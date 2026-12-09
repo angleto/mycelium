@@ -338,6 +338,24 @@ async def test_a_note_held_by_another_transaction_is_waited_for_not_dropped() ->
 # --- concurrency: erasure, purge, merge against the router -----------------------------
 
 
+async def _in_apply_or_waiting_on_a_lock(w: object, in_apply: asyncio.Event) -> None:
+    """Return once ``in_apply`` is set or a backend of this database waits
+    on a row lock (``pg_stat_activity.wait_event_type = 'Lock'``)."""
+    while not in_apply.is_set():
+        async with tenant_session(str(w.org), str(w.user)) as s:  # type: ignore[attr-defined]
+            waiting = (
+                await s.execute(
+                    text(
+                        "SELECT count(*) FROM pg_stat_activity"
+                        " WHERE datname = current_database() AND wait_event_type = 'Lock'"
+                    )
+                )
+            ).scalar_one()
+        if waiting:
+            return
+        await asyncio.sleep(0.02)
+
+
 async def test_an_erasure_that_dropped_the_blobs_does_not_deadlock_with_the_router(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -378,7 +396,13 @@ async def test_an_erasure_that_dropped_the_blobs_does_not_deadlock_with_the_rout
     eraser = asyncio.create_task(erase())
     await asyncio.wait_for(blobs_gone.wait(), 20)
     router = asyncio.create_task(_route(w, res.item_id))
-    await asyncio.wait_for(in_apply.wait(), 20)
+    # Scaffolding, not assertion (fix round of e78478c3): the erasure now
+    # locks the note before it drops the blobs, so the router cannot reach
+    # its apply while the erasure is paused; it waits on the note's lock.
+    # Waiting only for ``in_apply`` would block this coroutine on a
+    # transaction it holds itself. Go on when the router is in its apply or
+    # is waiting on a row lock, whichever comes first.
+    await asyncio.wait_for(_in_apply_or_waiting_on_a_lock(w, in_apply), 20)
     erase_go.set()  # the erasure now asks for the note the router holds
     await asyncio.sleep(0.3)
     apply_go.set()  # the router now asks for the blobs the erasure holds

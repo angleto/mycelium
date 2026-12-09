@@ -118,7 +118,17 @@ async def purge_rows(
     and checked who may decide, that these rows go.
 
     Off-DB attachment bytes go first, then the search blobs by provenance,
-    then the row DELETEs whose FK CASCADEs clear the satellites."""
+    then the row DELETEs whose FK CASCADEs clear the satellites.
+
+    The notes' rows are locked first, in id order, before their blobs are
+    erased: the note before its blobs is the order of a move, which
+    re-scopes the blobs of a note it holds (the inbound router's move
+    too), and the erasure of one note deadlocked with the router when it
+    took the blobs first (``notes.gdpr_erase_note``)."""
+    if note_ids:
+        await session.execute(
+            select(Note.id).where(Note.id.in_(note_ids)).order_by(Note.id).with_for_update(of=Note)
+        )
     if task_ids or note_ids:
         # S3-backed attachments need the bucket cleanup before the row
         # CASCADE drops their metadata (otherwise we orphan objects).
