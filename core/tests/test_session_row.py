@@ -366,6 +366,42 @@ async def test_a_session_that_delivered_shows_the_task_after_its_lease_is_releas
     assert row.touched_more == 0
 
 
+async def test_a_session_that_only_edited_a_task_shows_it(_embedder: None) -> None:
+    """An edit is a touch: a session that rewrote a task's description and
+    moved nothing in this turn has that task on its row, from the write
+    attributed to its worker (docs/adr/0115)."""
+    org, user = await _org()
+    hooks, agent = str(uuid.uuid4()), str(uuid.uuid4())
+    sid, key = await _open(org, user, hooks)
+    async with _token(org, user, agent) as s:
+        w = await workers_svc.open_worker(s, org_id=org, actor_id=user, label="cc", join_key=key)
+    async with tenant_session(str(org), str(user)) as s:
+        task = await tasks_svc.create_task(s, org_id=org, actor_id=user, title="Spec")
+        task_id, version = task.id, task.version
+    async with tenant_session(str(org), str(user)) as s:
+        other = await tasks_svc.create_task(s, org_id=org, actor_id=user, title="Untouched")
+    # Taken before the turn: the lease is no act of this turn, so the edit
+    # is the only thing that can put the task on the row.
+    async with _agent(org, user, agent, w.id) as s:
+        await leases_svc.acquire(s, org_id=org, actor_id=user, task_id=task_id, worker_id=w.id)
+    await _turn(org, user, hooks, sid, prompt="Riscrivi la descrizione.")
+    async with _agent(org, user, agent, w.id) as s:
+        await tasks_svc.update_task(
+            s,
+            org_id=org,
+            actor_id=user,
+            task_id=task_id,
+            expected_version=version,
+            values={"description": "Asserzioni numerate."},
+        )
+    await _turn(org, user, hooks, sid, reply="Stato: descrizione riscritta.")
+
+    row = await _row(org, user, sid)
+    assert row is not None
+    assert [t.task_id for t in row.touched] == [task_id]
+    assert other.id not in {t.task_id for t in row.touched}
+
+
 async def test_each_session_counts_from_its_own_turn(_embedder: None) -> None:
     """Two sessions read in one query: the earlier turn of one must not let
     the other show what it did before its own turn began."""

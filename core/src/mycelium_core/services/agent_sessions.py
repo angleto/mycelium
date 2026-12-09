@@ -68,7 +68,7 @@ from mycelium_core.models.task_move import TaskMove
 from mycelium_core.models.verification import Verification
 from mycelium_core.models.workflow import WorkflowState
 from mycelium_core.services import agent_workers as workers_svc
-from mycelium_core.services import audit
+from mycelium_core.services import attribution, audit
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import time_tracking as time_svc
 from mycelium_core.services.rbac import require_role
@@ -808,7 +808,8 @@ async def touched_in_turn(
     station gives its lease back, so a session that has just delivered holds
     nothing, and "no task" was true and useless (measured by Angelo on
     2026-12-08). An act counts when it is a move, a lease taken or given
-    back, a verification recorded or an escalation raised.
+    back, a verification recorded, an escalation raised, or any other write
+    attributed to the worker (an edit, a comment, an activity entry).
 
     Ordered: a task waiting for a person's decision first, then by how far
     along its workflow it stands (the state's ``ord``, furthest first: what
@@ -843,18 +844,25 @@ async def touched_in_turn(
         select(TaskEscalation.worker_id, TaskEscalation.task_id, TaskEscalation.raised_at).where(
             TaskEscalation.worker_id.in_(ids), TaskEscalation.raised_at >= floor
         ),
-        # Where the revisions and activity entries a worker wrote join this
-        # union when the attribution of writes to workers lands (task
-        # 06283377, services/attribution.py, writes_by_workers): one more
-        # branch of (worker_id, task_id, at).
     ).subquery()
-    rows = (
-        await session.execute(
-            select(touches.c.worker_id, touches.c.task_id, func.max(touches.c.at)).group_by(
-                touches.c.worker_id, touches.c.task_id
+    rows: list[tuple[uuid.UUID, uuid.UUID, dt.datetime]] = [
+        (w, t, at)
+        for w, t, at in (
+            await session.execute(
+                select(touches.c.worker_id, touches.c.task_id, func.max(touches.c.at)).group_by(
+                    touches.c.worker_id, touches.c.task_id
+                )
             )
-        )
-    ).all()
+        ).all()
+    ]
+    # Every other write a worker made on a task: an edit, a comment, an
+    # entry of the activity log (docs/adr/0115). A session that only
+    # rewrote a task's description touched it as much as one that moved it.
+    rows += [
+        (w.worker_id, w.entity_id, w.last_at)
+        for w in await attribution.writes_by_workers(session, ids, floor)
+        if w.kind is attribution.WrittenKind.task
+    ]
     latest: dict[uuid.UUID, dict[uuid.UUID, dt.datetime]] = {}
     for worker_id, task_id, at in rows:
         sid = session_of[worker_id]
