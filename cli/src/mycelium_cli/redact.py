@@ -1,11 +1,26 @@
-"""Take recognisable secrets out of a text before it leaves the machine.
+# Generated from core/src/mycelium_core/redact.py by scripts/gen_cli_redact.py.
+# Do not edit: change the core's file and run the script.
 
-The hooks send the person's last prompt and the agent's last answer to the
-sessions page (docs/adr/0079, amendment of 2026-12-08), and every member of
-the workspace reads that page. A prompt is where a person pastes a command
-with its token in it, and an answer is where an agent quotes the file it
-just read. So the text is redacted here, on the machine, before it is sent:
-what never left cannot leak from the server.
+"""Take recognisable secrets out of a text: the redaction of a session's
+last prompt and last answer (docs/adr/0079, amendment of 2026-12-08).
+
+Every member of the workspace reads a session's row, and their agents read
+it over MCP. A prompt is where a person pastes a command with its token in
+it, and an answer is where an agent quotes the file it just read. So the
+text is redacted twice, by this one function:
+
+- on the server, in ``agent_sessions.record_turn``, the only path that
+  writes ``agent_session_exchanges``. Whatever writes the row (the hook, the
+  delivery of a message written on the page, a host that does not redact)
+  passes through it, so what the page reads never depends on the host;
+- on the machine, by the hook, before the text is sent: what never left
+  the machine cannot leak from the server, nor from a log on the way.
+
+This file is the one place the rules are written. The CLI ships a copy,
+``cli/src/mycelium_cli/redact.py``, because it is installed on its own and
+does not depend on the core; the copy is generated from this file by
+``scripts/gen_cli_redact.py`` and a test fails when the two differ. So it is
+standard library only.
 
 What it recognises, each by its shape and never by guessing at entropy:
 
@@ -21,6 +36,10 @@ What it does not: a secret with no recognisable shape (a bare random
 string, a password typed as prose), or one split across lines. Those reach
 the page; the row is in the workspace of the session, and that is the
 boundary this does not move.
+
+Applying it twice gives what applying it once gives (a test holds it): a
+rule that matches the mark replaces it with the mark, so the server's pass
+over a text the hook already redacted leaves it as it is.
 """
 
 from __future__ import annotations
@@ -77,14 +96,3 @@ def redact(text: str) -> str:
     for pattern, replacement in _PATTERNS:
         text = pattern.sub(replacement, text)
     return text
-
-
-def clip(text: str, limit: int, *, head: int) -> str:
-    """At most ``limit`` characters: the first ``head`` and the end, with a
-    mark between. The status of an answer is in its first line and its
-    question at its end, so a long middle is what goes."""
-    if len(text) <= limit:
-        return text
-    gap = "\n\n[…]\n\n"
-    tail = limit - head - len(gap)
-    return text[:head] + gap + text[-tail:]

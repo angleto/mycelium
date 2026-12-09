@@ -19330,7 +19330,7 @@ export interface components {
             title?: string | null;
             /**
              * Prompt
-             * @description The person's prompt that begins a turn, sent with working. Replaces the session's last exchange. Secrets the host recognises are redacted before it is sent.
+             * @description The person's prompt that begins a turn, sent with working. Replaces the session's last exchange. The host redacts the secrets it recognises before sending it, and the server redacts it again with the same rules before storing it.
              */
             prompt?: string | null;
             /**
@@ -20718,12 +20718,12 @@ export interface components {
             started_at: string;
             /**
              * Prompt
-             * @description The person's last prompt, redacted on the machine.
+             * @description The person's last prompt, typed in the session or written on this page, with the secrets the server recognises redacted before it was stored.
              */
             prompt: string | null;
             /**
              * Reply
-             * @description The agent's last answer, whole, redacted on the machine. Null while the turn is running.
+             * @description The agent's last answer, whole, redacted as the prompt is. Null while the turn is running.
              */
             reply: string | null;
             /** Reply At */

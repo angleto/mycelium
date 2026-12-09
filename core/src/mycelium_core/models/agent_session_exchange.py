@@ -5,8 +5,10 @@ amendment of 2026-12-08).
 are the point of it:
 
 - **What**: the person's last prompt to the session and the agent's last
-  answer, each with its time, and the time the turn began. Secrets the hook
-  recognises are redacted on the machine before they are sent.
+  answer, each with its time, and the time the turn began. Secrets the
+  redaction recognises (``mycelium_core.redact``) are removed before the row
+  is written, by the server whatever wrote it, and by the hook on the
+  machine before it sends them.
 - **How long**: one row per session, overwritten at every turn, deleted in
   the transaction that closes the session (by any of the three paths), and
   with the session or the person who opened it. Nothing older than the last

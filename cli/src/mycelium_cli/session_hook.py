@@ -120,6 +120,17 @@ def desired(event: str, payload: dict[str, Any]) -> tuple[str, str | None] | Non
     return None
 
 
+def clip(text: str, limit: int, *, head: int) -> str:
+    """At most ``limit`` characters: the first ``head`` and the end, with a
+    mark between. The status of an answer is in its first line and its
+    question at its end, so a long middle is what goes."""
+    if len(text) <= limit:
+        return text
+    gap = "\n\n[…]\n\n"
+    tail = limit - head - len(gap)
+    return text[:head] + gap + text[-tail:]
+
+
 def turn_text(event: str, payload: dict[str, Any]) -> dict[str, str]:
     """The exchange an event carries, redacted and clipped, as the report's
     keyword: the prompt a turn begins with, or the answer it ends with
@@ -139,7 +150,7 @@ def turn_text(event: str, payload: dict[str, Any]) -> dict[str, str]:
     if event == "Stop":
         reply = str(payload.get("last_assistant_message") or "").strip()
         if reply:
-            return {"reply": redact.clip(redact.redact(reply), MAX_REPLY_CHARS, head=_REPLY_HEAD)}
+            return {"reply": clip(redact.redact(reply), MAX_REPLY_CHARS, head=_REPLY_HEAD)}
     return {}
 
 

@@ -158,7 +158,8 @@ class SessionReportIn(BaseModel):
         default=None,
         max_length=MAX_PROMPT_CHARS,
         description="The person's prompt that begins a turn, sent with working. Replaces the "
-        "session's last exchange. Secrets the host recognises are redacted before it is sent.",
+        "session's last exchange. The host redacts the secrets it recognises before sending it, "
+        "and the server redacts it again with the same rules before storing it.",
     )
     reply: str | None = Field(
         default=None,
@@ -274,9 +275,12 @@ class TouchedTaskOut(BaseModel):
 
 class TurnOut(BaseModel):
     started_at: dt.datetime = Field(description="When the last prompt reached the session.")
-    prompt: str | None = Field(description="The person's last prompt, redacted on the machine.")
+    prompt: str | None = Field(
+        description="The person's last prompt, typed in the session or written on this page, "
+        "with the secrets the server recognises redacted before it was stored."
+    )
     reply: str | None = Field(
-        description="The agent's last answer, whole, redacted on the machine. Null while the "
+        description="The agent's last answer, whole, redacted as the prompt is. Null while the "
         "turn is running."
     )
     reply_at: dt.datetime | None

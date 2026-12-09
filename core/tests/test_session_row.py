@@ -207,6 +207,20 @@ async def test_the_row_shows_the_last_exchange_only_and_forgets_it_at_the_close(
     assert await _stored_turns(org, user, sid) == 0
 
 
+async def test_a_host_that_does_not_redact_is_redacted_by_the_server(_embedder: None) -> None:
+    """The server redacts what it stores whatever the host did: a host that
+    sends a prompt as typed, token included, does not put the token on the
+    row every member reads."""
+    org, user = await _org()
+    hooks = str(uuid.uuid4())
+    sid, _ = await _open(org, user, hooks)
+    token = "ghp_" + "Z" * 36
+    await _turn(org, user, hooks, sid, prompt=f"fai il push con {token}")
+    row = await _row(org, user, sid)
+    assert row is not None and row.turn is not None
+    assert row.turn.prompt == "fai il push con [redacted]"
+
+
 async def test_a_session_the_machine_no_longer_lists_forgets_its_turn(_embedder: None) -> None:
     """The other two close paths keep nothing either: the reconcile here,
     the idle sweep through the same helper."""

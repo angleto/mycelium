@@ -67,6 +67,7 @@ from mycelium_core.models.task_lease import TaskLease
 from mycelium_core.models.task_move import TaskMove
 from mycelium_core.models.verification import Verification
 from mycelium_core.models.workflow import WorkflowState
+from mycelium_core.redact import redact
 from mycelium_core.services import agent_workers as workers_svc
 from mycelium_core.services import attribution, audit
 from mycelium_core.services import caller as caller_svc
@@ -265,7 +266,8 @@ async def report(
 
     ``prompt`` begins a turn and ``reply`` ends it (:func:`record_turn`):
     the host sends the person's prompt with ``working`` and the agent's
-    answer with ``your_turn``, already redacted on its machine."""
+    answer with ``your_turn``, redacted on its machine and again by
+    :func:`record_turn`."""
     if (attention is Attention.BLOCKED) != (blocked_on is not None):
         raise UnprocessableError(MessageCode.SESSION_BLOCKED_ON_MISMATCH)
     row = await own_open(session, org_id=org_id, actor_id=actor_id, session_id=session_id)
@@ -530,10 +532,13 @@ async def close_idle(
     return [row.id for row in closed]
 
 
-def _clip_text(value: str | None, n: int) -> str | None:
+def _stored_text(value: str | None, n: int) -> str | None:
+    """A prompt or an answer as the row keeps it: redacted, then clipped.
+    In that order, so a clip cannot cut a secret in two and leave a piece
+    no rule recognises."""
     if value is None:
         return None
-    value = value.strip()
+    value = redact(value).strip()
     return value[:n] or None
 
 
@@ -555,10 +560,15 @@ async def record_turn(
     belongs to and leaves its prompt in place. Called with the session row
     already checked by the caller: by :func:`report` for the opening
     credential, and by the delivery of a person's message, which is a prompt
-    too."""
+    too.
+
+    Both texts are redacted here (:mod:`mycelium_core.redact`), whatever the
+    caller did before: this is the only path that writes the row, so a
+    message body from the page and a host that does not redact are covered
+    by the same rules as the hook that does."""
     at = at or _now()
-    p = _clip_text(prompt, MAX_PROMPT_CHARS)
-    r = _clip_text(reply, MAX_REPLY_CHARS)
+    p = _stored_text(prompt, MAX_PROMPT_CHARS)
+    r = _stored_text(reply, MAX_REPLY_CHARS)
     stmt = pg_insert(AgentSessionExchange).values(
         session_id=session_id,
         org_id=org_id,

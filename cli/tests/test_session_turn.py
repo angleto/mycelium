@@ -91,7 +91,7 @@ def test_ordinary_text_is_left_alone(prose: str) -> None:
 
 def test_a_long_answer_keeps_its_head_and_its_end() -> None:
     text = "STATUS\n" + "x" * 30_000 + "\nQUESTION?"
-    out = redact.clip(text, 16_000, head=4_000)
+    out = session_hook.clip(text, 16_000, head=4_000)
     assert len(out) == 16_000
     assert out.startswith("STATUS") and out.endswith("QUESTION?")
 
