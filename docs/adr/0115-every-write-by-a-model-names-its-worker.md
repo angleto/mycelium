@@ -158,10 +158,11 @@ a shell carried none.
   attachment) is refused only when it also writes the task's row: a time
   entry that moves the task's actual start is, one that does not is not.
   What such a write logs is still stamped with the worker named, when one is.
-- The stdio transport is not asked for a worker, and cannot open one: the
-  server cannot tell a person from a model holding the person's session
-  token there (`services.caller`, task 6568cd4d), so a worker it minted would
-  be the person's. Its writes name no session. The argument is published
-  there too, and a worker passed is refused as not found.
+- The stdio transport was not asked for a worker until 2026-12-09: a model
+  there held the person's session token, and a worker it opened would have
+  been the person's. Closed by task 6568cd4d: stdio now calls with an agent
+  token read from its environment (ADR-0066, amendment rewritten
+  2026-12-09), its sessions are `mcp_token`, and its writes name the worker
+  it opened, as over HTTP. The rows stdio wrote before carry no worker.
 - A capability a model minted without a worker writes with none and is
   refused on a task like the model would have been.

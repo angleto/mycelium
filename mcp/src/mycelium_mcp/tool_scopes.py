@@ -446,31 +446,6 @@ DYNAMIC_TOOL_SCOPES: dict[str, tuple[Callable[[dict[str, Any]], str | None], fro
 }
 
 
-#: The tools a model reaches only with a credential of its own. A worker is
-#: bound to the token that opens it (``agent_workers.open_worker``), and a
-#: model takes, renews and gives back a task, and starts and stops a timer,
-#: only under its worker (``task_leases``, ``time_tracking._timer_worker``).
-#: The stdio transport carries the person's session token and no token of its
-#: own, so every call of these is refused there (``worker.needs_credential``,
-#: ``task.lease.needs_worker``, ``task.lease.not_held``,
-#: ``time.worker_required``), and its entry point does not list them
-#: (``main``). Written by hand: a new tool bound to the caller's own worker
-#: belongs here, and a test calls each of these over stdio and fails on one
-#: that is not refused.
-NEEDS_OWN_CREDENTIAL: frozenset[str] = frozenset(
-    {
-        "worker_open",
-        "worker_close",
-        "task_pull",
-        "task_lease_acquire",
-        "task_lease_renew",
-        "task_lease_release",
-        "start_timer",
-        "stop_timer",
-    }
-)
-
-
 def required_scope(tool_name: str) -> str | None | object:
     """The scope key ``tool_name`` needs, ``None`` if it is META (always
     allowed), or the ``UNMAPPED`` sentinel if the tool is not in the map

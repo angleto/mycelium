@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import uuid
 
+from tests_helpers import stdio_agent
+
 from mycelium_core.db import admin_session
 from mycelium_core.services.auth import signup
 from mycelium_mcp.server import create_task, get_task, list_tasks, workflow_states
@@ -29,6 +31,7 @@ async def test_tasks_expose_resolved_state_over_mcp() -> None:
         r = await signup(s, email=_email(), password="pw-strong-123", org_name="STATE")
     assert r.token is not None
     token, org = r.token, str(r.org_id)
+    await stdio_agent(token, org)
 
     created = await create_task(token=token, org_id=org, title="triage me")
     tid = created["id"]

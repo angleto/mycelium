@@ -22,6 +22,7 @@ from _fake_embedder import FakeEmbedder  # type: ignore[import-not-found]
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
+from tests_helpers import stdio_agent
 
 from mycelium_api.main import app
 from mycelium_core.db import tenant_session
@@ -76,7 +77,9 @@ async def test_a_model_on_stdio_does_not_confirm_its_own_proposal() -> None:
         p = await _signup(c)
         r = await c.post("/tasks", headers=_h(p), json={"title": "budgeted"})
         task_id = r.json()["id"]
-        # The model, over stdio, with the token it was configured with.
+        # The model, over stdio, with the token it was configured with: since
+        # 2026-12-09 an agent token, read from the process's environment.
+        model_token = await stdio_agent(p["token"], p["workspace_id"])
         prop = await TOOLS["set_task_budget"](
             token=p["token"], org_id=p["workspace_id"], task_id=task_id, tokens=999
         )
@@ -85,16 +88,23 @@ async def test_a_model_on_stdio_does_not_confirm_its_own_proposal() -> None:
         own_digest = svc.digest(
             {"task_id": task_id, "tokens": 999, "credits": None, "seconds": None}
         )
-        # The same model, from a shell, with the same token.
+        # The same model, from a shell, with the same token, as the owner it
+        # works for (without the role the refusal would be the economics
+        # one, which says nothing about the model).
         r = await c.post(
             "/confirmations/confirm",
-            headers=_h(p),
+            headers={
+                "Authorization": f"Bearer {model_token}",
+                "X-Workspace-Id": p["workspace_id"],
+                "X-Workspace-Role": "owner",
+            },
             json={"confirmation_id": prop["confirmation_id"], "params_digest": own_digest},
         )
     assert r.status_code == 403, (
         "a model holding the stdio session token confirmed its own proposal: "
         f"{r.status_code} {r.text}"
     )
+    assert r.json()["code"] == "agent.person_only", r.text
 
 
 # ----- b. what is shown against what runs -----------------------------------
@@ -226,6 +236,7 @@ async def test_the_database_alone_holds_without_session_settings() -> None:
     async with _client() as c:
         p = await _signup(c)
         r = await c.post("/tasks", headers=_h(p), json={"title": "t"})
+        await stdio_agent(p["token"], p["workspace_id"])
         prop = await TOOLS["set_task_budget"](
             token=p["token"], org_id=p["workspace_id"], task_id=r.json()["id"], tokens=1
         )
@@ -270,6 +281,7 @@ async def test_the_cap_holds_when_proposals_arrive_together() -> None:
         p = await _signup(c)
         r = await c.post("/tasks", headers=_h(p), json={"title": "t"})
         task_id = r.json()["id"]
+    await stdio_agent(p["token"], p["workspace_id"])
 
     async def one() -> Any:
         return await TOOLS["set_task_budget"](
@@ -307,8 +319,15 @@ async def test_the_stdio_instructions_name_only_tools_stdio_lists() -> None:
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
 
+    from mycelium_mcp.main import TOKEN_ENV
+
+    async with _client() as c:
+        p = await _signup(c)
+    raw = await stdio_agent(p["token"], p["workspace_id"])
     params = StdioServerParameters(
-        command=sys.executable, args=["-m", "mycelium_mcp.main"], env=dict(os.environ)
+        command=sys.executable,
+        args=["-m", "mycelium_mcp.main"],
+        env={**os.environ, TOKEN_ENV: raw},
     )
     async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
         init = await session.initialize()

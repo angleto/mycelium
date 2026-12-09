@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import uuid
 
+from tests_helpers import stdio_agent
+
 from mycelium_core.db import admin_session
 from mycelium_core.errors import ConflictError
 from mycelium_core.services.auth import signup
@@ -31,6 +33,7 @@ async def _tenant() -> tuple[str, str]:
             org_name="ChunkedAppend",
         )
     assert r.token is not None
+    await stdio_agent(r.token, r.org_id)
     return r.token, str(r.org_id)
 
 

@@ -25,7 +25,9 @@ class ActivityLog(UUIDPKMixin, OrgScopedMixin, Base):
     # The kind of caller that produced this entry. One of
     # human_direct (SPA), human_api (REST/JWT outside the SPA),
     # human_telegram (conversational bot), human_stdio (an MCP client
-    # over stdio holding the person's session token), agent_run (an LLM agent
+    # over stdio holding the person's session token; written until task
+    # 6568cd4d moved stdio to an agent token, kept for the rows it wrote),
+    # agent_run (an LLM agent
     # loop driven by services/agent_runtime), mcp_token (an MCP call
     # authenticated via a long-lived agent token), system (migrations,
     # workers, schedulers). Propagated via the GUC

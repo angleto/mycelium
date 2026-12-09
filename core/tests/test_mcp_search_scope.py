@@ -18,6 +18,7 @@ from decimal import Decimal
 
 import pytest
 from _fake_embedder import FakeEmbedder
+from tests_helpers import stdio_agent
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.embedder import set_embedder_override
@@ -59,6 +60,7 @@ async def _seed() -> tuple[str, str, uuid.UUID, uuid.UUID]:
             provider="local",
             values={"credits_per_input": Decimal("0.001")},
         )
+    await stdio_agent(r.token, r.org_id)
     return r.token, str(r.org_id), r.org_id, r.user_id
 
 

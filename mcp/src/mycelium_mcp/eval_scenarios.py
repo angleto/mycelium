@@ -57,7 +57,6 @@ from mycelium_core import operations as ops
 from mycelium_core.db import tenant_session
 from mycelium_core.errors import DomainError, jsonable_params
 from mycelium_core.operations import OpCtx
-from mycelium_core.security import create_access_token
 from mycelium_core.services import agent_tokens as agent_tokens_svc
 from mycelium_core.services import lookup as lookup_svc
 from mycelium_core.services import notes as notes_svc
@@ -269,23 +268,11 @@ class ScenarioRunner:
             res = await _as_the_person(actor, _PERSON_ACTS[tool], args)
             self._log(actor, tool, digest, t0, res, authenticated=False)
             return res
-        if actor.kind == "human":
-            # A person's reads go through the session path the stdio transport
-            # uses, with no agent principal published: a model's session since
-            # task 6568cd4d (``human_stdio``), which reads what the person
-            # reads. What only a person may do is not a tool, and goes through
-            # ``_PERSON_ACTS`` above. Injecting a principal instead would run
-            # the person as an agent credential.
-            args = {
-                **args,
-                "token": create_access_token(
-                    user_id=str(actor.user_id), extra={"org_id": str(actor.org_id)}
-                ),
-                "org_id": str(actor.org_id),
-            }
-            principal, authenticated, scope = None, False, None
-        else:
-            principal, authenticated, scope = await self._principal_for(actor)
+        # A person's reads go through MCP as every MCP caller does since task
+        # 6568cd4d, with a principal: the actor's token, or the injected
+        # tuple, which reads what the person reads. What only a person may do
+        # is not a tool, and goes through ``_PERSON_ACTS`` above.
+        principal, authenticated, scope = await self._principal_for(actor)
         token = _PRINCIPAL.set(principal)
         # Publish the actor's scope too (task c19f2f63): the gateway gate reads
         # _PRINCIPAL_SCOPE, so without this every eval ran full-access and the

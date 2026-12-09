@@ -28,10 +28,6 @@ function slugify(s: string): string {
     .slice(0, 24)
 }
 
-function apiBaseUrl(): string {
-  return `${window.location.origin}/api`
-}
-
 function buildSnippet(name: string, prefix: string, rawToken: string): {
   serverKey: string
   snippet: string
@@ -42,17 +38,16 @@ function buildSnippet(name: string, prefix: string, rawToken: string): {
   const config = {
     mcpServers: {
       [serverKey]: {
+        // The stdio server calls the services in-process, as the API does,
+        // so it runs from a checkout whose .env reaches this database
+        // (``--directory`` makes that the working directory, where the
+        // settings read .env). Its one credential is the agent token,
+        // read at start from MYCELIUM_MCP_AGENT_TOKEN (mycelium_mcp.main;
+        // core/tests/test_mcp_stdio_agent_token.py starts it with exactly
+        // this configuration). Task 7272ab25.
         command: 'uv',
-        args: [
-          'run',
-          '--project',
-          '/path/to/mycelium/mcp',
-          'python',
-          '-m',
-          'mycelium_mcp.main',
-        ],
+        args: ['run', '--directory', '/path/to/mycelium', 'python', '-m', 'mycelium_mcp.main'],
         env: {
-          MYCELIUM_MCP_BASE_URL: apiBaseUrl(),
           MYCELIUM_MCP_AGENT_TOKEN: rawToken,
         },
       },

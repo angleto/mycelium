@@ -336,8 +336,9 @@ def get_sessionmaker() -> async_sessionmaker[AsyncSession]:
 # Closed set of actor kinds; mirrored at the DB level by the
 # ``ck_activity_log_actor_kind`` and ``entity_revision`` CHECK constraints
 # (baseline 0001; ``ingest_connector`` added by migration 0045,
-# ``human_stdio`` by 0074). Kept as a plain string rather than an Enum so it
-# stays a string at the GUC boundary: human_direct, human_api,
+# ``human_stdio`` by 0074, no longer opened since stdio authenticates with an
+# agent token, and kept for the rows written before). Kept as a plain string
+# rather than an Enum so it stays a string at the GUC boundary: human_direct, human_api,
 # human_telegram, human_stdio, agent_run, mcp_token, system, issuer_api_key,
 # payment_connector, ingest_connector.
 ActorKind = str
@@ -545,9 +546,8 @@ def _needs_worker(actor_kind: str, actor_subject_id: str | None) -> str:
     (``agent_workers.mint_hosted``). The same setting the possession rule
     reads (``task_leases.assert_may_move``).
 
-    Not asked: the stdio transport, where the server cannot tell a person
-    from a model holding the person's session (``services.caller``), and
-    which cannot open a worker. The classification is ``services.caller``'s."""
+    The stdio transport is asked too: it calls with an agent token, as HTTP
+    does (task 6568cd4d). The classification is ``services.caller``'s."""
     from mycelium_core.services import caller as caller_svc
 
     if not get_settings().task_lease_required_for_agents:

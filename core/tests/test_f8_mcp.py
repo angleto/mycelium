@@ -7,6 +7,7 @@ import uuid
 from collections.abc import Iterator
 
 import pytest
+from tests_helpers import stdio_agent
 
 from mycelium_core.db import admin_session
 from mycelium_core.models.notification import NotificationChannelKind
@@ -50,6 +51,7 @@ async def test_mcp_notifications(_sender: FakeSender) -> None:
             org_name="MCP8",
         )
     token, org = r.token, str(r.org_id)
+    await stdio_agent(token, org)
 
     await set_notification_pref(token=token, org_id=org, channel="email")
     out = await dispatch_notifications(token=token, org_id=org)

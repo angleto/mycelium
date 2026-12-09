@@ -27,6 +27,7 @@ import pytest
 from _fake_attachment_store import FakeAttachmentStore
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
+from tests_helpers import stdio_agent
 
 from mycelium_api.main import app
 from mycelium_core.attachment_store import set_attachment_store_override
@@ -40,6 +41,7 @@ async def _signup(c: AsyncClient) -> tuple[dict[str, str], str, str]:
     email = f"{uuid.uuid4().hex[:10]}@example.test"
     a = (await c.post("/auth/signup", json={"email": email, "password": "pw-strong-123"})).json()
     h = {"Authorization": f"Bearer {a['token']}", "X-Workspace-Id": a["workspace_id"]}
+    await stdio_agent(a["token"], a["workspace_id"])
     return h, a["workspace_id"], a["token"]
 
 

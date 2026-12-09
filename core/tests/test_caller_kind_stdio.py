@@ -1,38 +1,34 @@
-"""The MCP stdio transport is a model holding a person's session token
-(task 6568cd4d, docs/adr/0066 amendment of 2026-12-08).
+"""Who a stdio MCP session is (task 6568cd4d, docs/adr/0066 amendment of
+2026-12-08, rewritten on 2026-12-09).
 
-An MCP client chooses every call it makes, and nothing on stdio shows that
-the person chose one. The session used to open as ``human_api`` with no
-subject, which every guard reads as the person: a model decided, revoked and
-closed unchecked as the person. Asserted here, each against the place that
+An MCP client chooses every call it makes. Until 2026-12-08 stdio opened its
+sessions as ``human_api`` with no subject, the person: a model decided,
+revoked and closed unchecked as the person. From 2026-12-08 to 2026-12-09 it
+opened them as ``human_stdio``, a model holding the person's session token;
+the model could use that token on REST too. Since 2026-12-09 stdio calls with
+an agent token, as HTTP does (``test_mcp_stdio_agent_token``), so its
+sessions are ``mcp_token``. Asserted here, each against the place that
 decides it:
 
 * the Python classification and the database's (``caller_class()``,
-  migration 0074) agree on every actor kind the schema admits;
-* a session opened by the stdio transport is a model's to the database
+  migration 0074) agree on every actor kind the schema admits, the
+  ``human_stdio`` rows written before included;
+* a session a stdio model opens is a model's to the database
   (``caller_is_model()``) and to the services, so a close and a decision are
   refused to it;
 * every act reserved to a person is, on MCP, a tool that proposes it for the
   person to confirm (``test_person_confirmations`` covers the confirmation),
   and the registry refuses one that does not say what it touches;
-* the stdio surface does not list the tools that need a credential of the
-  model's own, measured on the real ``python -m mycelium_mcp.main`` process
-  speaking the protocol.
+* the stdio process lists every tool, the person's acts as proposals and the
+  worker verbs included, measured on ``python -m mycelium_mcp.main``.
 
-Mutants, each run against these tests on 2026-12-08 and reverted:
+Mutants, each run against these tests and reverted:
 
-* ``_tenant`` opening stdio as ``human_api`` again: the four session tests
-  fail (the session is a person, ``caller_is_model()`` is false, the
-  decision is recorded, the close goes through, a worker opens), and so
-  does ``test_f4_mcp`` (the timer starts).
-* ``human_stdio`` dropped from ``_MEDIATED_KINDS``: ``classify`` answers
-  agent, and the parity test and ``test_stdio_is_mediated`` fail. The
-  session tests pass: an agent is a model too, so the guards still hold.
-* ``human_stdio`` dropped from ``caller_class()``'s mediated branch, in the
-  database: the parity test fails (the database says agent, Python says
-  mediated).
-* ``stdio_surface`` removing nothing: the subprocess test fails, listing
-  ``start_timer``, ``stop_timer``, ``task_lease_*``, ``task_pull``.
+* ``_tenant`` opening the session as ``human_api`` (2026-12-08, against the
+  ``human_stdio`` session then): the session tests fail.
+* ``human_stdio`` dropped from ``_MEDIATED_KINDS``, or from
+  ``caller_class()``'s mediated branch in the database: the parity test
+  fails.
 
 Observed on 2026-12-09, on 2.6 at e67cb8cd before the correction of the
 verification of 6568cd4d: the registry declared three acts with ids that
@@ -58,6 +54,7 @@ import pytest
 from _fake_embedder import FakeEmbedder
 from pydantic import BaseModel
 from sqlalchemy import text
+from tests_helpers import stdio_agent
 
 from mycelium_core import operations as ops
 from mycelium_core.db import admin_session, tenant_session
@@ -72,7 +69,7 @@ from mycelium_core.services import tasks as tasks_svc
 from mycelium_core.services.auth import signup
 from mycelium_mcp import server
 from mycelium_mcp.op_tools import PROPOSE_NOTE, PROPOSE_SCOPE, TOOL_OPERATIONS
-from mycelium_mcp.tool_scopes import NEEDS_OWN_CREDENTIAL, TOOL_SCOPES
+from mycelium_mcp.tool_scopes import TOOL_SCOPES
 
 #: The acts reserved to a person, which MCP proposes instead of doing (task
 #: 6568cd4d). Until 2026-12-08 they did the act over stdio, as the person.
@@ -173,18 +170,19 @@ def test_stdio_is_mediated() -> None:
     assert caller_svc.classify("human_api", None).cls is caller_svc.CallerClass.person
 
 
-# ----- the session the stdio transport opens -------------------------------
+# ----- the session a stdio model opens --------------------------------------
 
 
 async def test_a_stdio_session_is_a_models() -> None:
     token, org, _ = await _person()
+    await stdio_agent(token, org)
     async with server._tenant(token, org) as (s, _org, _user):
         kind = (
             await s.execute(text("SELECT current_setting('app.current_actor_kind')"))
         ).scalar_one()
         is_model = (await s.execute(text("SELECT caller_is_model()"))).scalar_one()
         current = await caller_svc.current(s)
-    assert kind == "human_stdio"
+    assert kind == "mcp_token"
     assert is_model is True
     assert current.is_model
 
@@ -195,6 +193,7 @@ async def test_a_stdio_session_does_not_decide_for_the_person(_embedder: None) -
     token, org, user = await _person()
     async with tenant_session(org, str(user), actor_kind="human_api") as s:
         task = await tasks_svc.create_task(s, org_id=uuid.UUID(org), actor_id=user, title="t")
+    await stdio_agent(token, org)
     with pytest.raises(ForbiddenError) as refused:
         async with server._tenant(token, org) as (s, o, u):
             await decisions_svc.decide(
@@ -221,8 +220,8 @@ async def test_a_stdio_session_does_not_decide_for_the_person(_embedder: None) -
 async def test_a_stdio_session_does_not_close_work(_embedder: None) -> None:
     """Over the tool a client calls: ``set_task_state`` into a closing state,
     which a person's session reaches with no check and a model's only under a
-    lease, which a model with no credential of its own cannot take (task
-    b871a510). The person's own session closes the same task."""
+    lease it took as its worker (task b871a510): without one the move is
+    refused. The person's own session closes the same task."""
     from sqlalchemy import select
 
     from mycelium_core.models.workflow import WorkflowState
@@ -259,6 +258,7 @@ async def test_a_stdio_session_does_not_close_work(_embedder: None) -> None:
             expected_version=task.version,
             state_id=states["working"],
         )
+    await stdio_agent(token, org)
     with pytest.raises(ConflictError) as refused:
         await server.set_task_state(
             token=token,
@@ -267,7 +267,7 @@ async def test_a_stdio_session_does_not_close_work(_embedder: None) -> None:
             expected_version=version,
             state_id=str(states["closed"]),
         )
-    assert refused.value.params == {"missing": "lease"}
+    assert refused.value.code == MessageCode.LEASE_REQUIRED, refused.value
     async with tenant_session(org, str(user), actor_kind="human_api") as s:
         await tasks_svc.set_state(
             s,
@@ -376,96 +376,34 @@ def test_the_registry_refuses_a_persons_act_with_an_id_that_is_not_a_target() ->
 # ----- what the stdio process lists ----------------------------------------
 
 
-async def test_whoami_over_stdio_points_at_no_tool_stdio_lacks(_embedder: None) -> None:
-    """``whoami`` is what a session reads first. Over stdio it pointed at
-    'worker_open' and 'task_pull', which stdio does not list; the HTTP
-    surface keeps the pointer (``test_task_possession``)."""
-    token, org, _ = await _person()
-    me = await server.whoami(token=token, org_id=org)
-    pointers = " ".join(str(v) for v in me["pointers"].values())
-    named = set(re.findall(r"'([a-z_]+)'", pointers))
-    assert not named & NEEDS_OWN_CREDENTIAL, sorted(named & NEEDS_OWN_CREDENTIAL)
-
-
-async def test_a_stdio_model_has_no_worker() -> None:
-    token, org, _ = await _person()
-    with pytest.raises(ForbiddenError) as refused:
-        await server.worker_open(token=token, org_id=org)
-    assert refused.value.code == MessageCode.WORKER_NEEDS_CREDENTIAL
-
-
-async def test_every_tool_that_needs_a_credential_of_its_own_is_refused_over_stdio(
-    _embedder: None,
-) -> None:
-    """``NEEDS_OWN_CREDENTIAL`` is written by hand: each of its tools is
-    called here over stdio, borrowing the worker an agent token of the same
-    person opened and holds the task with, and each is refused: that worker
-    is not the stdio session's (``worker.not_found``), and the session can
-    open none (``worker.needs_credential``, ``time.worker_required``).
-    Measured without the lease held, ``task_lease_release`` answers
-    ``released: false``, a no-op rather than a refusal; held, as here, it is
-    refused. A tool added to the set that stdio can use fails here; one
-    missing from it is the limit the ADR states."""
-    from tests_helpers import as_agent
-
-    from mycelium_core.errors import DomainError
-    from mycelium_core.services import agent_tokens as tokens_svc
-
-    token, org, user = await _person()
-    async with tenant_session(org, str(user), actor_kind="human_api") as s:
-        raw = (await tokens_svc.mint(s, org_id=uuid.UUID(org), actor_id=user, name="a")).raw
-        task = await tasks_svc.create_task(s, org_id=uuid.UUID(org), actor_id=user, title="t")
-        state = str(task.state_id)
-    tid = str(task.id)
-    async with as_agent(raw):
-        borrowed = (await server.worker_open(token="", org_id=""))["worker_id"]
-        await server.task_lease_acquire(token="", org_id="", task_id=tid, worker_id=borrowed)
-    calls = {
-        "worker_open": lambda: server.worker_open(token=token, org_id=org),
-        "worker_close": lambda: server.worker_close(token=token, org_id=org, worker_id=borrowed),
-        "task_pull": lambda: server.task_pull(
-            token=token, org_id=org, state_id=state, worker_id=borrowed
-        ),
-        "task_lease_acquire": lambda: server.task_lease_acquire(
-            token=token, org_id=org, task_id=tid, worker_id=borrowed
-        ),
-        "task_lease_renew": lambda: server.task_lease_renew(
-            token=token, org_id=org, task_id=tid, worker_id=borrowed
-        ),
-        "task_lease_release": lambda: server.task_lease_release(
-            token=token, org_id=org, task_id=tid, worker_id=borrowed
-        ),
-        "start_timer": lambda: server.start_timer(token=token, org_id=org, task_id=tid),
-        "stop_timer": lambda: server.stop_timer(token=token, org_id=org, task_id=tid),
-    }
-    assert set(calls) == NEEDS_OWN_CREDENTIAL
-    codes: dict[str, object] = {}
-    for name, call in calls.items():
-        try:
-            codes[name] = await call()
-        except DomainError as refused:
-            codes[name] = refused.code.value
-    assert set(map(str, codes.values())) <= {
-        "worker.needs_credential",
-        "worker.not_found",
-        "task.lease.needs_worker",
-        "time.worker_required",
-    }, codes
-
-
-async def test_the_stdio_process_proposes_a_persons_act_and_lists_no_worker_tool() -> None:
+async def test_the_stdio_process_proposes_a_persons_act_and_lists_the_worker_tools() -> None:
     """The real entry point, spoken to over the protocol: what a client of
-    ``python -m mycelium_mcp.main`` is offered."""
+    ``python -m mycelium_mcp.main`` is offered. With a credential of its own
+    a model on stdio opens a worker and takes a task, which it could not
+    while it carried the person's session token."""
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
 
+    from mycelium_core.services import agent_tokens as agent_tokens_svc
+    from mycelium_mcp.main import TOKEN_ENV
+
+    _, org, user = await _person()
+    async with tenant_session(org, str(user), actor_kind="human_api") as s:
+        raw = (
+            await agent_tokens_svc.mint(s, org_id=uuid.UUID(org), actor_id=user, name="stdio")
+        ).raw
     params = StdioServerParameters(
-        command=sys.executable, args=["-m", "mycelium_mcp.main"], env=dict(os.environ)
+        command=sys.executable,
+        args=["-m", "mycelium_mcp.main"],
+        env={**os.environ, TOKEN_ENV: raw},
     )
     async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
         await session.initialize()
         listed = {t.name for t in (await session.list_tools()).tools}
+        opened = await session.call_tool("worker_open", {})
     assert "create_task" in listed and "add_time_entry" in listed
     assert PERSON_ACTS <= listed, sorted(PERSON_ACTS - listed)
     assert "confirmation_status" in listed
-    assert not listed & NEEDS_OWN_CREDENTIAL, sorted(listed & NEEDS_OWN_CREDENTIAL)
+    worker_tools = {"worker_open", "task_pull", "task_lease_acquire", "start_timer"}
+    assert worker_tools <= listed, sorted(worker_tools - listed)
+    assert not opened.isError, opened.content

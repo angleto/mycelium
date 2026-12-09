@@ -10,6 +10,7 @@ from __future__ import annotations
 import uuid
 
 import pytest
+from tests_helpers import stdio_agent
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.errors import ConflictError
@@ -33,6 +34,7 @@ async def test_mcp_events_and_schedule() -> None:
             org_name="MCP3",
         )
     token, org, me_user = r.token, str(r.org_id), r.user_id
+    await stdio_agent(token, org)
     # Mint the user's identity so we can assign appointment-tasks.
     async with tenant_session(org, str(me_user)) as s:
         await actors_svc.mint_user_handle(s, user_id=me_user, seed="mcp3")

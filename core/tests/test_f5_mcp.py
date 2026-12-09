@@ -9,6 +9,7 @@ import uuid
 from collections.abc import Iterator
 
 import pytest
+from tests_helpers import stdio_agent
 
 from mycelium_core.db import admin_session
 from mycelium_core.email_connector import (
@@ -62,6 +63,7 @@ async def test_mcp_email(_override: None) -> None:
             org_name="MCP5",
         )
     token, org = r.token, str(r.org_id)
+    await stdio_agent(token, org)
 
     acc = await create_email_account(
         token=token,

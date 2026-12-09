@@ -14,6 +14,7 @@ from decimal import Decimal
 
 import pytest
 from _fake_embedder import FakeEmbedder
+from tests_helpers import stdio_agent
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.services import billing
@@ -54,6 +55,7 @@ async def _signup(name: str) -> tuple[str, str, uuid.UUID, uuid.UUID]:
             org_name=name,
         )
     assert r.token is not None
+    await stdio_agent(r.token, r.org_id)
     return r.token, str(r.org_id), r.org_id, r.user_id
 
 

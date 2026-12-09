@@ -3264,7 +3264,7 @@ export const en = {
       copyToken: 'Copy token',
       copySnippet: 'Copy snippet',
       configHint:
-        'Paste this into your Claude Desktop config. Replace the /path/to/mycelium/mcp path with your local checkout.',
+        'Paste this into your Claude Desktop config. Replace /path/to/mycelium with a checkout of Mycelium whose .env reaches this server\'s database: the stdio server works on the database directly, as the API does. Without one, connect over HTTP at /mcp instead.',
       revoke: 'Revoke',
       prefix: 'Prefix',
       createdAt: 'Created',

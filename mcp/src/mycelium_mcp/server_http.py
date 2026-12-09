@@ -50,7 +50,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from mycelium_core import public_origin
 from mycelium_core.services import agent_tokens as agent_tokens_svc
 from mycelium_mcp.gateway import gateway
-from mycelium_mcp.server import _PRINCIPAL, _PRINCIPAL_SCOPE
+from mycelium_mcp.server import acting_as
 
 
 def _unauthorized(request: Request, message: str) -> JSONResponse:
@@ -112,17 +112,10 @@ class _BearerAuthMiddleware:
         if refusal is not None or principal is None:
             await _unauthorized(request, refusal or "Unauthorized")(scope, receive, send)
             return
-        token = _PRINCIPAL.set((principal.user_id, principal.org_id, principal.token_id))
-        # Publish the bound assistant's scope so the gateway gate can enforce it
-        # per tool (task c19f2f63, enabler B). None for a bare token = every
-        # scope key but no person-only tool; a scope list restricts a bound
-        # assistant to those keys.
-        scope_token = _PRINCIPAL_SCOPE.set(principal.assistant_scope)
-        try:
+        # The caller and its scope, which the gateway gate enforces per tool
+        # (task c19f2f63, enabler B); the same publication stdio makes per call.
+        with acting_as(principal):
             await self.app(scope, receive, send)
-        finally:
-            _PRINCIPAL_SCOPE.reset(scope_token)
-            _PRINCIPAL.reset(token)
 
 
 class _NoStandaloneStream:

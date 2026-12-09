@@ -12,6 +12,7 @@ import uuid
 from typing import Any
 
 import pytest
+from tests_helpers import stdio_agent
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.errors import ConflictError, DomainError, NotFoundError
@@ -60,6 +61,7 @@ async def _draft_with_line() -> tuple[str, str, dict[str, Any], dict[str, Any], 
         client_id = client.id
     assert r.token is not None
     token, org = r.token, str(r.org_id)
+    await stdio_agent(token, org)
     await set_issuer_profile(
         token=token,
         org_id=org,

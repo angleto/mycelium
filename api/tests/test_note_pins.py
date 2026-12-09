@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import func, select
+from tests_helpers import stdio_agent
 
 from mycelium_api.main import app
 
@@ -409,6 +410,7 @@ async def test_the_mcp_tools_are_the_same_operation() -> None:
             org_name="MCP NOTE PINS",
         )
     token, org = r.token, str(r.org_id)
+    await stdio_agent(token, org)
     assert token is not None
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         h = {"Authorization": f"Bearer {token}", "X-Workspace-Id": org}

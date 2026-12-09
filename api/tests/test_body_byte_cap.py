@@ -24,6 +24,7 @@ import uuid
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from tests_helpers import stdio_agent
 
 from mycelium_api.main import app
 from mycelium_core.config import get_settings
@@ -136,6 +137,7 @@ async def test_the_first_chunk_of_append_note_part_is_capped() -> None:
         r = await signup(s, email=_email(), password="pw-strong-123", org_name="CapChunk")
     assert r.token is not None
     token, org = r.token, str(r.org_id)
+    await stdio_agent(token, org)
     note = await mcp_create_note(token=token, org_id=org, kind="text", text="seed")
 
     with pytest.raises(DomainError) as exc:

@@ -3,12 +3,15 @@
 Status: Proposed (2026-12-08, task 6568cd4d). The decision changes how the
 person works at the terminal, and is theirs to take.
 Relates to: ADR-0084 (the person at the terminal), ADR-0066 and its
-amendment of 2026-12-08 (stdio is a model holding a person's token),
+amendment of 2026-12-08, rewritten 2026-12-09 (no MCP caller is the
+person; stdio calls with an agent token),
 ADR-0072 (the caller classes), migration 0077 (`person_confirmations`, the
 confirmation in the web app of an act a model proposed).
 
 The amendment of ADR-0066 of 2026-12-08 made the MCP stdio transport a model:
-a person's session token is there an argument a model passes on every call.
+a person's session token was there an argument a model passed on every call
+(since 2026-12-09 stdio takes an agent token instead, read from its
+environment, and the person's token never reaches the model through it).
 Since an MCP caller may still be the person asking through a model, an act
 reserved to a person is, on MCP, proposed and then confirmed by the person in
 the web app. Task 6568cd4d asked the same of a terminal unlocked with

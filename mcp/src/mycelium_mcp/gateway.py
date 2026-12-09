@@ -56,9 +56,14 @@ from mycelium_core.i18n import MessageCode
 from mycelium_core.models.billing import CostBasis
 from mycelium_core.services import billing
 from mycelium_mcp.op_tools import TOOL_OPERATIONS
-from mycelium_mcp.server import _INSTRUCTIONS_BODY, _PRINCIPAL, _scope_permits
+from mycelium_mcp.server import (
+    _INSTRUCTIONS_BODY,
+    _PRINCIPAL,
+    AUTH_PARAMS,
+    _scope_permits,
+    scope_refusal,
+)
 from mycelium_mcp.server import mcp as _registry
-from mycelium_mcp.tool_scopes import UNMAPPED, required_scope_for_call
 
 _log = logging.getLogger("mycelium.mcp.gateway")
 
@@ -355,11 +360,6 @@ async def _meter_io(tool: str, request: Any, result: Any) -> None:
     except Exception:
         _log.warning("mcp_io metering failed for tool=%s", tool, exc_info=True)
 
-
-# Tool args carried only for the legacy stdio flow; under HTTP/OAuth the
-# principal comes from the bearer, so these are injected as empties at
-# dispatch time and stripped from every schema the LLM sees.
-_AUTH_PARAMS: tuple[str, ...] = ("token", "org_id")
 
 #: Argument names that take a task or a note id, and which kind each one
 #: takes. These are the two kinds ``lookup.resolve_prefix`` can expand, and
@@ -757,11 +757,11 @@ def _strip_auth(schema: dict[str, Any] | None) -> dict[str, Any]:
         return {}
     out = dict(schema)
     props = dict(out.get("properties", {}))
-    for p in _AUTH_PARAMS:
+    for p in AUTH_PARAMS:
         props.pop(p, None)
     out["properties"] = props
     if "required" in out:
-        out["required"] = [r for r in out["required"] if r not in _AUTH_PARAMS]
+        out["required"] = [r for r in out["required"] if r not in AUTH_PARAMS]
     return out
 
 
@@ -949,17 +949,9 @@ async def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> An
     # text_block / list_attachments kind multiplexers) is gated on the scope its
     # SPECIFIC call needs, not a single coarse key.
     args = dict(arguments or {})
-    if not _scope_permits(name, args):
-        req = required_scope_for_call(name, args)
-        # UNMAPPED is a sentinel, not JSON: the envelope says None for it.
-        return {
-            "error": {
-                "code": MessageCode.MCP_SCOPE_DENIED.value,
-                "detail": "this assistant's scope does not permit this tool",
-                "tool": name,
-                "required_scope": req if req is not UNMAPPED else None,
-            }
-        }
+    refusal = scope_refusal(name, args)
+    if refusal is not None:
+        return refusal
     # Short ids are expanded here, AFTER the scope gate on purpose: a caller
     # that may not run this tool must not learn from the refusal whether an id
     # exists, which is the same reasoning that puts the gate before argument
@@ -968,7 +960,7 @@ async def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> An
     if prefix_error is not None:
         return prefix_error
     props = (tool.parameters or {}).get("properties", {})
-    for p in _AUTH_PARAMS:
+    for p in AUTH_PARAMS:
         if p in props:
             args.setdefault(p, "")
     # Validate the call shape against the real signature BEFORE running:

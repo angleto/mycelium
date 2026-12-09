@@ -15,9 +15,11 @@ and have known gaps.
 Over HTTP the surface is the three-meta-tool **dynamic-toolset gateway**
 (`search_tools` → `describe_tools` → `execute_tool`, see
 `mcp/src/mycelium_mcp/gateway.py`): the LLM discovers tools semantically
-instead of carrying every input schema per turn. The legacy stdio
-entrypoint (`mcp/src/mycelium_mcp/main.py`) still exposes the concrete tools
-directly, and the test suite imports the registry the same way.
+instead of carrying every input schema per turn. The stdio
+entrypoint (`mcp/src/mycelium_mcp/main.py`) exposes the concrete tools
+directly, as the agent token it reads from `MYCELIUM_MCP_AGENT_TOKEN` and
+behind the same scope gate as the gateway; the test suite imports the
+registry the same way.
 
 **This document is half generated, half curated.** The tool inventory
 between the markers is emitted from the live registry by

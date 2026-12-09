@@ -11,11 +11,9 @@ from __future__ import annotations
 
 import uuid
 
-import pytest
+from tests_helpers import stdio_agent
 
 from mycelium_core.db import admin_session
-from mycelium_core.errors import UnprocessableError
-from mycelium_core.i18n import MessageCode
 from mycelium_core.services.auth import signup
 from mycelium_mcp.server import (
     add_time_entry,
@@ -23,8 +21,10 @@ from mycelium_mcp.server import (
     get_time_entry,
     list_time_entries,
     start_timer,
+    stop_timer,
     time_report,
 )
+from mycelium_mcp.worker_arg import current_worker
 
 
 async def test_mcp_time_tracking_over_stdio() -> None:
@@ -36,11 +36,16 @@ async def test_mcp_time_tracking_over_stdio() -> None:
             org_name="MCP4",
         )
     token, org = r.token, str(r.org_id)
+    await stdio_agent(token, org)
 
     t = await create_task(token=token, org_id=org, title="MCP timed")
-    with pytest.raises(UnprocessableError) as refused:
-        await start_timer(token=token, org_id=org, task_id=t["id"])
-    assert refused.value.code == MessageCode.TIMER_WORKER_REQUIRED
+    # A model on stdio has a worker of its own since 2026-12-09 (task
+    # 6568cd4d), so it drives its timer as over HTTP.
+    worker = str(current_worker())
+    e1 = await start_timer(token=token, org_id=org, task_id=t["id"], worker_id=worker)
+    assert e1["ended_at"] is None
+    stopped = await stop_timer(token=token, org_id=org, worker_id=worker)
+    assert stopped["id"] == e1["id"] and stopped["ended_at"] is not None
 
     added = await add_time_entry(
         token=token,
@@ -50,9 +55,9 @@ async def test_mcp_time_tracking_over_stdio() -> None:
         duration_seconds=1800,
     )
     got = await get_time_entry(token=token, org_id=org, entry_id=added["id"])
-    assert got["entered_by_kind"] == "human_stdio"
+    assert got["entered_by_kind"] == "mcp_token"
     rows = await list_time_entries(token=token, org_id=org)
-    assert len(rows) == 1
+    assert len(rows) == 2
 
     rep = await time_report(token=token, org_id=org, group_by="task")
     trow = next(r for r in rep if r["key"] == t["id"])
@@ -64,4 +69,4 @@ async def test_mcp_time_tracking_over_stdio() -> None:
 
     proposed = await PERSON_ACTS["delete_time_entry"](token=token, org_id=org, entry_id=added["id"])
     assert proposed["status"] == "pending", proposed
-    assert len(await list_time_entries(token=token, org_id=org)) == 1
+    assert len(await list_time_entries(token=token, org_id=org)) == 2

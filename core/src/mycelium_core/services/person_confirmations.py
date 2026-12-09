@@ -497,9 +497,7 @@ async def proposer(session: AsyncSession, row: PersonConfirmation) -> str:
         ).scalar_one_or_none()
         if name:
             who.append(f"agent token '{name}'")
-    if row.proposed_by_kind == "human_stdio":
-        who.append("a model connected over MCP stdio with your session")
-    elif row.proposed_by_kind == "mcp_token" and not who:
+    if row.proposed_by_kind == "mcp_token" and not who:
         who.append("an agent token")
     return ", ".join(who) or row.proposed_by_kind
 

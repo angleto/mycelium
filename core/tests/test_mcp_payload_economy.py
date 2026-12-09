@@ -28,6 +28,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 import pytest
+from tests_helpers import stdio_agent
 
 from mycelium_core import operations as ops
 from mycelium_core.db import admin_session
@@ -57,6 +58,7 @@ async def _org() -> _Org:
             org_name="ECON",
         )
     assert r.token is not None
+    await stdio_agent(r.token, r.org_id)
     return r.token, str(r.org_id), r.user_id
 
 

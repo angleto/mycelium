@@ -68,7 +68,7 @@ from _fake_embedder import FakeEmbedder  # type: ignore[import-not-found]
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
-from tests_helpers import as_agent
+from tests_helpers import as_agent, stdio_agent
 
 from mycelium_api.main import app
 from mycelium_core.config import get_settings
@@ -98,6 +98,14 @@ class _Person:
         self.org: str = su["workspace_id"]
         self.email: str = su["email"]
         self.user_id = uuid.UUID(su["user_id"])
+        self._agent_tokens: dict[str, str] = {}
+
+    async def model_token(self, org: str) -> str:
+        """The agent token a stdio process of this person's reads, in
+        ``org``: since 2026-12-09 stdio holds no session token of theirs."""
+        if org not in self._agent_tokens:
+            self._agent_tokens[org] = await stdio_agent(self.token, org)
+        return self._agent_tokens[org]
 
     def h(self, org: str | None = None, role: str | None = None) -> dict[str, str]:
         out = {"Authorization": f"Bearer {self.token}", "X-Workspace-Id": org or self.org}
@@ -123,10 +131,17 @@ async def _task(p: _Person, org: str | None = None) -> dict[str, Any]:
     return out
 
 
+async def _model(p: _Person, tool: str, org: str | None, **args: Any) -> Any:
+    """A tool called over stdio by a model with an agent token of ``p``'s,
+    in ``org`` (``p``'s own when None)."""
+    async with as_agent(await p.model_token(org or p.org)):
+        return await TOOLS[tool](token="", org_id="", **args)
+
+
 async def _propose_budget(p: _Person, task_id: str, org: str | None = None) -> dict[str, Any]:
-    """Over stdio: the model holds the person's session token."""
-    out: dict[str, Any] = await TOOLS["set_task_budget"](
-        token=p.token, org_id=org or p.org, task_id=task_id, tokens=1000
+    """Over stdio: a model with an agent token of the person's."""
+    out: dict[str, Any] = await _model(
+        p, "set_task_budget", org or p.org, task_id=task_id, tokens=1000
     )
     assert out["status"] == "pending", out
     return out
@@ -182,7 +197,7 @@ async def test_a_model_proposes_and_the_person_confirms() -> None:
         shown = (await _show(p, prop["confirmation_id"])).json()
         assert shown["status"] == "pending"
         assert shown["operation"] == "tasks.set_budget"
-        assert "MCP stdio" in shown["proposed_by"]
+        assert shown["proposed_by"].startswith("agent token 'stdio-")
         by_name = {f["name"]: f for f in shown["fields"]}
         assert by_name["task_id"]["objects"] == [{"id": task["id"], "label": "the budgeted one"}]
         assert by_name["tokens"]["value"] == "1000"
@@ -193,9 +208,7 @@ async def test_a_model_proposes_and_the_person_confirms() -> None:
         assert r.status_code == 200, r.text
         assert r.json()["status"] == "confirmed"
         assert r.json()["result"]["tokens"] == 1000
-        st = await TOOLS["confirmation_status"](
-            token=p.token, org_id=p.org, confirmation_id=prop["confirmation_id"]
-        )
+        st = await _model(p, "confirmation_status", p.org, confirmation_id=prop["confirmation_id"])
         assert st["status"] == "confirmed"
     async with tenant_session(p.org, str(p.user_id), actor_kind="human_api") as s:
         row = await svc.get(
@@ -204,7 +217,7 @@ async def test_a_model_proposes_and_the_person_confirms() -> None:
             person_id=p.user_id,
             confirmation_id=uuid.UUID(prop["confirmation_id"]),
         )
-        assert row.proposed_by_kind == "human_stdio"
+        assert row.proposed_by_kind == "mcp_token"
         logged = (
             (
                 await s.execute(
@@ -228,7 +241,7 @@ async def test_the_erasure_waits_for_the_person() -> None:
     async with _client() as c:
         p = await _signup(c)
         note = (await c.post("/notes", headers=p.h(), json={"kind": "text", "text": "x"})).json()
-        prop = await TOOLS["gdpr_erase_note"](token=p.token, org_id=p.org, note_id=note["id"])
+        prop = await _model(p, "gdpr_erase_note", p.org, note_id=note["id"])
         assert prop["status"] == "pending"
         assert (await c.get(f"/notes/{note['id']}", headers=p.h())).status_code == 200
         shown = (await _show(p, prop["confirmation_id"])).json()
@@ -241,7 +254,7 @@ async def test_a_declined_proposal_does_nothing_and_is_spent() -> None:
     async with _client() as c:
         p = await _signup(c)
         note = (await c.post("/notes", headers=p.h(), json={"kind": "text", "text": "x"})).json()
-        prop = await TOOLS["gdpr_erase_note"](token=p.token, org_id=p.org, note_id=note["id"])
+        prop = await _model(p, "gdpr_erase_note", p.org, note_id=note["id"])
         r = await c.post(
             "/confirmations/decline",
             headers=p.h(),
@@ -258,9 +271,10 @@ async def test_a_workflow_with_nothing_to_touch_is_proposed_and_created() -> Non
     """``workflows.create`` names no object it touches (``targets=()``)."""
     async with _client() as c:
         p = await _signup(c)
-        prop = await TOOLS["create_workflow"](
-            token=p.token,
-            org_id=p.org,
+        prop = await _model(
+            p,
+            "create_workflow",
+            p.org,
             name="proposed",
             states=[
                 {"name": "a", "ord": 0, "is_initial": True},
@@ -330,11 +344,11 @@ async def test_an_mcp_session_does_not_confirm() -> None:
         digest = (await _show(p, prop["confirmation_id"])).json()["params_digest"]
     cid = uuid.UUID(prop["confirmation_id"])
     with pytest.raises(ForbiddenError) as refused:
-        async with server._tenant(p.token, p.org) as (s, o, u):
+        async with as_agent(await p.model_token(p.org)), server._tenant() as (s, o, u):
             await svc.confirm(s, org_id=o, actor_id=u, confirmation_id=cid, params_digest=digest)
     assert refused.value.code == MessageCode.CONFIRMATION_PERSON_ONLY
     with pytest.raises(DBAPIError, match="decided by a person"):
-        async with server._tenant(p.token, p.org) as (s, _o, _u):
+        async with as_agent(await p.model_token(p.org)), server._tenant() as (s, _o, _u):
             await s.execute(
                 text("UPDATE person_confirmations SET outcome = 'confirmed' WHERE id = :i"),
                 {"i": cid},
@@ -390,7 +404,7 @@ async def test_a_person_who_left_the_workspace_does_not_confirm() -> None:
         note = (
             await c.post("/notes", headers=p.h(owner.org), json={"kind": "text", "text": "x"})
         ).json()
-        prop = await TOOLS["gdpr_erase_note"](token=p.token, org_id=owner.org, note_id=note["id"])
+        prop = await _model(p, "gdpr_erase_note", owner.org, note_id=note["id"])
         digest = (await _show(p, prop["confirmation_id"], owner.org)).json()["params_digest"]
         async with tenant_session(owner.org, str(owner.user_id), actor_kind="human_api") as s:
             await members_svc.remove_member(
@@ -417,9 +431,7 @@ async def test_a_proposal_its_person_could_not_confirm_is_not_made() -> None:
             )
         task = await _task(owner)
         with pytest.raises(ForbiddenError) as refused:
-            await TOOLS["set_task_budget"](
-                token=p.token, org_id=owner.org, task_id=task["id"], tokens=1000
-            )
+            await _model(p, "set_task_budget", owner.org, task_id=task["id"], tokens=1000)
         assert refused.value.code == MessageCode.ECONOMICS_OWNER_ONLY
         listed = (await c.get("/confirmations", headers=p.h(owner.org))).json()
         assert listed["confirmations"] == []

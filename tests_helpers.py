@@ -25,7 +25,7 @@ from mycelium_core.mcp_scopes import SCOPE_CATALOG
 from mycelium_core.models.ai_assistant import AiAssistant, AssistantRuntime
 from mycelium_core.models.identity import Identity
 from mycelium_core.services import agent_tokens as agent_tokens_svc
-from mycelium_mcp.server import _PRINCIPAL, _PRINCIPAL_SCOPE
+from mycelium_mcp.server import _PRINCIPAL, _PRINCIPAL_SCOPE, acting_as
 
 # A fully-capable NON-DANGER assistant (every read + every write) for tests that
 # need a writable agent. Deliberately DECOUPLED from the product DEFAULT_SCOPES,
@@ -131,23 +131,66 @@ def random_ula48() -> str:
 
 @asynccontextmanager
 async def as_agent(raw: str) -> AsyncIterator[None]:
-    """Call MCP tools the way an agent token reaches them: over HTTP.
-
-    The bearer middleware (``server_http``) authenticates the agent token and
-    publishes the principal and its scope list for the duration of the
-    request; the tools then read them instead of their ``token`` argument.
-    stdio is a person's transport and refuses an agent token, so a test that
-    passes one positionally is testing a door that does not exist."""
+    """Call MCP tools the way an agent token reaches them, on either
+    transport: authenticated, with the principal and its scope list
+    published (``server.acting_as``) for the duration of the block. The
+    tools read them, never their ``token`` argument."""
     principal = await agent_tokens_svc.authenticate(raw)
     if principal is None:
         raise RuntimeError("the agent token did not authenticate")
-    reset = _PRINCIPAL.set((principal.user_id, principal.org_id, principal.token_id))
-    reset_scope = _PRINCIPAL_SCOPE.set(principal.assistant_scope)
-    try:
+    with acting_as(principal):
         yield
-    finally:
-        _PRINCIPAL_SCOPE.reset(reset_scope)
-        _PRINCIPAL.reset(reset)
+
+
+async def stdio_agent(
+    person_token: str,
+    org_id: str | uuid.UUID,
+    *,
+    scope: Sequence[str] | None = None,
+) -> str:
+    """Stand, for the rest of the calling test, for a model on stdio working
+    for the person whose session ``person_token`` is, in ``org_id``: return
+    the raw agent token the stdio process would read from
+    ``MYCELIUM_MCP_AGENT_TOKEN``, and publish what the process publishes on
+    each call (the principal and its scope) and what such a model names on
+    each write (a worker it opened, docs/adr/0115).
+
+    ``scope`` None mints a bare token, which holds every scope key, the
+    access a person's session token gave stdio until task 6568cd4d; a list
+    binds the token to an assistant granted exactly those keys.
+
+    Published with ``ContextVar.set`` in the caller's task, so it lasts until
+    the test's task ends and reaches no other test. A test with two persons
+    switches with ``as_agent``."""
+    from mycelium_core.db import tenant_session
+    from mycelium_core.models.membership import Role
+    from mycelium_core.security import decode_token
+    from mycelium_mcp.worker_arg import _WORKER
+
+    user_id = uuid.UUID(str(decode_token(person_token)["sub"]))
+    org = uuid.UUID(str(org_id))
+    async with tenant_session(str(org), str(user_id), actor_kind="human_api") as s:
+        assistant_id = None
+        if scope is not None:
+            identity = await seed_ai_assistant_identity(
+                s, org_id=org, user_id=user_id, label="stdio", scope=scope
+            )
+            assistant_id = identity.ai_assistant_id
+        minted = await agent_tokens_svc.mint(
+            s,
+            org_id=org,
+            actor_id=user_id,
+            name=f"stdio-{uuid.uuid4().hex[:8]}",
+            assistant_id=assistant_id,
+            minimum_role=Role.guest,
+        )
+    principal = await agent_tokens_svc.authenticate(minted.raw)
+    if principal is None:
+        raise RuntimeError("the agent token did not authenticate")
+    _PRINCIPAL.set((principal.user_id, principal.org_id, principal.token_id))
+    _PRINCIPAL_SCOPE.set(principal.assistant_scope)
+    _WORKER.set(await open_agent_worker(org, user_id, principal.token_id))
+    return minted.raw
 
 
 async def open_agent_worker(

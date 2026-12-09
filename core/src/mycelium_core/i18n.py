@@ -25,7 +25,8 @@ class MessageCode(enum.StrEnum):
     AUTH_MISSING_BEARER = "auth.missing_bearer"
     AUTH_TOKEN_INVALID = "auth.token_invalid"  # noqa: S105 (message code, not a secret)
     AUTH_TOKEN_NO_SUB = "auth.token_no_sub"  # noqa: S105 (message code, not a secret)
-    AUTH_STDIO_PERSON_ONLY = "auth.stdio_person_only"
+    AUTH_STDIO_AGENT_TOKEN = "auth.stdio_agent_token"  # noqa: S105 (message code, not a secret)
+    AUTH_STDIO_AGENT_TOKEN_INVALID = "auth.stdio_agent_token_invalid"  # noqa: S105 (message code, not a secret)
     AUTH_WORKSPACE_REQUIRED = "auth.workspace_required"
     AUTH_EMAIL_ALREADY_REGISTERED = "auth.email_already_registered"
     AUTH_EMAIL_NOT_VERIFIED = "auth.email_not_verified"
@@ -446,9 +447,16 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.AUTH_MISSING_BEARER: "Missing Authorization: Bearer header",
         MessageCode.AUTH_TOKEN_INVALID: "Invalid or expired token",
         MessageCode.AUTH_TOKEN_NO_SUB: "Token without subject",
-        MessageCode.AUTH_STDIO_PERSON_ONLY: (
-            "The stdio transport is for a person's session token; an agent token "
-            "connects over HTTP at /mcp"
+        MessageCode.AUTH_STDIO_AGENT_TOKEN: (
+            "The stdio MCP server authenticates with an agent token, read when it "
+            "starts from the environment variable MYCELIUM_MCP_AGENT_TOKEN; a "
+            "person's session token, or a token passed as an argument, is not "
+            "accepted. Create an agent token in the web app (Connectors, MCP) and "
+            "set it in the environment of the MCP server's command"
+        ),
+        MessageCode.AUTH_STDIO_AGENT_TOKEN_INVALID: (
+            "The agent token in MYCELIUM_MCP_AGENT_TOKEN is unknown, revoked or "
+            "expired: create a new one in the web app (Connectors, MCP)"
         ),
         MessageCode.AUTH_WORKSPACE_REQUIRED: "X-Workspace-Id header is required",
         MessageCode.AUTH_EMAIL_ALREADY_REGISTERED: "Email already registered",

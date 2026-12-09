@@ -13,14 +13,13 @@ import datetime as dt
 import json
 import re
 import uuid
-from collections.abc import AsyncIterator, Callable, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
-from mcp.server.fastmcp import FastMCP
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -70,7 +69,6 @@ from mycelium_core.models.workflow import (
     WorkflowState,
     WorkflowTransition,
 )
-from mycelium_core.security import decode_token_async
 from mycelium_core.services import advisory as advisory_svc
 from mycelium_core.services import agent_runtime as agent_runtime_svc
 from mycelium_core.services import agent_tokens as agent_tokens_svc
@@ -113,7 +111,13 @@ from mycelium_core.services.taxonomy import ClientInput
 from mycelium_core.services.time_tracking import AgentMode, ReportGroup
 from mycelium_core.timewindow import resolve_tz, split_due
 from mycelium_mcp import read_budget
-from mycelium_mcp.tool_scopes import DYNAMIC_TOOL_SCOPES, TOOL_SCOPES, required_keys
+from mycelium_mcp.tool_scopes import (
+    DYNAMIC_TOOL_SCOPES,
+    TOOL_SCOPES,
+    UNMAPPED,
+    required_keys,
+    required_scope_for_call,
+)
 from mycelium_mcp.worker_arg import Registry, current_worker
 
 #: What Mycelium is and how to behave in it. Surface-NEUTRAL on purpose: it
@@ -140,19 +144,13 @@ from mycelium_mcp.worker_arg import Registry, current_worker
 #: text says that instead. The danger of a command found in the store, that a
 #: reader runs it because it is written there, is closed on the reading side:
 #: forbidding the writing removes the useful commands and not a hostile one.
-_ABOUT = (
+_INSTRUCTIONS_BODY = (
     "You are working through Mycelium, a shared work hub that is ALSO your durable, "
     "portable memory: it persists across machines and MCP clients, so agents coordinate "
     "through it rather than through machine-local files. AT SESSION START run the "
     "'whoami' tool -- it returns your identity and granted scope, your open assigned "
     "tasks, and a recall of your durable memory lane, so you resume from Mycelium "
-    "instead of a local file. "
-)
-
-#: Taking and checking work needs a credential of the caller's own: a worker
-#: is opened by an agent token. The surfaces that carry one say this.
-_TAKE_WORK = (
-    "TAKE work, do not merely move it: open a working session "
+    "instead of a local file. TAKE work, do not merely move it: open a working session "
     "once with the 'worker_open' tool and keep the id it returns, pass it as worker_id "
     "on every call that writes (each write is recorded as that worker's), then take a task with "
     "'task_pull' (or 'task_lease_acquire' for one you were handed). Several sessions "
@@ -167,21 +165,7 @@ _TAKE_WORK = (
     "request): then you leave the close to them. The move out of the station records "
     "your check: pass report (sha, the acceptance commands with exit codes, and a cause "
     "when you send it back: spec, implementation, gate or tool) and cost, and open your "
-    "worker with model and provider. "
-)
-
-#: The stdio transport carries a person's session and no credential of its
-#: own, so it lists none of the tools that take or check work
-#: (``tool_scopes.NEEDS_OWN_CREDENTIAL``). Naming them in its instructions sent
-#: a model after tools its client did not have (task 6568cd4d).
-_TAKE_WORK_STDIO = (
-    "This transport carries a person's session and no credential of its own: it "
-    "opens no worker, takes no task and closes none, checks included. An agent that "
-    "does task work connects over HTTP at /mcp with an agent token. "
-)
-
-_SHARED = (
-    "A task comes back to a PERSON as a decision, and "
+    "worker with model and provider. A task comes back to a PERSON as a decision, and "
     "then no agent moves or takes it until a person resolves it: when its work has been "
     "sent back as many times as its workflow allows, when a check blames the "
     "specification (the move that does it carries a proposal in report), when its "
@@ -229,99 +213,83 @@ _SHARED = (
     "act runs then as theirs; read where it stands with 'confirmation_status'."
 )
 
-_INSTRUCTIONS_BODY = _ABOUT + _TAKE_WORK + _SHARED
-
 #: The registry surface (stdio / the test suite): every tool is a tool.
 _CALLING_REGISTRY = (
     " This surface lists every Mycelium tool directly, so a tool named in a description "
     "or in a result -- 'whoami', 'help', 'search_tools' -- is called by that name."
 )
 
-#: The registry's instructions reach a client only over stdio (HTTP serves the
-#: gateway), so they are stdio's.
-_INSTRUCTIONS = _ABOUT + _TAKE_WORK_STDIO + _SHARED + _CALLING_REGISTRY
+_INSTRUCTIONS = _INSTRUCTIONS_BODY + _CALLING_REGISTRY
 
 # Its write tools take ``worker_id``, accepted there once for every tool
 # (``worker_arg``, docs/adr/0115).
-mcp: FastMCP = Registry("mycelium", instructions=_INSTRUCTIONS)
+mcp: Registry = Registry("mycelium", instructions=_INSTRUCTIONS)
 
 
-# Per-request principal published by the HTTP transport's bearer
-# middleware (``server_http.py``). When set, ``_tenant`` reads
-# ``(user_id, org_id, token_id)`` from here and skips both the JWT
-# decode and the claims/positional org resolution — the bearer was
-# already validated at the HTTP boundary via
-# ``authenticate_agent_token`` (migration 0059) so the principal is
-# trustworthy. The third element is the ``agent_tokens.id`` of the
-# token used (always populated under HTTP; the bearer must be a
-# ``mycelium_at_…`` agent token). ``None`` for the stdio transport, which
-# keeps using the legacy positional-args flow with a plain JWT.
+# The authenticated caller of the current tool call, ``(user_id, org_id,
+# token_id)``, published by the transport before the tool runs: the HTTP bearer
+# middleware (``server_http``) per request, the stdio entry point (``main``)
+# per call, both through :func:`acting_as` from an agent token that
+# ``authenticate_agent_token`` (migration 0059) validated. ``_tenant`` reads
+# it and nothing else: no tool argument authenticates. ``token_id`` is None
+# only for a principal a harness injects without a token.
 _PRINCIPAL: ContextVar[tuple[uuid.UUID, uuid.UUID, uuid.UUID | None] | None] = ContextVar(
     "_PRINCIPAL", default=None
 )
 
-# The bound assistant's granted scope list, published by the HTTP bearer
-# middleware alongside ``_PRINCIPAL`` (task c19f2f63, enabler B). ``None`` for a
-# bare token and for the stdio path with a person's JWT: every scope key (see
-# ``_scope_permits``). Kept as a
-# separate ContextVar (not folded into ``_PRINCIPAL``) so the many existing
-# 3-tuple readers/setters -- tests, eval_scenarios -- are untouched, and so the
-# gateway scope gate filters ~250 tools from memory with no DB round-trip.
+# The bound assistant's granted scope list, published with ``_PRINCIPAL``
+# (task c19f2f63, enabler B). ``None`` for a bare token: every scope key (see
+# ``_scope_permits``). Kept as a separate ContextVar (not folded into
+# ``_PRINCIPAL``) so the many existing 3-tuple readers/setters -- tests,
+# eval_scenarios -- are untouched, and so the scope gate filters ~250 tools
+# from memory with no DB round-trip.
 _PRINCIPAL_SCOPE: ContextVar[list[str] | None] = ContextVar("_PRINCIPAL_SCOPE", default=None)
+
+#: The arguments every registry tool declares and no caller supplies: the
+#: transport injects the caller (``_PRINCIPAL``), so they are stripped from
+#: what a client is shown and passed empty.
+AUTH_PARAMS: tuple[str, ...] = ("token", "org_id")
+
+
+@contextmanager
+def acting_as(principal: agent_tokens_svc.AuthenticatedAgent) -> Iterator[None]:
+    """Publish an authenticated agent token as the caller of what runs inside.
+
+    The one place both transports publish a caller: HTTP per request, stdio
+    per call. Until task 6568cd4d stdio published nothing and authenticated
+    the ``token`` argument of each call instead, a person's session token the
+    model held; that token was also the web app's, so the model confirmed its
+    own proposals and did the person's acts over REST."""
+    reset = _PRINCIPAL.set((principal.user_id, principal.org_id, principal.token_id))
+    reset_scope = _PRINCIPAL_SCOPE.set(principal.assistant_scope)
+    try:
+        yield
+    finally:
+        _PRINCIPAL_SCOPE.reset(reset_scope)
+        _PRINCIPAL.reset(reset)
 
 
 @asynccontextmanager
 async def _tenant(
     token: str = "", org_id: str = ""
 ) -> AsyncIterator[tuple[AsyncSession, uuid.UUID, uuid.UUID]]:
-    """Open a tenant session for the duration of the call.
+    """Open a tenant session for the duration of the call, as the caller the
+    transport published (``_PRINCIPAL``): an agent token, tagged
+    ``actor_kind='mcp_token'`` with the token id as subject, on HTTP and on
+    stdio alike. The worker the call named (``worker_arg``) rides with it,
+    and ``tenant_session`` validates it.
 
-    Two code paths:
-    - HTTP transport: the bearer middleware in ``server_http`` populated
-      ``_PRINCIPAL`` with the authenticated ``(user_id, org_id,
-      token_id)``; the agent-token nature lets us tag the audit log
-      as ``actor_kind='mcp_token'`` with ``actor_subject_id`` = token id.
-    - stdio transport (legacy): the caller passes a session JWT (a
-      human's bearer used outside the SPA) plus ``org_id`` as
-      positional args; tagged ``actor_kind='human_stdio'``, a person's
-      credential carried out by a model (``services.caller``).
-
-    Either way the worker the call named (``worker_arg``) rides with the
-    credential, and ``tenant_session`` validates it.
-    """
+    ``token`` and ``org_id`` are the tools' legacy arguments and are not
+    read: a call with no published caller is refused, whatever it passes."""
     principal = _PRINCIPAL.get()
-    if principal is not None:
-        user_id, org, token_id = principal
-        actor_kind = "mcp_token"
-        actor_subject = str(token_id) if token_id is not None else None
-    else:
-        # Only a person's session token opens stdio. ``decode_token_async``
-        # also accepts an agent token, which here would have reached every
-        # tool with no scope gate (task f34a0292).
-        if agent_tokens_svc.is_agent_token(token):
-            raise AuthError(MessageCode.AUTH_STDIO_PERSON_ONLY)
-        claims = await decode_token_async(token)
-        sub = claims.get("sub")
-        if not isinstance(sub, str):
-            raise AuthError(MessageCode.AUTH_TOKEN_NO_SUB)
-        user_id = uuid.UUID(sub)
-        token_org = claims.get("org_id")
-        if isinstance(token_org, str) and token_org:
-            org = uuid.UUID(token_org)
-        else:
-            org = uuid.UUID(org_id)
-        # The token is the person's, the calls are a model's: an MCP client
-        # chooses every one, and nothing on this transport shows the person
-        # chose it. Opened as ``human_api`` with no subject, the session was
-        # a person to every guard, and a model decided, revoked and closed
-        # unchecked as the person (task 6568cd4d).
-        actor_kind = "human_stdio"
-        actor_subject = None
+    if principal is None:
+        raise AuthError(MessageCode.AUTH_STDIO_AGENT_TOKEN)
+    user_id, org, token_id = principal
     async with tenant_session(
         str(org),
         str(user_id),
-        actor_kind=actor_kind,
-        actor_subject_id=actor_subject,
+        actor_kind="mcp_token",
+        actor_subject_id=str(token_id) if token_id is not None else None,
         worker_id=current_worker(),
     ) as session:
         await get_role(session, org, user_id)  # raises if not a member
@@ -402,11 +370,11 @@ def _scope_permits(tool_name: str, arguments: dict[str, Any] | None = None) -> b
     enabler B). Pure/in-memory: reads the scope list published into
     ``_PRINCIPAL_SCOPE`` by the HTTP bearer middleware.
 
-    - ``_PRINCIPAL_SCOPE`` is None -> every scope key: an HTTP agent token
-      with no assistant bound (what ``mycelium auth login`` stores), or the
-      stdio transport with a person's JWT. Neither does an act reserved to a
-      person: its tool only proposes it, for the person to confirm in the app
-      (``tools_person_acts``, ``person:propose``).
+    - ``_PRINCIPAL_SCOPE`` is None -> every scope key: an agent token with
+      no assistant bound (what ``mycelium auth login`` stores), on either
+      transport. It does no act reserved to a person: its tool only proposes
+      it, for the person to confirm in the app (``tools_person_acts``,
+      ``person:propose``).
     - the tool maps to ``None`` in ``TOOL_SCOPES`` -> META (whoami/help/ping):
       always allowed so an agent can bootstrap and discover its own scope.
     - the tool is absent from both maps -> FAIL-CLOSED, denied (a drift-guard
@@ -441,6 +409,27 @@ def _scope_permits(tool_name: str, arguments: dict[str, Any] | None = None) -> b
     # normalises to a one-element set, so there is one comparison here
     # rather than a branch per value shape.
     return bool(req & set(scope))
+
+
+def scope_refusal(tool_name: str, arguments: dict[str, Any]) -> dict[str, Any] | None:
+    """The answer to a call the current caller's scope does not permit, or
+    None when it does. The one gate both transports put before a tool runs:
+    the HTTP gateway in ``execute_tool``, stdio in the call guard ``main``
+    installs. Until task 6568cd4d stdio had none (task f34a0292), and a
+    scoped assistant reached every tool there. The envelope is the same on
+    both, so a client reads one refusal."""
+    if _scope_permits(tool_name, arguments):
+        return None
+    req = required_scope_for_call(tool_name, arguments)
+    # UNMAPPED is a sentinel, not JSON: the envelope says None for it.
+    return {
+        "error": {
+            "code": MessageCode.MCP_SCOPE_DENIED.value,
+            "detail": "this assistant's scope does not permit this tool",
+            "tool": tool_name,
+            "required_scope": req if req is not UNMAPPED else None,
+        }
+    }
 
 
 @mcp.tool()
@@ -833,14 +822,9 @@ async def whoami(token: str = "", org_id: str = "") -> dict[str, Any]:
                 # turn 1 mentioned it. An efficiency that has to be asked
                 # for is an efficiency nobody gets; so is a coordination
                 # mechanism.
-                # stdio lists neither tool (``NEEDS_OWN_CREDENTIAL``): naming
-                # them there sent a model after tools it did not have.
                 "possession": (
                     "take a task before working it: the 'worker_open' tool once, then "
                     "'task_pull'. A task nobody holds reads as free to every other session"
-                    if _PRINCIPAL.get() is not None
-                    else "this transport takes no task: an agent that works a task "
-                    "connects over HTTP at /mcp with an agent token"
                 ),
                 "tools": "the 'search_tools' tool finds an MCP tool",
                 "docs": "the 'help' tool, argument 'topic', serves platform documentation",

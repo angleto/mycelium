@@ -26,6 +26,7 @@ from collections.abc import Iterator
 
 import pytest
 from _fake_embedder import FakeEmbedder
+from tests_helpers import stdio_agent
 
 from mycelium_core.db import admin_session
 from mycelium_core.embedder import set_embedder_override
@@ -63,6 +64,7 @@ async def _tenant() -> tuple[str, str]:
             org_name="Economy",
         )
     assert r.token is not None
+    await stdio_agent(r.token, r.org_id)
     return r.token, str(r.org_id)
 
 

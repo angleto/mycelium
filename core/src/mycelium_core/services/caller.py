@@ -29,11 +29,11 @@ logged row alike.
 - **mediated**: ``human_telegram`` and ``human_stdio``. The instruction, or
   the credential, is a person's, but a model turns it into the calls the
   server receives, so a call can be something the person did not ask for.
-  The stdio MCP transport is one: only a person's session token opens it,
-  and the model client holding that token chooses every call (task
-  6568cd4d, docs/adr/0066). It is not a person for the acts reserved to a
-  person until the person confirms the act through a channel the model does
-  not write (task 04d8b905).
+  It is not a person for the acts reserved to a person until the person
+  confirms the act through a channel the model does not write (task
+  04d8b905). ``human_stdio`` is the stdio MCP transport as it was until task
+  6568cd4d, a model holding the person's session token; stdio now calls with
+  an agent token (``mcp_token``), and the kind stays for the rows it wrote.
 - **system**: ``system``, the worker and the scheduler acting on their own;
   and ``human_direct``, which is not a person despite its name. It is the
   default kind of ``tenant_session``, so it is what internal code gets when

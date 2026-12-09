@@ -32,12 +32,14 @@ from __future__ import annotations
 import functools
 import inspect
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Sequence
+from contextlib import AbstractAsyncContextManager
 from contextvars import ContextVar
 from typing import Annotated, Any, cast
 
 from mcp.server.fastmcp import FastMCP
-from mcp.types import AnyFunction, Icon, ToolAnnotations
+from mcp.types import AnyFunction, ContentBlock, Icon, ToolAnnotations
+from mcp.types import Tool as MCPTool
 from pydantic import Field
 
 from mycelium_core.errors import NotFoundError
@@ -129,25 +131,34 @@ def with_worker(fn: Callable[..., Any]) -> Callable[..., Any]:
             return None  # the call itself is malformed, and ``fn`` says so
         return _parse(bound.arguments.get(WORKER_ARG))
 
+    # A call that names no worker leaves the one already in force: none, for a
+    # call a transport dispatches (each runs in a context of its own), or the
+    # worker of the call it runs inside, so one call is one worker however its
+    # work is split. A session whose every call names the same worker is how
+    # the test suite stands for an agent on stdio (``tests_helpers``).
     if inspect.iscoroutinefunction(fn):
 
         @functools.wraps(fn)
         async def wrapped(*args: Any, **kwargs: Any) -> Any:
-            reset = _WORKER.set(named(args, kwargs))
+            worker = named(args, kwargs)
+            reset = _WORKER.set(worker) if worker is not None else None
             try:
                 return await fn(*args, **kwargs)
             finally:
-                _WORKER.reset(reset)
+                if reset is not None:
+                    _WORKER.reset(reset)
 
     else:
 
         @functools.wraps(fn)
         def wrapped(*args: Any, **kwargs: Any) -> Any:
-            reset = _WORKER.set(named(args, kwargs))
+            worker = named(args, kwargs)
+            reset = _WORKER.set(worker) if worker is not None else None
             try:
                 return fn(*args, **kwargs)
             finally:
-                _WORKER.reset(reset)
+                if reset is not None:
+                    _WORKER.reset(reset)
 
     # What FastMCP builds the input schema from, and what a caller binds to.
     cast(Any, wrapped).__signature__ = new_sig
@@ -157,13 +168,76 @@ def with_worker(fn: Callable[..., Any]) -> Callable[..., Any]:
     return wrapped
 
 
+#: What a transport that serves the registry directly puts around each call:
+#: it publishes the caller and yields the refusal to answer instead of running
+#: the tool, or None. ``arguments`` are the call's as the client sent them.
+CallGuard = Callable[[str, dict[str, Any]], AbstractAsyncContextManager[dict[str, Any] | None]]
+
+#: Which of the named tools that transport's caller may see listed.
+ListGuard = Callable[[list[str]], Awaitable[set[str]]]
+
+
 class Registry(FastMCP):
     """The tool registry, whose write tools take ``worker_id``.
 
     Extends the public ``tool`` decorator rather than editing tools after
     registration: the argument has to be in the signature FastMCP builds the
     input schema from, and the function a Python caller gets back is the
-    one the transport calls."""
+    one the transport calls.
+
+    A transport that serves this registry itself (stdio, ``main``) installs
+    guards with :meth:`serve_guarded`: every call then runs inside ``guard``,
+    ``tools/list`` shows only what ``listing`` lets the caller see, and the
+    ``hidden`` arguments, which the transport injects, are left out of the
+    schemas and passed empty. A registry with no guard is
+    the test suite's and the gateway's, whose callers publish the caller
+    themselves."""
+
+    _guard: CallGuard | None = None
+    _listing: ListGuard | None = None
+    _hidden: tuple[str, ...] = ()
+
+    def serve_guarded(
+        self, guard: CallGuard, *, listing: ListGuard, hidden: tuple[str, ...]
+    ) -> None:
+        self._guard = guard
+        self._listing = listing
+        self._hidden = hidden
+
+    async def list_tools(self) -> list[MCPTool]:
+        tools = await super().list_tools()
+        if self._listing is None:
+            return tools
+        visible = await self._listing([t.name for t in tools])
+        # A new schema per tool: FastMCP hands out the registered tool's own
+        # dict, which ``call_tool`` reads to know what to inject.
+        return [
+            t.model_copy(update={"inputSchema": self._without_hidden(t.inputSchema)})
+            for t in tools
+            if t.name in visible
+        ]
+
+    def _without_hidden(self, schema: dict[str, Any]) -> dict[str, Any]:
+        out = dict(schema)
+        out["properties"] = {
+            k: v for k, v in schema.get("properties", {}).items() if k not in self._hidden
+        }
+        if "required" in schema:
+            out["required"] = [r for r in schema["required"] if r not in self._hidden]
+        return out
+
+    async def call_tool(
+        self, name: str, arguments: dict[str, Any]
+    ) -> Sequence[ContentBlock] | dict[str, Any]:
+        if self._guard is None:
+            return await super().call_tool(name, arguments)
+        async with self._guard(name, arguments) as refusal:
+            if refusal is not None:
+                return refusal
+            tool = self._tool_manager.get_tool(name)
+            declared = (tool.parameters or {}).get("properties", {}) if tool else {}
+            injected = {p: "" for p in self._hidden if p in declared}
+            return await super().call_tool(name, {**arguments, **injected})
 
     def tool(
         self,
@@ -193,4 +267,13 @@ class Registry(FastMCP):
         return decorator
 
 
-__all__ = ["WORKER_ARG", "WORKER_DOC", "Registry", "current_worker", "with_worker", "writes"]
+__all__ = [
+    "WORKER_ARG",
+    "WORKER_DOC",
+    "CallGuard",
+    "ListGuard",
+    "Registry",
+    "current_worker",
+    "with_worker",
+    "writes",
+]
