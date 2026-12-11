@@ -624,12 +624,49 @@ async def tenant_session(
                 await session.rollback()
             else:
                 await session.commit()
+        except ForbiddenError as exc:
+            await session.rollback()
+            worded = await _worded_for_client(session, exc, actor_subject_id)
+            if worded is not None:
+                raise worded from exc
+            raise
         except BaseException:
             await session.rollback()
             raise
         seen = session.info.pop(WORKERS_SEEN, None)
         if seen:
             await _stamp_seen(conn, seen)
+
+
+async def _worded_for_client(
+    session: AsyncSession, exc: ForbiddenError, actor_subject_id: str | None
+) -> ForbiddenError | None:
+    """The refusal of a write with no worker, worded for the browser
+    extension when its credential met it; None to leave ``exc`` as it is.
+
+    An extension older than 2.6.5 opens no worker, and shows the server's
+    sentence as it comes (measured on the extension at 272363da: the panel
+    puts the ``detail`` of a 403 in its alert). The code's own sentence
+    tells an agent to open a worker, which a person in the panel cannot do;
+    this one tells them to update. Same code, so whatever branches on it
+    still does.
+
+    Asked after the rollback, on the refusal's path only: what the
+    credential is costs nothing to the writes that pass. The transaction
+    the question opens is rolled back with the session."""
+    if exc.code is not MessageCode.TASK_WRITE_NEEDS_WORKER or not actor_subject_id:
+        return None
+    try:
+        subject = uuid.UUID(actor_subject_id)
+    except ValueError:
+        return None
+    is_extension = (
+        await session.execute(text("SELECT credential_is_browser_extension(:s)"), {"s": subject})
+    ).scalar()
+    await session.rollback()
+    if not is_extension:
+        return None
+    return ForbiddenError.worded(exc.code, MessageCode.TASK_WRITE_NEEDS_WORKER_EXTENSION)
 
 
 # The models with no credential of their own whose host is the server: it

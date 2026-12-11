@@ -291,6 +291,9 @@ class MessageCode(enum.StrEnum):
     LEASE_SELF_VERIFICATION = "task.lease.self_verification"
     LEASE_REQUIRED = "task.lease.required"
     TASK_WRITE_NEEDS_WORKER = "task.write.needs_worker"
+    # Not a code: the wording of ``task.write.needs_worker`` for the browser
+    # extension (``DomainError.worded``).
+    TASK_WRITE_NEEDS_WORKER_EXTENSION = "task.write.needs_worker.extension"
     TASK_CLOSE_REQUIRES_CHECK = "task.close_requires_check"
     TASK_CLOSE_VERIFIER_IS_PERSON = "task.close_verifier_is_person"
     TASK_CLOSE_NEEDS_PERSON = "task.close_needs_person"
@@ -1004,6 +1007,10 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             'set by eval "$(mycelium worker open)"). Several sessions share your credential, '
             "and a write with no worker cannot be told apart from theirs"
         ),
+        MessageCode.TASK_WRITE_NEEDS_WORKER_EXTENSION: (
+            "This version of the browser extension can no longer create or edit tasks: "
+            "update the Mycelium extension, then try again. Nothing was saved"
+        ),
         MessageCode.LEASE_QUEUE_EMPTY: ("No unheld task matches in that state"),
         MessageCode.LEASE_SELF_VERIFICATION: (
             "This worker is an author of the work of this round on this task: it held "
@@ -1522,6 +1529,10 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "Questo è un workspace personale, e una credenziale che raggiunge tutti i "
             "workspace dell'account non lo raggiunge. Collega una credenziale creata in "
             "questo workspace"
+        ),
+        MessageCode.TASK_WRITE_NEEDS_WORKER_EXTENSION: (
+            "Questa versione dell'estensione del browser non può più creare né modificare "
+            "task: aggiorna l'estensione Mycelium e riprova. Non è stato salvato nulla"
         ),
         MessageCode.AGENT_ACCOUNT_BINDING_PERSONAL: (
             "Da un workspace personale non si può creare una credenziale che raggiunge "

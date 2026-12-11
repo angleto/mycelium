@@ -8,18 +8,35 @@ to HTTP 409 (optimistic concurrency, docs/adr/0002).
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Self
 
 from mycelium_core.i18n import DEFAULT_LOCALE, MessageCode, render
 
 
 class DomainError(Exception):
-    """Base of all domain errors. Holds a machine code + params."""
+    """Base of all domain errors. Holds a machine code + params.
+
+    ``wording`` is the catalogue entry the sentence for a person is rendered
+    from: the code's own, unless the error was built with :meth:`worded`."""
 
     def __init__(self, code: MessageCode, /, **params: Any) -> None:
         self.code = code
+        self.wording = code
         self.params = params
         super().__init__(render(code, DEFAULT_LOCALE, **params))
+
+    @classmethod
+    def worded(cls, code: MessageCode, wording: MessageCode, /, **params: Any) -> Self:
+        """The same refusal, worded for the client that met it. The code
+        stays what a caller branches on; only the sentence changes. Used
+        for a write with no worker from the browser extension
+        (``task.write.needs_worker``): an extension too old to open a worker
+        shows the server's sentence as it comes, and the code's own sentence
+        tells an agent how to open one, which nobody in the panel can do."""
+        error = cls(code, **params)
+        error.wording = wording
+        error.args = (render(wording, DEFAULT_LOCALE, **params),)
+        return error
 
 
 class NotFoundError(DomainError):

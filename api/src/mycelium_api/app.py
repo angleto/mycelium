@@ -135,7 +135,7 @@ def _error_body(request: Request, exc: DomainError) -> dict[str, Any]:
     version, a limit), never a schema name, a path or a stack."""
     body: dict[str, Any] = {
         "code": exc.code.value,
-        "detail": render(exc.code, _locale(request), **exc.params),
+        "detail": render(exc.wording, _locale(request), **exc.params),
         "correlation_id": correlation.current(request),
     }
     params = jsonable_params(exc.params)

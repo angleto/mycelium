@@ -28,6 +28,7 @@ from sqlalchemy import select
 from mycelium_api.main import app
 from mycelium_cli.http import WORKER_HEADER, Client
 from mycelium_core.db import tenant_session
+from mycelium_core.i18n import MessageCode, render
 from mycelium_core.models.entity_revision import EntityRevision
 
 
@@ -294,3 +295,48 @@ async def test_the_browser_extension_writes_as_the_worker_it_opened() -> None:
         assert refused.status_code == 404 and refused.json()["code"] == "worker.not_found"
         titles = [t["title"] for t in (await c.get("/tasks", headers=panel_b)).json()]
         assert "after close" not in titles
+
+
+async def test_an_old_browser_extension_is_told_to_update() -> None:
+    """An extension older than 2.6.5 opens no worker, and puts the server's
+    ``detail`` of a 403 in its alert as it comes (measured on the extension
+    at 272363da). Its refusal keeps the code a client branches on and says,
+    in the panel's language, to update the extension; an agent token that is
+    not the extension's is still told how to open a worker."""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        person = await _owner(c)
+        opened = (await c.post("/auth/device/authorize", json={"client": "extension"})).json()
+        approved = await c.post(
+            "/auth/device/approve", headers=person, json={"user_code": opened["user_code"]}
+        )
+        assert approved.status_code == 204, approved.text
+        secret = (
+            await c.post("/auth/device/token", json={"device_code": opened["device_code"]})
+        ).json()["secret"]
+        old_panel = {
+            "Authorization": f"Bearer {secret}",
+            "X-Workspace-Id": person["X-Workspace-Id"],
+        }
+        agent = await _agent(c, person)
+        answers: dict[tuple[str, str], dict[str, Any]] = {}
+        for who, headers in (("extension", old_panel), ("agent", agent)):
+            for language in ("en", "it"):
+                r = await c.post(
+                    "/tasks",
+                    headers=_h(headers, **{"Accept-Language": language}),
+                    json={"title": "from a page"},
+                )
+                assert r.status_code == 403, r.text
+                answers[(who, language)] = r.json()
+        titles = [t["title"] for t in (await c.get("/tasks", headers=person)).json()]
+    assert "from a page" not in titles
+    for (who, language), body in answers.items():
+        assert body["code"] == "task.write.needs_worker", (who, language, body)
+        wording = (
+            MessageCode.TASK_WRITE_NEEDS_WORKER_EXTENSION
+            if who == "extension"
+            else MessageCode.TASK_WRITE_NEEDS_WORKER
+        )
+        assert body["detail"] == render(wording, language), (who, language, body)
+    assert "update" in answers[("extension", "en")]["detail"]
+    assert "aggiorna" in answers[("extension", "it")]["detail"]

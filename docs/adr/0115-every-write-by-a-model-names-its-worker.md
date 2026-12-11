@@ -120,8 +120,13 @@ a shell carried none.
 - An agent writing on a task must open a worker first and pass it. Agents
   that already followed ADR-0063 have one; the CLI sends it once
   `eval "$(mycelium worker open)"` has run, the browser extension once it
-  has opened its own (2.6.5; the extension of 2.6.4 and earlier is refused
-  on every capture and edit of a task). A legacy integration writing tasks
+  has opened its own (2.6.5). The extension of 2.6.4 and earlier is
+  refused on every capture and edit of a task until it is updated, a break
+  the person accepted on 2026-12-11 rather than exempt its credential. It
+  shows the server's sentence as it comes, so its refusal keeps the code
+  and is worded for it: update the extension (migration 0082,
+  `credential_is_browser_extension`, asked only on the refusal's path). A
+  legacy integration writing tasks
   with an agent token and no worker is refused until it opens one, or until
   the setting is turned off, which is the rollback.
 - The registry's write tools publish one more argument: 33,000 bytes over
