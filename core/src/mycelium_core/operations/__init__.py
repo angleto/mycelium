@@ -230,7 +230,10 @@ class Target:
 
     ``table`` is the table the argument's ids live in, or, when the argument
     ``by`` picks the kind of object, the table for each value of ``by``. An
-    argument may hold one id, a list of ids, or nothing (an optional one)."""
+    argument may hold one id, a list of ids, or nothing (an optional one).
+    ``field`` is an argument, or a path into one (``states.id``, the ``id`` of
+    each item of ``states``, as :func:`object_paths` spells it); ``by``
+    applies to an argument only."""
 
     table: str | Mapping[str, str]
     field: str
@@ -239,12 +242,37 @@ class Target:
 
 def _names_an_object(annotation: Any) -> bool:
     """Whether an argument's type holds an object's id: ``uuid.UUID``, alone,
-    optional or in a list. An act reserved to a person declares every such
-    argument a target, so the page names the object by its title and the
-    confirmation compares its state."""
+    optional or in a list."""
     if annotation is uuid.UUID:
         return True
     return any(_names_an_object(a) for a in get_args(annotation))
+
+
+def _models_in(annotation: Any) -> list[type[BaseModel]]:
+    """The models an argument's type holds: alone, optional or in a list."""
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        return [annotation]
+    return [m for a in get_args(annotation) for m in _models_in(a)]
+
+
+def object_paths(model: type[BaseModel], prefix: str = "") -> list[str]:
+    """Every place in ``model``'s arguments that holds an object's id, as a
+    path: ``task_id``, or ``states.id`` for the ``id`` of each item of
+    ``states``. An act reserved to a person declares every such place a
+    target, so the page names the object by its title and the confirmation
+    compares its state.
+
+    The check looked at the arguments themselves until the second
+    verification of task 6568cd4d: ``workflows.update`` took its states'
+    ids inside ``states`` and showed each as a bare uuid, and a swap of two
+    states' names was not readable."""
+    out: list[str] = []
+    for name, fi in model.model_fields.items():
+        if _names_an_object(fi.annotation):
+            out.append(prefix + name)
+        for inner in _models_in(fi.annotation):
+            out.extend(object_paths(inner, f"{prefix}{name}."))
+    return out
 
 
 def _check_access(op_id: str, access: Access) -> None:
@@ -305,16 +333,18 @@ def operation(
             raise ValueError(
                 f"operation {op_id}: admit is asked of a person's act proposed over MCP"
             )
+        paths = object_paths(params)
         for t in targets or ():
-            if t.field not in params.model_fields or (t.by and t.by not in params.model_fields):
+            known = t.field in params.model_fields or t.field in paths
+            if not known or (t.by and (t.by not in params.model_fields or "." in t.field)):
                 raise ValueError(f"operation {op_id}: target {t.field!r} is not an argument")
+            if t.field.count(".") > 1:
+                # The page shows an id inside an argument's items by its
+                # title one level down only (``person_confirmations._render``).
+                raise ValueError(f"operation {op_id}: target {t.field!r} is nested too deep")
         if proposable:
             declared = {t.field for t in targets or ()}
-            unnamed = sorted(
-                name
-                for name, fi in params.model_fields.items()
-                if name not in declared and _names_an_object(fi.annotation)
-            )
+            unnamed = sorted(p for p in paths if p not in declared)
             if unnamed:
                 raise ValueError(
                     f"operation {op_id}: the ids {unnamed} name objects the act reaches and "

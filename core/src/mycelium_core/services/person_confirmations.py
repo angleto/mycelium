@@ -55,6 +55,7 @@ _LABELS: dict[str, str] = {
     "tasks": "t.title",
     "notes": "t.title",
     "workflow_defs": "t.name",
+    "workflow_states": "t.name",
     "tags": "t.name",
     "comments": "coalesce(t.proposed_text, t.body)",
     "time_entries": (
@@ -82,10 +83,19 @@ def digest(params: dict[str, Any]) -> str:
     return hashlib.sha256(canonical(params).encode()).hexdigest()
 
 
-def _ids(raw: Any) -> list[str]:
-    if raw is None:
-        return []
-    return sorted(str(x) for x in (raw if isinstance(raw, list) else [raw]))
+def _ids(params: dict[str, Any], field: str) -> list[str]:
+    """The ids at ``field`` in ``params``: an argument, or a path into one
+    (``states.id``), through lists; an id not given is none."""
+    values: list[Any] = [params]
+    for key in field.split("."):
+        values = [
+            v.get(key)
+            for item in values
+            for v in (item if isinstance(item, list) else [item])
+            if isinstance(v, dict)
+        ]
+    flat = [x for v in values for x in (v if isinstance(v, list) else [v])]
+    return sorted({str(x) for x in flat if x is not None})
 
 
 def _table(target: ops.Target, params: dict[str, Any]) -> str:
@@ -106,7 +116,7 @@ async def state(
     object that is gone, or not visible to this session, has state None."""
     out: list[dict[str, Any]] = []
     for target in op.targets:
-        ids = _ids(params.get(target.field))
+        ids = _ids(params, target.field)
         if not ids:
             continue
         table = _table(target, params)
@@ -405,7 +415,12 @@ def _humanize(name: str) -> str:
     return words[:1].upper() + words[1:]
 
 
-def _render(value: Any) -> str | None:
+def _render(value: Any, names: dict[str, dict[str, str | None]] | None = None) -> str | None:
+    """``value`` as the person reads it. ``names`` holds, per key of an item,
+    the title of each object an id there names (``states.id`` gives the
+    ``id`` of each state its name): such an id is shown by its title, or by
+    its first eight hex digits when the object is gone, never whole."""
+    names = names or {}
     if value is None:
         return None
     if isinstance(value, bool):
@@ -418,11 +433,20 @@ def _render(value: Any) -> str | None:
     if isinstance(value, list):
         if value and all(isinstance(v, dict) for v in value):
             return "; ".join(
-                ", ".join(f"{k}: {_render(v)}" for k, v in item.items() if v is not None)
+                ", ".join(
+                    f"{k}: {_object(v, names[k]) if k in names else _render(v)}"
+                    for k, v in item.items()
+                    if v is not None
+                )
                 for item in value
             )
         return ", ".join(str(_render(v)) for v in value)
     return str(value)
+
+
+def _object(value: Any, titles: dict[str, str | None]) -> str:
+    title = titles.get(str(value))
+    return title if title is not None else str(value)[:8]
 
 
 async def _labels(session: AsyncSession, table: str, ids: list[str]) -> dict[str, str | None]:
@@ -448,12 +472,21 @@ async def describe(session: AsyncSession, row: PersonConfirmation) -> list[Field
     title or name."""
     op = ops.get(row.operation)
     by_field = {t.field: t for t in op.targets}
+    # The objects named inside an argument's items (``states.id``), by the
+    # argument and then by the key in each item.
+    inner: dict[str, dict[str, dict[str, str | None]]] = {}
+    for t in op.targets:
+        if "." in t.field:
+            outer, _, key = t.field.partition(".")
+            ids = _ids(row.params, t.field)
+            labels = await _labels(session, _table(t, row.params), ids) if ids else {}
+            inner.setdefault(outer, {})[key] = labels
     out: list[Field] = []
     for name, fi in op.params.model_fields.items():
         value = row.params.get(name)
         target = by_field.get(name)
         if target is not None:
-            ids = _ids(value)
+            ids = _ids(row.params, name)
             labels = await _labels(session, _table(target, row.params), ids) if ids else {}
             out.append(
                 Field(
@@ -474,7 +507,7 @@ async def describe(session: AsyncSession, row: PersonConfirmation) -> list[Field
             Field(
                 name=name,
                 label=fi.description or _humanize(name),
-                value=_render(value),
+                value=_render(value, inner.get(name)),
                 objects=[],
             )
         )

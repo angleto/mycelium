@@ -50,6 +50,16 @@ the test named:
 * the stdio registry given the HTTP instructions again:
   ``test_the_stdio_instructions_name_only_tools_stdio_lists``.
 
+The second verification (``test_person_confirmations_verify_r2``) found that
+an id inside an argument's items escaped the registry's check; each mutant
+was run against that file and this one on 2026-12-11 and reverted:
+
+* ``describe`` not naming the objects inside ``states``:
+  ``test_a_workflows_states_are_named_and_compared_one_by_one`` and the
+  verification's ``test_a_workflows_states_are_shown_by_name_not_bare_id``;
+* ``state`` skipping a target inside an argument's items: the first, on the
+  409.
+
 ``test_a_model_on_stdio_does_not_confirm_its_own_proposal`` passes and
 proves nothing: its 403 is ``economics.owner_only`` (no owner role header),
 not a refusal of the model. With the owner header the same confirmation
@@ -296,6 +306,63 @@ async def test_a_workflow_with_nothing_to_touch_is_proposed_and_created() -> Non
         assert r.status_code == 200, r.text
         names = {w["name"] for w in (await c.get("/workflows", headers=p.h())).json()}
         assert "proposed" in names
+
+
+async def test_a_workflows_states_are_named_and_compared_one_by_one() -> None:
+    """``workflows.update`` names each existing state by id inside
+    ``states`` (``Target("workflow_states", "states.id")``): the person reads
+    the state's name, not its id, and a change to that state after the
+    proposal refuses the confirmation (second verification of 6568cd4d: the
+    page showed a bare uuid, and a state was not compared at all)."""
+    async with _client() as c:
+        p = await _signup(c)
+        r = await c.post(
+            "/workflows",
+            headers=p.h(role="owner"),
+            json={
+                "name": "w",
+                "states": [
+                    {"name": "first", "ord": 0, "is_initial": True},
+                    {"name": "last", "ord": 1, "is_terminal": True},
+                ],
+                "transitions": [{"from_state": "first", "to_state": "last"}],
+            },
+        )
+        assert r.status_code == 200, r.text
+        wf = r.json()
+        states = (await c.get(f"/workflows/{wf['id']}/states", headers=p.h())).json()
+        ids = {s["name"]: s["id"] for s in states}
+        prop = await _model(
+            p,
+            "update_workflow",
+            p.org,
+            workflow_id=wf["id"],
+            name="w",
+            # The two states swap names: readable only if the page names
+            # each state by what it is now.
+            states=[
+                {"id": ids["first"], "name": "last", "ord": 0, "is_initial": True},
+                {"id": ids["last"], "name": "first", "ord": 1, "is_terminal": True},
+            ],
+            transitions=[("last", "first")],
+        )
+        shown = (await _show(p, prop["confirmation_id"])).json()
+        value = next(f["value"] for f in shown["fields"] if f["name"] == "states")
+        assert ids["first"] not in value and ids["last"] not in value, value
+        items = value.split("; ")
+        assert any("id: first," in i and "name: last" in i for i in items), value
+        assert any("id: last," in i and "name: first" in i for i in items), value
+        # A change to the state alone, past the triggers, as another
+        # writer's would land: its version moves, its workflow's does not.
+        _as_superuser(
+            "UPDATE workflow_states SET description = 'changed', version = version + 1 "
+            "WHERE id = :i",
+            {"i": uuid.UUID(ids["last"])},
+        )
+        r = await _confirm(p, prop["confirmation_id"], shown["params_digest"])
+        assert r.status_code == 409, r.text
+        assert r.json()["code"] == MessageCode.CONFIRMATION_TARGET_CHANGED
+        assert r.json()["params"]["table"] == "workflow_states", r.json()
 
 
 # ----- who may confirm -------------------------------------------------------

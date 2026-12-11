@@ -265,7 +265,8 @@ is the amendment as it stands.
   0077) and answers `pending` with a link. The person reads the act on that
   page, every argument the act runs with named in words (an argument is left
   out only when it is not given, never because it is false, zero or empty,
-  and empty text is shown quoted, `""`) and every object by its title, with who proposed it, and confirms it in
+  and empty text is shown quoted, `""`) and every object by its title, an
+  object named inside an argument's items too, with who proposed it, and confirms it in
   their own session; the operation runs then, as the person's act, and the
   row and the activity log keep the proposer. A proposal is bound to the
   person whose credential made it and to its workspace, carries the digest
@@ -285,7 +286,8 @@ is the amendment as it stands.
 - Every operation declared `HUMAN_ONLY` is such a proposal on MCP unless it
   is declared `only="rest"`, and it names the objects it touches
   (`operations.Target`). The registry refuses at import an act whose
-  arguments name an object (a `uuid`, optional or in a list) that is not a
+  arguments name an object (a `uuid`, optional, in a list, or in a model an
+  argument holds, as `states.id` in `workflows.update`) that is not a
   target, so no object reaches the page as a bare id or escapes the state
   comparison. Proposing costs the scope `person:propose`, which no other key
   implies: an assistant granted `tasks:write` does not reach it. The acts so
@@ -339,9 +341,10 @@ is the amendment as it stands.
   person's files is what does (ADR-0112).
 - The state of an object is its `version` where its table keeps one, else a
   hash of the whole row. A change to a row that the act does not read still
-  refuses the confirmation: the person proposes again. The objects an act
-  reaches through another (a workflow's states through the workflow) are
-  not compared one by one.
+  refuses the confirmation: the person proposes again. An object the act
+  names by id is compared, inside an argument's items too (a workflow's
+  states, `states.id`); one it reaches only through another without naming
+  it (a workflow's transitions) is not compared one by one.
 - Whoever holds the API's own database credential can open a session that
   claims to be a person's: the database trusts the session settings of its
   application role. No process a model's client starts holds it

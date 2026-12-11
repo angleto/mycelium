@@ -135,7 +135,7 @@ class WorkflowRefOut(BaseModel):
     access=HUMAN_ONLY,
     params=WorkflowUpdateIn,
     result=WorkflowRefOut,
-    targets=(Target("workflow_defs", "workflow_id"),),
+    targets=(Target("workflow_defs", "workflow_id"), Target("workflow_states", "states.id")),
 )
 async def update_workflow(ctx: OpCtx, p: WorkflowUpdateIn) -> WorkflowRefOut:
     """Rename a workflow, reconcile its states by id and replace its
