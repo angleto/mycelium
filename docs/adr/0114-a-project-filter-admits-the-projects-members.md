@@ -8,7 +8,9 @@ before it are realigned once (decision 5), blobs derived from a task follow it
 (decision 6), and a blob no source can place stops the migration (decision 7);
 the filter's cost is measured. Amended 2026-12-11 by the correction of the
 same task after the second verification: the rule of decision 3 holds for an
-UPDATE of any column of `memory_blob_tags`, not only of the tag. Amends
+UPDATE of any column of `memory_blob_tags`, not only of the tag. Amended
+2026-12-12 after the third verification: the checks read under the row's own
+workspace, not under the one the caller's session names at commit. Amends
 [ADR-0050](0050-structural-tag-cardinality.md) (a blob's perimeter) and
 [ADR-0056](0056-index-scope-opt-out-from-automatic-indexing.md) (task blobs at
 the NULL perimeter). Relates to: [ADR-0101](0101-personal-data-lives-in-a-personal-workspace.md)
@@ -107,6 +109,17 @@ not enough:
      `memory_blobs` only `project_id` is listened to: its `id` and `org_id`
      are the key `memory_blob_tags` refers to, which refuses changing them
      while a tag points at the blob.
+   - Every function behind these triggers reads under the row's own
+     workspace: it sets `app.current_org` to the row's `org_id` for its own
+     reads, and its `SET app.current_org` clause gives the caller its value
+     back on exit. The setting is the caller's to choose, and the deferred
+     checks run at COMMIT: the third verification
+     (`core/tests/test_verify_ba568e20_r3_attacks.py`) pointed it at another
+     workspace, or cleared it, between the write and the commit, the checks
+     saw no blob under the tenant policy and passed, and a blob committed
+     with scalar P and tag Q. The row's `org_id` is trustworthy: the policy's
+     `WITH CHECK` bound it to the statement's workspace when the row was
+     written.
 
    No trigger on `memory_blob_tags` takes a column list. The first version
    of 0081 listened to `UPDATE OF tag_id`, and the second verification
@@ -257,6 +270,16 @@ not enough:
   would become part of the rule. Deferred to commit, the end state is judged.
 - **Resolve a blob in two projects by its oldest tag, or drop both.** See
   decision 7.
+- **`SECURITY DEFINER` on the check functions, to read past the tenant
+  policies.** In production the owner role is neither superuser nor
+  `BYPASSRLS` and the tables are `FORCE` (ADR-0015, amendment of
+  2026-08-22): a definer called by the app role stays bound to the tenant
+  policies, which read the caller's setting, so it stays blind. Measured on
+  2026-12-11 with the two deferred functions made `SECURITY DEFINER` and
+  owned by a `NOSUPERUSER NOBYPASSRLS` role: the three attacks of the third
+  verification still committed a blob in two projects. In the test database
+  the owner is a superuser, so this change would have passed the tests and
+  failed open in production.
 
 ## Limits
 
@@ -276,6 +299,10 @@ not enough:
   cannot set it (`NOSUPERUSER`, `deploy/local/bootstrap_roles.sql`); a
   superuser can, the owner role included where it is one, as in the test
   database.
+- The checks read under the row's workspace and nothing else. A blob and its
+  tags always share one (`memory_blob_tags` refers to the blob by
+  `(blob_id, org_id)`), so no check needs to see across workspaces; if one
+  ever did, pinning one workspace would not be enough.
 - The array of decision 1 holds every tagged member of the project, so the
   tag clause costs in proportion to the project's tasks and email, not to the
   workspace. Not measured beyond 2 000 tagged members per project.

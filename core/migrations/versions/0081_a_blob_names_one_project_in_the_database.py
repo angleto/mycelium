@@ -57,6 +57,8 @@ The upgrade runs in this order, in one transaction:
      other. SQLSTATE MW006, which ``db._refusal_from_trigger`` turns into
      ``memory.project_tag_mismatch`` (422). Deferred, because the sync
      functions move a blob's scalar and its tags in two statements.
+     Every trigger function reads under the row's own org, never the one
+     the caller's session names at commit (comment above ``_SET_KIND``).
 
    The triggers on ``memory_blob_tags`` take no column list. The first
    version of this revision listened to ``UPDATE OF tag_id`` only, and an
@@ -285,13 +287,34 @@ def realign(bind: sa.Connection) -> dict[str, int]:
     return changed
 
 
+# The three functions read memory_blobs and memory_blob_tags as the role that
+# fired them, under the tenant policies, which key on app.current_org. That
+# setting belongs to the caller: the deferred checks run at COMMIT, after the
+# caller may have pointed it at another org or cleared it, and then the blob
+# is invisible and the check passes (verification of task ba568e20, round 3:
+# scalar P and tag Q committed). So each function pins the org to the row's
+# own org_id, which the WITH CHECK of the policy bound to the statement's org
+# when the row was written. The function's ``SET app.current_org`` clause
+# makes PostgreSQL restore the caller's value on exit, so the
+# ``set_config(..., true)`` inside never leaks into the caller's transaction.
+#
+# Rejected: SECURITY DEFINER. In production the owner is neither superuser
+# nor BYPASSRLS and the tables are FORCE (docs/adr/0015, amendment of
+# 2026-08-22): a definer called by the app stays bound to the tenant
+# policies and to the caller's setting, and stays blind. Measured on
+# 2026-12-11 with the two deferred functions made SECURITY DEFINER and owned
+# by a NOSUPERUSER NOBYPASSRLS role: the three round-3 attacks still commit
+# a blob in two projects. In dev and CI the owner is a superuser, so that
+# fix would have passed the tests and failed open in production.
 _SET_KIND = """
 CREATE FUNCTION memory_blob_tags_set_kind() RETURNS trigger
-LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
+LANGUAGE plpgsql SET search_path = public, pg_temp SET app.current_org = '' AS $fn$
 DECLARE
     kind tag_kind;
     other uuid;
 BEGIN
+    -- The row's org, never the caller's (comment above _SET_KIND).
+    PERFORM set_config('app.current_org', NEW.org_id::text, true);
     SELECT t.kind INTO kind
       FROM tags t WHERE t.id = NEW.tag_id AND t.org_id = NEW.org_id;
     IF kind IS NULL THEN
@@ -330,10 +353,13 @@ $fn$
 # another perimeter, and the check would pass by not seeing it.
 _TAG_AGREES = """
 CREATE FUNCTION memory_blob_tags_agree_with_scalar() RETURNS trigger
-LANGUAGE plpgsql SET search_path = public, pg_temp SET app.current_project = '' AS $fn$
+LANGUAGE plpgsql SET search_path = public, pg_temp SET app.current_project = ''
+SET app.current_org = '' AS $fn$
 DECLARE
     scalar uuid;
 BEGIN
+    -- The row's org, never the caller's (comment above _SET_KIND).
+    PERFORM set_config('app.current_org', NEW.org_id::text, true);
     IF NEW.tag_kind <> 'project' THEN
         RETURN NULL;
     END IF;
@@ -357,11 +383,14 @@ $fn$
 
 _SCALAR_AGREES = """
 CREATE FUNCTION memory_blobs_scalar_agrees_with_tags() RETURNS trigger
-LANGUAGE plpgsql SET search_path = public, pg_temp SET app.current_project = '' AS $fn$
+LANGUAGE plpgsql SET search_path = public, pg_temp SET app.current_project = ''
+SET app.current_org = '' AS $fn$
 DECLARE
     scalar uuid;
     others text;
 BEGIN
+    -- The row's org, never the caller's (comment above _SET_KIND).
+    PERFORM set_config('app.current_org', NEW.org_id::text, true);
     SELECT b.project_id INTO scalar
       FROM memory_blobs b WHERE b.id = NEW.id AND b.org_id = NEW.org_id;
     IF scalar IS NULL THEN
