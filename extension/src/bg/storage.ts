@@ -59,6 +59,12 @@ const SESSION = {
   draftPrefix: 'draft:',
   /** Outcomes of writes that finished after the panel closed. */
   sinceYouLeft: 'sinceYouLeft',
+  /** `worker:<workspaceId>:<assistantId>` -> the id of the working session
+   *  the server opened for this browser's writes in that workspace (see
+   *  api.ts). SESSION: a browser that restarts is a new session, and the
+   *  server closes the old one once it has been idle. Not attributable: an
+   *  id the server issued, naming nothing about the person. */
+  workerPrefix: 'worker:',
 } as const
 
 /** The stored half of a connect request: what the panel sees, plus the
@@ -171,6 +177,16 @@ export const storage = {
     await chrome.storage.session.remove(SESSION.sinceYouLeft)
   },
 
+  async worker(conn: Connection): Promise<string | undefined> {
+    return readSession<string>(workerKey(conn))
+  },
+  async setWorker(conn: Connection, workerId: string): Promise<void> {
+    await chrome.storage.session.set({ [workerKey(conn)]: workerId })
+  },
+  async forgetWorker(conn: Connection): Promise<void> {
+    await chrome.storage.session.remove(workerKey(conn))
+  },
+
   cacheKey(workspaceId: string, key: string): string {
     return `${SESSION.cachePrefix}${workspaceId}:${key}`
   },
@@ -180,6 +196,10 @@ export const storage = {
   async writeCache<T>(fullKey: string, value: T): Promise<void> {
     await chrome.storage.session.set({ [fullKey]: value })
   },
+}
+
+function workerKey(conn: Connection): string {
+  return `${SESSION.workerPrefix}${conn.workspaceId}:${conn.assistantId}`
 }
 
 /** Drop every cached answer for one workspace. Called on disconnect, on a

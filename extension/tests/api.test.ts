@@ -9,6 +9,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { installFakeChrome } from './fake-chrome'
 
 let call: typeof import('../src/bg/api')['call']
+let closeWorker: typeof import('../src/bg/api')['closeWorker']
 let storage: typeof import('../src/bg/storage')['storage']
 
 const conn = {
@@ -51,8 +52,13 @@ async function load() {
   const api = await import('../src/bg/api')
   const store = await import('../src/bg/storage')
   call = api.call
+  closeWorker = api.closeWorker
   storage = store.storage
   await storage.putConnection(conn)
+  // The working session a write names, already open: these cases are about
+  // the request a write makes, and the one that opens the session is
+  // covered on its own below.
+  await storage.setWorker(conn, 'w-open')
 }
 
 describe('the network seam', () => {
@@ -222,5 +228,114 @@ describe('the network seam', () => {
     const res = await call(conn, '/search', { signal: controller.signal })
     if (res.ok) throw new Error('expected a failure')
     expect(res.error.retryable).toBe(false)
+  })
+})
+
+describe('the working session every write names', () => {
+  beforeEach(async () => {
+    await load()
+    await storage.forgetWorker(conn)
+  })
+
+  /** A server that opens workers ``w-1``, ``w-2``... and answers every
+   *  other request with ``answer``, recording what it was sent. */
+  function server(answer: (path: string, headers: Record<string, string>) => Response) {
+    let opened = 0
+    return vi.fn(async (url: string, init: RequestInit) => {
+      const path = new URL(url).pathname.replace(/^\/api/, '')
+      const headers = init.headers as Record<string, string>
+      if (path === '/tasks/workers' && init.method === 'POST') {
+        opened += 1
+        return new Response(JSON.stringify({ id: `w-${opened}` }), { status: 200 })
+      }
+      return answer(path, headers)
+    })
+  }
+
+  const sent = (fetchMock: ReturnType<typeof server>) =>
+    fetchMock.mock.calls.map(([url, init]) => ({
+      path: new URL(url as string).pathname.replace(/^\/api/, ''),
+      method: (init as RequestInit).method,
+      worker: ((init as RequestInit).headers as Record<string, string>)['X-Mycelium-Worker'],
+    }))
+
+  it('opens one worker for the writes and names it on each, and none on a read', async () => {
+    // The server refuses a model's write on a task that names no worker
+    // (task.write.needs_worker): a capture and an edit from the panel
+    // were refused until the extension opened one.
+    const fetchMock = server(() => new Response(JSON.stringify({ id: 't' }), { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    const created = await call(conn, '/tasks', { method: 'POST', body: { title: 'x' } })
+    const edited = await call(conn, '/tasks/t', { method: 'PATCH', body: { expected_version: 1 } })
+    await call(conn, '/tasks/t')
+    expect(created.ok && edited.ok).toBe(true)
+    expect(sent(fetchMock)).toEqual([
+      { path: '/tasks/workers', method: 'POST', worker: undefined },
+      { path: '/tasks', method: 'POST', worker: 'w-1' },
+      { path: '/tasks/t', method: 'PATCH', worker: 'w-1' },
+      { path: '/tasks/t', method: 'GET', worker: undefined },
+    ])
+  })
+
+  it('opens one worker for two writes that start together', async () => {
+    const fetchMock = server(() => new Response(JSON.stringify({ id: 't' }), { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    await Promise.all([
+      call(conn, '/tasks', { method: 'POST', body: {} }),
+      call(conn, '/notes', { method: 'POST', body: {} }),
+    ])
+    const calls = sent(fetchMock)
+    expect(calls.filter((c) => c.path === '/tasks/workers')).toHaveLength(1)
+    expect(calls.filter((c) => c.path !== '/tasks/workers').map((c) => c.worker)).toEqual([
+      'w-1',
+      'w-1',
+    ])
+  })
+
+  it('opens a new worker when the server closed the old one, and repeats the write once', async () => {
+    // The server closes a worker idle for hours; the next write is refused
+    // before it runs, so repeating it under a new worker writes once.
+    await storage.setWorker(conn, 'w-closed')
+    const fetchMock = server((_path, headers) =>
+      headers['X-Mycelium-Worker'] === 'w-closed'
+        ? new Response(JSON.stringify({ code: 'worker.not_found', detail: 'closed' }), {
+            status: 404,
+          })
+        : new Response(JSON.stringify({ id: 't' }), { status: 200 }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    const res = await call(conn, '/tasks', { method: 'POST', body: {}, idempotencyKey: 'k' })
+    expect(res.ok).toBe(true)
+    expect(sent(fetchMock)).toEqual([
+      { path: '/tasks', method: 'POST', worker: 'w-closed' },
+      { path: '/tasks/workers', method: 'POST', worker: undefined },
+      { path: '/tasks', method: 'POST', worker: 'w-1' },
+    ])
+    expect(await storage.worker(conn)).toBe('w-1')
+  })
+
+  it('repeats a write refused for its worker only once', async () => {
+    const fetchMock = server(
+      () =>
+        new Response(JSON.stringify({ code: 'worker.not_found', detail: 'no' }), { status: 404 }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    const res = await call(conn, '/tasks', { method: 'POST', body: {} })
+    if (res.ok) throw new Error('expected a refusal')
+    expect(res.error.code).toBe('not_found')
+    expect(sent(fetchMock).filter((c) => c.path === '/tasks')).toHaveLength(2)
+  })
+
+  it('closes the worker it opened, and forgets it', async () => {
+    const fetchMock = server(() => new Response(null, { status: 204 }))
+    vi.stubGlobal('fetch', fetchMock)
+    await call(conn, '/tasks', { method: 'POST', body: {} })
+    await closeWorker(conn)
+    expect(sent(fetchMock).at(-1)).toEqual({
+      path: '/tasks/workers/w-1/close',
+      method: 'POST',
+      worker: undefined,
+    })
+    expect(await storage.worker(conn)).toBeUndefined()
   })
 })

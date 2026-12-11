@@ -21,7 +21,9 @@
 //   failure mapping     one status-to-code translation, so a caller
 //                       branches on a stable code and never on prose;
 //   the 401 answer      an agent token has no refresh, so there is
-//                       nothing to retry and the credential is dropped.
+//                       nothing to retry and the credential is dropped;
+//   the worker          every write names the working session it belongs
+//                       to (below), opened here and reopened here.
 
 import { errCode, errMessage } from '@shared'
 import { config } from './config'
@@ -57,6 +59,77 @@ export interface CallOptions {
   idempotencyKey?: string
   signal?: AbortSignal
   deadlineMs?: number
+  /** Internal: the call that opens or closes the worker itself, which
+   *  names none. */
+  withoutWorker?: boolean
+  /** Internal: this is the one repeat after the worker was found closed. */
+  reopened?: boolean
+}
+
+/** The header a write names its working session in. */
+export const WORKER_HEADER = 'X-Mycelium-Worker'
+
+// The working session this browser writes as.
+//
+// The credential is an assistant's agent token, and the server asks a model
+// with a credential of its own to name, on every write on a task, a worker
+// it opened (task.write.needs_worker otherwise): one credential may stand
+// behind several sessions, and only an id the server issued tells their
+// writes apart. So this extension opens one, the way any other client does
+// (POST /tasks/workers), and sends it on every write.
+//
+// One per browser session, per workspace, per credential. Not one per
+// panel: the panel opens and closes all day while every request goes
+// through this one background, and a panel being closed is not an event the
+// browser reliably delivers, so a worker bound to it would be left open by
+// every close anyway. Not one minted by the connect ceremony either: the
+// credential is account-bound and reaches every workspace of its holder,
+// while a worker belongs to one, and it lasts 90 days while the server
+// closes a worker idle for 6 hours.
+//
+// Who closes it: Disconnect does, before the secret is forgotten. A browser
+// that quits says nothing, and the server closes the worker once it has been
+// idle (it holds no task, so nothing waits on it). A worker the server
+// closed that way answers the next write with worker.not_found, refused
+// before anything was written, so the write is repeated once under a newly
+// opened worker.
+const opening = new Map<string, Promise<Result<string>>>()
+
+async function workerId(conn: StoredConnection): Promise<Result<string>> {
+  const stored = await storage.worker(conn)
+  if (stored) return { ok: true, data: stored }
+  const key = `${conn.workspaceId}:${conn.assistantId}`
+  let pending = opening.get(key)
+  if (!pending) {
+    // One open at a time: two writes in flight would otherwise open two
+    // sessions for one browser.
+    pending = (async (): Promise<Result<string>> => {
+      const opened = await call<{ id: string }>(conn, '/tasks/workers', {
+        method: 'POST',
+        body: { label: 'browser extension' },
+        withoutWorker: true,
+      })
+      if (!opened.ok) return opened
+      await storage.setWorker(conn, opened.data.id)
+      return { ok: true, data: opened.data.id }
+    })().finally(() => opening.delete(key))
+    opening.set(key, pending)
+  }
+  return pending
+}
+
+/** Close the worker this browser opened for ``conn``, if it opened one, and
+ *  forget it. Asked before a credential is forgotten; a close that fails
+ *  is left to the server, which closes an idle worker on its own. */
+export async function closeWorker(conn: StoredConnection): Promise<void> {
+  const id = await storage.worker(conn)
+  if (!id) return
+  await storage.forgetWorker(conn)
+  if (!conn.secret || conn.revoked) return
+  await call(conn, `/tasks/workers/${encodeURIComponent(id)}/close`, {
+    method: 'POST',
+    withoutWorker: true,
+  })
 }
 
 function statusToCode(status: number): FailureCode {
@@ -140,6 +213,15 @@ export async function call<T>(
   if (options.idempotencyKey) headers['Idempotency-Key'] = options.idempotencyKey
   if (options.editSessionId) headers['X-Edit-Session-Id'] = options.editSessionId
   if (options.body !== undefined) headers['Content-Type'] = 'application/json'
+  // A read names no worker, as the CLI's do not: a worker the server closed
+  // would otherwise break reads that need none.
+  let worker: string | undefined
+  if (method !== 'GET' && !options.withoutWorker) {
+    const opened = await workerId(conn)
+    if (!opened.ok) return opened
+    worker = opened.data
+    headers[WORKER_HEADER] = worker
+  }
   // Never X-Admin-Mode, never X-Workspace-Role: this extension operates
   // at the credential's own authority and has no business asking for
   // elevation.
@@ -191,6 +273,14 @@ export async function call<T>(
   const body = await readBody(res)
   const code = statusToCode(res.status)
 
+  if (worker !== undefined && errCode(body) === 'worker.not_found') {
+    // Closed by the server since it was opened (idle), or not this
+    // credential's. Refused before the write ran, so repeating it cannot
+    // write twice; repeated once, so a refusal that persists is reported.
+    await storage.forgetWorker(conn)
+    if (!options.reopened) return call<T>(conn, path, { ...options, reopened: true })
+  }
+
   if (code === 'unauthenticated') {
     // An agent token has no refresh, and the server collapses unknown,
     // revoked, expired and deactivated into one answer. There is nothing
@@ -231,6 +321,7 @@ async function markRevoked(dead: StoredConnection): Promise<void> {
     // WHICH workspaces need reconnecting, by name, rather than showing
     // an empty list and letting the person work out what happened.
     await storage.putConnection({ ...row, secret: '', revoked: true })
+    await storage.forgetWorker(row)
     await clearCaches(row.workspaceId)
   }
 }

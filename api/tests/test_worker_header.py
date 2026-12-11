@@ -224,3 +224,73 @@ async def test_a_capability_writes_as_the_worker_that_minted_it() -> None:
     assert {r.snapshot.get("description"): r.worker_id for r in rows}["the worker's"] == (
         uuid.UUID(worker)
     )
+
+
+async def test_the_browser_extension_writes_as_the_worker_it_opened() -> None:
+    """What the browser extension does since 2.6.5 (extension/src/bg/api.ts):
+    its credential, the device ceremony's, an assistant's account-bound agent
+    token, opens a worker per workspace and names it on every write. A
+    capture and an edit go through, in each workspace the credential reaches,
+    stamped with that workspace's worker; the worker of one workspace is not
+    found in another, which is why one worker minted by the ceremony would
+    not do; and a closed worker answers ``worker.not_found``, the answer the
+    extension reopens on, with nothing written."""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        person = await _owner(c)
+        opened = (await c.post("/auth/device/authorize", json={"client": "extension"})).json()
+        approved = await c.post(
+            "/auth/device/approve", headers=person, json={"user_code": opened["user_code"]}
+        )
+        assert approved.status_code == 204, approved.text
+        secret = (
+            await c.post("/auth/device/token", json={"device_code": opened["device_code"]})
+        ).json()["secret"]
+        second = await c.post(
+            "/workspaces", headers={"Authorization": person["Authorization"]}, json={"name": "B"}
+        )
+        assert second.status_code == 200, second.text
+        workspaces = [person["X-Workspace-Id"], second.json()["id"]]
+        workers: list[str] = []
+        for ws in workspaces:
+            panel = {"Authorization": f"Bearer {secret}", "X-Workspace-Id": ws}
+            w = await c.post("/tasks/workers", headers=panel, json={"label": "browser extension"})
+            assert w.status_code == 200, w.text
+            workers.append(w.json()["id"])
+            as_panel = _h(panel, **{WORKER_HEADER: workers[-1]})
+            captured = await c.post("/tasks", headers=as_panel, json={"title": "from a page"})
+            assert captured.status_code == 200, captured.text
+            task = captured.json()
+            edited = await c.patch(
+                f"/tasks/{task['id']}",
+                headers=as_panel,
+                json={"expected_version": task["version"], "title": "renamed in the panel"},
+            )
+            assert edited.status_code == 200, edited.text
+            async with tenant_session(ws, str(uuid.uuid4())) as s:
+                stamped = set(
+                    (
+                        await s.execute(
+                            select(EntityRevision.worker_id).where(
+                                EntityRevision.entity_id == uuid.UUID(task["id"])
+                            )
+                        )
+                    ).scalars()
+                )
+            assert stamped == {uuid.UUID(workers[-1])}
+
+        panel_b = {"Authorization": f"Bearer {secret}", "X-Workspace-Id": workspaces[1]}
+        foreign = await c.post(
+            "/tasks", headers=_h(panel_b, **{WORKER_HEADER: workers[0]}), json={"title": "x"}
+        )
+        assert foreign.status_code == 404 and foreign.json()["code"] == "worker.not_found"
+
+        closed = await c.post(f"/tasks/workers/{workers[1]}/close", headers=panel_b)
+        assert closed.status_code == 200, closed.text
+        refused = await c.post(
+            "/tasks",
+            headers=_h(panel_b, **{WORKER_HEADER: workers[1]}),
+            json={"title": "after close"},
+        )
+        assert refused.status_code == 404 and refused.json()["code"] == "worker.not_found"
+        titles = [t["title"] for t in (await c.get("/tasks", headers=panel_b)).json()]
+        assert "after close" not in titles

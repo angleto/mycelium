@@ -8,7 +8,7 @@
 
 import { ALWAYS_AVAILABLE, type Envelope, type OperationName, type Operations, type Result } from '../shared/protocol'
 import { cancelLink, currentLink, pollLink, pollUntilSettled, startLink, LINK_ALARM } from './linking'
-import { call } from './api'
+import { call, closeWorker } from './api'
 import { config } from './config'
 import { create, pageContext, screenshot, sourceLine } from './capture'
 import { findClients, findProjects, readScope, writeScope } from './scope'
@@ -203,7 +203,14 @@ const handlers: { [K in OperationName]: Handler<K> } = {
     const doomed = target
       ? rows.filter((r) => r.assistantId === target.assistantId).map((r) => r.workspaceId)
       : [workspaceId]
-    for (const id of doomed) await storage.forgetConnection(id)
+    for (const id of doomed) {
+      // The working session ends with the secret that opened it: closed
+      // now, while the secret can still say so, rather than left open
+      // until the server finds it idle.
+      const row = await storage.connection(id)
+      if (row) await closeWorker(row)
+      await storage.forgetConnection(id)
+    }
     const active = await storage.activeWorkspace()
     if (active !== null && doomed.includes(active)) await storage.setActiveWorkspace(null)
     return ok((await storage.connections()).map(({ secret: _s, ...rest }) => rest))

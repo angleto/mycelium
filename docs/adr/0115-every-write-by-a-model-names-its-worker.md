@@ -65,6 +65,18 @@ a shell carried none.
      a variable that outlived its worker does not break them; not from a
      terminal unlocked by the person, whose writes are their own; not on the
      `worker` commands). `--worker` overrides it for the call.
+   - Browser extension: its credential, minted by the device ceremony
+     (ADR-0059), is an assistant's agent token, so it is asked like any
+     other. Its background opens one worker per browser session, workspace
+     and credential (`extension/src/bg/api.ts`), sends it in the header on
+     every write and on no read, closes it on Disconnect, and on
+     `worker.not_found` (the server closed it as idle) opens another and
+     repeats the write once: the refusal comes before the write runs. Not
+     one per panel, which opens and closes without the browser reliably
+     saying so; not one minted by the ceremony, because the credential is
+     account-bound and reaches every workspace of its holder while a worker
+     belongs to one, and it lives 90 days while a worker idle for 6 hours
+     is closed.
    - Capability tokens: the minting call's worker is on the row, and the
      redemption declares it against the agent token that minted it.
 
@@ -107,7 +119,9 @@ a shell carried none.
 
 - An agent writing on a task must open a worker first and pass it. Agents
   that already followed ADR-0063 have one; the CLI sends it once
-  `eval "$(mycelium worker open)"` has run. A legacy integration writing tasks
+  `eval "$(mycelium worker open)"` has run, the browser extension once it
+  has opened its own (2.6.5; the extension of 2.6.4 and earlier is refused
+  on every capture and edit of a task). A legacy integration writing tasks
   with an agent token and no worker is refused until it opens one, or until
   the setting is turned off, which is the rollback.
 - The registry's write tools publish one more argument: 33,000 bytes over
