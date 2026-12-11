@@ -372,6 +372,100 @@ async def test_a_host_that_names_no_turn_keeps_its_answer_unless_two_prompts_cro
     assert (row.turn.prompt, row.turn.reply) == ("quattro", "risposta quattro")
 
 
+async def _page_message(
+    org: uuid.UUID, user: uuid.UUID, hooks: str, sid: uuid.UUID, body: str
+) -> None:
+    """A message written on the page, claimed by the relay and delivered."""
+    async with _person(org, user) as s:
+        await messages_svc.send(s, org_id=org, actor_id=user, session_id=sid, body=body)
+    async with _token(org, user, hooks) as s:
+        claimed = await messages_svc.claim(s, org_id=org, actor_id=user, session_id=sid)
+    assert claimed is not None
+    async with _token(org, user, hooks) as s:
+        await messages_svc.record_outcome(
+            s, org_id=org, actor_id=user, message_id=claimed.id, delivered=True
+        )
+
+
+async def test_two_typed_prompts_with_the_same_text_are_two_turns(_embedder: None) -> None:
+    """Only the delivery of a page message and the host's report of it are
+    one turn. Two prompts the host reports, even with the same text, are
+    two, and an answer arriving after both may be the first one's."""
+    org, user = await _org()
+    hooks = str(uuid.uuid4())
+    sid, _ = await _open(org, user, hooks)
+    await _turn(org, user, hooks, sid, prompt="continua")
+    await _turn(org, user, hooks, sid, prompt="continua")
+    await _turn(org, user, hooks, sid, reply="risposta al primo")
+    row = await _row(org, user, sid)
+    assert row is not None and row.turn is not None
+    assert (row.turn.prompt, row.turn.reply) == ("continua", None)
+    assert row.attention is Attention.WORKING
+
+
+async def test_the_hosts_report_of_a_page_message_is_absorbed_once(_embedder: None) -> None:
+    """The delivery and the host's report of the same text are one turn;
+    a third report of that text, before any end, is a second turn crossing
+    the first, so the answer after it is dropped."""
+    org, user = await _org()
+    hooks = str(uuid.uuid4())
+    sid, _ = await _open(org, user, hooks)
+    await _page_message(org, user, hooks, sid, "rilancia i test")
+    await _turn(org, user, hooks, sid, prompt="rilancia i test")
+    await _turn(org, user, hooks, sid, prompt="rilancia i test")
+    await _turn(org, user, hooks, sid, reply="rilanciati")
+    row = await _row(org, user, sid)
+    assert row is not None and row.turn is not None
+    assert (row.turn.prompt, row.turn.reply) == ("rilancia i test", None)
+    assert row.attention is Attention.WORKING
+
+
+async def test_a_keyless_host_that_reports_a_page_message_first_keeps_its_answer(
+    _embedder: None,
+) -> None:
+    """The other order of the two reports of one turn: the host's prompt
+    hook reaches the server before the relay's report of the delivery."""
+    org, user = await _org()
+    hooks = str(uuid.uuid4())
+    sid, _ = await _open(org, user, hooks)
+    async with _person(org, user) as s:
+        await messages_svc.send(s, org_id=org, actor_id=user, session_id=sid, body="scrivi")
+    async with _token(org, user, hooks) as s:
+        claimed = await messages_svc.claim(s, org_id=org, actor_id=user, session_id=sid)
+    assert claimed is not None
+    await _turn(org, user, hooks, sid, prompt="scrivi")
+    async with _token(org, user, hooks) as s:
+        await messages_svc.record_outcome(
+            s, org_id=org, actor_id=user, message_id=claimed.id, delivered=True
+        )
+    await _turn(org, user, hooks, sid, reply="scritto")
+    row = await _row(org, user, sid)
+    assert row is not None and row.turn is not None
+    assert (row.turn.prompt, row.turn.reply) == ("scrivi", "scritto")
+    assert row.attention is Attention.YOUR_TURN
+
+
+async def test_an_end_without_an_answer_closes_the_turn_for_the_next_page_message(
+    _embedder: None,
+) -> None:
+    """What the released CLI sends at Stop, with a page message's turn
+    open: the end closes it, so the next page message is one open turn,
+    not a second one crossing the first, and a host that does send answers
+    has the next one paired."""
+    org, user = await _org()
+    hooks = str(uuid.uuid4())
+    sid, _ = await _open(org, user, hooks)
+    await _page_message(org, user, hooks, sid, "primo")
+    await _turn(org, user, hooks, sid, ends=True)
+    await _page_message(org, user, hooks, sid, "secondo")
+    await _turn(org, user, hooks, sid, prompt="secondo")
+    await _turn(org, user, hooks, sid, reply="fatto il secondo")
+    row = await _row(org, user, sid)
+    assert row is not None and row.turn is not None
+    assert (row.turn.prompt, row.turn.reply) == ("secondo", "fatto il secondo")
+    assert row.attention is Attention.YOUR_TURN
+
+
 # ---------------------------------------------------------------------------
 # What the session touched in its last turn
 # ---------------------------------------------------------------------------

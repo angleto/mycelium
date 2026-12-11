@@ -65,13 +65,27 @@ class AgentSessionExchange(OrgScopedMixin, Base):
     #: The turn's identity, as the host named it with the prompt (Claude
     #: Code's ``prompt_id``, passed to both its prompt and its stop hook). An
     #: answer is stored only when it names the same turn. None for a turn
-    #: begun by a message from the page or by a host that names no turn.
+    #: begun by a message from the page (``delivered_message_id`` names it)
+    #: or by a host that names no turn.
     turn_key: Mapped[str | None] = mapped_column(String(MAX_TURN_KEY_CHARS), nullable=True)
-    #: For a turn with no key: how many prompts without a key arrived since
-    #: the last answer, stopped at 2. An answer without a key is stored only
-    #: when it is 1; at 2 it may be any of them's.
+    #: For turns with no key: how many began since the last end of a turn,
+    #: stopped at 2. An end without a key is taken when it is at most 1; at 2
+    #: it may end any of them.
     prompts_unanswered: Mapped[int] = mapped_column(
         SmallInteger, nullable=False, default=0, server_default="0"
+    )
+    #: The message written on the page whose delivery began this turn, until
+    #: the host reports that same text as its prompt: that report is then
+    #: this turn, not a second one, and the column is cleared so a later
+    #: prompt with the same text is a turn of its own (migration 0084).
+    delivered_message_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(
+            "agent_session_messages.id",
+            ondelete="SET NULL",
+            name="fk_agent_session_exchanges_delivered_message",
+        ),
+        nullable=True,
     )
     prompt: Mapped[str | None] = mapped_column(Text, nullable=True)
     reply: Mapped[str | None] = mapped_column(Text, nullable=True)

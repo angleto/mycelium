@@ -19335,12 +19335,12 @@ export interface components {
             prompt?: string | null;
             /**
              * Reply
-             * @description The agent's answer that ends the turn, sent with your_turn. Redacted like the prompt. Stored only when it names the turn the row shows (turn); an answer that names no turn is not stored.
+             * @description The agent's answer that ends the turn, sent with your_turn. Redacted like the prompt. Stored only under the turn it ends: with turn, when it names the turn the row shows; without, when exactly one turn without a key is open.
              */
             reply?: string | null;
             /**
              * Turn
-             * @description The turn this report belongs to, named by the host: the same key with the prompt that begins it and with the your_turn and the answer that end it (Claude Code's prompt_id). A your_turn naming another turn than the row's is the late end of an earlier one: its answer and its attention are dropped.
+             * @description The turn this report belongs to, named by the host: the same key with the prompt that begins it and with the your_turn and the answer that end it (Claude Code's prompt_id). A your_turn naming another turn than the row's is the late end of an earlier one: its answer and its attention are dropped. Without it, every end closes the turns open since the last one, and is dropped the same way when two are open; a message delivered from the page and the host's prompt with the same text are one turn.
              */
             turn?: string | null;
         };
