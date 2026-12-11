@@ -11,13 +11,17 @@ packages would otherwise duplicate.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json as _json
 import secrets
+import socket
 import uuid
 from collections.abc import AsyncIterator, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
 
 import httpx
+import uvicorn
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -272,3 +276,89 @@ def hosted_kind(actor_kind: str | None) -> str | None:
     """The hosted-worker kind of a session's actor kind, or None when the
     server does not host such a caller."""
     return {"agent_run": "agent_run", "human_telegram": "telegram_turn"}.get(actor_kind or "")
+
+
+# ----- a real server, for what only a client sees ----------------------------
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+class InProcessServer(uvicorn.Server):
+    """A uvicorn server that leaves the process's signal handlers alone.
+
+    ``Server.serve`` installs its own SIGINT and SIGTERM handlers, bound
+    methods of the server, for as long as it runs. That is right for a
+    server that owns its process and wrong for one a test starts and stops:
+    the handlers are the process's, so a Ctrl-C during the test goes to the
+    server instead of pytest, and other code that inspects them takes this
+    short-lived server for the process's own.
+
+    sse-starlette does exactly that, and it is what hung this file. The MCP
+    transport answers a POST with its EventSourceResponse, and its shutdown
+    watcher finds the uvicorn server through the SIGTERM handler, keeps it,
+    and when it sees that server stop sets ``AppStatus.should_exit`` for the
+    whole process, for good. In production that happens once, at shutdown.
+    Here a server stops at the end of every test, and when the watcher saw
+    it, every SSE reply after it in the process ended at once, empty: the
+    client got 200, a truncated body, and an ``initialize`` that never
+    returned, because the SDK client swallows the read error and delivers
+    nothing. Measured on 2026-11-18 with a probe at each server start: the
+    flag was True when the hung test started in 2 runs out of 3, and False in
+    every run that passed. It also outlived the file: a later in-process SSE
+    test (test_oauth_public_clients) failed after it 4 runs out of 5.
+
+    Resetting the flag around each server did not hold: the watcher kept the
+    stopped server and set the flag again on its next poll, after the reset.
+    With no handler installed the watcher finds no server at all, so nothing
+    ever sets the flag.
+    """
+
+    @contextlib.contextmanager
+    def capture_signals(self) -> Iterator[None]:
+        yield
+
+
+@asynccontextmanager
+async def live_api() -> AsyncIterator[str]:
+    """The API on uvicorn at a free loopback port, its MCP mount's lifespan
+    running: yields its origin. For a client in another process, the stdio
+    bridge first (``mycelium_mcp.main``), which reaches the server only over
+    HTTP. Same loop and same database as the test."""
+    from starlette.routing import Mount
+
+    from mycelium_api.app import create_app
+
+    app = create_app()
+    mount = next(r for r in app.routes if isinstance(r, Mount) and r.path == "/mcp")
+    port = free_port()
+    server = InProcessServer(
+        uvicorn.Config(
+            app,
+            host="127.0.0.1",
+            port=port,
+            lifespan="off",
+            log_level="warning",
+            # No websocket stack: importing it raises a deprecation warning
+            # the suite treats as an error.
+            ws="none",
+        )
+    )
+    async with mount.app.router.lifespan_context(mount.app):  # type: ignore[attr-defined]
+        task = asyncio.create_task(server.serve())
+        try:
+            for _ in range(600):
+                if server.started or task.done():
+                    break
+                await asyncio.sleep(0.05)
+            if task.done():
+                task.result()  # surface why uvicorn stopped
+            if not server.started:
+                raise RuntimeError("uvicorn did not start")
+            yield f"http://127.0.0.1:{port}"
+        finally:
+            server.should_exit = True
+            await task

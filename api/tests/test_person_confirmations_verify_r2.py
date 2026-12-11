@@ -17,13 +17,11 @@ from collections.abc import Iterator
 from typing import Any
 
 import pytest
-import sqlalchemy as sa
 from _fake_embedder import FakeEmbedder  # type: ignore[import-not-found]
 from httpx import ASGITransport, AsyncClient
 from pydantic import BaseModel
 from sqlalchemy import text
-from sqlalchemy.exc import DBAPIError
-from tests_helpers import stdio_agent
+from tests_helpers import live_api, stdio_agent
 
 from mycelium_api.main import app
 from mycelium_core import operations as ops
@@ -118,70 +116,129 @@ async def test_a_model_reading_the_unlocked_terminal_does_not_confirm_its_own_pr
     )
 
 
-async def test_a_model_with_the_stdio_database_credential_does_not_decide_a_proposal() -> None:
+async def test_the_process_the_snippet_starts_holds_no_database_credential() -> None:
     """Claim (amendment of ADR-0066, 2026-12-09): "the channel the model cannot
-    reach is the person's own session"; "the database enforces the person,
-    the once, the expiry and the fixed arguments itself".
+    reach is the person's own session".
 
-    stdio calls the services in-process, so the process the model's client
-    starts holds the application role's database credential (the snippet of
-    task 7272ab25 runs it from a checkout whose ``.env`` reaches the
-    database). ``caller_class()`` reads ``app.current_actor_kind``, which any
-    session of that role sets for itself. Attack: the model, with the
-    credential stdio's environment carries, opens its own connection, claims
-    to be the person, and decides its own proposal; then does the act."""
-    async with _client() as c:
-        p = await _signup(c)
-        task_id, cid, _own = await _a_models_proposal(c, p)
+    Reformulated on 2026-12-11 (decision 2bd90419 on task 6568cd4d): this
+    test attacked a model holding the database credential that stdio's
+    environment carried, and asserted with the credential the test process
+    reads from its own settings, which is the API's. That asserts that the
+    database refuses whoever holds the API's credential, a stronger property
+    than the one decided, and it is opened as a task of its own. What was
+    decided is that the process a model's client starts holds no database
+    credential: it is measured here on that process, the one the web app's
+    snippet starts, by reading its environment and its children's from
+    ``/proc/<pid>/environ`` while it serves."""
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+    from sqlalchemy.engine import make_url
+
     from mycelium_core.config import get_settings
 
-    url = get_settings().database_url.replace("+asyncpg", "+psycopg")
-    engine = sa.create_engine(url)
-    try:
-        with engine.begin() as conn:
-            conn.execute(
-                text(
-                    "SELECT set_config('app.current_org', :o, true),"
-                    "       set_config('app.current_user', :u, true),"
-                    "       set_config('app.current_actor_kind', 'human_api', true),"
-                    "       set_config('app.current_actor_subject', '', true)"
-                ),
-                {"o": p["workspace_id"], "u": p["user_id"]},
-            )
-            decided = 0
-            try:
-                decided = conn.execute(
-                    text(
-                        "UPDATE person_confirmations SET outcome = 'confirmed' "
-                        "WHERE id = :i AND decided_at IS NULL"
-                    ),
-                    {"i": uuid.UUID(cid)},
-                ).rowcount
-            except DBAPIError:
-                decided = 0
-        with engine.begin() as conn:
-            conn.execute(
-                text(
-                    "SELECT set_config('app.current_org', :o, true),"
-                    "       set_config('app.current_user', :u, true),"
-                    "       set_config('app.current_actor_kind', 'human_api', true)"
-                ),
-                {"o": p["workspace_id"], "u": p["user_id"]},
-            )
-            acted = 0
-            try:
-                acted = conn.execute(
-                    text("UPDATE tasks SET budget_tokens = 999 WHERE id = :t"),
-                    {"t": uuid.UUID(task_id)},
-                ).rowcount
-            except DBAPIError:
-                acted = 0
-    finally:
-        engine.dispose()
-    assert (decided, acted) == (0, 0), (
-        f"with stdio's database credential a model decided its proposal ({decided} row) "
-        f"and did the person's act itself ({acted} row)"
+    repo, command, args, env_keys = _snippet()
+    async with _client() as c:
+        p = await _signup(c)
+        raw = await _minted_by_the_page(c, p)
+    async with live_api() as origin:
+        params = StdioServerParameters(
+            command=command, args=args, env=_snippet_env(env_keys, raw, origin, repo)
+        )
+        async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
+            await session.initialize()
+            await session.call_tool("whoami", {})
+            seen = _environs_holding(f"{env_keys[0]}={raw}")
+    assert any("mycelium_mcp.main" in cmd for cmd, _env in seen.values()), (
+        f"the snippet's server process was not found among {sorted(seen)}"
     )
+    settings = get_settings()
+    urls = {settings.database_url, settings.database_url_sync}
+    passwords = {str(make_url(u).password) for u in urls if make_url(u).password}
+    held = {
+        pid: sorted(
+            k
+            for k, v in env.items()
+            if k.startswith("MYCELIUM_DATABASE_URL")
+            or k in {"MYCELIUM_DB_APP_PASSWORD", "DATABASE_URL", "PGPASSWORD"}
+            or any(u in v for u in urls)
+            # A password alone, or in a URL under another name; not as any
+            # substring, since "mycelium" is also in this checkout's path.
+            or any(v == pw or f":{pw}@" in v for pw in passwords)
+        )
+        for pid, (_cmd, env) in seen.items()
+    }
+    assert not any(held.values()), (
+        f"the process the snippet starts holds a database credential: {held}"
+    )
+
+
+def _environs_holding(marker: str) -> dict[int, tuple[str, dict[str, str]]]:
+    """Every process of this user whose environment holds ``marker``: its
+    command line and its environment, read from ``/proc``."""
+    out: dict[int, tuple[str, dict[str, str]]] = {}
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        try:
+            with open(f"/proc/{entry}/environ", "rb") as f:
+                raw_env = f.read().decode(errors="replace").split("\0")
+            with open(f"/proc/{entry}/cmdline", "rb") as f:
+                cmd = f.read().decode(errors="replace").replace("\0", " ")
+        except OSError:
+            continue
+        if marker in raw_env:
+            env = dict(item.split("=", 1) for item in raw_env if "=" in item)
+            out[int(entry)] = (cmd, env)
+    return out
+
+
+def _snippet() -> tuple[Any, str, list[str], list[str]]:
+    """The repository, and the command, arguments and environment keys of
+    the configuration ``McpConnect`` renders (``buildSnippet``), read from
+    its source; ``/path/to/mycelium`` is this checkout."""
+    from pathlib import Path
+
+    repo = Path(__file__).resolve().parents[2]
+    src = (repo / "web/src/components/McpConnect.tsx").read_text()
+    command = re.search(r"command: '([^']+)'", src)
+    args = re.search(r"args: \[([^\]]+)\]", src)
+    env = re.search(r"env: \{([^}]+)\}", src)
+    assert command and args and env
+    env_keys = re.findall(r"(\w+):", env.group(1))
+    assert env_keys == ["MYCELIUM_MCP_AGENT_TOKEN", "MYCELIUM_MCP_URL"], env_keys
+    return (
+        repo,
+        command.group(1),
+        [
+            a.replace("/path/to/mycelium", str(repo))
+            for a in re.findall(r"'([^']+)'", args.group(1))
+        ],
+        env_keys,
+    )
+
+
+def _snippet_env(env_keys: list[str], raw: str, origin: str, repo: Any) -> dict[str, str]:
+    """The environment the snippet gives the process, and nothing else (the
+    client adds the system's own, ``PATH`` and ``HOME``): the token the page
+    minted, and the address ``mcpRegistryUrl`` builds from the page's origin,
+    read from its source so the two cannot differ."""
+    src = (repo / "web/src/lib/aiAssistants.ts").read_text()
+    path = re.search(r"function mcpRegistryUrl[^`]*`\$\{[^}]+\}([^`]+)`", src)
+    assert path, "mcpRegistryUrl not found"
+    return {env_keys[0]: raw, env_keys[1]: f"{origin}{path.group(1)}"}
+
+
+async def _minted_by_the_page(c: AsyncClient, p: dict[str, Any]) -> str:
+    """The token the page mints (``POST /agent-tokens`` with the body and
+    headers ``McpConnect.onCreate`` sends through ``authFetch``)."""
+    r = await c.post(
+        "/agent-tokens",
+        # The page's tab acts as owner (getWorkspaceRole), as minting asks.
+        headers=_h(p["token"], p["workspace_id"]),
+        json={"name": "Claude Desktop", "scope": "mcp", "ttl_days": 365},
+    )
+    assert r.status_code in (200, 201), r.text
+    return str(r.json()["raw"])
 
 
 @pytest.mark.parametrize("which", ["access", "refresh", "access_with_spaces"])
@@ -440,49 +497,37 @@ async def test_the_web_snippet_runs_with_the_token_the_web_page_mints() -> None:
     the one the page itself mints (``POST /agent-tokens`` with the body and
     headers ``McpConnect.onCreate`` sends through ``authFetch``), and the
     server is started with the snippet's command, arguments and environment
-    keys as rendered by ``buildSnippet``. It answers ``whoami`` as the person
-    and turns a person's act into a proposal, never the act."""
+    as rendered by ``buildSnippet``. It answers ``whoami`` as the person
+    and turns a person's act into a proposal, never the act.
+
+    Reformulated on 2026-12-11 (decision 2bd90419 on task 6568cd4d): the
+    snippet passes the server's address as well as the token, since the
+    stdio process is a client of the server; the process is given the
+    snippet's environment only, not this test's, which holds the database
+    credential; and the server it reaches is a real one on a loopback port,
+    since a process cannot reach the in-process app."""
     import json
-    from pathlib import Path
 
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
 
-    repo = Path(__file__).resolve().parents[2]  # noqa: ASYNC240 (one read at setup)
-    src = (repo / "web/src/components/McpConnect.tsx").read_text()
-    command = re.search(r"command: '([^']+)'", src)
-    args = re.search(r"args: \[([^\]]+)\]", src)
-    env = re.search(r"env: \{([^}]+)\}", src)
-    assert command and args and env
-    env_keys = re.findall(r"(\w+):", env.group(1))
-    assert env_keys == ["MYCELIUM_MCP_AGENT_TOKEN"], env_keys
+    repo, command, args, env_keys = _snippet()
     async with _client() as c:
         p = await _signup(c)
-        r = await c.post(
-            "/agent-tokens",
-            # The page's tab acts as owner (getWorkspaceRole), as minting asks.
-            headers=_h(p["token"], p["workspace_id"]),
-            json={"name": "Claude Desktop", "scope": "mcp", "ttl_days": 365},
-        )
-        assert r.status_code in (200, 201), r.text
-        raw = r.json()["raw"]
+        raw = await _minted_by_the_page(c, p)
         r = await c.post("/tasks", headers=_h(p["token"], p["workspace_id"]), json={"title": "t"})
         task_id = r.json()["id"]
-    params = StdioServerParameters(
-        command=command.group(1),
-        args=[
-            a.replace("/path/to/mycelium", str(repo))
-            for a in re.findall(r"'([^']+)'", args.group(1))
-        ],
-        env={**os.environ, env_keys[0]: raw},
-    )
-    async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
-        await session.initialize()
-        me = json.loads((await session.call_tool("whoami", {})).content[0].text)  # type: ignore[union-attr]
-        act = json.loads(
-            (await session.call_tool("set_task_budget", {"task_id": task_id, "tokens": 5}))
-            .content[0]
-            .text  # type: ignore[union-attr]
+    async with live_api() as origin:
+        params = StdioServerParameters(
+            command=command, args=args, env=_snippet_env(env_keys, raw, origin, repo)
         )
+        async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
+            await session.initialize()
+            me = json.loads((await session.call_tool("whoami", {})).content[0].text)  # type: ignore[union-attr]
+            act = json.loads(
+                (await session.call_tool("set_task_budget", {"task_id": task_id, "tokens": 5}))
+                .content[0]
+                .text  # type: ignore[union-attr]
+            )
     assert me["identity"]["user_id"] == p["user_id"], me
     assert act.get("status") == "pending", act

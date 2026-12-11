@@ -1,8 +1,12 @@
 // Verification of task 7272ab25 (written by a verifier, not the author): the
 // snippet the page renders and copies is the configuration the stdio server
-// reads (command, arguments, MYCELIUM_MCP_AGENT_TOKEN), and the raw token
-// goes nowhere but the page, the clipboard on request, and the snippet: no
-// console line, no storage.
+// reads (command, arguments, MYCELIUM_MCP_AGENT_TOKEN, MYCELIUM_MCP_URL), and
+// the raw token goes nowhere but the page, the clipboard on request, and the
+// snippet: no console line, no storage.
+//
+// Reformulated on 2026-12-11 (decision 2bd90419 on task 6568cd4d): the
+// stdio process is a client of the server, so the snippet passes the
+// server's MCP registry address beside the token, and still nothing else.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act } from 'react'
@@ -96,7 +100,8 @@ describe('McpConnect snippet (task 7272ab25)', () => {
     const [server] = servers
     expect(server.command).toBe('uv')
     expect(server.args.slice(-3)).toEqual(['python', '-m', 'mycelium_mcp.main'])
-    expect(Object.keys(server.env)).toEqual(['MYCELIUM_MCP_AGENT_TOKEN'])
+    expect(Object.keys(server.env)).toEqual(['MYCELIUM_MCP_AGENT_TOKEN', 'MYCELIUM_MCP_URL'])
+    expect(server.env.MYCELIUM_MCP_URL).toBe(`${window.location.origin}/mcp/registry`)
     expect(server.env.MYCELIUM_MCP_AGENT_TOKEN).toBe(RAW)
     // The server key carries no secret beyond the public prefix.
     expect(Object.keys(config.mcpServers)[0]).not.toContain('SECRETVALUE')
