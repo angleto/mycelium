@@ -410,6 +410,11 @@ def _render(value: Any) -> str | None:
         return None
     if isinstance(value, bool):
         return "yes" if value else "no"
+    if isinstance(value, str) and not value.strip():
+        # Text that is empty or only spaces is shown quoted: an act that
+        # clears a memo shows ``""``, not a label over an empty cell, which
+        # reads as "nothing changes" (second verification of 6568cd4d).
+        return json.dumps(value)
     if isinstance(value, list):
         if value and all(isinstance(v, dict) for v in value):
             return "; ".join(

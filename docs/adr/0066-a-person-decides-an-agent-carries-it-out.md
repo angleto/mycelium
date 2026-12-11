@@ -264,8 +264,8 @@ is the amendment as it stands.
   writes the act down for the person (`person_confirmations`, migration
   0077) and answers `pending` with a link. The person reads the act on that
   page, every argument the act runs with named in words (an argument is left
-  out only when it is not given, never because it is false, zero or empty)
-  and every object by its title, with who proposed it, and confirms it in
+  out only when it is not given, never because it is false, zero or empty,
+  and empty text is shown quoted, `""`) and every object by its title, with who proposed it, and confirms it in
   their own session; the operation runs then, as the person's act, and the
   row and the activity log keep the proposer. A proposal is bound to the
   person whose credential made it and to its workspace, carries the digest
