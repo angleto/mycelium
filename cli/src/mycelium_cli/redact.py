@@ -1,11 +1,26 @@
-"""Take recognisable secrets out of a text before it leaves the machine.
+# Generated from core/src/mycelium_core/redact.py by scripts/gen_cli_redact.py.
+# Do not edit: change the core's file and run the script.
 
-The hooks send the person's last prompt and the agent's last answer to the
-sessions page (docs/adr/0079, amendment of 2026-12-08), and every member of
-the workspace reads that page. A prompt is where a person pastes a command
-with its token in it, and an answer is where an agent quotes the file it
-just read. So the text is redacted here, on the machine, before it is sent:
-what never left cannot leak from the server.
+"""Take recognisable secrets out of a text: the redaction of a session's
+last prompt and last answer (docs/adr/0079, amendment of 2026-12-08).
+
+Every member of the workspace reads a session's row, and their agents read
+it over MCP. A prompt is where a person pastes a command with its token in
+it, and an answer is where an agent quotes the file it just read. So the
+text is redacted twice, by this one function:
+
+- on the server, in ``agent_sessions.record_turn``, the only path that
+  writes ``agent_session_exchanges``. Whatever writes the row (the hook, the
+  delivery of a message written on the page, a host that does not redact)
+  passes through it, so what the page reads never depends on the host;
+- on the machine, by the hook, before the text is sent: what never left
+  the machine cannot leak from the server, nor from a log on the way.
+
+This file is the one place the rules are written. The CLI ships a copy,
+``cli/src/mycelium_cli/redact.py``, because it is installed on its own and
+does not depend on the core; the copy is generated from this file by
+``scripts/gen_cli_redact.py`` and a test fails when the two differ. So it is
+standard library only.
 
 What it recognises, each by its shape and never by guessing at entropy:
 
@@ -14,13 +29,25 @@ What it recognises, each by its shape and never by guessing at entropy:
   GitHub, GitLab, Slack, Stripe, Google, AWS access key ids;
 - JSON Web Tokens, and the value after ``Bearer``;
 - the password in a URL (``scheme://user:password@host``);
-- the value assigned to a name that says it is a secret (``API_KEY=...``,
-  ``"password": "..."``).
+- the value assigned to a name that says it is a secret: shell and dotenv
+  (``API_KEY=...``), JSON (``"password": "..."``), YAML, INI and TOML
+  (``password: ...``, ``aws_secret_access_key = ...``, ``token = "..."``);
+- the credentials of HTTP basic authentication (``Authorization: Basic``).
 
 What it does not: a secret with no recognisable shape (a bare random
-string, a password typed as prose), or one split across lines. Those reach
+string, a password typed as prose), or one split across lines; in the
+configuration styles, an unquoted value made only of letters or only of
+digits (``password: changeme``), and a quoted value with spaces in it (a
+passphrase). Those two would also take the messages and the labels that
+code assigns to such names: over the repository's files measured below,
+quoted values with spaces after a secret's name are 99 matches, and the
+60 inspected were all messages and labels of the interface. Those reach
 the page; the row is in the workspace of the session, and that is the
 boundary this does not move.
+
+Applying it twice gives what applying it once gives (a test holds it): a
+rule that matches the mark replaces it with the mark, so the server's pass
+over a text the hook already redacted leaves it as it is.
 """
 
 from __future__ import annotations
@@ -69,6 +96,33 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
         ),
         rf"\1\2{MARK}\2",
     ),
+    # The configuration files an agent quotes: YAML with the value unquoted
+    # (``password: v``), INI and TOML with spaces around the sign
+    # (``aws_secret_access_key = v``, ``token = "v"``). Without quotes or a
+    # shell's ``NAME=v`` there is less evidence, so the value must look like
+    # one: at least 8 characters, a letter and a digit, no URL, and it ends
+    # where a value ends, never before ``(``. Measured on 2026-12-09 against
+    # the rules before it: over the repository's docs, sources, tests and
+    # deploy files (1 400 files, 17.4 million characters) it changed 2
+    # files, both a test's fixture secret; over the text blocks of 1 085
+    # local Claude Code transcripts (29 156 blocks, 127.6 million
+    # characters) it changed 3, two a password and one not a secret
+    # (``secrets: HMAC-SHA256 ...``, a hash's name).
+    (
+        re.compile(
+            r"(?im)(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]*"
+            r"(?:secret|token|password|passwd|api_?key|private_?key|access_?key)"
+            r"[A-Za-z0-9_.-]*[\"']?(?:[ \t]*:[ \t]*|[ \t]+=[ \t]*|[ \t]*=[ \t]+))"
+            r"([\"']?)(?![a-z][a-z0-9+.-]*://)(?=[^\s'\"]*[0-9])(?=[^\s'\"]*[A-Za-z])"
+            r"[A-Za-z0-9][A-Za-z0-9_+/=.~!@#$%^&*-]{7,}\2(?=$|[\s,;'\"`)\]}])"
+        ),
+        rf"\1\2{MARK}\2",
+    ),
+    # HTTP basic credentials: base64 of user:password after the scheme.
+    (
+        re.compile(r"(?i)(authorization[\"']?\s*[:=]\s*[\"']?basic)\s+[A-Za-z0-9+/]{8,}={0,2}"),
+        rf"\1 {MARK}",
+    ),
 )
 
 
@@ -77,14 +131,3 @@ def redact(text: str) -> str:
     for pattern, replacement in _PATTERNS:
         text = pattern.sub(replacement, text)
     return text
-
-
-def clip(text: str, limit: int, *, head: int) -> str:
-    """At most ``limit`` characters: the first ``head`` and the end, with a
-    mark between. The status of an answer is in its first line and its
-    question at its end, so a long middle is what goes."""
-    if len(text) <= limit:
-        return text
-    gap = "\n\n[…]\n\n"
-    tail = limit - head - len(gap)
-    return text[:head] + gap + text[-tail:]

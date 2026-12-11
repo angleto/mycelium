@@ -77,9 +77,12 @@ regexes = ['''current=self\.signing_secret, previous=self\.previous_signing_secr
 [[allowlists]]
 # Inspected on 2026-12-09 (task 7150f74f): two fixtures of the redaction test,
 # which must contain values shaped like credentials to prove they are redacted
-# before a session excerpt leaves the machine. The JWT is the public example
-# token (subject "1234567890"); the other is a made-up value after a token
-# variable name. Neither authenticates anything. A fixture of a different
+# before a session excerpt leaves the machine. The JWT is a token in JWT shape
+# made up for the test: it decodes to {"alg":"HS256"} and {"sub":"1234567890"},
+# and it is not jwt.io's example (that one also names "typ" and "name"); its
+# signature, checked on 2026-12-09, verifies under none of the keys published
+# with such examples ("your-256-bit-secret", "secret", the empty key). The other
+# is a made-up value after a token variable name. Neither authenticates anything. A fixture of a different
 # value is reported again, as with the passwords above.
 description = "Credential-shaped fixtures of the session excerpt redaction test"
 condition = "AND"

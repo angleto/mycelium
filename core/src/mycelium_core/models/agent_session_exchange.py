@@ -5,8 +5,10 @@ amendment of 2026-12-08).
 are the point of it:
 
 - **What**: the person's last prompt to the session and the agent's last
-  answer, each with its time, and the time the turn began. Secrets the hook
-  recognises are redacted on the machine before they are sent.
+  answer, each with its time, and the time the turn began. Secrets the
+  redaction recognises (``mycelium_core.redact``) are removed before the row
+  is written, by the server whatever wrote it, and by the hook on the
+  machine before it sends them.
 - **How long**: one row per session, overwritten at every turn, deleted in
   the transaction that closes the session (by any of the three paths), and
   with the session or the person who opened it. Nothing older than the last
@@ -27,7 +29,7 @@ from __future__ import annotations
 import datetime as dt
 import uuid
 
-from sqlalchemy import DateTime, ForeignKey, Text
+from sqlalchemy import DateTime, ForeignKey, SmallInteger, String, Text
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -43,6 +45,11 @@ MAX_PROMPT_CHARS = 4000
 #: longer one, where the status and the question are.
 MAX_REPLY_CHARS = 16000
 
+#: The longest turn key kept. Claude Code's ``prompt_id`` is a UUID, 36
+#: characters; the bound leaves room for another host's identifier and
+#: refuses a text passed where a key was meant.
+MAX_TURN_KEY_CHARS = 64
+
 
 class AgentSessionExchange(OrgScopedMixin, Base):
     __tablename__ = "agent_session_exchanges"
@@ -55,6 +62,17 @@ class AgentSessionExchange(OrgScopedMixin, Base):
     #: When the last prompt reached the session: what "the last turn" is
     #: measured from, for the tasks the session touched in it.
     turn_started_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    #: The turn's identity, as the host named it with the prompt (Claude
+    #: Code's ``prompt_id``, passed to both its prompt and its stop hook). An
+    #: answer is stored only when it names the same turn. None for a turn
+    #: begun by a message from the page or by a host that names no turn.
+    turn_key: Mapped[str | None] = mapped_column(String(MAX_TURN_KEY_CHARS), nullable=True)
+    #: For a turn with no key: how many prompts without a key arrived since
+    #: the last answer, stopped at 2. An answer without a key is stored only
+    #: when it is 1; at 2 it may be any of them's.
+    prompts_unanswered: Mapped[int] = mapped_column(
+        SmallInteger, nullable=False, default=0, server_default="0"
+    )
     prompt: Mapped[str | None] = mapped_column(Text, nullable=True)
     reply: Mapped[str | None] = mapped_column(Text, nullable=True)
     reply_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

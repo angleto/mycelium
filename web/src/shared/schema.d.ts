@@ -19330,14 +19330,19 @@ export interface components {
             title?: string | null;
             /**
              * Prompt
-             * @description The person's prompt that begins a turn, sent with working. Replaces the session's last exchange. Secrets the host recognises are redacted before it is sent.
+             * @description The person's prompt that begins a turn, sent with working. Replaces the session's last exchange. The host redacts the secrets it recognises before sending it, and the server redacts it again with the same rules before storing it.
              */
             prompt?: string | null;
             /**
              * Reply
-             * @description The agent's answer that ends the turn, sent with your_turn. Redacted like the prompt.
+             * @description The agent's answer that ends the turn, sent with your_turn. Redacted like the prompt. Stored only when it names the turn the row shows (turn); an answer that names no turn is not stored.
              */
             reply?: string | null;
+            /**
+             * Turn
+             * @description The turn this report belongs to, named by the host: the same key with the prompt that begins it and with the your_turn and the answer that end it (Claude Code's prompt_id). A your_turn naming another turn than the row's is the late end of an earlier one: its answer and its attention are dropped.
+             */
+            turn?: string | null;
         };
         /** SessionRequestCloseIn */
         SessionRequestCloseIn: {
@@ -20718,12 +20723,12 @@ export interface components {
             started_at: string;
             /**
              * Prompt
-             * @description The person's last prompt, redacted on the machine.
+             * @description The person's last prompt, typed in the session or written on this page, with the secrets the server recognises redacted before it was stored.
              */
             prompt: string | null;
             /**
              * Reply
-             * @description The agent's last answer, whole, redacted on the machine. Null while the turn is running.
+             * @description The agent's last answer, whole, redacted as the prompt is. Null while the turn is running.
              */
             reply: string | null;
             /** Reply At */

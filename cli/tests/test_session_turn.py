@@ -83,15 +83,63 @@ def test_assignments_bearer_urls_and_keys_are_redacted_and_their_names_kept() ->
         "The token budget is spent; the password field is empty.",
         "https://example.test/a?b=c",
         "Stato: consegnato il branch, la CI la lanci tu?",
+        # What the configuration-style rule must not take: a count, a call,
+        # a type, a URL, a function's name, a value made of letters only.
+        "max_tokens: 100000",
+        "secret_hash = HMAC-SHA256(pepper, raw)",
+        "token = create_token(user)",
+        "password: string;",
+        'TOKEN_URL = "https://oauth2.example.test/token"',
+        "the password: see the vault entry",
+        "api_key: None",
     ],
 )
 def test_ordinary_text_is_left_alone(prose: str) -> None:
     assert redact.redact(prose) == prose
 
 
+#: A value made up for these tests, built so no line holds it whole.
+_V = "hunter2" + "hunter2"
+
+
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        (f"password: {_V}", "password: [redacted]"),
+        (f"  db_password: '{_V}'", "  db_password: '[redacted]'"),
+        (f"aws_access_key_id = {_V}", "aws_access_key_id = [redacted]"),
+        (f'token = "{_V}"', 'token = "[redacted]"'),
+        (f"CLIENT_SECRET= {_V} # rotated", "CLIENT_SECRET= [redacted] # rotated"),
+        ("Authorization: Basic " + "dXNlcjpo" + "dW50ZXIy", "Authorization: Basic [redacted]"),
+        (
+            '"Authorization": "Basic ' + "dXNlcjpo" + 'dW50ZXIy"',
+            '"Authorization": "Basic [redacted]"',
+        ),
+    ],
+)
+def test_a_secret_in_a_configuration_file_keeps_its_name_and_loses_its_value(
+    text: str, kept: str
+) -> None:
+    assert redact.redact(text) == kept
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Letters only, or a quoted passphrase with spaces: not recognised.
+        # Taking them would also take every message and label code assigns
+        # to such names (the module's docstring has the measurement).
+        "password: changeme",
+        'password = "correct horse battery staple"',
+    ],
+)
+def test_what_the_configuration_rule_leaves_is_known(text: str) -> None:
+    assert redact.redact(text) == text
+
+
 def test_a_long_answer_keeps_its_head_and_its_end() -> None:
     text = "STATUS\n" + "x" * 30_000 + "\nQUESTION?"
-    out = redact.clip(text, 16_000, head=4_000)
+    out = session_hook.clip(text, 16_000, head=4_000)
     assert len(out) == 16_000
     assert out.startswith("STATUS") and out.endswith("QUESTION?")
 
@@ -165,6 +213,60 @@ def test_a_stop_without_the_answer_sends_only_a_change_of_state(
     agent_host.save_state(agent_host.HookState("s-3", "sid", "your_turn:"))
     _run_hook({"hook_event_name": "Stop", "session_id": "s-3"}, monkeypatch)
     assert sent == []
+
+
+def test_a_prompt_and_its_answer_name_the_same_turn(
+    monkeypatch: pytest.MonkeyPatch, sent: list[dict[str, Any]]
+) -> None:
+    """The payloads as Claude Code 2.1.340 passes them: ``prompt_id`` on
+    ``UserPromptSubmit`` and the same value on the ``Stop`` of that turn.
+    The server pairs the two by it, not by arrival."""
+    agent_host.save_state(agent_host.HookState("s-4", "sid", "your_turn:"))
+    pid = "69e7362a-dbd8-4381-8a49-96d0c0a3b3fc"
+    _run_hook(
+        {
+            "hook_event_name": "UserPromptSubmit",
+            "session_id": "s-4",
+            "prompt_id": pid,
+            "prompt": "tre",
+        },
+        monkeypatch,
+    )
+    _run_hook(
+        {
+            "hook_event_name": "Stop",
+            "session_id": "s-4",
+            "prompt_id": pid,
+            "last_assistant_message": "fatto",
+            "stop_hook_active": False,
+        },
+        monkeypatch,
+    )
+    assert [(m.get("prompt"), m.get("reply"), m.get("turn")) for m in sent] == [
+        ("tre", None, pid),
+        (None, "fatto", pid),
+    ]
+
+
+def test_the_turn_reaches_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    bodies: list[dict[str, Any]] = []
+
+    class _Client:
+        def __enter__(self) -> _Client:
+            return self
+
+        def __exit__(self, *_a: object) -> None:
+            return None
+
+        def post(self, _path: str, json: dict[str, Any]) -> httpx.Response:
+            bodies.append(json)
+            return httpx.Response(200, json={})
+
+    agent_host.save_state(agent_host.HookState("s-5", "sid", "working:"))
+    monkeypatch.setattr(sync, "client", lambda **_k: _Client())
+    monkeypatch.setattr(sync, "get_json", lambda _r: {})
+    sync.report("s-5", "/w", "your_turn", None, reply="fatto", turn="k1")
+    assert bodies[0]["turn"] == "k1" and bodies[0]["reply"] == "fatto"
 
 
 def test_the_cli_limits_are_the_servers() -> None:

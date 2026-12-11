@@ -23,7 +23,11 @@ from mycelium_core.models.agent_session import (
     SessionAgent,
     SessionCloseReason,
 )
-from mycelium_core.models.agent_session_exchange import MAX_PROMPT_CHARS, MAX_REPLY_CHARS
+from mycelium_core.models.agent_session_exchange import (
+    MAX_PROMPT_CHARS,
+    MAX_REPLY_CHARS,
+    MAX_TURN_KEY_CHARS,
+)
 from mycelium_core.models.agent_session_message import MAX_BODY_CHARS, MessageKind
 from mycelium_core.operations import Kind, OpCtx, operation
 from mycelium_core.services import agent_sessions as svc
@@ -158,13 +162,23 @@ class SessionReportIn(BaseModel):
         default=None,
         max_length=MAX_PROMPT_CHARS,
         description="The person's prompt that begins a turn, sent with working. Replaces the "
-        "session's last exchange. Secrets the host recognises are redacted before it is sent.",
+        "session's last exchange. The host redacts the secrets it recognises before sending it, "
+        "and the server redacts it again with the same rules before storing it.",
     )
     reply: str | None = Field(
         default=None,
         max_length=MAX_REPLY_CHARS,
         description="The agent's answer that ends the turn, sent with your_turn. Redacted "
-        "like the prompt.",
+        "like the prompt. Stored only when it names the turn the row shows (turn); an answer "
+        "that names no turn is not stored.",
+    )
+    turn: str | None = Field(
+        default=None,
+        max_length=MAX_TURN_KEY_CHARS,
+        description="The turn this report belongs to, named by the host: the same key with the "
+        "prompt that begins it and with the your_turn and the answer that end it (Claude Code's "
+        "prompt_id). A your_turn naming another turn than the row's is the late end of an "
+        "earlier one: its answer and its attention are dropped.",
     )
 
 
@@ -192,6 +206,7 @@ async def report(ctx: OpCtx, p: SessionReportIn) -> SessionOut:
         title=p.title,
         prompt=p.prompt,
         reply=p.reply,
+        turn=p.turn,
     )
     return _out(row)
 
@@ -274,9 +289,12 @@ class TouchedTaskOut(BaseModel):
 
 class TurnOut(BaseModel):
     started_at: dt.datetime = Field(description="When the last prompt reached the session.")
-    prompt: str | None = Field(description="The person's last prompt, redacted on the machine.")
+    prompt: str | None = Field(
+        description="The person's last prompt, typed in the session or written on this page, "
+        "with the secrets the server recognises redacted before it was stored."
+    )
     reply: str | None = Field(
-        description="The agent's last answer, whole, redacted on the machine. Null while the "
+        description="The agent's last answer, whole, redacted as the prompt is. Null while the "
         "turn is running."
     )
     reply_at: dt.datetime | None

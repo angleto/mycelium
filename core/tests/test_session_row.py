@@ -128,16 +128,23 @@ async def _turn(
     *,
     prompt: str | None = None,
     reply: str | None = None,
+    turn: str | None = None,
+    ends: bool | None = None,
 ) -> None:
+    """One report as the hooks send it: a prompt with ``working``, an answer
+    with ``your_turn``; ``ends`` forces the end of a turn with no answer.
+    ``turn`` is the key the hooks name the turn with."""
+    ending = reply is not None if ends is None else ends
     async with _token(org, user, hooks) as s:
         await svc.report(
             s,
             org_id=org,
             actor_id=user,
             session_id=sid,
-            attention=Attention.WORKING if reply is None else Attention.YOUR_TURN,
+            attention=Attention.YOUR_TURN if ending else Attention.WORKING,
             prompt=prompt,
             reply=reply,
+            turn=turn,
         )
 
 
@@ -207,6 +214,20 @@ async def test_the_row_shows_the_last_exchange_only_and_forgets_it_at_the_close(
     assert await _stored_turns(org, user, sid) == 0
 
 
+async def test_a_host_that_does_not_redact_is_redacted_by_the_server(_embedder: None) -> None:
+    """The server redacts what it stores whatever the host did: a host that
+    sends a prompt as typed, token included, does not put the token on the
+    row every member reads."""
+    org, user = await _org()
+    hooks = str(uuid.uuid4())
+    sid, _ = await _open(org, user, hooks)
+    token = "ghp_" + "Z" * 36
+    await _turn(org, user, hooks, sid, prompt=f"fai il push con {token}")
+    row = await _row(org, user, sid)
+    assert row is not None and row.turn is not None
+    assert row.turn.prompt == "fai il push con [redacted]"
+
+
 async def test_a_session_the_machine_no_longer_lists_forgets_its_turn(_embedder: None) -> None:
     """The other two close paths keep nothing either: the reconcile here,
     the idle sweep through the same helper."""
@@ -252,6 +273,103 @@ async def test_a_message_delivered_from_the_page_is_the_prompt_of_the_turn(
     assert row is not None and row.turn is not None
     assert row.turn.prompt == "Lanciala."
     assert row.turn.reply is None
+
+
+async def test_an_answer_is_stored_only_under_the_turn_it_names(_embedder: None) -> None:
+    """Turn 1's Stop is slow and lands after turn 2's prompt: its answer and
+    its your_turn belong to a turn the row no longer shows, and neither is
+    recorded. Turn 2's own answer is."""
+    org, user = await _org()
+    hooks = str(uuid.uuid4())
+    sid, _ = await _open(org, user, hooks)
+    await _turn(org, user, hooks, sid, prompt="turno uno", turn="k1")
+    await _turn(org, user, hooks, sid, prompt="turno due", turn="k2")
+    await _turn(org, user, hooks, sid, reply="risposta uno", turn="k1")
+    row = await _row(org, user, sid)
+    assert row is not None and row.turn is not None
+    assert (row.turn.prompt, row.turn.reply) == ("turno due", None)
+    assert row.attention is Attention.WORKING
+
+    await _turn(org, user, hooks, sid, ends=True, turn="k1")
+    row = await _row(org, user, sid)
+    assert row is not None and row.attention is Attention.WORKING
+
+    await _turn(org, user, hooks, sid, reply="risposta due", turn="k2")
+    row = await _row(org, user, sid)
+    assert row is not None and row.turn is not None
+    assert (row.turn.prompt, row.turn.reply) == ("turno due", "risposta due")
+    assert row.attention is Attention.YOUR_TURN
+
+
+async def test_an_answer_that_arrives_before_its_prompt_is_kept_when_the_prompt_comes(
+    _embedder: None,
+) -> None:
+    """A turn shorter than the hook's start: the Stop reaches the server
+    first. The prompt naming the same turn completes the row instead of
+    replacing the answer."""
+    org, user = await _org()
+    hooks = str(uuid.uuid4())
+    sid, _ = await _open(org, user, hooks)
+    await _turn(org, user, hooks, sid, reply=FIRST, turn="k1")
+    await _turn(org, user, hooks, sid, prompt="breve", turn="k1")
+    row = await _row(org, user, sid)
+    assert row is not None and row.turn is not None
+    assert (row.turn.prompt, row.turn.reply) == ("breve", FIRST)
+
+
+async def test_the_delivery_of_a_page_message_does_not_replace_the_hooks_turn(
+    _embedder: None,
+) -> None:
+    """The host's prompt hook fires for a message written into the session
+    (measured on Claude Code 2.1.340) and may reach the server before the
+    relay reports the delivery. The delivery names no turn: replacing the
+    hook's turn with it would drop the answer the hook's Stop names."""
+    org, user = await _org()
+    hooks = str(uuid.uuid4())
+    sid, _ = await _open(org, user, hooks)
+    async with _person(org, user) as s:
+        await messages_svc.send(s, org_id=org, actor_id=user, session_id=sid, body="Lanciala.")
+    async with _token(org, user, hooks) as s:
+        claimed = await messages_svc.claim(s, org_id=org, actor_id=user, session_id=sid)
+    assert claimed is not None
+    await _turn(org, user, hooks, sid, prompt="Lanciala.", turn="k-page")
+    async with _token(org, user, hooks) as s:
+        await messages_svc.record_outcome(
+            s, org_id=org, actor_id=user, message_id=claimed.id, delivered=True
+        )
+    await _turn(org, user, hooks, sid, reply=SECOND, turn="k-page")
+    row = await _row(org, user, sid)
+    assert row is not None and row.turn is not None
+    assert (row.turn.prompt, row.turn.reply) == ("Lanciala.", SECOND)
+
+
+async def test_a_host_that_names_no_turn_keeps_its_answer_unless_two_prompts_cross(
+    _embedder: None,
+) -> None:
+    """Without a key the server pairs an answer only when one prompt is
+    open: the ordinary turn keeps its answer, a crossed one loses it, and
+    the next ordinary turn pairs again."""
+    org, user = await _org()
+    hooks = str(uuid.uuid4())
+    sid, _ = await _open(org, user, hooks)
+    await _turn(org, user, hooks, sid, prompt="uno")
+    await _turn(org, user, hooks, sid, reply="risposta uno")
+    row = await _row(org, user, sid)
+    assert row is not None and row.turn is not None and row.turn.reply == "risposta uno"
+
+    await _turn(org, user, hooks, sid, prompt="due")
+    await _turn(org, user, hooks, sid, prompt="tre")
+    await _turn(org, user, hooks, sid, reply="risposta due")
+    row = await _row(org, user, sid)
+    assert row is not None and row.turn is not None
+    assert (row.turn.prompt, row.turn.reply) == ("tre", None)
+    assert row.attention is Attention.WORKING
+
+    await _turn(org, user, hooks, sid, prompt="quattro")
+    await _turn(org, user, hooks, sid, reply="risposta quattro")
+    row = await _row(org, user, sid)
+    assert row is not None and row.turn is not None
+    assert (row.turn.prompt, row.turn.reply) == ("quattro", "risposta quattro")
 
 
 # ---------------------------------------------------------------------------

@@ -99,11 +99,13 @@ def report(
     title: str | None = None,
     prompt: str | None = None,
     reply: str | None = None,
+    turn: str | None = None,
 ) -> None:
     """Send the session's attention, opening the session first if this
     machine never opened it (hooks installed mid-session) or the server
     closed it. ``prompt`` and ``reply`` are the turn's exchange, already
-    redacted by the hook."""
+    redacted by the hook (the server redacts them again); ``turn`` names the
+    turn they belong to."""
     state = agent_host.load_state(host_ref)
     if state is None:
         open_session(host_ref, cwd, title=title)
@@ -120,6 +122,8 @@ def report(
         body["prompt"] = prompt
     if reply is not None:
         body["reply"] = reply
+    if turn is not None:
+        body["turn"] = turn
     with client(timeout=HOOK_TIMEOUT_S) as c:
         resp = c.post("/sessions/report", json=body)
         if resp.status_code == 404 and "session.not_found" in resp.text:
