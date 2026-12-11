@@ -77,7 +77,7 @@ class AgentSessionExchange(OrgScopedMixin, Base):
     #: The message written on the page whose delivery began this turn, until
     #: the host reports that same text as its prompt: that report is then
     #: this turn, not a second one, and the column is cleared so a later
-    #: prompt with the same text is a turn of its own (migration 0084).
+    #: prompt with the same text is a turn of its own (migration 0085).
     delivered_message_id: Mapped[uuid.UUID | None] = mapped_column(
         PG_UUID(as_uuid=True),
         ForeignKey(

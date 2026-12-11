@@ -383,7 +383,7 @@ characters 2 096, 2 096 and 1 606.
   Whichever arrives first, the row ends with one turn. If the hook's report
   is first, the delivery writes nothing: a turn began after the message was
   claimed. If the delivery is first, the row names the message (migration
-  0084), and a prompt without a key carrying the same text, while the
+  0085), and a prompt without a key carrying the same text, while the
   message is still named, is that turn reported again: it keeps the row
   and clears the name, so a later prompt with the same text is a turn of
   its own. A prompt with a key replaces the delivered turn with its key, as
