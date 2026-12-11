@@ -550,6 +550,72 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/passkeys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Passkeys
+         * @description Your passkeys, oldest first.
+         */
+        get: operations["list_passkeys_passkeys_get"];
+        put?: never;
+        /**
+         * Register Passkey
+         * @description Store the passkey your authenticator created for the challenge of
+         *     ``/passkeys/begin``.
+         */
+        post: operations["register_passkey_passkeys_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/passkeys/begin": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Begin Passkey
+         * @description The options of a new passkey, after your password; a wrong one counts
+         *     as a failed login.
+         */
+        post: operations["begin_passkey_passkeys_begin_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/passkeys/{passkey_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke Passkey
+         * @description Revoke one of your passkeys: it confirms nothing any more.
+         */
+        delete: operations["revoke_passkey_passkeys__passkey_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/workspaces": {
         parameters: {
             query?: never;
@@ -7829,6 +7895,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/confirmations/challenge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Challenge Confirmation
+         * @description A passkey challenge for confirming an act proposed to you, bound to it
+         *     and to what its page shows now; used once, for a few minutes. Refused if
+         *     you have no passkey: register one in Settings, Passkeys.
+         */
+        post: operations["challenge_confirmation_confirmations_challenge_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/confirmations/confirm": {
         parameters: {
             query?: never;
@@ -7840,9 +7928,11 @@ export interface paths {
         put?: never;
         /**
          * Confirm Confirmation
-         * @description Confirm an act proposed to you: it runs now, as yours, recorded with
-         *     who proposed it. Refused if it expired or was decided, if the arguments
-         *     are not the ones you read, or if what it touches changed since.
+         * @description Confirm an act proposed to you, signed with your passkey over the
+         *     challenge of its page: it runs now, as yours, recorded with who proposed
+         *     it. Refused without a passkey's assertion, if it expired or was decided,
+         *     if the arguments are not the ones you read, or if what it touches
+         *     changed since.
          */
         post: operations["confirm_confirmation_confirmations_confirm_post"];
         delete?: never;
@@ -11090,6 +11180,21 @@ export interface components {
             /** Revoked */
             revoked: boolean;
         };
+        /** ChallengeOut */
+        ChallengeOut: {
+            /**
+             * Challenge Id
+             * Format: uuid
+             */
+            challenge_id: string;
+            /**
+             * Options
+             * @description PublicKeyCredentialRequestOptions as JSON (binary fields base64url): what the page hands navigator.credentials.get.
+             */
+            options: {
+                [key: string]: unknown;
+            };
+        };
         /** CheckOut */
         CheckOut: {
             /**
@@ -11429,6 +11534,18 @@ export interface components {
              * @description The digest of the arguments you read; anything else is refused.
              */
             params_digest: string;
+            /**
+             * Challenge Id
+             * @description The passkey challenge confirmations.challenge issued for this page.
+             */
+            challenge_id?: string | null;
+            /**
+             * Assertion
+             * @description The WebAuthn assertion your passkey made over that challenge, as JSON (id, rawId, type, response with clientDataJSON, authenticatorData and signature, base64url). Without it the confirmation is refused.
+             */
+            assertion?: {
+                [key: string]: unknown;
+            } | null;
         };
         /** ConfirmationIn */
         ConfirmationIn: {
@@ -17321,6 +17438,69 @@ export interface components {
             /** Duration Minutes */
             duration_minutes: number;
         };
+        /** PasskeyBeginIn */
+        PasskeyBeginIn: {
+            /**
+             * Password
+             * @description Your password: registering a passkey asks for it, a session alone does not.
+             */
+            password: string;
+        };
+        /** PasskeyBeginOut */
+        PasskeyBeginOut: {
+            /**
+             * Challenge Id
+             * Format: uuid
+             */
+            challenge_id: string;
+            /**
+             * Options
+             * @description PublicKeyCredentialCreationOptions as JSON (binary fields base64url): what the page hands navigator.credentials.create.
+             */
+            options: {
+                [key: string]: unknown;
+            };
+        };
+        /**
+         * PasskeyOut
+         * @description One of the person's passkeys (docs/adr/0112).
+         */
+        PasskeyOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Last Used At */
+            last_used_at: string | null;
+        };
+        /** PasskeyRegisterIn */
+        PasskeyRegisterIn: {
+            /**
+             * Challenge Id
+             * Format: uuid
+             */
+            challenge_id: string;
+            /**
+             * Name
+             * @description How you will recognise it.
+             */
+            name: string;
+            /**
+             * Credential
+             * @description The credential navigator.credentials.create returned, as JSON (id, rawId, type, response with clientDataJSON and attestationObject, base64url).
+             */
+            credential: {
+                [key: string]: unknown;
+            };
+        };
         /**
          * PatternIn
          * @description ``source_note_ids``: two or more archived notes. ``synthesized_text``
@@ -22340,6 +22520,121 @@ export interface operations {
                 "application/json": components["schemas"]["MfaDisableIn"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_passkeys_passkeys_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PasskeyOut"][];
+                };
+            };
+        };
+    };
+    register_passkey_passkeys_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PasskeyRegisterIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PasskeyOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    begin_passkey_passkeys_begin_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PasskeyBeginIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PasskeyBeginOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    revoke_passkey_passkeys__passkey_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                passkey_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             204: {
@@ -37947,6 +38242,45 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ConfirmationOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    challenge_confirmation_confirmations_challenge_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfirmationIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChallengeOut"];
                 };
             };
             /** @description Validation Error */

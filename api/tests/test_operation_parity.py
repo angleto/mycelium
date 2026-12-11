@@ -768,6 +768,13 @@ UNBOUND_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/oauth/mcp/callback"),
         ("POST", "/oauth/register"),
         ("POST", "/oauth/token"),
+        # A person's passkeys (docs/adr/0112): account routes with no
+        # workspace, like MFA's; a passkey is what signs a confirmation, so
+        # no operation an agent reaches may register or revoke one.
+        ("GET", "/passkeys"),
+        ("POST", "/passkeys"),
+        ("POST", "/passkeys/begin"),
+        ("DELETE", "/passkeys/{passkey_id}"),
         ("GET", "/payment-connectors/vocabulary"),
         ("GET", "/projects"),
         ("POST", "/projects"),

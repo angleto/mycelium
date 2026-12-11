@@ -10,8 +10,12 @@ import i18n from '../i18n'
 // the API that holds the proposal's state and changes it as the server does:
 // - the act is read in words: each argument by its label, each object by
 //   its title, and who proposed it; never the raw arguments;
-// - Confirm sends back the digest of the arguments the page showed, and
-//   nothing else; Decline sends the id;
+// - Confirm asks the server for a passkey challenge for this proposal, has
+//   the authenticator sign it, and sends back the digest of the arguments
+//   the page showed with the challenge and the assertion; Decline sends the
+//   id (docs/adr/0112, decision of 2026-12-11 on the task);
+// - without a passkey, the page says where to register one; a signature the
+//   person cancelled confirms nothing;
 // - a refusal (the object changed) is shown, and the page reloads;
 // - once decided, the buttons are gone.
 
@@ -28,6 +32,41 @@ const DIGEST = 'a'.repeat(64)
 
 let status = 'pending'
 let refuse = false
+let noPasskey = false
+let cancel = false
+const CHALLENGE = '00000000-0000-4000-8000-0000000000c1'
+const OPTIONS = {
+  challenge: 'AAECAw',
+  rpId: 'localhost',
+  allowCredentials: [{ type: 'public-key', id: 'BAUG' }],
+  userVerification: 'required',
+}
+// What navigator.credentials.get answers here: the bytes a platform
+// authenticator returns, which the page sends as base64url.
+const ASSERTION = {
+  id: 'BAUG',
+  rawId: 'BAUG',
+  type: 'public-key',
+  response: { clientDataJSON: 'Bw', authenticatorData: 'CA', signature: 'CQ' },
+}
+const credentialsGet = vi.fn(() => {
+  if (cancel) return Promise.reject(new DOMException('cancelled', 'NotAllowedError'))
+  return Promise.resolve({
+    id: 'BAUG',
+    rawId: new Uint8Array([4, 5, 6]).buffer,
+    type: 'public-key',
+    response: {
+      clientDataJSON: new Uint8Array([7]).buffer,
+      authenticatorData: new Uint8Array([8]).buffer,
+      signature: new Uint8Array([9]).buffer,
+      userHandle: null,
+    },
+  })
+})
+Object.defineProperty(navigator, 'credentials', {
+  value: { get: credentialsGet },
+  configurable: true,
+})
 const writes: { path: string; body: Record<string, unknown> }[] = []
 
 function json(body: unknown, code = 200): Promise<Response> {
@@ -70,6 +109,15 @@ function answer(): void {
     if (req.method === 'POST' && path.startsWith('/confirmations/')) {
       const body = (await req.json()) as Record<string, unknown>
       writes.push({ path, body })
+      if (path === '/confirmations/challenge') {
+        if (noPasskey) {
+          return json(
+            { code: 'confirmation.passkey_none', detail: 'Register one in Settings, Passkeys.' },
+            403,
+          )
+        }
+        return json({ challenge_id: CHALLENGE, options: OPTIONS })
+      }
       if (refuse) {
         return json(
           { code: 'confirmation.target_changed', detail: 'It changed since it was proposed.' },
@@ -132,7 +180,10 @@ beforeEach(async () => {
   setSession({ token: 't', workspaceId: WS })
   status = 'pending'
   refuse = false
+  noPasskey = false
+  cancel = false
   writes.length = 0
+  credentialsGet.mockClear()
   answer()
   host = document.createElement('div')
   document.body.appendChild(host)
@@ -167,10 +218,45 @@ describe('ConfirmationRoute', () => {
     await mount()
     await click(button(i18n.t('confirmations.confirm')))
     expect(writes).toEqual([
-      { path: '/confirmations/confirm', body: { confirmation_id: CID, params_digest: DIGEST } },
+      { path: '/confirmations/challenge', body: { confirmation_id: CID } },
+      {
+        path: '/confirmations/confirm',
+        body: {
+          confirmation_id: CID,
+          params_digest: DIGEST,
+          challenge_id: CHALLENGE,
+          assertion: ASSERTION,
+        },
+      },
     ])
+    // The authenticator was asked to verify the person, over the server's
+    // challenge, with the person's own credentials.
+    const asked = (credentialsGet.mock.calls[0] as unknown as [CredentialRequestOptions])[0]
+    const publicKey = asked.publicKey as PublicKeyCredentialRequestOptions
+    expect(publicKey.userVerification).toBe('required')
+    expect([...new Uint8Array(publicKey.challenge as ArrayBuffer)]).toEqual([0, 1, 2, 3])
     expect(host.textContent).toContain(i18n.t('confirmations.done.confirmed'))
     expect(buttons()).toEqual([])
+  })
+
+  it('without a passkey, says where to register one and confirms nothing', async () => {
+    noPasskey = true
+    await mount()
+    await click(button(i18n.t('confirmations.confirm')))
+    expect(writes.map((w) => w.path)).toEqual(['/confirmations/challenge'])
+    expect(credentialsGet).not.toHaveBeenCalled()
+    const link = host.querySelector<HTMLAnchorElement>('a[href="/settings#passkeys"]')
+    expect(link?.textContent).toBe(i18n.t('confirmations.registerPasskey'))
+    expect(host.textContent).toContain(i18n.t('confirmations.status.pending'))
+  })
+
+  it('a signature the person cancels confirms nothing', async () => {
+    cancel = true
+    await mount()
+    await click(button(i18n.t('confirmations.confirm')))
+    expect(writes.map((w) => w.path)).toEqual(['/confirmations/challenge'])
+    expect(host.querySelector('.error')?.textContent).toBe(i18n.t('confirmations.unsigned'))
+    expect(host.textContent).toContain(i18n.t('confirmations.status.pending'))
   })
 
   it('declines by id', async () => {

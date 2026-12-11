@@ -384,3 +384,167 @@ def stdio_params(raw: str, origin: str) -> Any:
         args=["-m", "mycelium_mcp.main"],
         env={TOKEN_ENV: raw, URL_ENV: f"{origin}/mcp{REGISTRY_PATH}"},
     )
+
+
+class SoftwareAuthenticator:
+    """A WebAuthn authenticator in software (docs/adr/0112): an ES256 key made
+    in the test, answering ``navigator.credentials.create`` and ``.get`` the
+    way a platform authenticator does, so the server's verification runs on
+    real signatures. CBOR and COSE are the ``fido2`` library's.
+
+    ``counter``: the signature counter it starts from; ``step`` how much
+    each assertion moves it (0 is an authenticator that keeps none, as many
+    synced passkeys). ``uv`` and ``origin`` per call let a test send what a
+    real authenticator would not: an assertion without user verification,
+    or a client data origin of another site."""
+
+    def __init__(self, *, counter: int = 0, step: int = 0) -> None:
+        from cryptography.hazmat.primitives.asymmetric import ec
+
+        self.key = ec.generate_private_key(ec.SECP256R1())
+        self.credential_id = secrets.token_bytes(16)
+        self.counter = counter
+        self.step = step
+
+    @staticmethod
+    def _flags(*, uv: bool, attested: bool = False) -> Any:
+        from fido2.webauthn import AuthenticatorData
+
+        f = AuthenticatorData.FLAG.UP
+        if uv:
+            f |= AuthenticatorData.FLAG.UV
+        if attested:
+            f |= AuthenticatorData.FLAG.AT
+        return f
+
+    def create(
+        self, options: dict[str, Any], *, origin: str = "http://localhost:5173", uv: bool = True
+    ) -> dict[str, Any]:
+        """The credential ``navigator.credentials.create`` returns, as the
+        web app sends it (base64url)."""
+        import hashlib
+
+        from fido2.cose import ES256
+        from fido2.utils import websafe_decode, websafe_encode
+        from fido2.webauthn import (
+            Aaguid,
+            AttestationObject,
+            AttestedCredentialData,
+            AuthenticatorData,
+            CollectedClientData,
+        )
+
+        public = ES256.from_cryptography_key(self.key.public_key())
+        data = AttestedCredentialData.create(Aaguid(bytes(16)), self.credential_id, public)
+        auth = AuthenticatorData.create(
+            hashlib.sha256(options["rp"]["id"].encode()).digest(),
+            self._flags(uv=uv, attested=True),
+            self.counter,
+            data,
+        )
+        client = CollectedClientData.create(
+            type="webauthn.create", challenge=websafe_decode(options["challenge"]), origin=origin
+        )
+        cid = websafe_encode(self.credential_id)
+        return {
+            "id": cid,
+            "rawId": cid,
+            "type": "public-key",
+            "response": {
+                "clientDataJSON": websafe_encode(client),
+                "attestationObject": websafe_encode(AttestationObject.create("none", auth, {})),
+            },
+        }
+
+    def get(
+        self,
+        options: dict[str, Any],
+        *,
+        origin: str = "http://localhost:5173",
+        uv: bool = True,
+        counter: int | None = None,
+    ) -> dict[str, Any]:
+        """The assertion ``navigator.credentials.get`` returns over the
+        options' challenge, as the web app sends it (base64url)."""
+        import hashlib
+
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from fido2.utils import websafe_decode, websafe_encode
+        from fido2.webauthn import AuthenticatorData, CollectedClientData
+
+        if counter is None:
+            self.counter += self.step
+            counter = self.counter
+        auth = AuthenticatorData.create(
+            hashlib.sha256(options["rpId"].encode()).digest(), self._flags(uv=uv), counter
+        )
+        client = CollectedClientData.create(
+            type="webauthn.get", challenge=websafe_decode(options["challenge"]), origin=origin
+        )
+        signature = self.key.sign(bytes(auth) + client.hash, ec.ECDSA(hashes.SHA256()))
+        cid = websafe_encode(self.credential_id)
+        return {
+            "id": cid,
+            "rawId": cid,
+            "type": "public-key",
+            "response": {
+                "clientDataJSON": websafe_encode(client),
+                "authenticatorData": websafe_encode(auth),
+                "signature": websafe_encode(signature),
+            },
+        }
+
+
+async def register_passkey(
+    client: httpx.AsyncClient,
+    headers: dict[str, str],
+    password: str,
+    authenticator: SoftwareAuthenticator | None = None,
+) -> SoftwareAuthenticator:
+    """Register a passkey for the session in ``headers``, as the web app's
+    settings page does (password, then the authenticator's credential)."""
+    authenticator = authenticator or SoftwareAuthenticator()
+    r = await client.post("/passkeys/begin", headers=headers, json={"password": password})
+    if r.status_code != 200:
+        raise RuntimeError(f"passkey begin refused: {r.status_code} {r.text}")
+    begun = r.json()
+    r = await client.post(
+        "/passkeys",
+        headers=headers,
+        json={
+            "challenge_id": begun["challenge_id"],
+            "name": "test key",
+            "credential": authenticator.create(begun["options"]),
+        },
+    )
+    if r.status_code != 201:
+        raise RuntimeError(f"passkey registration refused: {r.status_code} {r.text}")
+    return authenticator
+
+
+async def confirm_with_passkey(
+    client: httpx.AsyncClient,
+    headers: dict[str, str],
+    confirmation_id: str,
+    params_digest: str,
+    authenticator: SoftwareAuthenticator,
+) -> httpx.Response:
+    """Confirm as the web app's confirmation page does: ask the challenge of
+    the page, sign it with the passkey, send the assertion."""
+    r = await client.post(
+        "/confirmations/challenge", headers=headers, json={"confirmation_id": confirmation_id}
+    )
+    if r.status_code != 200:
+        return r
+    issued = r.json()
+    return await client.post(
+        "/confirmations/confirm",
+        headers=headers,
+        json={
+            "confirmation_id": confirmation_id,
+            "params_digest": params_digest,
+            "challenge_id": issued["challenge_id"],
+            "assertion": authenticator.get(issued["options"]),
+        },
+    )

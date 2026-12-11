@@ -486,6 +486,22 @@ export const it: Catalog = {
       other: 'Modificata.',
     },
   },
+  passkeys: {
+    title: 'Passkey',
+    intro:
+      'Una passkey firma la tua conferma di un atto proposto da un assistente: resta sul tuo dispositivo, e niente di quello che un assistente legge su questo computer la sostituisce.',
+    none: 'Ancora nessuna passkey: non puoi confermare atti proposti finché non ne registri una.',
+    added: 'aggiunta {{when}}',
+    used: 'usata {{when}}',
+    revoke: 'Revoca',
+    add: 'Registra una passkey',
+    name: 'Nome (per riconoscerla)',
+    password: 'La tua password',
+    create: 'Crea la passkey',
+    cancel: 'Annulla',
+    cancelled: 'La passkey non è stata creata.',
+    unsupported: 'Questo browser non sa creare passkey.',
+  },
   confirmations: {
     nav: 'Da confermare',
     title: 'Atti che aspettano la tua conferma',
@@ -502,6 +518,9 @@ export const it: Catalog = {
     gone: 'non esiste più',
     asYours: 'Se confermi, viene eseguito ora come atto tuo, esattamente con questi argomenti.',
     confirm: 'Conferma ed esegui',
+    withPasskey: 'Confermi con la tua passkey: il dispositivo ti chiede di sbloccarla.',
+    unsigned: 'La passkey non ha firmato: non è stato eseguito niente. Riprova.',
+    registerPasskey: 'Registra una passkey nelle Impostazioni, poi torna qui.',
     decline: 'Rifiuta',
     status: {
       pending: 'Aspetta te',

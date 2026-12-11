@@ -24,7 +24,7 @@ from mycelium_core.services import person_confirmations as svc
 CONFIRMATIONS = "confirmations"
 
 _WEB_ONLY = (
-    "a confirmation is the person's act, made in their own session in the web app: "
+    "a confirmation is the person's act, signed with their passkey in the web app: "
     "no MCP caller is known to be the person, so none confirms"
 )
 
@@ -135,6 +135,47 @@ class ConfirmIn(BaseModel):
         max_length=64,
         description="The digest of the arguments you read; anything else is refused.",
     )
+    challenge_id: uuid.UUID | None = Field(
+        None, description="The passkey challenge confirmations.challenge issued for this page."
+    )
+    assertion: dict[str, Any] | None = Field(
+        None,
+        description=(
+            "The WebAuthn assertion your passkey made over that challenge, as JSON "
+            "(id, rawId, type, response with clientDataJSON, authenticatorData and "
+            "signature, base64url). Without it the confirmation is refused."
+        ),
+    )
+
+
+class ChallengeOut(BaseModel):
+    challenge_id: uuid.UUID
+    options: dict[str, Any] = Field(
+        description=(
+            "PublicKeyCredentialRequestOptions as JSON (binary fields base64url): what the "
+            "page hands navigator.credentials.get."
+        )
+    )
+
+
+@operation(
+    "confirmations.challenge",
+    domain=CONFIRMATIONS,
+    kind=Kind.WRITE,
+    access=HUMAN_ONLY,
+    params=ConfirmationIn,
+    result=ChallengeOut,
+    only="rest",
+    why=_WEB_ONLY,
+)
+async def challenge(ctx: OpCtx, p: ConfirmationIn) -> ChallengeOut:
+    """A passkey challenge for confirming an act proposed to you, bound to it
+    and to what its page shows now; used once, for a few minutes. Refused if
+    you have no passkey: register one in Settings, Passkeys."""
+    challenge_id, options = await svc.challenge(
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.actor_id, confirmation_id=p.confirmation_id
+    )
+    return ChallengeOut(challenge_id=challenge_id, options=options)
 
 
 class DecidedOut(BaseModel):
@@ -155,15 +196,19 @@ class DecidedOut(BaseModel):
     why=_WEB_ONLY,
 )
 async def confirm(ctx: OpCtx, p: ConfirmIn) -> DecidedOut:
-    """Confirm an act proposed to you: it runs now, as yours, recorded with
-    who proposed it. Refused if it expired or was decided, if the arguments
-    are not the ones you read, or if what it touches changed since."""
+    """Confirm an act proposed to you, signed with your passkey over the
+    challenge of its page: it runs now, as yours, recorded with who proposed
+    it. Refused without a passkey's assertion, if it expired or was decided,
+    if the arguments are not the ones you read, or if what it touches
+    changed since."""
     done = await svc.confirm(
         ctx.session,
         org_id=ctx.org_id,
         actor_id=ctx.actor_id,
         confirmation_id=p.confirmation_id,
         params_digest=p.params_digest,
+        challenge_id=p.challenge_id,
+        assertion=p.assertion,
     )
     return DecidedOut(
         id=done.row.id, operation=done.row.operation, status="confirmed", result=done.row.result

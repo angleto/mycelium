@@ -487,6 +487,22 @@ export const en = {
       other: 'Edited.',
     },
   },
+  passkeys: {
+    title: 'Passkeys',
+    intro:
+      'A passkey signs your confirmation of an act an assistant proposed: it stays on your device, and nothing an assistant can read on this computer replaces it.',
+    none: 'No passkey yet: you cannot confirm proposed acts until you register one.',
+    added: 'added {{when}}',
+    used: 'last used {{when}}',
+    revoke: 'Revoke',
+    add: 'Register a passkey',
+    name: 'Name (to recognise it)',
+    password: 'Your password',
+    create: 'Create the passkey',
+    cancel: 'Cancel',
+    cancelled: 'The passkey was not created.',
+    unsupported: 'This browser cannot create passkeys.',
+  },
   confirmations: {
     nav: 'To confirm',
     title: 'Acts waiting for your confirmation',
@@ -503,6 +519,9 @@ export const en = {
     gone: 'no longer exists',
     asYours: 'If you confirm, it runs now as your own act, with exactly these arguments.',
     confirm: 'Confirm and run it',
+    withPasskey: 'You confirm with your passkey: your device asks you to unlock it.',
+    unsigned: 'The passkey did not sign: nothing ran. Try again.',
+    registerPasskey: 'Register a passkey in Settings, then come back here.',
     decline: 'Decline',
     status: {
       pending: 'Waiting for you',

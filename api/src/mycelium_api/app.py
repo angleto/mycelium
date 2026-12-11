@@ -59,6 +59,7 @@ from mycelium_api.routers import (
     oauth,
     oauth_consent,
     oauth_google,
+    passkeys,
     payment_connectors,
     public_invoices,
     received_invoices,
@@ -434,6 +435,7 @@ def create_app() -> FastAPI:
     app.include_router(admin_users.router)
     app.include_router(admin_sdi.router)
     app.include_router(mfa.router)
+    app.include_router(passkeys.router)
     app.include_router(workspace.router)
     app.include_router(tags.router)
     app.include_router(tasks.router)

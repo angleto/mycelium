@@ -818,6 +818,18 @@ wheels = [
 ]
 
 [[package]]
+name = "fido2"
+version = "2.3.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "cryptography" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/c8/1e/e6e7aaa9845e1353e529b415a63728f905554d4b2a63bd2ce1e8d2403f6a/fido2-2.3.0.tar.gz", hash = "sha256:59e49df81d8f471966648e694be02f21a7ca2e4eb2fac3a03da6db8c54aa56d8", size = 348657, upload-time = "2026-12-08T10:31:09.904Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/5d/3e/98772a7e5f38bf7047997d12709e308d42d492b284b66f922827505122bf/fido2-2.3.0-py3-none-any.whl", hash = "sha256:5fccd1751dcee50a27c2d437c5469b92eaaabc85611a7b63eb51e605247014ad", size = 242288, upload-time = "2026-12-08T10:31:08.465Z" },
+]
+
+[[package]]
 name = "filelock"
 version = "3.29.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1732,6 +1744,7 @@ dependencies = [
     { name = "asyncpg" },
     { name = "boto3" },
     { name = "cryptography" },
+    { name = "fido2" },
     { name = "httpx" },
     { name = "lxml" },
     { name = "markdown-it-py" },
@@ -1770,6 +1783,7 @@ requires-dist = [
     { name = "boto3", specifier = ">=1.34" },
     { name = "cryptography", specifier = ">=43" },
     { name = "faster-whisper", marker = "extra == 'stt'", specifier = ">=1.0" },
+    { name = "fido2", specifier = ">=2.3,<3" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "leidenalg", marker = "extra == 'clustering'", specifier = ">=0.10" },
     { name = "lxml", specifier = ">=5" },

@@ -262,6 +262,44 @@ class MfaDisableIn(BaseModel):
     code: str = Field(min_length=6, max_length=12, description="TOTP or a backup code.")
 
 
+class PasskeyOut(BaseModel):
+    """One of the person's passkeys (docs/adr/0112)."""
+
+    id: uuid.UUID
+    name: str
+    created_at: datetime.datetime
+    last_used_at: datetime.datetime | None
+
+
+class PasskeyBeginIn(BaseModel):
+    password: str = Field(
+        min_length=1,
+        max_length=256,
+        description="Your password: registering a passkey asks for it, a session alone does not.",
+    )
+
+
+class PasskeyBeginOut(BaseModel):
+    challenge_id: uuid.UUID
+    options: dict[str, Any] = Field(
+        description=(
+            "PublicKeyCredentialCreationOptions as JSON (binary fields base64url): what the "
+            "page hands navigator.credentials.create."
+        )
+    )
+
+
+class PasskeyRegisterIn(BaseModel):
+    challenge_id: uuid.UUID
+    name: str = Field(min_length=1, max_length=80, description="How you will recognise it.")
+    credential: dict[str, Any] = Field(
+        description=(
+            "The credential navigator.credentials.create returned, as JSON (id, rawId, type, "
+            "response with clientDataJSON and attestationObject, base64url)."
+        )
+    )
+
+
 class MfaStatusOut(BaseModel):
     enabled: bool
     pending: bool

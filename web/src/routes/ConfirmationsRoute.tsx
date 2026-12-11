@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 
 import { api, errMessage, workspaceHeader } from '../api/client'
 import { getSession, switchWorkspace } from '../auth/session'
+import { signWithPasskey } from '../lib/webauthn'
 import type { components } from '../shared'
 
 // An act reserved to a person, proposed by a model over MCP (task 6568cd4d).
@@ -12,6 +13,12 @@ import type { components } from '../shared'
 // run, each argument named in words and each object by its title, and who
 // proposed it; the confirmation sends back the digest of the arguments shown,
 // and the server refuses it if they, or the objects, are not what was read.
+//
+// Confirming is signed with the person's passkey (docs/adr/0112): the page
+// asks the server for a challenge bound to this proposal and to what it
+// shows, the authenticator signs it after verifying the person, and the
+// assertion goes back with the confirmation. A session alone, which a model
+// on the same machine can read, confirms nothing.
 
 type Confirmation = components['schemas']['ConfirmationOut']
 
@@ -104,6 +111,7 @@ export function ConfirmationRoute() {
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState<Busy>(null)
   const [done, setDone] = useState<'confirmed' | 'declined' | null>(null)
+  const [noPasskey, setNoPasskey] = useState(false)
 
   // The link names the workspace the act was proposed in: open it there.
   const workspace = search.get('workspace')
@@ -132,21 +140,50 @@ export function ConfirmationRoute() {
     })()
   }, [load, elsewhere])
 
+  async function confirmWithPasskey(c: Confirmation) {
+    const issued = await api.POST('/confirmations/challenge', {
+      params: { header: workspaceHeader() },
+      body: { confirmation_id: c.id },
+    })
+    if (issued.error) {
+      if ((issued.error as { code?: string }).code === 'confirmation.passkey_none') {
+        setNoPasskey(true)
+      }
+      return issued
+    }
+    let assertion: Record<string, unknown>
+    try {
+      assertion = await signWithPasskey(issued.data.options)
+    } catch {
+      // Cancelled, timed out, or no passkey of this person's on this device.
+      setErr(t('confirmations.unsigned'))
+      return null
+    }
+    return api.POST('/confirmations/confirm', {
+      params: { header: workspaceHeader() },
+      body: {
+        confirmation_id: c.id,
+        params_digest: c.params_digest,
+        challenge_id: issued.data.challenge_id,
+        assertion,
+      },
+    })
+  }
+
   async function decide(action: Exclude<Busy, null>) {
     if (!c) return
     setBusy(action)
     setErr('')
+    setNoPasskey(false)
     const res =
       action === 'confirm'
-        ? await api.POST('/confirmations/confirm', {
-            params: { header: workspaceHeader() },
-            body: { confirmation_id: c.id, params_digest: c.params_digest },
-          })
+        ? await confirmWithPasskey(c)
         : await api.POST('/confirmations/decline', {
             params: { header: workspaceHeader() },
             body: { confirmation_id: c.id },
           })
     setBusy(null)
+    if (res === null) return
     if (res.error) {
       setErr(errMessage(res.error))
       await load()
@@ -187,6 +224,11 @@ export function ConfirmationRoute() {
       <h2>{t('confirmations.what')}</h2>
       <Fields c={c} />
       {err && <p className="error">{err}</p>}
+      {noPasskey && (
+        <p className="hint">
+          <Link to="/settings#passkeys">{t('confirmations.registerPasskey')}</Link>
+        </p>
+      )}
       {done && <p className="hint">{t(`confirmations.done.${done}`)}</p>}
       {c.status === 'pending' && (
         <div
@@ -195,6 +237,7 @@ export function ConfirmationRoute() {
           aria-label={t('confirmations.actions')}
         >
           <p className="hint">{t('confirmations.asYours')}</p>
+          <p className="hint">{t('confirmations.withPasskey')}</p>
           <button
             type="button"
             className="btn btn--primary"

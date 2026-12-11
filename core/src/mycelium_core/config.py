@@ -495,6 +495,11 @@ class Settings(BaseSettings):
     login_lockout_seconds: int = 900
     # Base URL the verification/reset links point at (the SPA).
     frontend_base_url: str = "http://localhost:5173"
+    # How long a passkey challenge (a registration's or a confirmation's,
+    # docs/adr/0112) can be signed and sent back. The relying party of those
+    # passkeys is frontend_base_url: its host is the RP ID, and it is the
+    # origin an assertion must come from.
+    passkey_challenge_ttl_seconds: int = 300
     # The externally visible origin of this deployment as an OAuth issuer
     # and MCP resource ("https://mycelium.example"). Empty means "derive it
     # from the request": X-Forwarded-Proto / X-Forwarded-Host, then Host.

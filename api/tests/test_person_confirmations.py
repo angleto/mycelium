@@ -78,7 +78,13 @@ from _fake_embedder import FakeEmbedder  # type: ignore[import-not-found]
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
-from tests_helpers import as_agent, stdio_agent
+from tests_helpers import (
+    SoftwareAuthenticator,
+    as_agent,
+    confirm_with_passkey,
+    register_passkey,
+    stdio_agent,
+)
 
 from mycelium_api.main import app
 from mycelium_core.config import get_settings
@@ -109,6 +115,7 @@ class _Person:
         self.email: str = su["email"]
         self.user_id = uuid.UUID(su["user_id"])
         self._agent_tokens: dict[str, str] = {}
+        self.passkey: SoftwareAuthenticator | None = None
 
     async def model_token(self, org: str) -> str:
         """The agent token a stdio process of this person's reads, in
@@ -168,11 +175,13 @@ async def _confirm(p: _Person, cid: str, digest: str, org: str | None = None) ->
     # owner's act, and the refusal says the role the request acted as. A
     # request asks for at most its membership, so this changes nothing for a
     # person who is not the owner.
-    return await p.c.post(
-        "/confirmations/confirm",
-        headers=p.h(org, role="owner"),
-        json={"confirmation_id": cid, "params_digest": digest},
-    )
+    #
+    # Since 2026-12-11 a confirmation is signed with a passkey (docs/adr/0112):
+    # the person registers one the first time, and the confirmation is made
+    # as the web app's page makes it, challenge then assertion.
+    if p.passkey is None:
+        p.passkey = await register_passkey(p.c, p.h(org), "pw-strong-123")
+    return await confirm_with_passkey(p.c, p.h(org, role="owner"), cid, digest, p.passkey)
 
 
 def _as_superuser(stmt: str, params: dict[str, Any]) -> None:
@@ -295,14 +304,7 @@ async def test_a_workflow_with_nothing_to_touch_is_proposed_and_created() -> Non
         names = {w["name"] for w in (await c.get("/workflows", headers=p.h())).json()}
         assert "proposed" not in names
         shown = (await _show(p, prop["confirmation_id"])).json()
-        r = await p.c.post(
-            "/confirmations/confirm",
-            headers=p.h(role="owner"),
-            json={
-                "confirmation_id": prop["confirmation_id"],
-                "params_digest": shown["params_digest"],
-            },
-        )
+        r = await _confirm(p, prop["confirmation_id"], shown["params_digest"])
         assert r.status_code == 200, r.text
         names = {w["name"] for w in (await c.get("/workflows", headers=p.h())).json()}
         assert "proposed" in names
@@ -412,7 +414,15 @@ async def test_an_mcp_session_does_not_confirm() -> None:
     cid = uuid.UUID(prop["confirmation_id"])
     with pytest.raises(ForbiddenError) as refused:
         async with as_agent(await p.model_token(p.org)), server._tenant() as (s, o, u):
-            await svc.confirm(s, org_id=o, actor_id=u, confirmation_id=cid, params_digest=digest)
+            await svc.confirm(
+                s,
+                org_id=o,
+                actor_id=u,
+                confirmation_id=cid,
+                params_digest=digest,
+                challenge_id=None,
+                assertion=None,
+            )
     assert refused.value.code == MessageCode.CONFIRMATION_PERSON_ONLY
     with pytest.raises(DBAPIError, match="decided by a person"):
         async with as_agent(await p.model_token(p.org)), server._tenant() as (s, _o, _u):

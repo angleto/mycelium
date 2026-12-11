@@ -472,6 +472,11 @@ ROUTE_SCOPES: dict[tuple[str, str], object] = {
     ("POST", "/mfa/disable"): HUMAN_ONLY,
     ("POST", "/mfa/setup"): HUMAN_ONLY,
     ("GET", "/mfa/status"): HUMAN_ONLY,
+    # --- passkeys (docs/adr/0112) ---
+    ("GET", "/passkeys"): HUMAN_ONLY,
+    ("POST", "/passkeys/begin"): HUMAN_ONLY,
+    ("POST", "/passkeys"): HUMAN_ONLY,
+    ("DELETE", "/passkeys/{passkey_id}"): HUMAN_ONLY,
     # --- notes ---
     ("POST", "/notes"): "notes:write",
     ("POST", "/notes/command"): "notes:write",

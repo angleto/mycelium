@@ -29,7 +29,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -42,7 +42,7 @@ from mycelium_core.errors import ConflictError, ForbiddenError, NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.base import Base
 from mycelium_core.models.person_confirmation import PersonConfirmation
-from mycelium_core.services import audit
+from mycelium_core.services import audit, passkeys
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services.rbac import get_role
 
@@ -268,6 +268,41 @@ class Confirmed:
     result: Any
 
 
+async def shown(session: AsyncSession, row: PersonConfirmation) -> str:
+    """The digest of what the confirmation's page shows of ``row``: the act,
+    its arguments' digest, and every argument in the person's words with the
+    objects it names by their titles. A passkey's assertion signs it
+    (``passkeys.bound``), so an assertion made over one page does not confirm
+    a page that shows something else."""
+    fields = [
+        {"name": f.name, "label": f.label, "value": f.value, "objects": f.objects}
+        for f in await describe(session, row)
+    ]
+    page = {
+        "id": str(row.id),
+        "operation": row.operation,
+        "params_digest": row.params_digest,
+        "fields": fields,
+    }
+    return hashlib.sha256(
+        json.dumps(page, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    ).hexdigest()
+
+
+async def challenge(
+    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, confirmation_id: uuid.UUID
+) -> tuple[uuid.UUID, dict[str, Any]]:
+    """The passkey challenge for confirming ``confirmation_id`` as its page
+    shows it now: its id and the options the page hands the
+    authenticator."""
+    row = await _for_decision(
+        session, org_id=org_id, actor_id=actor_id, confirmation_id=confirmation_id
+    )
+    return await passkeys.confirmation_challenge(
+        person_id=actor_id, confirmation_id=row.id, shown=await shown(session, row)
+    )
+
+
 async def confirm(
     session: AsyncSession,
     *,
@@ -275,12 +310,22 @@ async def confirm(
     actor_id: uuid.UUID,
     confirmation_id: uuid.UUID,
     params_digest: str,
+    challenge_id: uuid.UUID | None,
+    assertion: Mapping[str, Any] | None,
 ) -> Confirmed:
-    """Run the proposed act as the person's, if it is still the act they were
-    shown: the same arguments (``params_digest``) on objects in the same
-    state."""
+    """Run the proposed act as the person's, if the person signed it with a
+    passkey over the page they were shown (``challenge_id``, ``assertion``)
+    and it is still that act: the same arguments (``params_digest``) on
+    objects in the same state."""
     row = await _for_decision(
         session, org_id=org_id, actor_id=actor_id, confirmation_id=confirmation_id
+    )
+    await passkeys.verify_confirmation(
+        person_id=actor_id,
+        confirmation_id=row.id,
+        shown=await shown(session, row),
+        challenge_id=challenge_id,
+        assertion=assertion,
     )
     if params_digest != row.params_digest or digest(row.params) != row.params_digest:
         raise ConflictError(MessageCode.CONFIRMATION_ARGUMENTS_CHANGED)

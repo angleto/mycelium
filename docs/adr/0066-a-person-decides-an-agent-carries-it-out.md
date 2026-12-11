@@ -309,7 +309,8 @@ is the amendment as it stands.
 **Consequences.**
 
 - A person who asks a model for one of these acts gets a link, and one
-  confirmation in the app per act. Before, over stdio, the model did it as
+  confirmation in the app per act, signed with a passkey they registered
+  there (ADR-0112). Before, over stdio, the model did it as
   the person, unseen; over HTTP it was refused.
 - A model on stdio opens a worker, takes tasks and drives its own timer, as
   over HTTP: it has a credential of its own. The person who used stdio with
@@ -332,13 +333,12 @@ is the amendment as it stands.
 
 **Limits.**
 
-- The terminal a person unlocks (ADR-0084) still opens a person's session,
-  and a model that reads its file, or types into its pane, acts as the
-  person. That path is ADR-0112's, proposed and not decided here.
-- A model on the same machine that reads the person's web session from the
-  browser's storage holds a person's token; nothing here defends against
-  it, and the operating system's boundary between the model and the
-  person's files is what does (ADR-0112).
+- A confirmation is signed with the person's passkey (ADR-0112): the
+  terminal's session and the web app's, which a model on the same machine
+  can read, do not confirm on their own. They still open a person's
+  session, and the other acts the person does from an unlocked terminal
+  (ADR-0084) run on it alone; ADR-0112 lists them and leaves them as they
+  are.
 - The state of an object is its `version` where its table keeps one, else a
   hash of the whole row. A change to a row that the act does not read still
   refuses the confirmation: the person proposes again. An object the act

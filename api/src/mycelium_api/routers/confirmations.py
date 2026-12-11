@@ -13,6 +13,7 @@ router = APIRouter(prefix="/confirmations", tags=["confirmations"])
 _ROUTES: tuple[tuple[str, str, str, str], ...] = (
     ("GET", "", "confirmations.pending", "list_pending_confirmations"),
     ("GET", "/{confirmation_id}", "confirmations.show", "show_confirmation"),
+    ("POST", "/challenge", "confirmations.challenge", "challenge_confirmation"),
     ("POST", "/confirm", "confirmations.confirm", "confirm_confirmation"),
     ("POST", "/decline", "confirmations.decline", "decline_confirmation"),
 )
