@@ -369,4 +369,33 @@ describe('the working session every write names', () => {
     })
     expect(await storage.worker(conn)).toBeUndefined()
   })
+
+  it('opens one worker for many result clicks, and reuses it (verification r3)', async () => {
+    // Verification of task 06283377, round 3. A click on a ranked result
+    // posts telemetry (POST /search/click), a write, so it names a worker;
+    // the delivery leaves it so. Measured here: N clicks from a panel that
+    // wrote nothing else open ONE worker, reused by every click, not one
+    // per click. Not a leak; a panel that only searched and clicked still
+    // opens one worker the server closes when idle.
+    const fetchMock = server(() => new Response(null, { status: 204 }))
+    vi.stubGlobal('fetch', fetchMock)
+    const { opened } = await import('../src/bg/find')
+    const n = 7
+    for (let i = 0; i < n; i += 1) {
+      await opened(
+        conn,
+        { kind: 'task', id: `t-${i}`, title: 't', code: 't', route: '/t', rank: i },
+        'preventivo',
+        n,
+      )
+    }
+    await vi.waitFor(() =>
+      expect(sent(fetchMock).filter((c) => c.path === '/search/click')).toHaveLength(n),
+    )
+    const calls = sent(fetchMock)
+    expect(calls.filter((c) => c.path === '/tasks/workers')).toHaveLength(1)
+    expect(new Set(calls.filter((c) => c.path === '/search/click').map((c) => c.worker))).toEqual(
+      new Set(['w-1']),
+    )
+  })
 })
