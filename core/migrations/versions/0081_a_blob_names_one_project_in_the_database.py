@@ -35,20 +35,41 @@ The upgrade runs in this order, in one transaction:
    the first of them, and a person removes one of the two tags
    (``memory_detach_tag``) before running it again. Nothing is guessed
    (ADR-0114, decision 7).
-3. the constraint:
-   - ``memory_blob_tags.tag_kind``, the tag's kind copied onto the row by a
-     BEFORE trigger. A tag keeps its kind (trigger on ``tags``), so the copy
-     cannot go stale;
+3. the constraint, which holds for every write to ``memory_blob_tags``,
+   whatever columns it names and whatever role issues it:
+   - ``memory_blob_tags.tag_kind``, the tag's kind on the row. A BEFORE
+     trigger fills it when a write leaves it out, which every service
+     write does; ``fk_memory_blob_tags_tag_kind``, a foreign key on
+     ``(tag_id, tag_kind)`` into ``tags(id, kind)``, refuses a row that
+     states another kind, on INSERT and on any UPDATE. A tag keeps its
+     kind (trigger on ``tags``, and the same key refuses changing the kind
+     of a tag a blob carries), so the copy cannot go stale;
    - ``uq_memory_blob_tags_one_project``: unique ``(blob_id)`` where the
      kind is ``project``. Two overlapping inserts serialise on it;
+   - the BEFORE trigger, on INSERT and on any UPDATE, refuses a tag of
+     another workspace and a second project tag, naming both;
    - two constraint triggers, deferred to commit: a project tag on a blob
-     whose scalar names another project is refused, and so is a scalar set
-     on a blob that carries another project's tag. Each locks the blob row
-     (``FOR SHARE`` on the tag side, the UPDATE's own lock on the scalar
-     side), so the two sides cannot both pass by missing each other.
-     SQLSTATE MW006, which ``db._refusal_from_trigger`` turns into
+     whose scalar names another project is refused, on INSERT and on any
+     UPDATE of the tag row (moving it to another blob included), and so is
+     a scalar set on a blob that carries another project's tag. Each locks
+     the blob row (``FOR SHARE`` on the tag side, the UPDATE's own lock on
+     the scalar side), so the two sides cannot both pass by missing each
+     other. SQLSTATE MW006, which ``db._refusal_from_trigger`` turns into
      ``memory.project_tag_mismatch`` (422). Deferred, because the sync
-     functions move a blob's scalar and its tags in two statements;
+     functions move a blob's scalar and its tags in two statements.
+
+   The triggers on ``memory_blob_tags`` take no column list. The first
+   version of this revision listened to ``UPDATE OF tag_id`` only, and an
+   UPDATE of ``tag_kind`` or of ``blob_id`` walked past them (verification
+   of task ba568e20, round 2). No service updates a row of this table, it
+   deletes and inserts (``grep`` of ``core/src`` on 2026-12-11), so a
+   revocation of UPDATE would have held for the app role as well; it was
+   not chosen because it binds one role, where the rule is the
+   database's, and because a column added later would need its own
+   revocation where a trigger with no column list covers it already. On
+   ``memory_blobs`` only ``project_id`` is listened to: ``id`` and
+   ``org_id`` are the key ``memory_blob_tags`` refers to, which refuses
+   changing them while a tag points at the blob;
 4. ``ix_blob_sources_source``: ``(source_kind, source_id)``. A task move
    now finds the blobs derived from the task; without it that was a scan
    of ``blob_sources`` on every move.
@@ -268,20 +289,29 @@ _SET_KIND = """
 CREATE FUNCTION memory_blob_tags_set_kind() RETURNS trigger
 LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
 DECLARE
+    kind tag_kind;
     other uuid;
 BEGIN
-    SELECT t.kind INTO NEW.tag_kind
+    SELECT t.kind INTO kind
       FROM tags t WHERE t.id = NEW.tag_id AND t.org_id = NEW.org_id;
-    IF NEW.tag_kind IS NULL THEN
+    IF kind IS NULL THEN
         RAISE EXCEPTION 'a blob is tagged with a tag of its own workspace'
             USING ERRCODE = 'foreign_key_violation';
     END IF;
-    IF NEW.tag_kind = 'project' THEN
+    -- Filled when left out, never overwritten: a row that states another
+    -- kind is refused by fk_memory_blob_tags_tag_kind, not corrected.
+    IF NEW.tag_kind IS NULL THEN
+        NEW.tag_kind := kind;
+    END IF;
+    -- The tag's own kind decides, not the one the row states.
+    IF kind = 'project' THEN
+        -- The row being updated is excluded by its old key, both columns:
+        -- an UPDATE may move it to another blob and another tag at once.
         SELECT bt.tag_id INTO other
           FROM memory_blob_tags bt
          WHERE bt.blob_id = NEW.blob_id AND bt.tag_kind = 'project'
            AND bt.tag_id <> NEW.tag_id
-           AND NOT (TG_OP = 'UPDATE' AND bt.tag_id = OLD.tag_id)
+           AND NOT (TG_OP = 'UPDATE' AND bt.blob_id = OLD.blob_id AND bt.tag_id = OLD.tag_id)
          LIMIT 1;
         IF other IS NOT NULL THEN
             RAISE EXCEPTION 'memory_project_tag_mismatch:none:%,%', other, NEW.tag_id
@@ -382,6 +412,14 @@ def upgrade() -> None:
         "UPDATE memory_blob_tags bt SET tag_kind = t.kind FROM tags t WHERE t.id = bt.tag_id"
     )
     op.alter_column("memory_blob_tags", "tag_kind", nullable=False)
+    op.create_foreign_key(
+        "fk_memory_blob_tags_tag_kind",
+        "memory_blob_tags",
+        "tags",
+        ["tag_id", "tag_kind"],
+        ["id", "kind"],
+        ondelete="CASCADE",
+    )
 
     op.execute(_KIND_IMMUTABLE)
     op.execute(
@@ -391,7 +429,7 @@ def upgrade() -> None:
     op.execute(_SET_KIND)
     op.execute(
         "CREATE TRIGGER trg_memory_blob_tags_set_kind "
-        "BEFORE INSERT OR UPDATE OF tag_id ON memory_blob_tags "
+        "BEFORE INSERT OR UPDATE ON memory_blob_tags "
         "FOR EACH ROW EXECUTE FUNCTION memory_blob_tags_set_kind()"
     )
     op.create_index(
@@ -404,7 +442,7 @@ def upgrade() -> None:
     op.execute(_TAG_AGREES)
     op.execute(
         "CREATE CONSTRAINT TRIGGER trg_memory_blob_tags_agree_with_scalar "
-        "AFTER INSERT OR UPDATE OF tag_id ON memory_blob_tags "
+        "AFTER INSERT OR UPDATE ON memory_blob_tags "
         "DEFERRABLE INITIALLY DEFERRED "
         "FOR EACH ROW EXECUTE FUNCTION memory_blob_tags_agree_with_scalar()"
     )
@@ -432,5 +470,6 @@ def downgrade() -> None:
     op.execute("DROP FUNCTION memory_blob_tags_set_kind()")
     op.execute("DROP TRIGGER trg_tags_kind_is_immutable ON tags")
     op.execute("DROP FUNCTION tags_kind_is_immutable()")
+    op.drop_constraint("fk_memory_blob_tags_tag_kind", "memory_blob_tags", type_="foreignkey")
     op.drop_column("memory_blob_tags", "tag_kind")
     op.drop_index("ix_blob_sources_source", table_name="blob_sources")
