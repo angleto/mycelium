@@ -39,7 +39,9 @@ holding the credential does not go through the server.
   (`server_http.RegistryView`). On every request it authenticates the token
   and publishes it as the caller (`acting_as`); every call meets the
   gateway's scope gate (`scope_refusal`) before the tool; `tools/list` shows
-  only the tools the scope permits; a call that passes a `token` argument is refused
+  only the tools the scope permits; `initialize` tells the client only of
+  tools it may call (`registry_instructions`, built per request because the
+  transport is stateless); a call that passes a `token` argument is refused
   with what to configure. The tools are the registry's, one implementation
   for both transports.
 - **The process refuses to start with a database credential in its
@@ -79,7 +81,7 @@ What is kept and what is lost, against the in-process server:
 
 | | in-process (before) | bridge (now) |
 |---|---|---|
-| instructions | the whole text | the whole text, from the server |
+| instructions | the whole text | only the parts naming tools the scope permits |
 | `tools/list` | filtered by scope | filtered by scope, on the server |
 | scope refusal, token refusal | structured envelope | the same envelope, from the server |
 | a tool's own failure | `isError` with the message | the same, from the server |

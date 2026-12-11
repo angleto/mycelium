@@ -242,7 +242,7 @@ is the amendment as it stands.
   at once, and the gateway's scope gate comes before the tool
   (`server.scope_refusal`, one gate for both transports, which stdio lacked
   since task f34a0292). It lists only the tools that scope permits, as the
-  gateway's search does. No tool
+  gateway's search does, and its instructions name only those. No tool
   argument authenticates: `token` and `org_id` are left out of what stdio
   shows a client and passed empty, a call that passes a token is refused
   with what to configure instead (`auth.stdio_agent_token`), and a tool

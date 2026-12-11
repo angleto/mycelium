@@ -52,6 +52,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any
 
 from mcp.server.lowlevel import Server
+from mcp.server.models import InitializationOptions
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.types import Tool
 from starlette.applications import Starlette
@@ -66,10 +67,10 @@ from mycelium_core.i18n import MessageCode
 from mycelium_core.services import agent_tokens as agent_tokens_svc
 from mycelium_mcp.gateway import gateway
 from mycelium_mcp.server import (
-    _INSTRUCTIONS,
     AUTH_PARAMS,
     _scope_permits,
     acting_as,
+    registry_instructions,
     scope_refusal,
 )
 from mycelium_mcp.server import mcp as _registry
@@ -186,18 +187,31 @@ class RegistryView(Server):
     - ``tools/list`` shows the tools its scope permits, without the
       arguments the transport injects (``token``, ``org_id``);
     - every call meets the gateway's scope gate first (``scope_refusal``),
-      and a call that passes a token is refused with what to configure.
+      and a call that passes a token is refused with what to configure;
+    - ``initialize`` tells it only of tools it may call
+      (``registry_instructions``): the transport is stateless, so the
+      options are built for each request, in the request's context.
 
     A view over the registry rather than the registry served directly: the
     registry is also what the gateway's ``execute_tool`` and the test suite
     call, ungated, with a caller they publish themselves."""
 
     def __init__(self, registry: Registry) -> None:
-        super().__init__("mycelium", instructions=_INSTRUCTIONS)
+        super().__init__("mycelium")
         self._registry = registry
         # The SDK leaves this decorator factory unannotated (mcp 1.27.1).
         self.list_tools()(self._list)  # type: ignore[no-untyped-call]
         self.call_tool(validate_input=False)(self._call)
+
+    def create_initialization_options(
+        self,
+        notification_options: Any = None,
+        experimental_capabilities: dict[str, dict[str, Any]] | None = None,
+    ) -> InitializationOptions:
+        options = super().create_initialization_options(
+            notification_options, experimental_capabilities
+        )
+        return options.model_copy(update={"instructions": registry_instructions(_scope_permits)})
 
     async def _list(self) -> list[Tool]:
         tools = await self._registry.list_tools()

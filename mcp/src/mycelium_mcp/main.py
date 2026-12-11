@@ -6,8 +6,8 @@ server's MCP registry address (``MYCELIUM_MCP_URL``) and an agent token
 (``MYCELIUM_MCP_AGENT_TOKEN``), and forwards every JSON-RPC message it reads
 on stdin to that address, with the token as its bearer, writing the server's
 answer to stdout. The server authenticates the token on every request, puts
-the scope gate before every tool and lists only the tools that scope permits
-(``server_http.RegistryView``): the same
+the scope gate before every tool, lists only the tools that scope permits and
+tells the client only of those (``server_http.RegistryView``): the same
 gate, the same ``acting_as`` and the same tools as the HTTP gateway, one
 implementation of each.
 
