@@ -1,47 +1,55 @@
-"""stdio authenticates with an agent token from its environment, and with
-nothing else (task 6568cd4d, decision of 2026-12-09; docs/adr/0066).
+"""stdio is a bridge to the server, authenticated with an agent token from its
+environment and with nothing else (task 6568cd4d; decisions of 2026-12-09
+and 2bd90419 of 2026-12-11; docs/adr/0066, docs/adr/0117).
 
-Until that day stdio took a person's session token as the ``token`` argument
-of every call. The model held it, and the web app took the same token as the
-person's: measured on 2.6 at e67cb8cd, the model confirmed its own proposal
-(``POST /confirmations/confirm``, 200) and did the person's act directly
-(``POST /tasks/budget``, 200). Before that, until task f34a0292, it took an
-agent token with no scope gate. Now the process reads
-``MYCELIUM_MCP_AGENT_TOKEN`` once when it starts, publishes that token as the
-caller of every call (``server.acting_as``), and puts the HTTP gateway's
-scope gate (``server.scope_refusal``) before every tool.
-
-This file replaces ``test_mcp_stdio_person_only``, which pinned the contract
-the decision reverses: an agent token refused, a person's token accepted.
+Until 2026-12-09 stdio took a person's session token as the ``token``
+argument of every call, and a model confirmed its own proposal and did the
+person's act over REST (2.6 at e67cb8cd, 200 on both). From then to
+2026-12-11 it took an agent token but served the tools in-process, so it ran
+with the database credential, and a model with raw SQL decided its own
+proposal (second verification). Now the process reads the server's registry
+address (``MYCELIUM_MCP_URL``) and an agent token
+(``MYCELIUM_MCP_AGENT_TOKEN``), forwards every message to the server, and
+refuses to start with a database credential in its environment. The server
+publishes the token as the caller, gates every tool by its scope, and lists
+and tells of only what the scope permits (``server_http.RegistryView``).
 
 Attacked here, each on the real ``python -m mycelium_mcp.main`` process
-where the transport is what decides, and each with the mutant this file
-kills (run on 2026-12-09 and reverted):
+against a real server (``live_api``), and each with the mutant this file
+kills (run on 2026-12-11 and reverted; the earlier ones on 2026-12-09):
 
+* the process holds no database credential: ``serve`` not checking the
+  environment fails ``test_stdio_refuses_to_start_with_a_database_credential``
+  (each case); ``main`` importing ``services.agent_tokens`` again, which
+  reaches the database, fails ``test_the_bridge_imports_nothing_that_reaches_
+  the_database``. The process the web app's snippet starts is measured in
+  ``/proc`` by the verification
+  (``test_the_process_the_snippet_starts_holds_no_database_credential``);
 * a person's session token does not open stdio, in the environment, as an
   argument, or on a call with no transport: ``authenticate`` accepting any
-  token that is not an agent's fails ``test_a_persons_token_does_not_start_stdio``;
-  the guard ignoring a ``token`` argument fails
+  token fails ``test_a_persons_token_does_not_start_stdio``; the view not
+  refusing a ``token`` argument fails
   ``test_a_token_argument_is_refused_with_what_to_do``; ``_tenant`` decoding
-  the argument again as before fails ``test_a_call_with_no_transport_is_refused``;
-* a token without a scope is refused on stdio exactly as on HTTP: the guard
+  the argument again fails ``test_a_call_with_no_transport_is_refused``;
+* a revoked token stops the process at start, with what to do:
+  ``Bridge.check`` returning None fails
+  ``test_a_revoked_token_does_not_start_stdio``;
+* a token without a scope is refused on stdio exactly as on HTTP: the view
   yielding no refusal fails the stdio case of
   ``test_a_scope_the_token_lacks_is_refused_on_both_transports``;
 * an act reserved to a person, called on stdio, is a proposal: ``bind_tool``
   binding it as the act fails ``test_an_act_reserved_to_a_person_is_a_proposal_on_stdio``;
-* the same agent token does not do the act over REST: the REST gate letting
-  an agent token reach a route reserved to a person fails
-  ``test_the_same_token_does_not_do_the_act_over_rest``.
+* the same agent token does not do the act over REST.
 
-The connection snippet of the web app (task 7272ab25) is started as shown
-and answers ``whoami``: ``test_the_web_snippet_starts_a_server_that_answers``.
+The web app's snippet is started as rendered, and answers, in the
+verification of this task (``test_the_web_snippet_runs_with_the_token_the_web_
+page_mints``); the copy this file kept of it is gone.
 """
 
 from __future__ import annotations
 
 import json
 import os
-import re
 import sys
 import uuid
 from collections.abc import AsyncIterator, Iterator
@@ -53,9 +61,9 @@ import anyio
 import pytest
 from _fake_embedder import FakeEmbedder  # type: ignore[import-not-found]
 from httpx import ASGITransport, AsyncClient
-from mcp import ClientSession, StdioServerParameters
+from mcp import ClientSession
 from mcp.client.stdio import stdio_client
-from tests_helpers import as_agent, seed_ai_assistant_identity
+from tests_helpers import as_agent, live_api, seed_ai_assistant_identity, stdio_params
 
 from mycelium_api.main import app
 from mycelium_core.db import admin_session, tenant_session
@@ -66,8 +74,9 @@ from mycelium_core.services import agent_tokens as agent_tokens_svc
 from mycelium_core.services import tasks as tasks_svc
 from mycelium_core.services.auth import signup
 from mycelium_mcp import gateway
-from mycelium_mcp.main import TOKEN_ENV, authenticate
+from mycelium_mcp.main import TOKEN_ENV, URL_ENV, authenticate, database_credentials
 from mycelium_mcp.server import _PRINCIPAL, whoami
+from mycelium_mcp.server_http import REGISTRY_PATH
 
 _REPO = Path(__file__).resolve().parents[2]
 
@@ -119,14 +128,25 @@ async def _person() -> _Person:
 
 @asynccontextmanager
 async def _stdio(env_token: str) -> AsyncIterator[ClientSession]:
-    params = StdioServerParameters(
-        command=sys.executable,
-        args=["-m", "mycelium_mcp.main"],
-        env={**os.environ, TOKEN_ENV: env_token},
-    )
-    async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
+    async with (
+        live_api() as origin,
+        stdio_client(stdio_params(env_token, origin)) as (read, write),
+        ClientSession(read, write) as session,
+    ):
         await session.initialize()
         yield session
+
+
+async def _run(env: dict[str, str]) -> tuple[int, str]:
+    """The process started with ``env`` and an empty stdin, a client that
+    closes at once: its exit status and what it told the person."""
+    run = await anyio.run_process(
+        [sys.executable, "-m", "mycelium_mcp.main"],
+        input=b"",
+        env={"PATH": os.environ.get("PATH", ""), **env},
+        check=False,
+    )
+    return run.returncode, run.stderr.decode()
 
 
 def _answer(result: Any) -> Any:
@@ -142,17 +162,85 @@ def _answer(result: Any) -> Any:
 async def test_a_persons_token_does_not_start_stdio() -> None:
     p = await _person()
     with pytest.raises(AuthError) as refused:
-        await authenticate(p.jwt)
+        authenticate(p.jwt)
     assert refused.value.code == MessageCode.AUTH_STDIO_AGENT_TOKEN
-    run = await anyio.run_process(
-        [sys.executable, "-m", "mycelium_mcp.main"],
-        env={**os.environ, TOKEN_ENV: p.jwt},
-        check=False,
-    )
-    stderr = run.stderr.decode()
-    assert run.returncode == 2, stderr
+    # Refused before it is sent anywhere: the address answers nothing.
+    status, stderr = await _run({TOKEN_ENV: p.jwt, URL_ENV: "http://127.0.0.1:9/mcp/registry"})
+    assert status == 2, stderr
     # Readable: it names the variable to set and where the token comes from.
     assert TOKEN_ENV in stderr and "agent token" in stderr, stderr
+
+
+async def test_a_revoked_token_does_not_start_stdio() -> None:
+    p = await _person()
+    raw = await p.token()
+    async with tenant_session(str(p.org), str(p.user), actor_kind="human_api") as s:
+        principal = await agent_tokens_svc.authenticate(raw)
+        assert principal is not None and principal.token_id is not None
+        await agent_tokens_svc.revoke(s, org_id=p.org, actor_id=p.user, token_id=principal.token_id)
+    async with live_api() as origin:
+        status, stderr = await _run({TOKEN_ENV: raw, URL_ENV: f"{origin}/mcp{REGISTRY_PATH}"})
+    assert status == 2, stderr
+    assert "revoked" in stderr and "create a new one" in stderr, stderr
+
+
+async def test_stdio_needs_the_servers_address() -> None:
+    p = await _person()
+    status, stderr = await _run({TOKEN_ENV: await p.token()})
+    assert status == 2, stderr
+    assert URL_ENV in stderr, stderr
+
+
+# ----- the process holds no database credential -----------------------------
+
+
+@pytest.mark.parametrize(
+    "env",
+    [
+        {"MYCELIUM_DATABASE_URL": "postgresql+asyncpg://mycelium_app:pw@db:5432/m"},
+        {"MYCELIUM_DATABASE_URL_SYNC": "postgresql+psycopg://mycelium:pw@db:5432/m"},
+        {"MYCELIUM_DB_APP_PASSWORD": "pw"},
+        {"PGPASSWORD": "pw"},
+        {"DATABASE_URL": "postgres://u:pw@db/m"},
+        # A credential under a name of the person's own, caught by its value.
+        {"MY_DB": "postgresql://mycelium_app:pw@localhost:5432/mycelium"},
+    ],
+    ids=["url", "url_sync", "app_password", "pgpassword", "database_url", "by_value"],
+)
+async def test_stdio_refuses_to_start_with_a_database_credential(env: dict[str, str]) -> None:
+    """The process a model's client starts holds no database credential
+    (docs/adr/0117): one in its environment is refused at start, naming the
+    variable, before the token or the address are read."""
+    p = await _person()
+    status, stderr = await _run(
+        {TOKEN_ENV: await p.token(), URL_ENV: "http://127.0.0.1:9/mcp/registry", **env}
+    )
+    assert status == 2, stderr
+    assert next(iter(env)) in stderr and "database credential" in stderr, stderr
+
+
+def test_a_database_name_that_is_not_a_credential_is_not_refused() -> None:
+    """The pool settings share the prefix and open nothing."""
+    assert database_credentials({"MYCELIUM_DB_POOL_SIZE": "10", "HOME": "/home/u"}) == []
+
+
+async def test_the_bridge_imports_nothing_that_reaches_the_database() -> None:
+    """What the process loads, measured in a fresh interpreter: no database
+    driver, no ORM, not Mycelium's settings, no session. A credential it
+    cannot use is one it has no reason to be given. (``pydantic_settings`` is
+    loaded, by the MCP SDK's own server package, and reads no Mycelium
+    variable.)"""
+    probe = (
+        "import sys, mycelium_mcp.main; "
+        "print(sorted(m for m in sys.modules if m.split('.')[0] in "
+        "{'sqlalchemy', 'asyncpg', 'psycopg'} "
+        "or m in {'mycelium_core.db', 'mycelium_core.config'}))"
+    )
+    run = await anyio.run_process(
+        [sys.executable, "-c", probe], env={"PATH": os.environ.get("PATH", "")}, check=False
+    )
+    assert run.returncode == 0, run.stderr.decode()
+    assert run.stdout.decode().strip() == "[]", run.stdout.decode()
 
 
 async def test_a_token_argument_is_refused_with_what_to_do() -> None:
@@ -247,39 +335,3 @@ async def test_the_same_token_does_not_do_the_act_over_rest() -> None:
         r = await c.post("/tasks/budget", headers=h, json={"task_id": task_id, "tokens": 777})
     assert r.status_code == 403, r.text
     assert r.json()["code"] == MessageCode.AGENT_PERSON_ONLY.value
-
-
-# ----- the web app's snippet (task 7272ab25) ----------------------------------
-
-
-def _snippet() -> tuple[str, list[str], list[str]]:
-    """The command, arguments and environment keys the web app's snippet
-    shows, read from the component that renders it."""
-    src = (_REPO / "web/src/components/McpConnect.tsx").read_text()
-    command = re.search(r"command: '([^']+)'", src)
-    args = re.search(r"args: \[([^\]]+)\]", src)
-    env = re.search(r"env: \{([^}]+)\}", src)
-    assert command and args and env, "the snippet's shape moved; read it again"
-    return (
-        command.group(1),
-        re.findall(r"'([^']+)'", args.group(1)),
-        re.findall(r"(\w+):", env.group(1)),
-    )
-
-
-async def test_the_web_snippet_starts_a_server_that_answers() -> None:
-    command, args, env_keys = _snippet()
-    assert env_keys == [TOKEN_ENV]
-    p = await _person()
-    raw = await p.token()
-    params = StdioServerParameters(
-        command=command,
-        args=[a.replace("/path/to/mycelium", str(_REPO)) for a in args],
-        # The server's own settings are this test's environment, which is
-        # what the checkout's .env holds where the snippet is used.
-        env={**os.environ, TOKEN_ENV: raw},
-    )
-    async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
-        await session.initialize()
-        me = _answer(await session.call_tool("whoami", {}))
-    assert me["identity"]["user_id"] == str(p.user)

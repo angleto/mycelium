@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import os
 import re
-import sys
 import uuid
 from collections.abc import Iterator
 from typing import Any
@@ -21,7 +20,7 @@ from _fake_embedder import FakeEmbedder  # type: ignore[import-not-found]
 from httpx import ASGITransport, AsyncClient
 from pydantic import BaseModel
 from sqlalchemy import text
-from tests_helpers import live_api, stdio_agent
+from tests_helpers import live_api, stdio_agent, stdio_params
 
 from mycelium_api.main import app
 from mycelium_core import operations as ops
@@ -466,20 +465,18 @@ async def test_the_stdio_instructions_name_only_tools_a_scoped_token_lists() -> 
     """Claim (fa11b9a2, 70e59ade): stdio is told only of tools it lists, and
     ``tools/list`` is filtered by the token's scope. Measured with an
     assistant granted ``tasks:read`` only."""
-    from mcp import ClientSession, StdioServerParameters
+    from mcp import ClientSession
     from mcp.client.stdio import stdio_client
-
-    from mycelium_mcp.main import TOKEN_ENV
 
     async with _client() as c:
         p = await _signup(c)
     raw = await stdio_agent(p["token"], p["workspace_id"], scope=["tasks:read"])
-    params = StdioServerParameters(
-        command=sys.executable,
-        args=["-m", "mycelium_mcp.main"],
-        env={**os.environ, TOKEN_ENV: raw},
-    )
-    async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
+    # stdio is a client of a real server since docs/adr/0117.
+    async with (
+        live_api() as origin,
+        stdio_client(stdio_params(raw, origin)) as (read, write),
+        ClientSession(read, write) as session,
+    ):
         init = await session.initialize()
         listed = {t.name for t in (await session.list_tools()).tools}
     quoted = set(re.findall(r"'([a-z_]+)'", init.instructions or ""))

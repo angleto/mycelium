@@ -1,11 +1,16 @@
 """HTTP transport for the MCP server.
 
-Serves the dynamic-toolset *gateway* (``mycelium_mcp.gateway.gateway``,
-three meta-tools) rather than the full ~140-tool registry, so the
-``tools/list`` payload an OAuth client carries drops from ~21k to ~1k
-tokens. The concrete tools stay on ``mycelium_mcp.server.mcp`` and are
-dispatched by ``execute_tool``; the stdio entrypoint still serves them
-directly. See ``gateway.py`` for the rationale.
+Serves two surfaces behind one bearer middleware:
+
+- ``/mcp``: the dynamic-toolset *gateway* (``mycelium_mcp.gateway.gateway``,
+  three meta-tools) rather than the full ~140-tool registry, so the
+  ``tools/list`` payload an OAuth client carries drops from ~21k to ~1k
+  tokens. The concrete tools stay on ``mycelium_mcp.server.mcp`` and are
+  dispatched by ``execute_tool``. See ``gateway.py`` for the rationale.
+- ``/mcp/registry``: the registry itself (:class:`RegistryView`), every tool
+  by name, for the stdio bridge (``mycelium_mcp.main``, docs/adr/0117). The
+  bridge runs in the process a model's client starts, which holds no database
+  credential; every call it forwards is served here, behind the same gate.
 
 It wraps the gateway in a streamable-http Starlette app + a Bearer
 middleware that authenticates each request via the SECURITY DEFINER
@@ -42,15 +47,36 @@ long-lived session task at ``initialize``. See ``make_mcp_app`` for why.
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack, asynccontextmanager
+from typing import Any
+
+from mcp.server.lowlevel import Server
+from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
+from mcp.types import Tool
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
+from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from mycelium_core import public_origin
+from mycelium_core.errors import AuthError
+from mycelium_core.i18n import MessageCode
 from mycelium_core.services import agent_tokens as agent_tokens_svc
 from mycelium_mcp.gateway import gateway
-from mycelium_mcp.server import acting_as
+from mycelium_mcp.server import (
+    _INSTRUCTIONS,
+    AUTH_PARAMS,
+    _scope_permits,
+    acting_as,
+    scope_refusal,
+)
+from mycelium_mcp.server import mcp as _registry
+from mycelium_mcp.worker_arg import Registry
+
+#: Where the registry is served, below the ``/mcp`` mount.
+REGISTRY_PATH = "/registry"
 
 
 def _unauthorized(request: Request, message: str) -> JSONResponse:
@@ -150,6 +176,71 @@ class _NoStandaloneStream:
         await self.app(scope, receive, send)
 
 
+class RegistryView(Server):
+    """The tool registry served to an authenticated agent token: what the
+    stdio process served in-process until docs/adr/0117, served here.
+
+    The bearer middleware has published the caller (``acting_as``) before a
+    message reaches this server, as for the gateway. On that caller:
+
+    - ``tools/list`` shows the tools its scope permits, without the
+      arguments the transport injects (``token``, ``org_id``);
+    - every call meets the gateway's scope gate first (``scope_refusal``),
+      and a call that passes a token is refused with what to configure.
+
+    A view over the registry rather than the registry served directly: the
+    registry is also what the gateway's ``execute_tool`` and the test suite
+    call, ungated, with a caller they publish themselves."""
+
+    def __init__(self, registry: Registry) -> None:
+        super().__init__("mycelium", instructions=_INSTRUCTIONS)
+        self._registry = registry
+        # The SDK leaves this decorator factory unannotated (mcp 1.27.1).
+        self.list_tools()(self._list)  # type: ignore[no-untyped-call]
+        self.call_tool(validate_input=False)(self._call)
+
+    async def _list(self) -> list[Tool]:
+        tools = await self._registry.list_tools()
+        return [
+            t.model_copy(update={"inputSchema": _without_auth(t.inputSchema)})
+            for t in tools
+            if _scope_permits(t.name)
+        ]
+
+    async def _call(self, name: str, arguments: dict[str, Any]) -> Any:
+        if any(arguments.get(p) for p in AUTH_PARAMS):
+            # A model passing a token, as stdio's tools used to ask, most
+            # likely the person's: it never authenticates, and the refusal
+            # says how to configure the client instead.
+            refused = AuthError(MessageCode.AUTH_STDIO_AGENT_TOKEN)
+            return {"error": {"code": refused.code.value, "detail": str(refused), "params": {}}}
+        refusal = scope_refusal(name, arguments)
+        if refusal is not None:
+            return refusal
+        injected = {p: "" for p in AUTH_PARAMS if p in self._registry.declares(name)}
+        return await self._registry.call_tool(name, {**arguments, **injected})
+
+
+def _without_auth(schema: dict[str, Any]) -> dict[str, Any]:
+    out = dict(schema)
+    out["properties"] = {
+        k: v for k, v in schema.get("properties", {}).items() if k not in AUTH_PARAMS
+    }
+    if "required" in schema:
+        out["required"] = [r for r in schema["required"] if r not in AUTH_PARAMS]
+    return out
+
+
+class _Endpoint:
+    """A session manager as a Starlette route's ASGI endpoint."""
+
+    def __init__(self, manager: StreamableHTTPSessionManager) -> None:
+        self.manager = manager
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        await self.manager.handle_request(scope, receive, send)
+
+
 def make_mcp_app() -> Starlette:
     """Build the streamable-http Starlette app + bearer auth middleware.
     Re-invoking returns a fresh app sharing the same FastMCP instance and
@@ -198,11 +289,31 @@ def make_mcp_app() -> Starlette:
     gateway._session_manager = None
     app = gateway.streamable_http_app()
     manager = gateway.session_manager
-    app.router.lifespan_context = lambda _app: manager.run()
+    # The registry for the stdio bridge, stateless for the same reason as the
+    # gateway, and answering in JSON: a registry tool is request and response
+    # (none reports progress or asks the client anything), so a stream would
+    # carry one message, and the bridge forwards one JSON answer per call.
+    # A manager of its own per app, as the gateway's.
+    registry_manager = StreamableHTTPSessionManager(
+        app=RegistryView(_registry),
+        json_response=True,
+        stateless=True,
+        security_settings=gateway.settings.transport_security,
+    )
+    app.router.routes.append(Route(REGISTRY_PATH, endpoint=_Endpoint(registry_manager)))
+
+    @asynccontextmanager
+    async def lifespan(_app: Starlette) -> AsyncIterator[None]:
+        async with AsyncExitStack() as stack:
+            await stack.enter_async_context(manager.run())
+            await stack.enter_async_context(registry_manager.run())
+            yield
+
+    app.router.lifespan_context = lifespan
     # Starlette wraps the last one added outermost: bearer auth runs first.
     app.add_middleware(_NoStandaloneStream)
     app.add_middleware(_BearerAuthMiddleware)
     return app
 
 
-__all__ = ["make_mcp_app"]
+__all__ = ["REGISTRY_PATH", "RegistryView", "make_mcp_app"]

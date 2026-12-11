@@ -15,11 +15,14 @@ and have known gaps.
 Over HTTP the surface is the three-meta-tool **dynamic-toolset gateway**
 (`search_tools` → `describe_tools` → `execute_tool`, see
 `mcp/src/mycelium_mcp/gateway.py`): the LLM discovers tools semantically
-instead of carrying every input schema per turn. The stdio
-entrypoint (`mcp/src/mycelium_mcp/main.py`) exposes the concrete tools
-directly, as the agent token it reads from `MYCELIUM_MCP_AGENT_TOKEN` and
-behind the same scope gate as the gateway; the test suite imports the
-registry the same way.
+instead of carrying every input schema per turn. The server also serves the
+concrete tools by name at `/mcp/registry`, behind the same bearer and scope
+gate, listing only what the scope permits. The stdio entrypoint
+(`mcp/src/mycelium_mcp/main.py`) is a bridge to that endpoint: it reads the
+address from `MYCELIUM_MCP_URL` and an agent token from
+`MYCELIUM_MCP_AGENT_TOKEN`, holds no database credential and refuses to start
+with one (docs/adr/0117). The web app's snippet (Connectors, MCP) writes both
+values. The test suite imports the registry directly.
 
 **This document is half generated, half curated.** The tool inventory
 between the markers is emitted from the live registry by

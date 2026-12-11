@@ -206,3 +206,12 @@ export function parseRedirectUris(text: string): string[] {
 export function mcpServerUrl(origin: string): string {
   return `${origin.replace(/\/+$/, '')}/mcp/`
 }
+
+/** The address the stdio MCP bridge forwards to: this deployment's MCP
+ *  registry, every tool by name, behind the same token and scope gate as
+ *  ``/mcp/`` (``mycelium_mcp.server_http.REGISTRY_PATH``, docs/adr/0117).
+ *  The bridge holds this address and an agent token, and nothing that
+ *  reaches the database. */
+export function mcpRegistryUrl(origin: string): string {
+  return `${origin.replace(/\/+$/, '')}/mcp/registry`
+}

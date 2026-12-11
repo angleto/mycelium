@@ -223,6 +223,10 @@ revision:
 run-api:
 	uv run uvicorn mycelium_api.main:app --reload
 
+# The stdio bridge (docs/adr/0117): a client of a running API, set
+# MYCELIUM_MCP_URL (http://localhost:8000/mcp/registry for `make run-api`) and
+# MYCELIUM_MCP_AGENT_TOKEN. It refuses to start with a database credential in
+# its environment, so run it from a shell that does not export one.
 run-mcp:
 	uv run python -m mycelium_mcp.main
 

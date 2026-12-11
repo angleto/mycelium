@@ -44,9 +44,7 @@ The mutants of the proposal path are recorded in ``test_person_confirmations``.
 
 from __future__ import annotations
 
-import os
 import re
-import sys
 import uuid
 from collections.abc import Iterator
 
@@ -54,7 +52,7 @@ import pytest
 from _fake_embedder import FakeEmbedder
 from pydantic import BaseModel
 from sqlalchemy import text
-from tests_helpers import stdio_agent
+from tests_helpers import live_api, stdio_agent, stdio_params
 
 from mycelium_core import operations as ops
 from mycelium_core.db import admin_session, tenant_session
@@ -381,23 +379,22 @@ async def test_the_stdio_process_proposes_a_persons_act_and_lists_the_worker_too
     ``python -m mycelium_mcp.main`` is offered. With a credential of its own
     a model on stdio opens a worker and takes a task, which it could not
     while it carried the person's session token."""
-    from mcp import ClientSession, StdioServerParameters
+    from mcp import ClientSession
     from mcp.client.stdio import stdio_client
 
     from mycelium_core.services import agent_tokens as agent_tokens_svc
-    from mycelium_mcp.main import TOKEN_ENV
 
     _, org, user = await _person()
     async with tenant_session(org, str(user), actor_kind="human_api") as s:
         raw = (
             await agent_tokens_svc.mint(s, org_id=uuid.UUID(org), actor_id=user, name="stdio")
         ).raw
-    params = StdioServerParameters(
-        command=sys.executable,
-        args=["-m", "mycelium_mcp.main"],
-        env={**os.environ, TOKEN_ENV: raw},
-    )
-    async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
+    # stdio is a client of a real server since docs/adr/0117.
+    async with (
+        live_api() as origin,
+        stdio_client(stdio_params(raw, origin)) as (read, write),
+        ClientSession(read, write) as session,
+    ):
         await session.initialize()
         listed = {t.name for t in (await session.list_tools()).tools}
         opened = await session.call_tool("worker_open", {})

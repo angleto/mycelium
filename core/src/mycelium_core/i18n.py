@@ -27,6 +27,9 @@ class MessageCode(enum.StrEnum):
     AUTH_TOKEN_NO_SUB = "auth.token_no_sub"  # noqa: S105 (message code, not a secret)
     AUTH_STDIO_AGENT_TOKEN = "auth.stdio_agent_token"  # noqa: S105 (message code, not a secret)
     AUTH_STDIO_AGENT_TOKEN_INVALID = "auth.stdio_agent_token_invalid"  # noqa: S105 (message code, not a secret)
+    AUTH_STDIO_URL = "auth.stdio_url"
+    AUTH_STDIO_DATABASE_CREDENTIAL = "auth.stdio_database_credential"
+    AUTH_STDIO_UNREACHABLE = "auth.stdio_unreachable"
     AUTH_WORKSPACE_REQUIRED = "auth.workspace_required"
     AUTH_EMAIL_ALREADY_REGISTERED = "auth.email_already_registered"
     AUTH_EMAIL_NOT_VERIFIED = "auth.email_not_verified"
@@ -461,6 +464,20 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.AUTH_STDIO_AGENT_TOKEN_INVALID: (
             "The agent token in MYCELIUM_MCP_AGENT_TOKEN is unknown, revoked or "
             "expired: create a new one in the web app (Connectors, MCP)"
+        ),
+        MessageCode.AUTH_STDIO_URL: (
+            "The stdio MCP server is a client of a Mycelium server: set "
+            "MYCELIUM_MCP_URL to that server's MCP registry address, as the web "
+            "app's snippet does (Connectors, MCP)"
+        ),
+        MessageCode.AUTH_STDIO_DATABASE_CREDENTIAL: (
+            "The stdio MCP server runs in the process a model's client starts, and "
+            "holds no database credential: remove {names} from the environment of "
+            "its command. It reaches Mycelium through the server, with the agent "
+            "token alone"
+        ),
+        MessageCode.AUTH_STDIO_UNREACHABLE: (
+            "The Mycelium server at {url} did not answer the stdio MCP server: {reason}"
         ),
         MessageCode.AUTH_WORKSPACE_REQUIRED: "X-Workspace-Id header is required",
         MessageCode.AUTH_EMAIL_ALREADY_REGISTERED: "Email already registered",

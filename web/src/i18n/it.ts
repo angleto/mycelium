@@ -3252,7 +3252,7 @@ export const it: Catalog = {
       copyToken: 'Copia token',
       copySnippet: 'Copia snippet',
       configHint:
-        "Incolla questo nella configurazione di Claude Desktop. Sostituisci /path/to/mycelium con un checkout di Mycelium il cui .env raggiunge il database di questo server: il server stdio lavora direttamente sul database, come l'API. Se non ne hai uno, collegati via HTTP a /mcp.",
+        "Incolla questo nella configurazione di Claude Desktop e sostituisci /path/to/mycelium con un checkout di Mycelium. Il server stdio è un ponte verso questo server: tiene questo indirizzo e il token, e non ha bisogno di .env né di una credenziale del database, con la quale si rifiuta di partire. Un client che parla HTTP può collegarsi a /mcp.",
       revoke: 'Revoca',
       prefix: 'Prefisso',
       createdAt: 'Creato',

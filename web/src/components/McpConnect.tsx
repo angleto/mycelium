@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { authFetch } from '../api/client'
+import { mcpRegistryUrl } from '../lib/aiAssistants'
 
 // /agent-tokens endpoints are being added by the v1.1.0 A backend
 // agent; types may not yet be in schema.d.ts. We use authFetch + the
@@ -28,7 +29,12 @@ function slugify(s: string): string {
     .slice(0, 24)
 }
 
-function buildSnippet(name: string, prefix: string, rawToken: string): {
+function buildSnippet(
+  name: string,
+  prefix: string,
+  rawToken: string,
+  url: string,
+): {
   serverKey: string
   snippet: string
 } {
@@ -38,17 +44,18 @@ function buildSnippet(name: string, prefix: string, rawToken: string): {
   const config = {
     mcpServers: {
       [serverKey]: {
-        // The stdio server calls the services in-process, as the API does,
-        // so it runs from a checkout whose .env reaches this database
-        // (``--directory`` makes that the working directory, where the
-        // settings read .env). Its one credential is the agent token,
-        // read at start from MYCELIUM_MCP_AGENT_TOKEN (mycelium_mcp.main;
-        // core/tests/test_mcp_stdio_agent_token.py starts it with exactly
-        // this configuration). Task 7272ab25.
+        // The stdio process is a bridge to this server (mycelium_mcp.main,
+        // docs/adr/0117): it forwards every call to MYCELIUM_MCP_URL with
+        // the agent token in MYCELIUM_MCP_AGENT_TOKEN, and holds nothing that
+        // reaches the database, so the checkout it runs from needs no .env.
+        // It refuses to start if its environment carries a database
+        // credential. api/tests/test_person_confirmations_verify_r2.py starts
+        // it with exactly this configuration. Tasks 7272ab25, 6568cd4d.
         command: 'uv',
         args: ['run', '--directory', '/path/to/mycelium', 'python', '-m', 'mycelium_mcp.main'],
         env: {
           MYCELIUM_MCP_AGENT_TOKEN: rawToken,
+          MYCELIUM_MCP_URL: url,
         },
       },
     },
@@ -142,7 +149,12 @@ export function McpConnect() {
 
   const createdSnippet = useMemo(() => {
     if (!created) return null
-    return buildSnippet(created.name, created.prefix, created.raw)
+    return buildSnippet(
+      created.name,
+      created.prefix,
+      created.raw,
+      mcpRegistryUrl(window.location.origin),
+    )
   }, [created])
 
   return (

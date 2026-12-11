@@ -3264,7 +3264,7 @@ export const en = {
       copyToken: 'Copy token',
       copySnippet: 'Copy snippet',
       configHint:
-        'Paste this into your Claude Desktop config. Replace /path/to/mycelium with a checkout of Mycelium whose .env reaches this server\'s database: the stdio server works on the database directly, as the API does. Without one, connect over HTTP at /mcp instead.',
+        'Paste this into your Claude Desktop config and replace /path/to/mycelium with a checkout of Mycelium. The stdio server is a bridge to this server: it holds this address and the token, and needs no .env and no database credential, which it refuses to start with. A client that speaks HTTP can connect at /mcp instead.',
       revoke: 'Revoke',
       prefix: 'Prefix',
       createdAt: 'Created',

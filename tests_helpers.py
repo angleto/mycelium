@@ -19,6 +19,7 @@ import socket
 import uuid
 from collections.abc import AsyncIterator, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
+from typing import Any
 
 import httpx
 import uvicorn
@@ -169,9 +170,10 @@ async def stdio_agent(
     """Stand, for the rest of the calling test, for a model on stdio working
     for the person whose session ``person_token`` is, in ``org_id``: return
     the raw agent token the stdio process would read from
-    ``MYCELIUM_MCP_AGENT_TOKEN``, and publish what the process publishes on
-    each call (the principal and its scope) and what such a model names on
-    each write (a worker it opened, docs/adr/0115).
+    ``MYCELIUM_MCP_AGENT_TOKEN``, and publish what the server publishes for
+    each call the process forwards (the principal and its scope,
+    docs/adr/0117) and what such a model names on each write (a worker it
+    opened, docs/adr/0115).
 
     ``scope`` None mints a bare token, which holds every scope key, the
     access a person's session token gave stdio until task 6568cd4d; a list
@@ -362,3 +364,23 @@ async def live_api() -> AsyncIterator[str]:
         finally:
             server.should_exit = True
             await task
+
+
+def stdio_params(raw: str, origin: str) -> Any:
+    """How a client starts the stdio bridge for the agent token ``raw``
+    against the server at ``origin`` (``live_api``): the two values it reads,
+    and nothing of this test's environment, which holds the database
+    credential the bridge refuses (docs/adr/0117). The client adds the
+    system's own variables (``PATH``, ``HOME``)."""
+    import sys
+
+    from mcp import StdioServerParameters
+
+    from mycelium_mcp.main import TOKEN_ENV, URL_ENV
+    from mycelium_mcp.server_http import REGISTRY_PATH
+
+    return StdioServerParameters(
+        command=sys.executable,
+        args=["-m", "mycelium_mcp.main"],
+        env={TOKEN_ENV: raw, URL_ENV: f"{origin}/mcp{REGISTRY_PATH}"},
+    )

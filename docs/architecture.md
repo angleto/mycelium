@@ -47,6 +47,10 @@ Browser → web/ ─┤          ▲                                    ▲
 - `api/` and `mcp/` contain no business logic: they are two thin
   adapters over the same `core/`. GUI and MCP stay genuinely co-equal
   and do not diverge.
+- MCP is served by the API process (`/mcp`, `/mcp/registry`). The stdio
+  transport, `python -m mycelium_mcp.main` started by an MCP client, is a
+  bridge to `/mcp/registry` over HTTP with an agent token, and holds no
+  database credential (ADR-0117): every MCP call crosses the same server.
 - Enforcement of RBAC, the state machine, (org, project) isolation and
   optimistic concurrency is in the service layer: it is the single
   choke point crossed by GUI, REST and MCP.

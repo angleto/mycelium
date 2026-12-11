@@ -201,7 +201,7 @@ they wrote.
 - A protected note still refuses every write made with an assistant's
   credential, this one included.
 
-## Amendment (2026-12-08, task 6568cd4d, rewritten 2026-12-09): no MCP caller is the person
+## Amendment (2026-12-08, task 6568cd4d, rewritten 2026-12-09 and 2026-12-11): no MCP caller is the person
 
 The amendment of 2026-11-13 left one door open, and said so: a person's
 session reached everything "on REST or on the stdio transport". On stdio the
@@ -219,25 +219,34 @@ token. Its verification measured what that left (2.6 at e67cb8cd): the token
 the model held was the one the web app accepts as the person's, so the model
 confirmed its own proposal (`POST /confirmations/confirm`, 200) and did the
 person's act directly (`POST /tasks/budget`, 200). The person decided on
-2026-12-09 that stdio stops taking a person's token. This text is the
-amendment as it stands.
+2026-12-09 that stdio stops taking a person's token. The second
+verification measured what the second form left (2.6 at b44ec976): stdio
+still ran the tools in-process, so the process the model's client starts
+held the database credential, and with it a model set the session's actor
+kind to a person's, decided its own proposal and wrote the act directly.
+The person decided on 2026-12-11 (2bd90419) that stdio becomes a client of
+the server ([ADR-0117](0117-stdio-is-a-client-of-the-server.md)). This text
+is the amendment as it stands.
 
 **Decision.**
 
 - stdio authenticates as HTTP does, with an agent token, and with nothing
-  else. The process reads it once, when it starts, from
-  `MYCELIUM_MCP_AGENT_TOKEN`, the variable the web app's connection snippet
-  sets, and does not start without a valid one. Every call then runs as that
-  token: the entry point publishes it as the caller (`server.acting_as`, the
-  same publication the HTTP bearer middleware makes), authenticated again on
-  each call so a revoked token stops working at once, and puts the HTTP
-  gateway's scope gate before the tool (`server.scope_refusal`, one gate for
-  both transports, which stdio lacked since task f34a0292); it lists only
-  the tools that scope permits, as the gateway's search does. No tool argument
-  authenticates: `token` and `org_id` are left out of what stdio shows a
-  client and passed empty, a call that passes a token is refused with what
-  to configure instead (`auth.stdio_agent_token`), and a tool function
-  called with no caller published refuses too.
+  else, and reaches the tools through the server (ADR-0117). The process a
+  model's client starts is a bridge: it reads the server's registry address
+  (`MYCELIUM_MCP_URL`) and an agent token (`MYCELIUM_MCP_AGENT_TOKEN`), the
+  two values the web app's connection snippet sets, holds no database
+  credential and refuses to start with one, and forwards every call to
+  `/mcp/registry`. There every request runs as that token: the bearer
+  middleware publishes it as the caller (`server.acting_as`, as for the
+  gateway), authenticated on each request so a revoked token stops working
+  at once, and the gateway's scope gate comes before the tool
+  (`server.scope_refusal`, one gate for both transports, which stdio lacked
+  since task f34a0292). It lists only the tools that scope permits, as the
+  gateway's search does. No tool
+  argument authenticates: `token` and `org_id` are left out of what stdio
+  shows a client and passed empty, a call that passes a token is refused
+  with what to configure instead (`auth.stdio_agent_token`), and a tool
+  function called with no caller published refuses too.
 - So every MCP session is `mcp_token`, on either transport: a model's to
   every guard, in the service and in the database. On stdio it writes as the
   worker it opened, as on HTTP (ADR-0115). The kind `human_stdio` stays in
@@ -302,10 +311,10 @@ amendment as it stands.
   the person, unseen; over HTTP it was refused.
 - A model on stdio opens a worker, takes tasks and drives its own timer, as
   over HTTP: it has a credential of its own. The person who used stdio with
-  their session token sets an agent token in the server's environment
-  instead (the web app's snippet, task 7272ab25); stdio runs where the
-  database is reachable, from a checkout whose settings reach it, since the
-  server calls the services in-process.
+  their session token sets the snippet's two values in the client's
+  configuration instead (the web app's snippet, task 7272ab25): the registry
+  address and an agent token. stdio runs from any checkout with no `.env`,
+  and needs the server reachable (ADR-0117).
 - A model that loops on proposals fills the person's list, not the
   workspace: nothing runs, and each proposal expires. The person hears of
   at most ten an hour per channel and workspace: the count and the send
@@ -333,6 +342,11 @@ amendment as it stands.
   refuses the confirmation: the person proposes again. The objects an act
   reaches through another (a workflow's states through the workflow) are
   not compared one by one.
+- Whoever holds the API's own database credential can open a session that
+  claims to be a person's: the database trusts the session settings of its
+  application role. No process a model's client starts holds it
+  (ADR-0117); the server's deployment does, and that limit is a task of its
+  own.
 - The page names the proposer by the credential: an assistant's handle, or
   an agent token's name. It cannot say which model, or whether the person
   asked.
