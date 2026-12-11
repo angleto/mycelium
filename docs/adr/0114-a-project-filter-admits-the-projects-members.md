@@ -6,7 +6,9 @@ by the correction of task ba568e20 after its verification: the rule that a
 blob names one project moved into the database (decision 3), the blobs written
 before it are realigned once (decision 5), blobs derived from a task follow it
 (decision 6), and a blob no source can place stops the migration (decision 7);
-the filter's cost is measured. Amends
+the filter's cost is measured. Amended 2026-12-11 by the correction of the
+same task after the second verification: the rule of decision 3 holds for an
+UPDATE of any column of `memory_blob_tags`, not only of the tag. Amends
 [ADR-0050](0050-structural-tag-cardinality.md) (a blob's perimeter) and
 [ADR-0056](0056-index-scope-opt-out-from-automatic-indexing.md) (task blobs at
 the NULL perimeter). Relates to: [ADR-0101](0101-personal-data-lives-in-a-personal-workspace.md)
@@ -84,16 +86,36 @@ not enough:
    `_project_pred`. The graph-proximity stage, which injects the blobs of
    notes reached by a link, applies it too.
 3. **A blob names at most one project, and the database holds the rule**
-   (migration 0081). `memory_blob_tags.tag_kind` is the tag's kind, copied
-   onto the row by a trigger (a tag keeps its kind: a trigger on `tags`
-   refuses a change), and a partial unique index allows one `project` row per
-   blob. Two constraint triggers, deferred to commit, refuse a project tag
-   naming another project than the blob's scalar, and a scalar set against
-   the blob's project tag; each reads the other side under the blob's row
-   lock, so the two cannot both pass by missing each other. The refusal is
+   (migration 0081), for every write to `memory_blob_tags` whatever columns
+   it names and whatever role issues it:
+   - `memory_blob_tags.tag_kind` is the tag's kind. A BEFORE trigger fills it
+     when a write leaves it out, as every service write does, and never
+     overwrites it; a foreign key on `(tag_id, tag_kind)` into
+     `tags(id, kind)` refuses a row that states another kind, on INSERT and
+     on any UPDATE. A tag keeps its kind (a trigger on `tags` refuses a
+     change, and the same key refuses changing the kind of a tag a blob
+     carries), so the copy cannot drift from the tag either way.
+   - A partial unique index allows one `project` row per blob. The BEFORE
+     trigger, on INSERT and on any UPDATE, refuses a second project tag
+     first, naming both; whether the row is a project tag is read from the
+     tag, not from the kind the row states.
+   - Two constraint triggers, deferred to commit, refuse a project tag naming
+     another project than the blob's scalar, on INSERT and on any UPDATE of
+     the tag row (moving it to another blob included), and a scalar set
+     against the blob's project tag; each reads the other side under the
+     blob's row lock, so the two cannot both pass by missing each other. On
+     `memory_blobs` only `project_id` is listened to: its `id` and `org_id`
+     are the key `memory_blob_tags` refers to, which refuses changing them
+     while a tag points at the blob.
+
+   No trigger on `memory_blob_tags` takes a column list. The first version
+   of 0081 listened to `UPDATE OF tag_id`, and the second verification
+   (`core/tests/test_verify_ba568e20_r2_attacks.py`) walked past it with an
+   UPDATE of `tag_kind` and one of `blob_id`, as the app role. The refusal is
    SQLSTATE MW006, and the unique index's violation under its own name;
    `db._refusal_from_trigger` turns both into `memory.project_tag_mismatch`
-   (422). The services keep their own check, `write_blob` and
+   (422); a stated kind that is not the tag's is a foreign-key violation.
+   The services keep their own check, `write_blob` and
    `attach_blob_tag`, so the ordinary caller gets the error with the
    projects named; the database is what holds when two writes overlap or a
    door forgets. Agreement is accepted, and so is a tag alone at the NULL
@@ -220,6 +242,16 @@ not enough:
   the doors that take the lock and for nobody else, which is the defect the
   verification found; the lock is kept (decision 4), for the outcome, not as
   the rule.
+- **Revoke UPDATE on `memory_blob_tags` from the app role.** No service
+  updates a row of that table: it deletes and inserts (measured by `grep` of
+  `core/src` on 2026-12-11). A revocation would have closed the three
+  bypasses for that role, but it binds one role where the rule is the
+  database's, the owner's writes included, and a column added later would
+  need its own revocation, where a trigger with no column list and a key on
+  the kind already cover it.
+- **Overwrite `tag_kind` from the tag on every write.** It keeps the copy
+  right, but an UPDATE stating another kind succeeds and changes nothing:
+  the caller is told its write took. The key refuses it instead.
 - **Immediate constraint triggers.** They judge every statement, and the
   syncs move a blob's scalar and its tags in two: the order of the statements
   would become part of the rule. Deferred to commit, the end state is judged.
@@ -239,6 +271,11 @@ not enough:
   a decision of its own. The MCP surface does not arm the project. The
   triggers of decision 3 read the blob with the project cleared, so they are
   not blinded by it.
+- The triggers and the foreign keys of decision 3 are not in force for a
+  session that sets `session_replication_role = replica`. The app role
+  cannot set it (`NOSUPERUSER`, `deploy/local/bootstrap_roles.sql`); a
+  superuser can, the owner role included where it is one, as in the test
+  database.
 - The array of decision 1 holds every tagged member of the project, so the
   tag clause costs in proportion to the project's tasks and email, not to the
   workspace. Not measured beyond 2 000 tagged members per project.

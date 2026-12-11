@@ -290,6 +290,13 @@ async def report(
             row.version += 1
             await session.flush()
             return row
+        if current is not None and key is None and reply is None:
+            # An end with no answer still ends the open turn: it is all the
+            # released CLI sends at every Stop. Left open, the next message
+            # from the page would count as a second turn crossing the first,
+            # and the end of its own turn would be dropped. An end with an
+            # answer is counted by record_turn, which pairs it first.
+            current.prompts_unanswered = 0
     if prompt is not None or reply is not None:
         await record_turn(
             session,
@@ -581,11 +588,13 @@ def _ends_another_turn(current: AgentSessionExchange | None, key: str | None) ->
     belong to a turn other than the one stored.
 
     With a key, any key but the stored one is another turn. Without one, an
-    end is another turn's when more than one prompt without a key arrived
-    since the last end: it cannot answer the last of them before answering
-    the first. A host that names no turn thus keeps its answers in the
-    ordinary case, one prompt then its answer, and loses them when they
-    cross, rather than showing them under the wrong prompt."""
+    end is another turn's when more than one turn without a key began since
+    the last end: it cannot end the last of them before the first. Two
+    reports of one turn are one turn here, not two: the delivery of a page
+    message and the host's report of the same text (:func:`record_turn`).
+    A host that names no turn thus keeps its answers in the ordinary case,
+    one turn then its end, and loses them when two turns cross, rather than
+    showing one under the other's prompt."""
     if current is None:
         return False
     if key is not None:
@@ -603,6 +612,7 @@ async def record_turn(
     turn: str | None = None,
     at: dt.datetime | None = None,
     unless_begun_after: dt.datetime | None = None,
+    delivered_message_id: uuid.UUID | None = None,
 ) -> None:
     """Overwrite the session's last exchange.
 
@@ -623,11 +633,21 @@ async def record_turn(
     turn already stored (sent again, or arriving after its own answer)
     keeps that answer.
 
-    ``unless_begun_after`` is for the delivery of a message from the page:
-    its prompt is written unless a turn began after the message was claimed.
-    Such a turn can only be the host's own report of the delivered message
-    (or of a later prompt), which carries the key the answer will name, and
-    the delivery, which names none, must not replace it.
+    The delivery of a message from the page is a prompt too, and so is the
+    host's own report of it: its prompt hook fires for the delivered text.
+    The two reports are one turn, whichever arrives first:
+
+    - ``unless_begun_after``: the delivery writes its prompt unless a turn
+      began after the message was claimed. Such a turn can only be the
+      host's report of the delivered message (or of a later prompt), and
+      the delivery must not replace it, nor count as a second turn.
+    - ``delivered_message_id``: the delivery that does write its prompt
+      names the message, and a host's prompt without a key carrying the
+      same text, while it is still named, is that turn reported again: it
+      keeps the row and its count, and clears the name, so a later prompt
+      with the same text begins a turn of its own. A host with a key
+      replaces the delivered turn with its own key, as any keyed prompt
+      does, and is paired by it.
 
     Both texts are redacted here (:mod:`mycelium_core.redact`), whatever the
     caller did before: this is the only path that writes the row, so a
@@ -651,6 +671,15 @@ async def record_turn(
                 current.reply, current.reply_at = r, at
             await session.flush()
             return
+        if (
+            current is not None
+            and key is None
+            and current.delivered_message_id is not None
+            and current.prompt == p
+        ):
+            current.delivered_message_id = None
+            await session.flush()
+            return
         # Only "one" and "more than one" matter, so the count stops at two.
         unanswered = 0
         if key is None and r is None:
@@ -663,6 +692,7 @@ async def record_turn(
             "reply": r,
             "reply_at": at if r is not None else None,
             "prompts_unanswered": unanswered,
+            "delivered_message_id": delivered_message_id,
         }
         await session.execute(
             pg_insert(AgentSessionExchange)

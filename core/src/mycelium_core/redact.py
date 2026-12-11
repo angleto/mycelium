@@ -45,6 +45,30 @@ boundary this does not move.
 Applying it twice gives what applying it once gives (a test holds it): a
 rule that matches the mark replaces it with the mark, so the server's pass
 over a text the hook already redacted leaves it as it is.
+
+Its time grows with the length of the text, by construction: the server
+runs it inside the request, on up to 16 000 characters, before it clips
+them. Python's ``re`` backtracks, so each rule is written so that no
+character is read more than a bounded number of times:
+
+- a run of unbounded length (a name, a value, a token's body) is begun only
+  where the run itself begins: after a character that cannot be in it (a
+  lookbehind, ``\\b``) or after a literal that cannot occur inside it
+  (``://``, ``-----BEGIN``, a prefix holding a character the body excludes);
+- a run followed by something that can fail is possessive (``++``,
+  ``{n,}+``) or atomic (``(?>...)``), so a failure is not retried at every
+  shorter length. Each such run is followed by a character its class
+  excludes, so the possessive form matches what the greedy one did;
+- whether a name says it is a secret is asked by a lookahead that reads the
+  name once, lazily, from its first character; the name is then taken whole.
+
+The rules before this (verification of 2026-12-11) were tried from every
+position of a run of name characters: 13 seconds on 1 000 characters of
+``token_``, growing with the cube of the length. ``core/tests/test_redact.py``
+measures the worst shape of each rule at 16 000 characters. Over the
+repository's tracked files (1 959 files, 23.2 million characters) these
+rules and those before them give the same text; a value whose letter or
+digit lies past its end (``password: abcdefgh,1``) is no longer taken.
 """
 
 from __future__ import annotations
@@ -73,23 +97,38 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}"), MARK),
     (re.compile(r"\bAIza[0-9A-Za-z_-]{35}"), MARK),
     (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), MARK),
-    (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"), MARK),
-    (re.compile(r"(?i)\b(bearer)\s+[A-Za-z0-9._~+/=-]{16,}"), rf"\1 {MARK}"),
-    # The password in a URL; the user and the host stay readable.
-    (re.compile(r"\b([a-z][a-z0-9+.-]*://[^\s/:@]+):[^\s/@]+@"), rf"\1:{MARK}@"),
+    # A JSON Web Token: three runs joined by dots, the first two base64 of
+    # ``{"``. Tried once per run of its characters, from the first ``eyJ``
+    # that starts a word in it (the group is atomic): a later one in the same
+    # run reaches the same end of the run, so it cannot match where the
+    # first did not.
+    (
+        re.compile(
+            r"(?<![A-Za-z0-9_-])(?>([A-Za-z0-9_-]*?)\beyJ)"
+            r"[A-Za-z0-9_-]{8,}+\.eyJ[A-Za-z0-9_-]{8,}+\.[A-Za-z0-9_-]{8,}"
+        ),
+        rf"\1{MARK}",
+    ),
+    (re.compile(r"(?i)\b(bearer)\s++[A-Za-z0-9._~+/=-]{16,}"), rf"\1 {MARK}"),
+    # The password in a URL (``scheme://user:password@host``); the user and
+    # the host stay readable. Anchored on ``://`` rather than on the scheme,
+    # whose characters run on through ``a.b.c`` and would be tried from
+    # each of them.
+    (re.compile(r"(?<=[a-z0-9+.-])://([^\s/:@]++):[^\s/@]++@"), rf"://\1:{MARK}@"),
     # NAME=value where the name says it is a secret, shell or dotenv style.
     (
         re.compile(
-            r"(?i)\b([A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY)"
-            r"[A-Z0-9_]*)=(['\"]?)[^\s'\"]{6,}\2"
+            r"(?i)\b(?=[A-Z0-9_]*?(?:SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY))"
+            r"([A-Z0-9_]++)=(['\"]?)[^\s'\"]{6,}+\2"
         ),
         rf"\1={MARK}",
     ),
     # "name": "value" where the name says it is a secret, JSON or YAML style.
     (
         re.compile(
-            r"(?i)([\"']?[A-Za-z0-9_]*(?:secret|token|password|passwd|api_?key|private_?key)"
-            r"[A-Za-z0-9_]*[\"']?\s*:\s*)([\"'])[^\"'\s]{6,}\2"
+            r"(?i)([\"']?(?<![A-Za-z0-9_])"
+            r"(?=[A-Za-z0-9_]*?(?:secret|token|password|passwd|api_?key|private_?key))"
+            r"[A-Za-z0-9_]++[\"']?\s*+:\s*+)([\"'])[^\"'\s]{6,}+\2"
         ),
         rf"\1\2{MARK}\2",
     ),
@@ -97,27 +136,28 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     # (``password: v``), INI and TOML with spaces around the sign
     # (``aws_secret_access_key = v``, ``token = "v"``). Without quotes or a
     # shell's ``NAME=v`` there is less evidence, so the value must look like
-    # one: at least 8 characters, a letter and a digit, no URL, and it ends
-    # where a value ends, never before ``(``. Measured on 2026-12-09 against
-    # the rules before it: over the repository's docs, sources, tests and
-    # deploy files (1 400 files, 17.4 million characters) it changed 2
-    # files, both a test's fixture secret; over the text blocks of 1 085
-    # local Claude Code transcripts (29 156 blocks, 127.6 million
+    # one: at least 8 characters, a letter and a digit among them, no URL,
+    # and it ends where a value ends, never before ``(``. Measured on
+    # 2026-12-09 against the rules before it: over the repository's docs,
+    # sources, tests and deploy files (1 400 files, 17.4 million characters)
+    # it changed 2 files, both a test's fixture secret; over the text blocks
+    # of 1 085 local Claude Code transcripts (29 156 blocks, 127.6 million
     # characters) it changed 3, two a password and one not a secret
     # (``secrets: HMAC-SHA256 ...``, a hash's name).
     (
         re.compile(
-            r"(?im)(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]*"
-            r"(?:secret|token|password|passwd|api_?key|private_?key|access_?key)"
-            r"[A-Za-z0-9_.-]*[\"']?(?:[ \t]*:[ \t]*|[ \t]+=[ \t]*|[ \t]*=[ \t]+))"
-            r"([\"']?)(?![a-z][a-z0-9+.-]*://)(?=[^\s'\"]*[0-9])(?=[^\s'\"]*[A-Za-z])"
-            r"[A-Za-z0-9][A-Za-z0-9_+/=.~!@#$%^&*-]{7,}\2(?=$|[\s,;'\"`)\]}])"
+            r"(?im)(?<![A-Za-z0-9_.-])"
+            r"(?=[A-Za-z0-9_.-]*?(?:secret|token|password|passwd|api_?key|private_?key|access_?key))"
+            r"([A-Za-z0-9_.-]++[\"']?(?:[ \t]*+:[ \t]*+|[ \t]++=[ \t]*+|[ \t]*+=[ \t]++))"
+            r"([\"']?)(?![a-z][a-z0-9+.-]*+://)"
+            r"(?=[A-Za-z0-9_+/=.~!@#$%^&*-]*?[0-9])(?=[A-Za-z0-9_+/=.~!@#$%^&*-]*?[A-Za-z])"
+            r"[A-Za-z0-9][A-Za-z0-9_+/=.~!@#$%^&*-]{7,}+\2(?=$|[\s,;'\"`)\]}])"
         ),
         rf"\1\2{MARK}\2",
     ),
     # HTTP basic credentials: base64 of user:password after the scheme.
     (
-        re.compile(r"(?i)(authorization[\"']?\s*[:=]\s*[\"']?basic)\s+[A-Za-z0-9+/]{8,}={0,2}"),
+        re.compile(r"(?i)(authorization[\"']?\s*+[:=]\s*+[\"']?basic)\s++[A-Za-z0-9+/]{8,}={0,2}"),
         rf"\1 {MARK}",
     ),
 )

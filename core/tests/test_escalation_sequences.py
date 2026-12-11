@@ -7,8 +7,11 @@ project or of threshold that takes the task out of no station keeps its
 count and its wait and takes the new threshold (``HOME_KEEPS``); after every
 step of a mixed sequence, a task that does not wait has counted fewer
 send-backs than the highest threshold a person set (Escalate.sym,
-``ESC_RUN_KEEPS``); and what a model is granted, added to what the task already
-spent, never passes its budget in seconds (``HRUN_KEEPS``, ``NO_OVERRUN``).
+``ESC_RUN_KEEPS``); from any state so reached, agents alone send the task back
+no more times than that threshold allows, with those already counted
+(``AGENT_LOOP_BOUNDED``); and what a model is granted, added to what the task
+already spent, never passes its budget in seconds (``HRUN_KEEPS``,
+``NO_OVERRUN``).
 """
 
 from __future__ import annotations
@@ -18,7 +21,7 @@ import random
 import uuid
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 from test_escalation import (  # type: ignore[import-not-found]
     SENT_BACK,
     _back,
@@ -39,6 +42,7 @@ from test_verification_record import (  # type: ignore[import-not-found]
 from test_verify_round9_attacks import _project_on  # type: ignore[import-not-found]
 
 from mycelium_core.errors import ConflictError, DomainError
+from mycelium_core.i18n import MessageCode
 from mycelium_core.models.project_profile import ProjectProfile
 from mycelium_core.models.task_lease import LeaseRelease, TaskLease
 from mycelium_core.models.workflow import WorkflowState
@@ -242,11 +246,111 @@ async def test_any_sequence_keeps_a_task_that_does_not_wait_below_the_highest_th
         await _inv(o, task_id, n)
 
 
+async def _agents_round(o: _Org, task_id: uuid.UUID, author: uuid.UUID, checker: uuid.UUID) -> None:
+    """Agents alone: the author hands the work in, the checker sends it back,
+    with the proposal the send-back that returns the task asks for."""
+    await o.take(task_id, author)
+    await o.move(AGENT, task_id, "checking", author)
+    await o.take(task_id, checker)
+    try:
+        await o.move(AGENT, task_id, "working", checker, report=SENT_BACK)
+    except DomainError as exc:
+        assert exc.params == {"reason": "proposal_missing"}
+        await o.move(AGENT, task_id, "working", checker, report=_back("split it"))
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3, 4])
+async def test_agents_alone_send_a_task_back_no_more_than_the_highest_threshold_allows(
+    _embedder: None, seed: int
+) -> None:
+    """Escalate.sym, ``AGENT_LOOP_BOUNDED``: whatever agents and people did to
+    the task since it was created, a run of agents' moves from there holds
+    at most ``n`` send-backs together with those already counted, and none
+    at all while the task waits. ``n`` is the highest threshold a person set.
+
+    The prefix is a seeded mixed sequence (agents' and a person's
+    send-backs, changes of threshold, resolutions), and it ends with a person
+    setting the threshold back to ``n``: the bound is tight only when the
+    task's own threshold is ``n``, which is where a send-back counted one
+    late shows. If the task waits there, an agent's take is refused (the
+    run is empty) and a person resolves it, another reachable state. Then
+    agents alone send the work back until an agent's move is refused,
+    which must happen, and the send-backs of that run are counted.
+
+    Observed failing on 2026-12-11 with ``after_check`` escalating on
+    ``failures > threshold`` instead of ``>=``, for every seed: the run holds
+    one send-back more than the bound (second verification of task
+    afe570cd, which found the theorem named by no test that exercises it).
+    Observed failing on the same day, every seed, with a waiting task not
+    refused to a model (``assert_not_waiting`` answering nothing and the
+    three triggers ``trg_*_waiting_guard`` disabled): the run goes on past
+    the send-back that returns the task."""
+    rng = random.Random(seed)  # noqa: S311 -- a seeded sequence of operations, not a secret
+    o = await _org()
+    n = 3
+    await _threshold(o, n)
+    task_id = await o.task()
+    author, checker = await o.worker("author"), await o.worker("checker")
+    await o.move(PERSON, task_id, "working")
+    for _ in range(rng.randint(3, 8)):
+        waits = await _open(o, task_id) is not None
+        # Only the steps the task admits: no agent moves a task that waits,
+        # and there is nothing to resolve on one that does not.
+        op = rng.choice(["person", "threshold", "resolve" if waits else "agent"])
+        if op == "agent":
+            await _agents_round(o, task_id, author, checker)
+        elif op == "person":
+            await o.move(PERSON, task_id, "checking")
+            await o.move(PERSON, task_id, "working")
+        elif op == "threshold":
+            await _threshold(o, rng.randint(1, n))
+        else:
+            await _resolve(o, task_id)
+    await _threshold(o, n)
+
+    if await _open(o, task_id) is not None:
+        with pytest.raises(ConflictError) as refused:
+            await o.take(task_id, author)
+        assert refused.value.code is MessageCode.TASK_ESCALATED
+        await _resolve(o, task_id)
+    start = await _state(o, task_id)
+    assert await _open(o, task_id) is None
+    sent_back = 0
+    # n + 1 rounds at most: one more than the bound lets a late threshold show.
+    for _ in range(n + 1):
+        try:
+            await o.take(task_id, author)
+        except ConflictError as exc:
+            assert exc.code is MessageCode.TASK_ESCALATED
+            break
+        await o.move(AGENT, task_id, "checking", author)
+        await o.take(task_id, checker)
+        try:
+            await o.move(AGENT, task_id, "working", checker, report=SENT_BACK)
+        except DomainError as exc:
+            assert exc.params == {"reason": "proposal_missing"}
+            await o.move(AGENT, task_id, "working", checker, report=_back("split it"))
+        sent_back += 1
+    assert sent_back + start.failures <= n, (sent_back, start.failures, n)
+    assert await _open(o, task_id) is not None, "the agents' run ended without the task waiting"
+
+
 async def _spent_and_granted(o: _Org, task_id: uuid.UUID) -> tuple[int, int]:
+    """The seconds spent and the seconds a live possession still holds, both
+    read at the database's one ``now()`` of a single transaction.
+
+    ``escalations.spent`` counts a live possession up to now, so what it
+    still holds is from now to its deadline, not from its take: adding the
+    whole grant counted the time already held twice, and the sum passed the
+    budget by the seconds elapsed since the take. Observed failing that way
+    on 2026-12-11 (62 + 59 over 120) under the load of a parallel run,
+    third round of task afe570cd; the code was not at fault."""
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
         live = await leases_svc.live_lease(s, task_id=task_id)
-    granted = 0 if live is None else int((live.expires_at - live.acquired_at).total_seconds())
-    return (await _state(o, task_id)).spend.seconds, granted
+        now = (await s.execute(select(func.now()))).scalar_one()
+        spent = (await esc_svc.spent(s, task_id=task_id)).seconds
+    held = 0 if live is None else max(0, int((live.expires_at - now).total_seconds()))
+    return spent, held
 
 
 async def test_spent_and_granted_never_pass_the_budget_across_possessions(

@@ -99,9 +99,9 @@ Every change of state is recorded by the database (`task_moves`,
 migration 0060; trigger `trg_tasks_record_move`, migration 0063), so a path
 written later records its moves too: the round it was made in, whether the
 state it left was a station then, the caller's class (from the session
-settings every app session arms), and the worker and the principal, which
-only the service knows and passes for that task and that write
-(`task_leases.arm_move`). The principal (`task_leases.mover_principal`) is
+settings every app session arms), the worker of the call (`app.current_worker`,
+migration 0084, docs/adr/0115), and the principal, which only the service
+knows and passes for that task and that write (`task_leases.arm_move`). The principal (`task_leases.mover_principal`) is
 the assistant's identity for an assistant's token, the person's for any
 other token and for a Telegram turn, and for a dispatched run the one fixed
 when it started (`agent_runs.principal_identity_id`, `agent_runtime.

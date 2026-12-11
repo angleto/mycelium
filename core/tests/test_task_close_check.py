@@ -2384,9 +2384,7 @@ async def test_the_database_records_every_move_whatever_wrote_it(_embedder: None
         await s.execute(update(Task).where(Task.id == other).values(state_id=o.states["working"]))
     worker = await o.worker("armed")
     async with o.session(AGENT, worker) as s:  # type: ignore[attr-defined]
-        await leases_svc.arm_move(
-            s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=worker
-        )
+        await leases_svc.arm_move(s, org_id=o.org, actor_id=o.user, task_id=task_id)
         await s.execute(update(Task).where(Task.id == other).values(state_id=o.states["checking"]))
         await s.execute(
             update(Task).where(Task.id == task_id).values(state_id=o.states["checking"])

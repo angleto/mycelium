@@ -213,13 +213,18 @@ async def test_the_threshold_is_a_person_s_setting_of_the_workflow(_embedder: No
 # ----- (b) the budget is spent ---------------------------------------------
 
 
-async def test_a_task_whose_budget_is_spent_returns_to_a_person(_embedder: None) -> None:
+@pytest.mark.parametrize("last", [400, 500])
+async def test_a_task_whose_budget_is_spent_returns_to_a_person(_embedder: None, last: int) -> None:
     """Only a person sets the budget. The move that reports the spend that
     reaches it returns the task, with what was spent against what was
-    allowed.
+    allowed: exactly the budget (``last`` 400), or past it (500).
 
     theory/Escalate.sym, ``SPEND_KEEPS``: observed failing on 2026-12-08, with the next test,
-    with after_spend escalating nothing.
+    with after_spend escalating nothing. The model's step returns the task
+    when the spend reaches the budget (``MMOVE b``); the case at exactly the
+    budget was added on 2026-12-11 and observed failing with ``_exhausted``
+    comparing ``>`` instead of ``>=`` (the second verification of task
+    afe570cd left that break alive, the test spending only past the budget).
     """
     o = await _org()
     task_id = await o.task()
@@ -252,11 +257,11 @@ async def test_a_task_whose_budget_is_spent_returns_to_a_person(_embedder: None)
     checker = await o.worker("checker")
     await o.take(task_id, checker)
     await o.move(
-        AGENT, task_id, "working", checker, report=SENT_BACK, cost=PossessionCost(tokens=500)
+        AGENT, task_id, "working", checker, report=SENT_BACK, cost=PossessionCost(tokens=last)
     )
     esc = await _open(o, task_id)
     assert esc is not None and esc.reason == EscalationReason.budget
-    assert esc.detail["over"]["tokens"] == {"spent": 1100, "budget": 1000}
+    assert esc.detail["over"]["tokens"] == {"spent": 600 + last, "budget": 1000}
 
 
 async def test_a_budget_set_below_the_spend_returns_the_task_at_once(_embedder: None) -> None:
