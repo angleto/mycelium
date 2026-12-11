@@ -74,17 +74,30 @@ async def _extension_credential(c: AsyncClient, person: dict[str, str]) -> dict[
 async def test_the_browser_extension_still_captures_and_edits_a_task() -> None:
     """Attack f, regression on a documented client. The extension
     (extension/src/bg/capture.ts, tasks.ts) holds the credential the device
-    ceremony mints, an assistant's agent token, and sends no
-    X-Mycelium-Worker: it captures a task with POST /tasks and edits one with
-    PATCH /tasks/{id}. ADR-0115 names the CLI and "legacy integrations" as
-    the clients the refusal reaches; the extension is not named, has no
-    worker_open step, and with task_lease_required_for_agents on by default
-    it can no longer capture a task.
+    ceremony mints, an assistant's agent token: it captures a task with
+    POST /tasks and edits one with PATCH /tasks/{id}. ADR-0115 named the CLI
+    and "legacy integrations" as the clients the refusal reaches; the
+    extension was not named, had no worker_open step, and with
+    task_lease_required_for_agents on by default it could no longer capture
+    a task.
 
-    Observed on e67cb8cd: POST /tasks answers 403 task.write.needs_worker."""
+    Observed on e67cb8cd: POST /tasks answers 403 task.write.needs_worker.
+
+    Setup rewritten on 2026-12-11, assertions unchanged. The person decided
+    that day (comment on task 06283377) that 2.6.5 may break an installed
+    extension until it is updated, which replaces the condition of comment
+    e08a4861 that this test pass as the extension of 2.6.4 calls. So the
+    test plays the extension of 2.6.5 (extension/src/bg/api.ts): it opens a
+    worker with its own credential and names it in X-Mycelium-Worker on
+    every write. What an extension that does not is told is
+    test_worker_header.test_an_old_browser_extension_is_told_to_update."""
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         person = await _owner(c)
-        panel = await _extension_credential(c, person)
+        credential = await _extension_credential(c, person)
+        opened = await c.post(
+            "/tasks/workers", headers=credential, json={"label": "browser extension"}
+        )
+        panel = {**credential, WORKER_HEADER: str(opened.json()["id"])}
         captured = await c.post("/tasks", headers=panel, json={"title": "from a page"})
         assert captured.status_code == 200, captured.text
         task = captured.json()
