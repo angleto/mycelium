@@ -14,8 +14,8 @@ from __future__ import annotations
 import json as _json
 import secrets
 import uuid
-from collections.abc import AsyncIterator, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Iterator, Sequence
+from contextlib import asynccontextmanager, contextmanager
 
 import httpx
 from sqlalchemy import select
@@ -244,6 +244,28 @@ async def host_worker(
         session, org_id=org_id, actor_id=user_id, kind=kind, key=key
     )
     return worker.id
+
+
+@contextmanager
+def a_run_nothing_started() -> Iterator[None]:
+    """The conditions under which a dispatched run nothing started (no
+    ``start_run``, so no principal and no worker minted for it) writes on a
+    task: with the rule that asks a model for a worker off, the rollback
+    docs/adr/0115 names, which is also how such a move from before migration
+    0079 is on record. Minting it a hosted worker instead (:func:`host_worker`)
+    plays a run the server cannot produce, a hosted worker acting for
+    nobody, and since the record of a move names the worker of the call
+    that run's move is no longer one nobody can be named for (verification
+    of task 06283377)."""
+    from mycelium_core.config import get_settings
+
+    settings = get_settings()
+    rule = settings.task_lease_required_for_agents
+    settings.task_lease_required_for_agents = False
+    try:
+        yield
+    finally:
+        settings.task_lease_required_for_agents = rule
 
 
 def hosted_kind(actor_kind: str | None) -> str | None:

@@ -1559,6 +1559,14 @@ async def set_state(
     await require_role(session, org_id, actor_id, Role.member)
     from mycelium_core.services import task_leases as _leases
 
+    # The call's worker, whichever door named it: the argument, the REST
+    # header, a hosted execution's. Everything below that asks who is moving
+    # (the close check, the release, the handoff and the record of the move)
+    # reads this one value, so the move cannot be recorded under no worker
+    # while its revision names one.
+    worker_id = await workers_svc.call_worker(
+        session, org_id=org_id, actor_id=actor_id, worker_id=worker_id
+    )
     if not _lease_checked:
         await _leases.assert_may_move(
             session, org_id=org_id, actor_id=actor_id, task_id=task_id, worker_id=worker_id

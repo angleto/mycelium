@@ -23,7 +23,7 @@ import pytest
 from _fake_embedder import FakeEmbedder
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
-from tests_helpers import host_worker, hosted_kind
+from tests_helpers import a_run_nothing_started, host_worker, hosted_kind
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.embedder import set_embedder_override
@@ -399,6 +399,56 @@ async def test_a_second_worker_closes_what_the_first_handed_off(_embedder: None)
         "work_round": "0",
     }
     assert row.diff["worker_id"] == str(checker)
+
+
+async def test_a_worker_named_only_by_the_call_hands_off_and_closes(_embedder: None) -> None:
+    """The worker of the call (the REST header, a hosted run's) is the
+    worker of the move when the verb names none: the author's move into the
+    station is its handoff, and the checker's close finds the lease it holds.
+    ``set_state`` read only its argument, so the close was refused as
+    missing the lease and the handoff named no worker (verification of task
+    06283377)."""
+    o = await _org()
+    task_id = await o.task()
+    author, checker = await o.worker("author"), await o.worker("checker")
+    await o.move(PERSON, task_id, "working")
+    await o.take(AGENT, task_id, author)
+    for worker, state in ((author, "checking"), (checker, "closed")):
+        if worker == checker:
+            await o.take(AGENT, task_id, checker)
+        version = await o.version(task_id)
+        async with o.session(AGENT, worker=worker) as s:  # type: ignore[attr-defined]
+            await tasks_svc.set_state(
+                s,
+                org_id=o.org,
+                actor_id=o.user,
+                task_id=task_id,
+                expected_version=version,
+                state_id=o.states[state],
+            )
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        handoffs = (
+            await s.execute(
+                select(TaskMove.worker_id).where(
+                    TaskMove.task_id == task_id, TaskMove.kind == "handoff"
+                )
+            )
+        ).scalars()
+        row = (
+            await s.execute(
+                select(ActivityLog)
+                .where(
+                    ActivityLog.entity == "task",
+                    ActivityLog.entity_id == task_id,
+                    ActivityLog.action == "set_state",
+                )
+                .order_by(ActivityLog.ts.desc(), ActivityLog.id.desc())
+                .limit(1)
+            )
+        ).scalar_one()
+    assert list(handoffs) == [author]
+    assert row.diff["check"]["checked_by_worker"] == str(checker)
+    assert row.diff["check"]["handed_over_by_worker"] == str(author)
 
 
 async def test_the_author_cannot_take_its_work_back_and_close_it(_embedder: None) -> None:
@@ -1864,8 +1914,16 @@ async def test_a_decision_counts_for_the_tasks_it_lists_and_no_other(
 async def _run_moves(o: _Org, task_id: uuid.UUID, state: str, principal: uuid.UUID | None) -> None:
     """A dispatched run of the task moves it, holding nothing, as
     ``agent_runtime._run_tool('set_task_state')`` does. ``principal`` is the
-    one ``agent_runtime.start_run`` fixes on the run; None is a run nothing
-    started."""
+    one ``agent_runtime.start_run`` fixes on the run, which also mints the
+    run's worker; None is a run nothing started, so nothing minted it a
+    worker either. Such a run writes on a task only with the rule that asks
+    a model for a worker off (the rollback docs/adr/0115 names), or did
+    before migration 0079: that is how its move is on record, with no
+    worker. Minting it one here played a run nobody can produce, a hosted
+    worker acting for nobody, once the move recorded the worker of the
+    call (verification of task 06283377): ``tests_helpers.a_run_nothing_started``."""
+    from contextlib import nullcontext
+
     from mycelium_core.db import with_actor
     from mycelium_core.models.agent_run import AgentRun, AgentRunStatus
 
@@ -1880,18 +1938,20 @@ async def _run_moves(o: _Org, task_id: uuid.UUID, state: str, principal: uuid.UU
         await s.flush()
         run_id = run.id
     version = await o.version(task_id)
-    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
-        async with with_actor(s, actor_kind="agent_run", actor_subject_id=str(run_id)):
-            # What the run's host does at its start (docs/adr/0115).
-            await host_worker(s, o.org, o.user, "agent_run", str(run_id))
-            await tasks_svc.set_state(
-                s,
-                org_id=o.org,
-                actor_id=o.user,
-                task_id=task_id,
-                expected_version=version,
-                state_id=o.states[state],
-            )
+    with a_run_nothing_started() if principal is None else nullcontext():
+        async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+            async with with_actor(s, actor_kind="agent_run", actor_subject_id=str(run_id)):
+                if principal is not None:
+                    # What the run's host does at its start (docs/adr/0115).
+                    await host_worker(s, o.org, o.user, "agent_run", str(run_id))
+                await tasks_svc.set_state(
+                    s,
+                    org_id=o.org,
+                    actor_id=o.user,
+                    task_id=task_id,
+                    expected_version=version,
+                    state_id=o.states[state],
+                )
 
 
 async def test_a_move_a_model_made_holding_nothing_makes_its_principal_an_author(

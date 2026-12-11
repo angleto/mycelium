@@ -214,14 +214,13 @@ async def resolve_holder(
         session, org_id=org_id, actor_id=actor_id, token_id=token_id
     )
 
-    if worker_id is None:
-        worker_id = await workers_svc.session_worker(session)
-    if worker_id is not None:
-        # Checked once, in ``agent_workers.admit``, for every door that
-        # accepts a worker. A closed worker has already given its work back;
-        # taking new work under it would put a lease on a session that has
-        # announced it is gone.
-        await workers_svc.declare(session, org_id=org_id, actor_id=actor_id, worker_id=worker_id)
+    # Checked once, in ``agent_workers.admit``, for every door that accepts a
+    # worker. A closed worker has already given its work back; taking new
+    # work under it would put a lease on a session that has announced it is
+    # gone.
+    worker_id = await workers_svc.call_worker(
+        session, org_id=org_id, actor_id=actor_id, worker_id=worker_id
+    )
 
     return Holder(
         worker_id=worker_id,
@@ -1390,8 +1389,14 @@ def round_author(worker_id: uuid.UUID | SQLColumnExpression[uuid.UUID]) -> Colum
     made nobody the author of that work (fifth verification of task
     b871a510). A move under a worker makes that worker an author; a move
     with no worker makes an author of every worker of its principal, as a
-    lease with no worker does. A person's move is the person's work, and
-    makes no worker an author.
+    lease with no worker does. So does a move under a worker the server
+    minted for the execution (``agent_workers.mint_hosted``): that worker
+    names the run or the turn, and nobody can close anything as it, so the
+    work it did is attributed to the principal the execution acted for as
+    well, or an assistant's own session would close what its dispatched run
+    did (verification of task 06283377, once the run's move named its
+    worker). A person's move is the person's work, and makes no worker an
+    author.
 
     A move by a model whose principal nobody named makes no worker an
     author: its work cannot be told apart from anybody's, and naming every
@@ -1416,6 +1421,17 @@ def round_author(worker_id: uuid.UUID | SQLColumnExpression[uuid.UUID]) -> Colum
         .correlate_except(closer)
         .scalar_subquery()
     )
+    # A row whose work is its principal's: taken or moved with no worker, or
+    # under the worker a hosted execution was minted, which is nobody's
+    # session to close as.
+    hosted = aliased(AgentWorker, name="hosted_mover")
+    principals_work = and_(
+        or_(
+            TaskMove.worker_id.is_(None),
+            exists().where(hosted.id == TaskMove.worker_id, hosted.hosted_kind.is_not(None)),
+        ),
+        TaskMove.principal_identity_id == closer_identity,
+    )
     # A take names a principal only for a lease taken with a token (the
     # trigger that writes it): a person's own lease is the person's work.
     held_in_this_round = exists().where(
@@ -1424,13 +1440,7 @@ def round_author(worker_id: uuid.UUID | SQLColumnExpression[uuid.UUID]) -> Colum
             TaskMove.kind == "take",
             TaskMove.work_round == Task.work_round,
             TaskMove.from_station.is_(False),
-            or_(
-                TaskMove.worker_id == worker_id,
-                and_(
-                    TaskMove.worker_id.is_(None),
-                    TaskMove.principal_identity_id == closer_identity,
-                ),
-            ),
+            or_(TaskMove.worker_id == worker_id, principals_work),
         )
     )
     moved_in_this_round = exists().where(
@@ -1440,13 +1450,7 @@ def round_author(worker_id: uuid.UUID | SQLColumnExpression[uuid.UUID]) -> Colum
             TaskMove.work_round == Task.work_round,
             TaskMove.from_station.is_(False),
             TaskMove.mover_class.in_(_MODEL_CLASSES),
-            or_(
-                TaskMove.worker_id == worker_id,
-                and_(
-                    TaskMove.worker_id.is_(None),
-                    TaskMove.principal_identity_id == closer_identity,
-                ),
-            ),
+            or_(TaskMove.worker_id == worker_id, principals_work),
         )
     )
     # Every handoff into the station the task is in, in this round, not

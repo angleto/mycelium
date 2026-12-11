@@ -21,7 +21,7 @@ from test_task_close_check import (  # type: ignore[import-not-found]
     _Org,
     _org,
 )
-from tests_helpers import host_worker
+from tests_helpers import a_run_nothing_started
 
 from mycelium_core.db import with_actor
 from mycelium_core.errors import ConflictError, DomainError, NotFoundError
@@ -55,18 +55,19 @@ async def _run_moves_into_station(o: _Org, task_id: uuid.UUID, assignee: uuid.UU
         await s.flush()
         run_id = run.id
     version = await o.version(task_id)
-    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
-        async with with_actor(s, actor_kind="agent_run", actor_subject_id=str(run_id)):
-            # What the run's host does at its start (docs/adr/0115).
-            await host_worker(s, o.org, o.user, "agent_run", str(run_id))
-            await tasks_svc.set_state(
-                s,
-                org_id=o.org,
-                actor_id=o.user,
-                task_id=task_id,
-                expected_version=version,
-                state_id=o.states["checking"],
-            )
+    # The run row names no principal: nothing started it, so nothing minted
+    # it a worker either (``tests_helpers.a_run_nothing_started``).
+    with a_run_nothing_started():
+        async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+            async with with_actor(s, actor_kind="agent_run", actor_subject_id=str(run_id)):
+                await tasks_svc.set_state(
+                    s,
+                    org_id=o.org,
+                    actor_id=o.user,
+                    task_id=task_id,
+                    expected_version=version,
+                    state_id=o.states["checking"],
+                )
 
 
 # ----- point 4: the fail-closed author, who unblocks it and what they see ----

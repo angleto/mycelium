@@ -453,6 +453,28 @@ async def session_worker(session: AsyncSession) -> uuid.UUID | None:
         return None
 
 
+async def call_worker(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    worker_id: uuid.UUID | None,
+) -> uuid.UUID | None:
+    """The worker of this call, from the one place that answers it.
+
+    The worker a verb names in its own arguments, declared as the call's
+    (:func:`declare`, which refuses a second, different one); else the one
+    the call declared already (the MCP argument, the REST header, the worker
+    a hosted execution was minted). A verb that read only its argument
+    recorded a move under no worker when the call named its worker in the
+    header, while the revision of the same move named it (verification of
+    task 06283377): two sources for one fact, and they disagreed."""
+    if worker_id is None:
+        return await session_worker(session)
+    await declare(session, org_id=org_id, actor_id=actor_id, worker_id=worker_id)
+    return worker_id
+
+
 async def declare(
     session: AsyncSession,
     *,

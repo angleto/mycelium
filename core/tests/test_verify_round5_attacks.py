@@ -23,7 +23,7 @@ from test_task_close_check import (  # type: ignore[import-not-found]
     _words_decide_nothing,
     as_owner,
 )
-from tests_helpers import host_worker
+from tests_helpers import a_run_nothing_started
 
 from mycelium_core.db import with_actor
 from mycelium_core.errors import ConflictError, DomainError, ForbiddenError
@@ -64,20 +64,21 @@ async def test_work_an_agent_run_did_makes_its_assistant_an_author(_embedder: No
     bot, _bot_id = await _assistant_session(o, "bot")
     await o.move(PERSON, task_id, "working")
     version = await o.version(task_id)
-    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
-        run_id = str(uuid.uuid4())
-        async with with_actor(s, actor_kind="agent_run", actor_subject_id=run_id):
-            # What the run's host does at its start (docs/adr/0115).
-            await host_worker(s, o.org, o.user, "agent_run", run_id)
-            assert (await caller_svc.current(s)).is_model
-            await tasks_svc.set_state(
-                s,
-                org_id=o.org,
-                actor_id=o.user,
-                task_id=task_id,
-                expected_version=version,
-                state_id=o.states["checking"],
-            )
+    # A run with no row: nothing started it, so nothing minted it a worker
+    # either (``tests_helpers.a_run_nothing_started``).
+    with a_run_nothing_started():
+        async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+            run_id = str(uuid.uuid4())
+            async with with_actor(s, actor_kind="agent_run", actor_subject_id=run_id):
+                assert (await caller_svc.current(s)).is_model
+                await tasks_svc.set_state(
+                    s,
+                    org_id=o.org,
+                    actor_id=o.user,
+                    task_id=task_id,
+                    expected_version=version,
+                    state_id=o.states["checking"],
+                )
     own = await o.worker("own", bot)
     await o.take(bot, task_id, own)
     version = await o.version(task_id)
