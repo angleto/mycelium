@@ -386,8 +386,10 @@ async def record_outcome(
         elif delivered and await _is_open(session, msg.session_id):
             # Only on an open session: a closed one keeps no turn. The host's
             # prompt hook fires for the delivered text too (measured on
-            # Claude Code 2.1.340) and names the turn; if it got here first,
-            # its turn began after the claim and is kept.
+            # Claude Code 2.1.340), and both reports are one turn: if the
+            # hook's got here first, its turn began after the claim and is
+            # kept; if this one is first, it names the message, so the
+            # hook's report of the same text is not counted again.
             await sessions_svc.record_turn(
                 session,
                 org_id=org_id,
@@ -395,6 +397,7 @@ async def record_outcome(
                 prompt=msg.body,
                 at=at,
                 unless_begun_after=claimed_at,
+                delivered_message_id=msg.id,
             )
     return _view(msg, at)
 

@@ -1696,7 +1696,6 @@ async def set_state(
             org_id=org_id,
             actor_id=actor_id,
             task_id=task_id,
-            worker_id=worker_id,
             handed_over=handed_over,
         )
     new_version = await optimistic_update(
@@ -1915,9 +1914,7 @@ async def realign_state(
     # A change of state like any other, whoever caused it: recorded with its
     # mover by the database, for the authors of the round
     # (``task_leases.round_author``).
-    await _leases.arm_move(
-        session, org_id=org_id, actor_id=actor_id, task_id=task_id, worker_id=None
-    )
+    await _leases.arm_move(session, org_id=org_id, actor_id=actor_id, task_id=task_id)
     new_version = await optimistic_update(
         session,
         Task,
