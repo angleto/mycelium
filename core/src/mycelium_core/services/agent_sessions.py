@@ -55,6 +55,7 @@ from mycelium_core.models.agent_session import (
 from mycelium_core.models.agent_session_exchange import (
     MAX_PROMPT_CHARS,
     MAX_REPLY_CHARS,
+    MAX_TURN_KEY_CHARS,
     AgentSessionExchange,
     AgentSessionSeen,
 )
@@ -256,6 +257,7 @@ async def report(
     title: str | None = None,
     prompt: str | None = None,
     reply: str | None = None,
+    turn: str | None = None,
 ) -> AgentSession:
     """Record what the session says about itself now.
 
@@ -267,14 +269,36 @@ async def report(
     ``prompt`` begins a turn and ``reply`` ends it (:func:`record_turn`):
     the host sends the person's prompt with ``working`` and the agent's
     answer with ``your_turn``, redacted on its machine and again by
-    :func:`record_turn`."""
+    :func:`record_turn`.
+
+    ``turn`` names the turn the report belongs to. A ``your_turn`` known to
+    end a turn other than the one the row shows (:func:`_ends_another_turn`)
+    is the late end of an earlier turn: the session is already working on
+    the next, so neither its answer nor its attention is recorded, only
+    that the session was heard from."""
     if (attention is Attention.BLOCKED) != (blocked_on is not None):
         raise UnprocessableError(MessageCode.SESSION_BLOCKED_ON_MISMATCH)
     row = await own_open(session, org_id=org_id, actor_id=actor_id, session_id=session_id)
     at = _now()
+    key = _clip(turn, MAX_TURN_KEY_CHARS)
+    if attention is Attention.YOUR_TURN and prompt is None:
+        current = await _stored_turn(session, row.id)
+        if _ends_another_turn(current, key):
+            if current is not None and key is None:
+                current.prompts_unanswered = 0
+            row.last_seen_at = at
+            row.version += 1
+            await session.flush()
+            return row
     if prompt is not None or reply is not None:
         await record_turn(
-            session, org_id=org_id, session_id=row.id, prompt=prompt, reply=reply, at=at
+            session,
+            org_id=org_id,
+            session_id=row.id,
+            prompt=prompt,
+            reply=reply,
+            turn=key,
+            at=at,
         )
     changed = row.attention != attention.value or row.blocked_on != (
         blocked_on.value if blocked_on else None
@@ -542,6 +566,33 @@ def _stored_text(value: str | None, n: int) -> str | None:
     return value[:n] or None
 
 
+async def _stored_turn(session: AsyncSession, session_id: uuid.UUID) -> AgentSessionExchange | None:
+    return (
+        await session.execute(
+            select(AgentSessionExchange)
+            .where(AgentSessionExchange.session_id == session_id)
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
+
+
+def _ends_another_turn(current: AgentSessionExchange | None, key: str | None) -> bool:
+    """Whether the end of a turn (an answer, a ``your_turn``) is known to
+    belong to a turn other than the one stored.
+
+    With a key, any key but the stored one is another turn. Without one, an
+    end is another turn's when more than one prompt without a key arrived
+    since the last end: it cannot answer the last of them before answering
+    the first. A host that names no turn thus keeps its answers in the
+    ordinary case, one prompt then its answer, and loses them when they
+    cross, rather than showing them under the wrong prompt."""
+    if current is None:
+        return False
+    if key is not None:
+        return current.turn_key != key
+    return current.turn_key is None and current.prompts_unanswered > 1
+
+
 async def record_turn(
     session: AsyncSession,
     *,
@@ -549,18 +600,34 @@ async def record_turn(
     session_id: uuid.UUID,
     prompt: str | None = None,
     reply: str | None = None,
+    turn: str | None = None,
     at: dt.datetime | None = None,
+    unless_begun_after: dt.datetime | None = None,
 ) -> None:
     """Overwrite the session's last exchange.
 
     A prompt begins a turn: the previous prompt and answer are replaced, not
     kept beside it, so the row says only what the last turn was about and
     the store never holds more than one turn (the retention bound of
-    docs/adr/0079, amendment of 2026-12-08). An answer ends the turn it
-    belongs to and leaves its prompt in place. Called with the session row
-    already checked by the caller: by :func:`report` for the opening
-    credential, and by the delivery of a person's message, which is a prompt
-    too.
+    docs/adr/0079, amendment of 2026-12-08). Called with the session row
+    already checked and locked by the caller: by :func:`report` for the
+    opening credential, and by the delivery of a person's message, which is
+    a prompt too. The lock is what serialises two writes on one session.
+
+    ``turn`` is the turn's identity, as the host names it with the prompt
+    and again with the answer (Claude Code's ``prompt_id``). The hooks run
+    asynchronously, so an answer can arrive after the next turn's prompt. An
+    answer is stored only when it ends the stored turn
+    (:func:`_ends_another_turn`), and otherwise dropped, because the row
+    would show one turn's prompt answered by another's. A prompt naming the
+    turn already stored (sent again, or arriving after its own answer)
+    keeps that answer.
+
+    ``unless_begun_after`` is for the delivery of a message from the page:
+    its prompt is written unless a turn began after the message was claimed.
+    Such a turn can only be the host's own report of the delivered message
+    (or of a later prompt), which carries the key the answer will name, and
+    the delivery, which names none, must not replace it.
 
     Both texts are redacted here (:mod:`mycelium_core.redact`), whatever the
     caller did before: this is the only path that writes the row, so a
@@ -569,30 +636,65 @@ async def record_turn(
     at = at or _now()
     p = _stored_text(prompt, MAX_PROMPT_CHARS)
     r = _stored_text(reply, MAX_REPLY_CHARS)
-    stmt = pg_insert(AgentSessionExchange).values(
-        session_id=session_id,
-        org_id=org_id,
-        turn_started_at=at,
-        prompt=p,
-        reply=r,
-        reply_at=at if r is not None else None,
-    )
+    key = _clip(turn, MAX_TURN_KEY_CHARS)
+    current = await _stored_turn(session, session_id)
     if prompt is not None:
-        stmt = stmt.on_conflict_do_update(
-            index_elements=[AgentSessionExchange.session_id],
-            set_={
-                "turn_started_at": at,
-                "prompt": p,
-                "reply": r,
-                "reply_at": at if r is not None else None,
-            },
+        if (
+            unless_begun_after is not None
+            and current is not None
+            and current.turn_started_at > unless_begun_after
+        ):
+            return
+        if current is not None and key is not None and current.turn_key == key:
+            current.prompt = p
+            if r is not None:
+                current.reply, current.reply_at = r, at
+            await session.flush()
+            return
+        # Only "one" and "more than one" matter, so the count stops at two.
+        unanswered = 0
+        if key is None and r is None:
+            before = current.prompts_unanswered if current and current.turn_key is None else 0
+            unanswered = min(before + 1, 2)
+        values = {
+            "turn_started_at": at,
+            "turn_key": key,
+            "prompt": p,
+            "reply": r,
+            "reply_at": at if r is not None else None,
+            "prompts_unanswered": unanswered,
+        }
+        await session.execute(
+            pg_insert(AgentSessionExchange)
+            .values(session_id=session_id, org_id=org_id, **values)
+            .on_conflict_do_update(index_elements=[AgentSessionExchange.session_id], set_=values)
         )
-    else:
-        stmt = stmt.on_conflict_do_update(
-            index_elements=[AgentSessionExchange.session_id],
-            set_={"reply": r, "reply_at": at},
+        if current is not None:
+            await session.refresh(current)
+        return
+    if r is None:
+        return
+    if current is None:
+        session.add(
+            AgentSessionExchange(
+                session_id=session_id,
+                org_id=org_id,
+                turn_started_at=at,
+                turn_key=key,
+                prompt=None,
+                reply=r,
+                reply_at=at,
+                prompts_unanswered=0,
+            )
         )
-    await session.execute(stmt)
+    elif not _ends_another_turn(current, key) and (key is not None or current.prompts_unanswered):
+        current.reply, current.reply_at = r, at
+        current.prompts_unanswered = 0
+    elif key is None:
+        # Dropped; the count starts again, so one lost answer does not
+        # leave every later one of the session unpaired.
+        current.prompts_unanswered = 0
+    await session.flush()
 
 
 async def mark_seen(

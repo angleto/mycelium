@@ -167,6 +167,60 @@ def test_a_stop_without_the_answer_sends_only_a_change_of_state(
     assert sent == []
 
 
+def test_a_prompt_and_its_answer_name_the_same_turn(
+    monkeypatch: pytest.MonkeyPatch, sent: list[dict[str, Any]]
+) -> None:
+    """The payloads as Claude Code 2.1.340 passes them: ``prompt_id`` on
+    ``UserPromptSubmit`` and the same value on the ``Stop`` of that turn.
+    The server pairs the two by it, not by arrival."""
+    agent_host.save_state(agent_host.HookState("s-4", "sid", "your_turn:"))
+    pid = "69e7362a-dbd8-4381-8a49-96d0c0a3b3fc"
+    _run_hook(
+        {
+            "hook_event_name": "UserPromptSubmit",
+            "session_id": "s-4",
+            "prompt_id": pid,
+            "prompt": "tre",
+        },
+        monkeypatch,
+    )
+    _run_hook(
+        {
+            "hook_event_name": "Stop",
+            "session_id": "s-4",
+            "prompt_id": pid,
+            "last_assistant_message": "fatto",
+            "stop_hook_active": False,
+        },
+        monkeypatch,
+    )
+    assert [(m.get("prompt"), m.get("reply"), m.get("turn")) for m in sent] == [
+        ("tre", None, pid),
+        (None, "fatto", pid),
+    ]
+
+
+def test_the_turn_reaches_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    bodies: list[dict[str, Any]] = []
+
+    class _Client:
+        def __enter__(self) -> _Client:
+            return self
+
+        def __exit__(self, *_a: object) -> None:
+            return None
+
+        def post(self, _path: str, json: dict[str, Any]) -> httpx.Response:
+            bodies.append(json)
+            return httpx.Response(200, json={})
+
+    agent_host.save_state(agent_host.HookState("s-5", "sid", "working:"))
+    monkeypatch.setattr(sync, "client", lambda **_k: _Client())
+    monkeypatch.setattr(sync, "get_json", lambda _r: {})
+    sync.report("s-5", "/w", "your_turn", None, reply="fatto", turn="k1")
+    assert bodies[0]["turn"] == "k1" and bodies[0]["reply"] == "fatto"
+
+
 def test_the_cli_limits_are_the_servers() -> None:
     from mycelium_core.models import agent_session_exchange as server
 

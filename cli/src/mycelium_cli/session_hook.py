@@ -131,6 +131,26 @@ def clip(text: str, limit: int, *, head: int) -> str:
     return text[:head] + gap + text[-tail:]
 
 
+#: The events that begin or end a turn, and so name it.
+_TURN_EVENTS = frozenset({"UserPromptSubmit", "Stop", "StopFailure"})
+
+
+def turn_key(event: str, payload: dict[str, Any]) -> str | None:
+    """The turn an event begins or ends, as the server pairs a prompt with
+    its answer (docs/adr/0079, amendment of 2026-12-08).
+
+    It is ``prompt_id``, which Claude Code passes to ``UserPromptSubmit``
+    and again, the same value, to the ``Stop`` of that turn: measured on
+    2.1.340, in print mode over two turns and interactively over a typed
+    prompt and one written into the session's inbox, each turn a new id. The
+    hooks are asynchronous, so the server cannot pair them by arrival. A host
+    that passes no id sends no key, and the server then pairs an answer with
+    a prompt only when no other prompt arrived in between."""
+    if event not in _TURN_EVENTS:
+        return None
+    return str(payload.get("prompt_id") or "").strip() or None
+
+
 def turn_text(event: str, payload: dict[str, Any]) -> dict[str, str]:
     """The exchange an event carries, redacted and clipped, as the report's
     keyword: the prompt a turn begins with, or the answer it ends with
@@ -252,6 +272,7 @@ def handle(payload: dict[str, Any], *, relay: bool = False) -> int:
     if want is None:
         return 0
     exchange = turn_text(event, payload)
+    key = turn_key(event, payload)
     state = agent_host.load_state(ref)
     unchanged = state is not None and state.sent == f"{want[0]}:{want[1] or ''}"
     if not unchanged or exchange:
@@ -259,7 +280,8 @@ def handle(payload: dict[str, Any], *, relay: bool = False) -> int:
 
         if not sync.logged_in():
             return 0
-        sync.report(ref, str(payload.get("cwd") or ""), want[0], want[1], **exchange)
+        named = {"turn": key} if key else {}
+        sync.report(ref, str(payload.get("cwd") or ""), want[0], want[1], **exchange, **named)
     if event in ("Stop", "StopFailure"):
         from mycelium_cli import session_sync as sync
 

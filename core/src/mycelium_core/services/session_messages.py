@@ -374,6 +374,7 @@ async def record_outcome(
         raise NotFoundError(MessageCode.SESSION_MESSAGE_NOT_FOUND)
     at = _now()
     if msg.state == MessageState.CLAIMED.value:
+        claimed_at = msg.state_since
         msg.state = (MessageState.DELIVERED if delivered else MessageState.FAILED).value
         msg.failure = None if delivered else (failure or "").strip()[:300] or None
         msg.state_since = at
@@ -383,9 +384,17 @@ async def record_outcome(
                 session, org_id=org_id, session_id=msg.session_id, person_id=msg.author_user_id
             )
         elif delivered and await _is_open(session, msg.session_id):
-            # Only on an open session: a closed one keeps no turn.
+            # Only on an open session: a closed one keeps no turn. The host's
+            # prompt hook fires for the delivered text too (measured on
+            # Claude Code 2.1.340) and names the turn; if it got here first,
+            # its turn began after the claim and is kept.
             await sessions_svc.record_turn(
-                session, org_id=org_id, session_id=msg.session_id, prompt=msg.body, at=at
+                session,
+                org_id=org_id,
+                session_id=msg.session_id,
+                prompt=msg.body,
+                at=at,
+                unless_begun_after=claimed_at,
             )
     return _view(msg, at)
 
