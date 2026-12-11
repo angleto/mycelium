@@ -84,7 +84,11 @@ a shell carried none.
    arguments uses the call's when it names none, and is refused with
    `worker.mismatch` when it names a different one, rather than recording the
    lease under one session and the writes under another. A verb's own worker
-   on a call that declared none is declared at that point.
+   on a call that declared none is declared at that point. The record of a
+   change of state (`task_moves`) reads its worker from the same setting,
+   `app.current_worker` (migration 0084): `task_leases.arm_move` takes no
+   worker, so no path that moves a task, a change of project included,
+   can record the move under a worker other than the call's.
 
 5. **The server mints the worker of an execution it hosts.** A dispatched
    run and a Telegram turn are a model's work with no credential of its own,

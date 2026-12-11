@@ -1296,39 +1296,45 @@ async def arm_move(
     org_id: uuid.UUID,
     actor_id: uuid.UUID,
     task_id: uuid.UUID,
-    worker_id: uuid.UUID | None,
     handed_over: bool = False,
 ) -> None:
-    """Say who is about to move ``task_id``: the worker and the principal
-    the database records the move under (``TaskMove``, which
-    :func:`round_author` reads), and whether the move is that worker
-    handing the task into a checking station. Call it right before the
-    write of ``tasks.state_id``.
+    """Say who is about to move ``task_id``: the principal the database
+    records the move under (``TaskMove``, which :func:`round_author` reads),
+    and whether the move is the call's worker handing the task into a
+    checking station. Call it right before the write of ``tasks.state_id``.
+
+    The worker is not an argument. The database records the move under the
+    worker of the call, ``app.current_worker`` (migration 0084), the setting
+    ``agent_workers.declare`` sets once per transaction and every revision of
+    the same call is stamped from (``agent_workers.call_worker`` answers it).
+    It took one here, filled by hand on each path, and a change of project
+    (``tasks.realign_state``) armed none while the revisions of the same
+    PATCH named the extension's worker (second verification of task
+    06283377): no caller can now name a worker other than the call's.
 
     The record itself is written by the database (trigger
     ``trg_tasks_record_move``, migration 0063), on every change of state:
     the moves a caller chose (``tasks.set_state``), the ones a change of
     workflow caused (``tasks.realign_state``), and any path written later.
     The round, the station flag of the state the move left and the caller's
-    class it reads from the row and the session; the worker and the
-    principal only the service knows, and passes them in settings scoped to
-    the transaction and to this task, which the trigger spends. A write that
-    did not arm them is recorded with no worker and with a principal nobody
-    named, which leaves the round to a person."""
+    class it reads from the row and the session, and the worker from the
+    call's; the principal only the service knows, and passes it in settings
+    scoped to the transaction and to this task, which the trigger spends. A
+    write that did not arm them is recorded with no worker and with a
+    principal nobody named, which leaves the round to a person."""
     caller = await caller_svc.current(session)
     principal, _ = await mover_principal(session, org_id=org_id, actor_id=actor_id, caller=caller)
     await session.execute(
         text(
             "SELECT set_config('app.move_task', :t, true),"
-            "       set_config('app.move_worker', :w, true),"
             "       set_config('app.move_principal', :p, true),"
             "       set_config('app.move_handed_over', :h, true)"
         ),
         {
             "t": str(task_id),
-            "w": str(worker_id) if worker_id is not None else "",
             "p": str(principal) if principal is not None else "",
-            "h": "true" if handed_over and worker_id is not None else "",
+            # The trigger records a handoff only under a worker.
+            "h": "true" if handed_over else "",
         },
     )
 
