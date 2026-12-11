@@ -567,7 +567,7 @@ async def _admit(
         raise ForbiddenError(MessageCode.LEASE_NEEDS_WORKER)
     if extending is None:
         await escalations_svc.after_spend(
-            session, org_id=org_id, actor_id=actor_id, task_id=task_id, worker_id=holder.worker_id
+            session, org_id=org_id, actor_id=actor_id, task_id=task_id
         )
     await escalations_svc.assert_not_waiting(session, task_id=task_id)
     expires_at = _deadline(now, ttl_seconds)
@@ -1090,7 +1090,7 @@ async def release(
         # The possession ended here counts against the task's budget. The
         # transition hook's release is counted by the move that made it.
         await escalations_svc.after_spend(
-            session, org_id=org_id, actor_id=actor_id, task_id=task_id, worker_id=worker_id
+            session, org_id=org_id, actor_id=actor_id, task_id=task_id
         )
     return lease
 
@@ -2000,6 +2000,7 @@ async def sweep_expired(
             org_id=r.org_id,
             actor_id=None,
             task_id=r.task_id,
-            worker_id=r.holder_worker_id,
+            # The sweep holds no worker: the escalation names the holder.
+            on_behalf_of=r.holder_worker_id,
         )
     return [r.task_id for r in rows if r.id in released]

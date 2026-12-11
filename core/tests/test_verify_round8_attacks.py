@@ -92,9 +92,7 @@ async def test_two_raises_of_one_reason_at_once_do_not_fail(_embedder: None) -> 
 
     async def first() -> None:
         async with o.session(PERSON) as s:  # type: ignore[attr-defined]
-            await escalations_svc.after_spend(
-                s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=None
-            )
+            await escalations_svc.after_spend(s, org_id=o.org, actor_id=o.user, task_id=task_id)
             first_inserted.set()
             await release_first.wait()
 
@@ -102,9 +100,7 @@ async def test_two_raises_of_one_reason_at_once_do_not_fail(_embedder: None) -> 
         await first_inserted.wait()
         try:
             async with o.session(PERSON) as s:  # type: ignore[attr-defined]
-                await escalations_svc.after_spend(
-                    s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=None
-                )
+                await escalations_svc.after_spend(s, org_id=o.org, actor_id=o.user, task_id=task_id)
         except BaseException as exc:  # what the second writer gets
             errors.append(exc)
 

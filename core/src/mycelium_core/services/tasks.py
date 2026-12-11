@@ -1717,7 +1717,6 @@ async def set_state(
             into_state_id=state_id,
             caller=caller,
             checker_identity_id=checker_identity_id,
-            worker_id=worker_id,
             authors=authors,
             # The checker's own possession only: one somebody else held and
             # this move took away is not what the check cost.
@@ -1742,7 +1741,6 @@ async def set_state(
             task_id=task_id,
             verification=verification,
             proposal=checked.proposal if checked is not None else None,
-            worker_id=worker_id,
         )
         if verification is not None
         else None
@@ -1766,7 +1764,6 @@ async def set_state(
                 org_id=org_id,
                 actor_id=actor_id,
                 task_id=task_id,
-                worker_id=worker_id,
                 ends_work=now_terminal or closes_work,
             )
             or escalation
@@ -1939,7 +1936,6 @@ async def realign_state(
             checker_identity_id=await workers_svc.caller_identity(
                 session, org_id=org_id, actor_id=actor_id, token_id=caller.token_id
             ),
-            worker_id=None,
             authors=authors,
             lease=None,
             report=_verifications.CheckReport(cause=FailureCause.realigned),
@@ -1951,7 +1947,6 @@ async def realign_state(
             task_id=task_id,
             verification=sent_back,
             proposal=None,
-            worker_id=None,
             workflow_id=old.workflow_id,
         )
     # A reopen is recorded whoever caused it: the work a check closed came

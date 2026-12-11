@@ -88,7 +88,14 @@ a shell carried none.
    change of state (`task_moves`) reads its worker from the same setting,
    `app.current_worker` (migration 0084): `task_leases.arm_move` takes no
    worker, so no path that moves a task, a change of project included,
-   can record the move under a worker other than the call's.
+   can record the move under a worker other than the call's. The record of
+   a check (`task_verifications`) and an escalation (`task_escalations`)
+   read it from there too: `verifications.record` takes no worker, and an
+   escalation names one by hand (`on_behalf_of`) only where the caller is
+   not the holder it is about, the sweep ending a possession nobody renewed
+   and a renewal refused for a spent budget. A send-back recorded by a
+   change of project named no worker while its move named the call's
+   (third verification of 06283377, 2026-12-11).
 
 5. **The server mints the worker of an execution it hosts.** A dispatched
    run and a Telegram turn are a model's work with no credential of its own,

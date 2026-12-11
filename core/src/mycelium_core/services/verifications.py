@@ -48,6 +48,7 @@ from mycelium_core.models.verification import (
     VerificationOutcome,
 )
 from mycelium_core.models.workflow import CloseEvidence
+from mycelium_core.services import agent_workers as workers_svc
 from mycelium_core.services.caller import Caller, CallerClass
 from mycelium_core.services.rbac import require_role
 
@@ -207,7 +208,6 @@ async def record(
     into_state_id: uuid.UUID,
     caller: Caller,
     checker_identity_id: uuid.UUID | None,
-    worker_id: uuid.UUID | None,
     authors: list[Author] | None,
     lease: TaskLease | None,
     report: CheckReport,
@@ -215,7 +215,13 @@ async def record(
 ) -> Verification:
     """Write the record of one check. ``lease`` is the checker's own
     possession the move ended, where there was one: its reported cost and
-    the time it was held are the check's cost."""
+    the time it was held are the check's cost.
+
+    The checker's worker is the worker of the call (``app.current_worker``),
+    read here and taken from no argument: a send-back recorded by a change of
+    project passed none by hand while the move it made named the call's
+    (third verification of task 06283377)."""
+    worker_id = await workers_svc.session_worker(session)
     worker = await session.get(AgentWorker, worker_id) if worker_id is not None else None
     held: int | None = None
     if lease is not None and lease.released_at is not None:

@@ -424,9 +424,7 @@ async def test_the_sweep_raising_a_reason_another_writer_holds_does_not_fail(
 
     async def person() -> None:
         async with o.session(PERSON) as s:  # type: ignore[attr-defined]
-            await escalations_svc.after_spend(
-                s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=None
-            )
+            await escalations_svc.after_spend(s, org_id=o.org, actor_id=o.user, task_id=task_id)
             raised.set()
             await go.wait()
 

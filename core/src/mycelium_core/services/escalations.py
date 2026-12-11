@@ -161,11 +161,20 @@ async def _raise(
     reason: EscalationReason,
     proposal: str | None,
     detail: dict[str, Any],
-    worker_id: uuid.UUID | None,
+    on_behalf_of: uuid.UUID | None = None,
 ) -> TaskEscalation:
     """Open an escalation of this reason, or return the one of this reason
     already open. Another reason open meanwhile is left as it is: each
     reason is its own question, answered on its own (``resolve``).
+
+    The escalation names the worker of the call (``app.current_worker``),
+    the same setting revisions, activity and moves are stamped from: a
+    worker a caller wrote by hand was a second source, and a send-back by a
+    change of project recorded none while the move beside it named the
+    call's (third verification of task 06283377). ``on_behalf_of`` names
+    another worker only where the caller is not the one the escalation is
+    about: the sweep ending a possession nobody renewed, and a renewal
+    refused for a spent budget, which name the holder.
 
     Written as one ``INSERT ... ON CONFLICT DO NOTHING`` on the index that
     holds one open escalation per task and reason: two writers that both
@@ -177,6 +186,9 @@ async def _raise(
     if existing is not None:
         return existing
     caller = await caller_svc.current(session)
+    worker_id = (
+        on_behalf_of if on_behalf_of is not None else await workers_svc.session_worker(session)
+    )
     work_round = (
         await session.execute(select(Task.work_round).where(Task.id == task_id))
     ).scalar_one()
@@ -262,7 +274,6 @@ async def after_check(
     task_id: uuid.UUID,
     verification: Verification,
     proposal: str | None,
-    worker_id: uuid.UUID | None,
     workflow_id: uuid.UUID | None = None,
 ) -> TaskEscalation | None:
     """Escalate on the check just recorded, when it is the send-back that
@@ -314,7 +325,6 @@ async def after_check(
             "threshold": threshold,
             "verification_id": str(verification.id),
         },
-        worker_id=worker_id,
     )
 
 
@@ -444,7 +454,7 @@ async def refuse_renewal(
     from mycelium_core.models.task_lease import LeaseRelease
     from mycelium_core.services import task_leases as leases_svc
 
-    worker_id = lease.holder_worker_id
+    holder_worker_id = lease.holder_worker_id
     await leases_svc.release(
         session,
         org_id=org_id,
@@ -461,7 +471,7 @@ async def refuse_renewal(
         reason=EscalationReason.budget,
         proposal=None,
         detail=detail,
-        worker_id=worker_id,
+        on_behalf_of=holder_worker_id,
     )
     escalation_id = str(esc.id)
     await tenant_checkpoint(session)
@@ -485,13 +495,14 @@ async def after_spend(
     org_id: uuid.UUID,
     actor_id: uuid.UUID | None,
     task_id: uuid.UUID,
-    worker_id: uuid.UUID | None,
+    on_behalf_of: uuid.UUID | None = None,
     proposal: str | None = None,
     ends_work: bool = False,
 ) -> TaskEscalation | None:
     """Escalate when the task's spend has reached its budget, after a move
     or a release ended a possession. A move that ends the work escalates
-    nothing: there is nothing left to spend on."""
+    nothing: there is nothing left to spend on. The escalation names the
+    worker of the call; ``on_behalf_of`` only for the sweep (``_raise``)."""
     if ends_work:
         return None
     task = (await session.execute(select(Task).where(Task.id == task_id))).scalar_one()
@@ -508,7 +519,7 @@ async def after_spend(
         reason=EscalationReason.budget,
         proposal=_proposal(proposal),
         detail={"over": over},
-        worker_id=worker_id,
+        on_behalf_of=on_behalf_of,
     )
 
 
@@ -647,6 +658,11 @@ async def escalate(
     from mycelium_core.services import task_leases as leases_svc
 
     await require_role(session, org_id, actor_id, Role.member)
+    # Declared before anything else, so the escalation names it whether or
+    # not a possession is released below.
+    worker_id = await workers_svc.call_worker(
+        session, org_id=org_id, actor_id=actor_id, worker_id=worker_id
+    )
     if reason not in (EscalationReason.scope, EscalationReason.spec):
         raise _invalid("reason_is_the_servers")
     text = _proposal(proposal)
@@ -680,7 +696,6 @@ async def escalate(
         reason=reason,
         proposal=text,
         detail={},
-        worker_id=worker_id,
     )
 
 
@@ -841,7 +856,7 @@ async def set_budget(
             "seconds": seconds,
         },
     )
-    await after_spend(session, org_id=org_id, actor_id=actor_id, task_id=task_id, worker_id=None)
+    await after_spend(session, org_id=org_id, actor_id=actor_id, task_id=task_id)
     return task
 
 
