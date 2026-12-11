@@ -31,7 +31,8 @@
 # run fails when such a row names no test, when a test it names does not
 # exist, and when none of the tests it names names the lemma in its own
 # text (its definition, docstring and body), with the document for a name
-# several documents declare.
+# several documents declare. It also fails when the README cites a step
+# lemma only outside its tables, since the row is where the test is named.
 #
 # What this does not catch: a test that names a theorem but exercises
 # something else, and a theorem cited under the wrong slice. Both are read in
@@ -56,20 +57,23 @@ done | sort -u)
 # slice's own when it declares it, otherwise the only document that does.
 # A name that is not a theorem (a definition, a constructor, an axiom) is
 # left out, because there is nothing to test about it.
-resolved=$(printf '%s\n' "$pairs" | while read -r doc name; do
-  if printf '%s\n' "$declared" | grep -qxF -e "$doc $name"; then
-    echo "$doc $name"
-  else
-    owners=$(printf '%s\n' "$declared" | awk -v n="$name" '$2 == n')
-    case $(printf '%s' "$owners" | grep -c .) in
-      0) ;;
-      1) echo "$owners" ;;
-      # Cited outside every slice that declares it, and declared by several:
-      # no test could say which one it covers, so it is reported unresolved.
-      *) echo "UNRESOLVED $name" ;;
-    esac
-  fi
-done | sort -u)
+resolve() {
+  while read -r doc name; do
+    if printf '%s\n' "$declared" | grep -qxF -e "$doc $name"; then
+      echo "$doc $name"
+    else
+      owners=$(printf '%s\n' "$declared" | awk -v n="$name" '$2 == n')
+      case $(printf '%s' "$owners" | grep -c .) in
+        0) ;;
+        1) echo "$owners" ;;
+        # Cited outside every slice that declares it, and declared by several:
+        # no test could say which one it covers, so it is reported unresolved.
+        *) echo "UNRESOLVED $name" ;;
+      esac
+    fi
+  done | sort -u
+}
+resolved=$(printf '%s\n' "$pairs" | resolve)
 for_name() { printf '%s\n' "$declared" | awk -v n="$1" '$2 == n' | grep -c .; }
 # shellcheck disable=SC2086 # $tests is a list of directories
 named() { grep -rqw "$1" $tests --include='*.py' --include='*.ts'; }
@@ -126,6 +130,21 @@ for test in $(printf '%s\n' "$rows" | awk '$4 != "-" { print $4 }' | sort -u); d
   fi
 done
 uncovered=$(printf '%s\n' "$needed" | grep -vxF -e "$covered" -e '' || true)
+# A step lemma the README cites only in prose has no row, so the checks above
+# never see it: moving it out of its row, or deleting the row, would pass.
+# Every cited step lemma is to sit in a row, resolved to its document the
+# same way as the citations.
+inrows=$(printf '%s\n' "$rows" | awk '{ print $2, $3 }' | resolve)
+rowless=$(printf '%s\n' "$resolved" | while read -r doc name; do
+  case $name in *_KEEPS | *_GROWS) ;; *) continue ;; esac
+  printf '%s\n' "$inrows" | grep -qxF -e "$doc $name" || echo "$doc $name"
+done)
+if [ -n "$rowless" ]; then
+  printf '%s\n' "$rowless" | while read -r doc name; do
+    echo "README cites the step lemma $doc $name in no table row"
+  done
+  bad=1
+fi
 if [ -n "$uncovered" ]; then
   printf '%s\n' "$uncovered" | while read -r line name; do
     echo "README line $line: no test on the row names the step lemma $name"

@@ -36,11 +36,21 @@ code N-RU_KEEPS $SV/task_leases.py \
   '        TaskMove.principal_identity_id == closer_identity,\n    )' \
   '        or_(TaskMove.principal_identity_id == closer_identity, TaskMove.principal_identity_id.is_(None)),\n    )' \
   $T/test_task_close_check.py::test_work_nobody_can_be_named_for_makes_no_worker_its_author
-# A deleted predecessor holds its successor back.
+# A deleted predecessor holds its successor back. Round 3 of the task: this
+# break leaves PROGRESS_KEEPS_READY true, since deleting a predecessor never
+# turns a held edge into a holding one (it survives here on 68572e24 and
+# after); it breaks the predicate NO_DEADLOCK states, so the next entry runs
+# it against the tests that name NO_DEADLOCK and PROGRESS.
 code N-PROGRESS_KEEPS_READY $SV/readiness.py \
   '            TaskDependency.successor_id == task_id,\n            pred.deleted_at.is_(None),\n' \
   '            TaskDependency.successor_id == task_id,\n' \
   $T/test_readiness.py::test_progress_of_a_predecessor_never_holds_a_ready_task_back
+# shellcheck disable=SC2046 # one node id per line, each meant as its own pytest argument
+code N-NO_DEADLOCK-DELETED $SV/readiness.py \
+  '            TaskDependency.successor_id == task_id,\n            pred.deleted_at.is_(None),\n' \
+  '            TaskDependency.successor_id == task_id,\n' \
+  $(python3 "$H/named.py" NO_DEADLOCK | grep '::') \
+  $(python3 "$H/named.py" PROGRESS | grep '::')
 # A deadline one second past the TTL.
 code N-TAKE_TTL $SV/task_leases.py \
   '    return now + dt.timedelta(seconds=ttl)\n' \

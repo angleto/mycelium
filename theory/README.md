@@ -120,12 +120,12 @@ holds a task back when p is not soft-deleted and, for FS, p is not finished,
 or, for SS, p has not started (no `actual_start`, in its initial state, not
 finished). FF and SF never hold a start back.
 
-| claim | theorem |
-|---|---|
-| closing, starting or deleting a predecessor never holds a ready task back | `PROGRESS_KEEPS_READY` |
-| reopening a predecessor, or restoring a deleted one that is not finished, holds its FS successor back again, whatever the successor's own state | `REOPEN_HOLDS_BACK` |
-| in a finite acyclic graph every open task waits, directly or through others, on an open task that nothing holds back | `PROGRESS` |
-| so, with the graph of FS and SS dependencies, some work can always start: there is no deadlock | `NO_DEADLOCK` |
+| claim | theorem | test |
+|---|---|---|
+| closing, starting or deleting a predecessor never holds a ready task back | `PROGRESS_KEEPS_READY` | `test_readiness.py::test_progress_of_a_predecessor_never_holds_a_ready_task_back` |
+| reopening a predecessor, or restoring a deleted one that is not finished, holds its FS successor back again, whatever the successor's own state | `REOPEN_HOLDS_BACK` | `test_readiness.py::test_a_reopened_or_restored_predecessor_holds_its_successor_back_again` |
+| in a finite acyclic graph every open task waits, directly or through others, on an open task that nothing holds back | `PROGRESS` | `test_readiness.py::test_every_open_task_waits_on_an_open_task_nothing_holds_back` |
+| so, with the graph of FS and SS dependencies, some work can always start: there is no deadlock | `NO_DEADLOCK` | `test_readiness.py::test_some_open_task_can_always_start_whatever_the_dependencies` |
 
 `NO_DEADLOCK` rests on acyclicity, which `Deps.sym` proves for every
 reachable graph, and on finiteness, which a workspace has. It says that a
@@ -293,12 +293,13 @@ by the service and by the database, so the model has no step of a model's
 that takes them. The ninth verification of task b871a510 found a decision
 outliving the person's reopen of the task: the decision recorded no round.
 
-| operation | code (2.6, task b871a510) | the model |
-|---|---|---|
-| a person decides | `services/person_decisions.py`, `decide`, which reads each task's round; the trigger on `person_decision_tasks` refuses a link whose task has left that round (a reopen committed in between, tenth verification) instead of rewriting it (migration 0063) | `EDECIDE` |
-| a person revokes, once | `services/person_decisions.py`, `revoke`; trigger `person_decisions_revoked_by_a_person` | `EREVOKE` |
-| a reopen | `services/tasks.py`, `set_state`, `reopens` | `EREOPEN` |
-| a model closes on a decision | `services/task_leases.py`, `assert_may_close`; `services/person_decisions.py`, `check_for_close` | `EWONTFIX` |
+| operation | code (2.6, task b871a510) | the model | the invariant | test |
+|---|---|---|---|---|
+| a person decides | `services/person_decisions.py`, `decide`, which reads each task's round; the trigger on `person_decision_tasks` refuses a link whose task has left that round (a reopen committed in between, tenth verification) instead of rewriting it (migration 0063) | `EDECIDE` | kept (`ESTEP_KEEPS`) | `test_decision_sequences.py::test_any_sequence_keeps_every_decision_within_its_round` |
+| a person revokes, once | `services/person_decisions.py`, `revoke`; trigger `person_decisions_revoked_by_a_person` | `EREVOKE` | kept (`ESTEP_KEEPS`) | `test_decision_sequences.py::test_any_sequence_keeps_every_decision_within_its_round` |
+| a reopen | `services/tasks.py`, `set_state`, `reopens` | `EREOPEN` | kept (`ESTEP_KEEPS`) | `test_decision_sequences.py::test_any_sequence_keeps_every_decision_within_its_round` |
+| a model closes on a decision | `services/task_leases.py`, `assert_may_close`; `services/person_decisions.py`, `check_for_close` | `EWONTFIX` | kept (`ESTEP_KEEPS`) | `test_decision_sequences.py::test_any_sequence_keeps_every_decision_within_its_round` |
+| any sequence of the four, from a task with no decision | | | holds (`ERUN_KEEPS`) | `test_decision_sequences.py::test_any_sequence_keeps_every_decision_within_its_round` |
 
 Dropping the round from the close's condition (`DR a d = RD a` in
 `EWONTFIX`) stops `REOPEN_RETIRES_THE_DECISIONS`; letting a revoke step
@@ -407,14 +408,14 @@ correction listed the round only in a checking station; the ninth
 verification found a model's move out of the station taking it off the
 list, the theorem having looked at the delete alone.
 
-| operation | code (2.6, task f17b0650) | the view |
-|---|---|---|
-| a reason raised, a reason resolved | `services/escalations.py`, `_raise`, `resolve` | read (`RES_LEAVES_THE_OTHERS`) |
-| a model's move or change of project | `services/tasks.py`, `set_state`, `realign_state`; trigger `tasks_waiting_guard` refuses, in a round only a person closes out of a state that closes the work, a move into one and a reopen | `VMSET`, kept in the list (`HIDDEN_ONLY_BY_A_PERSON`) |
-| a person's move, an edit of the workflow (a person's alone), a reopen by a person | `services/tasks.py`, `set_state`; `services/workflow.py`, `update_workflow` | `VPSET`, read, nothing to keep |
-| a model's delete, soft delete or archive of a task in a round only a person closes, in any state but one that closes the work | trigger `tasks_waiting_guard` (migration 0062), `task_round_needs_person` | refused (`HIDDEN_ONLY_BY_A_PERSON`, `MODEL_ARCHIVES_NO_ROUND`) |
-| a person's delete or archive | `services/tasks.py`, `_set` | the person's decision; archived tasks stay listed |
-| a restore | `services/tasks.py`, `restore_task` | listed at once (`RESTORED_IS_SHOWN`) |
+| operation | code (2.6, task f17b0650) | the view | test |
+|---|---|---|---|
+| a reason raised, a reason resolved | `services/escalations.py`, `_raise`, `resolve` | read (`RES_LEAVES_THE_OTHERS`) | `test_task_close_check.py::test_each_reason_waits_on_its_own` |
+| a model's move or change of project | `services/tasks.py`, `set_state`, `realign_state`; trigger `tasks_waiting_guard` refuses, in a round only a person closes out of a state that closes the work, a move into one and a reopen | `VMSET`, kept in the list (`HIDDEN_ONLY_BY_A_PERSON`) | `test_round9_corrections.py::test_no_model_write_takes_the_round_off_the_view` |
+| a person's move, an edit of the workflow (a person's alone), a reopen by a person | `services/tasks.py`, `set_state`; `services/workflow.py`, `update_workflow` | `VPSET`, read, nothing to keep | |
+| a model's delete, soft delete or archive of a task in a round only a person closes, in any state but one that closes the work | trigger `tasks_waiting_guard` (migration 0062), `task_round_needs_person` | refused (`HIDDEN_ONLY_BY_A_PERSON`, `MODEL_ARCHIVES_NO_ROUND`) | `test_verify_round9_attacks.py::test_a_model_does_not_take_a_round_only_a_person_closes_out_of_sight`, `test_verify_round8_attacks.py::test_a_model_does_not_hide_a_round_only_a_person_closes` |
+| a person's delete or archive | `services/tasks.py`, `_set` | the person's decision; archived tasks stay listed | |
+| a restore | `services/tasks.py`, `restore_task` | listed at once (`RESTORED_IS_SHOWN`) | `test_verify_round8_attacks.py::test_a_restored_task_in_a_round_only_a_person_closes_is_in_front_of_the_person` |
 
 Letting a model delete such a task (dropping `~(~c /\ p)` from `VMDEL`),
 or letting a model's move close the work or start a new round (dropping

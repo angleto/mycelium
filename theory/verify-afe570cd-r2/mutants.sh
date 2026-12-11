@@ -31,6 +31,11 @@ db() {
   docker exec "$CONTAINER" psql -U mycelium -d mycelium -q -c "$on"
 }
 T=core/tests
+# The test functions that name a theorem at this revision (named.py), not a
+# list frozen when the harness was written: a mention outside every test
+# function (a module docstring) names no test and is left out. Round 3 of the
+# task turned the three survivors' entries to this.
+named() { python3 "$H/named.py" "$1" | grep '::'; }
 
 # --- The four mutants that survived round 1 (comment of 2026-12-08 on afe570cd).
 code R1-EX $SV/person_decisions.py \
@@ -89,14 +94,16 @@ code H-M7-DEL_KEEPS $SV/dependencies.py \
   $T/test_dependency_sequences.py::test_removing_a_dependency_keeps_the_graph_acyclic_and_frees_its_walk
 
 # --- New in round 2: other cited theorems, one rule each.
+# shellcheck disable=SC2046 # one node id per line, each meant as its own pytest argument
 code N-NO_DEADLOCK $SV/readiness.py \
   '            dependency.type == DependencyType.FS,\n            predecessor_state.is_terminal.is_(False),' \
   '            dependency.type == DependencyType.FS,' \
-  $T/test_workflow_dead_end.py
+  $(named NO_DEADLOCK)
+# shellcheck disable=SC2046 # one node id per line, each meant as its own pytest argument
 code N-PROGRESS $SV/readiness.py \
   '            dependency.type == DependencyType.FS,\n            predecessor_state.is_terminal.is_(False),' \
   '            dependency.type == DependencyType.FS,' \
-  $T/test_readiness.py::test_every_open_task_waits_on_an_open_task_nothing_holds_back
+  $(named PROGRESS)
 # Control: the same readiness break, against tests that do not name PROGRESS
 # or NO_DEADLOCK, to show the break is observable at all.
 code C-PROGRESS-UNNAMED $SV/readiness.py \
@@ -104,9 +111,10 @@ code C-PROGRESS-UNNAMED $SV/readiness.py \
   '            dependency.type == DependencyType.FS,' \
   $T/test_readiness.py::test_finish_to_start_waits_for_a_terminal_predecessor \
   $T/test_readiness.py::test_a_reopened_or_restored_predecessor_holds_its_successor_back_again
+# shellcheck disable=SC2046 # one node id per line, each meant as its own pytest argument
 code N-AGENT_LOOP_BOUNDED $SV/escalations.py \
   '    elif failures >= threshold:' '    elif failures > threshold:' \
-  $T/test_verify_round12_attacks.py::test_a_resolution_is_dated_by_the_database_however_it_is_written
+  $(named AGENT_LOOP_BOUNDED)
 # Control: the same threshold break, against the sequence test of ESC_RUN_KEEPS,
 # which does not name AGENT_LOOP_BOUNDED.
 code C-AGENT_LOOP-UNNAMED $SV/escalations.py \
