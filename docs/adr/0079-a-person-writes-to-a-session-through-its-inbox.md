@@ -386,7 +386,10 @@ characters 2 096, 2 096 and 1 606.
   0085), and a prompt without a key carrying the same text, while the
   message is still named, is that turn reported again: it keeps the row
   and clears the name, so a later prompt with the same text is a turn of
-  its own. A prompt with a key replaces the delivered turn with its key, as
+  its own. Another delivery is never that report, whatever its text: the
+  released CLI sends no prompt, so nothing clears the name, and two page
+  messages reading "continua" were one turn, the second keeping the first's
+  start and touched tasks (verification of 2026-12-12). A prompt with a key replaces the delivered turn with its key, as
   any keyed prompt does. The message's id cannot be the key the ends name:
   the released CLI sends no key, and a host that names no turn does not
   know which message its prompt came from; it is what tells the server

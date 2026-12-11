@@ -645,7 +645,8 @@ async def record_turn(
       names the message, and a host's prompt without a key carrying the
       same text, while it is still named, is that turn reported again: it
       keeps the row and its count, and clears the name, so a later prompt
-      with the same text begins a turn of its own. A host with a key
+      with the same text begins a turn of its own. Another delivery is never
+      that report, whatever its text: it begins a turn. A host with a key
       replaces the delivered turn with its own key, as any keyed prompt
       does, and is paired by it.
 
@@ -671,9 +672,15 @@ async def record_turn(
                 current.reply, current.reply_at = r, at
             await session.flush()
             return
+        # A delivery is never the host's report of another delivery: the
+        # released CLI (2.6.4) sends no prompt, so nothing clears the name,
+        # and two page messages with the same text ("continua") would be
+        # merged into one turn whose start and touched tasks are the first's
+        # (verification of task 7150f74f, round 3).
         if (
             current is not None
             and key is None
+            and delivered_message_id is None
             and current.delivered_message_id is not None
             and current.prompt == p
         ):
