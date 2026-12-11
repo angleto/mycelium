@@ -83,10 +83,58 @@ def test_assignments_bearer_urls_and_keys_are_redacted_and_their_names_kept() ->
         "The token budget is spent; the password field is empty.",
         "https://example.test/a?b=c",
         "Stato: consegnato il branch, la CI la lanci tu?",
+        # What the configuration-style rule must not take: a count, a call,
+        # a type, a URL, a function's name, a value made of letters only.
+        "max_tokens: 100000",
+        "secret_hash = HMAC-SHA256(pepper, raw)",
+        "token = create_token(user)",
+        "password: string;",
+        'TOKEN_URL = "https://oauth2.example.test/token"',
+        "the password: see the vault entry",
+        "api_key: None",
     ],
 )
 def test_ordinary_text_is_left_alone(prose: str) -> None:
     assert redact.redact(prose) == prose
+
+
+#: A value made up for these tests, built so no line holds it whole.
+_V = "hunter2" + "hunter2"
+
+
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        (f"password: {_V}", "password: [redacted]"),
+        (f"  db_password: '{_V}'", "  db_password: '[redacted]'"),
+        (f"aws_access_key_id = {_V}", "aws_access_key_id = [redacted]"),
+        (f'token = "{_V}"', 'token = "[redacted]"'),
+        (f"CLIENT_SECRET= {_V} # rotated", "CLIENT_SECRET= [redacted] # rotated"),
+        ("Authorization: Basic " + "dXNlcjpo" + "dW50ZXIy", "Authorization: Basic [redacted]"),
+        (
+            '"Authorization": "Basic ' + "dXNlcjpo" + 'dW50ZXIy"',
+            '"Authorization": "Basic [redacted]"',
+        ),
+    ],
+)
+def test_a_secret_in_a_configuration_file_keeps_its_name_and_loses_its_value(
+    text: str, kept: str
+) -> None:
+    assert redact.redact(text) == kept
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Letters only, or a quoted passphrase with spaces: not recognised.
+        # Taking them would also take every message and label code assigns
+        # to such names (the module's docstring has the measurement).
+        "password: changeme",
+        'password = "correct horse battery staple"',
+    ],
+)
+def test_what_the_configuration_rule_leaves_is_known(text: str) -> None:
+    assert redact.redact(text) == text
 
 
 def test_a_long_answer_keeps_its_head_and_its_end() -> None:

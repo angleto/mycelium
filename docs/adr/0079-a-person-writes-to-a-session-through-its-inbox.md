@@ -346,8 +346,9 @@ characters 2 096, 2 096 and 1 606.
   (`core/src/mycelium_core/redact.py`): private key blocks, credentials
   with a published prefix (Mycelium's, Anthropic, OpenAI, GitHub, GitLab,
   Slack, Stripe, Google, AWS key ids), JSON Web Tokens, the value after
-  `Bearer`, the password in a URL, and the value assigned to a name that
-  says it is a secret. The server's pass is in `record_turn`, the only path
+  `Bearer` or `Authorization: Basic`, the password in a URL, and the value
+  assigned to a name that says it is a secret, in shell, dotenv, JSON,
+  YAML, INI and TOML styles. The server's pass is in `record_turn`, the only path
   that writes `agent_session_exchanges`, so a message written on the page,
   which becomes a prompt from its body on the server, and a host that does
   not redact are covered as the hook is; the first version redacted on the

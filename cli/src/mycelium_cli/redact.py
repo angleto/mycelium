@@ -29,11 +29,19 @@ What it recognises, each by its shape and never by guessing at entropy:
   GitHub, GitLab, Slack, Stripe, Google, AWS access key ids;
 - JSON Web Tokens, and the value after ``Bearer``;
 - the password in a URL (``scheme://user:password@host``);
-- the value assigned to a name that says it is a secret (``API_KEY=...``,
-  ``"password": "..."``).
+- the value assigned to a name that says it is a secret: shell and dotenv
+  (``API_KEY=...``), JSON (``"password": "..."``), YAML, INI and TOML
+  (``password: ...``, ``aws_secret_access_key = ...``, ``token = "..."``);
+- the credentials of HTTP basic authentication (``Authorization: Basic``).
 
 What it does not: a secret with no recognisable shape (a bare random
-string, a password typed as prose), or one split across lines. Those reach
+string, a password typed as prose), or one split across lines; in the
+configuration styles, an unquoted value made only of letters or only of
+digits (``password: changeme``), and a quoted value with spaces in it (a
+passphrase). Those two would also take the messages and the labels that
+code assigns to such names: over the repository's files measured below,
+quoted values with spaces after a secret's name are 99 matches, and the
+60 inspected were all messages and labels of the interface. Those reach
 the page; the row is in the workspace of the session, and that is the
 boundary this does not move.
 
@@ -87,6 +95,33 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
             r"[A-Za-z0-9_]*[\"']?\s*:\s*)([\"'])[^\"'\s]{6,}\2"
         ),
         rf"\1\2{MARK}\2",
+    ),
+    # The configuration files an agent quotes: YAML with the value unquoted
+    # (``password: v``), INI and TOML with spaces around the sign
+    # (``aws_secret_access_key = v``, ``token = "v"``). Without quotes or a
+    # shell's ``NAME=v`` there is less evidence, so the value must look like
+    # one: at least 8 characters, a letter and a digit, no URL, and it ends
+    # where a value ends, never before ``(``. Measured on 2026-12-09 against
+    # the rules before it: over the repository's docs, sources, tests and
+    # deploy files (1 400 files, 17.4 million characters) it changed 2
+    # files, both a test's fixture secret; over the text blocks of 1 085
+    # local Claude Code transcripts (29 156 blocks, 127.6 million
+    # characters) it changed 3, two a password and one not a secret
+    # (``secrets: HMAC-SHA256 ...``, a hash's name).
+    (
+        re.compile(
+            r"(?im)(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]*"
+            r"(?:secret|token|password|passwd|api_?key|private_?key|access_?key)"
+            r"[A-Za-z0-9_.-]*[\"']?(?:[ \t]*:[ \t]*|[ \t]+=[ \t]*|[ \t]*=[ \t]+))"
+            r"([\"']?)(?![a-z][a-z0-9+.-]*://)(?=[^\s'\"]*[0-9])(?=[^\s'\"]*[A-Za-z])"
+            r"[A-Za-z0-9][A-Za-z0-9_+/=.~!@#$%^&*-]{7,}\2(?=$|[\s,;'\"`)\]}])"
+        ),
+        rf"\1\2{MARK}\2",
+    ),
+    # HTTP basic credentials: base64 of user:password after the scheme.
+    (
+        re.compile(r"(?i)(authorization[\"']?\s*[:=]\s*[\"']?basic)\s+[A-Za-z0-9+/]{8,}={0,2}"),
+        rf"\1 {MARK}",
     ),
 )
 

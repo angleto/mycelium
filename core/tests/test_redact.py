@@ -17,6 +17,8 @@ _TEXTS = [
     "curl -H 'Authorization: Bearer " + "abcdefghijklmnopqrstuvwxyz'",
     "psql postgres://app:" + "hunter2hunter2" + "@db:5432/x",
     "-----BEGIN OPENSSH PRIVATE KEY-----\nb3Blbn\n-----END OPENSSH PRIVATE KEY-----",
+    "db:\n  password: " + "hunter2" + "hunter2\n",
+    "Authorization: Basic " + "dXNlcjpo" + "dW50ZXIy",
     "nothing to hide here",
 ]
 
