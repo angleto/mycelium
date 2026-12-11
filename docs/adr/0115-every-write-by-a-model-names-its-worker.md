@@ -124,7 +124,7 @@ a shell carried none.
   refused on every capture and edit of a task until it is updated, a break
   the person accepted on 2026-12-11 rather than exempt its credential. It
   shows the server's sentence as it comes, so its refusal keeps the code
-  and is worded for it: update the extension (migration 0082,
+  and is worded for it: update the extension (migration 0083,
   `credential_is_browser_extension`, asked only on the refusal's path). A
   legacy integration writing tasks
   with an agent token and no worker is refused until it opens one, or until
