@@ -352,7 +352,13 @@ async def test_no_model_write_takes_the_round_off_the_view(_embedder: None, writ
     session no write closes the work, starts a new round, archives or
     deletes the task, whatever door reaches the table. Moving it to a state
     that ends without closing the work keeps it on the view, and is let
-    through."""
+    through.
+
+    theory/Escalate.sym, ``HIDDEN_ONLY_BY_A_PERSON``, for a model's move
+    (``VMSET``): observed failing on 2026-12-11 with trg_tasks_waiting_guard
+    disabled, for the close, the archive and the delete (second verification
+    of task afe570cd, which asked the README's row of the move for its test).
+    """
     o = await _org()
     task_id = await o.task()
     await _run_moves_into_station(o, task_id, None)

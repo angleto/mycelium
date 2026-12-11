@@ -19,10 +19,11 @@ Observed failing, 2026-11-26, against the code before ``readiness`` existed:
 every test here except the finish-to-start one (whose rule is unchanged),
 and the dispatch test in ``test_dispatch_p5.py``.
 
-The last three tests are those of theory/Ready.sym: progress never holds a
+The last four tests are those of theory/Ready.sym: progress never holds a
 ready task back (``PROGRESS_KEEPS_READY``), a reopen or a restore holds it
-back again (``REOPEN_HOLDS_BACK``), and in an acyclic graph every open task
-waits on an open task nothing holds back (``PROGRESS``).
+back again (``REOPEN_HOLDS_BACK``), in an acyclic graph every open task
+waits on an open task nothing holds back (``PROGRESS``), and so, with the
+FS and SS dependencies, some work can always start (``NO_DEADLOCK``).
 """
 
 from __future__ import annotations
@@ -325,68 +326,96 @@ async def _holding_edges(s: AsyncSession, org: uuid.UUID) -> set[tuple[uuid.UUID
     return set(rows.tuples().all())
 
 
+async def _graph(
+    s: AsyncSession,
+    org: uuid.UUID,
+    user: uuid.UUID,
+    rng: random.Random,
+    types: list[DependencyType],
+) -> None:
+    """The graphs of the progress tests, through the services the code uses.
+
+    A random graph over eight tasks (every pair tried in both directions, so
+    the cycle check refuses some) whose tasks are then left in random
+    states, deleted ones included; a ring of three open tasks whose closing
+    edge must be refused; and an open task whose only predecessor, by FS, is
+    finished. Random pairs alone rarely close a cycle whose every task lacks
+    a free predecessor elsewhere, and rarely leave an open successor whose
+    every FS predecessor is finished, or deleted before it finished: the
+    fixed parts make sure the checks below meet all three."""
+    ids = [
+        (await tasks_svc.create_task(s, org_id=org, actor_id=user, title=f"t{i}")).id
+        for i in range(8)
+    ]
+    for _ in range(24):
+        p, q = rng.sample(ids, 2)
+        try:
+            await dep_svc.add_dependency(
+                s,
+                org_id=org,
+                actor_id=user,
+                predecessor_id=p,
+                successor_id=q,
+                type=rng.choice(types),
+            )
+        except DomainError:
+            pass  # a cycle refused, or the pair already linked
+    ring = [
+        (await tasks_svc.create_task(s, org_id=org, actor_id=user, title=f"r{i}")).id
+        for i in range(3)
+    ]
+    for i in range(3):
+        try:
+            await dep_svc.add_dependency(
+                s,
+                org_id=org,
+                actor_id=user,
+                predecessor_id=ring[i],
+                successor_id=ring[(i + 1) % 3],
+                type=DependencyType.FS,
+            )
+        except DomainError as exc:
+            assert exc.code == MessageCode.DEPENDENCY_CYCLE
+    for t in ids:
+        roll = rng.random()
+        if roll < 0.3:
+            await _move(s, org, user, t, await _state(s, t, initial=False, terminal=False))
+        elif roll < 0.45:
+            await _move(s, org, user, t, await _state(s, t, initial=False, terminal=False))
+            await _move(s, org, user, t, await _state(s, t, initial=False, terminal=True))
+        elif roll < 0.5:
+            await _soft_delete(s, org, user, t)
+    done, _after_done = await _pair(s, org, user, DependencyType.FS)
+    await _move(s, org, user, done, await _state(s, done, initial=False, terminal=False))
+    await _move(s, org, user, done, await _state(s, done, initial=False, terminal=True))
+    gone, _after_gone = await _pair(s, org, user, DependencyType.FS)
+    await _soft_delete(s, org, user, gone)
+
+
 @pytest.mark.parametrize("seed", [1, 2, 3])
 async def test_every_open_task_waits_on_an_open_task_nothing_holds_back(seed: int) -> None:
     """Ready.sym, ``PROGRESS``: in the acyclic graph the services allow,
     every open task is either free or waits, through dependencies that hold
-    it back, on an open task that nothing holds back. A random graph of FS
-    and SS dependencies (every pair tried in both directions, so the cycle
-    check refuses some) over tasks in random states, deleted ones included,
-    and a ring of three open tasks whose closing edge must be refused.
+    it back, on an open task that nothing holds back (``_graph``).
 
     Observed on 2026-12-08 with the walk check in ``add_dependency``
     removed: the random graph alone still passed for every seed, because
     the cycles it closed always had a free predecessor somewhere; with the
-    ring the test fails for every seed."""
+    ring the test fails for every seed.
+
+    Observed passing on 2026-12-11, every seed, with FS holding its
+    successor back whatever the predecessor's state (second verification of
+    task afe570cd): the walk took a finished predecessor for a free one,
+    where the theorem asks for an open task. The walk now asks the free
+    task to be open, and the graph carries an open task whose only
+    predecessor is finished; with that break the test fails for every
+    seed. Observed failing on the same day, every seed, with a deleted
+    predecessor holding back (``held_back`` without ``deleted_at``): the
+    code's blocked set is no longer the set the holding edges give."""
     rng = random.Random(seed)  # noqa: S311 -- a seeded sequence of operations, not a secret
     org, user = await _workspace()
     async with tenant_session(str(org), str(user)) as s:
-        ids = [
-            (await tasks_svc.create_task(s, org_id=org, actor_id=user, title=f"t{i}")).id
-            for i in range(8)
-        ]
-        for _ in range(24):
-            p, q = rng.sample(ids, 2)
-            try:
-                await dep_svc.add_dependency(
-                    s,
-                    org_id=org,
-                    actor_id=user,
-                    predecessor_id=p,
-                    successor_id=q,
-                    type=rng.choice([DependencyType.FS, DependencyType.SS]),
-                )
-            except DomainError:
-                pass  # a cycle refused, or the pair already linked
-        # A ring of three open tasks, tried edge by edge: the last edge is
-        # the one the cycle check must refuse. Random pairs alone rarely
-        # close a cycle whose every task lacks a free predecessor elsewhere.
-        ring = [
-            (await tasks_svc.create_task(s, org_id=org, actor_id=user, title=f"r{i}")).id
-            for i in range(3)
-        ]
-        for i in range(3):
-            try:
-                await dep_svc.add_dependency(
-                    s,
-                    org_id=org,
-                    actor_id=user,
-                    predecessor_id=ring[i],
-                    successor_id=ring[(i + 1) % 3],
-                    type=DependencyType.FS,
-                )
-            except DomainError as exc:
-                assert exc.code == MessageCode.DEPENDENCY_CYCLE
-        for t in ids:
-            roll = rng.random()
-            if roll < 0.3:
-                await _move(s, org, user, t, await _state(s, t, initial=False, terminal=False))
-            elif roll < 0.45:
-                await _move(s, org, user, t, await _state(s, t, initial=False, terminal=False))
-                await _move(s, org, user, t, await _state(s, t, initial=False, terminal=True))
-            elif roll < 0.5:
-                await _soft_delete(s, org, user, t)
-
+        await _graph(s, org, user, rng, [DependencyType.FS, DependencyType.SS])
         open_ = await _open_tasks(s, org)
         holding = await _holding_edges(s, org)
         held = {q for _p, q in holding}
@@ -400,8 +429,95 @@ async def test_every_open_task_waits_on_an_open_task_nothing_holds_back(seed: in
             while frontier and not free:
                 v = frontier.pop()
                 for p in waits_on.get(v, set()) - seen:
-                    if p not in held:
+                    if p not in held and p in open_:
                         free = True
                     seen.add(p)
                     frontier.append(p)
             assert free, f"{t} waits on nothing that can start"
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+async def test_some_open_task_can_always_start_whatever_the_dependencies(seed: int) -> None:
+    """Ready.sym, ``NO_DEADLOCK``: with the graph of FS and SS dependencies
+    the services allow, every open task (not deleted, not finished) waits,
+    through FS or SS dependencies, possibly on itself, on an open task that
+    nothing holds back.
+
+    Two halves, as the theorem has them. "Held back" is the theorem's
+    predicate, computed here from the rows and not from the code's SQL: some
+    predecessor not deleted, with FS and not finished, or with SS, not
+    started, in its initial state and not finished. It must be what
+    ``blocked_task_ids`` answers for every open task. Then, from each open
+    task, a walk backwards over the FS and SS dependencies (whatever the
+    state of the tasks it passes) must reach an open task the code does not
+    hold back. FF and SF dependencies are in the graph too: they are not
+    edges of the theorem's graph and hold nothing back.
+
+    Observed failing on 2026-12-11, every seed, with FS holding its
+    successor back whatever the predecessor's state (second verification of
+    task afe570cd): the open task whose only predecessor is finished is held
+    back, against the theorem's predicate, and reaches nothing that can
+    start. Observed failing on the same day, every seed, with a deleted
+    predecessor holding back (``held_back`` without ``deleted_at``): the
+    theorem's predicate asks for a predecessor that is not deleted."""
+    rng = random.Random(seed)  # noqa: S311 -- a seeded sequence of operations, not a secret
+    org, user = await _workspace()
+    async with tenant_session(str(org), str(user)) as s:
+        await _graph(s, org, user, rng, list(DependencyType))
+        rows = await s.execute(
+            select(
+                Task.id,
+                Task.deleted_at.is_not(None),
+                WorkflowState.is_terminal,
+                Task.actual_start.is_not(None),
+                WorkflowState.is_initial,
+            )
+            .join(WorkflowState, WorkflowState.id == Task.state_id)
+            .where(Task.org_id == org)
+        )
+        dl, tm, st, iq = {}, {}, {}, {}
+        for tid, deleted, terminal, started, initial in rows.tuples().all():
+            dl[tid], tm[tid], st[tid], iq[tid] = deleted, terminal, started, initial
+        deps = (
+            (
+                await s.execute(
+                    select(
+                        TaskDependency.predecessor_id,
+                        TaskDependency.successor_id,
+                        TaskDependency.type,
+                    ).where(TaskDependency.org_id == org)
+                )
+            )
+            .tuples()
+            .all()
+        )
+
+        def held_back(r: uuid.UUID) -> bool:
+            return any(
+                q == r
+                and not dl[p]
+                and (
+                    (kind == DependencyType.FS and not tm[p])
+                    or (kind == DependencyType.SS and not st[p] and iq[p] and not tm[p])
+                )
+                for p, q, kind in deps
+            )
+
+        open_ = {t for t in dl if not dl[t] and not tm[t]}
+        blocked = await dep_svc.blocked_task_ids(s, org_id=org, node_ids=open_)
+        assert blocked == {r for r in open_ if held_back(r)}
+        assert blocked, "the graph held nothing back: the walk below would check nothing"
+        edges: dict[uuid.UUID, set[uuid.UUID]] = {}
+        for p, q, kind in deps:
+            if kind in (DependencyType.FS, DependencyType.SS):
+                edges.setdefault(q, set()).add(p)
+        for t in open_:
+            seen, frontier = {t}, [t]
+            while frontier and not any(v in open_ and v not in blocked for v in seen):
+                v = frontier.pop()
+                for p in edges.get(v, set()) - seen:
+                    seen.add(p)
+                    frontier.append(p)
+            assert any(v in open_ and v not in blocked for v in seen), (
+                f"{t} waits on nothing that can start"
+            )
