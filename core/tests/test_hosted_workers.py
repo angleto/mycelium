@@ -319,3 +319,37 @@ async def test_the_worker_of_a_run_or_a_turn_is_never_the_persons() -> None:
                 ):
                     pass
             assert refused.value.code == MessageCode.WORKER_NOT_FOUND
+
+
+async def test_a_run_whose_audit_fails_closes_its_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The minted worker is closed whatever ends the run, from its mint to its
+    close, not only when the loop raises: an error in the run's own audit,
+    after the loop returned, left it committed open, since the dispatch loop
+    catches the exception and commits the same transaction
+    (``dispatch_loop._dispatch_one``). This does what that loop does.
+
+    Observed failing before the cover was extended (second verification of
+    task 06283377): ``RuntimeError`` raised and ``closed_at`` NULL."""
+    org, user = await _org()
+
+    async def _broken_audit(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("audit refused")
+
+    monkeypatch.setattr(runtime, "_audit_run", _broken_audit)
+    async with tenant_session(str(org), str(user)) as s:
+        await _executor(s, org, user)
+        task = await _dispatched(s, org, user, "an audit that fails")
+    set_llm_override(lambda: _Script([]))
+    async with tenant_session(str(org), str(user)) as s:
+        with pytest.raises(RuntimeError, match="audit refused"):
+            await runtime.start_run(s, org_id=org, actor_id=user, task_id=task.id)
+    async with tenant_session(str(org), str(user)) as s:
+        minted = (
+            await s.execute(
+                select(AgentWorker.closed_at).where(
+                    AgentWorker.hosted_kind == workers_svc.HOSTED_RUN
+                )
+            )
+        ).all()
+    assert len(minted) == 1, minted
+    assert minted[0].closed_at is not None, "a run whose audit failed left its worker open"

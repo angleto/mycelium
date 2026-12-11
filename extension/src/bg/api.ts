@@ -42,6 +42,11 @@ const WRITE_DEADLINE_MS = 20_000
 
 export interface CallOptions {
   method?: string
+  /** A read sent as POST because its question is a body (POST /search).
+   *  The method does not say it, the caller does: it names no worker,
+   *  waits the read deadline and may be repeated after a timeout, as a
+   *  GET does. */
+  read?: boolean
   body?: unknown
   /** Multipart, for an attachment. Sent instead of `body`. */
   form?: FormData
@@ -147,14 +152,14 @@ function statusToCode(status: number): FailureCode {
  *  the first attempt landed, the version moved and the retry conflicts
  *  rather than writing twice. A create does not, which is why the panel
  *  offers "check" instead of "retry" there. */
-function retryable(code: FailureCode, method: string, idempotent: boolean): boolean {
+function retryable(code: FailureCode, reads: boolean, idempotent: boolean): boolean {
   if (code === 'network' || code === 'server') return true
   // A read may always be repeated. A write may not, UNLESS it carried an
   // idempotency key: the server claimed it in the same transaction as
   // the mutation, so a second attempt replays the first answer rather
   // than creating a second thing. That is the difference between
   // offering "check" and offering "retry" after a timeout.
-  if (code === 'timeout') return method === 'GET' || idempotent
+  if (code === 'timeout') return reads || idempotent
   return false
 }
 
@@ -198,9 +203,10 @@ export async function call<T>(
   options: CallOptions = {},
 ): Promise<Result<T>> {
   const method = options.method ?? 'GET'
+  const reads = method === 'GET' || options.read === true
   const idempotent = options.idempotencyKey !== undefined
   const correlationId = mintCorrelationId()
-  const deadline = options.deadlineMs ?? (method === 'GET' ? READ_DEADLINE_MS : WRITE_DEADLINE_MS)
+  const deadline = options.deadlineMs ?? (reads ? READ_DEADLINE_MS : WRITE_DEADLINE_MS)
 
   const headers: Record<string, string> = {
     Accept: 'application/json',
@@ -214,9 +220,10 @@ export async function call<T>(
   if (options.editSessionId) headers['X-Edit-Session-Id'] = options.editSessionId
   if (options.body !== undefined) headers['Content-Type'] = 'application/json'
   // A read names no worker, as the CLI's do not: a worker the server closed
-  // would otherwise break reads that need none.
+  // would otherwise break reads that need none, and a read sent as POST
+  // would open a worker for a session that wrote nothing.
   let worker: string | undefined
-  if (method !== 'GET' && !options.withoutWorker) {
+  if (!reads && !options.withoutWorker) {
     const opened = await workerId(conn)
     if (!opened.ok) return opened
     worker = opened.data
@@ -257,7 +264,7 @@ export async function call<T>(
       error: {
         code,
         message: timedOut ? 'deadline' : 'unreachable',
-        retryable: retryable(code, method, idempotent),
+        retryable: retryable(code, reads, idempotent),
         // No response, so no server-side value: ours is all there is.
         correlationId,
       },
@@ -302,7 +309,7 @@ export async function call<T>(
     // The server's own sentence, already localized by Accept-Language.
     // The catalogue key is only reached when it said nothing usable.
     message: errMessage(body, errCode(body) ?? `HTTP ${res.status}`),
-    retryable: retryable(code, method, idempotent),
+    retryable: retryable(code, reads, idempotent),
     // The value the SERVER logged, which is the one worth quoting; ours
     // is the fallback for the case where there was no response at all.
     correlationId:

@@ -156,8 +156,10 @@ class MemoryBlobTag(Base):
 
     A blob names at most one project, and a project tag agrees with the
     blob's ``project_id`` when that is set (ADR-0114). The database holds
-    the rule (migration 0081): ``tag_kind`` is the tag's kind, copied onto
-    the row by a trigger and never written by the application, so that
+    the rule (migration 0081), for every write whatever columns it names:
+    ``tag_kind`` is the tag's kind, filled by a trigger and never written
+    by the application, and the foreign key on ``(tag_id, tag_kind)``
+    refuses a row that states another one, so that
     ``uq_memory_blob_tags_one_project`` can be a partial unique index; two
     deferred constraint triggers refuse a project tag against the scalar,
     in either order of writing (SQLSTATE MW006)."""
@@ -170,6 +172,12 @@ class MemoryBlobTag(Base):
             ["memory_blobs.id", "memory_blobs.org_id"],
             ondelete="CASCADE",
             name="fk_memory_blob_tags_blob_id_memory_blobs",
+        ),
+        ForeignKeyConstraint(
+            ["tag_id", "tag_kind"],
+            ["tags.id", "tags.kind"],
+            ondelete="CASCADE",
+            name="fk_memory_blob_tags_tag_kind",
         ),
         Index(
             "uq_memory_blob_tags_one_project",

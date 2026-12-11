@@ -189,6 +189,21 @@ describe('the network seam', () => {
     expect(res.error.retryable).toBe(false)
   })
 
+  it('offers to repeat a timed-out read sent as POST, as it does a GET', async () => {
+    // POST /search writes nothing, so repeating it cannot duplicate
+    // anything; only the method made it look like a create.
+    vi.stubGlobal('fetch', hangingFetch())
+    const res = await call(conn, '/search', {
+      method: 'POST',
+      read: true,
+      body: {},
+      deadlineMs: 10,
+    })
+    if (res.ok) throw new Error('expected a failure')
+    expect(res.error.code).toBe('timeout')
+    expect(res.error.retryable).toBe(true)
+  })
+
   it('offers to repeat a timed-out create ONLY when it carried a key', async () => {
     // The whole payoff of the idempotency claim. Without a key a create
     // is not repeatable and the panel must offer "check"; with one, the
@@ -275,6 +290,22 @@ describe('the working session every write names', () => {
       { path: '/tasks/t', method: 'PATCH', worker: 'w-1' },
       { path: '/tasks/t', method: 'GET', worker: undefined },
     ])
+  })
+
+  it('names no worker on a search, which is a read sent as POST', async () => {
+    // POST /search carries its question in a body and writes nothing: a
+    // worker named there is opened for a panel that only looked something
+    // up, and stays open on the server until it goes idle. Observed failing
+    // before `read` existed: the search opened a worker and named it.
+    const fetchMock = server(() => new Response(JSON.stringify({ hits: [] }), { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    const { query } = await import('../src/bg/find')
+    const found = await query(conn, { workspaceId: conn.workspaceId, focus: null }, 'preventivo')
+    expect(found.ok).toBe(true)
+    const calls = sent(fetchMock)
+    expect(calls).toContainEqual({ path: '/search', method: 'POST', worker: undefined })
+    expect(calls.filter((c) => c.path === '/tasks/workers')).toEqual([])
+    expect(await storage.worker(conn)).toBeUndefined()
   })
 
   it('opens one worker for two writes that start together', async () => {

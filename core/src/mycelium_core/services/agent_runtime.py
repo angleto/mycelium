@@ -534,6 +534,10 @@ async def start_run(
             model=executor.model_id,
             provider=executor.provider,
         )
+        # Everything between the mint and the close is covered, not only the
+        # loop: an error in the bookkeeping or in the run's audit after the
+        # loop returned left the worker committed open as well (second
+        # verification of task 06283377).
         try:
             await _drive(
                 session,
@@ -544,33 +548,34 @@ async def start_run(
                 executor=executor,
                 provider=resolved,
             )
+            # The run has begun and its context was built from the task's
+            # PENDING incoming handoffs (the P4 LLM-recipient delivery
+            # path): mark them consumed so a later run does not re-inject
+            # them (idempotent -- a second start finds none). Non-fatal: a
+            # bookkeeping failure here is logged (audit boundary, like
+            # coordination.on_task_completed) and must not undo a
+            # finished run.
+            try:
+                await coordination_svc.mark_incoming_consumed(
+                    session, org_id=org_id, actor_id=actor_id, task_id=task_id
+                )
+            except Exception as exc:  # coordination boundary
+                await audit.log(
+                    session,
+                    org_id=org_id,
+                    actor_id=actor_id,
+                    entity="task_handoff",
+                    entity_id=task_id,
+                    action="consume_failed",
+                    diff={"error": str(exc)[:200]},
+                )
+            await _audit_run(session, org_id=org_id, actor_id=actor_id, run=run)
         except BaseException:
             await _close_after_failure(session, org_id=org_id, actor_id=actor_id, worker=worker)
             raise
-        # The run has begun and its context was built from the task's
-        # PENDING incoming handoffs (the P4 LLM-recipient delivery
-        # path): mark them consumed so a later run does not re-inject
-        # them (idempotent -- a second start finds none). Non-fatal: a
-        # bookkeeping failure here is logged (audit boundary, like
-        # coordination.on_task_completed) and must not undo a
-        # finished run.
-        try:
-            await coordination_svc.mark_incoming_consumed(
-                session, org_id=org_id, actor_id=actor_id, task_id=task_id
-            )
-        except Exception as exc:  # coordination boundary
-            await audit.log(
-                session,
-                org_id=org_id,
-                actor_id=actor_id,
-                entity="task_handoff",
-                entity_id=task_id,
-                action="consume_failed",
-                diff={"error": str(exc)[:200]},
-            )
-        await _audit_run(session, org_id=org_id, actor_id=actor_id, run=run)
         # The run is over, whatever its outcome: its session ends with it and
-        # gives back anything it still holds.
+        # gives back anything it still holds. Outside the cover above, so a
+        # close that fails is not attempted a second time.
         await workers_svc.close_hosted(session, org_id=org_id, actor_id=actor_id, worker=worker)
     return run
 
@@ -583,8 +588,9 @@ _IN_FAILED_TRANSACTION = "25P02"
 async def _close_after_failure(
     session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, worker: AgentWorker
 ) -> None:
-    """Close the worker of a run whose loop raised, before the exception
-    leaves ``start_run``.
+    """Close the worker of a run that raised anywhere between the mint of
+    its worker and its close (the loop, the bookkeeping, the run's audit),
+    before the exception leaves ``start_run``.
 
     The dispatch loop (``dispatch_loop._dispatch_one``) catches every
     exception of ``start_run``, marks the request failed and commits the
