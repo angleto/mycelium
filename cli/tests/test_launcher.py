@@ -265,3 +265,57 @@ def test_without_a_terminal_the_launcher_is_plain_claude(world: Path) -> None:
     )
     assert r.returncode == 4
     assert "env \n" in (world / "child.log").read_text(encoding="utf-8")
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="defect found in verification of ae1d48d1: _Idle.status keeps the previous "
+    "order's answer, and a new order types /clear on it before asking the registry again",
+)
+def test_a_second_order_does_not_trust_an_idle_answer_from_the_first(
+    term: Terminal, world: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Adversarial verification of task ae1d48d1: the registry said idle
+    during an earlier order; the session has since started a turn (busy) and
+    the person's line is empty again (they submitted it). A new order must
+    ask the registry again before typing, not type on the earlier answer."""
+    _registry(world, term.child_pid, "idle")
+    assert launcher.order_clear(term.launcher_dir(), "sid-1", wait_s=5) == {"typed": True}
+    # End the first order: the server refused its successor.
+    monkeypatch.setenv(launcher.ENV, term.launcher_dir())
+    session_hook._tell_relay("sid-1", None, "")
+    term.read(1.0)
+    # A turn is now running: the person submitted a prompt.
+    _registry(world, term.child_pid, "busy")
+    term.type(b"a new prompt\r")
+    term.read(2.5)
+    answer = launcher.order_clear(term.launcher_dir(), "sid-2", wait_s=2.5)
+    term.read(0.5)
+    assert answer["typed"] is False, answer
+    assert [x for x in term.log().splitlines() if x == "line /clear"] == ["line /clear"]
+
+
+def test_a_new_line_inside_a_draft_is_not_a_submit(term: Terminal, world: Path) -> None:
+    """Adversarial verification of task ae1d48d1: Option/Alt+Enter (ESC CR)
+    inserts a new line in the draft; the line is not empty.
+
+    Mutation: the ESC-before-CR check of ``InputLine.feed`` dropped (survived)."""
+    _registry(world, term.child_pid, "idle")
+    term.type(b"first line\x1b\r")
+    term.read(0.3)
+    answer = launcher.order_clear(term.launcher_dir(), "sid-1", wait_s=1.5)
+    assert answer["typed"] is False
+    assert "typing" in answer["reason"]
+
+
+def test_another_order_is_refused_while_one_waits(term: Terminal, world: Path) -> None:
+    """Adversarial verification of task ae1d48d1: while the first order
+    waits for its successor, another order is refused, not typed.
+
+    Mutation: the ``another clear is waiting`` guard of ``_take`` dropped
+    (survived)."""
+    _registry(world, term.child_pid, "idle")
+    assert launcher.order_clear(term.launcher_dir(), "sid-1", wait_s=5) == {"typed": True}
+    answer = launcher.order_clear(term.launcher_dir(), "sid-2", wait_s=2)
+    assert answer["typed"] is False
+    assert "another clear" in answer["reason"]

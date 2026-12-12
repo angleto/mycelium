@@ -705,3 +705,140 @@ async def test_a_failed_reset_closes_nothing(_embedder: None) -> None:
     assert held is not None
     with pytest.raises(UnprocessableError):
         await _open(r.org, r.user, r.hooks, succeeds=r.sid)
+
+
+# --- adversarial verification of task ae1d48d1 (round 1) -----------------------
+
+
+async def test_a_handoff_on_another_tasks_note_does_not_count(_embedder: None) -> None:
+    """The session's own worker writes after the boundary, but on the work
+    note of a task that is not the boundary's: that is not the handoff.
+
+    Mutation: in ``handoff_written``, ``w.entity_id in notes`` dropped
+    (survived the delivered suite)."""
+    r = await _ready()
+    # The boundary task's own work note exists (written before the boundary),
+    # so the check reaches the writes rather than stopping at "no note".
+    await _write_handoff(r.org, r.user, r.agent, r.worker, r.task)
+    first = await _step(r.org, r.user, r.hooks, r.sid)
+    assert first.action == "write_handoff"
+    async with tenant_session(str(r.org), str(r.user)) as s:
+        other = await tasks_svc.create_task(s, org_id=r.org, actor_id=r.user, title="Elsewhere")
+        other_id = other.id
+    await _write_handoff(r.org, r.user, r.agent, r.worker, other_id)
+    second = await _step(r.org, r.user, r.hooks, r.sid)
+    assert (second.action, second.reason) == ("none", "no_handoff")
+    assert await _messages(r.org, r.user, r.sid) == []
+
+
+async def test_a_session_holding_two_tasks_opens_no_boundary(_embedder: None) -> None:
+    """Which task's note carries the handoff would be a guess.
+
+    Mutation: the ``len(held) > 1`` guard disabled (survived)."""
+    r = await _ready()
+    await _held_task(r.org, r.user, r.agent, r.worker)
+    step = await _step(r.org, r.user, r.hooks, r.sid)
+    assert (step.action, step.reason) == ("none", "several_tasks")
+
+
+async def _stations(org: uuid.UUID, user: uuid.UUID) -> dict[str, uuid.UUID]:
+    async with tenant_session(str(org), str(user)) as s:
+        w = await wf_svc.create_workflow(
+            s,
+            org_id=org,
+            actor_id=user,
+            name=f"stations-{uuid.uuid4().hex[:8]}",
+            states=[
+                wf_svc.StateSpec(name="todo", ord=0, is_initial=True),
+                wf_svc.StateSpec(name="in_progress", ord=1),
+                wf_svc.StateSpec(name="verify", ord=2, checks_work=True),
+                wf_svc.StateSpec(name="done", ord=3, is_terminal=True),
+            ],
+            transitions=[("todo", "in_progress"), ("in_progress", "verify"), ("verify", "done")],
+        )
+        await wf_svc.set_default_workflow(s, org_id=org, actor_id=user, workflow_id=w.id)
+        return {
+            r.name: r.id
+            for r in (
+                await s.execute(select(WorkflowState).where(WorkflowState.workflow_id == w.id))
+            )
+            .scalars()
+            .all()
+        }
+
+
+async def _move(
+    org: uuid.UUID,
+    user: uuid.UUID,
+    agent: str,
+    worker: uuid.UUID,
+    task_id: uuid.UUID,
+    state: uuid.UUID,
+) -> None:
+    async with _agent(org, user, agent, worker) as s:
+        await leases_svc.acquire(s, org_id=org, actor_id=user, task_id=task_id, worker_id=worker)
+        t = await tasks_svc.get_task(s, org_id=org, task_id=task_id)
+        await tasks_svc.set_state(
+            s,
+            org_id=org,
+            actor_id=user,
+            task_id=task_id,
+            expected_version=t.version,
+            state_id=state,
+            worker_id=worker,
+        )
+
+
+async def test_a_move_into_a_working_state_is_no_boundary(_embedder: None) -> None:
+    """A task moved into a state that neither checks work nor ends it (here
+    todo -> in_progress) did not leave the work: no boundary, and the
+    session is not released for a reset (scope item 2).
+
+    Mutation: the ``checks_work``/``is_terminal`` filter of ``_delivered``
+    dropped (survived). The session holds no task after the move, so the
+    boundary would be opened on the moved task alone."""
+    org, user = await _org()
+    await _authorize(org, user)
+    states = await _stations(org, user)
+    hooks, agent = str(uuid.uuid4()), str(uuid.uuid4())
+    sid, key, _ = await _open(org, user, hooks)
+    await _set_arm(org, user, sid, "B")
+    worker = await _worker(org, user, agent, key)
+    async with tenant_session(str(org), str(user)) as s:
+        task = await tasks_svc.create_task(s, org_id=org, actor_id=user, title="Start it")
+        task_id = task.id
+    await _prompt(org, user, hooks, sid)
+    # The move ends the lease taken for it (a lease lasts one state).
+    await _move(org, user, agent, worker, task_id, states["in_progress"])
+    step = await _step(org, user, hooks, sid, head_moved=False)
+    assert (step.action, step.reason) == ("none", "no_boundary")
+
+
+async def test_the_successor_of_a_delivered_task_does_not_take_it_back(
+    _embedder: None,
+) -> None:
+    """A boundary on a task the session delivered (and no longer holds)
+    tells the successor not to take it back.
+
+    Mutation: ``Resume.retake`` always True (survived)."""
+    org, user = await _org()
+    await _authorize(org, user)
+    states = await _stations(org, user)
+    hooks, agent = str(uuid.uuid4()), str(uuid.uuid4())
+    sid, key, _ = await _open(org, user, hooks)
+    await _set_arm(org, user, sid, "B")
+    worker = await _worker(org, user, agent, key)
+    async with tenant_session(str(org), str(user)) as s:
+        task = await tasks_svc.create_task(s, org_id=org, actor_id=user, title="Deliver it")
+        task_id = task.id
+    await _prompt(org, user, hooks, sid)
+    await _move(org, user, agent, worker, task_id, states["in_progress"])
+    await _move(org, user, agent, worker, task_id, states["verify"])
+    asked = await _step(org, user, hooks, sid, head_moved=False)
+    assert (asked.action, asked.held) == ("write_handoff", False)
+    await _write_handoff(org, user, agent, worker, task_id)
+    assert (await _step(org, user, hooks, sid)).action == "reset_queued"
+    assert await _claim(org, user, hooks, sid) is not None
+    _, _, resume = await _open(org, user, hooks, succeeds=sid)
+    assert resume is not None
+    assert (resume.task_id, resume.retake) == (task_id, False)

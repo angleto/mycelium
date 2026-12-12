@@ -654,3 +654,17 @@ def test_an_existing_install_gains_the_boundary_hook_once() -> None:
     assert stops[0] == old_stop
     [boundary] = [h for h in stops if h["command"] == f"{hook} --boundary"]
     assert "async" not in boundary  # only a synchronous Stop hook can block
+
+
+def test_a_turn_that_did_not_move_head_is_told_so(
+    project: Path, tmp_path: Path, steps: _Steps, launched: dict[str, str]
+) -> None:
+    """Adversarial verification of task ae1d48d1: HEAD's last move is older
+    than the turn, so the hook must tell the server it did not move.
+
+    Mutation: ``moved = True`` in ``session_boundary.handle`` (survived)."""
+    _arm("B", project)
+    started = dt.datetime.now(dt.UTC) + dt.timedelta(seconds=2)
+    t = _transcript(tmp_path / "t.jsonl", _turn(started))
+    session_boundary.handle(_stop(t, project), launched)
+    assert steps.asked == [{"session_id": SID, "head_moved": False, "failed": False}]
