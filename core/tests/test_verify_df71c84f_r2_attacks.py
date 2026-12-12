@@ -11,10 +11,14 @@ renewal checked as 300 + 160 against 460 holds 461 and more.
 
 These tests state the theorem's inequality exactly as Lease.sym does. They
 were strict xfail while the code truncated; the third round of the task
-rounds the spend up, once, and the take's test passes. The renewal's is
-kept strict xfail on the refusal its setup now meets (see ``_TRUNCATION``).
+rounds the spend up, once per count. The renewal whose rows hold 461 s of
+460 is refused, as ``LRENEW`` requires (the test of the second check
+assumed it extended, which only the truncation allowed), and the third
+check added its sibling within the budget and the take over several
+fractional rows, one still unreleased, which fixes the rounding to once per
+count rather than once per row.
 
-Written by the second independent check of task df71c84f.
+Written by the second and third independent checks of task df71c84f.
 """
 
 from __future__ import annotations
@@ -41,21 +45,6 @@ from mycelium_core.models.task_lease import LeaseRelease, TaskLease
 from mycelium_core.services import task_leases as leases_svc
 
 __all__ = ["_embedder"]
-
-# The spend is rounded up since the third round of task df71c84f, and the
-# take above passes. The renewal below still fails, by its setup and not by
-# the code: 300.5 + 160.5 is past the budget of 460, so the renewal is
-# refused and its possession ended (RENEW_WITHIN_BUDGET's other branch,
-# LEND), and no lease comes back to assert on. Left for the verification to
-# rewrite or drop: its assertions are the verifier's.
-_TRUNCATION = pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "the renewal set up holds 461 s of a 460 s budget and is refused "
-        "(task.lease.budget_spent), as Lease.sym's LRENEW requires"
-    ),
-    raises=ConflictError,
-)
 
 
 async def _rows(o: _Org, task_id: uuid.UUID) -> list[TaskLease]:
@@ -146,21 +135,15 @@ async def test_a_take_after_a_fractional_spend_stays_within_the_budget(_embedder
     assert granted + _spent_by_others(rows, lease) <= 120, (granted, _spent_by_others(rows, lease))
 
 
-@_TRUNCATION
-async def test_a_renewal_after_a_fractional_spend_stays_within_the_budget(
-    _embedder: None,
-) -> None:
-    """``RENEW_WITHIN_BUDGET``: a renewal that leaves the row live records
-    EXP + HELD_TO <= bud + HELD_FROM + AC. 460 s of budget, 300.5 spent by an
-    earlier possession, the live one taken 100.5 s ago renewing a minute:
-    the code counts int(300.5) + int(160.5) = 460 and extends; the rows hold
-    461 and more."""
-    o = await _org()
+async def _plant_renewal(o: _Org, budget: int, before: float, live: float) -> uuid.UUID:
+    """A task with ``budget`` seconds, an earlier possession of exactly
+    ``before`` seconds, and the holder's live possession taken ``live``
+    seconds before the planting's clock. Returns the task."""
     task_id = await o.task()
     await o.move(PERSON, task_id, "working")
-    await _budget_seconds(o, task_id, 460)
+    await _budget_seconds(o, task_id, budget)
     w = await o.worker("holder")
-    await _released_after(o, task_id, w, 300.5)
+    await _released_after(o, task_id, w, before)
     async with o.session(AGENT) as s:  # type: ignore[attr-defined]
         lease = await leases_svc.acquire(
             s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=w, ttl_seconds=60
@@ -168,13 +151,110 @@ async def test_a_renewal_after_a_fractional_spend_stays_within_the_budget(
     as_owner(
         TaskLease.__table__.update()
         .where(TaskLease.id == lease.id)
-        .values(acquired_at=sa.func.now() - dt.timedelta(seconds=100.5))
+        .values(acquired_at=sa.func.now() - dt.timedelta(seconds=live))
     )
+    return task_id
+
+
+async def _renew(o: _Org, task_id: uuid.UUID) -> TaskLease:
+    rows = await _rows(o, task_id)
+    w = next(r for r in rows if r.released_at is None).holder_worker_id
     async with o.session(AGENT) as s:  # type: ignore[attr-defined]
-        renewed = await leases_svc.renew(
+        return await leases_svc.renew(
             s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=w, ttl_seconds=60
         )
+
+
+def _held(rows: list[TaskLease]) -> float:
+    # Every row ended here: what the task's possessions held, exactly.
+    return sum((r.released_at - r.acquired_at).total_seconds() for r in rows)  # type: ignore[operator]
+
+
+async def test_a_renewal_past_the_budget_by_a_fraction_ends_the_possession(
+    _embedder: None,
+) -> None:
+    """``RENEW_WITHIN_BUDGET``, its other branch: a renewal whose rows would
+    hold more than the budget ends the possession (``LEND`` within
+    ``LRENEW``). 460 s of budget, 300.5 spent by an earlier possession, the
+    live one taken 100.5 s ago renewing a minute: 461 s and more, past 460.
+    Truncated to whole seconds, as before the third round of the task, the
+    code counted 300 + 160 = 460 and extended, and the rows held 461; this
+    test was then strict xfail on the extension, and is rewritten by the
+    third check of task df71c84f to expect the refusal ``LRENEW`` requires.
+    Observed failing (no refusal) on 2026-12-12 with escalations.py of
+    cbeac6bf."""
+    o = await _org()
+    task_id = await _plant_renewal(o, 460, 300.5, 100.5)
+    with pytest.raises(ConflictError) as refused:
+        await _renew(o, task_id)
+    assert refused.value.code == MessageCode.LEASE_BUDGET_SPENT
+    rows = await _rows(o, task_id)
+    assert [r for r in rows if r.released_at is None] == []
+    assert _held(rows) <= 460, _held(rows)
+
+
+async def test_a_renewal_after_a_fractional_spend_within_the_budget_extends(
+    _embedder: None,
+) -> None:
+    """``RENEW_WITHIN_BUDGET``, the branch that extends, and
+    ``RENEW_WITHIN_ENABLED``: 460 s of budget, 300.2 spent before, the live
+    possession taken 99.3 s ago renewing a minute, so the rows hold 459.5 s
+    and the few milliseconds between the planting and the renewal. Within
+    the budget: the renewal extends, and the deadline it records plus what
+    the other rows spent is within the budget. Rounded per row (301 + 160 =
+    461) the renewal was refused; observed failing so on 2026-12-12 (third
+    check of task df71c84f). Truncation extends it too, so no form of the
+    code before the third round can make this test red: it holds the
+    rounding to once per count from the other side."""
+    o = await _org()
+    task_id = await _plant_renewal(o, 460, 300.2, 99.3)
+    renewed = await _renew(o, task_id)
     assert renewed.released_at is None
     rows = await _rows(o, task_id)
     held = (renewed.expires_at - renewed.acquired_at).total_seconds()
     assert held + _spent_by_others(rows, renewed) <= 460, (held, _spent_by_others(rows, renewed))
+
+
+async def test_a_take_over_fractional_rows_one_unreleased_counts_their_sum_rounded_once(
+    _embedder: None,
+) -> None:
+    """``GRANT`` of ``LTAKE`` over several rows: two possessions of 10.1 s
+    given back and a third taken 10 s before the planting, expired and never
+    released, spend 30.2 s and the milliseconds to the take. Rounded up
+    once, that is 31, and a model asking a day of a 120 s budget is granted
+    89. Truncated (30, granted 90) the rows hold more than the budget; rounded
+    per row (11 + 11 + 11 = 33, granted 87) the take is refused two seconds
+    the budget leaves, against what ADR-0104 and theory/README.md state;
+    rounded to nearest (30) as truncated. Observed failing on 2026-12-12 with
+    each of the three (third check of task df71c84f). The equality holds
+    while the planting-to-take delay is under 0.8 s."""
+    o = await _org()
+    task_id = await o.task()
+    await o.move(PERSON, task_id, "working")
+    await _budget_seconds(o, task_id, 120)
+    gone = await o.worker("gone")
+    await _released_after(o, task_id, gone, 10.1)
+    await _released_after(o, task_id, gone, 10.1)
+    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        expired = await leases_svc.acquire(
+            s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=gone, ttl_seconds=60
+        )
+    as_owner(
+        TaskLease.__table__.update()
+        .where(TaskLease.id == expired.id)
+        .values(
+            acquired_at=sa.func.now() - dt.timedelta(seconds=10),
+            expires_at=sa.func.now() - dt.timedelta(seconds=1),
+        )
+    )
+    w = await o.worker("holder")
+    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        lease = await leases_svc.acquire(
+            s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=w, ttl_seconds=86400
+        )
+    rows = await _rows(o, task_id)
+    before = _spent_by_others(rows, lease)
+    granted = (lease.expires_at - lease.acquired_at).total_seconds()
+    assert 30.2 < before < 31, before
+    assert granted == 89, (granted, before)
+    assert granted + before <= 120
