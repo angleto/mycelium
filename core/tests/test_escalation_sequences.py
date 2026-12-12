@@ -54,8 +54,17 @@ from mycelium_core.services import workflow as wf_svc
 __all__ = ["_embedder"]
 
 
-async def _to(o: _Org, task_id: uuid.UUID, name: str, who: dict[str, str] = PERSON) -> None:
-    """Move the task to the state called ``name`` of its own workflow."""
+async def _to(
+    o: _Org,
+    task_id: uuid.UUID,
+    name: str,
+    who: dict[str, str] = PERSON,
+    worker: uuid.UUID | None = None,
+    **extra: object,
+) -> None:
+    """Move the task to the state called ``name`` of its own workflow, as
+    ``who`` writing as ``worker`` (an agent's move names the worker that
+    holds the task)."""
     version = await o.version(task_id)
     async with o.session(who) as s:  # type: ignore[attr-defined]
         wid = (await wf_svc.effective_workflow_for_task(s, o.org, task_id)).id
@@ -73,6 +82,8 @@ async def _to(o: _Org, task_id: uuid.UUID, name: str, who: dict[str, str] = PERS
             task_id=task_id,
             expected_version=version,
             state_id=sid,
+            worker_id=worker,
+            **extra,  # type: ignore[arg-type]
         )
 
 
@@ -246,17 +257,68 @@ async def test_any_sequence_keeps_a_task_that_does_not_wait_below_the_highest_th
         await _inv(o, task_id, n)
 
 
-async def _agents_round(o: _Org, task_id: uuid.UUID, author: uuid.UUID, checker: uuid.UUID) -> None:
-    """Agents alone: the author hands the work in, the checker sends it back,
-    with the proposal the send-back that returns the task asks for."""
-    await o.take(task_id, author)
-    await o.move(AGENT, task_id, "checking", author)
-    await o.take(task_id, checker)
-    try:
-        await o.move(AGENT, task_id, "working", checker, report=SENT_BACK)
-    except DomainError as exc:
-        assert exc.params == {"reason": "proposal_missing"}
-        await o.move(AGENT, task_id, "working", checker, report=_back("split it"))
+async def _set_threshold(o: _Org, project: uuid.UUID, failures: int) -> None:
+    """A person sets the threshold of the workflow of ``project``."""
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        await esc_svc.set_threshold(
+            s,
+            org_id=o.org,
+            actor_id=o.user,
+            workflow_id=await _workflow_of(o, project),
+            failures=failures,
+        )
+
+
+class _Esc:
+    """Escalate.sym's ``ESC f w t`` of one task, kept by the test beside the
+    database: ``ct`` the send-backs counted since the task last came back,
+    ``wt`` it waits for a person, and ``th[where]`` the threshold of the
+    workflow of the project it is in. Each method applies one step of the
+    theory to the model; ``check`` compares the model with what the code
+    says after the same step was made through the services."""
+
+    def __init__(self, o: _Org, task_id: uuid.UUID, th: dict[str, int], where: str) -> None:
+        self.o, self.task_id, self.th, self.where = o, task_id, th, where
+        self.ct, self.wt = 0, False
+        # Rehomes out of a station where the threshold left and the one
+        # arrived at give different answers: where reading the wrong one
+        # shows.
+        self.disagreeing_homes = 0
+
+    def _reaches(self, threshold: int) -> bool:
+        return threshold <= self.ct + 1
+
+    def back(self) -> None:
+        """``MBACK F``, or ``PBACK F``: on a task that does not wait, the
+        send-back that reaches the threshold returns it and the count starts
+        again, any other is counted; on a waiting task (a person's) it is
+        counted and the open escalation absorbs it."""
+        if not self.wt and self._reaches(self.th[self.where]):
+            self.ct, self.wt = 0, True
+        else:
+            self.ct += 1
+
+    def home(self, to: str, out_of_station: bool) -> None:
+        """``MHOME x t``, or ``PHOME x t``: the task comes under the threshold
+        of ``to``; with ``x`` it left a station unclosed, a send-back
+        measured against the threshold of the workflow it LEAVES."""
+        if out_of_station:
+            assert not self.wt, "the test rehomes a waiting task out of no station"
+            if self._reaches(self.th[self.where]) != self._reaches(self.th[to]):
+                self.disagreeing_homes += 1
+            self.back()
+        self.where = to
+
+    def resolve(self) -> None:
+        """``PRES``: the count starts again and, with one reason open, the
+        task no longer waits."""
+        self.ct, self.wt = 0, False
+
+    async def check(self) -> None:
+        st = await _state(self.o, self.task_id)
+        waits = await _open(self.o, self.task_id) is not None
+        model = (self.ct, self.wt, self.th[self.where])
+        assert (st.failures, waits, st.threshold) == model, (self.where, model)
 
 
 @pytest.mark.parametrize("seed", [1, 2, 3, 4])
@@ -268,14 +330,25 @@ async def test_agents_alone_send_a_task_back_no_more_than_the_highest_threshold_
     at most ``n`` send-backs together with those already counted, and none
     at all while the task waits. ``n`` is the highest threshold a person set.
 
+    The task lives in two projects whose workflows have checking stations
+    and different thresholds, and visits a third with no station and a
+    threshold of its own: an agent moving it there from a station sends the
+    work back (``MHOME T t``, ``BK = 1``), measured against the threshold it
+    leaves, and moving it back (``MHOME F t``) counts nothing. After every
+    step the code's count, wait and threshold must be those of the theory's
+    step (``_Esc``, the steps ``MSTEP_BOUND`` and ``ESC_STEP_KEEPS`` bound).
+
     The prefix is a seeded mixed sequence (agents' and a person's
-    send-backs, changes of threshold, resolutions), and it ends with a person
-    setting the threshold back to ``n``: the bound is tight only when the
-    task's own threshold is ``n``, which is where a send-back counted one
-    late shows. If the task waits there, an agent's take is refused (the
-    run is empty) and a person resolves it, another reachable state. Then
-    agents alone send the work back until an agent's move is refused,
-    which must happen, and the send-backs of that run are counted.
+    send-backs, an agent's rehomes out of a station, changes of threshold,
+    resolutions) that opens with an agent's rehome out of the station, and
+    it ends with the task in the project whose threshold
+    a person sets back to ``n``: the bound is tight only when the task's own
+    threshold is ``n``, which is where a send-back counted one late shows.
+    If the task waits there, an agent's take is refused (the run is empty)
+    and a person resolves it, another reachable state. Then agents alone,
+    starting with a rehome out of the station, send the work back until an
+    agent's move is refused, which must happen, and the send-backs of that
+    run are counted.
 
     Observed failing on 2026-12-11 with ``after_check`` escalating on
     ``failures > threshold`` instead of ``>=``, for every seed: the run holds
@@ -284,55 +357,177 @@ async def test_agents_alone_send_a_task_back_no_more_than_the_highest_threshold_
     Observed failing on the same day, every seed, with a waiting task not
     refused to a model (``assert_not_waiting`` answering nothing and the
     three triggers ``trg_*_waiting_guard`` disabled): the run goes on past
-    the send-back that returns the task."""
+    the send-back that returns the task.
+
+    Observed passing on 2026-12-12, every seed, with ``failures_since_last``
+    leaving out the cause ``realigned`` and with ``after_check`` reading the
+    threshold of the workflow the task arrives in (third verification of
+    task afe570cd, mutants R3-ESC-REALIGNED and R3-ESC-WF): the test moved the
+    task through one workflow and never out of a station by a rehome. With
+    the rehomes and the step check, each break fails every seed."""
     rng = random.Random(seed)  # noqa: S311 -- a seeded sequence of operations, not a secret
     o = await _org()
-    n = 3
-    await _threshold(o, n)
+    n = 4
+    await _threshold(o, n)  # the default workflow's, the task's first
+    th = {"hi": n, "lo": 2, "plain": 1}
+    projects = {
+        "hi": await _project_on(o, th["hi"], stations=True),
+        "lo": await _project_on(o, th["lo"], stations=True),
+        "plain": await _project_on(o, th["plain"], stations=False),
+    }
     task_id = await o.task()
     author, checker = await o.worker("author"), await o.worker("checker")
-    await o.move(PERSON, task_id, "working")
-    for _ in range(rng.randint(3, 8)):
-        waits = await _open(o, task_id) is not None
+    await _rehome(o, task_id, projects["hi"])
+    await _to(o, task_id, "working")
+    m = _Esc(o, task_id, th, "hi")
+    await m.check()
+
+    # The agents' steps, each from a task in "working" of a project with a
+    # station that the author has just taken.
+    async def agent_back() -> None:
+        await _to(o, task_id, "checking", AGENT, author)
+        await o.take(task_id, checker)
+        try:
+            await _to(o, task_id, "working", AGENT, checker, report=SENT_BACK)
+        except DomainError as exc:
+            # The send-back that returns the task asks for a proposal.
+            assert exc.params == {"reason": "proposal_missing"}
+            await _to(o, task_id, "working", AGENT, checker, report=_back("split it"))
+        m.back()
+        await m.check()
+
+    async def agent_out() -> None:
+        await _to(o, task_id, "checking", AGENT, author)
+        await _rehome(o, task_id, projects["plain"], AGENT)
+        m.home("plain", out_of_station=True)
+        await m.check()
+        assert await _state_name(o, task_id) == "queued"
+        if m.wt:
+            return
+        back_to = rng.choice(["hi", "lo"])
+        await _rehome(o, task_id, projects[back_to], AGENT)
+        m.home(back_to, out_of_station=False)
+        await m.check()
+        await o.take(task_id, author)
+        await _to(o, task_id, "working", AGENT, author)
+        await m.check()
+
+    async def person_back_home() -> None:
+        """After a resolution, a task left in the project with no station
+        is moved back by a person (``PHOME F t``) and set to work."""
+        if m.where == "plain":
+            back_to = rng.choice(["hi", "lo"])
+            await _rehome(o, task_id, projects[back_to])
+            m.home(back_to, out_of_station=False)
+            await _to(o, task_id, "working")
+            await m.check()
+
+    for i in range(rng.randint(3, 8)):
         # Only the steps the task admits: no agent moves a task that waits,
-        # and there is nothing to resolve on one that does not.
-        op = rng.choice(["person", "threshold", "resolve" if waits else "agent"])
-        if op == "agent":
-            await _agents_round(o, task_id, author, checker)
+        # there is nothing to resolve on one that does not, and a task left
+        # waiting where there is no station has nothing to send back. The
+        # first is a rehome out of the station with nothing counted, where
+        # the threshold left (n) and the one arrived at (1) disagree: the
+        # seeds alone do not always reach such a step.
+        if i == 0:
+            op = "out"
+        elif m.wt:
+            op = rng.choice(["threshold", "resolve"] + (["person"] if m.where != "plain" else []))
+        else:
+            op = rng.choice(["person", "threshold", "agent", "out"])
+        if op in ("agent", "out"):
+            await o.take(task_id, author)
+            await (agent_back if op == "agent" else agent_out)()
         elif op == "person":
-            await o.move(PERSON, task_id, "checking")
-            await o.move(PERSON, task_id, "working")
+            await _to(o, task_id, "checking")
+            await _to(o, task_id, "working")
+            m.back()
         elif op == "threshold":
-            await _threshold(o, rng.randint(1, n))
+            x, failures = rng.choice(["hi", "lo"]), rng.randint(1, n)
+            await _set_threshold(o, projects[x], failures)
+            th[x] = failures
         else:
             await _resolve(o, task_id)
-    await _threshold(o, n)
+            m.resolve()
+            await m.check()
+            await person_back_home()
+        await m.check()
+    await _set_threshold(o, projects["hi"], n)
+    th["hi"] = n
 
-    if await _open(o, task_id) is not None:
+    if m.wt:
         with pytest.raises(ConflictError) as refused:
             await o.take(task_id, author)
         assert refused.value.code is MessageCode.TASK_ESCALATED
         await _resolve(o, task_id)
-    start = await _state(o, task_id)
-    assert await _open(o, task_id) is None
-    sent_back = 0
-    # n + 1 rounds at most: one more than the bound lets a late threshold show.
-    for _ in range(n + 1):
+        m.resolve()
+        await person_back_home()
+    if m.where != "hi":
+        await _rehome(o, task_id, projects["hi"])
+        m.home("hi", out_of_station=False)
+    await m.check()
+    start = m.ct
+    assert not m.wt
+    run: list[str] = []
+    # n + 1 send-backs at most: one more than the bound lets a late threshold
+    # show. The run starts with a rehome out of the station.
+    for i in range(n + 1):
         try:
             await o.take(task_id, author)
         except ConflictError as exc:
             assert exc.code is MessageCode.TASK_ESCALATED
             break
-        await o.move(AGENT, task_id, "checking", author)
-        await o.take(task_id, checker)
-        try:
-            await o.move(AGENT, task_id, "working", checker, report=SENT_BACK)
-        except DomainError as exc:
-            assert exc.params == {"reason": "proposal_missing"}
-            await o.move(AGENT, task_id, "working", checker, report=_back("split it"))
-        sent_back += 1
-    assert sent_back + start.failures <= n, (sent_back, start.failures, n)
-    assert await _open(o, task_id) is not None, "the agents' run ended without the task waiting"
+        op = "out" if i == 0 else rng.choice(["back", "out"])
+        await (agent_out if op == "out" else agent_back)()
+        run.append(op)
+    assert "out" in run
+    assert len(run) + start <= n, (run, start, n)
+    assert m.wt and await _open(o, task_id) is not None, (
+        "the agents' run ended without the task waiting"
+    )
+    assert m.disagreeing_homes, "no rehome where the threshold left and the one arrived at differ"
+
+
+@pytest.mark.parametrize(("left", "counted", "arrived"), [(2, 1, 4), (4, 1, 2), (4, 3, 2)])
+async def test_an_agent_rehome_out_of_a_station_is_a_send_back_against_the_threshold_it_leaves(
+    _embedder: None, left: int, counted: int, arrived: int
+) -> None:
+    """Escalate.sym, ``ESC_STEP_KEEPS`` and ``MSTEP_BOUND`` for the agent's
+    step ``MHOME T t`` (``BK = 1``): an agent moves the task, in a checking
+    station and with ``counted`` send-backs, to a project whose workflow has
+    no station and another threshold. The work left the station unclosed,
+    which is a send-back measured against the threshold ``left`` of the
+    workflow it leaves (``TH a <= SUC (CT a)``): when that is reached the
+    task waits, its count started again, otherwise it counts one more; in
+    both cases it comes under the threshold ``arrived``, and ``ESC_INV``
+    holds. In the first two cases the two thresholds give different
+    answers; the third is the control where both escalate.
+
+    Observed failing on 2026-12-12: the first two cases with ``after_check``
+    reading the threshold of the workflow arrived in (mutant R3-ESC-WF), all
+    three with ``failures_since_last`` leaving out the cause ``realigned``
+    (mutant R3-ESC-REALIGNED), both found by the third verification of task
+    afe570cd."""
+    o = await _org()
+    source = await _project_on(o, left, stations=True)
+    target = await _project_on(o, arrived, stations=False)
+    task_id = await o.task()
+    await _rehome(o, task_id, source)
+    await _to(o, task_id, "working")
+    for _ in range(counted):
+        await _to(o, task_id, "checking")
+        await _to(o, task_id, "working")
+    await _to(o, task_id, "checking")
+    before = await _state(o, task_id)
+    assert (before.failures, before.threshold, await _open(o, task_id)) == (counted, left, None)
+
+    await _rehome(o, task_id, target, AGENT)
+    after = await _state(o, task_id)
+    waits = await _open(o, task_id) is not None
+    expected = (0, arrived, True) if left <= counted + 1 else (counted + 1, arrived, False)
+    assert (after.failures, after.threshold, waits) == expected
+    assert await _state_name(o, task_id) == "queued"
+    await _inv(o, task_id, max(left, arrived))
 
 
 async def _spent_and_granted(o: _Org, task_id: uuid.UUID) -> tuple[int, int]:
