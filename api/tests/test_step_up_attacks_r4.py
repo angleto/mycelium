@@ -142,11 +142,6 @@ async def _close_path(p: _P, tid: str, token: str) -> tuple[list[str], str]:
     raise AssertionError((states, edges))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="F1 of the fourth verification waits for Angelo's decision on task 6568cd4d "
-    "(comment 2a1948cc); not to be changed until it is written on the task",
-)
 async def test_a_model_on_the_terminal_does_not_close_unchecked_work() -> None:
     """Acceptance of 6568cd4d: from the mediated terminal a close goes
     through the agent-verification rule (b871a510), and a person's own

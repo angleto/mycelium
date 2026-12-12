@@ -399,6 +399,9 @@ SERVICE_GUARDS: dict[str, str] = {
         "core/tests/test_step_up_service_guards.py::test_decide_and_revoke_at_the_service"
     ),
     "services/tasks.py:set_verifier": "test_step_up_services.py::test_set_verifier",
+    "services/task_leases.py:assert_may_close": (
+        "core/tests/test_step_up_service_guards.py::test_a_close_no_agent_checked_at_the_service"
+    ),
     "services/time_tracking.py:_person_only": "test_step_up_services.py::test_time_entry",
     "services/workflow.py:_require_not_a_model": (
         "core/tests/test_step_up_service_guards.py::test_workflow_edit_at_the_service"
@@ -422,6 +425,15 @@ def _guards() -> set[str]:
     found: set[str] = set()
     for path in _CORE.rglob("*.py"):
         tree = ast.parse(path.read_text())
+        # Whatever name the file imports the step-up service under: an alias
+        # hid a guard from this map once (task 6568cd4d, round 6).
+        aliases = {"step_up"} | {
+            alias.asname or alias.name
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom) and node.module == "mycelium_core.services"
+            for alias in node.names
+            if alias.name == "step_up"
+        }
         for fn in ast.walk(tree):
             if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
                 continue
@@ -432,7 +444,7 @@ def _guards() -> set[str]:
                     name = node.func.attr
                     owner = node.func.value
                     if name == "require_person_act" or (
-                        name == "require" and isinstance(owner, ast.Name) and owner.id == "step_up"
+                        name == "require" and isinstance(owner, ast.Name) and owner.id in aliases
                     ):
                         found.add(f"{path.relative_to(_CORE)}:{fn.name}")
     return found

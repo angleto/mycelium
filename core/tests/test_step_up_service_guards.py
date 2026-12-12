@@ -132,3 +132,118 @@ async def test_workflow_edit_at_the_service() -> None:
         ),
     )
     assert made.id is not None
+
+
+async def _to_the_edge_of_closing(org: uuid.UUID, user: uuid.UUID, tid: uuid.UUID) -> uuid.UUID:
+    """Walk the task, as the person, to a state one step from one that
+    closes the work, by the workflow's own transitions (no state is named),
+    and return that closing state. The steps before it close nothing and
+    need no approval."""
+    from sqlalchemy import select
+
+    from mycelium_core.models.task import Task
+    from mycelium_core.models.workflow import WorkflowState, WorkflowTransition
+
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
+        task = (await s.execute(select(Task).where(Task.id == tid))).scalar_one()
+        start = task.state_id
+        wf_id = (
+            await s.execute(select(WorkflowState.workflow_id).where(WorkflowState.id == start))
+        ).scalar_one()
+        closing = set(
+            (
+                await s.execute(
+                    select(WorkflowState.id).where(
+                        WorkflowState.workflow_id == wf_id, WorkflowState.closes_work
+                    )
+                )
+            ).scalars()
+        )
+        edges = (
+            await s.execute(
+                select(WorkflowTransition.from_state_id, WorkflowTransition.to_state_id).where(
+                    WorkflowTransition.workflow_id == wf_id
+                )
+            )
+        ).all()
+    path: dict[uuid.UUID, list[uuid.UUID]] = {start: []}
+    queue = [start]
+    found: tuple[list[uuid.UUID], uuid.UUID] | None = None
+    while queue and found is None:
+        at = queue.pop(0)
+        for a, b in edges:
+            if a != at:
+                continue
+            if b in closing:
+                found = (path[at], b)
+                break
+            if b not in path:
+                path[b] = [*path[at], b]
+                queue.append(b)
+    assert found is not None, "the default workflow has no path to a closing state"
+    steps, close_into = found
+    for step in steps:
+        async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
+            version = (await s.execute(select(Task.version).where(Task.id == tid))).scalar_one()
+            await tasks.set_state(
+                s, org_id=org, actor_id=user, task_id=tid, expected_version=version, state_id=step
+            )
+    return close_into
+
+
+async def _version(org: uuid.UUID, user: uuid.UUID, tid: uuid.UUID) -> int:
+    from sqlalchemy import select
+
+    from mycelium_core.models.task import Task
+
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
+        return (await s.execute(select(Task.version).where(Task.id == tid))).scalar_one()
+
+
+async def test_a_close_no_agent_checked_at_the_service() -> None:
+    """F1 of the fourth verification of task 6568cd4d: a person's close of
+    work that names no person as its verifier skips the agent's check, and
+    is the person's decision; their session alone does not make it."""
+    org, user = await _person()
+    tid = await _task(org, user)
+    close_into = await _to_the_edge_of_closing(org, user, tid)
+    version = await _version(org, user, tid)
+    await _held_then_done(
+        org,
+        user,
+        lambda s: tasks.set_state(
+            s,
+            org_id=org,
+            actor_id=user,
+            task_id=tid,
+            expected_version=version,
+            state_id=close_into,
+        ),
+    )
+
+
+async def test_a_person_who_checks_the_work_closes_it_with_their_session() -> None:
+    """The other side of the same guard: a person who named themselves the
+    task's verifier asked to do the check, and closes with their session,
+    as before."""
+    from mycelium_core.services import identities
+
+    org, user = await _person()
+    tid = await _task(org, user)
+    close_into = await _to_the_edge_of_closing(org, user, tid)
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
+        me = (await identities.ensure_for_user(s, org_id=org, user_id=user)).id
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
+        await tasks.set_verifier(
+            s,
+            org_id=org,
+            actor_id=user,
+            task_id=tid,
+            expected_version=await _version(org, user, tid),
+            verifier_id=me,
+        )
+    version = await _version(org, user, tid)
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
+        await tasks.set_state(
+            s, org_id=org, actor_id=user, task_id=tid, expected_version=version, state_id=close_into
+        )

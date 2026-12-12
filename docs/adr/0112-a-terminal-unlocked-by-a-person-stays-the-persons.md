@@ -95,8 +95,18 @@ listing it:
   sessions seen; editing or resolving an instruction a person gave an
   assistant; writing a protected note or one of its parts; editing a
   workflow. A model is refused each, as before; a person does each only in
-  an approved request. A test finds every caller of the function in the
-  code and requires each to name the test that attacks it over REST.
+  an approved request. A test finds every caller of the function, and of
+  the step-up's own check, in the code and requires each to name the test
+  that attacks it, at the service where the route gate would hide it.
+- **A close that skips the agent's check.** A model closes work only as
+  its checker (ADR-0072, amended by ADR-0102). A person's close is the
+  other way in, the person's decision, and it skips that check. When the
+  task names no person as its verifier, that decision is reserved: with
+  the terminal's session alone a model on the person's machine closed its
+  own work unchecked (fourth verification of task 6568cd4d). A person who
+  named themselves the verifier asked to do the check, and closes with
+  their session as before. The system closes on the rules a person set,
+  and is not asked.
 
 The timer is no longer reserved. Starting, stopping, pausing and resuming
 are an agent's too, on its own worker's timer (ADR-0083): for an agent,
