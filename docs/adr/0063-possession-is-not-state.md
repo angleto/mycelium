@@ -60,9 +60,12 @@ code:
   IS NULL`: at most one live possession per task, decided by the datastore.
   Expiry is not in the predicate, because an index cannot read the clock; the
   service compares the deadline and a worker sweep reclaims.
-- `SELECT ... FOR UPDATE OF tasks SKIP LOCKED` on the task row, taken by both
-  entry points before either touches the lease table, so acquiring by id and
-  pulling from a queue serialise against each other on one lock.
+- `SELECT ... FOR UPDATE OF tasks` on the task row, taken by both entry points
+  before either touches the lease table, so acquiring by id and pulling from a
+  queue serialise against each other on one lock. Acquiring by id waits for
+  the lock; pulling takes it with `SKIP LOCKED` and passes over a task it
+  cannot lock at once (corrected 2026-12-12: this said both took it with
+  `SKIP LOCKED`).
 
 **A lease is held for the duration of one workflow state.** Moving the task to
 a different state releases it in the same transaction — `handoff` to a

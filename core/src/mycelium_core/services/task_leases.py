@@ -12,11 +12,12 @@ check in this file.**
 1. ``uq_task_leases_live``, a partial unique index on ``task_id WHERE
    released_at IS NULL``: at most one live lease per task, decided by the
    datastore.
-2. ``SELECT ... FOR UPDATE OF tasks SKIP LOCKED`` on the task row, taken
-   by BOTH entry points (:func:`acquire` by id and :func:`pull` from a
-   queue) before either touches the lease table. That is what makes the
-   two paths serialise against each other on one lock rather than
-   against the index from two directions.
+2. ``SELECT ... FOR UPDATE OF tasks`` on the task row, taken by BOTH
+   entry points before either touches the lease table: :func:`acquire` by
+   id waits for it (:func:`_lock_task`), :func:`pull` from a queue takes
+   it with ``SKIP LOCKED`` and passes over a task it cannot lock at once.
+   The ``FOR UPDATE`` is what makes the two paths serialise against each
+   other on one lock rather than against the index from two directions.
 
 The second is load-bearing and was not obvious. Without it, ``pull``
 picking a task whose expired-but-unreleased lease row still occupies the
