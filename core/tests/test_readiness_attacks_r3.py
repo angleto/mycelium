@@ -20,7 +20,11 @@ from __future__ import annotations
 import datetime as dt
 
 from sqlalchemy import update
-from test_readiness import _embedder, _pair, _workspace  # noqa: F401 -- fixture reused
+from test_readiness import (  # type: ignore[import-not-found]  # noqa: F401 -- fixture reused
+    _embedder,
+    _pair,
+    _workspace,
+)
 
 from mycelium_core.db import tenant_session
 from mycelium_core.models.dependency import DependencyType
