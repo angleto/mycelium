@@ -68,7 +68,13 @@ The mark carries the reason, the agent's proposal, what the server measured
   that `pull` handed out a task `acquire` refused, and that a pull asking
   for a day was granted a day over a budget of minutes; the fourth, that
   `renew` extended a waiting task that `acquire` refused to extend.
-  `theory/Escalate.sym` proves the overrun zero (`NO_OVERRUN`). A person is
+  The seconds are summed to the microsecond and the sum rounded up to the
+  whole second, once per count (`escalations.spent`,
+  `renewal_over_budget`): rounded down, as they were until the second
+  verification of task df71c84f, a take after 50.5 seconds spent of 120 was
+  granted 70, and a renewal counted 300 + 160 of 300.5 + 160.5 against 460.
+  `theory/Escalate.sym` proves the overrun zero (`NO_OVERRUN`), and
+  `theory/Lease.sym` proves it of the lease rows. A person is
   not bound by the budget, which bounds the agents.
 - `scope`: `tasks.escalate`, the agent's own call with reason `scope` (cut,
   split or drop) or `spec`. It ends the caller's possession.
@@ -314,6 +320,10 @@ many send-backs as that leaves before an escalation stops it.
 - The overrun is zero against the budget a take or a renewal was granted
   under: a person lowering the budget does not shorten a possession already
   granted; its next renewal is refused.
+- The spend rounded up refuses a model's take, and escalates, up to a
+  second before the budget is spent to the microsecond, and grants up to a
+  second less than it leaves. A renewal is not affected: the budget is
+  whole seconds, so the rounded sum is within it exactly when the sum is.
 - A take refused for a spent budget rolls back the escalation with it,
   like any refusal; the sweep, ending the possession that spent it, writes
   it. A possession the sweep ends is counted to the sweep, not to its

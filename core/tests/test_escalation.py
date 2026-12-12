@@ -651,7 +651,10 @@ async def test_the_sweep_counts_a_possession_nobody_renewed(_embedder: None) -> 
     await _budget_seconds(o, task_id, 10**7)
     w = await o.worker("gone")
     await o.take(task_id, w)
-    await _budget_seconds(o, task_id, 1)
+    # A minute, not a second: the spend is rounded up to the whole second,
+    # so the milliseconds since the take already count as one, and a budget
+    # of 1 escalated when it was set (third round of task df71c84f).
+    await _budget_seconds(o, task_id, 60)
     from test_task_close_check import as_owner  # type: ignore[import-not-found]
 
     # An hour held, planted: the application never moves a lease's start.

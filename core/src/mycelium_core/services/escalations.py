@@ -35,6 +35,7 @@ task f17b0650).
 from __future__ import annotations
 
 import datetime as dt
+import math
 import uuid
 from dataclasses import dataclass
 from decimal import Decimal
@@ -352,30 +353,47 @@ def visible_detail(detail: dict[str, Any], grant: EconomicGrant | None) -> dict[
     return {**detail, "over": over}
 
 
+def _held_seconds() -> Any:
+    """The seconds the selected possessions held, to the microsecond: each
+    from its take to its end, one still held up to now."""
+    return func.coalesce(
+        func.sum(
+            func.extract(
+                "epoch",
+                func.coalesce(TaskLease.released_at, func.now()) - TaskLease.acquired_at,
+            )
+        ),
+        0,
+    )
+
+
+def _whole_seconds_up(seconds: Decimal | float | int) -> int:
+    """A spend in seconds as the whole seconds the budget is counted in,
+    rounded up. Rounding down, which ``int()`` did, let a model hold the
+    task past its budget: 50.5 s spent of 120 was counted 50 and the take
+    granted 70, and the rows held 120.5 (second verification of task
+    df71c84f, which theory/Lease.sym's exact bound made visible). Up, the
+    count is never below what was held, so a grant from it never passes
+    the budget, and a refusal comes at most a second early."""
+    return math.ceil(Decimal(seconds))
+
+
 async def spent(session: AsyncSession, *, task_id: uuid.UUID) -> Spend:
     """What the task's possessions cost: the tokens and credits their
     holders reported, and the seconds the server measured, a possession
     still held counted up to now (second verification of task f17b0650: a
-    holder that renewed forever never ended one, and was never counted)."""
+    holder that renewed forever never ended one, and was never counted),
+    the sum rounded up to the whole second (:func:`_whole_seconds_up`)."""
     tokens, credits, seconds = (
         await session.execute(
             select(
                 func.coalesce(func.sum(TaskLease.cost_tokens), 0),
                 func.coalesce(func.sum(TaskLease.cost_credits), 0),
-                func.coalesce(
-                    func.sum(
-                        func.extract(
-                            "epoch",
-                            func.coalesce(TaskLease.released_at, func.now())
-                            - TaskLease.acquired_at,
-                        )
-                    ),
-                    0,
-                ),
+                _held_seconds(),
             ).where(TaskLease.task_id == task_id)
         )
     ).one()
-    return Spend(tokens=int(tokens), credits=Decimal(credits), seconds=int(seconds))
+    return Spend(tokens=int(tokens), credits=Decimal(credits), seconds=_whole_seconds_up(seconds))
 
 
 async def renewal_over_budget(
@@ -385,7 +403,13 @@ async def renewal_over_budget(
     budget in seconds: the seconds of its other possessions and this one's
     from its take to the new deadline. What a renewal, or a holder taking
     again what it holds, is refused on (``task_leases.renew``,
-    ``task_leases.acquire``). The detail of the escalation, or None."""
+    ``task_leases.acquire``). The detail of the escalation, or None.
+
+    The two terms are added to the microsecond and the sum rounded up once:
+    rounding each down let 300.5 + 160.5 pass as 460 against a budget of
+    460 (second verification of task df71c84f). The budget is whole
+    seconds, so the rounded sum is within it exactly when the held time
+    is."""
     budget = (
         await session.execute(select(Task.budget_seconds).where(Task.id == lease.task_id))
     ).scalar_one()
@@ -393,21 +417,17 @@ async def renewal_over_budget(
         return None
     others = (
         await session.execute(
-            select(
-                func.coalesce(
-                    func.sum(
-                        func.extract(
-                            "epoch",
-                            func.coalesce(TaskLease.released_at, func.now())
-                            - TaskLease.acquired_at,
-                        )
-                    ),
-                    0,
-                )
-            ).where(TaskLease.task_id == lease.task_id, TaskLease.id != lease.id)
+            select(_held_seconds()).where(
+                TaskLease.task_id == lease.task_id, TaskLease.id != lease.id
+            )
         )
     ).scalar_one()
-    would = int(others) + int((until - lease.acquired_at).total_seconds())
+    this = until - lease.acquired_at
+    would = _whole_seconds_up(
+        Decimal(others)
+        + Decimal(this.days * 86400 + this.seconds)
+        + Decimal(this.microseconds) / 1_000_000
+    )
     if would <= budget:
         return None
     return {"over": {"seconds": {"would_hold": would, "budget": budget}}}

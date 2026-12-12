@@ -484,7 +484,7 @@ when it does not:
 |---|---|---|---|
 | acquire a new possession, after ending the row it found (expired, the caller's own with no worker, or preempted by the owner), under the task's row lock, fence one past the highest ever issued, the time granted clamped by the budget (`LTAKE`) | `services/task_leases.py`, `acquire`, `_lock_task`, `_reclaim_expired`, `_next_fence`, `_admit`, `_insert_lease` | kept (`LSTEP_KEEPS`) | `test_lease_theory.py::test_any_sequence_of_lease_operations_keeps_one_unreleased_row`, `test_lease_theory.py::test_a_pull_and_an_acquire_of_one_task_at_once_one_holds`, `test_verify_df71c84f_attacks.py::test_two_acquires_of_a_free_task_at_once_one_holds_the_other_is_told`, `test_verify_df71c84f_attacks.py::test_two_takes_over_an_expired_lease_at_once_issue_one_new_fence`, `test_task_lease_interleavings.py::test_a_reclaim_waiting_on_the_holders_reacquire_is_refused`, `test_task_lease_interleavings.py::test_the_holders_reacquire_waiting_on_a_reclaim_is_refused`, `test_task_lease_interleavings.py::test_an_idempotent_acquire_waiting_on_a_state_change_takes_a_new_possession` |
 | pull a task nobody holds, chosen under `FOR UPDATE ... SKIP LOCKED`, ending an expired row first, clamped as acquire is (`LPULL`) | `pull`, `_unheld`, `_take`, `_admit` | kept (`LSTEP_KEEPS`) | `test_lease_theory.py::test_any_sequence_of_lease_operations_keeps_one_unreleased_row`, `test_lease_theory.py::test_two_pulls_at_once_do_not_receive_the_same_task`, `test_lease_theory.py::test_a_pull_and_an_acquire_of_one_task_at_once_one_holds` |
-| renew with a fence, renew or acquire again with none, as the holder of the unreleased row; past the budget a model's possession ends instead (`LRENEW`, `LEXTEND`) | `renew`, `acquire`, `Holder.holds`, `_admit`, `_extend`; `services/escalations.py`, `renewal_over_budget`, `refuse_renewal` | kept (`LSTEP_KEEPS`) | `test_lease_theory.py::test_any_sequence_of_lease_operations_keeps_one_unreleased_row`, `test_lease_theory.py::test_a_models_renewal_records_a_deadline_within_the_budget`, `test_task_lease_races.py::test_a_renewal_after_the_sweep_does_not_extend_a_released_lease`, `test_task_lease_races.py::test_an_idempotent_acquire_after_the_sweep_takes_the_task_again` |
+| renew with a fence, renew or acquire again with none, as the holder of the unreleased row; past the budget a model's possession ends instead (`LRENEW`, `LEXTEND`) | `renew`, `acquire`, `Holder.holds`, `_admit`, `_extend`; `services/escalations.py`, `renewal_over_budget`, `refuse_renewal` | kept (`LSTEP_KEEPS`) | `test_lease_theory.py::test_any_sequence_of_lease_operations_keeps_one_unreleased_row`, `test_lease_theory.py::test_a_models_renewal_records_a_deadline_within_the_budget`, `test_lease_theory.py::test_a_models_acquire_again_records_a_deadline_within_the_budget`, `test_lease_theory.py::test_a_renewal_to_exactly_the_budget_is_within_it_and_a_microsecond_more_is_not`, `test_task_lease_races.py::test_a_renewal_after_the_sweep_does_not_extend_a_released_lease`, `test_task_lease_races.py::test_an_idempotent_acquire_after_the_sweep_takes_the_task_again` |
 | the end of a row: release, a move out of its state, a worker closing, preempt, the sweep, a reclaim (`LEND`) | `_end_leases` and its callers, `release_all_for_worker` for a worker closing | kept (`LSTEP_KEEPS`) | `test_lease_theory.py::test_any_sequence_of_lease_operations_keeps_one_unreleased_row`, `test_task_lease_races.py::test_a_worker_closing_while_another_reclaims_logs_once` |
 | any sequence of them from no lease | | at most one unreleased row (`ONE_LIVE_LEASE`) | `test_lease_theory.py::test_any_sequence_of_lease_operations_keeps_one_unreleased_row`, `test_lease_theory.py::test_a_pull_and_an_acquire_of_one_task_at_once_one_holds`, `test_verify_df71c84f_attacks.py::test_two_acquires_of_a_free_task_at_once_one_holds_the_other_is_told`, `test_verify_df71c84f_attacks.py::test_two_takes_over_an_expired_lease_at_once_issue_one_new_fence` |
 
@@ -578,10 +578,20 @@ that the entry is removed:
 
 What the model leaves out: time is a whole number of seconds and every
 write of a transaction reads one clock, which is what `_now` makes true. The
-code truncates the spend to whole seconds (`int()` in `seconds_left` and
-`renewal_over_budget`), so the recorded deadline can pass the budget by less
-than a second at a take and by less than two at a renewal; the model's
-bound is exact because its times are whole. The budget is what the step
+rows' times are microseconds: the code sums the spend to the microsecond and
+rounds the sum up to the whole second, once per count (`escalations.spent`,
+`renewal_over_budget`). On whole seconds that is the model's `GRANT` and
+`WITHIN`; on fractions it never passes the bound. A take is granted up to a
+second less than the budget leaves, and is refused once less than a second
+is left, where the model would grant the fraction; a renewal is checked
+exactly, because the budget is whole seconds and a sum rounded up is within
+it exactly when the sum is. Truncating instead, as the code did until the
+third round of task df71c84f, passed the bound by less than a second at a
+take and less than two at a renewal:
+`test_verify_df71c84f_r2_attacks.py::test_a_take_after_a_fractional_spend_stays_within_the_budget`
+and
+`test_lease_theory.py::test_a_renewal_to_exactly_the_budget_is_within_it_and_a_microsecond_more_is_not`
+go red with it (measured on 2026-12-12). The budget is what the step
 reads; a person changing it between steps is not a step of this model. Who
 may preempt, and the refusals that change nothing, are not modelled,
 because the invariant does not depend on them.

@@ -10,9 +10,9 @@ seconds the take is granted 70 of a 120 budget, and the rows hold 120.5; a
 renewal checked as 300 + 160 against 460 holds 461 and more.
 
 These tests state the theorem's inequality exactly as Lease.sym does. They
-are expected to fail until the code rounds what was spent the way that
-keeps the bound (up, not down), or the model carries the truncation in its
-statement; ``strict`` makes them report when either happens.
+were strict xfail while the code truncated; the third round of the task
+rounds the spend up, once, and the take's test passes. The renewal's is
+kept strict xfail on the refusal its setup now meets (see ``_TRUNCATION``).
 
 Written by the second independent check of task df71c84f.
 """
@@ -42,12 +42,19 @@ from mycelium_core.services import task_leases as leases_svc
 
 __all__ = ["_embedder"]
 
+# The spend is rounded up since the third round of task df71c84f, and the
+# take above passes. The renewal below still fails, by its setup and not by
+# the code: 300.5 + 160.5 is past the budget of 460, so the renewal is
+# refused and its possession ended (RENEW_WITHIN_BUDGET's other branch,
+# LEND), and no lease comes back to assert on. Left for the verification to
+# rewrite or drop: its assertions are the verifier's.
 _TRUNCATION = pytest.mark.xfail(
     strict=True,
     reason=(
-        "Lease.sym's budget bound is exact; the code truncates the spend to whole "
-        "seconds and overshoots by less than 1 s at a take and 2 s at a renewal"
+        "the renewal set up holds 461 s of a 460 s budget and is refused "
+        "(task.lease.budget_spent), as Lease.sym's LRENEW requires"
     ),
+    raises=ConflictError,
 )
 
 
@@ -120,7 +127,6 @@ async def test_a_take_when_the_spend_equals_the_budget_is_refused(_embedder: Non
     assert [r for r in await _rows(o, task_id) if r.released_at is None] == []
 
 
-@_TRUNCATION
 async def test_a_take_after_a_fractional_spend_stays_within_the_budget(_embedder: None) -> None:
     """``TAKE_WITHIN_BUDGET``: EXP + HELD_TO <= bud + HELD_FROM + AC, i.e.
     (expires_at - acquired_at) + spent <= budget. 120 s of budget, 50.5

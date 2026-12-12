@@ -51,6 +51,7 @@ from mycelium_core.errors import ConflictError, DomainError, NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.task_lease import LeaseRelease, TaskLease
 from mycelium_core.services import agent_workers as workers_svc
+from mycelium_core.services import escalations as esc_svc
 from mycelium_core.services import task_leases as leases_svc
 from mycelium_core.services import tasks as tasks_svc
 
@@ -133,19 +134,16 @@ async def _second_while_first_open(
     return a, b
 
 
-async def _spent_before(o: _Org, task_id: uuid.UUID, w: uuid.UUID, seconds: int) -> None:
-    """A possession of ``task_id`` by ``w`` that held it ``seconds`` and
-    was given back: the start is planted that far back, the end is the
-    release's."""
+async def _spent_before(o: _Org, task_id: uuid.UUID, w: uuid.UUID, seconds: float) -> None:
+    """A possession of ``task_id`` by ``w`` that held it exactly ``seconds``
+    and was given back: the end is the release's, the start is planted that
+    far before it. Planted before the release, the start was ``seconds``
+    before the planting's clock, and the milliseconds to the release were
+    spent as well, which the spend rounded up counts as one more second."""
     async with o.session(AGENT) as s:  # type: ignore[attr-defined]
         lease = await leases_svc.acquire(
             s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=w
         )
-    as_owner(
-        TaskLease.__table__.update()
-        .where(TaskLease.id == lease.id)
-        .values(acquired_at=sa.func.now() - dt.timedelta(seconds=seconds))
-    )
     async with o.session(AGENT) as s:  # type: ignore[attr-defined]
         await leases_svc.release(
             s,
@@ -155,6 +153,11 @@ async def _spent_before(o: _Org, task_id: uuid.UUID, w: uuid.UUID, seconds: int)
             reason=LeaseRelease.explicit,
             worker_id=w,
         )
+    as_owner(
+        TaskLease.__table__.update()
+        .where(TaskLease.id == lease.id)
+        .values(acquired_at=TaskLease.__table__.c.released_at - dt.timedelta(seconds=seconds))
+    )
 
 
 @pytest.mark.parametrize("seed", [1, 2, 3])
@@ -713,3 +716,42 @@ async def test_a_models_acquire_again_records_a_deadline_within_the_budget(
         await acquire()
     assert refused.value.code == MessageCode.LEASE_BUDGET_SPENT
     assert [r for r in await _rows(o, task_id) if r.released_at is None] == []
+
+
+async def test_a_renewal_to_exactly_the_budget_is_within_it_and_a_microsecond_more_is_not(
+    _embedder: None,
+) -> None:
+    """Lease.sym, ``WITHIN`` of ``LRENEW`` and ``LEXTEND``, at its boundary:
+    the other rows' spend plus the new deadline less the row's start equal
+    to the budget extends (``RENEW_WITHIN_ENABLED``), one microsecond more
+    ends the possession. The sum is the rows' to the microsecond, rounded up
+    once: 300.5 spent before and a deadline 159.6 seconds past the start
+    hold 460.1, over a budget of 460.
+
+    ``renewal_over_budget`` is asked with the deadline directly, because a
+    renewal's deadline is counted from the database's clock at the renewal,
+    which a test cannot fix to the microsecond; ``renew`` and ``acquire``
+    take their deadline from it (``_admit``), as the tests above show.
+    Observed failing on 2026-12-12 with ``would <= budget`` turned into
+    ``<`` (the equality refused), and with the two terms truncated to whole
+    seconds as before this round (300 + 159 = 459 extended past the budget;
+    second verification of task df71c84f)."""
+    o = await _org()
+    task_id = await o.task()
+    await o.move(PERSON, task_id, "working")
+    await _budget_seconds(o, task_id, 460)
+    w = await o.worker("holder")
+    await _spent_before(o, task_id, w, 300.5)
+    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        lease = await leases_svc.acquire(
+            s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=w, ttl_seconds=60
+        )
+
+    async def over(held: dt.timedelta) -> dict[str, Any] | None:
+        async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+            return await esc_svc.renewal_over_budget(s, lease=lease, until=lease.acquired_at + held)
+
+    assert await over(dt.timedelta(seconds=159.5)) is None
+    exceeded = await over(dt.timedelta(seconds=159.5, microseconds=1))
+    assert exceeded == {"over": {"seconds": {"would_hold": 461, "budget": 460}}}
+    assert await over(dt.timedelta(seconds=159.6)) is not None
