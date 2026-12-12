@@ -249,8 +249,9 @@ async def test_an_editor_that_does_not_know_the_flag_keeps_it(_embedder: None) -
 async def test_a_pull_from_ready_skips_a_task_a_dependency_holds_back(_embedder: None) -> None:
     """PULL_RESPECTS_READY: pulling from any state that awaits a start, not
     only the initial one, hands out only a task no dependency holds back.
-    Keyed on ``is_initial``, as before migration 0088, the pull from
-    ``ready`` handed out the held-back task."""
+    PULL_ON_INITIAL_BREAKS: keyed on ``is_initial``, as before migration
+    0088, the pull from ``ready`` handed out the held-back task, and this
+    test fails (the perturbation of task 47f6a1d0)."""
     ws = await _ws()
     pred = await ws.task()
     held = await ws.task("ready")
@@ -353,6 +354,9 @@ async def test_start_guard_agrees_with_readiness(_embedder: None) -> None:
     trigger refuses a model's start exactly when the service says the
     successor is held back."""
     ws = await _ws()
+    # A model writes on a task as a working session of its own (migration
+    # 0079): the raw UPDATE names one, so what refuses it is the start guard.
+    worker = await ws.worker()
     for kind in DependencyType:
         for pred_state in ("queued", "ready", "working", "checking", "closed", "dropped"):
             pred = await ws.task()
@@ -371,7 +375,7 @@ async def test_start_guard_agrees_with_readiness(_embedder: None) -> None:
                 expected = bool(await readiness.holding_back(s, task_id=succ))
             refused = False
             try:
-                async with ws.session(AGENT) as s:  # type: ignore[attr-defined]
+                async with ws.session({**AGENT, "worker_id": str(worker)}) as s:  # type: ignore[attr-defined]
                     await s.execute(
                         update(Task).where(Task.id == succ).values(state_id=ws.states["working"])
                     )

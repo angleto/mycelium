@@ -48,7 +48,11 @@ async def test_an_ss_predecessor_in_a_state_both_initial_and_terminal_holds_noth
                 org_id=org,
                 actor_id=user,
                 name=f"wf-{uuid.uuid4().hex[:8]}",
-                states=[wf_svc.StateSpec(name="noted", ord=0, is_initial=True, is_terminal=True)],
+                states=[
+                    wf_svc.StateSpec(
+                        name="noted", ord=0, is_initial=True, is_terminal=True, closes_work=False
+                    )
+                ],
                 transitions=[],
             )
         ).id

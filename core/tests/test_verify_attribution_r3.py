@@ -488,7 +488,17 @@ async def test_0084_steps_down_to_0083_and_back_over_moves_on_record() -> None:
     )
     await asyncio.to_thread(_alembic, "downgrade", "0083")
     try:
-        await _agent_move(org, user, token_id, worker, t_down, target)
+        # The service's move at 0083, by hand: the code at head reads columns
+        # later migrations added (workflow_states.awaits_start, 0088), so it
+        # does not run on the 0083 schema. What the service sets is
+        # app.move_task and not app.move_worker, which is what this writes.
+        async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
+            await s.execute(
+                text("SELECT set_config('app.move_task', :t, true)"), {"t": str(t_down)}
+            )
+            await s.execute(
+                text("UPDATE tasks SET state_id = :s WHERE id = :t"), {"s": target, "t": t_down}
+            )
         async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
             await s.execute(
                 text(

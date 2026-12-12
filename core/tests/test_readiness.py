@@ -184,7 +184,13 @@ async def _born_finished(s: AsyncSession, org: uuid.UUID, user: uuid.UUID) -> uu
             actor_id=user,
             name=f"born-finished-{uuid.uuid4().hex[:8]}",
             states=[
-                wf_svc.StateSpec(name="noted", ord=0, is_initial=True, is_terminal=True),
+                # Terminal without closing work: an initial state awaits a
+                # start, and one that awaits a start never closes work
+                # (docs/adr/0113). Finished is terminal, which is what
+                # Ready.sym's ``tm`` reads.
+                wf_svc.StateSpec(
+                    name="noted", ord=0, is_initial=True, is_terminal=True, closes_work=False
+                ),
                 wf_svc.StateSpec(name="doing", ord=1),
                 wf_svc.StateSpec(name="filed", ord=2, is_terminal=True),
             ],
