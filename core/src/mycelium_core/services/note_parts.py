@@ -319,9 +319,8 @@ async def _assert_part_writable(
     if protected:
         from mycelium_core.services import caller
 
-        await caller.require_person_act(
-            session, DomainError(MessageCode.NOTE_PROTECTED_AGENT_WRITE), system_passes=True
-        )
+        if (await caller.current(session)).is_model:
+            raise DomainError(MessageCode.NOTE_PROTECTED_AGENT_WRITE)
 
 
 async def _actor_identity_id(

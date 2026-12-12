@@ -14,8 +14,7 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import AsyncClient
-from tests_helpers import StepUpTransport
+from httpx import ASGITransport, AsyncClient
 
 from mycelium_api.main import app
 
@@ -25,7 +24,7 @@ def _email() -> str:
 
 
 async def test_time_edit_reassign_interval_context_and_report() -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = (
             await c.post(
@@ -220,7 +219,7 @@ async def test_time_edit_memo_set_and_clear() -> None:
     """PATCH persists the entry memo and bumps the version; memo=null
     clears it. Guards the exclude_unset contract the SPA relies on: the
     memo key must be sent explicitly for an edit/clear to take effect."""
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = (
             await c.post(
@@ -265,7 +264,7 @@ async def test_delete_time_entry_stopped_running_and_isolation() -> None:
     """DELETE /time/entries/{id} (member-level): a stopped entry is
     removed (-> 404 on a later GET); deleting a STILL-RUNNING entry
     cancels it (it is gone); a foreign entry id is 404 (cross-org)."""
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = (
             await c.post(

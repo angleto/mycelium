@@ -4,7 +4,6 @@ import { api, errMessage } from '../api/client'
 import { BuildInfo } from '../components/BuildInfo'
 import { AvatarSettings } from '../components/AvatarSettings'
 import { DayStartSettings } from '../components/DayStartSettings'
-import { PasskeySettings } from '../components/PasskeySettings'
 import { PomodoroSettings } from '../components/PomodoroSettings'
 import { TelegramLink } from '../components/TelegramLink'
 import { TimezoneSettings } from '../components/TimezoneSettings'
@@ -157,7 +156,6 @@ export function SettingsAccountRoute() {
           </form>
         )}
       </section>
-      <PasskeySettings />
       <TelegramLink />
       <TimezoneSettings />
       <DayStartSettings />

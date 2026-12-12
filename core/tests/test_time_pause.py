@@ -15,7 +15,6 @@ import datetime as dt
 import uuid
 
 import pytest
-from tests_helpers import approved_act
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.errors import DomainError
@@ -191,15 +190,14 @@ async def test_update_interval_collapses_pause_structure(monkeypatch) -> None:
 
         start = dt.datetime(2026, 1, 12, 9, 0, tzinfo=dt.UTC)
         end = dt.datetime(2026, 1, 12, 10, 0, tzinfo=dt.UTC)
-        with approved_act():
-            await tt.update_entry(
-                s,
-                org_id=org,
-                actor_id=user,
-                entry_id=e.id,
-                expected_version=paused.version,
-                values={"started_at": start, "ended_at": end},
-            )
+        await tt.update_entry(
+            s,
+            org_id=org,
+            actor_id=user,
+            entry_id=e.id,
+            expected_version=paused.version,
+            values={"started_at": start, "ended_at": end},
+        )
         fixed = await tt.get_entry(s, org_id=org, actor_id=user, entry_id=e.id)
         assert fixed.ended_at == end
         assert fixed.duration_seconds == 3600

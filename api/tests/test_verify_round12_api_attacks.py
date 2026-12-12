@@ -16,8 +16,7 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import AsyncClient
-from tests_helpers import StepUpTransport
+from httpx import ASGITransport, AsyncClient
 
 from mycelium_api.main import app
 
@@ -53,7 +52,7 @@ async def test_the_board_reads_a_handoff_taken_in_a_state_the_workflow_dropped()
     /tasks/leases/last-handoff`` (every handoff of the workspace) and ``GET
     /tasks/{id}/leases?include_released=true`` (the task's history).
     ``LeaseOut.state_id`` is a required uuid."""
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         task = (await c.post("/tasks", headers=h, json={"title": "passed on"})).json()

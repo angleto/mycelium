@@ -317,9 +317,8 @@ async def _require_not_a_model(session: AsyncSession) -> None:
     at it. ``workflows:write`` was retired from the scope catalogue in the
     same change (migration 0029), so no grant promises what this refuses.
     """
-    await caller_svc.require_person_act(
-        session, ForbiddenError(MessageCode.WORKFLOW_PERSON_ONLY), system_passes=True
-    )
+    if (await caller_svc.current(session)).is_model:
+        raise ForbiddenError(MessageCode.WORKFLOW_PERSON_ONLY)
 
 
 def _assert_every_state_finishes(

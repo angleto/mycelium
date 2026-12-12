@@ -17,8 +17,7 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import AsyncClient
-from tests_helpers import StepUpTransport
+from httpx import ASGITransport, AsyncClient
 
 from mycelium_api.main import app
 
@@ -43,7 +42,7 @@ async def _note_with_body(c: AsyncClient, h: dict[str, str]) -> str:
 async def test_the_flat_body_is_there_by_default() -> None:
     """The half that protects the SPA. Dropping the field, or flipping the
     default, would blank the editor on every note."""
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         nid = await _note_with_body(c, h)
@@ -55,7 +54,7 @@ async def test_the_flat_body_is_there_by_default() -> None:
 async def test_a_client_that_reads_parts_can_ask_for_one_copy() -> None:
     """The half that is the point of the item: ``parts`` still complete,
     the derived duplicate gone."""
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         nid = await _note_with_body(c, h)
@@ -69,7 +68,7 @@ async def test_a_client_that_reads_parts_can_ask_for_one_copy() -> None:
 async def test_merge_offers_the_same_choice() -> None:
     """The response most worth trimming: a merge returns a note that just
     grew by the whole of another one."""
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         target = await _note_with_body(c, h)
@@ -88,7 +87,7 @@ async def test_merge_offers_the_same_choice() -> None:
 async def test_the_rest_read_answers_the_outline_on_request() -> None:
     """The route gained the MCP tool's outline when both became one
     operation (ADR-0068); the default answer is unchanged."""
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         nid = await _note_with_body(c, h)

@@ -9,9 +9,8 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import AsyncClient
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
-from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 from mycelium_core.db import tenant_session
@@ -22,7 +21,7 @@ def _email() -> str:
 
 
 async def test_task_work_note_lifecycle() -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = (
             await c.post(

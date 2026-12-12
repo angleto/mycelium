@@ -14,8 +14,7 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import AsyncClient
-from tests_helpers import StepUpTransport
+from httpx import ASGITransport, AsyncClient
 
 from mycelium_api.main import app
 from mycelium_core.db import tenant_session
@@ -60,7 +59,7 @@ async def _mint_attachment_read(
 
 async def test_download_with_capability_token_is_multi_use() -> None:
     body = b"the financing conditions PDF stand-in\n"
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, org, user = await _signup(c)
         tid, aid = await _task_with_file(c, h, body)
@@ -80,7 +79,7 @@ async def test_download_with_capability_token_is_multi_use() -> None:
 
 
 async def test_capability_token_other_parent_is_forbidden() -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, org, user = await _signup(c)
         _, aid = await _task_with_file(c, h, b"x")
@@ -92,7 +91,7 @@ async def test_capability_token_other_parent_is_forbidden() -> None:
 
 
 async def test_capability_token_wrong_action_is_forbidden() -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, org, user = await _signup(c)
         _, aid = await _task_with_file(c, h, b"x")
@@ -117,7 +116,7 @@ async def test_mint_capability_endpoint_then_download() -> None:
     """The CLI's server side: POST /attachments/capability mints a grant +
     lists the parent's files; the returned token downloads them."""
     body = b"financing conditions\n"
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, _, _ = await _signup(c)
         tid, aid = await _task_with_file(c, h, body)
@@ -143,7 +142,7 @@ async def test_mint_capability_endpoint_then_download() -> None:
 
 
 async def test_unknown_capability_token_is_unauthorized() -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, _, _ = await _signup(c)
         _, aid = await _task_with_file(c, h, b"x")

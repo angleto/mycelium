@@ -335,7 +335,8 @@ async def _person_only(session: AsyncSession) -> None:
     is recorded as the writer (``_writer``, docs/adr/0089). Pausing and
     resuming are not here: a model pauses its own worker's timer
     (:func:`pause_timer`)."""
-    await caller_svc.require_person_act(session, ForbiddenError(MessageCode.AGENT_PERSON_ONLY))
+    if not (await caller_svc.current(session)).is_person:
+        raise ForbiddenError(MessageCode.AGENT_PERSON_ONLY)
 
 
 async def _writer(

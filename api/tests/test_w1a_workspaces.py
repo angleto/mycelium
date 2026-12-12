@@ -7,8 +7,7 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import AsyncClient
-from tests_helpers import StepUpTransport
+from httpx import ASGITransport, AsyncClient
 
 from mycelium_api.main import app
 
@@ -22,7 +21,7 @@ def _bearer(token: str) -> dict[str, str]:
 
 
 async def test_personal_signup_and_in_app_workspace_switch() -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         # Personal-first: no workspace name at signup.
         a = (

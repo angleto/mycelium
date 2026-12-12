@@ -37,9 +37,8 @@ from decimal import Decimal
 from typing import Any
 from urllib.parse import urlparse
 
-from httpx import AsyncClient
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
-from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 from mycelium_core.db import tenant_session
@@ -69,7 +68,7 @@ def _email() -> str:
 
 
 def _client() -> AsyncClient:
-    return AsyncClient(transport=StepUpTransport(app), base_url="http://t")
+    return AsyncClient(transport=ASGITransport(app=app), base_url="http://t")
 
 
 async def _signup(c: AsyncClient) -> tuple[dict[str, str], dict[str, str], uuid.UUID]:

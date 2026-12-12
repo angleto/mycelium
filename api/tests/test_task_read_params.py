@@ -20,8 +20,7 @@ from __future__ import annotations
 import typing
 import uuid
 
-from httpx import AsyncClient
-from tests_helpers import StepUpTransport
+from httpx import ASGITransport, AsyncClient
 
 from mycelium_api.main import app
 from mycelium_api.schemas import TaskOrderBy
@@ -60,7 +59,7 @@ async def _task(c: AsyncClient, h: dict[str, str], title: str, **extra: object) 
 
 
 async def test_ids_returns_exactly_those_rows() -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _owner(c)
         a = await _task(c, h, "alpha")
@@ -76,7 +75,7 @@ async def test_ids_ignores_an_id_from_another_workspace() -> None:
     """Not a filter question, a tenancy one: an id is only unique inside
     a workspace, and a client that pastes one from elsewhere must get
     nothing rather than a leak."""
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         mine = await _owner(c)
         theirs = await _owner(c)
@@ -88,7 +87,7 @@ async def test_ids_ignores_an_id_from_another_workspace() -> None:
 
 
 async def test_limit_and_order_return_the_top_of_the_list_not_a_slice_of_everything() -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _owner(c)
         # priority is importance x urgency and 1 is the MOST pressing
@@ -114,7 +113,7 @@ async def test_limit_and_order_return_the_top_of_the_list_not_a_slice_of_everyth
 
 
 async def test_an_unknown_sort_key_is_refused_rather_than_ignored() -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _owner(c)
         res = await c.get("/tasks", headers=h, params={"order_by": "titel"})
@@ -122,7 +121,7 @@ async def test_an_unknown_sort_key_is_refused_rather_than_ignored() -> None:
 
 
 async def test_q_narrows_server_side() -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _owner(c)
         wanted = await _task(c, h, "preventivo Bianchi")
@@ -137,7 +136,7 @@ async def test_projects_picker_narrows_and_caps() -> None:
     ``GET /projects`` had none, so a project picker could only fetch the
     lot and match locally -- the same match, implemented twice, over a
     list nothing bounds."""
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _owner(c)
         created = await c.post(

@@ -11,8 +11,7 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import AsyncClient
-from tests_helpers import StepUpTransport
+from httpx import ASGITransport, AsyncClient
 
 from mycelium_api.main import app
 
@@ -36,7 +35,7 @@ async def _signup(c: AsyncClient) -> dict[str, str]:
 
 
 async def test_note_checklist_crud_body_and_reorder() -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         note = (await c.post("/notes", headers=h, json={"kind": "text", "text": "Plan"})).json()
@@ -108,7 +107,7 @@ async def test_note_checklist_crud_body_and_reorder() -> None:
 
 
 async def test_note_checklist_rejects_empty_text() -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         nid = (await c.post("/notes", headers=h, json={"kind": "text", "text": "x"})).json()["id"]

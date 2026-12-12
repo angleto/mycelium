@@ -18,8 +18,7 @@ from collections.abc import Iterator
 
 import pytest
 from _fake_embedder import FakeEmbedder
-from httpx import AsyncClient
-from tests_helpers import StepUpTransport
+from httpx import ASGITransport, AsyncClient
 
 import mycelium_core.embedder as embedder_mod
 from mycelium_api.main import app
@@ -86,7 +85,7 @@ async def test_embedder_missing_write_and_lexical_recall(_broken_embedder: None)
     blob (model_id == "none"); a search whose query word is in the text
     finds it via the lexical fallback. No 500, no rate card needed (no
     embedding cost is metered)."""
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         # Deliberately NO billing grant / rate card: the keyword-only
@@ -121,7 +120,7 @@ async def test_embedder_missing_write_and_lexical_recall(_broken_embedder: None)
 async def test_embedder_present_semantic_recall(_fake_embedder: None) -> None:
     """Embedder available (fake): write + semantic recall returns the
     blob, and it is recorded with the real model id."""
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         await _grant_and_rate(c, h)
@@ -155,7 +154,7 @@ async def test_memory_channel_filtering(_fake_embedder: None) -> None:
     blob on write and used as an AND facet on search: the right channel
     matches, a different one does not, and a non-channel tag id is
     rejected with a 4xx code."""
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         await _grant_and_rate(c, h)
@@ -247,7 +246,7 @@ async def test_memory_channel_filtering(_fake_embedder: None) -> None:
 
 
 async def test_memory_status_true_with_fake_override(_fake_embedder: None) -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         r = await c.get("/memory/status", headers=h)
@@ -267,7 +266,7 @@ async def test_memory_status_false_when_model_missing(
         "find_spec",
         lambda name: None if name == "sentence_transformers" else object(),
     )
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         r = await c.get("/memory/status", headers=h)
@@ -291,7 +290,7 @@ async def test_chunk_index_and_snippet_for_multi_chunk_note(
     Single-vector: a short blob stays whole-doc (one BlobSource row,
     chunk_index=0); the API exposes ``chunk_index=0`` and
     ``chunk_snippet=None`` (no targeted snippet needed)."""
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         await _grant_and_rate(c, h)
@@ -392,7 +391,7 @@ async def test_rechunk_endpoint_re_indexes_legacy_long_note(
     from mycelium_core.services import memory as mem_svc
     from mycelium_core.services.chunker import WholeChunker
 
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         # /memory/rechunk is admin-gated (tenant_admin_ctx) like
         # /memory/migrate-embeddings: needs a platform admin AND the
@@ -513,7 +512,7 @@ async def test_embedder_present_but_no_rate_card_is_free(
     bundled model is free, so write + recall must succeed (not 400
     billing.rate_card_not_found). Regression for "memory does
     nothing"."""
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         # Deliberately NO _grant_and_rate: no wallet grant, no rate card.

@@ -16,8 +16,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from httpx import AsyncClient
-from tests_helpers import StepUpTransport
+from httpx import ASGITransport, AsyncClient
 
 from mycelium_api.main import app
 
@@ -79,7 +78,7 @@ async def _task(c: AsyncClient, owner: dict[str, str]) -> str:
 
 
 async def test_an_assistant_granted_time_log_logs_the_persons_time() -> None:
-    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         owner, user_id = await _owner(c)
         task = await _task(c, owner)
         agent, handle = await _assistant(c, owner, ["tasks:read", "time:read", "time:log"])
@@ -101,7 +100,7 @@ async def test_an_assistant_granted_time_log_logs_the_persons_time() -> None:
 
 
 async def test_a_persons_own_entry_carries_no_writer() -> None:
-    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         owner, _ = await _owner(c)
         task = await _task(c, owner)
         r = await c.post("/time/entries", headers=owner, json=_call(task))
@@ -113,7 +112,7 @@ async def test_a_persons_own_entry_carries_no_writer() -> None:
 async def test_time_write_alone_does_not_log_the_persons_time() -> None:
     """Starting and stopping its own timer is not writing past intervals into
     the person's billable time: the second needs its own grant."""
-    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         owner, _ = await _owner(c)
         task = await _task(c, owner)
         agent, _ = await _assistant(c, owner, ["tasks:read", "time:read", "time:write"])
@@ -123,7 +122,7 @@ async def test_time_write_alone_does_not_log_the_persons_time() -> None:
 
 
 async def test_correcting_and_deleting_stay_the_persons() -> None:
-    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         owner, _ = await _owner(c)
         task = await _task(c, owner)
         agent, _ = await _assistant(c, owner, ["tasks:read", "time:read", "time:write", "time:log"])

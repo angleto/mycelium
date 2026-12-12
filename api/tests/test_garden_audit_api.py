@@ -11,8 +11,7 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import AsyncClient
-from tests_helpers import StepUpTransport
+from httpx import ASGITransport, AsyncClient
 
 from mycelium_api.main import app
 
@@ -32,7 +31,7 @@ async def _signup(c: AsyncClient) -> dict[str, str]:
 
 
 async def test_audit_empty_and_bounds() -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         r = await c.get("/garden/audit", headers=h)
@@ -43,7 +42,7 @@ async def test_audit_empty_and_bounds() -> None:
 
 
 async def test_audit_shows_apply_chain() -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         note = (await c.post("/notes", headers=h, json={"kind": "text", "title": "n"})).json()

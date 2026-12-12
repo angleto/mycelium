@@ -22,9 +22,8 @@ import uuid
 from typing import Any
 
 import httpx
-from httpx import AsyncClient
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
-from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 from mycelium_cli.http import WORKER_HEADER, Client
@@ -84,7 +83,7 @@ async def _patch(
 
 
 async def test_an_agent_token_writes_a_task_only_as_a_worker() -> None:
-    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         owner = await _owner(c)
         agent = await _agent(c, owner)
         task = await _task(c, owner)
@@ -114,7 +113,7 @@ async def test_an_agent_token_writes_a_task_only_as_a_worker() -> None:
 
 
 async def test_a_closed_or_malformed_worker_header_is_refused() -> None:
-    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         owner = await _owner(c)
         agent = await _agent(c, owner)
         task = await _task(c, owner)
@@ -130,7 +129,7 @@ async def test_a_closed_or_malformed_worker_header_is_refused() -> None:
 async def test_one_call_is_one_worker() -> None:
     """A possession verb naming one worker in its body and another in the
     header would record the lease under one and the writes under the other."""
-    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         owner = await _owner(c)
         agent = await _agent(c, owner)
         task = await _task(c, owner)
@@ -180,7 +179,7 @@ async def test_a_capability_writes_as_the_worker_that_minted_it() -> None:
 
     from mycelium_mcp.gateway import execute_tool
 
-    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         owner = await _owner(c)
         agent = await _agent(c, owner)
         task = await _task(c, owner)
@@ -237,7 +236,7 @@ async def test_the_browser_extension_writes_as_the_worker_it_opened() -> None:
     found in another, which is why one worker minted by the ceremony would
     not do; and a closed worker answers ``worker.not_found``, the answer the
     extension reopens on, with nothing written."""
-    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         person = await _owner(c)
         opened = (await c.post("/auth/device/authorize", json={"client": "extension"})).json()
         approved = await c.post(
@@ -304,7 +303,7 @@ async def test_an_old_browser_extension_is_told_to_update() -> None:
     at 272363da). Its refusal keeps the code a client branches on and says,
     in the panel's language, to update the extension; an agent token that is
     not the extension's is still told how to open a worker."""
-    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         person = await _owner(c)
         opened = (await c.post("/auth/device/authorize", json={"client": "extension"})).json()
         approved = await c.post(

@@ -22,8 +22,7 @@ from __future__ import annotations
 import uuid
 
 import anyio
-from httpx import AsyncClient
-from tests_helpers import StepUpTransport
+from httpx import ASGITransport, AsyncClient
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.services import agent_tokens as svc
@@ -72,7 +71,7 @@ async def test_standalone_tool_call_needs_no_session() -> None:
         "params": {"name": "ping", "arguments": {}},
     }
     async with app.router.lifespan_context(app):
-        transport = StepUpTransport(app)
+        transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://mcp") as c:
             resp = await c.post("/", headers=headers, json=call)
             assert resp.status_code == 200, resp.text

@@ -10,8 +10,7 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import AsyncClient
-from tests_helpers import StepUpTransport
+from httpx import ASGITransport, AsyncClient
 
 from mycelium_api.main import app
 from mycelium_core.services.notes import _PREVIEW_MAX_CHARS
@@ -35,7 +34,7 @@ async def _signup(c: AsyncClient) -> dict[str, str]:
 
 
 async def test_list_ships_preview_not_body_detail_keeps_body() -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         body = "prima riga\n\nseconda riga con altro testo"
@@ -62,7 +61,7 @@ async def test_list_ships_preview_not_body_detail_keeps_body() -> None:
 
 
 async def test_preview_skips_leading_blank_parts_and_is_capped() -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         # Leading blank lines must not swallow the preview: the SPA used
@@ -88,7 +87,7 @@ async def test_preview_skips_leading_blank_parts_and_is_capped() -> None:
 
 
 async def test_empty_note_has_null_preview() -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         n = (
@@ -107,7 +106,7 @@ async def test_empty_note_has_null_preview() -> None:
 
 
 async def test_body_match_still_reachable_server_side_via_q() -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         # The term lives deep in the body, past any preview window, so a

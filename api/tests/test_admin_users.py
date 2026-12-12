@@ -6,8 +6,7 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import AsyncClient
-from tests_helpers import StepUpTransport
+from httpx import ASGITransport, AsyncClient
 
 from mycelium_api.main import app
 from mycelium_core.bootstrap_admin import ensure_admin
@@ -36,7 +35,7 @@ async def _admin(c: AsyncClient) -> tuple[str, str]:
 
 
 async def test_admin_elevation_and_user_administration() -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         # A normal user (signup) and an admin user (bootstrap).
         normal_email = _email()
@@ -136,7 +135,7 @@ async def test_user_list_is_bounded_and_pageable() -> None:
     exactly that. The page is capped, the bounds are validated rather
     than silently clamped, and paging is total: no row is dropped or
     repeated across pages."""
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         at, _admin_email = await _admin(c)
         h = {**_bearer(at), **_ELEVATE}
@@ -168,7 +167,7 @@ async def test_user_list_is_bounded_and_pageable() -> None:
 async def test_user_search_matches_email_and_display_name() -> None:
     """Search is what makes the page usable once paging bounds it: an
     admin looking for one person cannot walk a thousand pages."""
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         at, admin_email = await _admin(c)
         h = {**_bearer(at), **_ELEVATE}

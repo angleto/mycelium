@@ -23,8 +23,7 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import AsyncClient
-from tests_helpers import StepUpTransport
+from httpx import ASGITransport, AsyncClient
 
 from mycelium_api.main import app
 
@@ -48,7 +47,7 @@ async def _watermark(c: AsyncClient, h: dict[str, str], since: str | None = None
 
 
 async def test_bootstrap_returns_the_servers_own_instant() -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         boot = await _watermark(c, h)
@@ -60,7 +59,7 @@ async def test_bootstrap_returns_the_servers_own_instant() -> None:
 
 
 async def test_a_tag_attached_to_a_task_moves_the_count() -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         task = (await c.post("/tasks", headers=h, json={"title": "watched"})).json()
@@ -85,7 +84,7 @@ async def test_a_tag_attached_to_a_task_moves_the_count() -> None:
 
 
 async def test_another_workspace_is_invisible() -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         watcher = await _signup(c)
         stranger = await _signup(c)
@@ -100,7 +99,7 @@ async def test_another_workspace_is_invisible() -> None:
 
 
 async def test_an_unknown_scope_is_refused() -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         r = await c.get("/activity/watermark", headers=h, params={"scope": "everything"})

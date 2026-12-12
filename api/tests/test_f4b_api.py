@@ -6,8 +6,7 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import AsyncClient
-from tests_helpers import StepUpTransport
+from httpx import ASGITransport, AsyncClient
 
 from mycelium_api.main import app
 
@@ -17,7 +16,7 @@ def _email() -> str:
 
 
 async def test_f4b_api_flow() -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = (
             await c.post(
@@ -123,7 +122,7 @@ async def test_f4b_api_flow() -> None:
 async def test_what_now_envelope_default_now_and_selection() -> None:
     """T4: window_start optional (server now()), naive value coerced (no
     500), selection params reach the core, NarratedPlanOut envelope."""
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = (
             await c.post(

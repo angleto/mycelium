@@ -17,8 +17,7 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import AsyncClient
-from tests_helpers import StepUpTransport
+from httpx import ASGITransport, AsyncClient
 
 from mycelium_api.main import app
 from mycelium_core.bootstrap_admin import ensure_admin
@@ -45,7 +44,7 @@ async def _signup(c: AsyncClient, email: str | None = None) -> dict[str, str]:
 
 
 async def test_workspace_membership_management() -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         owner_email = _email()
         owner = await _signup(c, owner_email)
@@ -147,7 +146,7 @@ async def test_workspace_membership_management() -> None:
 
 
 async def test_effective_role_clamp() -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         owner = await _signup(c)
         ws = owner["workspace_id"]

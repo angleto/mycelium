@@ -10,14 +10,13 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from httpx import AsyncClient
-from tests_helpers import StepUpTransport
+from httpx import ASGITransport, AsyncClient
 
 from mycelium_api.main import app
 
 
 def _client() -> AsyncClient:
-    return AsyncClient(transport=StepUpTransport(app), base_url="http://t")
+    return AsyncClient(transport=ASGITransport(app=app), base_url="http://t")
 
 
 async def _person(c: AsyncClient) -> dict[str, str]:

@@ -12,8 +12,7 @@ import uuid
 from collections.abc import Iterator
 
 import pytest
-from httpx import AsyncClient
-from tests_helpers import StepUpTransport
+from httpx import ASGITransport, AsyncClient
 
 # Required before importing the app: the webhook router consults
 # Settings at request-time, so the env must be in place at module
@@ -65,7 +64,7 @@ def _email() -> str:
 
 
 async def test_link_request_returns_deep_link(_fake_tg: FakeTelegramApi) -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         su = (
             await c.post(
@@ -90,7 +89,7 @@ async def test_link_request_returns_deep_link(_fake_tg: FakeTelegramApi) -> None
 
 
 async def test_link_status_reflects_redeemed_code(_fake_tg: FakeTelegramApi) -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     chat_id = uuid.uuid4().int & 0xFFFFFFFF
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         su = (
@@ -138,7 +137,7 @@ async def test_link_status_reflects_redeemed_code(_fake_tg: FakeTelegramApi) -> 
 
 
 async def test_webhook_rejects_bad_secret(_fake_tg: FakeTelegramApi) -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         wh = await c.post(
             "/telegram/webhook/wrong-secret",
@@ -151,7 +150,7 @@ async def test_webhook_rejects_bad_secret(_fake_tg: FakeTelegramApi) -> None:
 
 
 async def test_webhook_rejects_bad_header_secret(_fake_tg: FakeTelegramApi) -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         wh = await c.post(
             "/telegram/webhook/wh-secret-1234",
@@ -168,7 +167,7 @@ async def test_webhook_404s_when_telegram_not_configured() -> None:
     # Disable Telegram via env + cache reset for the body of this test.
     os.environ.pop("MYCELIUM_TELEGRAM_BOT_TOKEN", None)
     get_settings.cache_clear()
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     try:
         async with AsyncClient(transport=transport, base_url="http://t") as c:
             wh = await c.post(

@@ -28,7 +28,6 @@ import uuid
 
 import pytest
 from sqlalchemy import select
-from tests_helpers import StepUpTransport
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.errors import ConflictError, DomainError
@@ -292,7 +291,7 @@ async def test_dropping_appointment_status_removes_participants() -> None:
 async def test_participants_http_round_trip() -> None:
     """End-to-end on the /tasks/{id}/participants surface: create
     appointment, add participant, list, delete, list empty."""
-    from httpx import AsyncClient
+    from httpx import ASGITransport, AsyncClient
 
     from mycelium_api.main import app
 
@@ -310,7 +309,7 @@ async def test_participants_http_round_trip() -> None:
         collab_ident = await identities_svc.ensure_for_user(s, org_id=org, user_id=b.user_id)
 
     # Use the API to do everything else.
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         # Sign in as the owner to get a token.
         tok_resp = await c.post("/auth/login", json={"email": a_email, "password": "pw-strong-123"})

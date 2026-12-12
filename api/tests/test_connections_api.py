@@ -11,8 +11,7 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import AsyncClient
-from tests_helpers import StepUpTransport
+from httpx import ASGITransport, AsyncClient
 
 from mycelium_api.main import app
 
@@ -46,7 +45,7 @@ async def _assistant(c: AsyncClient, h: dict[str, str], scope: list[str]) -> dic
 
 
 async def test_connect_from_a_note_and_read_from_both_ends_with_scopes() -> None:
-    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         h = await _signup(c)
         note = (
             await c.post("/notes", headers=h, json={"kind": "text", "title": "N", "text": "n"})

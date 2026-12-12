@@ -13,8 +13,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from httpx import AsyncClient
-from tests_helpers import StepUpTransport
+from httpx import ASGITransport, AsyncClient
 
 from mycelium_api.main import app
 
@@ -32,7 +31,7 @@ async def _signup(c: AsyncClient, name: str) -> dict[str, str]:
 
 
 async def test_checklist_crud_and_concurrency() -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = await _signup(c, "A")
         h = {
@@ -194,7 +193,7 @@ async def test_list_tasks_include_checklist_param() -> None:
     ``checklist`` per task (the SPA needs it for the client-side
     free-text filter to match item text). Without the flag the field
     stays empty so large lists don't pay an extra batch query."""
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = await _signup(c, "C")
         h = {
@@ -222,7 +221,7 @@ async def test_checklist_isolated_per_task() -> None:
     """Items of task A must not leak into task B's checklist, even
     inside the same workspace. Tenant isolation is enforced by RLS at
     the org level; this checks the task scoping in the list endpoint."""
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = await _signup(c, "B")
         h = {

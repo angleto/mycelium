@@ -15,8 +15,7 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 import pytest
 from _fake_mcp_auth_server import SERVER_URL, FakeMcpAuthServer
-from httpx import AsyncClient
-from tests_helpers import StepUpTransport
+from httpx import ASGITransport, AsyncClient
 
 from mycelium_api.main import app
 from mycelium_api.routers import mcp_connections as router_mod
@@ -50,7 +49,7 @@ def _fresh_callback_meter() -> Iterator[None]:
 
 
 def _client() -> AsyncClient:
-    return AsyncClient(transport=StepUpTransport(app), base_url="http://t")
+    return AsyncClient(transport=ASGITransport(app=app), base_url="http://t")
 
 
 async def _signup(c: AsyncClient) -> tuple[dict[str, str], str, str]:

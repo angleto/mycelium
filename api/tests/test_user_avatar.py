@@ -9,9 +9,8 @@ from __future__ import annotations
 import io
 import uuid
 
-from httpx import AsyncClient
+from httpx import ASGITransport, AsyncClient
 from PIL import Image
-from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 
@@ -36,7 +35,7 @@ def _bearer(token: str) -> dict[str, str]:
 
 
 async def test_avatar_upload_fetch_and_has_avatar_flag() -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         tok = (
             await c.post("/auth/signup", json={"email": _email(), "password": "pw-strong-123"})
@@ -76,7 +75,7 @@ async def test_avatar_upload_fetch_and_has_avatar_flag() -> None:
 
 
 async def test_avatar_rejects_non_image() -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         tok = (
             await c.post("/auth/signup", json={"email": _email(), "password": "pw-strong-123"})
@@ -93,6 +92,6 @@ async def test_avatar_rejects_non_image() -> None:
 
 
 async def test_avatar_requires_auth() -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         assert (await c.get("/auth/me/avatar")).status_code == 401

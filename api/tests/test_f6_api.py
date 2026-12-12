@@ -9,8 +9,7 @@ from collections.abc import Iterator
 
 import pytest
 from _fake_embedder import FakeEmbedder
-from httpx import AsyncClient
-from tests_helpers import StepUpTransport
+from httpx import ASGITransport, AsyncClient
 
 from mycelium_api.main import app
 from mycelium_core.embedder import set_embedder_override
@@ -30,7 +29,7 @@ def _email() -> str:
 
 
 async def test_f6_api_flow(_embedder: None) -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = (
             await c.post(

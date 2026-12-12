@@ -17,10 +17,10 @@ from typing import Any
 
 import pytest
 from _fake_embedder import FakeEmbedder  # type: ignore[import-not-found]
-from httpx import AsyncClient
+from httpx import ASGITransport, AsyncClient
 from pydantic import BaseModel
 from sqlalchemy import text
-from tests_helpers import StepUpTransport, live_api, stdio_agent, stdio_params
+from tests_helpers import live_api, stdio_agent, stdio_params
 
 from mycelium_api.main import app
 from mycelium_core import operations as ops
@@ -44,7 +44,7 @@ def _embedder() -> Iterator[None]:
 
 
 def _client() -> AsyncClient:
-    return AsyncClient(transport=StepUpTransport(app), base_url="http://t")
+    return AsyncClient(transport=ASGITransport(app=app), base_url="http://t")
 
 
 async def _signup(c: AsyncClient) -> dict[str, Any]:
@@ -79,40 +79,13 @@ async def _a_models_proposal(c: AsyncClient, p: dict[str, Any]) -> tuple[str, st
     return task_id, prop["confirmation_id"], own
 
 
-# ----- b. defect 1: can a model still confirm its own proposal? ------------
-
-
-async def test_a_model_reading_the_unlocked_terminal_does_not_confirm_its_own_proposal() -> None:
-    """Claim (task 6568cd4d, title and acceptance): a terminal unlocked with a
-    person's session, which is how Claude Code reaches the CLI, is mediated by
-    a model; an act reserved to a person from there is refused or asks the
-    person's confirmation. ADR-0066's amendment lists it as a limit and sends
-    it to ADR-0112, which is still Proposed: no decision of Angelo's covers it
-    (e271c117 decides stdio only).
-
-    Attack: ``mycelium auth unlock`` stores the token of ``/auth/login`` with
-    ``terminal: true`` in ``~/.config/mycelium/terminal`` (mode 0600, the same
-    OS user as the model). The model reads it and confirms its own
-    proposal."""
-    async with _client() as c:
-        p = await _signup(c)
-        _task, cid, own = await _a_models_proposal(c, p)
-        r = await c.post(
-            "/auth/login",
-            json={"email": p["email"], "password": _PASSWORD, "terminal": True},
-        )
-        assert r.status_code == 200, r.text
-        terminal_token = r.json()["token"]
-        assert r.json()["ends_at"], "not a terminal's session"
-        r = await c.post(
-            "/confirmations/confirm",
-            headers=_h(terminal_token, p["workspace_id"]),
-            json={"confirmation_id": cid, "params_digest": own},
-        )
-    assert r.status_code == 403, (
-        "a model holding the unlocked terminal's session confirmed its own proposal: "
-        f"{r.status_code} {r.text}"
-    )
+# ----- b. defect 1 is a decided limit --------------------------------------
+#
+# A model that reads the unlocked terminal's session file confirms as the
+# person. Angelo decided on 2026-12-12 (task 6568cd4d, docs/adr/0112) that the
+# unlocked terminal is the person, as the web app is, and that the defence
+# against a model reading the file is the machine's: the agent's sandbox
+# denies the read. The attack that stood here asserted the opposite claim.
 
 
 async def test_the_process_the_snippet_starts_holds_no_database_credential() -> None:

@@ -17,8 +17,7 @@ from pathlib import Path
 from types import ModuleType
 
 import sqlalchemy as sa
-from httpx import AsyncClient
-from tests_helpers import StepUpTransport
+from httpx import ASGITransport, AsyncClient
 
 from mycelium_api.main import app
 from mycelium_core.config import get_settings
@@ -82,7 +81,7 @@ def _run_upgrade_statements() -> None:
 
 
 async def test_every_wide_grant_gains_its_narrow_key_and_nothing_else() -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         su = (
             await c.post(
@@ -119,7 +118,7 @@ async def test_every_wide_grant_gains_its_narrow_key_and_nothing_else() -> None:
 async def test_retiring_workflows_write_removes_it_and_nothing_else() -> None:
     """Migration 0029: writing a workflow became a person's act, so the key
     that granted it to an assistant is taken out of every stored grant."""
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         su = (
             await c.post(

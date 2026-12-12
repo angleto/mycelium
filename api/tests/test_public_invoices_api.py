@@ -16,9 +16,8 @@ import asyncio
 import uuid
 
 import pytest
-from httpx import AsyncClient
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
-from tests_helpers import StepUpTransport
 
 from mycelium_api import rate_limit
 from mycelium_api.app import create_app
@@ -47,7 +46,7 @@ def _email() -> str:
 
 
 def _client() -> AsyncClient:
-    return AsyncClient(transport=StepUpTransport(app), base_url="http://t")
+    return AsyncClient(transport=ASGITransport(app=app), base_url="http://t")
 
 
 def _h(raw: str, idem: str | None = None) -> dict[str, str]:

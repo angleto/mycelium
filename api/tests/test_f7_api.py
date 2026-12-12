@@ -8,8 +8,7 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import AsyncClient
-from tests_helpers import StepUpTransport
+from httpx import ASGITransport, AsyncClient
 
 from mycelium_api.main import app
 
@@ -19,7 +18,7 @@ def _email() -> str:
 
 
 async def test_f7_api_flow() -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = (
             await c.post(
@@ -297,7 +296,7 @@ async def test_preview_carries_issuer_contacts_with_visibility() -> None:
     # the SPA renders the issuer block exactly as the emitted document carries
     # it. show_pec=False here must round-trip as False (a hidden contact the
     # SPA omits), proving the flag is projected, not defaulted.
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = (
             await c.post(
@@ -373,7 +372,7 @@ async def test_persona_fisica_issuer_optional_legal_name() -> None:
     # Nome+Cognome (no Denominazione). The profile saves without legal_name, the
     # preview surfaces the resolved "Nome Cognome" display, but a profile with
     # NEITHER naming mode is rejected.
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = (
             await c.post(

@@ -22,8 +22,7 @@ import uuid
 from collections.abc import Iterator
 
 import pytest
-from httpx import AsyncClient
-from tests_helpers import StepUpTransport
+from httpx import ASGITransport, AsyncClient
 
 os.environ["MYCELIUM_TELEGRAM_BOT_TOKEN"] = "test:token"
 os.environ["MYCELIUM_TELEGRAM_BOT_USERNAME"] = "mycelium_test_bot"
@@ -137,7 +136,7 @@ async def _link_telegram(c: AsyncClient, h: dict[str, str], chat_id: int) -> Non
 async def test_it_reaches_the_caller_on_their_own_channels(fake_tg: FakeTelegramApi) -> None:
     email = _email()
     chat_id = uuid.uuid4().int & 0xFFFFFFFF
-    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         a = await _signup(c, email)
         h = _h(a["token"], a["workspace_id"])
         await _link_telegram(c, h, chat_id)
@@ -161,7 +160,7 @@ async def test_it_reaches_the_caller_on_their_own_channels(fake_tg: FakeTelegram
 
 async def test_a_member_cannot_reach_another_member() -> None:
     a_email, b_email = _email(), _email()
-    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         a = await _signup(c, a_email)
         b = await _signup(c, b_email)
         org = a["workspace_id"]
@@ -188,7 +187,7 @@ async def test_a_member_cannot_reach_another_member() -> None:
 
 async def test_an_agent_token_can_message_its_person() -> None:
     email = _email()
-    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         a = await _signup(c, email)
         # Minting is owner-gated, and a fresh workspace's owner acts as member
         # unless it asks for the role (the sudo header model).
@@ -209,7 +208,7 @@ async def test_an_agent_token_can_message_its_person() -> None:
 
 async def test_the_mcp_tool_is_the_same_operation() -> None:
     email = _email()
-    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         a = await _signup(c, email)
     await stdio_agent(a["token"], a["workspace_id"])
     out = await TOOLS["notify_self"](
@@ -221,7 +220,7 @@ async def test_the_mcp_tool_is_the_same_operation() -> None:
 
 
 async def test_a_key_makes_a_repeat_a_no_op() -> None:
-    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         a = await _signup(c, _email())
         h = _h(a["token"], a["workspace_id"])
         body = {"title": "AC unplugged", "key": "ac-off-1"}
@@ -234,7 +233,7 @@ async def test_a_key_makes_a_repeat_a_no_op() -> None:
 
 
 async def test_nothing_reachable_is_refused() -> None:
-    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         a = await _signup(c, _email())
         h = _h(a["token"], a["workspace_id"])
         await c.put("/notifications/prefs", headers=h, json={"channel": "email", "enabled": False})
@@ -244,7 +243,7 @@ async def test_nothing_reachable_is_refused() -> None:
 
 
 async def test_a_loop_is_stopped_by_the_hourly_bound() -> None:
-    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         a = await _signup(c, _email())
         h = _h(a["token"], a["workspace_id"])
         for i in range(nf.SELF_NOTIFY_PER_HOUR):

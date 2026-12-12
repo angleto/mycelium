@@ -12,8 +12,7 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import AsyncClient
-from tests_helpers import StepUpTransport
+from httpx import ASGITransport, AsyncClient
 
 from mycelium_api.main import app
 from mycelium_core.services import agent_tokens as svc
@@ -45,7 +44,7 @@ async def _signup_and_headers(c: AsyncClient) -> dict[str, str]:
 
 
 async def test_post_returns_raw_and_get_hides_it() -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         headers = await _signup_and_headers(c)
 
@@ -88,7 +87,7 @@ async def test_post_returns_raw_and_get_hides_it() -> None:
 
 
 async def test_delete_revokes_and_post_revoke_auth_fails() -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         headers = await _signup_and_headers(c)
 
@@ -129,7 +128,7 @@ async def test_api_accepts_agent_token_as_bearer() -> None:
     session JWTs. Previously ``decode_token`` (JWT-only) was wired in,
     so every CLI command after ``flow auth login`` returned 401
     ``auth.token_invalid`` despite a freshly-minted, valid PAT."""
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         login_headers = await _signup_and_headers(c)
         workspace_id = login_headers["X-Workspace-Id"]
@@ -160,7 +159,7 @@ async def test_api_accepts_agent_token_as_bearer() -> None:
 
 
 async def test_ttl_zero_disables_expiry() -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         headers = await _signup_and_headers(c)
         r = await c.post(
@@ -174,7 +173,7 @@ async def test_ttl_zero_disables_expiry() -> None:
 
 
 async def test_non_owner_cannot_mint() -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         # Owner signs up + mints OK; a second account is invited as a
         # member and the same POST must be rejected with 403.

@@ -16,8 +16,7 @@ from collections.abc import Iterator
 
 import pytest
 from _fake_embedder import FakeEmbedder
-from httpx import AsyncClient
-from tests_helpers import StepUpTransport
+from httpx import ASGITransport, AsyncClient
 
 from mycelium_api.main import app
 from mycelium_core.embedder import set_embedder_override
@@ -67,7 +66,7 @@ async def _grant_and_rate(c: AsyncClient, h: dict[str, str]) -> None:
 
 
 async def test_task_prefix_resolves(_fake_embedder: None) -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         await _grant_and_rate(c, h)
@@ -95,7 +94,7 @@ async def test_task_prefix_resolves(_fake_embedder: None) -> None:
 
 
 async def test_note_prefix_resolves(_fake_embedder: None) -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         await _grant_and_rate(c, h)
@@ -119,7 +118,7 @@ async def test_note_prefix_resolves(_fake_embedder: None) -> None:
 
 
 async def test_archived_task_hidden_by_default(_fake_embedder: None) -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         await _grant_and_rate(c, h)
@@ -153,7 +152,7 @@ async def test_archived_note_hidden_by_default_and_reported_when_opted_in(
     notes, and every note match claimed ``is_archived=False`` because the
     column was not even selected -- so an archived note reached the picker
     labelled as live."""
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         await _grant_and_rate(c, h)
@@ -183,7 +182,7 @@ async def test_archived_note_hidden_by_default_and_reported_when_opted_in(
 
 
 async def test_prefix_validation(_fake_embedder: None) -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         # Too short (< 4).
@@ -195,7 +194,7 @@ async def test_prefix_validation(_fake_embedder: None) -> None:
 
 
 async def test_unknown_prefix_returns_empty(_fake_embedder: None) -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         # Valid hex but nothing in the workspace starts with it.
@@ -206,7 +205,7 @@ async def test_unknown_prefix_returns_empty(_fake_embedder: None) -> None:
 
 async def test_cross_workspace_isolation(_fake_embedder: None) -> None:
     """A prefix that matches in workspace A must not surface in B."""
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         ha = await _signup(c)
         await _grant_and_rate(c, ha)

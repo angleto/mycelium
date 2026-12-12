@@ -19,8 +19,7 @@ from collections.abc import Iterator
 import pytest
 from _fake_ai import FakeLLM
 from _fake_embedder import FakeEmbedder
-from httpx import AsyncClient
-from tests_helpers import StepUpTransport
+from httpx import ASGITransport, AsyncClient
 
 from mycelium_api.main import app
 from mycelium_core.ai_providers import set_llm_override
@@ -85,7 +84,7 @@ async def _seed_proposed(org: str, user: str) -> uuid.UUID:
 
 
 async def test_pending_lists_with_model_then_approve_makes_effective(_wire: None) -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, org, user = await _signup(c)
         nid = str(await _seed_proposed(org, user))
@@ -110,7 +109,7 @@ async def test_pending_lists_with_model_then_approve_makes_effective(_wire: None
 
 
 async def test_reject_declines_the_proposal(_wire: None) -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, org, user = await _signup(c)
         nid = str(await _seed_proposed(org, user))
@@ -137,7 +136,7 @@ async def test_a_proposal_is_read_whole_and_a_decline_survives_the_trash(_wire: 
     that lost rejected proposals while they were soft-deletes. Reopen: it is
     pending again. Approve from declined: it becomes an ordinary note. The
     old door, restoring from the trash, answers 404 on a proposal."""
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, org, user = await _signup(c)
         nid = str(await _seed_proposed(org, user))
@@ -220,7 +219,7 @@ async def test_a_proposal_is_read_whole_and_a_decline_survives_the_trash(_wire: 
 async def test_removing_a_declined_proposal_is_the_one_irreversible_act(_wire: None) -> None:
     """A pending proposal cannot be removed unread; a declined one can, and
     then it is gone from every review surface."""
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, org, user = await _signup(c)
         nid = str(await _seed_proposed(org, user))
@@ -253,7 +252,7 @@ async def test_a_source_lists_what_was_generated_from_it(_wire: None) -> None:
     """The source note says what happened to it: the proposal generated
     from it, and its state at each step. The source must be a note the
     caller can open; the proposal itself is not."""
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, org, user = await _signup(c)
         nid = str(await _seed_proposed(org, user))
@@ -270,7 +269,7 @@ async def test_a_source_lists_what_was_generated_from_it(_wire: None) -> None:
 
 
 async def test_review_of_a_plain_note_is_404(_wire: None) -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, _org, _user = await _signup(c)
         n = (await c.post("/notes", headers=h, json={"kind": "text", "text": "ordinary"})).json()
@@ -279,7 +278,7 @@ async def test_review_of_a_plain_note_is_404(_wire: None) -> None:
 
 
 async def test_accept_ratio_endpoint_reflects_an_approval(_wire: None) -> None:
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, org, user = await _signup(c)
         # No reviews yet -> empty per-model breakdown.
@@ -298,7 +297,7 @@ async def test_approve_with_expected_version_guard(_wire: None) -> None:
     approve (TOCTOU, task 2e36e732): a stale pin is a 409
     ``concurrency.stale_version``, the fresh pin succeeds and the response
     carries the post-action version."""
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, org, user = await _signup(c)
         nid = str(await _seed_proposed(org, user))
@@ -355,7 +354,7 @@ async def test_an_assistant_checks_and_revises_and_the_person_decides(_wire: Non
     revision, and approves the revision. The original's model is not charged
     a rejection nobody made, and asking again for the same pattern finds the
     revision."""
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, org, user = await _signup(c)
         nid = str(await _seed_proposed(org, user))
@@ -466,7 +465,7 @@ async def test_an_agent_reads_a_long_source_within_budget_and_pages_the_rest(
     each within the budget and ending at the end of a line; the person's
     reading (``full_text``) is whole. A note that is not one of the
     proposal's sources is not readable through this door."""
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, org, user = await _signup(c)
         long_body = "".join(f"riga {i:05d} del diario di gara.\n" for i in range(3000))
@@ -536,7 +535,7 @@ async def test_a_pasted_proposal_code_is_found_and_opens_its_reading(_wire: None
     lookup applied the review gate and answered nothing, so the codes the
     review pages showed led nowhere. Resolution finds it and routes it to
     the reading view; a list of things to link to still does not offer it."""
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, org, user = await _signup(c)
         nid = str(await _seed_proposed(org, user))
@@ -558,7 +557,7 @@ async def test_the_person_hands_a_kind_over_and_the_agent_cannot_widen_it(_wire:
     owner hands one kind over in the workspace settings; the assistant
     cannot write that setting itself; it declines within the grant and is
     refused outside it; the person sees the decision and reverses it."""
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, org, user = await _signup(c)
         nid = str(await _seed_proposed(org, user))
@@ -649,7 +648,7 @@ async def test_every_kind_of_proposal_in_one_list_with_the_same_verbs(_wire: Non
     from mycelium_core.services import kg
     from mycelium_core.services import link_proposals as lp
 
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, org, user = await _signup(c)
         sid = str(await _seed_proposed(org, user))
@@ -751,7 +750,7 @@ async def test_a_note_tells_what_happened_to_it(_wire: None) -> None:
     """ADR-0075 decision 5: a person's maturity move and the archive show in
     the note's history, newest first, with who did them; a body edit shows
     as an edit and does not put the text in the history."""
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, _org, _user = await _signup(c)
         n = (await c.post("/notes", headers=h, json={"kind": "text", "text": "secret body"})).json()

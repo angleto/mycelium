@@ -64,7 +64,7 @@ from mycelium_core.models.task import Task
 from mycelium_core.models.task_lease import TaskLease
 from mycelium_core.models.verification import FailureCause, Verification, VerificationOutcome
 from mycelium_core.services import agent_workers as workers_svc
-from mycelium_core.services import audit, economics, step_up
+from mycelium_core.services import audit, economics
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import workflow as wf
 from mycelium_core.services.economics import EconomicGrant
@@ -144,24 +144,13 @@ async def assert_not_waiting(session: AsyncSession, *, task_id: uuid.UUID) -> No
     through no door that asked: third verification of task f17b0650), and
     whose refusal is mapped to this same one (``db._refusal_from_trigger``).
     This is the readable early answer, and the one a take needs before it
-    writes its lease. The system is not stopped. Nor is the person, who is
-    who the task waits for (theory/Escalate.sym, MHIDE, MHOME and MPURGE),
-    but each of these acts on a waiting task is theirs to decide, and their
-    session alone is a string a model on their machine can read and send:
-    a person does them only in a request their passkey approved
-    (docs/adr/0112; Angelo's decision on F2 of the fourth verification of
-    task 6568cd4d). Editing the task's other fields is not one of them, for
-    a person as for a model. That rule is here alone: the triggers judge
-    only a model."""
-    caller = await caller_svc.current(session)
-    if not (caller.is_model or caller.is_person):
+    writes its lease. A person and the system are not stopped: the person is
+    who it waits for (theory/Escalate.sym, MHIDE, MHOME and MPURGE)."""
+    if not (await caller_svc.current(session)).is_model:
         return
     esc = await open_for(session, task_id=task_id)
-    if esc is None:
-        return
-    if caller.is_model:
+    if esc is not None:
         raise ConflictError(MessageCode.TASK_ESCALATED, reason=esc.reason)
-    step_up.require()
 
 
 async def _raise(
@@ -731,9 +720,10 @@ async def escalate(
 
 
 async def _require_person(session: AsyncSession) -> caller_svc.Caller:
-    return await caller_svc.require_person_act(
-        session, ForbiddenError(MessageCode.TASK_ESCALATION_PERSON_ONLY)
-    )
+    caller = await caller_svc.current(session)
+    if not caller.is_person:
+        raise ForbiddenError(MessageCode.TASK_ESCALATION_PERSON_ONLY)
+    return caller
 
 
 async def resolve(
@@ -815,13 +805,8 @@ async def resolve_by_move(
     caller = await caller_svc.current(session)
     if not caller.is_person:
         return None
-    waiting = await open_all(session, task_id=task_id)
-    if waiting:
-        # Resolving is a person's act, so the move that resolves is one
-        # their passkey approved (docs/adr/0112).
-        step_up.require()
     closed = None
-    for esc in waiting:
+    for esc in await open_all(session, task_id=task_id):
         closed = await _close(
             session,
             org_id=org_id,

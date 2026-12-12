@@ -21,8 +21,7 @@ import uuid
 import zlib
 
 import pytest
-from httpx import AsyncClient
-from tests_helpers import StepUpTransport
+from httpx import ASGITransport, AsyncClient
 
 from mycelium_api.main import app
 from mycelium_core.config import get_settings
@@ -59,7 +58,7 @@ async def _signup(c: AsyncClient) -> tuple[dict[str, str], str, str]:
 
 async def test_attachment_upload_list_download_task_and_note() -> None:
     png = _png_bytes()
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, _ws, _uid = await _signup(c)
 
@@ -126,7 +125,7 @@ async def test_download_disposition_inline_safe_vs_attachment() -> None:
     # render in the browser; opaque types are forced to download. Every
     # response carries X-Content-Type-Options: nosniff so an inline body
     # cannot be sniffed back into executable html.
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, _ws, _uid = await _signup(c)
         task = (await c.post("/tasks", headers=h, json={"title": "T"})).json()
@@ -165,7 +164,7 @@ async def test_oversize_attachment_rejected(monkeypatch: pytest.MonkeyPatch) -> 
     # Lower the cap on the cached settings (the proper seam: both the
     # router guard and the service read get_settings().attachment_max_bytes).
     monkeypatch.setattr(get_settings(), "attachment_max_bytes", 16, raising=True)
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, _ws, _uid = await _signup(c)
         task = (await c.post("/tasks", headers=h, json={"title": "T"})).json()
@@ -191,7 +190,7 @@ async def test_per_workspace_cap_override_raises_effective_limit(
     # would reject now fits (and one above the override still does not).
     monkeypatch.setattr(get_settings(), "attachment_max_bytes", 16, raising=True)
     monkeypatch.setattr(get_settings(), "attachment_max_bytes_ceiling", 4096, raising=True)
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, _ws, _uid = await _signup(c)
         owner = {**h, "X-Workspace-Role": "owner"}
@@ -225,7 +224,7 @@ async def test_per_workspace_cap_override_raises_effective_limit(
 
 async def test_delete_attachment_then_download_404() -> None:
     png = _png_bytes()
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, _ws, _uid = await _signup(c)
         task = (await c.post("/tasks", headers=h, json={"title": "T"})).json()
@@ -254,7 +253,7 @@ async def test_deleting_parent_cascade_deletes_attachments() -> None:
     from mycelium_core.db import tenant_session
 
     png = _png_bytes()
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = (
             await c.post("/auth/signup", json={"email": _email(), "password": "pw-strong-123"})
@@ -300,7 +299,7 @@ async def test_cross_org_isolation() -> None:
     per-parent list/upload under org B's workspace are 403 (org A's
     task is not a member's resource there)."""
     png = _png_bytes()
-    transport = StepUpTransport(app)
+    transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         ha, _wsa, _ua = await _signup(c)
         hb, wsb, _ub = await _signup(c)

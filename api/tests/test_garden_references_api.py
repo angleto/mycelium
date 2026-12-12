@@ -15,8 +15,7 @@ from collections.abc import Iterator
 
 import pytest
 from _fake_embedder import FakeEmbedder
-from httpx import AsyncClient
-from tests_helpers import StepUpTransport
+from httpx import ASGITransport, AsyncClient
 
 from mycelium_api.main import app
 from mycelium_core.embedder import set_embedder_override
@@ -52,7 +51,7 @@ async def _note(c: AsyncClient, h: dict[str, str], text: str) -> str:
 
 
 async def test_backlinks_over_http() -> None:
-    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         h = await _signup(c)
         target = await _note(c, h, "the cited note")
         citing = await _note(c, h, f"We rely on `{target[:8]}` here. Done.")
@@ -99,7 +98,7 @@ async def test_backlinks_over_http() -> None:
 
 
 async def test_link_proposal_round_trip_over_http() -> None:
-    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         h = await _signup(c)
         a = await _note(c, h, "first idea")
         b = await _note(c, h, "second idea")

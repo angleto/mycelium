@@ -323,21 +323,6 @@ class MessageCode(enum.StrEnum):
     CONFIRMATION_EXPIRED = "confirmation.expired"
     CONFIRMATION_ARGUMENTS_CHANGED = "confirmation.arguments_changed"
     CONFIRMATION_TARGET_CHANGED = "confirmation.target_changed"
-    CONFIRMATION_PASSKEY_NONE = "confirmation.passkey_none"
-    CONFIRMATION_PASSKEY_MISSING = "confirmation.passkey_missing"
-    PASSKEY_CHALLENGE_SPENT = "passkey.challenge_spent"
-    STEP_UP_REQUIRED = "step_up.required"
-    STEP_UP_PASSKEY_NONE = "step_up.passkey_none"
-    STEP_UP_TOO_MANY = "step_up.too_many"
-    STEP_UP_NOT_FOUND = "step_up.not_found"
-    STEP_UP_SPENT = "step_up.spent"
-    STEP_UP_UNDECLARED = "step_up.undeclared"
-    STEP_UP_UNSHOWN = "step_up.unshown"
-    PASSKEY_ASSERTION_REFUSED = "passkey.assertion_refused"
-    PASSKEY_SIGN_COUNT = "passkey.sign_count"
-    PASSKEY_PASSWORD = "passkey.password"  # noqa: S105 (a message code, not a secret)
-    PASSKEY_REGISTRATION_REFUSED = "passkey.registration_refused"
-    PASSKEY_NOT_FOUND = "passkey.not_found"
     WORKER_NOT_FOUND = "worker.not_found"
     WORKER_NEEDS_CREDENTIAL = "worker.needs_credential"
     WORKER_MISMATCH = "worker.mismatch"
@@ -1105,63 +1090,6 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "Something this act touches changed after it was proposed ({table} {id}), so "
             "it is not the act you were shown. Ask for a new proposal."
         ),
-        # A confirmation is signed with a passkey (docs/adr/0112): what no
-        # credential readable from a disk reaches. The two refusals before an
-        # assertion say where to go, the web app's settings or its
-        # confirmation page, because the caller meeting them is often a
-        # model holding a session, which cannot sign.
-        MessageCode.CONFIRMATION_PASSKEY_NONE: (
-            "Confirming an act needs a passkey, and you have none: register one in the "
-            "web app, Settings, Passkeys, then confirm from the confirmation's page."
-        ),
-        MessageCode.CONFIRMATION_PASSKEY_MISSING: (
-            "A confirmation is signed with your passkey, on the confirmation's page in the "
-            "web app: no session, token or password confirms one on its own."
-        ),
-        MessageCode.STEP_UP_REQUIRED: (
-            "This act is reserved to you, and a session alone does not do it: approve it with "
-            "your passkey, on the page the refusal links, and send it again."
-        ),
-        MessageCode.STEP_UP_PASSKEY_NONE: (
-            "This act is reserved to you and is approved with a passkey, and you have none: "
-            "register one in the web app, Settings, Passkeys."
-        ),
-        MessageCode.STEP_UP_TOO_MANY: (
-            "{limit} acts are already waiting for your passkey: approve them or let them "
-            "expire before asking for another."
-        ),
-        MessageCode.STEP_UP_NOT_FOUND: "No act waiting for your approval has this id.",
-        MessageCode.STEP_UP_SPENT: (
-            "This act is approved, done or expired already: ask for it again to approve it anew."
-        ),
-        MessageCode.STEP_UP_UNSHOWN: (
-            "This act is reserved to you and is approved on a page that shows it whole, and "
-            "its body ({size} bytes, over {limit}, or not text) cannot be shown: it is not "
-            "held for approval. Send it without what makes it so."
-        ),
-        MessageCode.STEP_UP_UNDECLARED: (
-            "This act is reserved to you, but its route does not hold acts for approval: a "
-            "server defect. Do it from the web app, and report it."
-        ),
-        MessageCode.PASSKEY_CHALLENGE_SPENT: (
-            "This passkey challenge is used, expired or not yours: ask for a new one and sign "
-            "again."
-        ),
-        MessageCode.PASSKEY_ASSERTION_REFUSED: (
-            "The passkey's signature does not hold for this challenge ({reason}). Sign again "
-            "from the page."
-        ),
-        MessageCode.PASSKEY_SIGN_COUNT: (
-            "This passkey's counter went back ({got} after {had}): a copy of the key may be in "
-            "use. Revoke the passkey in Settings, Passkeys, and register a new one."
-        ),
-        MessageCode.PASSKEY_PASSWORD: (
-            "Registering a passkey asks for your password: the one you gave does not match."
-        ),
-        MessageCode.PASSKEY_REGISTRATION_REFUSED: (
-            "The passkey was not registered ({reason}). Try again from Settings, Passkeys."
-        ),
-        MessageCode.PASSKEY_NOT_FOUND: "No such passkey among yours.",
         MessageCode.WORKFLOW_PERSON_ONLY: (
             "Workflows are edited by a person, from the web app: they decide "
             "where an agent's work needs another worker's check. Propose the change "
