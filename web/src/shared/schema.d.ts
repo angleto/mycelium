@@ -616,6 +616,47 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/step-up/{step_up_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Show Step Up
+         * @description An act of yours waiting for your passkey, and where it stands.
+         */
+        get: operations["show_step_up_step_up__step_up_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/step-up/{step_up_id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve Step Up
+         * @description Approve the act with your passkey's signature over it; the request
+         *     that sends it again then runs, once.
+         */
+        post: operations["approve_step_up_step_up__step_up_id__approve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/workspaces": {
         parameters: {
             query?: never;
@@ -19752,6 +19793,71 @@ export interface components {
             /** Description */
             description?: string | null;
         };
+        /** StepUpApproveIn */
+        StepUpApproveIn: {
+            /**
+             * Assertion
+             * @description The authenticator's assertion, as JSON.
+             */
+            assertion: {
+                [key: string]: unknown;
+            };
+        };
+        /** StepUpOut */
+        StepUpOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "waiting" | "approved" | "used" | "expired";
+            /** Method */
+            method: string;
+            /** Path */
+            path: string;
+            /**
+             * Route
+             * @description The name of the route the act was sent to.
+             */
+            route: string;
+            /** Workspace Id */
+            workspace_id: string | null;
+            /**
+             * Authority
+             * @description The headers that decide where and as what the act runs.
+             */
+            authority: [
+                string,
+                string
+            ][];
+            /** Content Type */
+            content_type: string;
+            /**
+             * Body
+             * @description The body as sent, JSON indented; null when it is too large or not text.
+             */
+            body: string | null;
+            /** Body Size */
+            body_size: number;
+            /** Body Sha256 */
+            body_sha256: string;
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /**
+             * Options
+             * @description WebAuthn request options while the act waits; null otherwise.
+             */
+            options: {
+                [key: string]: unknown;
+            } | null;
+        };
         /**
          * StorageKind
          * @enum {string}
@@ -20770,11 +20876,15 @@ export interface components {
         TimePauseIn: {
             /** Task Id */
             task_id?: string | null;
+            /** Worker Id */
+            worker_id?: string | null;
         };
         /** TimeResumeIn */
         TimeResumeIn: {
             /** Task Id */
             task_id?: string | null;
+            /** Worker Id */
+            worker_id?: string | null;
         };
         /**
          * TimeSource
@@ -22635,6 +22745,70 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    show_step_up_step_up__step_up_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                step_up_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepUpOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    approve_step_up_step_up__step_up_id__approve_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                step_up_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StepUpApproveIn"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             204: {
