@@ -488,11 +488,21 @@ async def test_0084_steps_down_to_0083_and_back_over_moves_on_record() -> None:
     )
     await asyncio.to_thread(_alembic, "downgrade", "0083")
     try:
-        # The service's move at 0083, by hand: the code at head reads columns
-        # later migrations added (workflow_states.awaits_start, 0088), so it
-        # does not run on the 0083 schema. What the service sets is
-        # app.move_task and not app.move_worker, which is what this writes.
-        async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
+        # The service's move at 0083, written by hand in the session the
+        # service opens: the code at head reads columns later migrations
+        # added (workflow_states.awaits_start, 0088), so it does not run on
+        # the 0083 schema. The session is the agent's, with its worker as
+        # the call's (app.current_worker), and the write sets app.move_task
+        # and not app.move_worker, as the service does: the head body would
+        # read the call's worker, the 0083 body reads app.move_worker and
+        # finds none, so this row tells the two bodies apart.
+        async with tenant_session(
+            str(org),
+            str(user),
+            actor_kind="mcp_token",
+            actor_subject_id=str(token_id),
+            worker_id=worker,
+        ) as s:
             await s.execute(
                 text("SELECT set_config('app.move_task', :t, true)"), {"t": str(t_down)}
             )

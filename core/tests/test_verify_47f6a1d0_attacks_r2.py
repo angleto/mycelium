@@ -98,11 +98,6 @@ async def _attempt(ws: _Ws, held: uuid.UUID, steps: list[str], worker: uuid.UUID
     return await ws.state_of(held) == ws.states["working"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="b27cb353: the guard admits a move into a non-closing terminal state and "
-    "judges the next move by its OLD state only, which no longer awaits a start",
-)
 async def test_a_model_does_not_start_a_held_back_task_through_a_dropped_state(
     _embedder: None,
 ) -> None:
@@ -156,11 +151,6 @@ async def test_a_model_does_not_start_a_held_back_task_by_removing_its_dependenc
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="b27cb353: actual_start is writable by a model (set_schedule_fields), and "
-    "the start-to-start predicate counts it as a start whatever holds the predecessor",
-)
 async def test_a_model_does_not_release_a_start_to_start_successor_by_writing_actual_start(
     _embedder: None,
 ) -> None:

@@ -664,20 +664,35 @@ those held stops the lock order.
 
 ## Slice 7: where work waits for its start (`Pull.sym`, task 47f6a1d0)
 
-Claim: no model starts a task a dependency holds back, through any door.
-A state may await a start (`workflow_states.awaits_start`, migration 0088);
-starting a task is moving it out of such a state into one that neither
-awaits a start nor is terminal. Through every door that writes a task's
-state, a model that starts a task starts one no dependency holds back
-(`START_RESPECTS_READY`); the doors are a datatype, so a door added to the
-model is a case the proof must cover. Realignment starts nothing
-(`REALIGN_KEEPS_WAITING`), because a same-named state matches only when the
-flag agrees and the initial state always awaits a start, and a workflow
-validation admits has no state that awaits a start and closes work
-(`AWAITS_NEVER_CLOSES`), which is what keeps `REALIGN_NEVER_CLOSES` true. A
-pull from a state that awaits a start hands out only a ready task
-(`PULL_RESPECTS_READY`); keyed on the initial state, as before 0088, it did
-not (`PULL_ON_INITIAL_BREAKS`).
+Claim: no model starts a task a dependency holds back, through any door,
+in one write or in several. A state may await a start
+(`workflow_states.awaits_start`, migration 0088), and a task is in work in a
+state that neither awaits a start nor is terminal. A model starts a task by
+moving it into work from a state out of work, one that awaits a start or a
+terminal one, or by writing its start time while it is out of work, which
+the start-to-start predicate reads as a start.
+
+- Through every door that writes a task's state, a model that starts a task
+  starts one no dependency holds back (`START_RESPECTS_READY`). The doors
+  are a datatype, so a door added to the model is a case the proof must
+  cover, and each door's admission is the check as the code makes it: the
+  service's early answer, the pull's filter and the trigger, and every door
+  of a model reaches the trigger, which alone suffices.
+- A model writes the start time of a task out of work only when nothing
+  holds the task back (`STAMP_RESPECTS_READY`).
+- A whole run of a model's moves and stamps on a held-back task, from a
+  state out of work with no start time, ends out of work with no start
+  time (`NEVER_STARTED`). This is the statement the two-move start through
+  a terminal state broke (second verification of task 47f6a1d0), which no
+  statement about one move can see.
+- Realignment starts nothing (`REALIGN_KEEPS_WAITING`): a same-named state
+  matches only when both flags agree, and the initial state always awaits a
+  start. A workflow validation admits has no state that awaits a start and
+  closes work (`AWAITS_NEVER_CLOSES`), which is what keeps
+  `REALIGN_NEVER_CLOSES` true.
+- A pull from a state that awaits a start hands out only a ready task
+  (`PULL_RESPECTS_READY`); keyed on the initial state, as before 0088, it
+  did not (`PULL_ON_INITIAL_BREAKS`).
 
 `Ready.sym` is parametric in "has not started" (`iq`): read as "is in a
 state that awaits a start", its theorems are the rule of
@@ -685,16 +700,19 @@ state that awaits a start", its theorems are the rule of
 
 | operation | code (2.6, task 47f6a1d0) | the claim |
 |---|---|---|
-| a model's `set_state`, the Telegram turn, `agent_run` (`MSET`) | `services/tasks.py`, `readiness.assert_may_start` | `START_RESPECTS_READY` |
-| the pull, with or without `transition_to` (`PULLT`) | `services/task_leases.py:852`, `:890` | `PULL_RESPECTS_READY`, `START_RESPECTS_READY` |
+| a model's `set_state`, the Telegram turn, `agent_run` (`MSET`) | `services/tasks.py`, `readiness.assert_may_start`, then the trigger | `START_RESPECTS_READY` |
+| the pull, with or without `transition_to` (`PULLT`) | `services/task_leases.py`, the pull's filter, then `set_state` | `PULL_RESPECTS_READY`, `START_RESPECTS_READY` |
 | a person's `set_state` (`PSET`) | not stopped (docs/adr/0104) | admits no model |
-| any other write of `tasks.state_id` (`RAW`) | trigger `tasks_start_guard`, migration 0088 | `START_RESPECTS_READY` |
+| any other write of `tasks.state_id` (`RAW`) | trigger `tasks_start_guard`, migration 0088 | `START_RESPECTS_READY`, `NEVER_STARTED` |
+| a write of `tasks.actual_start` (the schedule writers, the timer) | trigger `tasks_start_guard`, migration 0088 | `STAMP_RESPECTS_READY`, `NEVER_STARTED` |
 | realignment (`REALIGN`) | `services/workflow.py`, `counterpart_state` | `REALIGN_KEEPS_WAITING` |
 | saving a workflow | `services/workflow.py`, `_awaits_start`; two CHECK constraints | `AWAITS_NEVER_CLOSES` |
 
-`core/tests/test_awaits_start.py` exercises each against the database. Four
-perturbations of the code each failed it (task 47f6a1d0): the pull keyed
-on `is_initial`, validation admitting a waiting state that closes work,
-`counterpart_state` ignoring the flag, and the start-to-start predicate
-keyed on `is_initial`. Removing "the same flag" from `CP` leaves
-`REALIGN_KEEPS_WAITING` and `START_RESPECTS_READY` unproved.
+`core/tests/test_awaits_start.py` exercises each against the database, and
+`test_the_start_guard_judges_every_way_into_work_at_the_raw_door` the
+trigger alone. Perturbations of the theory, each leaving what it names
+unproved: the trigger judging only a move out of a waiting state
+(`START_RESPECTS_READY`, `NEVER_STARTED`); the stamp judged only in a
+waiting state (`STAMP_RESPECTS_READY`, `NEVER_STARTED`); "the same flag"
+removed from `CP` (`REALIGN_KEEPS_WAITING`, `START_RESPECTS_READY`,
+`NEVER_STARTED`).

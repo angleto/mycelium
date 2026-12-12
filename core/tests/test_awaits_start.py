@@ -14,6 +14,7 @@ Each test names the theorem of ``theory/Pull.sym`` it exercises.
 
 from __future__ import annotations
 
+import datetime as dt
 import uuid
 
 import pytest
@@ -383,6 +384,59 @@ async def test_start_guard_agrees_with_readiness(_embedder: None) -> None:
                 assert exc.code == MessageCode.TASK_HELD_BACK
                 refused = True
             assert refused == expected, (kind, pred_state)
+
+
+async def test_the_start_guard_judges_every_way_into_work_at_the_raw_door(
+    _embedder: None,
+) -> None:
+    """START_RESPECTS_READY, door RAW, STAMP_RESPECTS_READY and NEVER_STARTED
+    (the run into ``dropped`` and back into work): the trigger
+    alone, with no service in front of it, as a door written later meets
+    it. For a model and a held-back task it refuses a move into work from a
+    terminal state that does not close work (the two-move start through
+    ``dropped``, second verification of task 47f6a1d0) and a write of
+    ``actual_start`` while the task is not in work, whether it awaits its
+    start or sits in a terminal state; it admits a move
+    between two states of work, which starts nothing."""
+    ws = await _ws()
+    worker = await ws.worker()
+    pred = await ws.task()
+    held = await ws.task()
+    await ws.depends(pred, held, DependencyType.FS)
+    stamped = await ws.task()
+    await ws.depends(pred, stamped, DependencyType.FS)
+    stamped_dropped = await ws.task()
+    await ws.depends(pred, stamped_dropped, DependencyType.FS)
+    carried = await ws.task()
+    await ws.depends(pred, carried, DependencyType.FS)
+    await ws.move(PERSON, held, "dropped")
+    await ws.move(PERSON, carried, "working")
+    await ws.move(PERSON, stamped_dropped, "dropped")
+
+    async def raw(task: uuid.UUID, **values: object) -> str | None:
+        try:
+            async with ws.session({**AGENT, "worker_id": str(worker)}) as s:  # type: ignore[attr-defined]
+                await s.execute(update(Task).where(Task.id == task).values(**values))
+        except ConflictError as exc:
+            return str(exc.code)
+        return None
+
+    observed = {
+        # Leaving a terminal state opens a new round (migration 0063), and
+        # the raw write says so as a reopen does.
+        "dropped_to_working": await raw(
+            held, state_id=ws.states["working"], work_round=Task.work_round + 1
+        ),
+        "stamped_while_queued": await raw(stamped, actual_start=dt.datetime.now(dt.UTC)),
+        "stamped_while_dropped": await raw(stamped_dropped, actual_start=dt.datetime.now(dt.UTC)),
+        "working_to_checking": await raw(carried, state_id=ws.states["checking"]),
+    }
+    assert observed == {
+        "dropped_to_working": MessageCode.TASK_HELD_BACK,
+        "stamped_while_queued": MessageCode.TASK_HELD_BACK,
+        "stamped_while_dropped": MessageCode.TASK_HELD_BACK,
+        "working_to_checking": None,
+    }
 
 
 # ----- realignment (REALIGN_KEEPS_WAITING, REALIGN_NEVER_CLOSES) -------------

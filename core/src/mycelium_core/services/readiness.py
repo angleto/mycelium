@@ -119,9 +119,12 @@ async def assert_may_start(
     from_state_id: uuid.UUID,
     into_state_id: uuid.UUID,
 ) -> None:
-    """Refuse a model that starts a task a dependency holds back: a move out
-    of a state that awaits a start into one that neither awaits a start nor
-    is terminal (docs/adr/0113, theory/Pull.sym, START_RESPECTS_READY).
+    """Refuse a model that starts a task a dependency holds back: a move into
+    work (a state that neither awaits a start nor is terminal) from a state
+    that is not work, one that awaits a start or a terminal one
+    (docs/adr/0113, theory/Pull.sym, START_RESPECTS_READY). A terminal state
+    counts: dropping a held-back task and then reopening it into work was a
+    start in two moves (second verification of task 47f6a1d0, F1).
 
     This is the readable early answer, asked by ``tasks.set_state`` beside
     ``escalations.assert_not_waiting``. The rule itself is the trigger
@@ -149,9 +152,9 @@ async def assert_may_start(
             )
         ).all()
     }
-    from_awaits, _ = flags.get(from_state_id, (False, False))
+    from_awaits, from_terminal = flags.get(from_state_id, (False, False))
     into_awaits, into_terminal = flags.get(into_state_id, (False, False))
-    if not from_awaits or into_awaits or into_terminal:
+    if not (from_awaits or from_terminal) or into_awaits or into_terminal:
         return
     held = await holding_back(session, task_id=task_id)
     if held:

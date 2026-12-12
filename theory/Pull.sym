@@ -13,24 +13,34 @@
 -- and the statements below take that truth as one boolean hb, since what
 -- they are about is who may move a held-back task, not why it is held.
 --
--- A move takes a task from state x to state y. It STARTS the task when x
--- awaits a start, y does not, and y is not terminal. The doors that write a
--- task's state, with the code each was read from (branch awaits-start-2.6):
+-- A task is in work in a state that neither awaits a start nor is
+-- terminal. A model STARTS a task in either of two ways: a move from x to y
+-- with y in work and x not (x awaits a start, or is terminal), or a write
+-- of its start time (st, tasks.actual_start) while it is not in work, which
+-- Ready.sym's start-to-start predicate reads as a start. A terminal x
+-- counts: dropping a held-back task and reopening it into work was a start
+-- in two moves (second verification of task 47f6a1d0, F1), and a start
+-- time written in dropped still counted after a reopen into a waiting
+-- state. The doors that write a task's state, with the code each was read
+-- from (2.6, migration 0088):
 --
---   MSET   tasks.set_state, called directly (services/tasks.py:1559), and
---          by the Telegram turn and by agent_run (agent_runtime.py:326)
---   PULLT  task_leases.pull with transition_to: the pull's filter
---          (task_leases.py:890) and then set_state on the task it took
---   PSET   a person's set_state: not stopped (docs/adr/0104)
---   RAW    any other write of tasks.state_id, a door written later
---          included: what the trigger tasks_start_guard (migration 0088)
---          admits
---   REALIGN workflow.counterpart_state, through realign_state, which does
---          not call set_state
+--   MSET    tasks.set_state, called directly, and by the Telegram turn and
+--           by agent_run: readiness.assert_may_start (SVC), then the write,
+--           which the trigger tasks_start_guard judges (TRIG)
+--   PULLT   task_leases.pull with transition_to: the pull's filter
+--           (FILTER), then set_state on the task it took (SVC and TRIG)
+--   PSET    a person's set_state: not stopped (docs/adr/0104)
+--   RAW     any other write of tasks.state_id, a door written later
+--           included: the trigger alone (TRIG)
+--   REALIGN workflow.counterpart_state, through realign_state (CP); the
+--           trigger judges its write too, and is not needed
 --
--- For a model, MSET, PULLT and RAW are each refused a start while the task
--- is held back: by readiness.assert_may_start beside
--- escalations.assert_not_waiting, by the pull's filter, and by the trigger.
+-- and the writes of the start time, the schedule writers and the timer
+-- (time_tracking._touch_actual_start), which the same trigger judges
+-- (STAMP). Each relation below is the check as the code makes it, as a
+-- disjunction of the cases it lets through; the theorems say what follows
+-- from them, and NEVER_STARTED says it of a whole run of moves and stamps,
+-- which no statement about one move can.
 
 -- A workflow, as far as these statements read it: which state is initial
 -- (ini), which awaits a start (aw), which closes the work (cw), which is
@@ -88,10 +98,12 @@ define CP : wf -> num -> num -> bool
 end
 
 -- REALIGN_KEEPS_WAITING: in a workflow validation admits, a realignment
--- never starts a task. Without "the same aw" in the first branch, a task in
--- a ready that awaits a start would land in a same-named working state of
--- the other workflow, started by a change of configuration.
-theorem REALIGN_KEEPS_WAITING : !ini aw cw tm nm x y. VALID (WF ini aw cw tm nm) ==> CP (WF ini aw cw tm nm) x y ==> ~(aw x /\ ~aw y /\ ~tm y)
+-- never starts a task: it never takes one into work from a state out of
+-- work, one that awaits a start or a terminal one. Without "the same aw"
+-- in the first branch, a task in a ready that awaits a start would land in
+-- a same-named working state of the other workflow, started by a change of
+-- configuration.
+theorem REALIGN_KEEPS_WAITING : !ini aw cw tm nm x y. VALID (WF ini aw cw tm nm) ==> CP (WF ini aw cw tm nm) x y ==> ~((aw x \/ tm x) /\ ~aw y /\ ~tm y)
 proof
   fix ini aw cw tm nm x y
   rewrite VALID, CP
@@ -116,59 +128,187 @@ qed
 
 datatype door = MSET | PULLT | PSET | RAW | REALIGN
 
+-- A state of work: neither awaits a start nor is terminal.
+define WORK : wf -> num -> bool
+  WORK (WF ini aw cw tm nm) s = (~aw s /\ ~tm s)
+end
+
+-- The trigger's move case (tasks_start_guard, 0088), case by case as it
+-- returns: not a model; no move; into a state that is not work; out of a
+-- state of work; and otherwise only when nothing holds the task back.
+define TRIG : wf -> bool -> bool -> num -> num -> bool
+  TRIG (WF ini aw cw tm nm) md hb x y = (~md \/ x = y \/ (aw y \/ tm y) \/ (~aw x /\ ~tm x) \/ ~hb)
+end
+
+-- readiness.assert_may_start, as it returns: no move; not a model; out of a
+-- state of work; into one that awaits a start or is terminal; otherwise
+-- only when nothing holds the task back.
+define SVC : wf -> bool -> bool -> num -> num -> bool
+  SVC (WF ini aw cw tm nm) md hb x y = (x = y \/ ~md \/ (~aw x /\ ~tm x) \/ aw y \/ tm y \/ ~hb)
+end
+
+-- The pull's filter: from a state that awaits a start it hands out only a
+-- task nothing holds back.
+define FILTER : wf -> bool -> num -> bool
+  FILTER (WF ini aw cw tm nm) hb x = (~aw x \/ ~hb)
+end
+
 -- What each door admits, as a relation between the workflow g, whether the
 -- caller is a model (md), whether the task is held back (hb), and the move
 -- from x to y. For PULLT, x is the state the pull read from.
 define ADMIT : door -> wf -> bool -> bool -> num -> num -> bool
-  ADMIT MSET g md hb x y = (md ==> (AW g x /\ ~AW g y /\ ~TM g y) ==> ~hb)
-  ADMIT PULLT g md hb x y = ((AW g x ==> ~hb) /\ (md ==> (AW g x /\ ~AW g y /\ ~TM g y) ==> ~hb))
+  ADMIT MSET g md hb x y = (SVC g md hb x y /\ TRIG g md hb x y)
+  ADMIT PULLT g md hb x y = (FILTER g hb x /\ SVC g md hb x y /\ TRIG g md hb x y)
   ADMIT PSET g md hb x y = ~md
-  ADMIT RAW g md hb x y = (md ==> (AW g x /\ ~AW g y /\ ~TM g y) ==> ~hb)
+  ADMIT RAW g md hb x y = TRIG g md hb x y
   ADMIT REALIGN g md hb x y = CP g x y
+end
+
+-- The trigger's stamp case: not a model; a start time already written
+-- (st0), or none written now (st1 false); the task in work, where its move
+-- in was judged; otherwise only when nothing holds the task back.
+define STAMP : wf -> bool -> bool -> num -> bool -> bool -> bool
+  STAMP (WF ini aw cw tm nm) md hb y st0 st1 = (~md \/ st0 \/ ~st1 \/ (~aw y /\ ~tm y) \/ ~hb)
 end
 
 -- START_RESPECTS_READY: through every door, a model that starts a task
 -- starts one no dependency holds back. The person's door admits no model;
--- realignment starts nothing (REALIGN_KEEPS_WAITING); the others refuse it.
-theorem START_RESPECTS_READY : !d ini aw cw tm nm md hb x y. VALID (WF ini aw cw tm nm) ==> ADMIT d (WF ini aw cw tm nm) md hb x y ==> md ==> (aw x /\ ~aw y /\ ~tm y) ==> ~hb
+-- realignment starts nothing (REALIGN_KEEPS_WAITING); every other door
+-- reaches the trigger, and the trigger alone refuses it: the service's
+-- check and the pull's filter are the readable early answer, not the rule.
+theorem START_RESPECTS_READY : !d ini aw cw tm nm md hb x y. VALID (WF ini aw cw tm nm) ==> ADMIT d (WF ini aw cw tm nm) md hb x y ==> md ==> ~WORK (WF ini aw cw tm nm) x ==> WORK (WF ini aw cw tm nm) y ==> ~hb
 proof
   fix d
   induction d using DOOR_INDUCT
   case 1:
     fix ini aw cw tm nm md hb x y
-    rewrite ADMIT, AW, TM
-    assume hv ha hm hs
-    by auto from ha, hm, hs
+    rewrite ADMIT, TRIG, WORK
+    assume hv ha hm hx hy
+    have ne : ~(x = y)
+    proof
+      cases he : (x = y)
+      case neg:
+        by exact he
+      case pos:
+        have hxy : (aw x \/ tm x) = (aw y \/ tm y) by rewrite he
+        by lra from hx, hy, hxy
+      end
+    qed
+    by auto from ha, hm, hx, hy, ne
   case 2:
     fix ini aw cw tm nm md hb x y
-    rewrite ADMIT, AW, TM
-    assume hv ha hm hs
-    by auto from ha, hm, hs
+    rewrite ADMIT, TRIG, WORK
+    assume hv ha hm hx hy
+    have ne : ~(x = y)
+    proof
+      cases he : (x = y)
+      case neg:
+        by exact he
+      case pos:
+        have hxy : (aw x \/ tm x) = (aw y \/ tm y) by rewrite he
+        by lra from hx, hy, hxy
+      end
+    qed
+    by auto from ha, hm, hx, hy, ne
   case 3:
     fix ini aw cw tm nm md hb x y
     rewrite ADMIT
-    assume hv ha hm hs
+    assume hv ha hm hx hy
     by auto from ha, hm
   case 4:
     fix ini aw cw tm nm md hb x y
-    rewrite ADMIT, AW, TM
-    assume hv ha hm hs
-    by auto from ha, hm, hs
+    rewrite ADMIT, TRIG, WORK
+    assume hv ha hm hx hy
+    have ne : ~(x = y)
+    proof
+      cases he : (x = y)
+      case neg:
+        by exact he
+      case pos:
+        have hxy : (aw x \/ tm x) = (aw y \/ tm y) by rewrite he
+        by lra from hx, hy, hxy
+      end
+    qed
+    by auto from ha, hm, hx, hy, ne
   case 5:
     fix ini aw cw tm nm md hb x y
-    rewrite ADMIT
-    assume hv ha hm hs
-    have hk : VALID (WF ini aw cw tm nm) ==> CP (WF ini aw cw tm nm) x y ==> ~(aw x /\ ~aw y /\ ~tm y) by apply REALIGN_KEEPS_WAITING
-    by lra from hk, hv, ha, hs
+    rewrite ADMIT, WORK
+    assume hv ha hm hx hy
+    have hk : VALID (WF ini aw cw tm nm) ==> CP (WF ini aw cw tm nm) x y ==> ~((aw x \/ tm x) /\ ~aw y /\ ~tm y) by apply REALIGN_KEEPS_WAITING
+    by lra from hk, hv, ha, hx, hy
+  end
+qed
+
+-- STAMP_RESPECTS_READY: a model writes the start time of a task out of
+-- work only when nothing holds the task back.
+theorem STAMP_RESPECTS_READY : !ini aw cw tm nm md hb y st0 st1. STAMP (WF ini aw cw tm nm) md hb y st0 st1 ==> md ==> ~st0 ==> st1 ==> ~WORK (WF ini aw cw tm nm) y ==> ~hb
+proof
+  fix ini aw cw tm nm md hb y st0 st1
+  rewrite STAMP, WORK
+  assume ha hm h0 h1 hy
+  by auto from ha, hm, h0, h1, hy
+qed
+
+-- A run of a model's writes on one task: moves through a door, and writes
+-- of its start time (WSTAMP true when this one writes it). From state x
+-- with start time st, the run ends in state z with start time su.
+datatype wrs = WNIL | WMOVE door num wrs | WSTAMP bool wrs
+
+define RUN : wrs -> wf -> bool -> bool -> num -> bool -> num -> bool -> bool
+  RUN WNIL g md hb x st z su = (z = x /\ su = st)
+  RUN (WMOVE d y r) g md hb x st z su = (ADMIT d g md hb x y /\ RUN r g md hb y st z su)
+  RUN (WSTAMP w r) g md hb x st z su = (STAMP g md hb x st (st \/ w) /\ RUN r g md hb x (st \/ w) z su)
+end
+
+-- NEVER_STARTED: a model's run on a task a dependency holds back throughout
+-- (hb), from a state out of work with no start time, ends out of work with
+-- no start time, whatever the doors, the order and the number of writes.
+-- Ready.sym then reads the task as not started, and its start-to-start
+-- successors stay held back while it waits. With TRIG judging only a move
+-- out of a state that awaits a start, as 0088 first did, the run "into a
+-- terminal state, then into work" is a counterexample, and this does not
+-- hold.
+theorem NEVER_STARTED : !r ini aw cw tm nm md hb x st z su. VALID (WF ini aw cw tm nm) ==> md ==> hb ==> ~WORK (WF ini aw cw tm nm) x ==> ~st ==> RUN r (WF ini aw cw tm nm) md hb x st z su ==> ~WORK (WF ini aw cw tm nm) z /\ ~su
+proof
+  fix r
+  induction r using WRS_INDUCT
+  case 1:
+    fix ini aw cw tm nm md hb x st z su
+    rewrite RUN
+    assume hv hm hh hx hs hr
+    have ez : z = x by auto from hr
+    have es : su = st by auto from hr
+    rewrite ez, es
+    by auto from hx, hs
+  case 2 d y r ih:
+    fix ini aw cw tm nm md hb x st z su
+    rewrite RUN
+    assume hv hm hh hx hs hr
+    have ha : ADMIT d (WF ini aw cw tm nm) md hb x y by auto from hr
+    have hn : RUN r (WF ini aw cw tm nm) md hb y st z su by auto from hr
+    have hk : VALID (WF ini aw cw tm nm) ==> ADMIT d (WF ini aw cw tm nm) md hb x y ==> md ==> ~WORK (WF ini aw cw tm nm) x ==> WORK (WF ini aw cw tm nm) y ==> ~hb by apply START_RESPECTS_READY
+    have hy : ~WORK (WF ini aw cw tm nm) y by auto from hk, hv, ha, hm, hx, hh
+    have hi : VALID (WF ini aw cw tm nm) ==> md ==> hb ==> ~WORK (WF ini aw cw tm nm) y ==> ~st ==> RUN r (WF ini aw cw tm nm) md hb y st z su ==> ~WORK (WF ini aw cw tm nm) z /\ ~su by apply ih
+    by auto from hi, hv, hm, hh, hy, hs, hn
+  case 3 b r ih:
+    fix ini aw cw tm nm md hb x st z su
+    rewrite RUN
+    assume hv hm hh hx hs hr
+    have ha : STAMP (WF ini aw cw tm nm) md hb x st (st \/ b) by auto from hr
+    have hn : RUN r (WF ini aw cw tm nm) md hb x (st \/ b) z su by auto from hr
+    have hk : STAMP (WF ini aw cw tm nm) md hb x st (st \/ b) ==> md ==> ~st ==> (st \/ b) ==> ~WORK (WF ini aw cw tm nm) x ==> ~hb by apply STAMP_RESPECTS_READY
+    have hb0 : ~(st \/ b) by auto from hk, ha, hm, hs, hx, hh
+    have hi : VALID (WF ini aw cw tm nm) ==> md ==> hb ==> ~WORK (WF ini aw cw tm nm) x ==> ~(st \/ b) ==> RUN r (WF ini aw cw tm nm) md hb x (st \/ b) z su ==> ~WORK (WF ini aw cw tm nm) z /\ ~su by apply ih
+    by auto from hi, hv, hm, hh, hx, hb0, hn
   end
 qed
 
 -- PULL_RESPECTS_READY: a pull from a state that awaits a start hands out
 -- only a task no dependency holds back, whether or not it then moves it.
-theorem PULL_RESPECTS_READY : !g md hb x y. ADMIT PULLT g md hb x y ==> AW g x ==> ~hb
+theorem PULL_RESPECTS_READY : !ini aw cw tm nm md hb x y. ADMIT PULLT (WF ini aw cw tm nm) md hb x y ==> AW (WF ini aw cw tm nm) x ==> ~hb
 proof
-  fix g md hb x y
-  rewrite ADMIT
+  fix ini aw cw tm nm md hb x y
+  rewrite ADMIT, FILTER, AW
   assume ha hx
   by auto from ha, hx
 qed

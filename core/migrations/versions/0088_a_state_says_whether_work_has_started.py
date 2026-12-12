@@ -32,17 +32,35 @@ the application creates one. The upgrade refuses to run while one exists,
 and names it, rather than choosing for its owner which of the two flags is
 wrong.
 
-``tasks_start_guard()`` and ``trg_tasks_start_guard``
-    A model does not start a task that a dependency holds back: it does not
-    move it out of a state that awaits its start into one that neither
-    awaits a start nor is terminal. The rule is in the database, as the
-    rules of 0062 are, because every door that moves a task writes
-    ``tasks.state_id``: ``set_state`` (and the pull with ``transition_to``,
-    the Telegram turn and ``agent_run``, which call it), ``realign_state``,
-    and a door written later. ``tasks.set_state`` gives the readable answer
-    first. A person is not stopped. A move into a terminal state stays
-    admitted: closing is governed by the close guard, and dropping a task is
-    not starting it. The predicate "held back" is
+``task_held_back_by(task)``, ``tasks_start_guard()`` and ``trg_tasks_start_guard``
+    A model does not start a task that a dependency holds back. A task is
+    in work in a state that neither awaits a start nor is terminal, and a
+    model starts it in either of two ways, both refused while it is held
+    back:
+
+    - it moves the task into work from a state that is not work: one that
+      awaits a start, or a terminal one. A terminal state counts because a
+      model would otherwise start in two moves, first dropping the task
+      into a terminal state that does not close work (admitted: dropping is
+      not starting) and then reopening it into work (second verification
+      of task 47f6a1d0, F1);
+    - it writes ``actual_start`` on a task that is not in work. The
+      start-to-start predicate counts that write as a start, so it released
+      the task's start-to-start successors with the task itself still held
+      back (same verification, F3). A terminal state counts here too:
+      otherwise the stamp, written while the task sits in ``dropped``,
+      would still count once a reopen took it back to a state that awaits
+      a start (theory/Pull.sym, HELD_STAYS_UNSTARTED).
+
+    A move between two states of work is not a start, and a move into a
+    terminal state is admitted: dropping a task is not starting it, and
+    closing one is the close guard's question. The rule is in the
+    database, as the rules of 0062 are, because every door that moves a
+    task or stamps its start writes ``tasks``: ``set_state`` (and the pull
+    with ``transition_to``, the Telegram turn and ``agent_run``, which call
+    it), ``realign_state``, the schedule writers, the timer, and a door
+    written later. ``tasks.set_state`` gives the readable answer first. A
+    person is not stopped. The predicate "held back" is
     ``readiness.holds_back`` written in SQL, with ``awaits_start`` where it
     read ``is_initial``; ``test_start_guard_agrees_with_readiness`` holds the
     two copies equal.
@@ -76,32 +94,45 @@ depends_on: str | Sequence[str] | None = None
 
 # The predecessors that hold the task back follow a fixed prefix, which the
 # application reads back into its refusal (``db._refusal_from_trigger``).
+_HELD_BACK_BY = """
+CREATE FUNCTION task_held_back_by(task uuid) RETURNS text
+LANGUAGE sql STABLE SET search_path = public, pg_temp AS $fn$
+    SELECT string_agg(p.id::text, ',' ORDER BY p.id)
+      FROM task_dependencies d
+      JOIN tasks p ON p.id = d.predecessor_id
+      JOIN workflow_states ps ON ps.id = p.state_id
+     WHERE d.successor_id = task
+       AND p.deleted_at IS NULL
+       AND ((d.type = 'FS' AND NOT ps.is_terminal)
+            OR (d.type = 'SS' AND p.actual_start IS NULL
+                AND ps.awaits_start AND NOT ps.is_terminal))
+$fn$
+"""
+
 _START_GUARD = """
 CREATE FUNCTION tasks_start_guard() RETURNS trigger
 LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
 DECLARE
+    old_in_work boolean;
+    new_in_work boolean;
     held text;
 BEGIN
-    IF NEW.state_id IS NOT DISTINCT FROM OLD.state_id OR NOT caller_is_model() THEN
+    IF NOT caller_is_model() THEN
         RETURN NEW;
     END IF;
-    IF NOT EXISTS (SELECT 1 FROM workflow_states s
-                    WHERE s.id = OLD.state_id AND s.awaits_start) THEN
+    SELECT NOT (s.awaits_start OR s.is_terminal) INTO old_in_work
+      FROM workflow_states s WHERE s.id = OLD.state_id;
+    SELECT NOT (s.awaits_start OR s.is_terminal) INTO new_in_work
+      FROM workflow_states s WHERE s.id = NEW.state_id;
+    IF NOT (
+        (NEW.state_id IS DISTINCT FROM OLD.state_id
+         AND coalesce(new_in_work, false) AND NOT coalesce(old_in_work, false))
+        OR (OLD.actual_start IS NULL AND NEW.actual_start IS NOT NULL
+            AND NOT coalesce(new_in_work, false))
+    ) THEN
         RETURN NEW;
     END IF;
-    IF EXISTS (SELECT 1 FROM workflow_states s
-                WHERE s.id = NEW.state_id AND (s.awaits_start OR s.is_terminal)) THEN
-        RETURN NEW;
-    END IF;
-    SELECT string_agg(p.id::text, ',' ORDER BY p.id) INTO held
-      FROM task_dependencies d
-      JOIN tasks p ON p.id = d.predecessor_id
-      JOIN workflow_states ps ON ps.id = p.state_id
-     WHERE d.successor_id = NEW.id
-       AND p.deleted_at IS NULL
-       AND ((d.type = 'FS' AND NOT ps.is_terminal)
-            OR (d.type = 'SS' AND p.actual_start IS NULL
-                AND ps.awaits_start AND NOT ps.is_terminal));
+    held := task_held_back_by(NEW.id);
     IF held IS NOT NULL THEN
         RAISE EXCEPTION 'task_held_back:%', held USING ERRCODE = 'MW004';
     END IF;
@@ -235,9 +266,13 @@ def upgrade() -> None:
         "NOT (awaits_start AND closes_work)",
     )
     op.execute(_DEFAULT_WORKFLOW)
+    op.execute(_HELD_BACK_BY)
+    # Default privileges revoke EXECUTE from PUBLIC: the trigger runs as the
+    # caller, so the app role is granted the predicate, as 0062 does.
+    op.execute("GRANT EXECUTE ON FUNCTION task_held_back_by(uuid) TO mycelium_app")
     op.execute(_START_GUARD)
     op.execute(
-        "CREATE TRIGGER trg_tasks_start_guard BEFORE UPDATE OF state_id ON tasks "
+        "CREATE TRIGGER trg_tasks_start_guard BEFORE UPDATE OF state_id, actual_start ON tasks "
         "FOR EACH ROW EXECUTE FUNCTION tasks_start_guard()"
     )
 
@@ -248,6 +283,7 @@ def downgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '10s'")
     op.execute("DROP TRIGGER trg_tasks_start_guard ON tasks")
     op.execute("DROP FUNCTION tasks_start_guard()")
+    op.execute("DROP FUNCTION task_held_back_by(uuid)")
     op.execute(_DEFAULT_WORKFLOW_0029)
     op.drop_constraint(
         op.f("ck_workflow_states_awaiting_never_closes"), "workflow_states", type_="check"

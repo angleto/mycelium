@@ -221,11 +221,10 @@ describe('WorkflowsRoute awaits start, second verification', () => {
     void done
   })
 
-  // Measured at b27cb353: the box of the new initial state shows ticked and
-  // locked, and the save sends ``awaits_start: false`` with ``is_initial:
-  // true``, which the server refuses (workflow.initial_must_await_start).
-  // ``it.fails`` keeps the defect visible; the day it is fixed, drop it.
-  it.fails('moving the initial state sends what the locked box shows', async () => {
+  // At b27cb353 the box of the new initial state showed ticked and locked,
+  // and the save sent ``awaits_start: false`` with ``is_initial: true``,
+  // which the server refuses (workflow.initial_must_await_start).
+  it('moving the initial state sends what the locked box shows', async () => {
     await act(async () => button(i18n.t('workflows.edit')).click())
     const radios = [...host.querySelectorAll('input[name="wf-edit-default"]')] as HTMLInputElement[]
     await act(async () => radios[1].click())

@@ -66,6 +66,18 @@ const MAX_IMPORT_BYTES = 1_000_000
 // WRITES. There is no "press Save to apply" step, which is why it asks
 // first. Export downloads the SAVED workflow, so unsaved edits in the
 // panel above are not in the file.
+// What a state's box says about whether work in it has started, as the
+// server is to read it. The initial state's box is ticked and locked
+// whatever the flag held before, because the initial state always awaits a
+// start: moving the initial mark onto a state the server sent with
+// ``awaits_start: false`` must not send that false (the server refuses an
+// initial state that does not await a start). ``null`` lets the server
+// apply its default, which for the initial state is the same tick.
+function sentAwaitsStart(s: { is_initial: boolean; awaits_start?: boolean | null }) {
+  if (s.is_initial && s.awaits_start === false) return null
+  return s.awaits_start ?? null
+}
+
 export function WorkflowsRoute() {
   const { t } = useTranslation()
   const session = useSession()
@@ -250,7 +262,7 @@ export function WorkflowsRoute() {
           closes_work: s.closes_work ?? null,
           checks_work: s.checks_work ?? null,
           close_evidence: s.close_evidence ?? null,
-          awaits_start: s.awaits_start ?? null,
+          awaits_start: sentAwaitsStart(s),
           is_hidden: s.is_hidden,
           description: s.description || null,
         })),
@@ -324,7 +336,7 @@ export function WorkflowsRoute() {
           closes_work: s.closes_work ?? null,
           checks_work: s.checks_work ?? null,
           close_evidence: s.close_evidence ?? null,
-          awaits_start: s.awaits_start ?? null,
+          awaits_start: sentAwaitsStart(s),
           is_hidden: s.is_hidden,
           description: s.description || null,
         })),

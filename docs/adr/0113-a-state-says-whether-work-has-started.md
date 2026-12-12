@@ -49,16 +49,29 @@ Left out by an editor, the flag follows `is_initial` for a new state and is
 kept for an existing one. The migration sets it equal to `is_initial`, so
 every workflow behaves as before until a person marks a state.
 
-**No model starts a task a dependency holds back.** Starting is a move out
-of a state that awaits a start into one that neither awaits a start nor is
-terminal. The rule is the trigger `tasks_start_guard` on `tasks.state_id`,
-as the rules of ADR-0104 are triggers, so it holds for every door that
-writes a task's state:
+**No model starts a task a dependency holds back.** A task is in work in a
+state that neither awaits a start nor is terminal. A model starts a task in
+either of two ways:
+
+- it moves the task into work from a state out of work, one that awaits a
+  start or a terminal one. A terminal state counts because a model would
+  otherwise start in two moves: into a terminal state that does not close
+  work (admitted, dropping is not starting), then back into work (second
+  verification of task 47f6a1d0);
+- it writes the task's start time (`tasks.actual_start`) while the task is
+  out of work. The start-to-start predicate reads that write as a start, so
+  it released the task's start-to-start successors while the task itself
+  was still held back.
+
+The rule is the trigger `tasks_start_guard` on `tasks.state_id` and
+`tasks.actual_start`, as the rules of ADR-0104 are triggers, so it holds
+for every door that writes either:
 
 - `set_state` called directly;
 - the pull with `transition_to`, which calls it;
 - the Telegram turn and `agent_run`, which call it;
 - `realign_state`, which does not;
+- the schedule writers and the timer, which write the start time;
 - a door written later.
 
 `readiness.assert_may_start` gives the readable answer first, beside
@@ -72,6 +85,7 @@ What stays admitted:
   not ask.
 - **A move into a terminal state.** Dropping a task is not starting it, and
   closing one is the close guard's question (ADR-0102).
+- **A move between two states of work.** The task was started already.
 
 A checking station neither awaits a start nor is terminal, so a model
 cannot pass a held-back task straight to verification either.
@@ -93,7 +107,14 @@ never enters a closing state from one that is not), not substituted for it.
 - `REALIGN_KEEPS_WAITING`: a realignment never starts a task.
 - `START_RESPECTS_READY`: through every door, a model that starts a task
   starts one that no dependency holds back. The doors are enumerated as a
-  datatype.
+  datatype, and each door's admission is the check as the code makes it
+  (the service's early answer, the pull's filter, the trigger).
+- `STAMP_RESPECTS_READY`: a model writes the start time of a task out of
+  work only when nothing holds it back.
+- `NEVER_STARTED`: a whole run of a model's moves and stamps on a held-back
+  task, from a state out of work with no start time, ends out of work with
+  no start time. A statement about one move could not see the start in two
+  moves.
 - `PULL_RESPECTS_READY`: a pull from a state that awaits a start hands out
   only a ready task.
 - `PULL_ON_INITIAL_BREAKS`: the counterexample to the old reading.
@@ -127,9 +148,12 @@ exercises it.
 
 ## Limits
 
-- **MCP over stdio is classified as a person** (`services/caller.py`), so
-  the gate does not stop a model driving it. Task 6568cd4d is about that
-  classification.
+- **A terminal a person unlocked counts as the person.** `mycelium auth
+  unlock` gives the terminal the person's session, and a person is not
+  stopped by this gate, so a model driving that terminal starts a held-back
+  task. ADR-0112 reserves some of a person's acts to their passkey; a start
+  is not one of them. MCP over stdio is not this case: it carries an agent
+  token and is a model (task 6568cd4d).
 - **The trigger's predicate is `readiness.holds_back` written again in
   SQL.** `test_start_guard_agrees_with_readiness` keeps the two equal over
   every dependency type and predecessor state, and it is the only thing
