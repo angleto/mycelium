@@ -448,22 +448,54 @@ with permission denied, from a person's settings too.
 
 The lease rows of one task, numbered in the order they were inserted (no
 row is ever deleted), each unreleased or not, with its fence, its holder,
-`acquired_at`, `expires_at` and the instant its deadline was counted from.
-Invariant (`LINV`): an unreleased row is the last one inserted, and the
-fences grow with the rows.
+`acquired_at`, `expires_at`, the instant its deadline was counted from and
+`released_at`. Invariant (`LINV`): an unreleased row is the last one
+inserted, and the fences grow with the rows.
+
+**Assumption: each step is atomic.** The model's steps (`LSTEP`) are
+transactions nothing interleaves with, and no theorem of the slice proves
+that; the code discharges it, and the tests below are the ones that notice
+when it does not:
+
+- acquire takes the task's row lock (`_lock_task`, which selects the task row
+  for update) before it reads the task's lease rows, so a second take of the
+  task waits for the first to commit and then reads what it wrote. Measured
+  on 2026-12-12 with the `FOR UPDATE` taken out of `_lock_task`:
+  `test_verify_df71c84f_attacks.py::test_two_acquires_of_a_free_task_at_once_one_holds_the_other_is_told`,
+  `test_verify_df71c84f_attacks.py::test_two_takes_over_an_expired_lease_at_once_issue_one_new_fence`,
+  `test_lease_theory.py::test_a_pull_and_an_acquire_of_one_task_at_once_one_holds`
+  (the pull first) and three tests of `test_task_lease_interleavings.py`
+  named in the acquire row go red; the serial tests of
+  `test_lease_theory.py` stay green, because one step after the other
+  cannot show the race the lock prevents;
+- pull chooses its task under `FOR UPDATE ... SKIP LOCKED`, so it steps
+  over a task another transaction is taking. Measured on 2026-12-12 with
+  that clause taken out:
+  `test_lease_theory.py::test_two_pulls_at_once_do_not_receive_the_same_task`
+  and `test_lease_theory.py::test_a_pull_and_an_acquire_of_one_task_at_once_one_holds`
+  (the acquire first) go red;
+- renew and the end of a row write one row, under its own row lock and only
+  while it is unreleased (`released_at IS NULL` in the update of
+  `_extend` and `_end_leases`). Measured on 2026-12-12 with that condition
+  taken out of `_extend`: two tests of `test_task_lease_races.py` named in
+  the renew row go red.
 
 | operation | code (2.6) | the invariant | test |
 |---|---|---|---|
-| acquire a new possession, after ending the row it found (expired, the caller's own with no worker, or preempted by the owner), under the task's row lock, fence one past the highest ever issued | `services/task_leases.py`, `acquire`, `_lock_task`, `_reclaim_expired`, `_next_fence`, `_insert_lease` | kept (`LSTEP_KEEPS`) | `test_lease_theory.py::test_any_sequence_of_lease_operations_keeps_one_unreleased_row` |
-| pull a task nobody holds, ending an expired row first | `pull`, `_unheld`, `_take` | kept (`LSTEP_KEEPS`) | `test_lease_theory.py::test_any_sequence_of_lease_operations_keeps_one_unreleased_row` |
-| renew with a fence, renew or acquire again with none, as the holder of the unreleased row | `renew`, `acquire`, `Holder.holds`, `_extend` | kept (`LSTEP_KEEPS`) | `test_lease_theory.py::test_any_sequence_of_lease_operations_keeps_one_unreleased_row` |
-| the end of a row: release, a move out of its state, a worker closing, preempt, the sweep, a reclaim | `_end_leases` and its callers | kept (`LSTEP_KEEPS`) | `test_lease_theory.py::test_any_sequence_of_lease_operations_keeps_one_unreleased_row` |
-| any sequence of them from no lease | | at most one unreleased row (`ONE_LIVE_LEASE`) | `test_lease_theory.py::test_any_sequence_of_lease_operations_keeps_one_unreleased_row` |
+| acquire a new possession, after ending the row it found (expired, the caller's own with no worker, or preempted by the owner), under the task's row lock, fence one past the highest ever issued, the time granted clamped by the budget (`LTAKE`) | `services/task_leases.py`, `acquire`, `_lock_task`, `_reclaim_expired`, `_next_fence`, `_admit`, `_insert_lease` | kept (`LSTEP_KEEPS`) | `test_lease_theory.py::test_any_sequence_of_lease_operations_keeps_one_unreleased_row`, `test_lease_theory.py::test_a_pull_and_an_acquire_of_one_task_at_once_one_holds`, `test_verify_df71c84f_attacks.py::test_two_acquires_of_a_free_task_at_once_one_holds_the_other_is_told`, `test_verify_df71c84f_attacks.py::test_two_takes_over_an_expired_lease_at_once_issue_one_new_fence`, `test_task_lease_interleavings.py::test_a_reclaim_waiting_on_the_holders_reacquire_is_refused`, `test_task_lease_interleavings.py::test_the_holders_reacquire_waiting_on_a_reclaim_is_refused`, `test_task_lease_interleavings.py::test_an_idempotent_acquire_waiting_on_a_state_change_takes_a_new_possession` |
+| pull a task nobody holds, chosen under `FOR UPDATE ... SKIP LOCKED`, ending an expired row first, clamped as acquire is (`LPULL`) | `pull`, `_unheld`, `_take`, `_admit` | kept (`LSTEP_KEEPS`) | `test_lease_theory.py::test_any_sequence_of_lease_operations_keeps_one_unreleased_row`, `test_lease_theory.py::test_two_pulls_at_once_do_not_receive_the_same_task`, `test_lease_theory.py::test_a_pull_and_an_acquire_of_one_task_at_once_one_holds` |
+| renew with a fence, renew or acquire again with none, as the holder of the unreleased row; past the budget a model's possession ends instead (`LRENEW`, `LEXTEND`) | `renew`, `acquire`, `Holder.holds`, `_admit`, `_extend`; `services/escalations.py`, `renewal_over_budget`, `refuse_renewal` | kept (`LSTEP_KEEPS`) | `test_lease_theory.py::test_any_sequence_of_lease_operations_keeps_one_unreleased_row`, `test_lease_theory.py::test_a_models_renewal_records_a_deadline_within_the_budget`, `test_task_lease_races.py::test_a_renewal_after_the_sweep_does_not_extend_a_released_lease`, `test_task_lease_races.py::test_an_idempotent_acquire_after_the_sweep_takes_the_task_again` |
+| the end of a row: release, a move out of its state, a worker closing, preempt, the sweep, a reclaim (`LEND`) | `_end_leases` and its callers, `release_all_for_worker` for a worker closing | kept (`LSTEP_KEEPS`) | `test_lease_theory.py::test_any_sequence_of_lease_operations_keeps_one_unreleased_row`, `test_task_lease_races.py::test_a_worker_closing_while_another_reclaims_logs_once` |
+| any sequence of them from no lease | | at most one unreleased row (`ONE_LIVE_LEASE`) | `test_lease_theory.py::test_any_sequence_of_lease_operations_keeps_one_unreleased_row`, `test_lease_theory.py::test_a_pull_and_an_acquire_of_one_task_at_once_one_holds`, `test_verify_df71c84f_attacks.py::test_two_acquires_of_a_free_task_at_once_one_holds_the_other_is_told`, `test_verify_df71c84f_attacks.py::test_two_takes_over_an_expired_lease_at_once_issue_one_new_fence` |
 
-`ONE_LIVE_LEASE` follows from the steps alone: `uq_task_leases_live` is a
-second line, not the reason. Measured on 2026-12-09: with the index dropped,
-the seeded sequences of `test_lease_theory.py` still left one unreleased row
-at most after every step.
+`ONE_LIVE_LEASE` follows from the steps and the assumption above:
+`uq_task_leases_live` is a second line, not the reason. Measured on
+2026-12-09: with the index dropped, the seeded sequences of
+`test_lease_theory.py` still left one unreleased row at most after every
+step; those sequences are serial, so they measure the steps and not the
+assumption. The seeded sequence closes a worker that holds the task
+(measured on 2026-12-12: with `release_all_for_worker` ending nothing, it
+goes red).
 
 The fence (`STALE_FENCE_REFUSED`): a renewal presenting the fence of any
 possession before the one the task is in is refused, because a take's fence
@@ -472,37 +504,59 @@ reads a fence; a move or a release by the holder presents none, and is
 checked by the holder alone (`Holder.holds`, which is Close.sym's
 `UNDER_OWN_ONLY`).
 
-Two pulls (`PULLS_DIFFER`): after a pull granted until t1 + d1, no pull of
-the same task is enabled before then. That is the pulls one after the other,
-which the row lock makes them. Without it two pulls read the same rows: from
-a task with no lease the second pull is enabled on what the first read, with
-the same fence, and refused on what the first wrote
-(`CONCURRENT_PULLS_BREAK`). The code refuses a held task three times
-(`_unheld`, the skip of a live row it finds, the deadline re-read in
+Two pulls (`PULLS_DIFFER`): after a pull, no pull of the same task is
+enabled before the deadline the first one recorded. That is the pulls one
+after the other, which the row lock makes them. Without it two pulls read
+the same rows: from a task with no lease the second pull is enabled on what
+the first read, with the same fence, and refused on what the first wrote
+(`CONCURRENT_PULLS_BREAK`); `test_two_pulls_at_once_do_not_receive_the_same_task`
+runs the second while the first is open. The code refuses a held task three
+times (`_unheld`, the skip of a live row it finds, the deadline re-read in
 `_reclaim_expired`), and the index refuses a second unreleased row whatever
 the services do.
 
-The TTL: a take's deadline is the TTL granted counted from the `acquired_at`
-the row records (`TAKE_TTL`, `PULL_TTL`); a renewal counts its TTL from
+The TTL: a take's deadline is the time granted counted from the
+`acquired_at` the row records (`TAKE_TTL`, `PULL_TTL`), which is the TTL
+asked unless a model's budget binds; a renewal counts its TTL from
 `renewed_at` and leaves `acquired_at` where it was (`RENEW_TTL`), so
 `expires_at - acquired_at` is the time held until the renewal plus the TTL
 granted then. The thirteenth verification of task b871a510 found the
 deadline counted from the server's clock and the start written by the
 database's; with the two a second apart the difference is not the TTL
 (`D1_BREAKS`). Since then every write of a transaction reads the database's
-clock (`task_leases._now`). This ties the row to Escalate.sym: the grant
-`MTAKE` and `MRENEW` bound through `HINV` is the deadline the row records,
-so a model's take and a model's renewal record a deadline within the budget
-(`TAKE_WITHIN_BUDGET`, `RENEW_WITHIN_BUDGET`, from `HSTEP_KEEPS`).
+clock (`task_leases._now`).
+
+The budget in seconds is in the steps, as `_admit` applies it, and the
+bound is proved from them, not assumed. What the task's possessions spent is
+the code's sum of `coalesce(released_at, now) - acquired_at` over its rows,
+kept in the model as its two halves (`HELD_TO`, the instants the rows ended,
+and `HELD_FROM`, the instants they began) because the model's numbers have
+no subtraction. A model's take on a task with a budget is refused when the
+rows spent it (`after_spend`), and is otherwise granted the least of the TTL
+asked and what the budget leaves (`GRANT` of `LTAKE` and `LPULL`, the
+`min(ttl, seconds_left)` of `_admit`); so the deadline the row records plus
+what the rows spent before is within the budget (`TAKE_WITHIN_BUDGET`,
+`PULL_WITHIN_BUDGET`). A model's renewal, with a fence or acquiring again,
+extends the row only when the other rows' spend plus the new deadline less
+the row's start is within the budget (`WITHIN`, `renewal_over_budget`), and
+ends the possession at that instant otherwise (`refuse_renewal`, an `LEND`
+within `LRENEW` and `LEXTEND`); so the row it renews is either within the
+budget or ended (`RENEW_WITHIN_BUDGET`, `EXTEND_WITHIN_BUDGET`). Both bounds
+hold of steps that exist: a take within the budget and a renewal that leaves
+the row live are enabled (`TAKE_WITHIN_ENABLED`, `RENEW_WITHIN_ENABLED`). A
+person, and a task with no budget in seconds, are granted the TTL asked.
+This is the same bound Escalate.sym states of its grant (`HSTEP_KEEPS`),
+now proved of the rows rather than taken from it.
 
 The holder's check is Close.sym's, imported rather than stated again: a
 renewal, with a fence or without, is enabled only as Close's step `UNDER`
 of the renewer under the holder of the unreleased row, so the row is the
-renewer's by `UNDER_OWN_ONLY` (used in the proof of `RENEW_TTL`). Symbolum
-refuses a document that imports two documents declaring one name, and
-Close.sym and Escalate.sym each declared their own operations and invariant
-under the same names, so Escalate.sym's carry the prefix ESC_ (`ESC_INV`,
-`ESC_STEP`, `ESC_STEP_KEEPS`, ...) and its person's take is `PHOLD`.
+renewer's by `UNDER_OWN_ONLY` (used in the proof of `RENEW_TTL`). Lease.sym
+imported Escalate.sym too until the budget was put in its steps (task
+df71c84f, second round), and Symbolum refuses a document that imports two
+documents declaring one name, so Escalate.sym's operations and invariant
+carry the prefix ESC_ (`ESC_INV`, `ESC_STEP`, `ESC_STEP_KEEPS`, ...) and its
+person's take is `PHOLD`.
 
 Two more parts of the slice are contracts for code not yet written, and no
 test can exercise them until that code exists. Their theorems are in the
@@ -522,14 +576,22 @@ that the entry is removed:
   Deps.sym's walks), and two transactions taking two locks in opposite
   orders wait for each other (`OPPOSITE_ORDER_DEADLOCKS`).
 
-What the model leaves out: time is a number and every write of a
-transaction reads one clock, which is what `_now` makes true; the budget is
-fixed for a possession, as in Escalate.sym; who may preempt, and the
-refusals that change nothing, are not modelled, because the invariant does
-not depend on them.
+What the model leaves out: time is a whole number of seconds and every
+write of a transaction reads one clock, which is what `_now` makes true. The
+code truncates the spend to whole seconds (`int()` in `seconds_left` and
+`renewal_over_budget`), so the recorded deadline can pass the budget by less
+than a second at a take and by less than two at a renewal; the model's
+bound is exact because its times are whole. The budget is what the step
+reads; a person changing it between steps is not a step of this model. Who
+may preempt, and the refusals that change nothing, are not modelled,
+because the invariant does not depend on them.
 
-Changes to the model that stop a proof: a pull that leaves the expired row
-it found unreleased stops `LSTEP_KEEPS`; a take whose fence is not above
+Changes to the model that stop a proof: a model's take granted the TTL
+whatever the budget leaves (`GRANT` without its clamp) stops
+`TAKE_WITHIN_BUDGET` and `PULL_WITHIN_BUDGET`, and a renewal extended past
+the budget (`WITHIN` always true) stops `RENEW_WITHIN_BUDGET` and
+`EXTEND_WITHIN_BUDGET` (both measured on 2026-12-12); a pull that leaves the
+expired row it found unreleased stops `LSTEP_KEEPS`; a take whose fence is not above
 the others' stops it too; a renewal that does not compare the fence stops
 `STALE_FENCE_REFUSED`; a pull that does not read whether the task is held
 stops `PULLS_DIFFER`; a deadline counted from another clock than the start

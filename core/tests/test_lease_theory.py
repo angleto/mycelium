@@ -5,11 +5,18 @@ one unreleased row at most and fences growing with the rows
 (``LSTEP_KEEPS``, ``ONE_LIVE_LEASE``), that a renewal with an earlier
 possession's fence is refused (``STALE_FENCE_REFUSED``), that a pull does not
 receive a task another pull holds (``PULLS_DIFFER``,
-``CONCURRENT_PULLS_BREAK``), and that a deadline is the TTL counted from the
-start the row records (``TAKE_TTL``, ``PULL_TTL``, ``RENEW_TTL``,
-``D1_BREAKS``), within the budget of Escalate.sym (``TAKE_WITHIN_BUDGET``,
-``RENEW_WITHIN_BUDGET``). These tests run the operations of
-``services/task_leases.py`` against the database and read the rows back.
+``CONCURRENT_PULLS_BREAK``), that a deadline is the time granted counted
+from the start the row records (``TAKE_TTL``, ``PULL_TTL``, ``RENEW_TTL``,
+``D1_BREAKS``), and that a model's take, pull, renewal and acquire again
+record a deadline within the budget (``TAKE_WITHIN_BUDGET``,
+``PULL_WITHIN_BUDGET``, ``RENEW_WITHIN_BUDGET``, ``EXTEND_WITHIN_BUDGET``).
+These tests run the operations of ``services/task_leases.py`` against the
+database and read the rows back.
+
+Its steps are atomic by assumption, which the task's row lock discharges:
+the tests that run two takes at once are the ones that tell the lock from
+the index ``uq_task_leases_live``, here and in
+``test_verify_df71c84f_attacks.py``.
 
 Its second and third models (resource scopes, lock order) are contracts for
 code not yet written (tasks c2404273 and d997654d) and have no test here.
@@ -17,14 +24,18 @@ code not yet written (tasks c2404273 and d997654d) and have no test here.
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import random
 import types
 import uuid
+from collections.abc import Awaitable, Callable
+from typing import Any
 
 import pytest
 import sqlalchemy as sa
-from sqlalchemy import select
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession
 from test_escalation import _budget_seconds, _state  # type: ignore[import-not-found]
 from test_task_close_check import as_owner  # type: ignore[import-not-found]
 from test_verification_record import (  # type: ignore[import-not-found]
@@ -35,10 +46,11 @@ from test_verification_record import (  # type: ignore[import-not-found]
     _org,
 )
 
-from mycelium_core.db import tenant_session
+from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.errors import ConflictError, DomainError, NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.task_lease import LeaseRelease, TaskLease
+from mycelium_core.services import agent_workers as workers_svc
 from mycelium_core.services import task_leases as leases_svc
 from mycelium_core.services import tasks as tasks_svc
 
@@ -80,6 +92,71 @@ def _seconds(a: dt.datetime, b: dt.datetime) -> float:
     return (a - b).total_seconds()
 
 
+async def _blocked_by(pid: int) -> bool:
+    async with admin_session() as s:
+        n = (
+            await s.execute(
+                text(
+                    "SELECT count(*) FROM pg_stat_activity WHERE :pid = ANY(pg_blocking_pids(pid))"
+                ),
+                {"pid": pid},
+            )
+        ).scalar_one()
+    return int(n) > 0
+
+
+async def _second_while_first_open(
+    o: _Org,
+    first: Callable[[AsyncSession], Awaitable[Any]],
+    second: Callable[[], Awaitable[Any]],
+) -> tuple[Any, Any]:
+    """Run ``first`` in a transaction held open until ``second``, started
+    meanwhile in a session of its own, waits on it or has ended; then commit
+    it. Returns what ``first`` returned and what ``second`` returned or
+    raised. Two steps of Lease.sym at once, which only the task's row lock
+    makes one after the other."""
+    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        a = await first(s)
+        pid = int((await s.execute(text("SELECT pg_backend_pid()"))).scalar_one())
+        pending = asyncio.ensure_future(second())
+        for _ in range(250):
+            if pending.done() or await _blocked_by(pid):
+                break
+            await asyncio.sleep(0.02)
+        else:
+            pending.cancel()
+            pytest.fail("the second operation neither waited on the first nor ended")
+    try:
+        b: Any = await pending
+    except Exception as exc:
+        b = exc
+    return a, b
+
+
+async def _spent_before(o: _Org, task_id: uuid.UUID, w: uuid.UUID, seconds: int) -> None:
+    """A possession of ``task_id`` by ``w`` that held it ``seconds`` and
+    was given back: the start is planted that far back, the end is the
+    release's."""
+    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        lease = await leases_svc.acquire(
+            s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=w
+        )
+    as_owner(
+        TaskLease.__table__.update()
+        .where(TaskLease.id == lease.id)
+        .values(acquired_at=sa.func.now() - dt.timedelta(seconds=seconds))
+    )
+    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        await leases_svc.release(
+            s,
+            org_id=o.org,
+            actor_id=o.user,
+            task_id=task_id,
+            reason=LeaseRelease.explicit,
+            worker_id=w,
+        )
+
+
 @pytest.mark.parametrize("seed", [1, 2, 3])
 async def test_any_sequence_of_lease_operations_keeps_one_unreleased_row(
     seed: int, _embedder: None
@@ -87,10 +164,13 @@ async def test_any_sequence_of_lease_operations_keeps_one_unreleased_row(
     """Lease.sym, ``LSTEP_KEEPS`` and ``ONE_LIVE_LEASE``: from a task with no
     lease, a seeded sequence of takes (acquire, pull, the owner preempting),
     renewals with the current fence or an old one, releases, expiries and
-    sweeps, and moves of the task, leaves after every step at most one
-    unreleased row, the last one inserted, with fences 1..n. A refused
-    operation changes nothing; an insert the index refused would fail the
-    test as an IntegrityError, so the steps reach it on their own.
+    sweeps, workers closing, and moves of the task, leaves after every step
+    at most one unreleased row, the last one inserted, with fences 1..n. A
+    refused operation changes nothing; an insert the index refused would
+    fail the test as an IntegrityError, so the steps reach it on their own.
+    The steps run one after the other: that they are atomic is the
+    assumption the row lock discharges, and the tests that run two at once
+    check it.
 
     Observed failing on 2026-12-09 with ``_reclaim_expired`` returning True
     without ending the row: pull and acquire inserted over an expired
@@ -112,9 +192,13 @@ async def test_any_sequence_of_lease_operations_keeps_one_unreleased_row(
         ("acquire", 2),
         ("expire", 2),
         ("preempt", 0),
+        # A worker closing while it holds the task: release_all_for_worker.
+        ("expire", 0),
+        ("acquire", 1),
+        ("close", 1),
     ]
-    ops = ["acquire", "pull", "preempt", "renew", "release", "expire", "move"]
-    weights = [3, 3, 1, 2, 2, 3, 1]
+    ops = ["acquire", "pull", "preempt", "renew", "release", "expire", "move", "close"]
+    weights = [3, 3, 1, 2, 2, 3, 1, 1]
     for step in range(len(prefix) + 40):
         if step < len(prefix):
             op, n = prefix[step]
@@ -179,6 +263,22 @@ async def test_any_sequence_of_lease_operations_keeps_one_unreleased_row(
                 if sweep:
                     async with tenant_session(str(o.org), str(o.user), actor_kind="system") as s:
                         await leases_svc.sweep_expired(s)
+            elif op == "close":
+                held = [
+                    r
+                    for r in await _rows(o, task_id)
+                    if r.released_at is None and r.holder_worker_id == w
+                ]
+                assert held or step >= len(prefix), "the prefix closes a worker holding the task"
+                async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+                    await workers_svc.close_worker(s, org_id=o.org, actor_id=o.user, worker_id=w)
+                assert not [
+                    r
+                    for r in await _rows(o, task_id)
+                    if r.released_at is None and r.holder_worker_id == w
+                ]
+                # A closed worker takes nothing again: a fresh one stands in.
+                workers[workers.index(w)] = await o.worker(f"w{step}")
             else:
                 here = await _state_id(o, task_id)
                 there = "checking" if here == o.states["working"] else "working"
@@ -230,16 +330,23 @@ async def test_a_renewal_with_an_earlier_possessions_fence_is_refused(_embedder:
 
 
 async def test_two_pulls_at_once_do_not_receive_the_same_task(_embedder: None) -> None:
-    """Lease.sym, ``PULLS_DIFFER``: with one task in the station, a second
-    pull while the first one's transaction is still open steps over the
-    locked row and finds the queue empty, and so does a pull after the first
-    committed, while its possession runs. One lease, the first puller's.
+    """Lease.sym, ``PULLS_DIFFER`` and ``CONCURRENT_PULLS_BREAK``: with one
+    task in the station, a second pull started while the first one's
+    transaction is still open steps over the locked row and finds the queue
+    empty, and so does a pull after the first committed, while its
+    possession runs. One lease, the first puller's.
 
-    The pull refuses a held task three times over: ``_unheld`` among its
-    candidates, the skip of a live row it finds, and the deadline re-read in
-    ``_reclaim_expired``. Observed failing on 2026-12-09 with all three
-    removed: the pull after the commit ended the first possession and took
-    the task. With the first removed, or the first two, it passed."""
+    ``CONCURRENT_PULLS_BREAK`` is what two pulls reading the same rows would
+    do: both find the task unheld, both insert. The pull's ``FOR UPDATE ...
+    SKIP LOCKED`` is what makes the second read what the first wrote. The
+    pull refuses a held task three times over after that: ``_unheld`` among
+    its candidates, the skip of a live row it finds, and the deadline
+    re-read in ``_reclaim_expired``. Observed failing on 2026-12-09 with all
+    three removed: the pull after the commit ended the first possession and
+    took the task. With the first removed, or the first two, it passed.
+    Observed failing on 2026-12-12 with ``FOR UPDATE ... SKIP LOCKED``
+    taken out of the pull's choice: the second pull, run while the first
+    is open, did not find the queue empty."""
     o = await _org()
     task_id = await o.task()
     await o.move(PERSON, task_id, "working")
@@ -255,11 +362,12 @@ async def test_two_pulls_at_once_do_not_receive_the_same_task(_embedder: None) -
             except NotFoundError as exc:
                 return exc
 
-    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
-        got, lease = await leases_svc.pull(
+    async def pull_first(s: AsyncSession) -> Any:
+        return await leases_svc.pull(
             s, org_id=o.org, actor_id=o.user, state_id=state_id, worker_id=first
         )
-        meanwhile = await pull(second)
+
+    (got, lease), meanwhile = await _second_while_first_open(o, pull_first, lambda: pull(second))
     after = await pull(second)
 
     assert got.id == task_id
@@ -270,12 +378,64 @@ async def test_two_pulls_at_once_do_not_receive_the_same_task(_embedder: None) -
     assert [(r.id, r.holder_worker_id) for r in rows] == [(lease.id, first)]
 
 
+@pytest.mark.parametrize("first_op", ["pull", "acquire"])
+async def test_a_pull_and_an_acquire_of_one_task_at_once_one_holds(
+    first_op: str, _embedder: None
+) -> None:
+    """Lease.sym, ``LSTEP_KEEPS`` and ``ONE_LIVE_LEASE`` with two steps at
+    once, a pull and an acquire of one task: the second step starts while
+    the first one's transaction is open. Behind a pull, the acquire waits on
+    the task's row lock and is then told who holds the task; behind an
+    acquire, the pull steps over the locked row and finds the queue empty.
+    One row, fence 1, the first one's.
+
+    The model's steps are atomic by assumption, and these are the steps the
+    assumption is about: the task's row lock (``_lock_task``, and the pull's
+    ``FOR UPDATE ... SKIP LOCKED``) discharges it. Observed failing on
+    2026-12-12: the pull first, with the ``FOR UPDATE`` taken out of
+    ``_lock_task``; the acquire first, with ``FOR UPDATE ... SKIP LOCKED``
+    taken out of the pull's choice."""
+    o = await _org()
+    task_id = await o.task()
+    await o.move(PERSON, task_id, "working")
+    one, two = await o.worker("one"), await o.worker("two")
+    state_id = o.states["working"]
+
+    async def pull(s: AsyncSession, w: uuid.UUID) -> TaskLease:
+        return (
+            await leases_svc.pull(s, org_id=o.org, actor_id=o.user, state_id=state_id, worker_id=w)
+        )[1]
+
+    async def acquire(s: AsyncSession, w: uuid.UUID) -> TaskLease:
+        return await leases_svc.acquire(
+            s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=w
+        )
+
+    take_first, take_second = (pull, acquire) if first_op == "pull" else (acquire, pull)
+
+    async def second() -> TaskLease:
+        async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+            return await take_second(s, two)
+
+    a, b = await _second_while_first_open(o, lambda s: take_first(s, one), second)
+
+    if first_op == "pull":
+        assert isinstance(b, ConflictError), repr(b)
+        assert b.code == MessageCode.LEASE_HELD_BY_OTHER
+    else:
+        assert isinstance(b, NotFoundError), repr(b)
+        assert b.code == MessageCode.LEASE_QUEUE_EMPTY
+    rows = await _rows(o, task_id)
+    assert [(r.id, r.fence, r.released_at is None) for r in rows] == [(a.id, 1, True)]
+    _assert_invariant(rows)
+
+
 async def test_the_index_refuses_a_second_unreleased_row(_embedder: None) -> None:
-    """Lease.sym, ``CONCURRENT_PULLS_BREAK``: two pulls that read the same
-    rows would each find the task unheld and each insert, with the same
-    fence. The row lock keeps that from happening; the index
-    ``uq_task_leases_live`` is the second line, and refuses the second row
-    written behind the services' back.
+    """The second line under Lease.sym's ``ONE_LIVE_LEASE``: the index
+    ``uq_task_leases_live`` refuses a second unreleased row written behind
+    the services' back. The theorem does not rest on it; the row lock and
+    the steps do (``test_two_pulls_at_once_do_not_receive_the_same_task``,
+    ``test_a_pull_and_an_acquire_of_one_task_at_once_one_holds``).
 
     Observed failing on 2026-12-09 against a database with the index
     dropped: the second row was inserted."""
@@ -404,10 +564,12 @@ async def test_the_deadline_does_not_read_the_servers_clock(
 
 
 async def test_a_models_take_records_a_deadline_within_the_budget(_embedder: None) -> None:
-    """Lease.sym, ``TAKE_WITHIN_BUDGET``: a model asking a day on a task
-    with 120 seconds of budget and nothing spent is granted 120, and the row
-    records it as ``expires_at - acquired_at``: the grant Escalate.sym's
-    ``HINV`` bounds is the deadline the row carries.
+    """Lease.sym, ``TAKE_WITHIN_BUDGET`` and ``TAKE_WITHIN_ENABLED``: on a
+    task with 120 seconds of budget, of which an earlier possession spent
+    50, a model asking a day is granted the 70 left, and the row records it
+    as ``expires_at - acquired_at``: the deadline plus what the rows spent
+    is the budget (``GRANT`` of ``LTAKE``, the clamp of ``_admit``). A model
+    asking less than is left is granted what it asked.
 
     Observed failing on 2026-12-09 with the budget's bound removed from
     ``_admit``: the row recorded a day."""
@@ -416,21 +578,68 @@ async def test_a_models_take_records_a_deadline_within_the_budget(_embedder: Non
     await o.move(PERSON, task_id, "working")
     await _budget_seconds(o, task_id, 120)
     w = await o.worker("holder")
+    await _spent_before(o, task_id, w, 50)
+    assert (await _state(o, task_id)).spend.seconds == 50
     async with o.session(AGENT) as s:  # type: ignore[attr-defined]
         lease = await leases_svc.acquire(
             s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=w, ttl_seconds=86400
         )
-    spent = (await _state(o, task_id)).spend.seconds
-    assert lease.expires_at - lease.acquired_at == dt.timedelta(seconds=120 - spent)
+    assert lease.expires_at - lease.acquired_at == dt.timedelta(seconds=120 - 50)
+
+    within = await o.task()
+    await o.move(PERSON, within, "working")
+    await _budget_seconds(o, within, 120)
+    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        asked = await leases_svc.acquire(
+            s, org_id=o.org, actor_id=o.user, task_id=within, worker_id=w, ttl_seconds=60
+        )
+    assert asked.expires_at - asked.acquired_at == dt.timedelta(seconds=60)
+
+
+async def test_a_models_pull_records_a_deadline_within_the_budget(_embedder: None) -> None:
+    """Lease.sym, ``PULL_WITHIN_BUDGET``: the take of a pull is clamped as
+    acquire's is. On a task with 120 seconds of budget, of which an earlier
+    possession spent 50, a model pulling with a day asked is granted 70.
+
+    Observed failing on 2026-12-12 with ``min(ttl, seconds_left)`` taken out
+    of ``_admit``: the row recorded a day."""
+    o = await _org()
+    task_id = await o.task()
+    await o.move(PERSON, task_id, "working")
+    await _budget_seconds(o, task_id, 120)
+    w = await o.worker("holder")
+    await _spent_before(o, task_id, w, 50)
+    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        got, lease = await leases_svc.pull(
+            s,
+            org_id=o.org,
+            actor_id=o.user,
+            state_id=o.states["working"],
+            worker_id=w,
+            ttl_seconds=86400,
+        )
+    assert got.id == task_id
+    assert lease.expires_at - lease.acquired_at == dt.timedelta(seconds=120 - 50)
+
+
+def _held_for(lease: TaskLease, seconds: int) -> None:
+    # The time held, planted: the application never moves a start.
+    as_owner(
+        TaskLease.__table__.update()
+        .where(TaskLease.id == lease.id)
+        .values(acquired_at=sa.func.now() - dt.timedelta(seconds=seconds))
+    )
 
 
 async def test_a_models_renewal_records_a_deadline_within_the_budget(_embedder: None) -> None:
-    """Lease.sym, ``RENEW_WITHIN_BUDGET``: a model's renewal on a task with
-    600 seconds of budget, a hundred seconds after its take, is granted, and
-    its deadline counted from the take is the time held plus the TTL, within
-    the budget; a renewal that would pass the budget is refused and the
-    possession ended (Escalate.sym, MRENEW), so no live row records a
-    deadline past it.
+    """Lease.sym, ``RENEW_WITHIN_BUDGET`` and ``RENEW_WITHIN_ENABLED``: on a
+    task with 600 seconds of budget, of which an earlier possession spent
+    300, a model's renewal a hundred seconds after its take is granted, and
+    its deadline counted from the take, with the 300 of the other
+    possession, is within the budget (460). A renewal that would pass it
+    (300 + 250 + 60) is refused and the possession ended (``WITHIN`` of
+    ``LRENEW`` false, so ``LENDS``), and no live row records a deadline past
+    the budget.
 
     Observed failing on 2026-12-09 with ``renewal_over_budget`` answering
     None: the second renewal was granted past the budget."""
@@ -439,20 +648,13 @@ async def test_a_models_renewal_records_a_deadline_within_the_budget(_embedder: 
     await o.move(PERSON, task_id, "working")
     await _budget_seconds(o, task_id, 600)
     w = await o.worker("holder")
+    await _spent_before(o, task_id, w, 300)
     async with o.session(AGENT) as s:  # type: ignore[attr-defined]
         lease = await leases_svc.acquire(
             s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=w, ttl_seconds=60
         )
 
-    def held_for(seconds: int) -> None:
-        # The time held, planted: the application never moves a start.
-        as_owner(
-            TaskLease.__table__.update()
-            .where(TaskLease.id == lease.id)
-            .values(acquired_at=sa.func.now() - dt.timedelta(seconds=seconds))
-        )
-
-    held_for(100)
+    _held_for(lease, 100)
     async with o.session(AGENT) as s:  # type: ignore[attr-defined]
         renewed = await leases_svc.renew(
             s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=w, ttl_seconds=60
@@ -460,13 +662,54 @@ async def test_a_models_renewal_records_a_deadline_within_the_budget(_embedder: 
     assert renewed.renewed_at is not None
     assert renewed.expires_at - renewed.renewed_at == dt.timedelta(seconds=60)
     granted = _seconds(renewed.expires_at, renewed.acquired_at)
-    assert 160 <= granted <= 600
+    assert 160 <= granted and 300 + granted <= 600
 
-    held_for(590)
-    with pytest.raises(ConflictError):
+    _held_for(lease, 250)
+    with pytest.raises(ConflictError) as refused:
         async with o.session(AGENT) as s:  # type: ignore[attr-defined]
             await leases_svc.renew(
                 s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=w, ttl_seconds=60
             )
-    live = [r for r in await _rows(o, task_id) if r.released_at is None]
-    assert live == []
+    assert refused.value.code == MessageCode.LEASE_BUDGET_SPENT
+    rows = await _rows(o, task_id)
+    assert [r for r in rows if r.released_at is None] == []
+    assert rows[-1].id == lease.id
+
+
+async def test_a_models_acquire_again_records_a_deadline_within_the_budget(
+    _embedder: None,
+) -> None:
+    """Lease.sym, ``EXTEND_WITHIN_BUDGET``: the holder acquiring again what
+    it holds extends it as a renewal does, within the budget or not at all.
+    On a task with 600 seconds of budget, of which an earlier possession
+    spent 300, acquiring again a hundred seconds after the take is granted
+    (460 in all); two hundred and fifty seconds after, with a minute asked,
+    it would pass the budget, and the possession is ended instead.
+
+    Observed failing on 2026-12-12 with ``renewal_over_budget`` answering
+    None: the second acquire extended the lease past the budget."""
+    o = await _org()
+    task_id = await o.task()
+    await o.move(PERSON, task_id, "working")
+    await _budget_seconds(o, task_id, 600)
+    w = await o.worker("holder")
+    await _spent_before(o, task_id, w, 300)
+
+    async def acquire() -> TaskLease:
+        async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+            return await leases_svc.acquire(
+                s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=w, ttl_seconds=60
+            )
+
+    lease = await acquire()
+    _held_for(lease, 100)
+    again = await acquire()
+    assert again.id == lease.id
+    granted = _seconds(again.expires_at, again.acquired_at)
+    assert 160 <= granted and 300 + granted <= 600
+
+    _held_for(lease, 250)
+    with pytest.raises(ConflictError) as refused:
+        await acquire()
+    assert refused.value.code == MessageCode.LEASE_BUDGET_SPENT
+    assert [r for r in await _rows(o, task_id) if r.released_at is None] == []
