@@ -1,9 +1,11 @@
-"""A person's own time, on the registry (ADR-0068): pausing and resuming
-their timer, and correcting or deleting an entry.
+"""Time on the registry (ADR-0068): pausing and resuming a timer, and
+correcting or deleting an entry.
 
-An agent's time runs beside the person's on its own worker and is never
-paused, corrected or deleted by it (docs/adr/0083); the service refuses
-every caller that is not a person, and the declaration says the same.
+Pausing and resuming are ordinary writes under ``time:write``, like starting
+and stopping: a person pauses their own timer, and a model pauses the timer
+of the worker it names, never the person's (docs/adr/0083). Correcting and
+deleting an entry stay a person's act, an agent's own entries included: the
+service refuses every other caller, and the declaration says the same.
 """
 
 from __future__ import annotations
@@ -25,6 +27,13 @@ TIME = "time"
 class TimerIn(BaseModel):
     task_id: uuid.UUID | None = Field(
         None, description="The task's timer; omitted, the serial timer."
+    )
+    worker_id: uuid.UUID | None = Field(
+        None,
+        description=(
+            "The worker an agent times as, required of every caller but a person "
+            "and refused from a person: the agent acts on that worker's timer only."
+        ),
     )
 
 
@@ -52,17 +61,23 @@ def _entry(e: TimeEntry) -> TimeEntryOut:
     "time.timer.pause",
     domain=TIME,
     kind=Kind.WRITE,
-    access=HUMAN_ONLY,
+    access="time:write",
     params=TimerIn,
     result=TimeEntryOut,
-    targets=(Target("tasks", "task_id"),),
 )
 async def pause_timer(ctx: OpCtx, p: TimerIn) -> TimeEntryOut:
-    """Pause the person's running timer without finalizing it: banks the
-    elapsed so far and freezes it, and the entry stays open. A no-op if it
-    is already paused; refused if nothing is open. A person's act."""
+    """Pause a running timer: the person's own, or an agent's worker's.
+
+    A person's entry stays open with its elapsed banked and frozen. An agent
+    passes its ``worker_id`` and pauses that worker's timer, never the
+    person's: its entry ends as on stop, and resume_timer starts the next
+    one. A no-op if already paused; refused if there is nothing to pause."""
     e = await svc.pause_timer(
-        ctx.session, org_id=ctx.org_id, actor_id=ctx.actor_id, task_id=p.task_id
+        ctx.session,
+        org_id=ctx.org_id,
+        actor_id=ctx.actor_id,
+        task_id=p.task_id,
+        worker_id=p.worker_id,
     )
     return _entry(e)
 
@@ -71,17 +86,23 @@ async def pause_timer(ctx: OpCtx, p: TimerIn) -> TimeEntryOut:
     "time.timer.resume",
     domain=TIME,
     kind=Kind.WRITE,
-    access=HUMAN_ONLY,
+    access="time:write",
     params=TimerIn,
     result=TimeEntryOut,
-    targets=(Target("tasks", "task_id"),),
 )
 async def resume_timer(ctx: OpCtx, p: TimerIn) -> TimeEntryOut:
-    """Resume the person's paused timer: the elapsed ticks again from the
-    banked total. A no-op if it is running; refused if nothing is open. A
-    person's act."""
+    """Resume a paused timer: the person's own, or an agent's worker's.
+
+    A person's entry ticks again from its banked total. An agent passes its
+    ``worker_id``: a new entry starts from that worker's last paused one,
+    with its task, note, billability and memo. A no-op if it is running;
+    refused if there is nothing to resume."""
     e = await svc.resume_timer(
-        ctx.session, org_id=ctx.org_id, actor_id=ctx.actor_id, task_id=p.task_id
+        ctx.session,
+        org_id=ctx.org_id,
+        actor_id=ctx.actor_id,
+        task_id=p.task_id,
+        worker_id=p.worker_id,
     )
     return _entry(e)
 

@@ -1,4 +1,5 @@
-import { test, expect, type Page } from '@playwright/test'
+import { test, expect, type Page } from './fixtures'
+import { withStepUp } from './api'
 import { E2E_EMAIL as EMAIL, E2E_PASSWORD as PASSWORD } from './global-setup'
 
 // The Save button of the time-entry edit form must be REACHABLE, not
@@ -112,7 +113,8 @@ test('the Save button of a time entry is reachable however long the task title i
       'Save is painted where it cannot be clicked (clipped by an ancestor)',
     ).toBe(true)
   } finally {
-    await page.request.delete(`/api/time/entries/${entry.id}`, { headers })
+    // Deleting a time entry is reserved to the person (docs/adr/0112).
+    await withStepUp(page.request, '/api').delete(`/api/time/entries/${entry.id}`, { headers })
     await page.request.post(`/api/tasks/${task.id}/delete`, {
       headers,
       data: { expected_version: task.version },

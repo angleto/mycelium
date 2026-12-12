@@ -18,8 +18,8 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from httpx import ASGITransport, AsyncClient
-from tests_helpers import stdio_agent
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport, stdio_agent
 
 from mycelium_api.main import app
 
@@ -92,7 +92,7 @@ async def _flags(c: AsyncClient, h: dict[str, str]) -> dict[str, bool]:
 async def test_the_flag_follows_the_state_of_every_linked_task() -> None:
     """No task, an open task, a done task, one done and one open, a task
     archived while still open, a task in the bin: each against the flag."""
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c)
         plain = await _note(c, h, "no task at all")
         open_ = await _note(c, h, "its task is open")
@@ -150,7 +150,7 @@ async def test_the_flag_follows_the_state_of_every_linked_task() -> None:
 async def test_the_flag_is_computed_and_writes_nothing_on_the_note() -> None:
     """Bringing the task back from the archive turns the flag off with no
     write to the note: same version, and the note's own row never moved."""
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c)
         n = await _note(c, h, "follows its task")
         t = await _task(c, h, "shelved, then resumed")
@@ -179,7 +179,7 @@ async def test_the_flag_is_computed_and_writes_nothing_on_the_note() -> None:
 
 
 async def test_the_filter_lists_exactly_the_flagged_notes_before_paging() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c)
         closed_old = await _note(c, h, "closed, older")
         t1 = await _task(c, h, "done long ago")
@@ -221,7 +221,7 @@ async def test_the_filter_keeps_the_list_perimeter() -> None:
     from mycelium_core.db import tenant_session
     from mycelium_core.models.note import Note
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         a = await _owner(c, "WORK CLOSED A")
         b = await _owner(c, "WORK CLOSED B")
         mine = await _note(c, a, "A's closed note")
@@ -252,7 +252,7 @@ async def test_the_filter_keeps_the_list_perimeter() -> None:
 async def test_the_single_note_read_does_not_claim_the_flag() -> None:
     """Only the list row computes it, so the note read does not carry a
     default that would read as "the work is not closed"."""
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c)
         n = await _note(c, h, "read alone")
         t = await _task(c, h, "done")
@@ -278,7 +278,7 @@ async def test_the_mcp_tool_is_the_same_operation() -> None:
     token, org = r.token, str(r.org_id)
     await stdio_agent(token, org)
     assert token is not None
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = {"Authorization": f"Bearer {token}", "X-Workspace-Id": org}
         closed = await _note(c, h, "closed over MCP")
         await _note(c, h, "not closed")
@@ -297,7 +297,7 @@ async def test_a_transplanted_note_is_never_flagged() -> None:
     task is done every linked task is closed, but the note is read-only and
     there is nothing left to decide on it, so it is neither flagged nor
     listed by the filter."""
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c)
         n = await _note(c, h, "became a task")
         r = await c.post(f"/notes/{n['id']}/promote", headers=h, json={"title": None})
@@ -320,7 +320,7 @@ async def test_a_link_to_another_workspaces_task_is_not_work() -> None:
 
     import psycopg
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         a = await _owner(c, "WORK CLOSED X A")
         b = await _owner(c, "WORK CLOSED X B")
         n = await _note(c, a, "A's note")
@@ -358,7 +358,7 @@ async def test_the_flag_states_the_workspace_itself() -> None:
     from mycelium_core.models.note import Note
     from mycelium_core.services import note_inert
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         a = await _owner(c, "WORK CLOSED ORG A")
         b = await _owner(c, "WORK CLOSED ORG B")
         n = await _note(c, a, "A's closed note")

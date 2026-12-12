@@ -24,7 +24,7 @@ from typing import Any
 import httpx
 import pytest
 import sqlalchemy as sa
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 from test_verification_record_surfaces import (  # type: ignore[import-not-found]
     _Bridge,
     _cli_token,
@@ -33,7 +33,7 @@ from test_verification_record_surfaces import (  # type: ignore[import-not-found
     _task,
     _to,
 )
-from tests_helpers import as_agent
+from tests_helpers import StepUpTransport, as_agent
 from typer.testing import CliRunner
 
 from mycelium_api.main import app
@@ -122,7 +122,7 @@ async def test_every_surface_reads_evidence_whose_keys_are_gone(
     from mycelium_mcp import tools_tasks
     from mycelium_mcp.server import task_leases_list
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         owner = await _owner(c)
         org = owner["X-Workspace-Id"]
         states = await _station_workflow(c, owner)

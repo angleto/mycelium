@@ -40,7 +40,8 @@ from collections.abc import Iterator
 
 import pytest
 from _fake_embedder import FakeEmbedder
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 from mycelium_core.bootstrap_admin import ensure_admin
@@ -104,7 +105,7 @@ async def test_bootstrap_lists_only_configured_idempotent() -> None:
     does not duplicate and never raises tag.duplicate, even after a
     plain POST /notes which exercises the known ensure_default_client
     quirk path."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
 
@@ -137,7 +138,7 @@ async def test_bootstrap_lists_only_configured_idempotent() -> None:
 
 
 async def test_generic_tag_endpoint_rejects_memory_channel() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         r = await c.post("/tags", headers=h, json={"kind": "memory_channel", "name": "anything"})
@@ -151,7 +152,7 @@ async def test_generic_tag_endpoint_rejects_memory_channel() -> None:
 
 async def test_member_can_list_channels() -> None:
     """Any authenticated member may list (the memory UI needs it)."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         r = await c.get("/memory/channels", headers=h)
@@ -161,7 +162,7 @@ async def test_member_can_list_channels() -> None:
 
 
 async def test_platform_admin_channel_lifecycle() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, _ws = await _admin_session(c)
         el = {**h, **_ELEVATE}
@@ -242,7 +243,7 @@ async def test_custom_channel_is_listed_telegram_excluded() -> None:
     task/email (each with a description) and NOT telegram (seeded but not
     yet implemented); a platform-admin-created CUSTOM channel IS listed
     (deliberately created => configured)."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, _ws = await _admin_session(c)
         el = {**h, **_ELEVATE}
@@ -272,7 +273,7 @@ async def test_non_admin_owner_forbidden_on_management() -> None:
     """A workspace OWNER who is not a platform admin gets 403
     channel.admin_only on create/patch/delete, even acting as owner and
     even forging the elevation header (no capability => no escalation)."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)  # owner of their own workspace, NOT admin
         owner = {**h, "X-Workspace-Role": "owner"}
@@ -301,7 +302,7 @@ async def test_non_admin_owner_forbidden_on_management() -> None:
 
 
 async def test_memory_write_search_by_channel_key(_fake_embedder: None) -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         await c.post("/billing/grant", headers=h, json={"amount": "100"})
@@ -433,7 +434,7 @@ async def test_memory_write_search_by_channel_key(_fake_embedder: None) -> None:
 async def test_disabled_channel_key_not_resolvable(_fake_embedder: None) -> None:
     """A disabled channel is treated as absent for write/search by key
     (channel.not_found)."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         admin_h, _ws = await _admin_session(c)
         el = {**admin_h, **_ELEVATE}
@@ -469,7 +470,7 @@ async def test_channel_key_resolution_is_rls_scoped(_fake_embedder: None) -> Non
     org's seeded keys live in its own tenant; the keys are the same
     slugs but resolve to DIFFERENT tag rows, and a tag id from org A is
     invisible/invalid in org B."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         ha = await _signup(c)
         hb = await _signup(c)

@@ -166,7 +166,8 @@ async def listing(*, user_id: uuid.UUID) -> list[Passkey]:
 
 
 async def register_begin(*, user_id: uuid.UUID, password: str) -> tuple[uuid.UUID, dict[str, Any]]:
-    """The options of a new passkey's creation, after the person's password.
+    """The options of a new passkey's creation, after the person's password
+    and, once they hold a passkey, in a request one of them approved.
 
     The password is what a model holding the person's session does not
     have: without it, a session read from a disk would register a key the
@@ -181,6 +182,13 @@ async def register_begin(*, user_id: uuid.UUID, password: str) -> tuple[uuid.UUI
             await _authenticate(s, email=email, password=password)
     except AuthError as exc:
         raise ForbiddenError(MessageCode.PASSKEY_PASSWORD) from exc
+    if await _keys(user_id):
+        # A second passkey is added with one the person holds: with the
+        # password alone, whoever learned it and reads the session would
+        # register a key of their own (docs/adr/0112).
+        from mycelium_core.services import step_up
+
+        step_up.require()
     row = await _issue(user_id=user_id, purpose="register")
     options, _ = _server().register_begin(
         PublicKeyCredentialUserEntity(name=email, id=user_id.bytes, display_name=email),
@@ -244,12 +252,7 @@ async def confirmation_challenge(
     if not keys:
         raise ForbiddenError(MessageCode.CONFIRMATION_PASSKEY_NONE)
     row = await _issue(user_id=person_id, purpose="confirm", confirmation_id=confirmation_id)
-    options, _ = _server().authenticate_begin(
-        [AttestedCredentialData(k.credential_data) for k in keys],
-        user_verification=UserVerificationRequirement.REQUIRED,
-        challenge=bound(row.nonce, confirmation_id, person_id, shown),
-    )
-    return row.id, dict(options)["publicKey"]
+    return row.id, authentication_options(keys, bound(row.nonce, confirmation_id, person_id, shown))
 
 
 async def verify_confirmation(
@@ -269,7 +272,29 @@ async def verify_confirmation(
     if challenge_id is None or assertion is None:
         raise ForbiddenError(MessageCode.CONFIRMATION_PASSKEY_MISSING)
     row = await _spend(user_id=person_id, challenge_id=challenge_id, purpose="confirm")
-    expected = bound(row.nonce, confirmation_id, person_id, shown)
+    await verify_assertion(
+        person_id=person_id,
+        expected=bound(row.nonce, confirmation_id, person_id, shown),
+        assertion=assertion,
+        keys=keys,
+    )
+
+
+async def verify_assertion(
+    *,
+    person_id: uuid.UUID,
+    expected: bytes,
+    assertion: Mapping[str, Any],
+    keys: list[Passkey] | None = None,
+) -> None:
+    """Refuse unless ``assertion`` is one of the person's passkeys signing
+    ``expected``, with the person verified and from this deployment's
+    origin; then move that passkey's counter. The caller binds ``expected``
+    to what is being approved and spends its challenge."""
+    if keys is None:
+        keys = await _keys(person_id)
+    if not keys:
+        raise ForbiddenError(MessageCode.CONFIRMATION_PASSKEY_NONE)
     try:
         response = AuthenticationResponse.from_dict(assertion)
         cred = _server().authenticate_complete(
@@ -294,3 +319,20 @@ async def verify_confirmation(
             raise ForbiddenError(MessageCode.PASSKEY_SIGN_COUNT, got=got, had=key.sign_count)
         key.sign_count = got
         key.last_used_at = dt.datetime.now(dt.UTC)
+
+
+async def has_passkey(person_id: uuid.UUID) -> bool:
+    """Whether the person registered at least one passkey."""
+    return bool(await _keys(person_id))
+
+
+def authentication_options(keys: list[Passkey], challenge: bytes) -> dict[str, Any]:
+    """The options the browser asks the authenticator to sign ``challenge``
+    with, user verification required."""
+    options, _ = _server().authenticate_begin(
+        [AttestedCredentialData(k.credential_data) for k in keys],
+        user_verification=UserVerificationRequirement.REQUIRED,
+        challenge=challenge,
+    )
+    public: dict[str, Any] = dict(options)["publicKey"]
+    return public

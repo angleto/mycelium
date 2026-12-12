@@ -23,7 +23,8 @@ from typing import Any
 
 import httpx
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 
@@ -86,7 +87,7 @@ async def _open(c: AsyncClient, h: dict[str, str], ref: str) -> dict[str, Any]:
 
 
 async def test_the_rest_worker_joins_by_key_and_the_page_shows_it() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         owner = await _owner(c)
         hooks, _ = await _token(c, owner, "cli")
         agent, _ = await _token(c, owner, "cli")
@@ -111,7 +112,7 @@ async def test_the_rest_worker_joins_by_key_and_the_page_shows_it() -> None:
 
 
 async def test_a_persons_browser_cannot_open_or_report_a_session() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         owner = await _owner(c)
         r = await c.post(
             "/sessions/open", headers=owner, json={"agent": "claude_code", "host_ref": "x"}
@@ -124,7 +125,7 @@ async def test_the_mcp_worker_joins_by_key_and_the_read_reaches_mcp() -> None:
     from mycelium_mcp import server as mcp_server
     from mycelium_mcp import tools_sessions
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         owner = await _owner(c)
         hooks, _ = await _token(c, owner, "cli")
         _, agent_token_id = await _token(c, owner, "mcp")
@@ -164,7 +165,7 @@ async def test_the_hook_drives_the_real_server_through_a_turn(
     from mycelium_cli import session_hook
     from mycelium_cli import session_sync as sync
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         owner = await _owner(c)
         hooks, _ = await _token(c, owner, "cli")
         loop = asyncio.get_running_loop()

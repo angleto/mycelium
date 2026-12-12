@@ -15,7 +15,8 @@ from __future__ import annotations
 import json
 import uuid
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.models.agent_token import WorkspaceBinding
@@ -77,7 +78,7 @@ async def test_an_account_credential_reads_nothing_of_a_personal_workspace_over_
     confined = await _mint(org, owner, WorkspaceBinding.workspace)
     app = make_mcp_app()
     async with app.router.lifespan_context(app):
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://mcp") as c:
+        async with AsyncClient(transport=StepUpTransport(app), base_url="http://mcp") as c:
             # An ordinary workspace: the account credential reads it.
             assert _refusal(await _list_tags(c, account)) is None
 

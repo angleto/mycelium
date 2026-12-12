@@ -11,8 +11,8 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import ASGITransport, AsyncClient
-from tests_helpers import stdio_agent
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport, stdio_agent
 
 from mycelium_api.main import app
 
@@ -48,7 +48,7 @@ async def _pinned(c: AsyncClient, h: dict[str, str]) -> list[str]:
 
 
 async def test_pin_lists_newest_first_and_unpin_removes() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c)
         a = await _task(c, h, "first pinned")
         b = await _task(c, h, "second pinned")
@@ -69,7 +69,7 @@ async def test_pin_lists_newest_first_and_unpin_removes() -> None:
 
 
 async def test_both_directions_are_idempotent_and_repinning_keeps_the_order() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c)
         a = await _task(c, h, "a")
         b = await _task(c, h, "b")
@@ -89,7 +89,7 @@ async def test_both_directions_are_idempotent_and_repinning_keeps_the_order() ->
 
 
 async def test_a_closed_or_archived_task_stays_pinned() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c)
         done = await _task(c, h, "closed but at hand")
         archived = await _task(c, h, "archived but at hand")
@@ -126,7 +126,7 @@ async def test_a_closed_or_archived_task_stays_pinned() -> None:
 async def test_pinning_changes_nothing_on_the_task() -> None:
     """A pin is not an edit: no version bump (an open editor would see a
     conflict) and no ``updated_at`` bump (the Recent list would reorder)."""
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c)
         t = await _task(c, h, "untouched")
         before = (await c.get(f"/tasks/{t['id']}", headers=h)).json()
@@ -138,7 +138,7 @@ async def test_pinning_changes_nothing_on_the_task() -> None:
 
 
 async def test_a_task_in_the_bin_cannot_be_pinned_and_drops_out_of_the_list() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c)
         t = await _task(c, h, "binned")
         await c.post("/tasks/pin", headers=h, json={"task_id": t["id"]})
@@ -160,7 +160,7 @@ async def test_pins_are_personal() -> None:
     from mycelium_core.models.membership import Membership, Role
     from mycelium_core.services.auth import login, signup
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         owner_email = f"{uuid.uuid4().hex[:10]}@example.test"
         member_email = f"{uuid.uuid4().hex[:10]}@example.test"
         async with admin_session() as s:
@@ -183,7 +183,7 @@ async def test_pins_are_personal() -> None:
 
 
 async def test_a_task_of_another_workspace_cannot_be_pinned() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c, "MINE")
         other = await _owner(c, "OTHER")
         foreign = await _task(c, other, "not yours")
@@ -208,7 +208,7 @@ async def test_the_mcp_tools_are_the_same_operation() -> None:
     token, org = r.token, str(r.org_id)
     await stdio_agent(token, org)
     assert token is not None
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = {"Authorization": f"Bearer {token}", "X-Workspace-Id": org}
         t = await _task(c, h, "pinned over MCP")
 

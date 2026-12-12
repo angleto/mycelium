@@ -16,7 +16,8 @@ import json
 import uuid
 from typing import Any
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 
@@ -57,7 +58,7 @@ async def _owner(c: AsyncClient) -> dict[str, str]:
 
 
 async def test_import_export_round_trip_over_http() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _owner(c)
 
@@ -96,7 +97,7 @@ async def test_import_export_round_trip_over_http() -> None:
 
 
 async def test_import_into_an_existing_workflow_keeps_state_ids() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _owner(c)
         wf_id = (await c.post("/workflows/import", headers=h, json=_doc())).json()["id"]
@@ -139,7 +140,7 @@ async def test_import_into_an_existing_workflow_keeps_state_ids() -> None:
 
 
 async def test_a_malformed_document_is_refused_with_the_offending_rule() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _owner(c)
 
@@ -187,7 +188,7 @@ async def test_a_malformed_document_is_refused_with_the_offending_rule() -> None
 
 
 async def test_a_flag_that_is_not_a_flag_is_refused_rather_than_coerced() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _owner(c)
         lying = _doc(
@@ -205,7 +206,7 @@ async def test_a_flag_that_is_not_a_flag_is_refused_rather_than_coerced() -> Non
 
 
 async def test_import_and_export_need_the_workflow_role() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _owner(c)
         wf_id = (await c.post("/workflows/import", headers=h, json=_doc())).json()["id"]
@@ -221,7 +222,7 @@ async def test_import_and_export_need_the_workflow_role() -> None:
 
 
 async def test_a_workflow_from_another_workspace_is_not_exportable() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         mine = await _owner(c)
         theirs = await _owner(c)
@@ -241,7 +242,7 @@ async def test_a_checking_station_travels_through_every_surface() -> None:
     """Create, read, export, import as new and import into: the flag that
     says where a model's work is checked survives each, and an import that
     leaves it out keeps what the state had."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _owner(c)
 

@@ -21,14 +21,14 @@ from typing import Any
 
 import httpx
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 from test_verification_record_surfaces import (  # type: ignore[import-not-found]
     _Bridge,
     _owner,
     _task,
     _to,
 )
-from tests_helpers import as_agent
+from tests_helpers import StepUpTransport, as_agent
 from typer.testing import CliRunner
 
 from mycelium_api.main import app
@@ -61,7 +61,7 @@ async def _workflow(c: AsyncClient, owner: dict[str, str], *, with_verify: bool)
 async def test_evidence_emptied_by_real_deletes_reads_on_every_surface(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         owner = await _owner(c)
         states = await _workflow(c, owner, with_verify=True)
         created = (
@@ -158,7 +158,7 @@ async def test_evidence_emptied_by_real_deletes_reads_on_every_surface(
 async def test_a_lease_reads_back_as_the_server_answered_it() -> None:
     """The birth trigger rewrites ``acquired_at``: what the server answered
     when the lease was taken must be what it reads back afterwards."""
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         owner = await _owner(c)
         states = await _workflow(c, owner, with_verify=True)
         tid = await _task(c, owner)
@@ -184,7 +184,7 @@ async def test_mcp_reads_evidence_after_real_deletes() -> None:
     from mycelium_mcp import tools_tasks
     from mycelium_mcp.server import task_leases_list
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         owner = await _owner(c)
         states = await _workflow(c, owner, with_verify=True)
         r = await c.post("/agent-tokens", headers=owner, json={"name": "cli", "scope": "cli"})

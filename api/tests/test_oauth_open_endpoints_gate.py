@@ -25,8 +25,8 @@ import os
 from collections.abc import AsyncIterator, Iterator
 
 import pytest
-from httpx import ASGITransport, AsyncClient
-from tests_helpers import random_ula48
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport, random_ula48
 
 from mycelium_api.app import create_app
 from mycelium_core.config import get_settings
@@ -61,7 +61,7 @@ def _exactly(**values: str) -> Iterator[None]:
 @contextlib.asynccontextmanager
 async def _client() -> AsyncIterator[AsyncClient]:
     async with AsyncClient(
-        transport=ASGITransport(app=create_app(), client=(f"{random_ula48()}::1", 1)),
+        transport=StepUpTransport(create_app(), client=(f"{random_ula48()}::1", 1)),
         base_url="http://backend",
         headers={"X-Forwarded-Proto": "https", "X-Forwarded-Host": "mcp.example"},
     ) as c:

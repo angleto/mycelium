@@ -6,7 +6,8 @@ from __future__ import annotations
 import uuid
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 from mycelium_core.bootstrap_admin import ensure_admin
@@ -27,7 +28,7 @@ _ADMIN_PW = "Str0ng-Passw0rd!"
 
 
 async def test_sdi_environment_admin_gated_and_flips() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         normal = (
             await c.post("/auth/signup", json={"email": _email(), "password": "pw-strong-123"})

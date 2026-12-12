@@ -47,10 +47,10 @@ from decimal import Decimal
 
 import pytest
 from _fake_embedder import FakeEmbedder
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from tests_helpers import seed_ai_assistant_identity
+from tests_helpers import StepUpTransport, seed_ai_assistant_identity
 
 from mycelium_api.main import app
 from mycelium_core.ai_providers import LLMResult, set_llm_override
@@ -514,7 +514,7 @@ async def test_contract_net_offer_claim_decline_via_api() -> None:
     offerer; a non-offered claim -> 400 TASK_NOT_OFFERED; a second
     claim -> 400 TASK_ALREADY_CLAIMED; decline notifies the offerer; a
     member cannot offer (owner-gated, 403)."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = (
             await c.post(
@@ -545,7 +545,7 @@ async def test_contract_net_offer_claim_decline_via_api() -> None:
         s.add(Membership(org_id=org, user_id=m.user_id, role=Role.member))
         await s.flush()
 
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         t = (await c.post("/tasks", headers=owner_h, json={"title": "Open task"})).json()
         tid = t["id"]
@@ -578,7 +578,7 @@ async def test_contract_net_offer_claim_decline_via_api() -> None:
         assert {n.user_id for n in offers} >= {owner, m.user_id}
         assert any("offered" in (n.title or "").lower() for n in offers)
 
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         # The member claims it -> becomes the assignee, offered cleared.
         r = await c.post(f"/tasks/{tid}/claim", headers=member_h)
@@ -616,7 +616,7 @@ async def test_contract_net_offer_claim_decline_via_api() -> None:
         )
         assert len(claimed) == 1
 
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         # A second claim on the now-awarded task -> 400 ALREADY_CLAIMED.
         # (Re-offer first so it is offered again but already has an
@@ -930,7 +930,7 @@ async def test_two_members_racing_to_claim_leave_one_winner_and_one_version_bump
     compare-and-swap but not the race, and would not have failed against
     the old code either.
     """
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = (
             await c.post(
@@ -998,7 +998,7 @@ async def test_a_won_claim_returns_the_version_the_database_holds() -> None:
     those two attributes. Re-assigning them in Python instead of
     refreshing would look right and be a second increment.
     """
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = (
             await c.post(

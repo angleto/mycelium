@@ -10,8 +10,9 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 from sqlalchemy import select, text
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 from mycelium_cli.http import WORKER_HEADER
@@ -91,7 +92,7 @@ async def test_the_browser_extension_still_captures_and_edits_a_task() -> None:
     worker with its own credential and names it in X-Mycelium-Worker on
     every write. What an extension that does not is told is
     test_worker_header.test_an_old_browser_extension_is_told_to_update."""
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         person = await _owner(c)
         credential = await _extension_credential(c, person)
         opened = await c.post(
@@ -121,7 +122,7 @@ async def test_a_move_records_the_worker_of_the_call() -> None:
     Observed on e67cb8cd: the revision names the worker; of the task's two
     moves, the one the lease made names it and the one the header-only
     POST /tasks/{id}/state made has worker_id NULL."""
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         owner = await _owner(c)
         agent = await _agent(c, owner)
         task = await _task(c, owner)
@@ -170,7 +171,7 @@ async def test_a_minted_worker_is_nobodys_to_name_over_rest() -> None:
     """Attack c: a model reusing the worker the server minted for a run.
     The id is visible to every member (workers_list); naming it in the
     header must be refused as not found, so a model cannot write as a run."""
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         owner = await _owner(c)
         agent = await _agent(c, owner)
         task = await _task(c, owner)
@@ -188,7 +189,7 @@ async def test_a_minted_worker_is_nobodys_to_name_over_rest() -> None:
                 kind=workers_svc.HOSTED_RUN,
                 key=str(uuid.uuid4()),
             )
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         version = (await c.get(f"/tasks/{task['id']}", headers=agent)).json()["version"]
         r = await c.patch(
             f"/tasks/{task['id']}",

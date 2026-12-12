@@ -501,11 +501,21 @@ async def register_passkey(
     headers: dict[str, str],
     password: str,
     authenticator: SoftwareAuthenticator | None = None,
+    *,
+    approver: SoftwareAuthenticator | None = None,
 ) -> SoftwareAuthenticator:
     """Register a passkey for the session in ``headers``, as the web app's
-    settings page does (password, then the authenticator's credential)."""
+    settings page does (password, then the authenticator's credential). A
+    second one is approved with ``approver``, a passkey the person holds."""
     authenticator = authenticator or SoftwareAuthenticator()
-    r = await client.post("/passkeys/begin", headers=headers, json={"password": password})
+    r = await stepped_up(
+        client,
+        headers,
+        approver,
+        "POST",
+        "/passkeys/begin",
+        json={"password": password},
+    )
     if r.status_code != 200:
         raise RuntimeError(f"passkey begin refused: {r.status_code} {r.text}")
     begun = r.json()
@@ -521,6 +531,45 @@ async def register_passkey(
     if r.status_code != 201:
         raise RuntimeError(f"passkey registration refused: {r.status_code} {r.text}")
     return authenticator
+
+
+async def stepped_up(
+    client: httpx.AsyncClient,
+    headers: dict[str, str],
+    authenticator: SoftwareAuthenticator | None,
+    method: str,
+    url: str,
+    **kwargs: Any,
+) -> httpx.Response:
+    """Send a request as the web app does: if the server holds it for the
+    person's passkey (``step_up.required``), sign the act with
+    ``authenticator``, approve it and send the same request again, once.
+    Without an authenticator the refusal is returned as it came."""
+    request = client.build_request(method, url, headers=headers, **kwargs)
+    r = await client.send(request)
+    if authenticator is None or r.status_code != 403:
+        return r
+    body = r.json()
+    if body.get("code") != "step_up.required":
+        return r
+    params = body["params"]
+    ok = await client.post(
+        f"/step-up/{params['step_up_id']}/approve",
+        headers=headers,
+        json={"assertion": authenticator.get(params["options"])},
+    )
+    if ok.status_code != 204:
+        return ok
+    again = client.build_request(
+        method,
+        url,
+        headers={**headers, "X-Mycelium-Step-Up": params["step_up_id"]},
+        content=request.content,
+    )
+    for name in ("content-type",):
+        if name in request.headers:
+            again.headers[name] = request.headers[name]
+    return await client.send(again)
 
 
 async def confirm_with_passkey(
@@ -548,3 +597,146 @@ async def confirm_with_passkey(
             "assertion": authenticator.get(issued["options"]),
         },
     )
+
+
+#: The software passkey of each person a ``StepUpTransport`` signed for,
+#: by user id: one device per person for the whole run, as a person keeps
+#: one authenticator.
+_DEVICES: dict[uuid.UUID, SoftwareAuthenticator] = {}
+
+
+async def person_device(user_id: uuid.UUID) -> SoftwareAuthenticator:
+    """The person's software passkey, registered on first use.
+
+    Registered by writing the row the registration would write, with the
+    authenticator's own credential data: registration has its own tests
+    (``api/tests/test_confirmation_passkey.py``), and a test whose subject
+    is something else should not need the person's password to reach it."""
+    device = _DEVICES.get(user_id)
+    if device is not None:
+        return device
+    from fido2.cose import ES256
+    from fido2.webauthn import Aaguid, AttestedCredentialData
+
+    from mycelium_core.db import admin_session
+    from mycelium_core.models.passkey import Passkey
+
+    device = SoftwareAuthenticator()
+    public = ES256.from_cryptography_key(device.key.public_key())
+    data = AttestedCredentialData.create(Aaguid(bytes(16)), device.credential_id, public)
+    async with admin_session() as s:
+        s.add(
+            Passkey(
+                user_id=user_id,
+                credential_id=device.credential_id,
+                credential_data=bytes(data),
+                sign_count=0,
+                name="test device",
+            )
+        )
+    _DEVICES[user_id] = device
+    return device
+
+
+class StepUpTransport(httpx.AsyncBaseTransport):
+    """The client side of the step-up (docs/adr/0112), for tests whose
+    subject is not the step-up: an ``ASGITransport`` that, when the server
+    holds a person's act for their passkey, signs it with the person's
+    software passkey, approves it and sends the same request again, once,
+    as ``web/src/api/client.ts`` does. The server's checks all run: the
+    signature, the binding to the act, the single use.
+
+    A person with no passkey gets one on the first held act
+    (:func:`person_device`). Any other refusal comes back as it came."""
+
+    def __init__(
+        self,
+        app: Any = None,
+        *,
+        inner: httpx.AsyncBaseTransport | None = None,
+        prefix: str = "",
+        **kwargs: Any,
+    ) -> None:
+        # ``prefix``: where the API is mounted on that server ("/api" behind
+        # the web app's proxy).
+        self._prefix = prefix
+        # ``inner`` is any other transport, a live server's over the network
+        # for one: the step-up is the same conversation.
+        self._inner = inner or httpx.ASGITransport(app=app, **kwargs)
+
+    async def _send(self, request: httpx.Request) -> httpx.Response:
+        response = await self._inner.handle_async_request(request)
+        await response.aread()
+        return response
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        import json as _json
+
+        from mycelium_core.security import decode_token
+
+        if request.headers.get("transfer-encoding"):
+            # A streamed body is sent as it streams, as a client does: it
+            # cannot be sent twice, so a held act on it comes back held.
+            return await self._send(request)
+        content = await request.aread()
+        response = await self._send(request)
+        for _ in range(2):
+            if response.status_code != 403:
+                return response
+            try:
+                code = _json.loads(response.content).get("code")
+            except ValueError:
+                return response
+            if code not in ("step_up.required", "step_up.passkey_none"):
+                return response
+            bearer = request.headers.get("authorization", "")
+            try:
+                user_id = uuid.UUID(str(decode_token(bearer.split(" ", 1)[1])["sub"]))
+            except Exception:
+                return response
+            device = await person_device(user_id)
+            if code == "step_up.passkey_none":
+                response = await self._send(_again(request, content))
+                continue
+            params = _json.loads(response.content)["params"]
+            approve = httpx.Request(
+                "POST",
+                request.url.copy_with(
+                    path=f"{self._prefix}/step-up/{params['step_up_id']}/approve", query=None
+                ),
+                headers={"authorization": bearer, "content-type": "application/json"},
+                content=_json.dumps({"assertion": device.get(params["options"])}).encode(),
+            )
+            approved = await self._send(approve)
+            if approved.status_code != 204:
+                return approved
+            return await self._send(
+                _again(request, content, {"x-mycelium-step-up": params["step_up_id"]})
+            )
+        return response
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()
+
+
+def _again(
+    request: httpx.Request, content: bytes, extra: dict[str, str] | None = None
+) -> httpx.Request:
+    headers = dict(request.headers)
+    headers.update(extra or {})
+    return httpx.Request(request.method, request.url, headers=headers, content=content)
+
+
+@contextlib.contextmanager
+def approved_act() -> Iterator[None]:
+    """Run the enclosed calls as a request the person's passkey approved
+    (docs/adr/0112), for a test that calls a reserved service directly in a
+    person's session and whose subject is the act, not its approval. The
+    approval itself is tested over REST (``api/tests/test_step_up.py``)."""
+    from mycelium_core.services import step_up
+
+    token = step_up.approve_this_request(bytes(32))
+    try:
+        yield
+    finally:
+        step_up.forget(token)

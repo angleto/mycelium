@@ -28,6 +28,7 @@ import os
 import re
 import sys
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
 import anyio
@@ -74,6 +75,25 @@ def database_credentials(env: Mapping[str, str]) -> list[str]:
         or name.startswith(_DB_PREFIXES)
         or _DB_URL_WITH_PASSWORD.match(value.strip())
     )
+
+
+def env_file_credentials(directory: Path) -> list[str]:
+    """The names in ``directory/.env`` that hold a database credential.
+
+    The bridge itself reads no ``.env``; the file matters because a model
+    started in the same directory reads it, so a checkout holding one puts
+    the credential within the model's reach however this process starts."""
+    path = directory / ".env"
+    try:
+        lines = path.read_text(errors="replace").splitlines()
+    except OSError:
+        return []
+    pairs: dict[str, str] = {}
+    for line in lines:
+        name, sep, value = line.strip().removeprefix("export ").partition("=")
+        if sep and name and not name.startswith("#"):
+            pairs[name.strip()] = value.strip().strip("'\"")
+    return database_credentials(pairs)
 
 
 def authenticate(raw: str) -> str:
@@ -204,12 +224,23 @@ async def _relay(bridge: Bridge) -> None:
             tg.start_soon(one, item.message)
 
 
-async def serve(env: Mapping[str, str]) -> int:
+async def serve(env: Mapping[str, str], directory: Path | None = None) -> int:
     """Bridge stdin and stdout to the server ``env`` names, or say why not
-    and return the exit status."""
+    and return the exit status. ``directory`` is where the client started
+    it, the working directory by default."""
     held = database_credentials(env)
     if held:
         refused = render(MessageCode.AUTH_STDIO_DATABASE_CREDENTIAL, names=", ".join(held))
+        print(f"mycelium-mcp: {refused}", file=sys.stderr)
+        return 2
+    where = directory or Path.cwd()
+    in_file = env_file_credentials(where)
+    if in_file:
+        refused = render(
+            MessageCode.AUTH_STDIO_DATABASE_ENV_FILE,
+            names=", ".join(in_file),
+            path=str(where / ".env"),
+        )
         print(f"mycelium-mcp: {refused}", file=sys.stderr)
         return 2
     url = env.get(URL_ENV, "").strip()

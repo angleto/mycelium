@@ -42,10 +42,10 @@ from decimal import Decimal
 
 import pytest
 from _fake_embedder import FakeEmbedder
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from tests_helpers import seed_ai_assistant_identity
+from tests_helpers import StepUpTransport, seed_ai_assistant_identity
 
 from mycelium_api.main import app
 from mycelium_core.ai_providers import LLMResult, set_llm_override
@@ -291,7 +291,7 @@ async def test_approve_starts_metered_run_via_api(_fake_embedder: None) -> None:
     dispatches inline: the request becomes ``dispatched`` with an
     ``agent_run_id``, and the run is metered through the existing
     agentrun meter."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = (
             await c.post(
@@ -321,7 +321,7 @@ async def test_approve_starts_metered_run_via_api(_fake_embedder: None) -> None:
         await _grant_and_rate(s, org=org, user=user)
 
     _use_llm(_FINISH)
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         # Tick (owner) -> a pending request appears in the queue.
         r = await c.post("/dispatch/tick", headers=owner_h, json={})
@@ -383,7 +383,7 @@ async def test_approve_starts_metered_run_via_api(_fake_embedder: None) -> None:
 
 
 async def test_deny_blocks_run_and_decided_cannot_approve(_fake_embedder: None) -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = (
             await c.post(
@@ -407,7 +407,7 @@ async def test_deny_blocks_run_and_decided_cannot_approve(_fake_embedder: None) 
         await _capable_agent(s, org=org, user=user)
         task = await _llm_task(s, org=org, user=user, title="Deny me")
 
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         await c.post("/dispatch/tick", headers=owner_h, json={})
         rows = (await c.get("/dispatch/requests", headers=owner_h)).json()
@@ -613,7 +613,7 @@ async def test_tick_and_policy_set_owner_gated_via_api(_fake_embedder: None) -> 
     member) is denied the manual tick and the autonomous-policy set;
     the owner succeeds. Same assertion style as the P2/P4 privileged-op
     tests."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = (
             await c.post(
@@ -635,7 +635,7 @@ async def test_tick_and_policy_set_owner_gated_via_api(_fake_embedder: None) -> 
         "X-Workspace-Id": a["workspace_id"],
     }
 
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         # Manual tick is owner-gated.
         rm = await c.post("/dispatch/tick", headers=member_h, json={})

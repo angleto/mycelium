@@ -22,8 +22,9 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 from sqlalchemy import text
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 from mycelium_core.db import tenant_session
@@ -40,7 +41,7 @@ async def _signup(c: AsyncClient) -> tuple[dict[str, str], dict[str, str]]:
 
 
 async def test_start_timer_with_note_derives_task_and_records_provenance() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         _, h = await _signup(c)
 
@@ -95,7 +96,7 @@ async def test_start_timer_with_note_derives_task_and_records_provenance() -> No
 
 
 async def test_start_with_unlinked_note_is_rejected() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         _, h = await _signup(c)
         # A plain note (no task link).
@@ -108,7 +109,7 @@ async def test_start_with_unlinked_note_is_rejected() -> None:
 
 
 async def test_patch_entry_note_id_preserve_set_clear_and_consistency() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         _, h = await _signup(c)
 
@@ -191,7 +192,7 @@ async def test_patch_entry_note_id_preserve_set_clear_and_consistency() -> None:
 
 
 async def test_patch_note_link_then_unlink_task_optimistic() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         _, h = await _signup(c)
 
@@ -247,7 +248,7 @@ async def test_patch_note_link_then_unlink_task_optimistic() -> None:
 
 
 async def test_post_task_notes_creates_linked_note() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         _, h = await _signup(c)
         task = (await c.post("/tasks", headers=h, json={"title": "Build it"})).json()
@@ -278,7 +279,7 @@ async def test_post_task_notes_creates_linked_note() -> None:
 
 
 async def test_cross_org_isolation_note_and_task() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         # Org A: a task + a linked work note.
         _, ha = await _signup(c)
@@ -316,7 +317,7 @@ async def test_cross_org_isolation_note_and_task() -> None:
 
 
 async def test_entries_list_and_report_carry_note_id_and_title() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         _, h = await _signup(c)
         task = (await c.post("/tasks", headers=h, json={"title": "Reported"})).json()
@@ -355,7 +356,7 @@ async def test_deleting_note_with_billed_time_keeps_entry_on_delete_set_null() -
     NULL and task_id intact (the invoice still has its task). The API
     only soft-deletes notes; hard-delete the row directly (RLS-scoped
     session) to actually fire the FK action."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a, h = await _signup(c)
         ws, uid = a["workspace_id"], a["user_id"]
@@ -400,7 +401,7 @@ async def test_note_serializer_carries_linked_task_title() -> None:
     -- a note linked to a closed task must not blank out, which a
     client-side ``/tasks`` lookup (filtered to live tasks) could not
     guarantee."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         _, h = await _signup(c)
 

@@ -23,7 +23,8 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 
@@ -67,7 +68,7 @@ async def _agent_token(c: AsyncClient, owner: dict[str, str]) -> str:
 
 
 async def test_a_credential_is_refused_in_another_workspace_of_the_same_person() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         owner = await _signup(c, "First")
         first = owner["X-Workspace-Id"]
@@ -92,7 +93,7 @@ async def test_the_refusal_says_the_credential_is_wrong_not_that_it_is_absent() 
     the workspace they asked for, and answering "absent" would tell them
     it does not exist -- sending them to create a duplicate. What is
     wrong is the credential, and the fix is to mint one there."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         owner = await _signup(c, "First")
         second = await _second_workspace(c, owner)
@@ -109,7 +110,7 @@ async def test_a_human_session_still_moves_between_its_own_workspaces() -> None:
     """The whole difference between a session and a credential. A person
     legitimately switches workspace on one login, and a session JWT
     carries no org_id for exactly that reason."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         owner = await _signup(c, "First")
         second = await _second_workspace(c, owner)
@@ -122,7 +123,7 @@ async def test_the_confinement_holds_on_the_capability_or_bearer_door_too() -> N
     and the one the block/stream routes use, which must branch on a
     capability bearer before it can resolve a user. A rule enforced on one
     of two doors is not enforced."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         owner = await _signup(c, "First")
         second = await _second_workspace(c, owner)

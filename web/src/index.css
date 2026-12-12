@@ -8982,3 +8982,15 @@ button.btn--danger:hover {
   padding-left: var(--sp-8);
   color: var(--text);
 }
+
+/* The act a person's passkey approves (StepUpRoute): the request exactly as
+   the server holds it, so the body keeps its indentation and long lines
+   scroll rather than wrap into something it is not. */
+.step-up__body {
+  font-family: var(--mono);
+  background: var(--surface-2);
+  padding: var(--sp-12);
+  border-radius: var(--radius-8);
+  overflow: auto;
+  max-height: 60vh;
+}

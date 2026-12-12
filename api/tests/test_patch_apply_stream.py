@@ -15,7 +15,8 @@ import difflib
 import hashlib
 import uuid
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 from mycelium_core.db import tenant_session
@@ -66,7 +67,7 @@ async def _mint(
 
 
 async def test_part_body_raw_headers_and_patch_roundtrip() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, org, user = await _signup(c)
         base = "line one\nline two\nline three\n"
@@ -109,7 +110,7 @@ async def test_a_capability_minted_before_the_trash_stops_serving_the_body() -> 
     moment the note goes to the bin -- and the plain bearer read must too.
     A read token is single-use, so the one used after the bin is a second
     token minted while the note was live."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, org, user = await _signup(c)
         nid, pid, _v = await _note_with_part(c, h, "secret MIKE\n")
@@ -144,7 +145,7 @@ async def test_a_capability_minted_before_the_trash_stops_serving_the_body() -> 
 
 
 async def test_patch_version_drift_409() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, org, user = await _signup(c)
         base = "a\nb\nc\n"
@@ -172,7 +173,7 @@ async def test_patch_version_drift_409() -> None:
 
 
 async def test_patch_sha256_drift_409_patch_stale() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, org, user = await _signup(c)
         base = "a\nb\nc\n"
@@ -198,7 +199,7 @@ async def test_patch_sha256_drift_409_patch_stale() -> None:
 
 
 async def test_patch_non_applying_422() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, org, user = await _signup(c)
         base = "a\nb\nc\n"
@@ -228,7 +229,7 @@ async def test_patch_non_applying_422() -> None:
 
 
 async def test_patch_malformed_422() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, org, user = await _signup(c)
         base = "a\nb\n"
@@ -254,7 +255,7 @@ async def test_patch_malformed_422() -> None:
 
 
 async def test_patch_capability_single_use_and_409_does_not_burn() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, org, user = await _signup(c)
         base = "a\nb\nc\n"
@@ -301,7 +302,7 @@ async def test_patch_capability_single_use_and_409_does_not_burn() -> None:
 
 
 async def test_patch_capability_wrong_resource_403() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, org, user = await _signup(c)
         base = "a\nb\n"
@@ -330,7 +331,7 @@ async def test_patch_capability_wrong_resource_403() -> None:
 
 
 async def test_attachment_upload_capability_roundtrip_pg() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, _org, _user = await _signup(c)
         task = (await c.post("/tasks", headers=h, json={"title": "files"})).json()
@@ -382,7 +383,7 @@ async def test_attachment_upload_capability_roundtrip_pg() -> None:
 
 
 async def test_task_description_raw_and_patch_via_http_mint() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, _org, _user = await _signup(c)
         tid = (await c.post("/tasks", headers=h, json={"title": "desc"})).json()["id"]
@@ -428,7 +429,7 @@ async def test_task_description_raw_and_patch_via_http_mint() -> None:
 
 
 async def test_annotation_body_raw_and_patch() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, org, user = await _signup(c)
         tid = (await c.post("/tasks", headers=h, json={"title": "review"})).json()["id"]
@@ -481,7 +482,7 @@ async def test_a_text_read_capability_serves_one_download_and_no_second() -> Non
     Observed against 0d235536 (2026-11-27): the second download of the note
     part answered 200, where the loop stopped; the three kinds were multi-use
     by the same flag of their dependencies."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, org, user = await _signup(c)
         nid, pid, _v = await _note_with_part(c, h, "a part\n")

@@ -13,7 +13,8 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 from mycelium_core.db import tenant_session
@@ -53,7 +54,7 @@ async def _seed(org: str, user: str, *, proposed: bool = True) -> uuid.UUID:
 
 
 async def test_pending_then_approve_with_the_version_read() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h, org, user = await _signup(c)
         eid = str(await _seed(org, user))
         page = (await c.get("/kg/review/pending", headers=h)).json()
@@ -82,7 +83,7 @@ async def test_pending_then_approve_with_the_version_read() -> None:
 
 
 async def test_reject_removes_the_proposal_and_cannot_be_approved_after() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h, org, user = await _signup(c)
         eid = str(await _seed(org, user))
         r = await c.post("/kg/review/reject", headers=h, json={"edge_id": eid})
@@ -95,7 +96,7 @@ async def test_reject_removes_the_proposal_and_cannot_be_approved_after() -> Non
 
 
 async def test_a_fact_a_person_asserted_is_not_a_proposal() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h, org, user = await _signup(c)
         eid = str(await _seed(org, user, proposed=False))
         for verb in ("approve", "reject"):
@@ -105,7 +106,7 @@ async def test_a_fact_a_person_asserted_is_not_a_proposal() -> None:
 
 
 async def test_another_workspace_sees_nothing_and_decides_nothing() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h, org, user = await _signup(c)
         eid = str(await _seed(org, user))
         other, *_ = await _signup(c)

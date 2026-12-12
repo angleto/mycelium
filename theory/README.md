@@ -127,6 +127,46 @@ finished). FF and SF never hold a start back.
 | in a finite acyclic graph every open task waits, directly or through others, on an open task that nothing holds back | `PROGRESS` | `test_readiness.py::test_every_open_task_waits_on_an_open_task_nothing_holds_back` |
 | so, with the graph of FS and SS dependencies, some work can always start: there is no deadlock | `NO_DEADLOCK` | `test_readiness.py::test_some_open_task_can_always_start_whatever_the_dependencies` |
 
+### Classes
+
+The rule reads four facts of a dependency's predecessor and the
+dependency's type. A test that names a theorem of this slice meets every
+combination of them that the services can produce, plus the one boundary
+the rule does not read, since a rule that read it would differ from the
+theorem only there. The table is what a verification checks the tests
+against. Five rounds of checking found, one at a time, a case missing from
+the graphs: a started predecessor still in its initial state, one both
+initial and terminal, an FF and an SF pair, and a predecessor in another
+project.
+
+| column | values | reachable |
+|---|---|---|
+| type | FS, SS, FF, SF | all four |
+| `dl` deleted | no, yes | any task can be deleted, in any state |
+| `tm` in a terminal state | no, yes | both |
+| `st` has an `actual_start` | no, yes | in any state: only time tracking writes it (`time_tracking._touch_actual_start`) |
+| `iq` in its workflow's initial state | no, yes | both. Initial and terminal at once only in a workflow whose initial state is terminal, which `create_workflow` accepts and the default workflow does not have |
+| boundary | same project; another project on the same workflow; a project on another workflow | all three (`add_dependency` reads neither project nor workflow) |
+
+That gives 4 × 16 × 3 = 192 classes. `_class_graph` in `test_readiness.py`
+builds one dependency of each, with a successor of its own that is open.
+Seed 1 of `test_every_open_task_waits_on_an_open_task_nothing_holds_back`
+and of `test_some_open_task_can_always_start_whatever_the_dependencies`
+carries them, and both tests assert that every class is in the graph
+(`_CLASSES <= rows.classes()`). The first test then compares each edge the
+code holds back with the one Ready.sym's rule gives from the rows. The
+second compares each open task the code holds back with the one the rule
+gives. `REOPEN_HOLDS_BACK`'s test runs each of its cases twice: with the
+predecessor in its successor's project, and in a project on a workflow of
+its own.
+
+Not columns, kept out by decision or by scope:
+
+- the successor's own state. The rule does not read it (below), and
+  `REOPEN_HOLDS_BACK`'s test holds a started successor back;
+- archiving, which the rule does not read (below);
+- the lag, which is the scheduler's (`services/readiness.py`).
+
 `NO_DEADLOCK` rests on acyclicity, which `Deps.sym` proves for every
 reachable graph, and on finiteness, which a workspace has. It says that a
 task can start, not that it can finish: that needs every state of its

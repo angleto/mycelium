@@ -12,7 +12,8 @@ from __future__ import annotations
 import datetime
 import uuid
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 from mycelium_core.db import tenant_session
@@ -46,7 +47,7 @@ async def _tag(c: AsyncClient, h: dict[str, str], name: str) -> str:
 
 
 async def test_classify_returns_well_formed_shape() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         nid = await _make_note(c, h, "n")
@@ -62,7 +63,7 @@ async def test_classify_returns_well_formed_shape() -> None:
 
 
 async def test_classify_kinds_filter_limits_signals() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         nid = await _make_note(c, h, "n")
@@ -74,7 +75,7 @@ async def test_classify_kinds_filter_limits_signals() -> None:
 
 
 async def test_classify_unknown_node_is_404() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         r = await c.get(f"/garden/classify/{uuid.uuid4()}", headers=h)
@@ -82,7 +83,7 @@ async def test_classify_unknown_node_is_404() -> None:
 
 
 async def test_apply_accept_tag_round_trip() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         nid = await _make_note(c, h, "n")
@@ -108,7 +109,7 @@ async def test_apply_accept_tag_round_trip() -> None:
 
 
 async def test_apply_reject_does_not_apply() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         nid = await _make_note(c, h, "n")
@@ -132,7 +133,7 @@ async def test_apply_reject_does_not_apply() -> None:
 async def test_classify_source_is_live_without_cache() -> None:
     """ADR-0042 D6: with no persisted cache the read recomputes live and
     labels the response ``source = live``."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         nid = await _make_note(c, h, "n")
@@ -143,7 +144,7 @@ async def test_classify_source_is_live_without_cache() -> None:
 async def test_classify_serves_precomputed_then_refresh_forces_live() -> None:
     """ADR-0042 D6: a fresh persisted cache is served as ``source =
     precomputed``; ``refresh=true`` bypasses it and recomputes live."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         signup = (
             await c.post(
@@ -185,7 +186,7 @@ async def test_classify_serves_precomputed_then_refresh_forces_live() -> None:
 async def test_apply_rejects_auto_action_at_boundary() -> None:
     # 'auto' is worker-only; the API Literal must refuse it (422), so a
     # client cannot forge a system promotion event.
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         nid = await _make_note(c, h, "n")

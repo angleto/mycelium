@@ -24,8 +24,9 @@ from typing import Any
 
 import httpx
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 from sqlalchemy import create_engine, text
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 from mycelium_cli.cmds import tasks as tasks_cmd
@@ -128,7 +129,7 @@ async def _task(c: AsyncClient, h: dict[str, str]) -> str:
 
 
 async def test_without_a_worker_the_server_refuses_the_cli_token() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         cli = await _cli_token(c, await _owner(c))
         tid = await _task(c, cli)
         states = (await c.get(f"/tasks/{tid}/states", headers=cli)).json()
@@ -170,7 +171,7 @@ async def _add_verify_station(c: AsyncClient, owner: dict[str, str]) -> None:
 async def test_a_cli_worker_moves_its_work_and_another_closes_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         owner = await _owner(c)
         cli = await _cli_token(c, owner)
         _as_cli(monkeypatch, c, cli)
@@ -199,7 +200,7 @@ async def test_an_expired_hold_of_the_same_worker_is_taken_again(
 ) -> None:
     """An unreleased lease past its deadline is still listed until the sweep;
     reading it as held made every move fail until then."""
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         cli = await _cli_token(c, await _owner(c))
         _as_cli(monkeypatch, c, cli)
         me = await _worker_open(c, cli)
@@ -224,7 +225,7 @@ async def test_an_expired_hold_of_the_same_worker_is_taken_again(
 async def test_a_hold_taken_before_survives_a_refused_move_whatever_the_case_of_the_id(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         cli = await _cli_token(c, await _owner(c))
         _as_cli(monkeypatch, c, cli)
         me = await _worker_open(c, cli)
@@ -238,7 +239,7 @@ async def test_a_hold_taken_before_survives_a_refused_move_whatever_the_case_of_
 async def test_a_closed_worker_is_named_with_the_shell_repair(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         cli = await _cli_token(c, await _owner(c))
         _as_cli(monkeypatch, c, cli)
         gone = await _worker_open(c, cli)
@@ -263,7 +264,7 @@ async def test_the_cli_token_cannot_write_a_workflow() -> None:
         ],
         "transitions": [{"from_state": "a", "to_state": "b"}],
     }
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         owner = await _owner(c)
         r = await c.post("/workflows/import", headers=owner, json=doc)
         assert r.status_code in (200, 201), r.text

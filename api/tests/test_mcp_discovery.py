@@ -23,9 +23,9 @@ import contextlib
 from collections.abc import AsyncIterator
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 from starlette.routing import Mount
-from tests_helpers import random_ula48
+from tests_helpers import StepUpTransport, random_ula48
 
 from mycelium_api.app import create_app
 from mycelium_mcp.gateway import gateway
@@ -71,7 +71,7 @@ async def _client() -> AsyncIterator[AsyncClient]:
                 # Its own IPv6 /64 per client, the bucket the per-origin
                 # bounds count by, so repeated runs on one database never
                 # spend each other's budget.
-                transport=ASGITransport(app=app, client=(random_origin(), 123)),
+                transport=StepUpTransport(app, client=(random_origin(), 123)),
                 base_url="http://backend",
                 # What nginx forwards; every URL the server publishes is
                 # built from it.
@@ -123,7 +123,7 @@ async def test_the_metadata_the_challenge_names_exists_and_names_the_server() ->
     and that metadata must point at this server as the authorization
     server, or the client has followed the header into a dead end."""
     app = create_app()
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(
         transport=transport,
         base_url="http://backend",

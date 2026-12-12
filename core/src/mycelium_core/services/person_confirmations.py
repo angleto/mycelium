@@ -42,7 +42,7 @@ from mycelium_core.errors import ConflictError, ForbiddenError, NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.base import Base
 from mycelium_core.models.person_confirmation import PersonConfirmation
-from mycelium_core.services import audit, passkeys
+from mycelium_core.services import audit, passkeys, step_up
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services.rbac import get_role
 
@@ -340,7 +340,14 @@ async def confirm(
             MessageCode.CONFIRMATION_TARGET_CHANGED, table=changed["table"], id=changed["id"]
         )
     args = op.parse(row.params)
-    result = await op(ops.OpCtx(session=session, org_id=org_id, actor_id=actor_id), args)
+    # The passkey signed this very act above, so the act runs as a request
+    # its person approved: a service that reserves it to a person asks for
+    # no second signature (docs/adr/0112).
+    approval = step_up.approve_this_request(bytes.fromhex(row.params_digest))
+    try:
+        result = await op(ops.OpCtx(session=session, org_id=org_id, actor_id=actor_id), args)
+    finally:
+        step_up.forget(approval)
     row.outcome = "confirmed"
     row.result = op.dump(result)
     await session.flush()

@@ -500,6 +500,10 @@ class Settings(BaseSettings):
     # passkeys is frontend_base_url: its host is the RP ID, and it is the
     # origin an assertion must come from.
     passkey_challenge_ttl_seconds: int = 300
+    # How long a reserved act a person's session asked for waits for their
+    # passkey (services.step_up). Longer than a challenge's: from a
+    # terminal the person opens the link on another device first.
+    step_up_ttl_seconds: int = 600
     # The externally visible origin of this deployment as an OAuth issuer
     # and MCP resource ("https://mycelium.example"). Empty means "derive it
     # from the request": X-Forwarded-Proto / X-Forwarded-Host, then Host.

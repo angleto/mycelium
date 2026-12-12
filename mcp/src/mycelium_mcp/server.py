@@ -4501,10 +4501,10 @@ async def stop_timer(
         )
 
 
-# Pausing and resuming a timer, and correcting or deleting an entry, are a
-# person's (``time_tracking._person_only``): over MCP their tools only propose
-# them for the person to confirm (``tools_person_acts``). An agent stops its
-# own timer and starts it again.
+# Pausing and resuming a timer are bound from the registry (``tools_time``).
+# Correcting or deleting an entry are a person's (``time_tracking._person_only``):
+# over MCP their tools only propose them for the person to confirm
+# (``tools_person_acts``).
 @mcp.tool()
 async def add_time_entry(
     token: str,
@@ -10448,6 +10448,7 @@ from mycelium_mcp import (  # noqa: E402,F401
     tools_person_acts,
     tools_sessions,
     tools_tasks,
+    tools_time,
 )
 
 # Python callers (tests, eval scenarios) import tools from this module; the

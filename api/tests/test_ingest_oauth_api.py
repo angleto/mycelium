@@ -28,8 +28,8 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
-from httpx import ASGITransport, AsyncClient, BasicAuth, Response
-from tests_helpers import random_ula48
+from httpx import AsyncClient, BasicAuth, Response
+from tests_helpers import StepUpTransport, random_ula48
 
 from mycelium_api.main import app
 from mycelium_core.services import ingest_oauth
@@ -43,7 +43,7 @@ SCOPE = "ingest:deliver"
 async def c() -> AsyncIterator[AsyncClient]:
     async with AsyncClient(
         # Its own /48 per client, the bucket the per-origin bounds count by.
-        transport=ASGITransport(app=app, client=(f"{random_ula48()}::1", 123)),
+        transport=StepUpTransport(app, client=(f"{random_ula48()}::1", 123)),
         base_url="http://backend",
         headers={"X-Forwarded-Proto": "https", "X-Forwarded-Host": "mcp.example"},
     ) as client:

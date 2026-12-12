@@ -1450,13 +1450,12 @@ async def set_verifier(
             await identities_svc.resolve_assignee(session, org_id=org_id, assignee_id=verifier_id),
         )
     new_id = new.id if new is not None else None
-    if (
-        current is not None
-        and current.kind == IdentityKind.user
-        and current.id != new_id
-        and (await caller_svc.current(session)).is_model
-    ):
-        raise ForbiddenError(MessageCode.TASK_VERIFIER_PERSON_ONLY)
+    if current is not None and current.kind == IdentityKind.user and current.id != new_id:
+        # Taking a person off as verifier is theirs: a model would then
+        # close the task it worked on (docs/adr/0104, docs/adr/0112).
+        await caller_svc.require_person_act(
+            session, ForbiddenError(MessageCode.TASK_VERIFIER_PERSON_ONLY), system_passes=True
+        )
     version = await optimistic_update(
         session,
         Task,

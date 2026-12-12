@@ -15,8 +15,9 @@ import json
 import uuid
 from typing import Any
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 from sqlalchemy import select
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 from mycelium_core.db import tenant_session
@@ -44,7 +45,7 @@ def _auth(a: dict[str, Any]) -> dict[str, str]:
 
 
 async def test_task_revisions_timeline_and_channel_flip() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = await _signup(c, "RevA")
         h = _auth(a)
@@ -105,7 +106,7 @@ async def test_task_revisions_timeline_and_channel_flip() -> None:
 async def test_task_revision_restore_roundtrip() -> None:
     """POST /tasks/{id}/revisions/{rev_id}/restore reverts the task
     and appends a fresh ``restore``-channel revision."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = await _signup(c, "RevRestore")
         h = _auth(a)
@@ -146,7 +147,7 @@ async def test_note_revisions_endpoints_symmetric() -> None:
     """Symmetric coverage for notes: PATCH + X-Edit-Session-Id,
     list, restore. Sanity that the polymorphic backend works on
     note ids the same way it does on task ids."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = await _signup(c, "RevNote")
         h = _auth(a)
@@ -181,7 +182,7 @@ async def test_note_revision_reads_follow_the_note_gate() -> None:
     GET and the summary PATCH need the same guard the timeline has (task
     a186c989): an un-approved proposal is refused, while the bin stays
     readable because that is what restoring from the trash needs."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = await _signup(c, "RevGate")
         h = _auth(a)
@@ -225,7 +226,7 @@ async def test_task_and_comment_revision_reads_have_the_same_guard() -> None:
     description; a comment snapshot carries ``anchor_quote`` and
     ``original_text``, which are verbatim extracts of the NOTE it hangs on
     -- so the comment reads answer to the note's perimeter."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = await _signup(c, "RevTwins")
         h = _auth(a)
@@ -286,7 +287,7 @@ async def test_revisions_rls_isolation_api() -> None:
     """A revision in workspace A is not reachable from workspace B's
     bearer. The defence-in-depth check in the router (entity_kind +
     entity_id) returns 404 even though RLS would also hide the row."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = await _signup(c, "WsA")
         b = await _signup(c, "WsB")
@@ -305,7 +306,7 @@ async def test_revisions_rls_isolation_api() -> None:
 async def test_task_revision_summary_patch() -> None:
     """PATCH /tasks/{id}/revisions/{rev_id} sets/clears the summary
     label. Goes through on sealed rows (column allow-list trigger)."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = await _signup(c, "RevSummary")
         h = _auth(a)
@@ -355,7 +356,7 @@ async def test_note_revision_seq_increments_while_row_version_is_flat() -> None:
     the same ``version_to`` while ``seq`` keeps incrementing — the fix for
     "the history always shows v1". Newest-first, so listing[0] carries the
     highest seq."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = await _signup(c, "RevSeq")
         h = _auth(a)

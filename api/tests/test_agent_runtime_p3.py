@@ -39,10 +39,10 @@ from decimal import Decimal
 
 import pytest
 from _fake_embedder import FakeEmbedder
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from tests_helpers import seed_ai_assistant_identity
+from tests_helpers import StepUpTransport, seed_ai_assistant_identity
 
 from mycelium_api.main import app
 from mycelium_core.ai_providers import LLMResult, set_llm_override
@@ -293,7 +293,7 @@ async def test_happy_path_free_without_rate_card(_fake_embedder: None) -> None:
 
 async def test_not_dispatchable_human_task(_fake_embedder: None) -> None:
     """A human-executor task is never agent-dispatchable -> 400."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = (
             await c.post(
@@ -637,7 +637,7 @@ async def test_rbac_member_cannot_start_or_cancel(_fake_embedder: None) -> None:
     sudo). A dispatchable task is built in-session (the signup user is
     the owner); the API call is made WITHOUT the owner header."""
     a = None
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = (
             await c.post(
@@ -657,7 +657,7 @@ async def test_rbac_member_cannot_start_or_cancel(_fake_embedder: None) -> None:
         task, _ex = await _dispatched_llm_task(s, org=org, user=user)
         task_id = task.id
 
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         # No X-Workspace-Role => effective role clamps to member.
         r = await c.post(f"/tasks/{task_id}/run", headers=member_h)

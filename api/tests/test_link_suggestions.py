@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 
@@ -61,7 +62,7 @@ async def _link(c: AsyncClient, h: dict[str, str], parent: str, child: str) -> N
 async def test_suggestions_rank_by_shared_rare_tags() -> None:
     """Three candidates, only one shares a rare tag with the source.
     That candidate must rank first."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         rare = await _tag(c, h, "rare-topic")
@@ -94,7 +95,7 @@ async def test_suggestions_rank_by_shared_rare_tags() -> None:
 async def test_suggestions_exclude_already_linked() -> None:
     """A note already linked to the source must not appear in the
     suggestions."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         src = await _note(c, h, "src")
@@ -113,7 +114,7 @@ async def test_suggestions_exclude_already_linked() -> None:
 async def test_suggestions_isolated_across_tenants() -> None:
     """An attacker that knows another workspace's note id should
     not get suggestions for it via their own tenant."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h1 = await _signup(c, ws="W1")
         h2 = await _signup(c, ws="W2")

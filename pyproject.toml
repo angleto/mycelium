@@ -135,6 +135,9 @@ disable_error_code = [
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+markers = [
+    "step_up_live: a core test that runs a person's act without the approval core/tests/conftest.py gives every other",
+]
 testpaths = ["core/tests", "api/tests", "cli/tests", "worker/tests"]
 # Warnings are errors. What it cost to get here is the argument for keeping it:
 # the run that turned it on found three leaked psycopg connections, a leaked

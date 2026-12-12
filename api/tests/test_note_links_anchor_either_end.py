@@ -22,7 +22,8 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 
@@ -66,7 +67,7 @@ async def _links(c: AsyncClient, h: dict[str, str], note_id: str) -> dict[str, A
 
 
 async def test_an_undirected_link_is_listed_from_both_of_its_notes() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         low, high = await _two_notes_sorted(c, h)
@@ -92,7 +93,7 @@ async def test_an_undirected_link_is_listed_from_both_of_its_notes() -> None:
 
 
 async def test_an_undirected_link_is_removable_from_the_endpoint_stored_as_child() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         low, high = await _two_notes_sorted(c, h)
@@ -118,7 +119,7 @@ async def test_a_directional_link_can_be_created_from_the_child_side() -> None:
     """The claim "this note grew from that one" is the same edge as
     "that note sprouted this one", stated from the other end. The panel offers it as
     a swap, and the route must accept the anchor as the child."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         origin = await _make_note(c, h, "origin")
@@ -153,7 +154,7 @@ async def test_a_directional_link_can_be_created_from_the_child_side() -> None:
 async def test_the_anchor_must_be_one_of_the_two_endpoints() -> None:
     """The path id is not decorative: it is the note the caller has open,
     and an edge between two other notes is not addressable through it."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         a = await _make_note(c, h, "alpha")

@@ -29,6 +29,7 @@ class MessageCode(enum.StrEnum):
     AUTH_STDIO_AGENT_TOKEN_INVALID = "auth.stdio_agent_token_invalid"  # noqa: S105 (message code, not a secret)
     AUTH_STDIO_URL = "auth.stdio_url"
     AUTH_STDIO_DATABASE_CREDENTIAL = "auth.stdio_database_credential"
+    AUTH_STDIO_DATABASE_ENV_FILE = "auth.stdio_database_env_file"
     AUTH_STDIO_UNREACHABLE = "auth.stdio_unreachable"
     AUTH_WORKSPACE_REQUIRED = "auth.workspace_required"
     AUTH_EMAIL_ALREADY_REGISTERED = "auth.email_already_registered"
@@ -320,6 +321,13 @@ class MessageCode(enum.StrEnum):
     CONFIRMATION_PASSKEY_NONE = "confirmation.passkey_none"
     CONFIRMATION_PASSKEY_MISSING = "confirmation.passkey_missing"
     PASSKEY_CHALLENGE_SPENT = "passkey.challenge_spent"
+    STEP_UP_REQUIRED = "step_up.required"
+    STEP_UP_PASSKEY_NONE = "step_up.passkey_none"
+    STEP_UP_TOO_MANY = "step_up.too_many"
+    STEP_UP_NOT_FOUND = "step_up.not_found"
+    STEP_UP_SPENT = "step_up.spent"
+    STEP_UP_UNDECLARED = "step_up.undeclared"
+    STEP_UP_UNSHOWN = "step_up.unshown"
     PASSKEY_ASSERTION_REFUSED = "passkey.assertion_refused"
     PASSKEY_SIGN_COUNT = "passkey.sign_count"
     PASSKEY_PASSWORD = "passkey.password"  # noqa: S105 (a message code, not a secret)
@@ -479,6 +487,12 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "The stdio MCP server is a client of a Mycelium server: set "
             "MYCELIUM_MCP_URL to that server's MCP registry address, as the web "
             "app's snippet does (Connectors, MCP)"
+        ),
+        MessageCode.AUTH_STDIO_DATABASE_ENV_FILE: (
+            "The stdio MCP server was started in a directory whose .env holds a database "
+            "credential ({names} in {path}), which the model this server serves can read: "
+            "start it from a directory without one. It reaches Mycelium through the "
+            "server, with the agent token alone"
         ),
         MessageCode.AUTH_STDIO_DATABASE_CREDENTIAL: (
             "The stdio MCP server runs in the process a model's client starts, and "
@@ -1092,6 +1106,31 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.CONFIRMATION_PASSKEY_MISSING: (
             "A confirmation is signed with your passkey, on the confirmation's page in the "
             "web app: no session, token or password confirms one on its own."
+        ),
+        MessageCode.STEP_UP_REQUIRED: (
+            "This act is reserved to you, and a session alone does not do it: approve it with "
+            "your passkey, on the page the refusal links, and send it again."
+        ),
+        MessageCode.STEP_UP_PASSKEY_NONE: (
+            "This act is reserved to you and is approved with a passkey, and you have none: "
+            "register one in the web app, Settings, Passkeys."
+        ),
+        MessageCode.STEP_UP_TOO_MANY: (
+            "{limit} acts are already waiting for your passkey: approve them or let them "
+            "expire before asking for another."
+        ),
+        MessageCode.STEP_UP_NOT_FOUND: "No act waiting for your approval has this id.",
+        MessageCode.STEP_UP_SPENT: (
+            "This act is approved, done or expired already: ask for it again to approve it anew."
+        ),
+        MessageCode.STEP_UP_UNSHOWN: (
+            "This act is reserved to you and is approved on a page that shows it whole, and "
+            "its body ({size} bytes, over {limit}, or not text) cannot be shown: it is not "
+            "held for approval. Send it without what makes it so."
+        ),
+        MessageCode.STEP_UP_UNDECLARED: (
+            "This act is reserved to you, but its route does not hold acts for approval: a "
+            "server defect. Do it from the web app, and report it."
         ),
         MessageCode.PASSKEY_CHALLENGE_SPENT: (
             "This passkey challenge is used, expired or not yours: ask for a new one and sign "

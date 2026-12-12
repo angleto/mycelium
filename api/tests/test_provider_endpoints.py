@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 
@@ -34,7 +35,7 @@ async def _signup(c: AsyncClient) -> dict[str, str]:
 
 
 async def test_llm_provider_endpoints_roundtrip() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _signup(c)
         # Fresh org defaults to local, no key.
         got = (await c.get("/llm-provider", headers=h)).json()
@@ -64,7 +65,7 @@ async def test_llm_provider_endpoints_roundtrip() -> None:
 
 
 async def test_embedder_provider_endpoints_roundtrip() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _signup(c)
         got = (await c.get("/embedder-provider", headers=h)).json()
         assert got["provider"] == "local" and got["has_key"] is False
@@ -89,7 +90,7 @@ async def test_embedder_provider_endpoints_roundtrip() -> None:
 
 
 async def test_provider_endpoint_requires_workspace_header() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _signup(c)
         # Missing x-workspace-id -> 422 (typed header required).
         no_ws = await c.get("/llm-provider", headers={"Authorization": h["Authorization"]})

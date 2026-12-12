@@ -31,7 +31,8 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 
@@ -65,7 +66,7 @@ async def _user_id(c: AsyncClient, token: str) -> str:
 
 
 async def test_owner_protection_against_later_added_member() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         owner_email = _email()
         owner = await _signup(c, owner_email)
@@ -154,7 +155,7 @@ async def test_member_added_later_clamped_even_forging_owner() -> None:
     """A user added with role ``member``, sending ``X-Workspace-Role:
     owner``, gets 403 on EVERY member mutation (effective-role clamp +
     owner-only gate, defense in depth)."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         owner = await _signup(c)
         ws = owner["workspace_id"]
@@ -204,7 +205,7 @@ _IP_BODY = {"label": "Me", "legal_name": "Me SRL"}
 
 
 async def test_privileged_writes_require_owner() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         owner_email = _email()
         owner = await _signup(c, owner_email)
@@ -256,7 +257,7 @@ async def test_privileged_writes_require_owner() -> None:
 
 
 async def test_namespace_isolation_no_leakage() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a_email = _email()
         a = await _signup(c, a_email)

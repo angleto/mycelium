@@ -20,8 +20,8 @@ authorized, as an experiment (docs/adr/0119).
 
 ``agent_session_messages.kind``  gains ``reset``, empty-bodied like ``close``.
 
-Revision ID: 0087
-Revises: 0086
+Revision ID: 0088
+Revises: 0087
 Create Date: 2026-12-12
 """
 
@@ -35,8 +35,8 @@ from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 
 from mycelium_core.migration_rls import create_owner_session_policy
 
-revision: str = "0087"
-down_revision: str | None = "0086"
+revision: str = "0088"
+down_revision: str | None = "0087"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

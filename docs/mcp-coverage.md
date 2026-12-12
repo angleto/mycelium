@@ -197,8 +197,8 @@ over-fetch the org table and filter in its head.
 | `delete_time_entry` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a confirm_url; the person reads the act in the web app and confirms it there, and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with confirmation_status. It expires, is used once, and is refused if the arguments or what it touches change before the person confirms. |
 | `get_time_entry` | Read one time entry. |
 | `list_running_timers` | A person's own live timers (the serial one plus any parallel), not |
-| `pause_timer` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a confirm_url; the person reads the act in the web app and confirms it there, and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with confirmation_status. It expires, is used once, and is refused if the arguments or what it touches change before the person confirms. |
-| `resume_timer` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a confirm_url; the person reads the act in the web app and confirms it there, and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with confirmation_status. It expires, is used once, and is refused if the arguments or what it touches change before the person confirms. |
+| `pause_timer` | Pause a running timer: the person's own, or an agent's worker's. |
+| `resume_timer` | Resume a paused timer: the person's own, or an agent's worker's. |
 | `start_timer` | Start a live timer. |
 | `stop_timer` | Stop a running timer and compute its duration. An agent passes its |
 | `time_report` | Aggregated time report grouped by project\|client\|generic\|user\|task. |

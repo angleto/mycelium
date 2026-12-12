@@ -477,6 +477,9 @@ ROUTE_SCOPES: dict[tuple[str, str], object] = {
     ("POST", "/passkeys/begin"): HUMAN_ONLY,
     ("POST", "/passkeys"): HUMAN_ONLY,
     ("DELETE", "/passkeys/{passkey_id}"): HUMAN_ONLY,
+    # Acts a person's session asked for and their passkey approves.
+    ("GET", "/step-up/{step_up_id}"): HUMAN_ONLY,
+    ("POST", "/step-up/{step_up_id}/approve"): HUMAN_ONLY,
     # --- notes ---
     ("POST", "/notes"): "notes:write",
     ("POST", "/notes/command"): "notes:write",
@@ -928,11 +931,47 @@ def agent_permits(method: str, path: str, scope: list[str] | None) -> bool:
     return scope_permits(method, path, scope)
 
 
+# A person's session alone does not do an act reserved to a person: the
+# request is held until their passkey signs for it (``services.step_up``,
+# docs/adr/0112). Every HUMAN_ONLY route that writes is such an act, except
+# these, each with why a session alone may do it. A GET writes nothing and
+# is not held. A route of the map that is not HUMAN_ONLY can still do a
+# reserved act, decided in the service (``caller.require_person_act``): the
+# gate keeps every person's write so that refusal can be held as well.
+STEP_UP_EXEMPT: dict[tuple[str, str], str] = {
+    ("POST", "/auth/logout"): "ends the session that sends it, and adds no authority",
+    ("POST", "/auth/device/deny"): "refuses a pending login, and adds no authority",
+    ("POST", "/oauth/consent/deny"): "refuses a pending grant, and adds no authority",
+    ("POST", "/confirmations/challenge"): "asks for a challenge, and does nothing with it",
+    ("POST", "/confirmations/confirm"): "carries the passkey's signature over the proposal",
+    ("POST", "/confirmations/decline"): "refuses a proposal, and adds no authority",
+    ("POST", "/step-up/{step_up_id}/approve"): "carries the passkey's signature over the act",
+    ("POST", "/export/pdf"): "renders a document, and writes nothing",
+    ("POST", "/passkeys/begin"): (
+        "the first passkey is registered with the password, since there is none to sign "
+        "with yet; the service holds the act once the person has one"
+    ),
+    ("POST", "/passkeys"): "completes the registration its begin allowed, with its challenge",
+}
+
+_READS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+def step_up_reserved(method: str, path: str) -> bool:
+    """Whether a person's request to ``(method, path)`` is held until their
+    passkey signs for it, whatever the handler does."""
+    m = method.upper()
+    if m in _READS or (m, path) in STEP_UP_EXEMPT:
+        return False
+    return required_scope(m, path) is HUMAN_ONLY
+
+
 __all__ = [
     "HUMAN_ONLY",
     "META",
     "PUBLIC",
     "ROUTE_SCOPES",
+    "STEP_UP_EXEMPT",
     "UNMAPPED",
     "agent_permits",
     "bind_operations",

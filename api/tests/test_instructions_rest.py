@@ -11,8 +11,8 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import ASGITransport, AsyncClient
-from tests_helpers import seed_ai_assistant_identity
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport, seed_ai_assistant_identity
 
 from mycelium_api.main import app
 from mycelium_core.db import admin_session, tenant_session
@@ -55,7 +55,7 @@ async def test_an_instruction_over_rest_is_answered_by_the_agent_and_closed_by_t
     org, person, agent, agent_handle, task_id, _user = await _setup()
     doc = {"doc_kind": "task_description", "doc_id": str(task_id)}
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         # The agent writes on the task as a working session of its own
         # (docs/adr/0115): it opens one and names it on every call.
         r = await c.post("/tasks/workers", headers=_h(agent, org), json={"label": "w"})
@@ -143,7 +143,7 @@ async def test_the_cli_token_cannot_close_an_instruction() -> None:
         cli = (await at_svc.mint(s, org_id=org, actor_id=user, name="cli", scope="cli")).raw
     doc = {"doc_kind": "task_description", "doc_id": str(task_id)}
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         ins = (
             await c.post(
                 "/annotations/comment",

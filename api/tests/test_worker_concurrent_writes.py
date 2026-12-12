@@ -19,7 +19,8 @@ from collections.abc import AsyncIterator, Iterator
 
 import pytest
 from _fake_attachment_store import FakeAttachmentStore
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 from mycelium_core.attachment_store import set_attachment_store_override
@@ -71,7 +72,7 @@ async def _agent_with_worker(c: AsyncClient, owner: dict[str, str]) -> dict[str,
 async def test_a_long_upload_does_not_hold_the_workers_other_writes(
     _streaming_store: FakeAttachmentStore,
 ) -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         owner = await _owner(c)
         agent = await _agent_with_worker(c, owner)
         r = await c.post("/notes", headers=owner, json={"kind": "text", "title": "N", "text": "N"})

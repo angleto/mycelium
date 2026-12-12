@@ -60,10 +60,16 @@ from typing import Any
 import anyio
 import pytest
 from _fake_embedder import FakeEmbedder  # type: ignore[import-not-found]
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 from mcp import ClientSession
 from mcp.client.stdio import stdio_client
-from tests_helpers import as_agent, live_api, seed_ai_assistant_identity, stdio_params
+from tests_helpers import (
+    StepUpTransport,
+    as_agent,
+    live_api,
+    seed_ai_assistant_identity,
+    stdio_params,
+)
 
 from mycelium_api.main import app
 from mycelium_core.db import admin_session, tenant_session
@@ -331,7 +337,7 @@ async def test_the_same_token_does_not_do_the_act_over_rest() -> None:
         "X-Workspace-Id": str(p.org),
         "X-Workspace-Role": "owner",
     }
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         r = await c.post("/tasks/budget", headers=h, json={"task_id": task_id, "tokens": 777})
     assert r.status_code == 403, r.text
     assert r.json()["code"] == MessageCode.AGENT_PERSON_ONLY.value

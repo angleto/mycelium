@@ -25,9 +25,9 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from _fake_attachment_store import FakeAttachmentStore
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 from sqlalchemy import text
-from tests_helpers import stdio_agent
+from tests_helpers import StepUpTransport, stdio_agent
 
 from mycelium_api.main import app
 from mycelium_core.attachment_store import set_attachment_store_override
@@ -54,7 +54,7 @@ def _route(upload: dict[str, Any]) -> str:
 
 
 async def test_minted_uploads_land_and_answer_with_a_markdown_ref() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h, ws, token = await _signup(c)
         tid = (await c.post("/tasks", headers=h, json={"title": "T"})).json()["id"]
         out = await mcp_server.upload_attachment_capability(
@@ -87,7 +87,7 @@ async def test_minted_uploads_land_and_answer_with_a_markdown_ref() -> None:
 
 
 async def test_a_minted_token_authenticates_one_upload_only() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h, ws, token = await _signup(c)
         tid = (await c.post("/tasks", headers=h, json={"title": "T"})).json()["id"]
         out = await mcp_server.upload_attachment_capability(
@@ -106,7 +106,7 @@ async def test_a_minted_token_authenticates_one_upload_only() -> None:
 
 
 async def test_a_token_minted_for_one_task_does_not_open_another() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h, ws, token = await _signup(c)
         tid = (await c.post("/tasks", headers=h, json={"title": "T"})).json()["id"]
         other = (await c.post("/tasks", headers=h, json={"title": "U"})).json()["id"]
@@ -163,7 +163,7 @@ async def _note(c: AsyncClient, h: dict[str, str], title: str = "N") -> str:
 async def test_on_a_streaming_store_the_minted_curl_streams_and_lands(
     _streaming_store: FakeAttachmentStore,
 ) -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h, ws, token = await _signup(c)
         nid = await _note(c, h)
         out = await mcp_server.upload_attachment_capability(
@@ -202,7 +202,7 @@ async def test_on_a_streaming_store_the_minted_curl_streams_and_lands(
 async def test_a_streaming_capability_authenticates_one_upload_only(
     _streaming_store: FakeAttachmentStore,
 ) -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h, ws, token = await _signup(c)
         nid = await _note(c, h)
         out = await mcp_server.upload_attachment_capability(
@@ -223,7 +223,7 @@ async def test_a_failed_stream_leaves_the_capability_unspent(
     """The token is claimed before the body is read, in the request's
     transaction: an upload that fails rolls the claim back, so the same
     curl can be run again."""
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h, ws, token = await _signup(c)
         nid = await _note(c, h)
         out = await mcp_server.upload_attachment_capability(
@@ -242,7 +242,7 @@ async def test_a_failed_stream_leaves_the_capability_unspent(
 async def test_a_streaming_capability_does_not_open_another_parent(
     _streaming_store: FakeAttachmentStore,
 ) -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h, ws, token = await _signup(c)
         nid = await _note(c, h)
         other = await _note(c, h, "other")
@@ -273,7 +273,7 @@ async def test_a_streaming_capability_does_not_open_another_parent(
 async def test_the_stream_route_still_takes_a_bearer(
     _streaming_store: FakeAttachmentStore,
 ) -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h, _ws, _token = await _signup(c)
         nid = await _note(c, h)
         r = await c.post(
@@ -288,7 +288,7 @@ async def test_on_the_pg_store_the_curl_is_multipart_and_reports_the_workspace_c
     """Without a streaming store the multipart path stays, and the cap it
     reports is the one the upload will enforce: the workspace's, not the
     config default it used to report."""
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h, ws, token = await _signup(c)
         cap = 1_234_567
         owner = {**h, "X-Workspace-Role": "owner"}
@@ -322,7 +322,7 @@ async def test_a_concurrent_second_use_of_a_streaming_capability_is_refused_at_o
     import asyncio
     import time
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h, ws, token = await _signup(c)
         nid = await _note(c, h)
         out = await mcp_server.upload_attachment_capability(
@@ -364,7 +364,7 @@ async def test_the_streaming_curl_turns_off_curl_globbing(
 ) -> None:
     """curl expands ``[]`` and ``{}`` in an ``--upload-file`` path itself,
     after the shell: ``a{b,c}.mp3`` uploaded two other files."""
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         _h, ws, token = await _signup(c)
         nid = await _note(c, _h)
         out = await mcp_server.upload_attachment_capability(
@@ -377,7 +377,7 @@ async def test_the_streaming_curl_turns_off_curl_globbing(
 async def test_a_compressed_file_is_labelled_as_the_compression(
     _streaming_store: FakeAttachmentStore,
 ) -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h, ws, token = await _signup(c)
         nid = await _note(c, h)
         out = await mcp_server.upload_attachment_capability(
@@ -392,7 +392,7 @@ async def test_a_revoked_token_is_not_claimed() -> None:
     from mycelium_core.db import tenant_session
     from mycelium_core.services import capability_tokens as cap
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         email = f"{uuid.uuid4().hex[:10]}@example.test"
         a = (
             await c.post("/auth/signup", json={"email": email, "password": "pw-strong-123"})
@@ -428,7 +428,7 @@ async def test_a_failure_after_the_bytes_are_stored_leaves_no_orphan(
         raise RuntimeError("audit down")
 
     async with AsyncClient(
-        transport=ASGITransport(app=app, raise_app_exceptions=False), base_url="http://t"
+        transport=StepUpTransport(app, raise_app_exceptions=False), base_url="http://t"
     ) as c:
         h, ws, token = await _signup(c)
         nid = await _note(c, h)
@@ -449,7 +449,7 @@ async def test_hostile_names_and_types_store_a_row_for_every_object(
     """A NUL in the name and an over-long type used to fail in the database
     after the bytes were stored (500 and an orphan)."""
     async with AsyncClient(
-        transport=ASGITransport(app=app, raise_app_exceptions=False), base_url="http://t"
+        transport=StepUpTransport(app, raise_app_exceptions=False), base_url="http://t"
     ) as c:
         h, _ws, _token = await _signup(c)
         nid = await _note(c, h)

@@ -160,7 +160,7 @@ from mycelium_core.models.oauth_client import ClientRegistration, OAuthClient
 from mycelium_core.models.org_embedder_provider import EmbedderProviderKind, OrgEmbedderProvider
 from mycelium_core.models.org_llm_provider import LLMProviderKind, OrgLLMProvider
 from mycelium_core.models.organization import Organization
-from mycelium_core.models.passkey import Passkey, PasskeyChallenge
+from mycelium_core.models.passkey import Passkey, PasskeyChallenge, StepUp
 from mycelium_core.models.payment_connector import (
     PaymentConnector,
     PaymentConnectorEvent,
@@ -398,6 +398,7 @@ __all__ = [
     "SdiTransmissionCounter",
     "SearchClick",
     "SessionResetProject",
+    "StepUp",
     "StorageKind",
     "StorageRate",
     "SystemSettings",

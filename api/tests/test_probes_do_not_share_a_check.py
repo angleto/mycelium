@@ -15,7 +15,8 @@ into a crash loop.
 from __future__ import annotations
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.app import create_app
 
@@ -54,9 +55,7 @@ def unreachable_database(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_readyz_fails_when_the_database_is_unreachable(
     unreachable_database: None,
 ) -> None:
-    async with AsyncClient(
-        transport=ASGITransport(app=create_app()), base_url="http://t"
-    ) as client:
+    async with AsyncClient(transport=StepUpTransport(create_app()), base_url="http://t") as client:
         response = await client.get("/readyz")
     assert response.status_code == 503
     body = response.json()
@@ -74,18 +73,14 @@ async def test_healthz_still_answers_when_the_database_is_unreachable(
     """Liveness is a process check. A dependency being down is not a
     reason to restart the process, and this is the assertion that keeps
     the two probes from being merged back together."""
-    async with AsyncClient(
-        transport=ASGITransport(app=create_app()), base_url="http://t"
-    ) as client:
+    async with AsyncClient(transport=StepUpTransport(create_app()), base_url="http://t") as client:
         response = await client.get("/healthz")
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
 
 
 async def test_readyz_answers_ready_against_a_live_database() -> None:
-    async with AsyncClient(
-        transport=ASGITransport(app=create_app()), base_url="http://t"
-    ) as client:
+    async with AsyncClient(transport=StepUpTransport(create_app()), base_url="http://t") as client:
         response = await client.get("/readyz")
     assert response.status_code == 200
     assert response.json() == {"status": "ready"}
@@ -95,7 +90,5 @@ async def test_readyz_needs_no_credential() -> None:
     """The kubelet has none to present. Asserted rather than assumed,
     because the route-scope gate refuses anything not in its allowlist
     and a probe that starts returning 401 fails the pod silently."""
-    async with AsyncClient(
-        transport=ASGITransport(app=create_app()), base_url="http://t"
-    ) as client:
+    async with AsyncClient(transport=StepUpTransport(create_app()), base_url="http://t") as client:
         assert (await client.get("/readyz")).status_code in (200, 503)

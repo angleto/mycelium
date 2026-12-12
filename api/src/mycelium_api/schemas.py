@@ -1792,11 +1792,15 @@ class TimeStopIn(BaseModel):
 class TimePauseIn(BaseModel):
     # Pause a specific task's running timer; omit to pause the serial one.
     task_id: uuid.UUID | None = None
+    # An agent pauses its worker's timer, and only that one (docs/adr/0083).
+    worker_id: uuid.UUID | None = None
 
 
 class TimeResumeIn(BaseModel):
     # Resume a specific task's paused timer; omit to resume the serial one.
     task_id: uuid.UUID | None = None
+    # An agent resumes its worker's timer, and only that one (docs/adr/0083).
+    worker_id: uuid.UUID | None = None
 
 
 class TimeManualIn(BaseModel):

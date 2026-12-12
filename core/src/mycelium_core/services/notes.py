@@ -860,8 +860,9 @@ async def _assert_writable_by_this_credential(session: AsyncSession, note: Note)
         return
     from mycelium_core.services import caller
 
-    if (await caller.current(session)).is_model:
-        raise DomainError(MessageCode.NOTE_PROTECTED_AGENT_WRITE)
+    await caller.require_person_act(
+        session, DomainError(MessageCode.NOTE_PROTECTED_AGENT_WRITE), system_passes=True
+    )
 
 
 async def _note_set(

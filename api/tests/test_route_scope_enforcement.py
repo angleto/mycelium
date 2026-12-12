@@ -14,7 +14,8 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api import route_scopes
 from mycelium_api.app import create_app
@@ -262,7 +263,7 @@ async def _assistant_headers(
 async def test_scoped_assistant_token_is_confined_over_http() -> None:
     """End to end: a read-only assistant can read tasks and nothing else -- and
     critically cannot reach the route that would widen its own scope."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         owner = await _signup_owner(c)
         workspace_id = owner["X-Workspace-Id"]
@@ -323,7 +324,7 @@ async def test_bare_agent_token_keeps_its_work_but_not_human_only_routes() -> No
     """The CLI's stored PAT keeps ordinary work and loses the routes reserved
     to a person: an agent session holding it could otherwise mint credentials,
     widen assistants, approve devices and change MFA on the owner's account."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         owner = await _signup_owner(c)
         _tid, pat = await _bare_token(c, owner, "cli")
@@ -361,7 +362,7 @@ async def test_an_agent_token_may_revoke_itself_and_nothing_else() -> None:
     """Revoking itself only removes authority, and ``mycelium auth logout
     --revoke`` depends on it. Revoking ANOTHER credential is administering
     credentials, which stays a person's act."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         owner = await _signup_owner(c)
         tid_a, pat_a = await _bare_token(c, owner, "a")
@@ -389,7 +390,7 @@ async def test_gate_covers_route_that_bypasses_tenant_ctx() -> None:
     APP-level dependency runs before any of that, so a scoped assistant is
     denied here exactly like on the ordinary routes -- this is the reason the
     gate is app-level rather than folded into current_claims/tenant_ctx."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         owner = await _signup_owner(c)
         created = (
@@ -421,7 +422,7 @@ async def test_accepting_a_suggestion_needs_the_target_family_write_scope() -> N
     the target family. This fence lives in the service, so it holds identically
     on the MCP tool. Denial changes nothing, so the same suggestion version is
     still acceptable by the properly-scoped assistant afterwards."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         owner = await _signup_owner(c)
         # Owner (full access) seeds a note part and a suggestion on it.
@@ -494,7 +495,7 @@ async def test_link_route_enforces_scope_per_kind() -> None:
     (the any-of gate passes) and may create a subject link (a notes:write op),
     but the handler denies an artifact link (a tasks:write op) on the SAME
     route. Exactly mirrors the two separate MCP tools."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         owner = await _signup_owner(c)
         note = (
@@ -542,7 +543,7 @@ async def test_refiling_a_task_through_patch_costs_tags_assign_not_tags_write() 
     on top. Before the split ``tags:write`` passed there too, and nothing
     tested that it no longer does: putting it back left every test green
     (verification of task e2ef53be, 2026-11-16)."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         owner = await _signup_owner(c)
         client = (
@@ -583,7 +584,7 @@ async def test_a_token_revokes_itself_whatever_role_the_request_runs_at() -> Non
     ``X-Workspace-Role: owner`` lever -- was refused its own logout with
     ``rbac.role_insufficient`` (verification of task f34a0292, 2026-11-16).
     Revoking ANOTHER token still needs the owner role and a person."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         owner = await _signup_owner(c)
         tid_a, pat_a = await _bare_token(c, owner, "a")
@@ -609,7 +610,7 @@ async def test_a_person_below_owner_cannot_revoke_someone_elses_token() -> None:
     person whose request runs below owner still may not revoke another
     token. Skipping the check always left every test green (second
     verification of task f34a0292, 2026-11-16)."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         owner = await _signup_owner(c)
         tid, _pat = await _bare_token(c, owner, "victim")

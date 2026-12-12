@@ -16,7 +16,8 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 
@@ -37,7 +38,7 @@ async def _personal_client_tags(c: AsyncClient, h: dict[str, str]) -> list[dict]
 
 async def test_task_then_plain_note_no_duplicate_default_client() -> None:
     """The exact order that used to raise tag.duplicate."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
 
@@ -59,7 +60,7 @@ async def test_task_then_plain_note_no_duplicate_default_client() -> None:
 
 async def test_note_then_task_still_single_default_client() -> None:
     """The reverse order (the historical workaround) must still hold."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
 
@@ -74,7 +75,7 @@ async def test_note_then_task_still_single_default_client() -> None:
 async def test_repeated_task_creation_single_default_project() -> None:
     """create_task is idempotent on the default "General" project too:
     many tasks, still one default project and one default client."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
 

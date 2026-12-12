@@ -19,7 +19,8 @@ from __future__ import annotations
 import uuid
 from math import isclose
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 
@@ -70,7 +71,7 @@ async def _attach_tag(c: AsyncClient, h: dict[str, str], note_id: str, tag_id: s
 async def test_empty_workspace_returns_empty_graph() -> None:
     """No notes -> no edges, empty centrality. The endpoint must be
     safe to hit during onboarding before any content exists."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         r = await c.get("/garden/graph", headers=h)
@@ -84,7 +85,7 @@ async def test_edge_weight_softor_orders_pairs_correctly() -> None:
     """A pair joined by hypha_of + a shared rare tag must outweigh a
     pair joined only by references. The soft-OR rule guarantees this
     monotonicity by construction."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         a = await _make_note(c, h, "A")
@@ -110,7 +111,7 @@ async def test_undirected_dedup_one_row_per_pair() -> None:
     """Two manual rows with reversed direction between the same pair
     (A->B as hypha_of and B->A as related) collapse to a single
     undirected edge whose weight is the soft-OR of both kinds."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         a = await _make_note(c, h, "A")
@@ -134,7 +135,7 @@ async def test_pagerank_sums_to_one_and_hubs_outrank_leaves() -> None:
     """PageRank must be a distribution (sum ≈ 1.0) and a hub note that
     is the target of multiple links should rank above the leaves that
     only emit a single edge each."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         hub = await _make_note(c, h, "Hub")
@@ -154,7 +155,7 @@ async def test_cross_tenant_isolation() -> None:
     after both workspaces are populated with links. RLS on the
     underlying tables guarantees the boundary; this test pins the
     contract end-to-end through the endpoint."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h_a = await _signup(c, ws="A")
         h_b = await _signup(c, ws="B")
@@ -180,7 +181,7 @@ async def test_phase2_recency_live_and_betweenness_from_snapshot() -> None:
     from mycelium_core.db import tenant_session
     from mycelium_core.services import graph_snapshot as snap_svc
 
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         a = await _make_note(c, h, "a")

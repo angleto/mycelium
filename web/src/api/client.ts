@@ -10,7 +10,9 @@ import {
 } from '../auth/session'
 import i18n from '../i18n'
 import { initialWorkspaceId } from '../lib/workspaceChoice'
+import { signWithPasskey } from '../lib/webauthn'
 import {
+  type ApiError,
   SEARCH_CLICK_PATH,
   type SearchClickEvent,
   type components,
@@ -72,10 +74,30 @@ function applyAuthHeaders(headers: Headers, token: string): void {
 // `detail` comes back localized. X-Workspace-Id is a typed per-call
 // parameter (see workspaceHeader).
 //
-// On 401 the middleware tries one refresh and replays the original
-// request transparently; only if refresh fails do we drop the
-// session and let RequireAuth route to /login. The refresh path
-// itself is /auth/refresh (NoAuthMiddleware) so it can't loop.
+// Every request is copied, untouched, once its headers are set and before
+// it is sent (``pristine``): a Request's body is a stream the first send
+// consumes, so anything that sends the request again sends a fresh clone of
+// that copy rather than the spent original. Keyed weakly by the request
+// openapi-fetch hands to onRequest and again to onResponse, so the copy
+// lives exactly as long as the request does.
+//
+// On 401 the middleware tries one refresh and sends the request again
+// transparently; only if refresh fails do we drop the session and let
+// RequireAuth route to /login. The refresh path itself is /auth/refresh
+// (NoAuthMiddleware) so it can't loop.
+//
+// On 403 ``step_up.required`` the act is reserved to the person and waits
+// for their passkey (docs/adr/0112): see ``stepUpThenResend``.
+const pristine = new WeakMap<Request, Request>()
+
+/** A fresh, unsent copy of ``original`` with the current bearer: the same
+ *  method, URL, body and authority headers it was first sent with. */
+function resendable(original: Request, token: string): Request {
+  const copy = original.clone()
+  copy.headers.set('Authorization', `Bearer ${token}`)
+  return copy
+}
+
 const authMiddleware: Middleware = {
   onRequest({ request }) {
     const s = getSession()
@@ -84,39 +106,105 @@ const authMiddleware: Middleware = {
     const wr = s ? getWorkspaceRole() : ''
     if (wr) request.headers.set('X-Workspace-Role', wr)
     request.headers.set('Accept-Language', i18n.language)
+    pristine.set(request, request.clone())
     return request
   },
   async onResponse({ request, response }) {
-    if (response.status !== 401 || !getSession()) return response
-    // Avoid recursion: a 401 on /auth/refresh itself means the
-    // refresh token is dead — drop session immediately.
-    if (new URL(request.url).pathname.endsWith('/auth/refresh')) {
-      clearSession()
-      return response
+    const original = pristine.get(request)
+    let res = response
+    if (res.status === 401 && getSession()) {
+      // Avoid recursion: a 401 on /auth/refresh itself means the
+      // refresh token is dead — drop session immediately.
+      if (new URL(request.url).pathname.endsWith('/auth/refresh')) {
+        clearSession()
+        return res
+      }
+      const fresh = await refreshAccessToken()
+      if (!fresh) {
+        clearSession()
+        return res
+      }
+      if (!original) return res
+      res = await fetch(resendable(original, fresh))
     }
-    const fresh = await refreshAccessToken()
-    if (!fresh) {
-      clearSession()
-      return response
-    }
-    const retryHeaders = new Headers(request.headers)
-    applyAuthHeaders(retryHeaders, fresh)
-    const retry = await fetch(request.url, {
-      method: request.method,
-      headers: retryHeaders,
-      body: request.body,
-      // openapi-fetch reads the body once; clone the request just in
-      // case the original was already consumed.
-      // (Request bodies that are JSON have already been serialized
-      // into request.body, which is a stream the platform supports
-      // replaying via fetch for non-streamed bodies.)
+    // The approval itself is never held for approval: it is not a reserved
+    // act, and answering one with another prompt would be a loop.
+    if (!original || new URL(request.url).pathname.includes('/step-up/')) return res
+    return stepUpThenResend(res, (stepUpId) => {
+      const again = resendable(original, getSession()?.token ?? '')
+      again.headers.set(STEP_UP_HEADER, stepUpId)
+      return fetch(again)
     })
-    return retry
   },
 }
 
 export const api = createClient<paths>({ baseUrl: '/api' })
 api.use(authMiddleware)
+
+/** The header a request names its approved step-up in. */
+export const STEP_UP_HEADER = 'X-Mycelium-Step-Up'
+
+// One passkey ceremony at a time: a browser runs one
+// navigator.credentials.get and aborts the one in flight when another
+// starts, so two reserved writes refused together are approved one after
+// the other rather than cancelling each other.
+let ceremony: Promise<unknown> = Promise.resolve()
+
+function oneAtATime<T>(run: () => Promise<T>): Promise<T> {
+  const next = ceremony.then(run, run)
+  ceremony = next.catch(() => undefined)
+  return next
+}
+
+/** A person's reserved write the server held for their passkey: sign the
+ *  act with the passkey in this browser, approve it, and send the request
+ *  again, once, naming the approval (``resend``). The server runs it only
+ *  if what arrives is the act it held, byte for byte.
+ *
+ *  Anything else comes back as it was, for the caller to show: a response
+ *  that is not ``step_up.required``, a refusal without options (no passkey
+ *  of the person's: the 403 says to register one), a browser without
+ *  passkeys or a prompt the person cancelled (the signature throws). A
+ *  refused approval comes back as the approval's own error, which says
+ *  why. The resend is never
+ *  inspected here again, so this asks at most once per request. */
+export async function stepUpThenResend(
+  response: Response,
+  resend: (stepUpId: string) => Promise<Response>,
+): Promise<Response> {
+  if (response.status !== 403) return response
+  let refusal: ApiError | null
+  try {
+    refusal = (await response.clone().json()) as ApiError
+  } catch {
+    return response
+  }
+  if (refusal?.code !== 'step_up.required') return response
+  const params = (refusal.params ?? {}) as { step_up_id?: unknown; options?: unknown }
+  const stepUpId = typeof params.step_up_id === 'string' ? params.step_up_id : ''
+  const options =
+    params.options && typeof params.options === 'object'
+      ? (params.options as Record<string, unknown>)
+      : null
+  if (!stepUpId || !options) return response
+  let assertion: Record<string, unknown>
+  try {
+    assertion = await oneAtATime(() => signWithPasskey(options))
+  } catch {
+    return response
+  }
+  const approved = await api.POST('/step-up/{step_up_id}/approve', {
+    params: { path: { step_up_id: stepUpId } },
+    body: { assertion },
+  })
+  if (approved.error !== undefined) {
+    return new Response(JSON.stringify(approved.error), {
+      status: approved.response.status,
+      headers: { 'content-type': 'application/json' },
+    })
+  }
+  return resend(stepUpId)
+}
 
 /** Tenant scoping header required by workspace-scoped operations. */
 export function workspaceHeader(): { 'x-workspace-id': string } {
@@ -128,31 +216,49 @@ export function workspaceHeader(): { 'x-workspace-id': string } {
 /** Raw authenticated fetch for binary endpoints (multipart upload,
  * file download) where the typed JSON client does not fit. Mirrors
  * authMiddleware exactly: same bearer, tenant, elevation and locale
- * headers, and the same 401 → clearSession behaviour, so it never
- * escalates and stays consistent with the typed client. Do NOT set
- * Content-Type for FormData bodies — the browser adds the multipart
- * boundary. `path` is relative to the `/api` base. */
+ * headers, the same 401 refresh-and-retry, and the same passkey step-up,
+ * so it never escalates and stays consistent with the typed client. Do NOT
+ * set Content-Type for FormData bodies — the browser adds the multipart
+ * boundary. `path` is relative to the `/api` base.
+ *
+ * Sending again reuses ``init``: a string, Blob, FormData, URLSearchParams
+ * or buffer body is sent again as it was (a form with a new boundary is
+ * the same act to the server, which reads forms field by field). A stream
+ * body cannot be read twice, so a request carrying one is never resent:
+ * its 401 or 403 comes back as it is. */
 export async function authFetch(
   path: string,
   init: RequestInit = {},
 ): Promise<Response> {
   const s = getSession()
   if (!s) throw new Error('no session')
-  const h = new Headers(init.headers)
-  applyAuthHeaders(h, s.token)
-  h.set('x-workspace-id', s.workspaceId)
-  const res = await fetch(`/api${path}`, { ...init, headers: h })
-  if (res.status !== 401 || !getSession()) return res
-  // Same refresh-and-retry contract as the typed client.
-  const fresh = await refreshAccessToken()
-  if (!fresh) {
-    clearSession()
-    return res
+  // The authority the request is first sent with is the one every resend
+  // carries: only the bearer may change in between.
+  const headers = new Headers(init.headers)
+  applyAuthHeaders(headers, s.token)
+  headers.set('x-workspace-id', s.workspaceId)
+  const send = (token: string, stepUpId?: string) => {
+    const h = new Headers(headers)
+    h.set('Authorization', `Bearer ${token}`)
+    if (stepUpId) h.set(STEP_UP_HEADER, stepUpId)
+    return fetch(`/api${path}`, { ...init, headers: h })
   }
-  const retryHeaders = new Headers(init.headers)
-  applyAuthHeaders(retryHeaders, fresh)
-  retryHeaders.set('x-workspace-id', s.workspaceId)
-  return fetch(`/api${path}`, { ...init, headers: retryHeaders })
+  const replayable = !(init.body instanceof ReadableStream)
+  let res = await send(s.token)
+  if (res.status === 401 && getSession()) {
+    // Same refresh-and-retry contract as the typed client.
+    const fresh = await refreshAccessToken()
+    if (!fresh) {
+      clearSession()
+      return res
+    }
+    if (!replayable) return res
+    res = await send(fresh)
+  }
+  if (!replayable) return res
+  return stepUpThenResend(res, (stepUpId) =>
+    send(getSession()?.token ?? s.token, stepUpId),
+  )
 }
 
 /** The backend's error envelope is read in web/src/shared/errors.ts,

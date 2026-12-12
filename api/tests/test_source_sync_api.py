@@ -18,7 +18,8 @@ import pytest
 from _fake_attachment_store import FakeAttachmentStore
 from _fake_mcp_auth_server import SERVER_URL
 from _fake_mcp_source_server import FakeMcpSourceServer, FakeRecording
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 from mycelium_api.routers import mcp_connections as router_mod
@@ -57,7 +58,7 @@ def fake() -> Iterator[FakeMcpSourceServer]:
 
 
 def _client() -> AsyncClient:
-    return AsyncClient(transport=ASGITransport(app=app), base_url="http://t")
+    return AsyncClient(transport=StepUpTransport(app), base_url="http://t")
 
 
 async def _connected(c: AsyncClient, fake: FakeMcpSourceServer) -> tuple[dict[str, str], str]:

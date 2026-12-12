@@ -15,8 +15,9 @@ import uuid
 
 import jwt
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 from sqlalchemy import select
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 from mycelium_core.config import get_settings
@@ -109,7 +110,7 @@ async def test_a_web_session_still_slides() -> None:
 
 async def test_the_login_endpoint_opens_a_terminal_session(short_deadline: int) -> None:
     email = await _person()
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         r = await c.post("/auth/login", json={"email": email, "password": _PW, "terminal": True})
         assert r.status_code == 200, r.text
         body = r.json()

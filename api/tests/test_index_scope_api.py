@@ -19,7 +19,8 @@ from collections.abc import Iterator
 
 import pytest
 from _fake_embedder import FakeEmbedder
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 from mycelium_core.embedder import set_embedder_override
@@ -53,7 +54,7 @@ async def _signup(c: AsyncClient) -> dict[str, str]:
 
 
 async def test_task_index_scope_round_trips_over_rest(_fake_embedder: None) -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         created = (
@@ -74,7 +75,7 @@ async def test_task_index_scope_round_trips_over_rest(_fake_embedder: None) -> N
 
 
 async def test_note_index_scope_round_trips_over_rest(_fake_embedder: None) -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         created = (
@@ -101,7 +102,7 @@ async def test_note_index_scope_round_trips_over_rest(_fake_embedder: None) -> N
 
 
 async def test_a_stated_null_is_a_client_error_on_both_bodies(_fake_embedder: None) -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         task = (await c.post("/tasks", headers=h, json={"title": "null scope task"})).json()

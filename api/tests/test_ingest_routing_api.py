@@ -14,7 +14,8 @@ from typing import Any
 
 import pytest
 from _fake_embedder import FakeEmbedder
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 from mycelium_core.embedder import set_embedder_override
@@ -44,7 +45,7 @@ def _fake_embedder(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 def _client() -> AsyncClient:
-    return AsyncClient(transport=ASGITransport(app=app), base_url="http://t")
+    return AsyncClient(transport=StepUpTransport(app), base_url="http://t")
 
 
 async def _person(c: AsyncClient) -> dict[str, str]:

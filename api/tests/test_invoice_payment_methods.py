@@ -17,7 +17,8 @@ from __future__ import annotations
 import datetime as dt
 import uuid
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 
@@ -76,7 +77,7 @@ async def _make_client(c: AsyncClient, h: dict[str, str], **overrides: object) -
 async def test_payment_method_precedence_invoice_over_client_over_issuer() -> None:
     """All three levels carry a different ModalitaPagamento; the invoice
     override wins, then client, then issuer, then system default."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _owner(c)
         await _make_issuer(
@@ -166,7 +167,7 @@ async def test_payment_method_precedence_invoice_over_client_over_issuer() -> No
 async def test_terms_days_auto_fills_payment_due_date() -> None:
     """When terms-days is set and no explicit due-date, the draft service
     materializes payment_due_date = today + days (so the preview shows it)."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _owner(c)
         await _make_issuer(c, h)
@@ -203,7 +204,7 @@ async def test_counter_override_rejects_value_below_max_emitted() -> None:
     """Setting last_number below max(invoices.number) for the same
     (issuer, series, year) would let the next allocation collide with
     the unique constraint. The service must reject it."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _owner(c)
         issuer = await _make_issuer(c, h)
@@ -262,7 +263,7 @@ async def test_counter_can_be_created_for_new_year_via_override() -> None:
     """When migrating from another system mid-year, the user starts a
     fresh (series, year) at the import number without ever emitting via
     Mycelium first. The PUT endpoint must create the row on the fly."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _owner(c)
         issuer = await _make_issuer(c, h)
@@ -280,7 +281,7 @@ async def test_counter_can_be_created_for_new_year_via_override() -> None:
 
 async def test_unknown_payment_method_codes_are_rejected() -> None:
     """An invented TPxx / MPxx must not reach the XML build (SdI scarta)."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _owner(c)
         bad = await c.post(
@@ -306,7 +307,7 @@ async def test_pdf_locale_en_xml_stays_italian() -> None:
     transmitted to SdI is structurally Italian regardless. We don't try
     to introspect the PDF content stream (reportlab Flate-compresses
     it); the label-table coverage is in test_invoice_pdf_labels below."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _owner(c)
         issuer = await _make_issuer(c, h, tax_regime="RF19")

@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 from sqlalchemy import select
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 from mycelium_core.db import admin_session, tenant_session
@@ -27,7 +28,7 @@ def _email() -> str:
 
 
 def _client() -> AsyncClient:
-    return AsyncClient(transport=ASGITransport(app=app), base_url="http://t")
+    return AsyncClient(transport=StepUpTransport(app), base_url="http://t")
 
 
 async def _setup(c: AsyncClient) -> tuple[dict[str, str], str]:

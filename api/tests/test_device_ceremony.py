@@ -31,7 +31,8 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 from mycelium_core.mcp_scopes import EXTENSION_SCOPES
@@ -58,7 +59,7 @@ async def _open(c: AsyncClient) -> dict[str, str]:
 
 
 async def test_the_whole_ceremony_and_the_credential_it_produces() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         person = await _signup(c)
         workspace = person["X-Workspace-Id"]
@@ -146,7 +147,7 @@ async def test_a_device_code_collects_once_and_the_replay_produces_nothing() -> 
     is not a second credential. Asserted over HTTP because that is where
     a retry actually arrives: a device whose first answer was lost asks
     again, and must not walk away with two secrets."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         person = await _signup(c)
         opened = await _open(c)
@@ -164,7 +165,7 @@ async def test_a_device_code_collects_once_and_the_replay_produces_nothing() -> 
 
 
 async def test_a_refusal_reaches_the_device_and_leaves_nothing_behind() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         person = await _signup(c)
         opened = await _open(c)
@@ -192,7 +193,7 @@ async def test_answering_a_request_needs_a_person_and_the_credential_cannot_do_i
     scope. Both answering routes are HUMAN_ONLY for that reason, and this
     asserts it with a credential obtained through the ceremony itself --
     the most convincing holder available."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         person = await _signup(c)
         workspace = person["X-Workspace-Id"]
@@ -227,7 +228,7 @@ async def test_an_unanswered_request_is_absent_rather_than_described() -> None:
     """A short code that matches nothing open is reported the same way
     whether it never existed or was already answered. The distinction is
     only useful to somebody sweeping the space."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         person = await _signup(c)
         never = await c.get(
@@ -255,7 +256,7 @@ async def test_abandoning_requests_is_bounded_and_completing_them_is_not() -> No
     a shared address -- an office, a household, a VPN exit are one network
     origin -- by charging it for its successes. It also took this suite
     down on its second consecutive run, which is how it was found."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         person = await _signup(c)
         # Several ceremonies, carried through. None of these should leave

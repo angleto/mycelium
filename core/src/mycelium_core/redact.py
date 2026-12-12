@@ -190,7 +190,8 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     #   "machine ..." >> ~/.netrc``, a Markdown code span); ``default`` or
     #   ``machine <word>`` anywhere else is prose (fifth verification of task
     #   7150f74f: ``set the default password on the build machine``);
-    # - the value is followed by the end of its line, by the quote that
+    # - the value is followed by the end of its line (``\r\n`` as well as
+    #   ``\n``: a Windows ``_netrc``, sixth verification), by the quote that
     #   opened the entry (the same character) or by the next word of the
     #   grammar (``login``, ``account``, ``macdef``, ``machine``,
     #   ``default``), never by another word of a sentence (``machine
@@ -199,17 +200,20 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     # ``login <word> password <word>`` alone matched Italian prose (``Il
     # login vuole password e TOTP``) in 1 of 46 579 transcript blocks measured
     # on 2026-12-12. Any value is taken, the grammar says it is one: a quoted
-    # one whole, spaces and all, an unquoted one up to a space or a backtick.
-    # The unquoted run is the one run here that gives characters back: a
-    # quote inside a password stays in it, a quote closing the line's own
-    # quote is left to end it. It is begun only after the words that open an
+    # one whole, spaces and all, an unquoted one up to a space or a backtick,
+    # and, in an entry opened by a quote, up to that quote: otherwise the
+    # end of the line is tried first and the value takes the quote and what
+    # follows it (``{"content": "machine h password v"}`` lost its ``"}``,
+    # sixth verification). In an entry begun on a line the unquoted run is
+    # the one run here that gives characters back, so a quote inside a
+    # password stays in it; it is begun only after the words that open an
     # entry, so each run is given back at most once.
     (
         re.compile(
             r"(?im)((?:^[ \t]*+|(?<=([\"'`])))"
             r"(?:machine[ \t]++\S++|default)(?:\s++(?:login|account)\s++\S++)?"
-            r"\s++passw(?:or)?d)[ \t]++(?:\"[^\"\n]*+\"|[^\s`]+)"
-            r"(?=[ \t]*+(?:$|(?(2)\2|(?!)))|\s++(?:login|account|macdef|machine|default)\b)"
+            r"\s++passw(?:or)?d)[ \t]++(?:\"[^\"\n]*+\"|(?(2)(?:(?!\2)[^\s`])+|[^\s`]+))"
+            r"(?=[ \t]*+(?:\r?$|(?(2)\2|(?!)))|\s++(?:login|account|macdef|machine|default)\b)"
         ),
         rf"\1 {MARK}",
     ),

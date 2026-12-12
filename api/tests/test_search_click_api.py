@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 
@@ -49,7 +50,7 @@ def _click_body(**over: object) -> dict[str, object]:
 
 
 async def test_click_is_captured_and_unblocks_recall_sensor() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         r = await c.post("/search/click", headers=h, json=_click_body())
@@ -66,7 +67,7 @@ async def test_click_is_captured_and_unblocks_recall_sensor() -> None:
 
 
 async def test_click_validation() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         # Shape violations -> 422 from pydantic.
@@ -85,7 +86,7 @@ async def test_click_validation() -> None:
 
 
 async def test_click_requires_auth() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         r = await c.post("/search/click", json=_click_body())
         assert r.status_code in (401, 403)

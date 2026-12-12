@@ -49,8 +49,9 @@ import time
 import uuid
 from collections.abc import Iterator
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 from sqlalchemy import select, update
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 from mycelium_core.config import get_settings
@@ -69,7 +70,7 @@ def _email() -> str:
 
 
 def _client() -> AsyncClient:
-    return AsyncClient(transport=ASGITransport(app=app), base_url="http://t")
+    return AsyncClient(transport=StepUpTransport(app), base_url="http://t")
 
 
 def _client_seeing_500s() -> AsyncClient:
@@ -83,7 +84,7 @@ def _client_seeing_500s() -> AsyncClient:
     the over-long-identifier test below.
     """
     return AsyncClient(
-        transport=ASGITransport(app=app, raise_app_exceptions=False), base_url="http://t"
+        transport=StepUpTransport(app, raise_app_exceptions=False), base_url="http://t"
     )
 
 

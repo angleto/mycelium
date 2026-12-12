@@ -1,5 +1,6 @@
-import { request as pwRequest, type APIRequestContext } from '@playwright/test'
+import { request as pwRequest, type APIRequestContext, type APIResponse } from '@playwright/test'
 import { E2E_EMAIL as EMAIL, E2E_PASSWORD as PASSWORD } from './global-setup'
+import { signWithSeedingPasskey } from './passkey'
 
 // Direct API access for specs that need to SEED state (a task with a known
 // description, a note part, an invoice) rather than click it into being.
@@ -21,8 +22,62 @@ export interface AuthedApi {
   workspaceId: string
 }
 
+type FetchOptions = NonNullable<Parameters<APIRequestContext['fetch']>[1]>
+
+const WRITES: Record<string, string> = { post: 'POST', put: 'PUT', patch: 'PATCH', delete: 'DELETE' }
+
+/** ``ctx`` with the person's step-up done for it (docs/adr/0112): a write
+ *  refused with 403 ``step_up.required`` is signed with the e2e person's
+ *  seeding passkey (passkey.ts), approved, and sent again naming the
+ *  approval, as the web client does in the browser. Every other answer
+ *  comes back as it was.
+ *
+ *  ``prefix`` is what stands before the API's own paths in the URLs
+ *  ``ctx`` is given: empty for a context on the API itself, ``/api`` for a
+ *  page's ``request``, which goes through the dev server's proxy. */
+export function withStepUp(ctx: APIRequestContext, prefix = ''): APIRequestContext {
+  const send = async (method: string, url: string, options: FetchOptions = {}): Promise<APIResponse> => {
+    const first = await ctx.fetch(url, { ...options, method })
+    if (first.status() !== 403) return first
+    let refusal: { code?: string; params?: { step_up_id?: string; options?: Record<string, unknown> } }
+    try {
+      refusal = await first.json()
+    } catch {
+      return first
+    }
+    const stepUpId = refusal.params?.step_up_id
+    if (refusal.code !== 'step_up.required' || !stepUpId || !refusal.params?.options) return first
+    const headers = (options.headers ?? {}) as Record<string, string>
+    const auth = Object.entries(headers).find(([k]) => k.toLowerCase() === 'authorization')
+    const approved = await ctx.post(`${prefix}/step-up/${stepUpId}/approve`, {
+      headers: auth ? { [auth[0]]: auth[1] } : {},
+      data: { assertion: signWithSeedingPasskey(refusal.params.options) },
+    })
+    if (!approved.ok()) {
+      throw new Error(
+        `step-up of ${method} ${url} not approved: ${approved.status()} ${await approved.text()}`,
+      )
+    }
+    return ctx.fetch(url, {
+      ...options,
+      method,
+      headers: { ...headers, 'X-Mycelium-Step-Up': stepUpId },
+    })
+  }
+  return new Proxy(ctx, {
+    get(target, prop) {
+      if (typeof prop === 'string' && prop in WRITES) {
+        return (url: string, options?: FetchOptions) => send(WRITES[prop], url, options)
+      }
+      const value = Reflect.get(target, prop)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
+}
+
 /** Log in as the E2E admin and resolve their first workspace. The caller
- * owns the returned context and must ``dispose()`` it. */
+ * owns the returned context and must ``dispose()`` it. Its writes go
+ * through the person's step-up (``withStepUp``). */
 export async function authedApi(
   extraHeaders: Record<string, string> = {},
 ): Promise<AuthedApi> {
@@ -53,7 +108,7 @@ export async function authedApi(
   const home = ws.find((w) => w.status !== 'archived') ?? ws[0]
   const workspaceId = home.id
   return {
-    ctx,
+    ctx: withStepUp(ctx),
     headers: {
       Authorization: `Bearer ${token}`,
       'X-Workspace-Id': workspaceId,

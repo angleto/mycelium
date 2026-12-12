@@ -45,8 +45,6 @@ _ACTS: tuple[tuple[str, str], ...] = (
     ("accept_suggestion", "annotations.suggestion.accept"),
     ("reject_suggestion", "annotations.suggestion.reject"),
     # the person's time (docs/adr/0083)
-    ("pause_timer", "time.timer.pause"),
-    ("resume_timer", "time.timer.resume"),
     ("update_time_entry", "time.entry.update"),
     ("delete_time_entry", "time.entry.delete"),
     # workflows (docs/adr/0072)

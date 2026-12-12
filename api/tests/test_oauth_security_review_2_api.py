@@ -20,9 +20,9 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
-from httpx import ASGITransport, AsyncClient, Response
+from httpx import AsyncClient, Response
 from starlette.routing import Mount
-from tests_helpers import streamed_response
+from tests_helpers import StepUpTransport, streamed_response
 
 from mycelium_api.app import create_app
 from mycelium_core.config import get_settings
@@ -70,8 +70,8 @@ async def _client(origin: str | None = None, **headers: str) -> AsyncIterator[As
         mount = next(r for r in app.routes if isinstance(r, Mount) and r.path == "/mcp")
         async with mount.app.router.lifespan_context(mount.app):  # type: ignore[attr-defined]
             async with AsyncClient(
-                transport=ASGITransport(
-                    app=app,
+                transport=StepUpTransport(
+                    app,
                     client=(origin or random_origin(), 123),
                     raise_app_exceptions=False,
                 ),

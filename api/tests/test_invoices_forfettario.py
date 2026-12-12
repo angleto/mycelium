@@ -15,7 +15,8 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 
@@ -46,7 +47,7 @@ async def _owner(c: AsyncClient) -> dict[str, str]:
 
 
 async def test_forfettario_draft_lines_causale_bollo_and_xml_preview() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _owner(c)
 
@@ -187,7 +188,7 @@ async def test_forfettario_draft_lines_causale_bollo_and_xml_preview() -> None:
 
 
 async def test_forfettario_bollo_below_threshold_is_zero() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _owner(c)
         prof = (
@@ -248,7 +249,7 @@ async def test_forfettario_bollo_below_threshold_is_zero() -> None:
 
 
 async def test_iban_precedence_invoice_over_client_over_issuer() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _owner(c)
         prof = (
@@ -335,7 +336,7 @@ async def test_iban_precedence_invoice_over_client_over_issuer() -> None:
 
 
 async def test_ordinary_regime_rf01_is_untouched() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _owner(c)
         # Default regime RF01 (ordinary): no forfettario behaviour.
