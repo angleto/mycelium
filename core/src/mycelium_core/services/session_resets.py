@@ -300,6 +300,13 @@ async def open_session(
         reset = await _reset_of(session, succeeds, in_flight=True)
         if previous is None or taken is not None or reset is None:
             raise UnprocessableError(MessageCode.SESSION_SUCCESSION_INVALID)
+        if reset[1].state == MessageState.CLAIMED.value and not await _authorized(
+            session, previous
+        ):
+            # Revoked while the reset was being carried out: revoking stops
+            # every reset not yet carried out (section 1), and accepting the
+            # successor is what carries it out.
+            raise UnprocessableError(MessageCode.SESSION_SUCCESSION_INVALID)
         message = reset[1]
         if message.state == MessageState.CLAIMED.value:
             message.state = MessageState.DELIVERED.value

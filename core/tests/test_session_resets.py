@@ -355,6 +355,24 @@ async def test_a_revoked_project_stops_a_reset_already_queued(_embedder: None) -
     assert m.failure == "the project is no longer authorized for resets"
 
 
+async def test_a_revoked_project_accepts_no_successor(_embedder: None) -> None:
+    """Revoked between the claim and the successor's start: the succession
+    is refused, so the reset fails and nothing is closed by it.
+
+    Mutation: the authorization check removed from ``open_session``;
+    observed failing on 2026-12-12 (the successor was accepted)."""
+    r = await _ready()
+    await _step(r.org, r.user, r.hooks, r.sid)
+    await _write_handoff(r.org, r.user, r.agent, r.worker, r.task)
+    await _step(r.org, r.user, r.hooks, r.sid)
+    assert await _claim(r.org, r.user, r.hooks, r.sid) is not None
+    async with _person(r.org, r.user) as s:
+        await svc.revoke(s, org_id=r.org, actor_id=r.user, project=PROJECT)
+    with pytest.raises(UnprocessableError) as e:
+        await _open(r.org, r.user, r.hooks, succeeds=r.sid)
+    assert e.value.code is MessageCode.SESSION_SUCCESSION_INVALID
+
+
 async def test_no_reset_without_a_handoff(_embedder: None) -> None:
     """Mutation: ``handoff_written`` answers True without reading anything."""
     r = await _ready()
