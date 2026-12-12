@@ -20595,11 +20595,15 @@ export interface components {
         TimePauseIn: {
             /** Task Id */
             task_id?: string | null;
+            /** Worker Id */
+            worker_id?: string | null;
         };
         /** TimeResumeIn */
         TimeResumeIn: {
             /** Task Id */
             task_id?: string | null;
+            /** Worker Id */
+            worker_id?: string | null;
         };
         /**
          * TimeSource
