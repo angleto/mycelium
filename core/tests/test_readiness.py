@@ -44,6 +44,7 @@ from mycelium_core.embedder import set_embedder_override
 from mycelium_core.errors import DomainError, NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.dependency import DependencyType, TaskDependency
+from mycelium_core.models.project_profile import ProjectProfile
 from mycelium_core.models.task import Task
 from mycelium_core.models.workflow import WorkflowState, WorkflowTransition
 from mycelium_core.services import agent_workers as workers_svc
@@ -53,7 +54,9 @@ from mycelium_core.services import readiness
 from mycelium_core.services import task_leases as leases_svc
 from mycelium_core.services import tasks as tasks_svc
 from mycelium_core.services import time_tracking as time_svc
+from mycelium_core.services import workflow as wf_svc
 from mycelium_core.services.auth import signup
+from mycelium_core.services.taxonomy import create_project
 
 
 @pytest.fixture(autouse=True)
@@ -147,6 +150,54 @@ async def _track(s: AsyncSession, org: uuid.UUID, user: uuid.UUID, task_id: uuid
         started_at=dt.datetime(2026, 1, 12, 9, 0, tzinfo=dt.UTC),
         duration_seconds=600,
     )
+
+
+async def _born_finished(s: AsyncSession, org: uuid.UUID, user: uuid.UUID) -> uuid.UUID:
+    """A project whose workflow's initial state is also its terminal one:
+    ``noted`` (initial, terminal), and ``doing`` to and from it.
+    ``create_workflow`` accepts it, since there is one initial state and
+    every state reaches a terminal one. A task created in the project is
+    finished (``tm p``) and in its initial state (``iq p``) at once, the one
+    case where Ready.sym's SS conjunct ``~tm p`` decides: the default
+    workflow has no such state."""
+    wid = (
+        await wf_svc.create_workflow(
+            s,
+            org_id=org,
+            actor_id=user,
+            name=f"born-finished-{uuid.uuid4().hex[:8]}",
+            states=[
+                wf_svc.StateSpec(name="noted", ord=0, is_initial=True, is_terminal=True),
+                wf_svc.StateSpec(name="doing", ord=1),
+            ],
+            transitions=[("noted", "doing"), ("doing", "noted")],
+        )
+    ).id
+    project = await create_project(s, org_id=org, actor_id=user, name=uuid.uuid4().hex[:8])
+    version = (
+        await s.execute(select(ProjectProfile.version).where(ProjectProfile.tag_id == project.id))
+    ).scalar_one()
+    await wf_svc.set_project_workflow(
+        s,
+        org_id=org,
+        actor_id=user,
+        project_tag_id=project.id,
+        workflow_id=wid,
+        expected_version=version,
+    )
+    return project.id
+
+
+async def _flags(s: AsyncSession, task_id: uuid.UUID) -> tuple[bool, bool, bool]:
+    """``(iq, tm, st)`` of the task, read from its row and its state's."""
+    row = (
+        await s.execute(
+            select(WorkflowState.is_initial, WorkflowState.is_terminal, Task.actual_start)
+            .join(Task, Task.state_id == WorkflowState.id)
+            .where(Task.id == task_id)
+        )
+    ).one()
+    return row[0], row[1], row[2] is not None
 
 
 async def _blocked(s: AsyncSession, org: uuid.UUID, task_id: uuid.UUID) -> bool:
@@ -282,7 +333,10 @@ async def test_progress_of_a_predecessor_never_holds_a_ready_task_back() -> None
     2026-12-12 with SS ignoring ``actual_start`` (third verification of task
     afe570cd, mutant R3-SS-START): every predecessor here was started by a
     change of state, none by time tracked in its initial state. The tracked
-    case was added and fails under that mutant."""
+    case was added and fails under that mutant. Observed passing on the same
+    day with SS holding back a finished predecessor (fourth verification,
+    R3-SS-TERMINAL): no predecessor was closed into a state that is also
+    initial. The ``_born_finished`` case was added and fails under it."""
     org, user = await _workspace()
     async with tenant_session(str(org), str(user), **_PERSON) as s:
         pred, succ = await _pair(s, org, user, DependencyType.SS)
@@ -310,6 +364,32 @@ async def test_progress_of_a_predecessor_never_holds_a_ready_task_back() -> None
         assert not await _blocked(s, org, succ), "tracked, then closed"
         await _soft_delete(s, org, user, pred)
         assert not await _blocked(s, org, succ), "tracked, closed, then deleted"
+
+        # Closed into a state that is also its workflow's initial one
+        # (``_born_finished``): out of ``noted`` into ``doing`` it is
+        # started (``iq p`` false) and its successor ready; closing it back
+        # into ``noted`` makes ``iq p`` and ``tm p`` true with no
+        # ``actual_start``, and only ``~tm p`` keeps it ready.
+        project = await _born_finished(s, org, user)
+        pred = (
+            await tasks_svc.create_task(
+                s, org_id=org, actor_id=user, title="before", tag_ids=[project]
+            )
+        ).id
+        succ = (await tasks_svc.create_task(s, org_id=org, actor_id=user, title="after")).id
+        await dep_svc.add_dependency(
+            s,
+            org_id=org,
+            actor_id=user,
+            predecessor_id=pred,
+            successor_id=succ,
+            type=DependencyType.SS,
+        )
+        await _move(s, org, user, pred, await _state(s, pred, initial=False, terminal=False))
+        assert not await _blocked(s, org, succ), "started, out of the initial state"
+        await _move(s, org, user, pred, await _state(s, pred, initial=True, terminal=True))
+        assert await _flags(s, pred) == (True, True, False), "closed into the initial state"
+        assert not await _blocked(s, org, succ), "started, then closed into the initial state"
 
         pred, succ = await _pair(s, org, user, DependencyType.FS)
         await _move(s, org, user, pred, await _state(s, pred, initial=False, terminal=False))
@@ -384,13 +464,19 @@ async def _graph(
     states, deleted ones included, and some started by time tracked on them
     while still in their initial state; a ring of three open tasks whose
     closing edge must be refused; an open task whose only predecessor, by
-    FS, is finished; one whose only predecessor, by FS, is deleted; and one
+    FS, is finished; one whose only predecessor, by FS, is deleted; one
     whose only predecessor, by SS, was started by time tracking in its
-    initial state. Random pairs alone rarely close a cycle whose every task
-    lacks a free predecessor elsewhere, and rarely leave an open successor
-    whose every FS predecessor is finished, or deleted before it finished,
-    or whose SS predecessor is started without having moved: the fixed
-    parts make sure the checks below meet all four."""
+    initial state; one whose only predecessor, by SS, sits in a state both
+    initial and terminal (``_born_finished``); and two open tasks whose only
+    predecessor, open, is by FF for one and by SF for the other. Random
+    pairs alone rarely close a cycle whose every task lacks a free
+    predecessor elsewhere, and rarely leave an open successor whose every FS
+    predecessor is finished, or deleted before it finished, or whose SS
+    predecessor is started without having moved, or whose every predecessor
+    is FF or SF and open; and the default workflow never has a state both
+    initial and terminal: the fixed parts make sure the checks below meet
+    every one of these cases, on every seed and whatever types the caller
+    draws the random edges from."""
     ids = [
         (await tasks_svc.create_task(s, org_id=org, actor_id=user, title=f"t{i}")).id
         for i in range(8)
@@ -442,6 +528,39 @@ async def _graph(
     await _soft_delete(s, org, user, gone)
     tracked, _after_tracked = await _pair(s, org, user, DependencyType.SS)
     await _track(s, org, user, tracked)
+    # Born finished: an SS predecessor in a state both initial and terminal,
+    # not started. Only ``~tm p`` keeps it from holding its open successor
+    # back. Observed passing on 2026-12-12, every seed, with that conjunct
+    # removed from ``holds_back`` (fourth verification, R3-SS-TERMINAL):
+    # the graph had no such state.
+    born = (
+        await tasks_svc.create_task(
+            s,
+            org_id=org,
+            actor_id=user,
+            title="born finished",
+            tag_ids=[await _born_finished(s, org, user)],
+        )
+    ).id
+    assert await _flags(s, born) == (True, True, False), "initial, finished, not started"
+    after_born = (
+        await tasks_svc.create_task(s, org_id=org, actor_id=user, title="after born finished")
+    ).id
+    await dep_svc.add_dependency(
+        s,
+        org_id=org,
+        actor_id=user,
+        predecessor_id=born,
+        successor_id=after_born,
+        type=DependencyType.SS,
+    )
+    # An FF pair and an SF pair, both tasks open: neither holds anything
+    # back. Observed on 2026-12-12 over seeds 1..10, with FF holding back
+    # like FS (R3-FF-HOLDS), the random edges alone failed NO_DEADLOCK on 4
+    # seeds of 10 and PROGRESS, whose random edges are FS and SS only, on
+    # none; with SF holding back like FS, NO_DEADLOCK on 7 of 10.
+    await _pair(s, org, user, DependencyType.FF)
+    await _pair(s, org, user, DependencyType.SF)
 
 
 class _Rows:
@@ -529,7 +648,14 @@ async def test_every_open_task_waits_on_an_open_task_nothing_holds_back(seed: in
     without leaving its initial state. The edges the code holds back must
     now be those Ready.sym's rule gives from the rows (``_Rows``), and the
     graph carries predecessors started by time tracking in their initial
-    state; with that break the test fails for every seed."""
+    state; with that break the test fails for every seed.
+
+    Observed passing on 2026-12-12, every seed, with SS holding back a
+    finished predecessor (fourth verification, R3-SS-TERMINAL), and with FF
+    holding back like FS (R3-FF-HOLDS): the graph had no state both initial
+    and terminal, and no FF edge at all. With the fixed born-finished SS
+    predecessor and the fixed FF and SF pairs of ``_graph``, the test fails
+    for every seed under each."""
     rng = random.Random(seed)  # noqa: S311 -- a seeded sequence of operations, not a secret
     org, user = await _workspace()
     async with tenant_session(str(org), str(user), **_PERSON) as s:
@@ -588,7 +714,15 @@ async def test_some_open_task_can_always_start_whatever_the_dependencies(seed: i
     R3-SS-START): the graph never held a predecessor started without
     leaving its initial state, the one case where ``~st p`` decides. The
     graph now carries one fixed and some random ones, started by time
-    tracking; with that break the test fails for every seed."""
+    tracking; with that break the test fails for every seed.
+
+    Observed passing on 2026-12-12, every seed, with SS holding back a
+    finished predecessor (fourth verification, R3-SS-TERMINAL), and failing
+    with FF holding back like FS (R3-FF-HOLDS) on seeds 2, 4, 9 and 10 of
+    1..10 only, with SF holding back like FS on 7 of 10: the conjuncts were
+    met only when a random edge happened to land on them. With the fixed
+    born-finished SS predecessor and the fixed FF and SF pairs of
+    ``_graph``, the test fails for every seed under each."""
     rng = random.Random(seed)  # noqa: S311 -- a seeded sequence of operations, not a secret
     org, user = await _workspace()
     async with tenant_session(str(org), str(user), **_PERSON) as s:
