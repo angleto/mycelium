@@ -1,0 +1,122 @@
+"""What the boundary rule reads and writes (docs/adr/0118).
+
+``session_reset_projects`` is a person's standing authorization: in this
+project, sessions they open may be restarted by the rule. Only a person
+writes it (``services.session_resets``); the CLI's token, which every process
+of the user can read, never does, because it is what lets a rule end that
+person's sessions and free what they held.
+
+``agent_session_boundaries`` is one successful boundary of one session: the
+task whose work note must carry the handoff, whether the session held it
+(and so whether its successor takes it back), when the boundary opened, and
+how it ended. A reset is queued only for an open boundary whose handoff the
+server found, and a boundary lapses when a turn of the session begins after
+it. Rows go with their session.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import enum
+import uuid
+
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    String,
+    UniqueConstraint,
+    text,
+)
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
+from sqlalchemy.orm import Mapped, mapped_column
+
+from mycelium_core.models.base import Base, OrgScopedMixin, UUIDPKMixin
+
+#: The longest project name the sessions table keeps (``agent_sessions.project``).
+MAX_PROJECT_CHARS = 128
+
+
+class SessionResetProject(UUIDPKMixin, OrgScopedMixin, Base):
+    __tablename__ = "session_reset_projects"
+    __table_args__ = (
+        UniqueConstraint("org_id", "user_id", "project", name="uq_session_reset_projects"),
+        CheckConstraint(
+            f"char_length(project) BETWEEN 1 AND {MAX_PROJECT_CHARS}",
+            name="ck_session_reset_projects_project",
+        ),
+    )
+
+    #: The person who authorized it, and whose sessions it covers: the rule
+    #: acts only on sessions this person opened.
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    #: The name the hooks send for a session's project (docs/adr/0078 section
+    #: 1): a directory's name, never a path.
+    project: Mapped[str] = mapped_column(String(MAX_PROJECT_CHARS), nullable=False)
+    authorized_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("now()"), nullable=False
+    )
+
+
+class BoundaryCause(enum.StrEnum):
+    #: ``HEAD``'s reflog moved during the turn (said by the hook).
+    HEAD_MOVED = "head_moved"
+    #: A worker of the session moved a task into a state that checks work or
+    #: ends it during the turn (read by the server).
+    TASK_DELIVERED = "task_delivered"
+
+
+class BoundaryEnd(enum.StrEnum):
+    #: The handoff was found and the reset queued (``message_id``).
+    QUEUED = "queued"
+    #: The hook reported a failure in the turn.
+    FAILED = "failed"
+    #: A turn of the session began after the boundary: the person, or the
+    #: session, went on.
+    LAPSED = "lapsed"
+
+
+class AgentSessionBoundary(UUIDPKMixin, OrgScopedMixin, Base):
+    __tablename__ = "agent_session_boundaries"
+    __table_args__ = (
+        CheckConstraint(
+            "cause IN ('head_moved', 'task_delivered')", name="ck_agent_session_boundaries_cause"
+        ),
+        CheckConstraint(
+            "ended IS NULL OR ended IN ('queued', 'failed', 'lapsed')",
+            name="ck_agent_session_boundaries_ended",
+        ),
+        CheckConstraint(
+            "(ended IS NULL) = (ended_at IS NULL)", name="ck_agent_session_boundaries_ended_at"
+        ),
+        CheckConstraint(
+            # Only a queued boundary names a message; the message itself is
+            # purged 30 days after its session closes (docs/adr/0079 section 7).
+            "message_id IS NULL OR ended = 'queued'",
+            name="ck_agent_session_boundaries_message",
+        ),
+    )
+
+    session_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("agent_sessions.id", ondelete="CASCADE"), nullable=False
+    )
+    #: The task whose work note carries the handoff.
+    task_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False
+    )
+    #: A worker of the session held the task when the boundary opened: the
+    #: fresh session takes it back. False for a task the turn delivered,
+    #: which moving into a checking station already gave back.
+    held: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    cause: Mapped[str] = mapped_column(String(16), nullable=False)
+    begun_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    ended: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    ended_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    message_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("agent_session_messages.id", ondelete="SET NULL"),
+        nullable=True,
+    )

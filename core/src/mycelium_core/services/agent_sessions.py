@@ -48,6 +48,7 @@ from mycelium_core.models.agent_session import (
     AgentSession,
     Attention,
     BlockedOn,
+    ResetArm,
     SessionAgent,
     SessionCloseReason,
     hash_join_key,
@@ -160,6 +161,8 @@ async def open_session(
     title: str | None = None,
     join_key: str | None = None,
     accepts_messages: bool = False,
+    new_arm: ResetArm | None = None,
+    succeeds_session_id: uuid.UUID | None = None,
 ) -> tuple[AgentSession, str]:
     """Open the session the host calls ``host_ref``, or find the one this
     credential already opened under it, and return it with its join key.
@@ -178,7 +181,12 @@ async def open_session(
 
     ``accepts_messages`` is what the host says now, on every opening: a
     machine that stopped running relays stops offering a composer at its
-    next session start."""
+    next session start.
+
+    ``new_arm`` and ``succeeds_session_id`` are written only when the row is
+    created (docs/adr/0118): the arm of the restart experiment is assigned
+    once, and a reopening keeps it. ``session_resets.open_session`` decides
+    both; nothing else passes them."""
     await require_role(session, org_id, actor_id, Role.member)
     token_id, identity_id = await _caller_binding(session, org_id=org_id, actor_id=actor_id)
     ref = _clip(host_ref, 128)
@@ -206,6 +214,8 @@ async def open_session(
             agent=agent.value,
             host_ref=ref,
             opened_at=at,
+            reset_arm=new_arm.value if new_arm else None,
+            succeeds_session_id=succeeds_session_id,
         )
         session.add(row)
     elif row.org_id != org_id:
@@ -780,6 +790,7 @@ async def close_on_request(
     org_id: uuid.UUID,
     session_id: uuid.UUID,
     person_id: uuid.UUID,
+    asked_by: Literal["person", "rule"] = "person",
 ) -> list[uuid.UUID]:
     """Close a session a person asked to close, once its relay says the
     host's process has ended, and free what its agents held. Returns the
@@ -791,7 +802,11 @@ async def close_on_request(
     this path adds to a session that ends on its own, whose workers are left
     to their own close and deadlines: here a person said the work is over,
     and the process is known to be gone, so nothing is still writing under
-    those leases (docs/adr/0079, amendment of 2026-12-08)."""
+    those leases (docs/adr/0079, amendment of 2026-12-08).
+
+    ``asked_by`` is ``rule`` for a reset (docs/adr/0118): the boundary rule
+    asked, on the standing authorization of ``person_id``, who opened the
+    session; the close is the same, and the log says which it was."""
     row = (
         await session.execute(
             select(AgentSession)
@@ -828,7 +843,7 @@ async def close_on_request(
             entity="agent_session",
             entity_id=row.id,
             action="close",
-            diff={"reason": SessionCloseReason.ENDED.value, "asked_by": "person"},
+            diff={"reason": SessionCloseReason.ENDED.value, "asked_by": asked_by},
         )
     return await workers_svc.close_for_person(
         session, org_id=org_id, person_id=person_id, worker_ids=worker_ids

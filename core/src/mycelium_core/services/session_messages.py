@@ -43,6 +43,7 @@ from mycelium_core.models.user import User
 from mycelium_core.services import agent_sessions as sessions_svc
 from mycelium_core.services import audit
 from mycelium_core.services import caller as caller_svc
+from mycelium_core.services import session_resets as resets_svc
 from mycelium_core.services.rbac import require_role
 
 #: A message claimed this long ago with no outcome is shown as uncertain:
@@ -303,27 +304,43 @@ async def claim(
     ``kinds`` is what the relay can carry out. A relay released before
     closes existed says nothing and is given text only: it would write a
     close's empty body into the session and report it delivered, and the
-    server would close a session whose process is still running."""
+    server would close a session whose process is still running.
+
+    A reset (docs/adr/0118) is handed out only while it still holds: the
+    project still authorized, no turn begun since it was queued. One that no
+    longer holds is settled as ``not_delivered`` with the reason, and the
+    next message is taken instead."""
     await sessions_svc.own_open(session, org_id=org_id, actor_id=actor_id, session_id=session_id)
-    msg = (
-        await session.execute(
-            select(AgentSessionMessage)
-            .where(
-                AgentSessionMessage.session_id == session_id,
-                AgentSessionMessage.state == MessageState.QUEUED.value,
-                AgentSessionMessage.kind.in_(sorted(k.value for k in kinds)),
+    while True:
+        msg = (
+            await session.execute(
+                select(AgentSessionMessage)
+                .where(
+                    AgentSessionMessage.session_id == session_id,
+                    AgentSessionMessage.state == MessageState.QUEUED.value,
+                    AgentSessionMessage.kind.in_(sorted(k.value for k in kinds)),
+                )
+                .order_by(AgentSessionMessage.created_at.asc())
+                .limit(1)
             )
-            .order_by(AgentSessionMessage.created_at.asc())
-            .limit(1)
+        ).scalar_one_or_none()
+        if msg is None:
+            return None
+        stale = (
+            await resets_svc.claimable(session, msg)
+            if msg.kind == MessageKind.RESET.value
+            else None
         )
-    ).scalar_one_or_none()
-    if msg is None:
-        return None
+        msg.state_since = _now()
+        if stale is None:
+            break
+        msg.state = MessageState.NOT_DELIVERED.value
+        msg.failure = stale
+        await session.flush()
     msg.state = MessageState.CLAIMED.value
-    msg.state_since = _now()
     await session.flush()
-    if msg.kind == MessageKind.CLOSE.value:
-        return Claimed(id=msg.id, kind=MessageKind.CLOSE, text="")
+    if msg.kind in (MessageKind.CLOSE.value, MessageKind.RESET.value):
+        return Claimed(id=msg.id, kind=MessageKind(msg.kind), text="")
     author = (
         await session.execute(
             select(func.coalesce(User.display_name, User.email)).where(
@@ -379,9 +396,16 @@ async def record_outcome(
         msg.failure = None if delivered else (failure or "").strip()[:300] or None
         msg.state_since = at
         await session.flush()
-        if delivered and msg.kind == MessageKind.CLOSE.value:
+        if delivered and msg.kind in (MessageKind.CLOSE.value, MessageKind.RESET.value):
+            # A reset is closed exactly as a person's close is: the process is
+            # known to be gone, and what its agents held is freed for the
+            # fresh session to take back (docs/adr/0118 section 5).
             await sessions_svc.close_on_request(
-                session, org_id=org_id, session_id=msg.session_id, person_id=msg.author_user_id
+                session,
+                org_id=org_id,
+                session_id=msg.session_id,
+                person_id=msg.author_user_id,
+                asked_by="rule" if msg.kind == MessageKind.RESET.value else "person",
             )
         elif delivered and await _is_open(session, msg.session_id):
             # Only on an open session: a closed one keeps no turn. The host's
@@ -415,6 +439,7 @@ async def purge_closed(session: AsyncSession, *, now: dt.datetime | None = None)
     """Delete the messages of sessions closed more than
     :data:`RETAIN_AFTER_CLOSE` ago. Run by the sweep, per workspace."""
     cutoff = (now or _now()) - RETAIN_AFTER_CLOSE
+    await resets_svc.purge_closed(session, before=cutoff)
     old_sessions = select(AgentSession.id).where(AgentSession.closed_at < cutoff)
     deleted = await session.execute(
         delete(AgentSessionMessage)

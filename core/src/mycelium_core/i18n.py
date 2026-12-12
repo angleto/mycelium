@@ -338,6 +338,8 @@ class MessageCode(enum.StrEnum):
     SESSION_MESSAGE_BODY = "session.message_body"
     SESSION_MESSAGES_NOT_ACCEPTED = "session.messages_not_accepted"
     SESSION_MESSAGE_NOT_FOUND = "session.message_not_found"
+    SESSION_RESET_PROJECT = "session.reset_project"
+    SESSION_SUCCESSION_INVALID = "session.succession_invalid"
     RECURRENCE_WITH_DEPS = "recurrence.with_dependencies"
     WORKSPACE_NOT_OWNER = "workspace.not_owner"
     WORKSPACE_SOLE = "workspace.sole"
@@ -1245,6 +1247,14 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         ),
         MessageCode.SESSION_MESSAGE_NOT_FOUND: (
             "No message with this id for a session this credential opened"
+        ),
+        MessageCode.SESSION_RESET_PROJECT: (
+            "A project is named by 1 to {max} characters: the directory name the hooks send"
+        ),
+        MessageCode.SESSION_SUCCESSION_INVALID: (
+            "This session cannot succeed the one it names: that session was not ended by a "
+            "reset of this credential, or another session already succeeds it. Open the "
+            "session without succeeds"
         ),
         MessageCode.WORKER_NEEDS_CREDENTIAL: (
             "A worker is bound to the credential that opens it, and this session has none "

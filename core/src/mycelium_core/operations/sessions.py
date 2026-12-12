@@ -20,6 +20,7 @@ from mycelium_core.models.agent_session import (
     AgentSession,
     Attention,
     BlockedOn,
+    ResetArm,
     SessionAgent,
     SessionCloseReason,
 )
@@ -33,6 +34,7 @@ from mycelium_core.operations import Kind, OpCtx, operation
 from mycelium_core.services import agent_sessions as svc
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import session_messages as messages_svc
+from mycelium_core.services import session_resets as resets_svc
 from mycelium_core.services.agent_sessions import Group
 from mycelium_core.services.session_messages import Status
 
@@ -58,6 +60,12 @@ class SessionOut(BaseModel):
     last_seen_at: dt.datetime
     closed_at: dt.datetime | None
     closed_reason: SessionCloseReason | None
+    reset_arm: ResetArm | None = Field(
+        default=None,
+        description="The arm of the restart experiment (docs/adr/0118): A, sessions go on as "
+        "now; B, the boundary rule restarts the session at a successful boundary. Null: not in "
+        "the experiment.",
+    )
 
 
 def _out(s: AgentSession) -> SessionOut:
@@ -74,6 +82,7 @@ def _out(s: AgentSession) -> SessionOut:
         last_seen_at=s.last_seen_at,
         closed_at=s.closed_at,
         closed_reason=SessionCloseReason(s.closed_reason) if s.closed_reason else None,
+        reset_arm=ResetArm(s.reset_arm) if s.reset_arm else None,
     )
 
 
@@ -108,6 +117,21 @@ class SessionOpenIn(BaseModel):
         description="A relay on this machine delivers the messages a person sends to the "
         "session. Said on every opening.",
     )
+    succeeds: uuid.UUID | None = Field(
+        default=None,
+        description="The session a reset ended to start this one in its window (docs/adr/0118). "
+        "Accepted only for a session this credential opened, closed by a delivered reset, with "
+        "no successor yet; refused otherwise.",
+    )
+
+
+class SessionResumeOut(BaseModel):
+    previous_session_id: uuid.UUID
+    task_id: uuid.UUID = Field(description="The task whose work note holds the handoff.")
+    retake: bool = Field(
+        description="The ended session held the task: take it back with task_lease_acquire."
+    )
+    note_id: uuid.UUID | None = Field(description="The task's work note, when it exists.")
 
 
 class SessionOpenedOut(BaseModel):
@@ -115,6 +139,10 @@ class SessionOpenedOut(BaseModel):
     join_key: str = Field(
         description="Shown once. Give it to the agent inside the session, which passes it to "
         "worker_open so its worker joins this session."
+    )
+    resume: SessionResumeOut | None = Field(
+        default=None,
+        description="With succeeds: what the fresh session takes back from the one it succeeds.",
     )
 
 
@@ -133,7 +161,7 @@ async def open_(ctx: OpCtx, p: SessionOpenIn) -> SessionOpenedOut:
     this credential opened under it (reopening it if it was closed), and
     return it with its join key: the one presented, if it matches, else a
     new one. Its attention starts as your_turn."""
-    row, key = await svc.open_session(
+    row, key, resume = await resets_svc.open_session(
         ctx.session,
         org_id=ctx.org_id,
         actor_id=ctx.actor_id,
@@ -144,8 +172,20 @@ async def open_(ctx: OpCtx, p: SessionOpenIn) -> SessionOpenedOut:
         title=p.title,
         join_key=p.join_key,
         accepts_messages=p.accepts_messages,
+        succeeds=p.succeeds,
     )
-    return SessionOpenedOut(session=_out(row), join_key=key)
+    return SessionOpenedOut(
+        session=_out(row),
+        join_key=key,
+        resume=None
+        if resume is None
+        else SessionResumeOut(
+            previous_session_id=resume.previous_session_id,
+            task_id=resume.task_id,
+            retake=resume.retake,
+            note_id=resume.note_id,
+        ),
+    )
 
 
 class SessionReportIn(BaseModel):
@@ -693,3 +733,144 @@ async def mark_seen(ctx: OpCtx, p: SessionSeenIn) -> SessionSeenOut:
         ctx.session, org_id=ctx.org_id, actor_id=ctx.actor_id, session_id=p.session_id
     )
     return SessionSeenOut(session_id=p.session_id, seen_at=at)
+
+
+# ---------------------------------------------------------------------------
+# The boundary rule (docs/adr/0118)
+# ---------------------------------------------------------------------------
+
+_RESET_PERSON_ONLY = (
+    "it lets a rule end the person's sessions and free what their agents held; the CLI's "
+    "token is readable by every process of the user, so a model with a shell could "
+    "otherwise authorize itself"
+)
+
+
+class SessionResetProjectIn(BaseModel):
+    project: str = Field(
+        min_length=1,
+        max_length=128,
+        description="The project's name as the hooks send it: the repository's directory name.",
+    )
+
+
+class SessionResetProjectsOut(BaseModel):
+    projects: list[str] = Field(
+        description="The projects where the boundary rule may restart the sessions you open."
+    )
+
+
+class SessionResetProjectsIn(BaseModel):
+    pass
+
+
+@operation(
+    "sessions.reset_projects",
+    domain=SESSIONS,
+    kind=Kind.READ,
+    access="tasks:read",
+    params=SessionResetProjectsIn,
+    result=SessionResetProjectsOut,
+    only="rest",
+    why=_RESET_PERSON_ONLY,
+)
+async def reset_projects(ctx: OpCtx, p: SessionResetProjectsIn) -> SessionResetProjectsOut:
+    """The projects where you let the boundary rule restart your sessions."""
+    return SessionResetProjectsOut(
+        projects=await resets_svc.projects(ctx.session, org_id=ctx.org_id, actor_id=ctx.actor_id)
+    )
+
+
+@operation(
+    "sessions.reset_authorize",
+    domain=SESSIONS,
+    kind=Kind.WRITE,
+    access="tasks:write",
+    params=SessionResetProjectIn,
+    result=SessionResetProjectsOut,
+    only="rest",
+    why=_RESET_PERSON_ONLY,
+)
+async def reset_authorize(ctx: OpCtx, p: SessionResetProjectIn) -> SessionResetProjectsOut:
+    """Let the boundary rule restart the sessions you open in a project, at a
+    successful boundary and once their handoff is written. Half of them,
+    drawn by the server, are left as they are, for comparison."""
+    return SessionResetProjectsOut(
+        projects=await resets_svc.authorize(
+            ctx.session, org_id=ctx.org_id, actor_id=ctx.actor_id, project=p.project
+        )
+    )
+
+
+@operation(
+    "sessions.reset_revoke",
+    domain=SESSIONS,
+    kind=Kind.WRITE,
+    access="tasks:write",
+    params=SessionResetProjectIn,
+    result=SessionResetProjectsOut,
+    only="rest",
+    why=_RESET_PERSON_ONLY,
+)
+async def reset_revoke(ctx: OpCtx, p: SessionResetProjectIn) -> SessionResetProjectsOut:
+    """Stop the boundary rule in a project. A reset not yet carried out is
+    not carried out."""
+    return SessionResetProjectsOut(
+        projects=await resets_svc.revoke(
+            ctx.session, org_id=ctx.org_id, actor_id=ctx.actor_id, project=p.project
+        )
+    )
+
+
+class SessionResetStepIn(BaseModel):
+    session_id: uuid.UUID
+    head_moved: bool = Field(
+        description="HEAD's reflog in the session's directory moved during the turn."
+    )
+    failed: bool = Field(
+        description="A tool result or an API call failed during the turn, read from its transcript."
+    )
+
+
+class SessionResetStepOut(BaseModel):
+    action: resets_svc.StepAction = Field(
+        description="write_handoff: block the end of the turn and ask for the handoff on the "
+        "task's work note. reset_queued: let the turn end; the relay restarts the session. "
+        "none: let the turn end."
+    )
+    reason: resets_svc.StepReason | None = Field(description="Why nothing was done.")
+    task_id: uuid.UUID | None
+    held: bool = Field(description="The session holds the task: its successor takes it back.")
+    note_id: uuid.UUID | None = Field(description="The task's work note, when it exists.")
+
+
+@operation(
+    "sessions.reset_step",
+    domain=SESSIONS,
+    kind=Kind.WRITE,
+    access="tasks:write",
+    params=SessionResetStepIn,
+    result=SessionResetStepOut,
+    only="rest",
+    why=_HOST_ONLY,
+)
+async def reset_step(ctx: OpCtx, p: SessionResetStepIn) -> SessionResetStepOut:
+    """At the end of a turn of a session in arm B of an authorized project:
+    open a boundary and ask for the handoff, or, once a worker of the session
+    has written it on the task's work note, queue the reset in the session's
+    inbox. Only the credential that opened the session may ask."""
+    step = await resets_svc.step(
+        ctx.session,
+        org_id=ctx.org_id,
+        actor_id=ctx.actor_id,
+        session_id=p.session_id,
+        head_moved=p.head_moved,
+        failed=p.failed,
+    )
+    return SessionResetStepOut(
+        action=step.action,
+        reason=step.reason,
+        task_id=step.task_id,
+        held=step.held,
+        note_id=step.note_id,
+    )

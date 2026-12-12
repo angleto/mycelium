@@ -82,6 +82,16 @@ class SessionCloseReason(enum.StrEnum):
     IDLE = "idle"
 
 
+class ResetArm(enum.StrEnum):
+    """The arm of the restart experiment a session was assigned to
+    (docs/adr/0118 section 2). A session outside it has none."""
+
+    #: Sessions go on as they do without the rule.
+    AS_NOW = "A"
+    #: The rule restarts the session at a successful boundary.
+    RESTART = "B"
+
+
 class AgentSession(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base):
     __tablename__ = "agent_sessions"
     __table_args__ = (
@@ -105,6 +115,9 @@ class AgentSession(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Ba
         CheckConstraint(
             "closed_reason IS NULL OR closed_reason IN ('ended', 'gone', 'idle')",
             name="ck_agent_sessions_closed_reason_value",
+        ),
+        CheckConstraint(
+            "reset_arm IS NULL OR reset_arm IN ('A', 'B')", name="ck_agent_sessions_reset_arm"
         ),
     )
 
@@ -143,6 +156,17 @@ class AgentSession(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Ba
     # offers a composer only where this is true.
     accepts_messages: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=text("false")
+    )
+
+    # The arm of the restart experiment, assigned once by the server when it
+    # first opens a session in a project its opener authorized, and kept by
+    # every reopening (docs/adr/0118 section 2). NULL: not in the experiment.
+    reset_arm: Mapped[str | None] = mapped_column(String(1), nullable=True)
+    # The session a reset ended to start this one in its window. At most one
+    # successor per session (a partial unique index), so a reset cannot be
+    # claimed twice by two fresh sessions.
+    succeeds_session_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("agent_sessions.id", ondelete="SET NULL"), nullable=True
     )
 
     opened_at: Mapped[dt.datetime] = mapped_column(
