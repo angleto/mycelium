@@ -29,6 +29,7 @@ class MessageCode(enum.StrEnum):
     AUTH_STDIO_AGENT_TOKEN_INVALID = "auth.stdio_agent_token_invalid"  # noqa: S105 (message code, not a secret)
     AUTH_STDIO_URL = "auth.stdio_url"
     AUTH_STDIO_DATABASE_CREDENTIAL = "auth.stdio_database_credential"
+    AUTH_STDIO_DATABASE_ENV_FILE = "auth.stdio_database_env_file"
     AUTH_STDIO_UNREACHABLE = "auth.stdio_unreachable"
     AUTH_WORKSPACE_REQUIRED = "auth.workspace_required"
     AUTH_EMAIL_ALREADY_REGISTERED = "auth.email_already_registered"
@@ -477,6 +478,12 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "The stdio MCP server is a client of a Mycelium server: set "
             "MYCELIUM_MCP_URL to that server's MCP registry address, as the web "
             "app's snippet does (Connectors, MCP)"
+        ),
+        MessageCode.AUTH_STDIO_DATABASE_ENV_FILE: (
+            "The stdio MCP server was started in a directory whose .env holds a database "
+            "credential ({names} in {path}), which the model this server serves can read: "
+            "start it from a directory without one. It reaches Mycelium through the "
+            "server, with the agent token alone"
         ),
         MessageCode.AUTH_STDIO_DATABASE_CREDENTIAL: (
             "The stdio MCP server runs in the process a model's client starts, and "
