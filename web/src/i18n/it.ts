@@ -57,7 +57,6 @@ export const it: Catalog = {
       revoke: 'Togli',
       revokeLabel: 'Togli {{project}} dall\'esperimento di riavvio',
       loadError: 'Non è stato possibile leggere i progetti dell\'esperimento di riavvio.',
-      message: 'Riavvio a un confine',
     },
     close: {
       button: 'Chiudi sessione',

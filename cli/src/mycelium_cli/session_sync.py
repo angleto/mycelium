@@ -61,10 +61,12 @@ def open_session(
     title: str | None = None,
     accepts_messages: bool | None = None,
     succeeds: str | None = None,
+    succeeds_prompt: str | None = None,
 ) -> tuple[dict[str, Any], str, dict[str, Any] | None]:
     """Open the session, or reopen it under the same host id. Returns the
-    session, its join key, and, with ``succeeds``, what it takes back from
-    the session a reset ended (docs/adr/0119).
+    session, its join key, and, with ``succeeds`` and ``succeeds_prompt``,
+    what it takes back from the session a reset ended at the end of that
+    turn (docs/adr/0119).
 
     ``accepts_messages`` is decided by ``SessionStart``, the one hook that
     starts a relay; None, from a reopening in any other hook, repeats what
@@ -84,6 +86,7 @@ def open_session(
     }
     if succeeds:
         body["succeeds"] = succeeds
+        body["succeeds_prompt"] = succeeds_prompt
     with client(timeout=HOOK_TIMEOUT_S) as c:
         out = get_json(c.post("/sessions/open", json=body))
     session, key = out["session"], str(out["join_key"])
@@ -208,15 +211,23 @@ def reconcile(*, force: bool = False, live: Iterable[agent_host.LiveSession] | N
     return True
 
 
-def reset_step(session_id: str, *, head_moved: bool, failed: bool) -> dict[str, Any]:
-    """Ask the server what the end of this turn means for the boundary rule
-    (docs/adr/0119): ``write_handoff``, ``reset_queued`` or ``none``."""
+def reset_decision(
+    session_id: str, *, prompt_id: str, head_moved: bool, failed: bool
+) -> dict[str, Any]:
+    """Ask the server what the end of the turn ``prompt_id`` means for the
+    boundary rule (docs/adr/0119): ``write_handoff``, ``reset`` or
+    ``none``, decided before the turn ends."""
     with client(timeout=HOOK_TIMEOUT_S) as c:
         return dict(
             get_json(
                 c.post(
-                    "/sessions/reset-step",
-                    json={"session_id": session_id, "head_moved": head_moved, "failed": failed},
+                    "/sessions/reset-decision",
+                    json={
+                        "session_id": session_id,
+                        "prompt_id": prompt_id,
+                        "head_moved": head_moved,
+                        "failed": failed,
+                    },
                 )
             )
         )

@@ -120,8 +120,15 @@ class SessionOpenIn(BaseModel):
     succeeds: uuid.UUID | None = Field(
         default=None,
         description="The session a reset ended to start this one in its window (docs/adr/0119). "
-        "Accepted only for a session this credential opened, closed by a delivered reset, with "
-        "no successor yet; refused otherwise.",
+        "Accepted only for a session this credential opened, whose last reset was decided at the "
+        "end of the turn succeeds_prompt, that began no turn since, whose project is still "
+        "authorized, with no successor yet; refused otherwise.",
+    )
+    succeeds_prompt: str | None = Field(
+        default=None,
+        max_length=64,
+        description="With succeeds: the turn (Claude Code's prompt_id) at whose end the reset "
+        "was decided, as the launcher's order named it.",
     )
 
 
@@ -173,6 +180,7 @@ async def open_(ctx: OpCtx, p: SessionOpenIn) -> SessionOpenedOut:
         join_key=p.join_key,
         accepts_messages=p.accepts_messages,
         succeeds=p.succeeds,
+        succeeds_prompt=p.succeeds_prompt,
     )
     return SessionOpenedOut(
         session=_out(row),
@@ -820,8 +828,8 @@ async def reset_authorize(ctx: OpCtx, p: SessionResetProjectIn) -> SessionResetP
     why=_RESET_PERSON_ONLY,
 )
 async def reset_revoke(ctx: OpCtx, p: SessionResetProjectIn) -> SessionResetProjectsOut:
-    """Stop the boundary rule in a project. A reset not yet carried out is
-    not carried out."""
+    """Stop the boundary rule in a project. A reset decided and not yet
+    carried out accepts no successor."""
     return SessionResetProjectsOut(
         projects=await resets_svc.revoke(
             ctx.session, org_id=ctx.org_id, actor_id=ctx.actor_id, project=p.project
@@ -829,8 +837,13 @@ async def reset_revoke(ctx: OpCtx, p: SessionResetProjectIn) -> SessionResetProj
     )
 
 
-class SessionResetStepIn(BaseModel):
+class SessionResetDecisionIn(BaseModel):
     session_id: uuid.UUID
+    prompt_id: str = Field(
+        min_length=1,
+        max_length=64,
+        description="The turn that is ending: Claude Code's prompt_id of its Stop.",
+    )
     head_moved: bool = Field(
         description="HEAD's reflog in the session's directory moved during the turn."
     )
@@ -839,45 +852,47 @@ class SessionResetStepIn(BaseModel):
     )
 
 
-class SessionResetStepOut(BaseModel):
-    action: resets_svc.StepAction = Field(
+class SessionResetDecisionOut(BaseModel):
+    action: resets_svc.DecisionAction = Field(
         description="write_handoff: block the end of the turn and ask for the handoff on the "
-        "task's work note. reset_queued: let the turn end; the relay restarts the session. "
-        "none: let the turn end."
+        "task's work note. reset: let the turn end, and order the session's launcher to type "
+        "/clear once it has; the reset is recorded against this turn. none: let the turn end."
     )
-    reason: resets_svc.StepReason | None = Field(description="Why nothing was done.")
+    reason: resets_svc.DecisionReason | None = Field(description="Why nothing was done.")
     task_id: uuid.UUID | None
     held: bool = Field(description="The session holds the task: its successor takes it back.")
     note_id: uuid.UUID | None = Field(description="The task's work note, when it exists.")
 
 
 @operation(
-    "sessions.reset_step",
+    "sessions.reset_decision",
     domain=SESSIONS,
     kind=Kind.WRITE,
     access="tasks:write",
-    params=SessionResetStepIn,
-    result=SessionResetStepOut,
+    params=SessionResetDecisionIn,
+    result=SessionResetDecisionOut,
     only="rest",
     why=_HOST_ONLY,
 )
-async def reset_step(ctx: OpCtx, p: SessionResetStepIn) -> SessionResetStepOut:
-    """At the end of a turn of a session in arm B of an authorized project:
-    open a boundary and ask for the handoff, or, once a worker of the session
-    has written it on the task's work note, queue the reset in the session's
-    inbox. Only the credential that opened the session may ask."""
-    step = await resets_svc.step(
+async def reset_decision(ctx: OpCtx, p: SessionResetDecisionIn) -> SessionResetDecisionOut:
+    """At the end of a turn of a session in arm B of an authorized project,
+    decided before the turn ends: open a boundary and ask for the handoff,
+    or, once a worker of the session has written it on the task's work note,
+    reset, recorded against this turn. Only the credential that opened the
+    session may ask."""
+    decision = await resets_svc.decide(
         ctx.session,
         org_id=ctx.org_id,
         actor_id=ctx.actor_id,
         session_id=p.session_id,
+        prompt_id=p.prompt_id,
         head_moved=p.head_moved,
         failed=p.failed,
     )
-    return SessionResetStepOut(
-        action=step.action,
-        reason=step.reason,
-        task_id=step.task_id,
-        held=step.held,
-        note_id=step.note_id,
+    return SessionResetDecisionOut(
+        action=decision.action,
+        reason=decision.reason,
+        task_id=decision.task_id,
+        held=decision.held,
+        note_id=decision.note_id,
     )

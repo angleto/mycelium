@@ -1,15 +1,17 @@
 """The boundary rule on the machine (docs/adr/0119): the synchronous Stop
-hook that asks for the handoff, the relay that has the launcher type
-``/clear``, the successor's start, and the arm in the reset shadow. The
-server side is in core/tests/test_session_resets.py; the launcher itself in
+hook that asks the server what the turn's end means, asks for the handoff,
+and on a reset orders the launcher to type ``/clear``; the successor's
+start, told to the launcher; and the arm in the reset shadow. The server
+side is in core/tests/test_session_resets.py; the launcher itself in
 test_launcher.py.
 
-The server is reached through the CLI's own calls (``sync.reset_step``,
-``sync.open_session``) or an ``httpx.MockTransport``: the network edge. The
-launcher is real, on a pty of the test's own, running the stand-in
-``claude`` of launcher_harness.py, whose ``agents --json`` prints a registry
-the test writes, so the launcher's idle check parses what Claude Code
-prints.
+The server is reached through the CLI's own calls (``sync.reset_decision``,
+``sync.open_session``), stood in at that edge. The launcher is real, on a
+pty of the test's own, running the stand-in ``claude`` of
+launcher_harness.py, whose ``agents --json`` prints a registry the test
+writes, so the launcher's idle check parses what Claude Code prints. A
+hook's exit is played by closing the connection it holds to the launcher
+(its ``_HELD``), which is what the exit does.
 
 Each guard below was observed failing (pytest exit 1) against the mutation
 named beside it as ``Mutation:``, applied alone, on 2026-12-12 on branch
@@ -26,14 +28,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-import httpx
 import pytest
 from cli.tests.launcher_harness import FAKE_CLAUDE, Terminal
 
@@ -43,7 +43,6 @@ from mycelium_cli import (
     reset_shadow,
     session_boundary,
     session_hook,
-    session_relay,
 )
 from mycelium_cli import session_sync as sync
 
@@ -125,15 +124,24 @@ def _stop(transcript: Path, cwd: Path, **extra: Any) -> dict[str, Any]:
 
 
 class _Steps:
-    """``sync.reset_step``, the hook's one call to the server, answering
+    """``sync.reset_decision``, the hook's one call to the server, answering
     what the server would and recording what it was asked."""
 
     def __init__(self, answer: dict[str, Any]) -> None:
         self.answer = answer
         self.asked: list[dict[str, Any]] = []
 
-    def __call__(self, session_id: str, *, head_moved: bool, failed: bool) -> dict[str, Any]:
-        self.asked.append({"session_id": session_id, "head_moved": head_moved, "failed": failed})
+    def __call__(
+        self, session_id: str, *, prompt_id: str, head_moved: bool, failed: bool
+    ) -> dict[str, Any]:
+        self.asked.append(
+            {
+                "session_id": session_id,
+                "prompt_id": prompt_id,
+                "head_moved": head_moved,
+                "failed": failed,
+            }
+        )
         return self.answer
 
 
@@ -141,8 +149,12 @@ class _Steps:
 def steps(monkeypatch: pytest.MonkeyPatch) -> _Steps:
     s = _Steps({"action": "write_handoff", "task_id": TASK, "note_id": NOTE, "held": True})
     monkeypatch.setattr(sync, "logged_in", lambda: True)
-    monkeypatch.setattr(sync, "reset_step", s)
+    monkeypatch.setattr(sync, "reset_decision", s)
     return s
+
+
+def _asked(head_moved: bool, failed: bool = False) -> dict[str, Any]:
+    return {"session_id": SID, "prompt_id": PROMPT_ID, "head_moved": head_moved, "failed": failed}
 
 
 @pytest.fixture
@@ -198,7 +210,7 @@ def test_a_boundary_asks_for_the_handoff_once(
     assert answer is not None and answer["decision"] == "block"
     assert TASK in answer["reason"] and NOTE in answer["reason"]
     assert "worker_id" in answer["reason"]
-    assert steps.asked == [{"session_id": SID, "head_moved": True, "failed": False}]
+    assert steps.asked == [_asked(head_moved=True)]
     # The continuation's own Stop: never blocked again.
     assert session_boundary.handle(_stop(t, project, stop_hook_active=True), launched) is None
 
@@ -280,7 +292,7 @@ def test_the_hook_answers_on_stdout_and_never_fails(
     def boom(*_a: Any, **_k: Any) -> dict[str, Any]:
         raise RuntimeError("server down")
 
-    monkeypatch.setattr(sync, "reset_step", boom)
+    monkeypatch.setattr(sync, "reset_decision", boom)
     out = io.StringIO()
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(_stop(t, project))))
     monkeypatch.setattr("sys.stdout", out)
@@ -309,7 +321,7 @@ def _start(
         monkeypatch.setenv(launcher.ENV, str(launcher_dir))
         if cleared is not None:
             (launcher_dir / launcher.CLEARED).write_text(
-                json.dumps({"session_id": cleared}), encoding="utf-8"
+                json.dumps({"session_id": cleared, "prompt_id": PROMPT_ID}), encoding="utf-8"
             )
     opened: list[dict[str, Any]] = []
 
@@ -337,15 +349,13 @@ def test_the_cleared_conversation_is_told_to_take_the_task_back_and_read_the_han
 ) -> None:
     """Mutation: ``_cleared_for_reset`` answers None; succeeds was not sent."""
     opened, context = _start(monkeypatch, "clear", RESUME, tmp_path)
-    assert opened[0]["succeeds"] == SID
+    assert (opened[0]["succeeds"], opened[0]["succeeds_prompt"]) == (SID, PROMPT_ID)
     assert "join_key='k3y'" in context
     assert f"task_lease_acquire(task_id='{TASK}'" in context
     assert NOTE in context
     assert "held_by_other" in context
     # Taken: a later /clear in the same process succeeds nothing.
     assert not (tmp_path / launcher.CLEARED).exists()
-    told = json.loads((tmp_path / launcher.SUCCESSION).read_text(encoding="utf-8"))
-    assert told == {"previous": SID, "session_id": "new", "host_ref": "h2"}
 
 
 def test_the_shadow_session_start_record_carries_the_arm(
@@ -400,20 +410,10 @@ def test_only_a_clear_the_launcher_typed_succeeds(
     opened, context = _start(monkeypatch, source, RESUME, tmp_path, cleared=cleared)
     assert opened[0].get("succeeds") is None
     assert "task_lease_acquire" not in context
-    assert not (tmp_path / launcher.SUCCESSION).exists()
-
-
-def test_a_succession_the_server_refuses_is_told_to_the_relay(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    opened, _context = _start(monkeypatch, "clear", None, tmp_path)
-    assert opened[0]["succeeds"] == SID
-    told = json.loads((tmp_path / launcher.SUCCESSION).read_text(encoding="utf-8"))
-    assert told["previous"] == SID and "refused" in told
 
 
 # ---------------------------------------------------------------------------
-# The relay has the launcher type /clear
+# The hooks have the launcher type /clear, then the successor's prompt
 # ---------------------------------------------------------------------------
 
 
@@ -433,18 +433,17 @@ def term(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Terminal]:
     # This process plays the session's hooks: it has the session's environment.
     monkeypatch.setenv(launcher.ENV, t.launcher_dir())
     yield t
+    _exit_hooks()
     t.close()
     shutil.rmtree(runtime, ignore_errors=True)
 
 
-def _inbox(term: Terminal, cwd: Path) -> session_relay.Inbox:
-    """The relay's view of the session: the stand-in's pid, pointed at the
-    host session ``host-a``, whose Mycelium session is ``SID``."""
-    agent_host.save_state(agent_host.HookState("host-a", SID, "your_turn:", cwd=str(cwd)))
-    session_relay.point(term.child_pid, "host-a")
-    return session_relay.Inbox(
-        socket_path="/nonexistent", token="t", host_pid=term.child_pid, tmux_pane=None
-    )
+def _exit_hooks() -> None:
+    """What the hooks' exit does to the connections they hold."""
+    for held in (session_boundary._HELD, session_hook._HELD):
+        for conn in held:
+            conn.close()
+        held.clear()
 
 
 def _idle(term: Terminal) -> None:
@@ -457,150 +456,146 @@ def _idle(term: Terminal) -> None:
     )  # fmt: skip
 
 
-def _hook_on_clear(term: Terminal, *, accepted: bool) -> threading.Thread:
-    """What Claude Code does on /clear, in the part that matters here: its
-    ``SessionStart`` hook runs with source ``clear`` in the launcher's
-    environment (the ``term`` fixture sets it in this process). The hook's
-    own functions, as ``_start`` calls them."""
-
-    def run() -> None:
-        cleared = Path(term.launcher_dir()) / launcher.CLEARED
-        deadline = time.monotonic() + 30  # counts the launcher's idle checks too
-        while not cleared.exists() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        previous = session_hook._cleared_for_reset({"source": "clear"})
-        if previous is not None:
-            session_hook._tell_relay(previous, "new" if accepted else None, "h-new")
-
-    t = threading.Thread(target=run, daemon=True)
-    t.start()
-    return t
+def _reset_stop(term: Terminal, project: Path, tmp_path: Path, steps: _Steps) -> None:
+    """The Stop hook of a turn the server answers with a reset."""
+    _arm("B", project)
+    steps.answer = {"action": "reset", "task_id": TASK, "held": True}
+    t = _transcript(tmp_path / "t.jsonl", _turn(dt.datetime.now(dt.UTC) - dt.timedelta(seconds=5)))
+    assert session_boundary.handle(_stop(t, project), dict(os.environ)) is None
 
 
-def test_a_reset_is_a_clear_whose_successor_the_server_accepted(
-    term: Terminal, project: Path
+def _session_start(
+    monkeypatch: pytest.MonkeyPatch, resume: dict[str, Any] | None
+) -> list[dict[str, Any]]:
+    """The new conversation's ``SessionStart`` hook, through
+    ``session_hook.main``, with the server's answer to the open stood in at
+    the CLI's own call."""
+    opened: list[dict[str, Any]] = []
+
+    def fake_open(ref: str, cwd: str, **k: Any) -> tuple[dict[str, Any], str, Any]:
+        opened.append(k)
+        return {"id": "new", "project": "humus"}, "k3y", resume if k.get("succeeds") else None
+
+    monkeypatch.setattr(sync, "open_session", fake_open)
+    monkeypatch.setattr(session_hook, "_detached", lambda _mode: None)
+    payload = {"hook_event_name": "SessionStart", "session_id": "h2", "cwd": "/w",
+               "source": "clear"}  # fmt: skip
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(payload)))
+    monkeypatch.setattr("sys.stdout", io.StringIO())
+    assert session_hook.main([]) == 0
+    return opened
+
+
+def _wait(what: Any, seconds: float = 10.0) -> None:
+    end = time.monotonic() + seconds
+    while not what() and time.monotonic() < end:
+        time.sleep(0.05)
+    assert what()
+
+
+def test_a_reset_is_typed_once_the_stop_hook_exits_and_its_successor_is_prompted(
+    term: Terminal,
+    project: Path,
+    tmp_path: Path,
+    steps: _Steps,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Mutation: ``reset`` returns None once /clear is typed, without waiting
-    for the successor's start; the failure case below failed instead."""
+    """The machine's whole path: the server answers reset, the ``Stop`` hook
+    orders the launcher and lets the turn end (no block); the launcher types
+    ``/clear`` once the hook has exited; the new conversation's
+    ``SessionStart`` names the session and the turn it succeeds and tells
+    the launcher, which prompts it once that hook has exited.
+
+    Mutations: the hook blocks on a reset (an answer came back); the hook
+    does not order the launcher (no /clear)."""
     _idle(term)
-    hook = _hook_on_clear(term, accepted=True)
-    failure = session_relay.reset(
-        _inbox(term, project), session_id=SID, launcher_dir=term.launcher_dir(), start_wait_s=10
-    )
-    hook.join(5)
-    assert failure is None
-    assert "line /clear" in term.log()
+    _reset_stop(term, project, tmp_path, steps)
+    term.read(1.0)
+    assert "line /clear" not in term.log()  # the hook has not exited
+    _exit_hooks()
+    term.wait_for(b"/clear")
+    _wait(lambda: (Path(term.launcher_dir()) / launcher.CLEARED).exists())
+    opened = _session_start(monkeypatch, RESUME)
+    assert (opened[0]["succeeds"], opened[0]["succeeds_prompt"]) == (SID, PROMPT_ID)
+    term.read(1.0)
+    assert launcher.SUCCESSOR_PROMPT not in term.log()  # SessionStart has not exited
+    _exit_hooks()
+    term.wait_for(launcher.SUCCESSOR_PROMPT.encode())
+    term.read(0.6)
+    lines = [x for x in term.log().splitlines() if x.startswith("line ")]
+    assert lines == ["line /clear", f"line {launcher.SUCCESSOR_PROMPT}"]
     assert term.proc.poll() is None  # the same process goes on
 
 
-def test_no_successor_start_is_the_failure_and_the_session_goes_on(
-    term: Terminal, project: Path
+def test_a_successor_the_server_refused_is_not_prompted(
+    term: Terminal,
+    project: Path,
+    tmp_path: Path,
+    steps: _Steps,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """/clear typed, and no SessionStart(clear) accepted as the successor:
-    the reset failed, and the process the person works in is untouched.
-
-    Observed failing against the mutation above (``reset`` answered None)."""
     _idle(term)
-    failure = session_relay.reset(
-        _inbox(term, project), session_id=SID, launcher_dir=term.launcher_dir(), start_wait_s=1
-    )
-    assert failure is not None and "no new conversation opened" in failure
-    assert term.proc.poll() is None
-    os.kill(term.child_pid, 0)  # alive
+    _reset_stop(term, project, tmp_path, steps)
+    _exit_hooks()
+    term.wait_for(b"/clear")
+    _wait(lambda: (Path(term.launcher_dir()) / launcher.CLEARED).exists())
+    _session_start(monkeypatch, None)
+    _exit_hooks()
+    term.read(2.0)
+    assert launcher.SUCCESSOR_PROMPT not in term.log()
 
 
-def test_a_successor_the_server_refused_is_the_failure(term: Terminal, project: Path) -> None:
-    _idle(term)
-    hook = _hook_on_clear(term, accepted=False)
-    failure = session_relay.reset(
-        _inbox(term, project), session_id=SID, launcher_dir=term.launcher_dir(), start_wait_s=10
-    )
-    hook.join(5)
-    assert failure is not None and "not accepted" in failure
-
-
-def test_a_session_not_under_the_launcher_is_refused_the_reset(
-    term: Terminal, project: Path, tmp_path: Path
+def test_a_reset_the_person_is_typing_through_is_missed(
+    term: Terminal,
+    project: Path,
+    tmp_path: Path,
+    steps: _Steps,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Mutation: the launcher check removed from ``session_relay.reset``."""
-    _idle(term)
-    for d in (None, str(tmp_path / "gone")):
-        failure = session_relay.reset(
-            _inbox(term, project), session_id=SID, launcher_dir=d, start_wait_s=1
-        )
-        assert failure is not None and "mycelium claude" in failure
-    term.read(0.5)
-    assert "/clear" not in term.log()
-
-
-class _Server:
-    def __init__(self, message: dict[str, Any] | None) -> None:
-        self.message = message
-        self.outcomes: list[dict[str, Any]] = []
-
-    def handle(self, request: httpx.Request) -> httpx.Response:
-        body = json.loads(request.content)
-        if request.url.path == "/sessions/messages/claim":
-            message, self.message = self.message, None
-            return httpx.Response(200, json={"message": message})
-        self.outcomes.append(body)
-        return httpx.Response(200, json={})
-
-
-def test_a_reset_the_person_is_typing_through_is_reported_failed(
-    term: Terminal, project: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The relay's whole path for a reset message: claimed, the launcher
-    asked, its reason reported, nothing typed."""
-    monkeypatch.setattr(session_relay, "RESET_TYPE_WAIT_S", 1.0)
+    """Not typed within the bound, recorded with the reason, not retried."""
+    monkeypatch.setattr(launcher, "CLEAR_WAIT_S", 1.0)
     _idle(term)
     term.type(b"half a prom")
-    server = _Server({"id": "m-1", "kind": "reset", "text": ""})
-    relay = session_relay.Relay(
-        _inbox(term, project),
-        httpx.Client(transport=httpx.MockTransport(server.handle), base_url="http://t"),
-    )
-    relay.poll()
-    [outcome] = server.outcomes
-    assert outcome["message_id"] == "m-1"
-    assert outcome["delivered"] is False
-    assert "typing" in outcome["failure"]
+    term.read(0.3)
+    _reset_stop(term, project, tmp_path, steps)
+    _exit_hooks()
+    _wait(lambda: "/clear not typed" in agent_host.log_path().read_text(encoding="utf-8")
+          if agent_host.log_path().exists() else False)  # fmt: skip
+    assert "typing" in agent_host.log_path().read_text(encoding="utf-8")
     assert "/clear" not in term.log()
 
 
-def test_the_relay_orders_the_session_it_claimed_for(
-    term: Terminal, project: Path, monkeypatch: pytest.MonkeyPatch
+def test_a_reset_no_launcher_takes_is_recorded_missed(
+    project: Path, tmp_path: Path, steps: _Steps, launched: dict[str, str]
 ) -> None:
-    """The order names the session the reset was claimed for, read once: a
-    conversation that started after the claim (the person's /clear) is not
-    the one to reset.
+    """The launcher's directory is there and nothing listens: the order is
+    recorded as not taken, and the turn ends as it would have.
 
-    Mutation: ``reset`` reads the current session again; observed failing on
-    2026-12-12 (the order named the later session)."""
-    monkeypatch.setattr(session_relay, "RESET_TYPE_WAIT_S", 5.0)
-    monkeypatch.setattr(session_relay, "RESET_START_WAIT_S", 0.5)
-    _idle(term)
-    inbox = _inbox(term, project)
-    seen = iter([SID, str(uuid.uuid4())])
-    monkeypatch.setattr(session_relay, "_current_session", lambda _pid: next(seen))
-    server = _Server({"id": "m-1", "kind": "reset", "text": ""})
-    relay = session_relay.Relay(
-        inbox, httpx.Client(transport=httpx.MockTransport(server.handle), base_url="http://t")
-    )
-    relay.poll()
-    cleared = json.loads((Path(term.launcher_dir()) / launcher.CLEARED).read_text("utf-8"))
-    assert cleared["session_id"] == SID
+    Mutation: ``_order`` drops the launcher's refusal unrecorded."""
+    _arm("B", project)
+    steps.answer = {"action": "reset", "task_id": TASK, "held": True}
+    t = _transcript(tmp_path / "t.jsonl", _turn(dt.datetime.now(dt.UTC)))
+    assert session_boundary.handle(_stop(t, project), launched) is None
+    assert "/clear not ordered" in agent_host.log_path().read_text(encoding="utf-8")
 
 
 def test_a_reset_with_no_successor_shows_in_the_shadow_summary(project: Path) -> None:
     """Mutation: ``resets`` counts a successor whether or not the server
-    accepted it."""
+    accepted it. Mutation: ``resets`` counts no missed clear."""
     reset_shadow.allow(str(project))
     reset_shadow.set_enabled(True)
-    for ref, mid in (("old-1", "m-old-1"), ("old-2", "m-old-2"), ("new-1", "m-new-1")):
+    refs = (("old-1", "m-old-1"), ("old-2", "m-old-2"), ("old-3", "m-old-3"), ("new-1", "m-new-1"))
+    for ref, mid in refs:
         agent_host.save_state(agent_host.HookState(ref, mid, "", cwd=str(project), arm="B"))
-    for ref in ("old-1", "old-2"):
-        reset_shadow.note_boundary({"session_id": ref, "cwd": str(project)}, "reset_queued", None)
+    for ref in ("old-1", "old-2", "old-3"):
+        reset_shadow.note_boundary({"session_id": ref, "cwd": str(project)}, "reset", None)
+    reset_shadow.note_clear(
+        {"session_id": "old-3", "cwd": str(project)},
+        ended_session="m-old-3",
+        typed=False,
+        reason="the person was typing",
+        timing={},
+    )
     reset_shadow.note_successor({"session_id": "new-1", "cwd": str(project)}, "m-old-1", True)
     reset_shadow.note_successor({"session_id": "new-2", "cwd": str(project)}, "m-old-2", False)
     reset_shadow.note_successor_prompt(
@@ -609,7 +604,13 @@ def test_a_reset_with_no_successor_shows_in_the_shadow_summary(project: Path) ->
 
     s = reset_shadow.summary(reset_shadow.read_log())
 
-    assert s["resets"] == {"queued": 2, "succeeded": 1, "orphaned": 1, "unprompted": 1}
+    assert s["resets"] == {
+        "decided": 3,
+        "missed": 1,
+        "succeeded": 1,
+        "orphaned": 2,
+        "unprompted": 1,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -625,7 +626,7 @@ def test_the_shadow_records_the_arm_and_the_summary_splits_by_it(project: Path) 
         agent_host.save_state(agent_host.HookState(ref, ref, "", cwd=str(project), arm=arm))
     payload_b = {"session_id": "s-b", "cwd": str(project)}
     reset_shadow.note_boundary(payload_b, "write_handoff", None)
-    reset_shadow.note_boundary(payload_b, "reset_queued", None)
+    reset_shadow.note_boundary(payload_b, "reset", None)
     reset_shadow.note_boundary(payload_b, "none", "no_handoff")
     records = [json.loads(line) for line in reset_shadow.read_log()]
     assert [(r["event"], r["arm"]) for r in records] == [("boundary", "B"), ("reset", "B")]
@@ -693,4 +694,4 @@ def test_a_turn_that_did_not_move_head_is_told_so(
     started = dt.datetime.now(dt.UTC) + dt.timedelta(seconds=2)
     t = _transcript(tmp_path / "t.jsonl", _turn(started))
     session_boundary.handle(_stop(t, project), launched)
-    assert steps.asked == [{"session_id": SID, "head_moved": False, "failed": False}]
+    assert steps.asked == [_asked(head_moved=False)]

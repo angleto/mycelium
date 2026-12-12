@@ -313,43 +313,27 @@ async def claim(
     ``kinds`` is what the relay can carry out. A relay released before
     closes existed says nothing and is given text only: it would write a
     close's empty body into the session and report it delivered, and the
-    server would close a session whose process is still running.
-
-    A reset (docs/adr/0119) is handed out only while it still holds: the
-    project still authorized, no turn begun since it was queued. One that no
-    longer holds is settled as ``not_delivered`` with the reason, and the
-    next message is taken instead."""
+    server would close a session whose process is still running."""
     await sessions_svc.own_open(session, org_id=org_id, actor_id=actor_id, session_id=session_id)
-    while True:
-        msg = (
-            await session.execute(
-                select(AgentSessionMessage)
-                .where(
-                    AgentSessionMessage.session_id == session_id,
-                    AgentSessionMessage.state == MessageState.QUEUED.value,
-                    AgentSessionMessage.kind.in_(sorted(k.value for k in kinds)),
-                )
-                .order_by(AgentSessionMessage.created_at.asc())
-                .limit(1)
+    msg = (
+        await session.execute(
+            select(AgentSessionMessage)
+            .where(
+                AgentSessionMessage.session_id == session_id,
+                AgentSessionMessage.state == MessageState.QUEUED.value,
+                AgentSessionMessage.kind.in_(sorted(k.value for k in kinds)),
             )
-        ).scalar_one_or_none()
-        if msg is None:
-            return None
-        stale = (
-            await resets_svc.claimable(session, msg)
-            if msg.kind == MessageKind.RESET.value
-            else None
+            .order_by(AgentSessionMessage.created_at.asc())
+            .limit(1)
         )
-        msg.state_since = _now()
-        if stale is None:
-            break
-        msg.state = MessageState.NOT_DELIVERED.value
-        msg.failure = stale
-        await session.flush()
+    ).scalar_one_or_none()
+    if msg is None:
+        return None
     msg.state = MessageState.CLAIMED.value
+    msg.state_since = _now()
     await session.flush()
-    if msg.kind in (MessageKind.CLOSE.value, MessageKind.RESET.value):
-        return Claimed(id=msg.id, kind=MessageKind(msg.kind), text="")
+    if msg.kind == MessageKind.CLOSE.value:
+        return Claimed(id=msg.id, kind=MessageKind.CLOSE, text="")
     author = (
         await session.execute(
             select(func.coalesce(User.display_name, User.email)).where(
@@ -379,7 +363,7 @@ async def record_outcome(
     2026-12-08): a text written into the session is the prompt of its next
     turn, and the row shows it as such; a close carried out closes the
     session and frees what its agents held, on the authority of the person
-    who asked for it. A reset is not delivered here: see below."""
+    who asked for it."""
     token_id = (await caller_svc.current(session)).token_id
     if token_id is None:
         raise ForbiddenError(MessageCode.SESSION_NEEDS_CREDENTIAL)
@@ -399,12 +383,6 @@ async def record_outcome(
     if msg is None:
         raise NotFoundError(MessageCode.SESSION_MESSAGE_NOT_FOUND)
     at = _now()
-    if msg.kind == MessageKind.RESET.value and delivered:
-        # A reset is delivered by its successor's opening, and by nothing
-        # else (``session_resets.open_session``, docs/adr/0119 section 6): a
-        # relay's word that it was carried out is not that proof, and leaves
-        # the message as it is. Its failure is recorded like any other.
-        return _view(msg, at)
     if msg.state == MessageState.CLAIMED.value:
         claimed_at = msg.state_since
         msg.state = (MessageState.DELIVERED if delivered else MessageState.FAILED).value
@@ -413,10 +391,7 @@ async def record_outcome(
         await session.flush()
         if delivered and msg.kind == MessageKind.CLOSE.value:
             await sessions_svc.close_on_request(
-                session,
-                org_id=org_id,
-                session_id=msg.session_id,
-                person_id=msg.author_user_id,
+                session, org_id=org_id, session_id=msg.session_id, person_id=msg.author_user_id
             )
         elif delivered and await _is_open(session, msg.session_id):
             # Only on an open session: a closed one keeps no turn. The host's

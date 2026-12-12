@@ -374,11 +374,7 @@ function Composer({
           {messages.map((m) => (
             <li key={m.id} className={`sessionmsg sessionmsg--${m.status}`}>
               <span className="sessionmsg__body">
-                {m.kind === 'close'
-                  ? t('sessions.close.message')
-                  : m.kind === 'reset'
-                    ? t('sessions.resets.message')
-                    : m.body}
+                {m.kind === 'close' ? t('sessions.close.message') : m.body}
               </span>
               <span className="sessionmsg__state">{messageState(m, t, i18n.language)}</span>
             </li>

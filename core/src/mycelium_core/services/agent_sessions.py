@@ -804,9 +804,10 @@ async def close_on_request(
     those leases (docs/adr/0079, amendment of 2026-12-08).
 
     ``asked_by`` is ``rule`` for a reset (docs/adr/0119): the boundary rule
-    asked, on the standing authorization of ``person_id``, who opened the
-    session. There the process goes on, and what ended is its conversation:
-    the launcher typed /clear, and the successor that opened is the proof.
+    decided it, on the standing authorization of ``person_id``, who opened
+    the session. There the process goes on, and what ended is its
+    conversation: the launcher typed /clear, and the successor that opened
+    is the proof; no relay is involved.
     The workers closed are the ones joined to the ended conversation; the
     successor opens its own. The log says which it was."""
     row = (

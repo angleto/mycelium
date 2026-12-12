@@ -243,10 +243,15 @@ def _start(payload: dict[str, Any], *, relay: bool) -> int:
     ref = str(payload.get("session_id") or "")
     cwd = str(payload.get("cwd") or "")
     inbox = session_relay.Inbox.from_env(os.environ) if relay else None
-    succeeds = _cleared_for_reset(payload)
+    cleared = _cleared_for_reset(payload)
+    succeeds, succeeds_prompt = cleared if cleared else (None, None)
     try:
         session, key, resume = sync.open_session(
-            ref, cwd, accepts_messages=inbox is not None, succeeds=succeeds or None
+            ref,
+            cwd,
+            accepts_messages=inbox is not None,
+            succeeds=succeeds,
+            succeeds_prompt=succeeds_prompt,
         )
     except CLIError as exc:
         if not succeeds or sync.SUCCESSION_INVALID not in str(exc):
@@ -259,7 +264,7 @@ def _start(payload: dict[str, Any], *, relay: bool) -> int:
         from mycelium_cli import reset_shadow
 
         reset_shadow.note_successor(payload, succeeds, opened=resume is not None)
-        _tell_relay(succeeds, session["id"] if resume is not None else None, ref)
+        _tell_launcher(succeeds, session["id"] if resume is not None else None, ref)
     env_file = os.environ.get("CLAUDE_ENV_FILE")
     if env_file:
         with open(env_file, "a", encoding="utf-8") as f:
@@ -280,12 +285,12 @@ def _start(payload: dict[str, Any], *, relay: bool) -> int:
     return 0
 
 
-def _cleared_for_reset(payload: dict[str, Any]) -> str | None:
-    """The session a reset ended, when this ``SessionStart`` is the new
-    conversation the launcher's ``/clear`` started (docs/adr/0119 section
-    6): source ``clear``, and the launcher's record of the clear it typed,
-    which is taken here so no later ``/clear`` reads it again. Any other
-    start succeeds nothing."""
+def _cleared_for_reset(payload: dict[str, Any]) -> tuple[str, str] | None:
+    """The session a reset ended and the turn it was decided at, when this
+    ``SessionStart`` is the new conversation the launcher's ``/clear``
+    started (docs/adr/0119 section 6): source ``clear``, and the launcher's
+    record of the clear it typed, which is taken here so no later ``/clear``
+    reads it again. Any other start succeeds nothing."""
     from mycelium_cli import launcher
 
     d = os.environ.get(launcher.ENV)
@@ -298,28 +303,35 @@ def _cleared_for_reset(payload: dict[str, Any]) -> str | None:
         os.unlink(cleared)
     except (OSError, ValueError):
         return None
-    sid = record.get("session_id") if isinstance(record, dict) else None
-    return _as_uuid(sid)
+    if not isinstance(record, dict):
+        return None
+    sid = _as_uuid(record.get("session_id"))
+    prompt = record.get("prompt_id")
+    if sid is None or not isinstance(prompt, str) or not prompt:
+        return None
+    return sid, prompt
 
 
-def _tell_relay(previous: str, successor: str | None, host_ref: str) -> None:
-    """Tell the relay waiting on this reset, and the launcher that will
-    prompt the successor, what the server answered."""
+#: The connection to the launcher a successor's start was reported over,
+#: held until this process exits: the launcher reads its end as this hook's
+#: exit, and only then prompts the successor.
+_HELD: list[Any] = []
+
+
+def _tell_launcher(previous: str, successor: str | None, host_ref: str) -> None:
+    """Tell the launcher whose ``/clear`` started this conversation what the
+    server answered its succession, so it prompts an accepted successor
+    once this hook has exited."""
     from mycelium_cli import launcher
 
     d = os.environ.get(launcher.ENV)
     if not d:
         return
-    outcome: dict[str, Any] = {"previous": previous}
-    if successor is None:
-        outcome["refused"] = "the server did not recognise the succession"
-    else:
-        outcome["session_id"] = successor
-        outcome["host_ref"] = host_ref
-    tmp = os.path.join(d, f".{launcher.SUCCESSION}.tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(outcome, f)
-    os.replace(tmp, os.path.join(d, launcher.SUCCESSION))
+    sent = launcher.report_start(d, previous=previous, session_id=successor, host_ref=host_ref)
+    if sent.conn is not None:
+        _HELD.append(sent.conn)
+    if sent.answer.get("accepted") is not True:
+        log(f"SessionStart: the launcher did not take the start: {sent.answer.get('reason')}")
 
 
 def _detached(mode: str) -> None:

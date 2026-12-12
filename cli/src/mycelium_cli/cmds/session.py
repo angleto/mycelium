@@ -786,11 +786,12 @@ def shadow_summary() -> None:
     # One table per arm of the restart experiment (docs/adr/0119): A goes on
     # as now, B is cleared at a successful boundary, none is outside it.
     r = s["resets"]
-    if r["queued"]:
+    if r["decided"]:
         # A reset that no successor took over is the failure the
         # experiment must not hide (docs/adr/0119 section 7).
         out().print(
-            f"resets queued: {r['queued']}; taken over by a successor: {r['succeeded']}; "
+            f"resets decided: {r['decided']}; /clear missed: {r['missed']}; "
+            f"taken over by a successor: {r['succeeded']}; "
             f"with no successor: {r['orphaned']}; successor waiting for a prompt: "
             f"{r['unprompted']}"
         )

@@ -7947,8 +7947,8 @@ export interface paths {
         put?: never;
         /**
          * Revoke Session Reset Project
-         * @description Stop the boundary rule in a project. A reset not yet carried out is
-         *     not carried out.
+         * @description Stop the boundary rule in a project. A reset decided and not yet
+         *     carried out accepts no successor.
          */
         post: operations["revoke_session_reset_project_sessions_reset_projects_revoke_post"];
         delete?: never;
@@ -7957,7 +7957,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/sessions/reset-step": {
+    "/sessions/reset-decision": {
         parameters: {
             query?: never;
             header?: never;
@@ -7967,13 +7967,14 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Session Reset Step
-         * @description At the end of a turn of a session in arm B of an authorized project:
-         *     open a boundary and ask for the handoff, or, once a worker of the session
-         *     has written it on the task's work note, queue the reset in the session's
-         *     inbox. Only the credential that opened the session may ask.
+         * Session Reset Decision
+         * @description At the end of a turn of a session in arm B of an authorized project,
+         *     decided before the turn ends: open a boundary and ask for the handoff,
+         *     or, once a worker of the session has written it on the task's work note,
+         *     reset, recorded against this turn. Only the credential that opened the
+         *     session may ask.
          */
-        post: operations["session_reset_step_sessions_reset_step_post"];
+        post: operations["session_reset_decision_sessions_reset_decision_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -16369,7 +16370,7 @@ export interface components {
          * MessageKind
          * @enum {string}
          */
-        MessageKind: "text" | "close" | "reset";
+        MessageKind: "text" | "close";
         /** MeterIn */
         MeterIn: {
             /** Operation Id */
@@ -19568,9 +19569,14 @@ export interface components {
             accepts_messages?: boolean;
             /**
              * Succeeds
-             * @description The session a reset ended to start this one in its window (docs/adr/0119). Accepted only for a session this credential opened, closed by a delivered reset, with no successor yet; refused otherwise.
+             * @description The session a reset ended to start this one in its window (docs/adr/0119). Accepted only for a session this credential opened, whose last reset was decided at the end of the turn succeeds_prompt, that began no turn since, whose project is still authorized, with no successor yet; refused otherwise.
              */
             succeeds?: string | null;
+            /**
+             * Succeeds Prompt
+             * @description With succeeds: the turn (Claude Code's prompt_id) at whose end the reset was decided, as the launcher's order named it.
+             */
+            succeeds_prompt?: string | null;
         };
         /** SessionOpenedOut */
         SessionOpenedOut: {
@@ -19675,29 +19681,18 @@ export interface components {
              */
             session_id: string;
         };
-        /** SessionResetProjectIn */
-        SessionResetProjectIn: {
-            /**
-             * Project
-             * @description The project's name as the hooks send it: the repository's directory name.
-             */
-            project: string;
-        };
-        /** SessionResetProjectsOut */
-        SessionResetProjectsOut: {
-            /**
-             * Projects
-             * @description The projects where the boundary rule may restart the sessions you open.
-             */
-            projects: string[];
-        };
-        /** SessionResetStepIn */
-        SessionResetStepIn: {
+        /** SessionResetDecisionIn */
+        SessionResetDecisionIn: {
             /**
              * Session Id
              * Format: uuid
              */
             session_id: string;
+            /**
+             * Prompt Id
+             * @description The turn that is ending: Claude Code's prompt_id of its Stop.
+             */
+            prompt_id: string;
             /**
              * Head Moved
              * @description HEAD's reflog in the session's directory moved during the turn.
@@ -19709,14 +19704,14 @@ export interface components {
              */
             failed: boolean;
         };
-        /** SessionResetStepOut */
-        SessionResetStepOut: {
+        /** SessionResetDecisionOut */
+        SessionResetDecisionOut: {
             /**
              * Action
-             * @description write_handoff: block the end of the turn and ask for the handoff on the task's work note. reset_queued: let the turn end; the relay restarts the session. none: let the turn end.
+             * @description write_handoff: block the end of the turn and ask for the handoff on the task's work note. reset: let the turn end, and order the session's launcher to type /clear once it has; the reset is recorded against this turn. none: let the turn end.
              * @enum {string}
              */
-            action: "none" | "write_handoff" | "reset_queued";
+            action: "none" | "write_handoff" | "reset";
             /**
              * Reason
              * @description Why nothing was done.
@@ -19734,6 +19729,22 @@ export interface components {
              * @description The task's work note, when it exists.
              */
             note_id: string | null;
+        };
+        /** SessionResetProjectIn */
+        SessionResetProjectIn: {
+            /**
+             * Project
+             * @description The project's name as the hooks send it: the repository's directory name.
+             */
+            project: string;
+        };
+        /** SessionResetProjectsOut */
+        SessionResetProjectsOut: {
+            /**
+             * Projects
+             * @description The projects where the boundary rule may restart the sessions you open.
+             */
+            projects: string[];
         };
         /** SessionResumeOut */
         SessionResumeOut: {
@@ -38660,7 +38671,7 @@ export interface operations {
             };
         };
     };
-    session_reset_step_sessions_reset_step_post: {
+    session_reset_decision_sessions_reset_decision_post: {
         parameters: {
             query?: never;
             header: {
@@ -38675,7 +38686,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["SessionResetStepIn"];
+                "application/json": components["schemas"]["SessionResetDecisionIn"];
             };
         };
         responses: {
@@ -38685,7 +38696,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SessionResetStepOut"];
+                    "application/json": components["schemas"]["SessionResetDecisionOut"];
                 };
             };
             /** @description Validation Error */

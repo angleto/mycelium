@@ -1,6 +1,7 @@
 """The boundary rule's hook: at the end of a turn of a session in arm B of
-the restart experiment, ask for the handoff, then let the server queue the
-reset (docs/adr/0119).
+the restart experiment, ask the server what the turn's end means, and do
+what it answers: ask for the handoff, or order the session's launcher to
+clear the conversation once the turn has ended (docs/adr/0119).
 
 ``mycelium-hook --boundary`` runs on ``Stop``, synchronously, because only a
 synchronous ``Stop`` hook can keep the turn going with ``decision: block``.
@@ -14,7 +15,8 @@ is every session outside the experiment and half of those in it: the arm is
 in the hooks' state file, written when the session was opened.
 
 For a session in arm B it reads what only the machine knows, and the server
-checks the rest (``sessions.reset_step``):
+decides with the rest (``sessions.reset_decision``), synchronously, while
+the turn has not yet ended:
 
 - whether anything failed in the turn: a tool result marked as an error, or
   an API error record, among the transcript's records since the turn's
@@ -25,6 +27,14 @@ checks the rest (``sessions.reset_step``):
   than the turn's first record;
 - whether the session runs under ``mycelium claude``: only its launcher can
   type the ``/clear`` that starts the new conversation.
+
+The session's own ``Stop`` is the event that ends the turn, so nothing
+outside the session guesses when it is idle. On a reset the hook hands the
+launcher a one-shot order for this session and this turn
+(``launcher.order_clear``) and lets the turn end. It keeps its connection to
+the launcher open until it exits: the launcher reads its end as this hook's
+exit, after which the turn can end, and only then looks at whether the
+session is idle. Whether ``/clear`` was typed, the launcher records.
 
 Like every hook here it never fails the session it observes: an error is
 logged and the turn ends as it would have.
@@ -41,6 +51,10 @@ from dataclasses import dataclass
 from typing import Any
 
 from mycelium_cli import agent_host
+
+#: The connection to the launcher a reset order was sent over, held until
+#: this process exits: the launcher reads its end as the hook's exit.
+_HELD: list[Any] = []
 
 #: How much of the transcript is read per step backwards. A turn's records
 #: are at its end; a long turn is read in a few steps, never the whole file.
@@ -204,16 +218,53 @@ def handle(payload: dict[str, Any], env: dict[str, str] | None = None) -> dict[s
 
     if not sync.logged_in():
         return None
-    step = sync.reset_step(state.session_id, head_moved=moved, failed=failed)
-    action = str(step.get("action") or "none")
-    reset_shadow.note_boundary(payload, action, step.get("reason"))
+    decision = sync.reset_decision(
+        state.session_id, prompt_id=prompt_id, head_moved=moved, failed=failed
+    )
+    action = str(decision.get("action") or "none")
+    reset_shadow.note_boundary(payload, action, decision.get("reason"))
+    if action == "reset":
+        _order(payload, state.session_id, prompt_id, started, str(environ[launcher.ENV]), cwd)
+        return None
     if action != "write_handoff" or payload.get("stop_hook_active"):
         return None
-    task_id = _uuid(step.get("task_id"))
+    task_id = _uuid(decision.get("task_id"))
     if task_id is None:
         return None
-    note_id = _uuid(step.get("note_id")) if step.get("note_id") else None
+    note_id = _uuid(decision.get("note_id")) if decision.get("note_id") else None
     return {
         "decision": "block",
-        "reason": instruction(task_id, note_id, bool(step.get("held"))),
+        "reason": instruction(task_id, note_id, bool(decision.get("held"))),
     }
+
+
+def _order(
+    payload: dict[str, Any],
+    session_id: str,
+    prompt_id: str,
+    started: dt.datetime,
+    launcher_dir: str,
+    cwd: str,
+) -> None:
+    """Hand the launcher the order to clear this conversation once this
+    turn has ended. One order, never repeated: one the launcher did not
+    take is recorded as missed."""
+    from mycelium_cli import launcher, reset_shadow, session_hook
+
+    sent = launcher.order_clear(
+        launcher_dir,
+        session_id=session_id,
+        prompt_id=prompt_id,
+        turn_started=started.timestamp(),
+        host_ref=str(payload.get("session_id") or ""),
+        cwd=cwd,
+    )
+    if sent.conn is not None:
+        _HELD.append(sent.conn)
+    if sent.answer.get("accepted") is True:
+        return
+    reason = str(sent.answer.get("reason") or "the launcher did not take the order")
+    session_hook.log(f"Stop: /clear not ordered for session {session_id}: {reason}")
+    reset_shadow.note_clear(
+        payload, ended_session=session_id, typed=False, reason=reason, timing={}
+    )

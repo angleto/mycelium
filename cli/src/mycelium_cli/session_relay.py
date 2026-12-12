@@ -32,14 +32,6 @@ the same version to end it within four seconds and to run its
 typed in the terminal would. If the process is still there after
 :data:`CLOSE_GRACE_S`, its tmux pane is killed, and then the process.
 
-A message of kind ``reset`` (docs/adr/0119) is the boundary rule's, and
-nothing is ended for it: the relay asks the session's launcher
-(``mycelium claude``, :mod:`mycelium_cli.launcher`) to type ``/clear`` into
-it, which starts a new conversation in the same process, and waits for that
-conversation's ``SessionStart`` to say whether the server accepted it as the
-successor (:func:`reset`). A session not started under the launcher is
-refused the reset.
-
 The relay exits at the first poll that finds that process gone. A dead
 process's pid is not taken again within one poll: on the machine this was
 measured on, pids advanced by about a hundred a second against a
@@ -64,7 +56,7 @@ from typing import Any
 
 import httpx
 
-from mycelium_cli import agent_host, launcher, session_hook
+from mycelium_cli import agent_host, session_hook
 from mycelium_cli.cmds._common import client, get_json
 from mycelium_cli.config import state_dir
 from mycelium_cli.session_sync import HOOK_TIMEOUT_S
@@ -83,18 +75,7 @@ _FAILURE_CHARS = 300
 
 #: What this relay carries out, said at every claim. ``close`` is in it:
 #: a relay that leaves it out is never handed one by the server.
-KINDS = ("text", "close", "reset")
-
-#: How long the launcher may wait to type ``/clear``: for the turn the
-#: reset follows to end (its ``Stop`` hook is still running when the reset is
-#: claimed), and for the person's input line to be empty. A reset not typed
-#: by then is not done, with the reason.
-RESET_TYPE_WAIT_S = 30.0
-
-#: How long, once ``/clear`` is typed, the new conversation's
-#: ``SessionStart`` has to say the server accepted it as the successor.
-#: Measured on Claude Code 2.1.346: within a second.
-RESET_START_WAIT_S = 15.0
+KINDS = ("text", "close")
 
 #: How long a process asked to end with SIGTERM is given before its pane is
 #: killed. Measured: Claude Code 2.1.340 ended in under four seconds, hooks
@@ -171,15 +152,14 @@ def _gone_within(pid: int, seconds: float) -> bool:
 
 
 def end(inbox: Inbox, *, grace_s: float = CLOSE_GRACE_S) -> str | None:
-    """End the session's process, as an exit typed in it would, for a
-    person's close. The failure, or None once the process is gone.
+    """End the session's process, as an exit typed in it would. The
+    failure, or None once the process is gone.
 
     SIGTERM first: the host exits as it does on an exit typed in it, and
     runs its ``SessionEnd`` hook. A process still there after ``grace_s``
-    loses its tmux pane, when it runs in one, which also closes the window
-    when it was the only pane; then SIGKILL. The relay is not in the
-    process's group (it was started in a session of its own), so none of
-    this reaches it."""
+    loses its tmux pane, which also closes the window when it was the only
+    pane; then SIGKILL. The relay is not in the process's group (it was
+    started in a session of its own), so none of this reaches it."""
     pid = inbox.host_pid
     try:
         os.kill(pid, signal.SIGTERM)
@@ -218,63 +198,6 @@ def alive(pid: int) -> bool:
     return True
 
 
-def reset(
-    inbox: Inbox,
-    *,
-    session_id: str,
-    since: float | None = None,
-    launcher_dir: str | None,
-    type_wait_s: float | None = None,
-    start_wait_s: float | None = None,
-) -> str | None:
-    """Carry out a reset: the launcher types ``/clear``, and the new
-    conversation's ``SessionStart`` opens it as the successor. The failure,
-    or None once the server has accepted the successor.
-
-    ``session_id`` is the session the reset was claimed for, read once by
-    the caller at ``since``: a conversation that started after it (the
-    person's own /clear) is not the one the reset names, and the launcher
-    refuses an order the person has submitted a line after.
-
-    Nothing is ended here. A reset the launcher could not type leaves the
-    session as it was. One typed whose successor did not open within
-    ``start_wait_s`` is reported failed: the server then accepts no
-    successor for it, and the conversation, cleared or not, goes on as an
-    ordinary session."""
-    if not launcher_dir or not os.path.isdir(launcher_dir):
-        return (
-            "the session was not started with `mycelium claude`, so nothing can type /clear into it"
-        )
-    succession = Path(launcher_dir) / launcher.SUCCESSION
-    with contextlib.suppress(FileNotFoundError):
-        succession.unlink()
-    answer = launcher.order_clear(
-        launcher_dir,
-        session_id,
-        wait_s=RESET_TYPE_WAIT_S if type_wait_s is None else type_wait_s,
-        since=since,
-    )
-    if answer.get("typed") is not True:
-        return str(answer.get("reason") or "/clear was not typed")[:_FAILURE_CHARS]
-    deadline = time.monotonic() + (RESET_START_WAIT_S if start_wait_s is None else start_wait_s)
-    while time.monotonic() < deadline:
-        try:
-            outcome = json.loads(succession.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            time.sleep(0.2)
-            continue
-        if outcome.get("previous") != session_id:
-            time.sleep(0.2)
-            continue
-        if outcome.get("refused"):
-            return f"the new conversation was not accepted: {outcome['refused']}"[:_FAILURE_CHARS]
-        return None
-    return (
-        "/clear was typed but no new conversation opened as the successor within "
-        f"{int(RESET_START_WAIT_S if start_wait_s is None else start_wait_s)} s"
-    )
-
-
 # ---------------------------------------------------------------------------
 # Which session the process is in
 # ---------------------------------------------------------------------------
@@ -307,18 +230,13 @@ def point(host_pid: int, host_ref: str) -> None:
         raise
 
 
-def _current_ref(host_pid: int) -> str | None:
-    """The host's id of the session the process is in, or None."""
-    try:
-        return _pointer(host_pid).read_text(encoding="utf-8").strip() or None
-    except OSError:
-        return None
-
-
 def _current_session(host_pid: int) -> str | None:
     """The Mycelium session id of the session the process is in, or None
     when its hooks have not opened one."""
-    ref = _current_ref(host_pid)
+    try:
+        ref = _pointer(host_pid).read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
     state = agent_host.load_state(ref) if ref else None
     return state.session_id if state else None
 
@@ -342,9 +260,6 @@ class Relay:
     def poll(self) -> None:
         if self.unsent is not None:
             self._settle(self.unsent)
-        # Read once: the reset below acts on the session claimed for, and on
-        # nothing the person submitted after this moment.
-        seen_at = time.time()
         session_id = _current_session(self.inbox.host_pid)
         if session_id is None:
             return
@@ -360,13 +275,6 @@ class Relay:
             return
         if message.get("kind") == "close":
             failure = end(self.inbox, grace_s=CLOSE_GRACE_S)
-        elif message.get("kind") == "reset":
-            failure = reset(
-                self.inbox,
-                session_id=session_id,
-                since=seen_at,
-                launcher_dir=os.environ.get(launcher.ENV),
-            )
         else:
             failure = write(self.inbox, str(message["text"]))
         self._settle(

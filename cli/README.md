@@ -212,9 +212,11 @@ boundary, `none` for sessions outside it.
 In a project you add under "Restart experiment" on the sessions page, half
 of the sessions you open, drawn at random, are cleared at a successful
 boundary: a turn that committed (or delivered its task) with nothing failed
-in it. The hooks first ask the session to write a handoff to its task's work
-note; once the server has it, the relay asks the session's launcher to type
-`/clear` into it, in the same process and the same terminal. The new
+in it. At the end of such a turn the session's own `Stop` hook asks the
+server, which first has the session write a handoff to its task's work note;
+once the server has it, the hook hands the session's launcher an order to
+type `/clear` into it, in the same process and the same terminal, as soon as
+the turn has ended. The new
 conversation opens as the successor of the old one, and the launcher types
 `Continue from the handoff.` into it, so it takes the task back within
 seconds and asks you the question the old one was about to ask. The other
@@ -228,12 +230,14 @@ alias claude='mycelium claude'
 ```
 
 It types `/clear`, and the prompt after it, only when the turn has ended and
-your input line is empty; while you type, it waits. A clear it could not type
-within 30 s is recorded as not done, with the reason; a prompt it could not
-type leaves the successor waiting for you, which the sessions page and
-`reset-shadow summary` show. The experiment needs the relay
-(`install-hooks --apply --relay`) and a session started under the launcher;
-any other session is never cleared, and the reset shadow keeps recording it.
+your input line is empty; while you type, it waits, and a line you submit
+during the turn cancels the order. A clear it could not type within 30 s is
+recorded as missed, with the reason, in the hooks' log and the reset shadow,
+and is not tried again; a prompt it could not type leaves the successor
+waiting for you, which the sessions page and `reset-shadow summary` show.
+The experiment needs the hooks (`install-hooks --apply`) and a session
+started under the launcher; any other session is never cleared, and the
+reset shadow keeps recording it.
 
 Run `install-hooks --apply` again after upgrading: a release can read a new
 event (2.4.29 added `PreCompact`, the only one that tells a manual compaction

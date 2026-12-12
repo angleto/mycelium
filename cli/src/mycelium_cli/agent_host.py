@@ -316,9 +316,9 @@ class HookState:
     profile: str | None = None
     join_key: str | None = None
     accepts_messages: bool = False
-    #: The session's directory: where the relay starts the fresh session a
-    #: reset asks for (docs/adr/0119). A local fact; it never reaches the
-    #: server.
+    #: The session's directory, as its hooks last opened it: where the
+    #: boundary hook reads ``HEAD``'s reflog when a ``Stop`` names none
+    #: (docs/adr/0119). A local fact; it never reaches the server.
     cwd: str | None = None
     #: The arm of the restart experiment the server assigned (``A``, ``B``),
     #: or None outside it. Read by the boundary hook, which does nothing

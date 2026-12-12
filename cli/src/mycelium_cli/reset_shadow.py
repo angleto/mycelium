@@ -343,11 +343,11 @@ def _recording(payload: dict[str, Any]) -> bool:
 
 
 def note_boundary(payload: dict[str, Any], action: str, reason: Any) -> None:
-    """Record what the boundary rule did at the end of a turn
-    (docs/adr/0119): ``boundary`` when it asked for the handoff, ``reset``
-    when the reset was queued. Nothing is recorded for a turn that was no
-    boundary: the prompt records already say what the session did next."""
-    if action not in ("write_handoff", "reset_queued"):
+    """Record what the server decided at the end of a turn (docs/adr/0119):
+    ``boundary`` when it asked for the handoff, ``reset`` when it answered
+    reset. Nothing is recorded for a turn that was no boundary: the prompt
+    records already say what the session did next."""
+    if action not in ("write_handoff", "reset"):
         return
     if not _recording(payload):
         return
@@ -365,12 +365,42 @@ def note_boundary(payload: dict[str, Any], action: str, reason: Any) -> None:
     _append(record)
 
 
+def note_clear(
+    payload: dict[str, Any],
+    *,
+    ended_session: str,
+    typed: bool,
+    reason: str | None,
+    timing: dict[str, Any],
+) -> None:
+    """Record whether the launcher typed ``/clear`` for a reset the server
+    decided (docs/adr/0119 section 5), why not, and how long after the
+    ``Stop`` hook's exit, with what the host's registry said meanwhile.
+    Written by the launcher, under the ended conversation's host id. A reset
+    whose clear was not typed is missed: not retried."""
+    if not _recording(payload):
+        return
+    ref = str(payload.get("session_id") or "")
+    if not ref:
+        return
+    record: dict[str, Any] = {
+        **_base(ref, str(payload.get("cwd") or "")),
+        "event": "clear",
+        "ended_session": ended_session,
+        "typed": typed,
+        **timing,
+    }
+    if reason:
+        record["reason"] = reason
+    _append(record)
+
+
 def note_successor(payload: dict[str, Any], succeeds: str, opened: bool) -> None:
-    """Record, at the start of a session the relay started after a reset,
-    which session it succeeds and whether the server accepted the
-    succession (docs/adr/0119 section 7). A reset with no such record never
-    led to a working successor: the restart failed, the fresh ``claude`` did
-    not start, or the server refused the succession."""
+    """Record, at the start of the conversation the launcher's ``/clear``
+    started after a reset, which session it succeeds and whether the server
+    accepted the succession (docs/adr/0119 section 7). A reset with no such
+    record never led to a working successor: the clear was missed, no new
+    conversation reported, or the server refused the succession."""
     if not _recording(payload):
         return
     ref = str(payload.get("session_id") or "")
@@ -386,10 +416,17 @@ def note_successor(payload: dict[str, Any], succeeds: str, opened: bool) -> None
     )
 
 
-def note_successor_prompt(payload: dict[str, Any], *, typed: bool, reason: str | None) -> None:
+def note_successor_prompt(
+    payload: dict[str, Any],
+    *,
+    typed: bool,
+    reason: str | None,
+    timing: dict[str, Any] | None = None,
+) -> None:
     """Record whether the launcher typed the prompt that starts a
-    successor's first turn (docs/adr/0119 section 6), and why not. Written
-    by the launcher, under the successor's host session id."""
+    successor's first turn (docs/adr/0119 section 6), why not, and how long
+    after its ``SessionStart`` hook's exit. Written by the launcher, under
+    the successor's host session id."""
     if not _recording(payload):
         return
     ref = str(payload.get("session_id") or "")
@@ -399,6 +436,7 @@ def note_successor_prompt(payload: dict[str, Any], *, typed: bool, reason: str |
         **_base(ref, str(payload.get("cwd") or "")),
         "event": "successor_prompt",
         "typed": typed,
+        **(timing or {}),
     }
     if reason:
         record["reason"] = reason
@@ -406,12 +444,14 @@ def note_successor_prompt(payload: dict[str, Any], *, typed: bool, reason: str |
 
 
 def resets(lines: list[str]) -> dict[str, int]:
-    """The resets the hooks queued, and how many of them a successor
-    took over: ``queued`` reset records, ``succeeded`` those whose ended
-    session a successor record names as accepted, ``orphaned`` the rest;
-    and ``unprompted``, accepted successors whose launcher could not type
-    the prompt that starts their first turn, so they wait for the person."""
-    queued: set[str] = set()
+    """The resets the server decided, and what became of them: ``decided``
+    reset records; ``missed``, those whose ``/clear`` the launcher did not
+    type; ``succeeded``, those whose ended session a successor record names
+    as accepted; ``orphaned``, the rest of the decided ones; and
+    ``unprompted``, accepted successors whose launcher could not type the
+    prompt that starts their first turn, so they wait for the person."""
+    decided: set[str] = set()
+    missed: set[str] = set()
     succeeded: set[str] = set()
     unprompted: set[str] = set()
     unnamed = 0
@@ -424,18 +464,21 @@ def resets(lines: list[str]) -> dict[str, int]:
             continue
         if r.get("event") == "reset":
             if r.get("ended_session"):
-                queued.add(str(r["ended_session"]))
+                decided.add(str(r["ended_session"]))
             else:
                 unnamed += 1
+        elif r.get("event") == "clear" and r.get("typed") is False and r.get("ended_session"):
+            missed.add(str(r["ended_session"]))
         elif r.get("event") == "successor" and r.get("opened") is True and r.get("succeeds"):
             succeeded.add(str(r["succeeds"]))
         elif r.get("event") == "successor_prompt" and r.get("typed") is False:
             unprompted.add(str(r.get("session")))
-    took = len(queued & succeeded)
+    took = len(decided & succeeded)
     return {
-        "queued": len(queued) + unnamed,
+        "decided": len(decided) + unnamed,
+        "missed": len(decided & missed),
         "succeeded": took,
-        "orphaned": len(queued) - took + unnamed,
+        "orphaned": len(decided) - took + unnamed,
         "unprompted": len(unprompted),
     }
 
@@ -544,8 +587,8 @@ def _done_after(events: list[dict[str, Any]]) -> str:
         if kind == "session_start" and e.get("source") == "clear":
             return "restart_clean"
         if kind == "reset":
-            # The boundary rule queued a reset: what ends the session next is
-            # its doing, not the person's (docs/adr/0119).
+            # The server decided a reset: what ends the session next is the
+            # rule's doing, not the person's (docs/adr/0119).
             return "reset"
         if kind == "session_end":
             return "restart_clean" if e.get("reason") == "clear" else "ended"

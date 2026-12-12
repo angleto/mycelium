@@ -7,8 +7,10 @@ authorized, as an experiment (docs/adr/0119).
 
 ``agent_session_boundaries``  one successful boundary of a session: the task
                      whose work note must carry the handoff, whether the
-                     session held it, when it opened and how it ended.
-                     Workspace RLS; deleted with the session.
+                     session held it, when it opened and how it ended. One
+                     that ended in a reset names the turn (``prompt_id``)
+                     at whose end the server decided it. Workspace RLS;
+                     deleted with the session.
 
 ``agent_sessions.reset_arm``  ``A`` or ``B``, assigned once by the server to a
                      session opened in an authorized project; NULL outside
@@ -17,8 +19,6 @@ authorized, as an experiment (docs/adr/0119).
 ``agent_sessions.succeeds_session_id``  the session a reset ended to start
                      this one. A partial unique index keeps it to one
                      successor per session.
-
-``agent_session_messages.kind``  gains ``reset``, empty-bodied like ``close``.
 
 Revision ID: 0088
 Revises: 0087
@@ -49,26 +49,6 @@ def _rls(table: str) -> None:
     op.execute(f"CREATE POLICY p_{table} ON {table} USING ({_ORG_PRED}) WITH CHECK ({_ORG_PRED})")
     create_owner_session_policy(op.get_bind(), table)
     op.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE {table} TO mycelium_app")
-
-
-def _kind_checks(kinds: str, empty: str) -> None:
-    for name in ("kind", "body"):
-        op.drop_constraint(
-            op.f(f"ck_agent_session_messages_ck_agent_session_messages_{name}"),
-            "agent_session_messages",
-            type_="check",
-        )
-    op.create_check_constraint(
-        op.f("ck_agent_session_messages_ck_agent_session_messages_kind"),
-        "agent_session_messages",
-        f"kind IN ({kinds})",
-    )
-    op.create_check_constraint(
-        op.f("ck_agent_session_messages_ck_agent_session_messages_body"),
-        "agent_session_messages",
-        "(kind = 'text' AND char_length(body) BETWEEN 1 AND 8000) "
-        f"OR (kind IN ({empty}) AND body = '')",
-    )
 
 
 def upgrade() -> None:
@@ -144,7 +124,7 @@ def upgrade() -> None:
         sa.Column("begun_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("ended", sa.String(8), nullable=True),
         sa.Column("ended_at", sa.DateTime(timezone=True), nullable=True),
-        sa.Column("message_id", PG_UUID(as_uuid=True), nullable=True),
+        sa.Column("prompt_id", sa.String(64), nullable=True),
         sa.PrimaryKeyConstraint("id", name="pk_agent_session_boundaries"),
         sa.ForeignKeyConstraint(
             ["org_id"],
@@ -164,18 +144,12 @@ def upgrade() -> None:
             name="fk_agent_session_boundaries_task_id_tasks",
             ondelete="CASCADE",
         ),
-        sa.ForeignKeyConstraint(
-            ["message_id"],
-            ["agent_session_messages.id"],
-            name="fk_agent_session_boundaries_message_id_agent_session_messages",
-            ondelete="SET NULL",
-        ),
         sa.CheckConstraint(
             "cause IN ('head_moved', 'task_delivered')",
             name=op.f("ck_agent_session_boundaries_ck_agent_session_boundaries_cause"),
         ),
         sa.CheckConstraint(
-            "ended IS NULL OR ended IN ('queued', 'failed', 'lapsed')",
+            "ended IS NULL OR ended IN ('reset', 'failed', 'lapsed')",
             name=op.f("ck_agent_session_boundaries_ck_agent_session_boundaries_ended"),
         ),
         sa.CheckConstraint(
@@ -183,8 +157,8 @@ def upgrade() -> None:
             name=op.f("ck_agent_session_boundaries_ck_agent_session_boundaries_ended_at"),
         ),
         sa.CheckConstraint(
-            "message_id IS NULL OR ended = 'queued'",
-            name=op.f("ck_agent_session_boundaries_ck_agent_session_boundaries_message"),
+            "(prompt_id IS NOT NULL) = (ended IS NOT DISTINCT FROM 'reset')",
+            name=op.f("ck_agent_session_boundaries_ck_agent_session_boundaries_prompt"),
         ),
     )
     op.create_index("ix_agent_session_boundaries_org_id", "agent_session_boundaries", ["org_id"])
@@ -199,14 +173,9 @@ def upgrade() -> None:
     )
     _rls("agent_session_boundaries")
 
-    _kind_checks("'text', 'close', 'reset'", "'close', 'reset'")
-
 
 def downgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '10s'")
-    # A reset has no text to keep as a message: it goes with the kind.
-    op.execute("DELETE FROM agent_session_messages WHERE kind = 'reset'")
-    _kind_checks("'text', 'close'", "'close'")
     for table in ("agent_session_boundaries", "session_reset_projects"):
         op.execute(f"REVOKE ALL ON TABLE {table} FROM mycelium_app")
         op.execute(f"DROP POLICY IF EXISTS owner_session_all ON {table}")

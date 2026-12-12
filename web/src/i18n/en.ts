@@ -58,7 +58,6 @@ export const en = {
       revoke: 'Remove',
       revokeLabel: 'Remove {{project}} from the restart experiment',
       loadError: 'Could not read the projects of the restart experiment.',
-      message: 'Restart at a boundary',
     },
     close: {
       button: 'Close session',

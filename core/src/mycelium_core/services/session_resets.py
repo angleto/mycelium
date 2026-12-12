@@ -11,15 +11,15 @@ and frees the tasks its agents held.
 - :func:`open_session` assigns the experiment's arm once, when a session is
   first opened in an authorized project, and accepts a fresh session as the
   successor of one a reset ended.
-- :func:`step` is the hook's, with the credential that opened the session,
-  at the end of a turn. It opens a boundary, or finds the handoff on the
-  server and queues the reset. Everything the server can check, it checks
-  here: the authorization, the arm, the turn, the task, the handoff. What
-  only the machine knows (whether ``HEAD`` moved, whether a tool failed) is
-  the hook's word, and the worst a false word can cause is the reset the
-  rule would have caused for a session that has written its handoff.
-- :func:`claimable` and :func:`resume_of` are read by the relay's claim and
-  by the opening of the fresh session.
+- :func:`decide` is the ``Stop`` hook's, with the credential that opened the
+  session, at the end of a turn, and answers synchronously: open a boundary
+  and ask for the handoff, or, the handoff found, reset, recorded against
+  that turn. Everything the server can check, it checks here: the
+  authorization, the arm, the turn, the task, the handoff. What only the
+  machine knows (whether ``HEAD`` moved, whether a tool failed) is the
+  hook's word, and the worst a false word can cause is the reset the rule
+  would have caused for a session that has written its handoff.
+- :func:`resume_of` is read by the opening of the fresh session.
 """
 
 from __future__ import annotations
@@ -38,11 +38,6 @@ from mycelium_core.errors import ForbiddenError, UnprocessableError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.agent_session import AgentSession, ResetArm, SessionAgent
 from mycelium_core.models.agent_session_exchange import AgentSessionExchange
-from mycelium_core.models.agent_session_message import (
-    AgentSessionMessage,
-    MessageKind,
-    MessageState,
-)
 from mycelium_core.models.agent_session_reset import (
     MAX_PROJECT_CHARS,
     AgentSessionBoundary,
@@ -193,31 +188,19 @@ def _draw_arm() -> ResetArm:
     return ResetArm.RESTART if secrets.randbelow(2) else ResetArm.AS_NOW
 
 
-async def _reset_of(
-    session: AsyncSession, previous_id: uuid.UUID, *, in_flight: bool = False
-) -> tuple[AgentSessionBoundary, AgentSessionMessage] | None:
-    """The boundary whose reset ended ``previous_id``, with its message:
-    queued, and the message delivered, or with ``in_flight`` also claimed
-    (a relay is carrying it out and has not reported yet)."""
-    states = [MessageState.DELIVERED.value]
-    if in_flight:
-        states.append(MessageState.CLAIMED.value)
-    row = (
+async def _reset_of(session: AsyncSession, previous_id: uuid.UUID) -> AgentSessionBoundary | None:
+    """The last boundary of ``previous_id`` that ended in a reset."""
+    return (
         await session.execute(
-            select(AgentSessionBoundary, AgentSessionMessage)
-            .join(AgentSessionMessage, AgentSessionMessage.id == AgentSessionBoundary.message_id)
+            select(AgentSessionBoundary)
             .where(
                 AgentSessionBoundary.session_id == previous_id,
-                AgentSessionBoundary.ended == BoundaryEnd.QUEUED.value,
-                AgentSessionMessage.kind == MessageKind.RESET.value,
-                AgentSessionMessage.state.in_(states),
+                AgentSessionBoundary.ended == BoundaryEnd.RESET.value,
             )
-            .order_by(AgentSessionBoundary.begun_at.desc())
+            .order_by(AgentSessionBoundary.ended_at.desc())
             .limit(1)
-            .with_for_update(of=AgentSessionMessage)
         )
-    ).first()
-    return (row[0], row[1]) if row is not None else None
+    ).scalar_one_or_none()
 
 
 async def _work_note(
@@ -234,10 +217,9 @@ async def resume_of(session: AsyncSession, row: AgentSession) -> Resume | None:
     None when it succeeds none."""
     if row.succeeds_session_id is None:
         return None
-    found = await _reset_of(session, row.succeeds_session_id)
-    if found is None:
+    boundary = await _reset_of(session, row.succeeds_session_id)
+    if boundary is None:
         return None
-    boundary = found[0]
     notes = await _work_note(session, org_id=row.org_id, task_id=boundary.task_id)
     return Resume(
         previous_session_id=row.succeeds_session_id,
@@ -260,23 +242,26 @@ async def open_session(
     join_key: str | None = None,
     accepts_messages: bool = False,
     succeeds: uuid.UUID | None = None,
+    succeeds_prompt: str | None = None,
 ) -> tuple[AgentSession, str, Resume | None]:
     """``agent_sessions.open_session``, with the experiment's arm drawn for a
-    new session in a project its opener authorized, and, with ``succeeds``,
-    the session as the successor of one a reset ended.
+    new session in a project its opener authorized, and, with ``succeeds``
+    and ``succeeds_prompt``, the session as the successor of one a reset
+    ended.
 
     A successor is accepted only for a session this credential opened, whose
-    reset is being carried out (claimed by its relay) or was delivered, and
-    that has no successor yet; it inherits arm ``B``, because the chain is
-    the unit that was assigned. The successor opening is what the reset was
-    for, so accepting it is what delivers the reset: the message is marked
-    delivered, and the previous session is closed and what its agents held
-    freed, as a person's close does (``close_on_request``, asked by the
-    rule). The previous session's ``SessionEnd`` for the ``/clear`` usually
-    closed it already; its workers and their leases are closed here either
-    way. A reset its relay reported failed accepts no successor. Anything
-    else is refused, never opened as an ordinary session that silently takes
-    back nothing: the host learns its succession was not recognised."""
+    last reset was decided at the end of the turn ``succeeds_prompt``, that
+    has begun no turn since (a session that went on was not cleared for that
+    reset), whose project its person still authorizes (revoking stops every
+    reset not yet carried out), and that has no successor yet; it inherits
+    arm ``B``, because the chain is the unit that was assigned. Accepting it
+    is what carries the reset out: the previous session is closed and what
+    its agents held freed, as a person's close does (``close_on_request``,
+    asked by the rule). The previous session's ``SessionEnd`` for the
+    ``/clear`` usually closed it already; its workers and their leases are
+    closed here either way. Anything else is refused, never opened as an
+    ordinary session that silently takes back nothing: the host learns its
+    succession was not recognised."""
     new_arm: ResetArm | None = None
     if succeeds is not None:
         caller = await caller_svc.current(session)
@@ -297,29 +282,23 @@ async def open_session(
                 select(AgentSession.id).where(AgentSession.succeeds_session_id == succeeds)
             )
         ).first()
-        reset = await _reset_of(session, succeeds, in_flight=True)
-        if previous is None or taken is not None or reset is None:
-            raise UnprocessableError(MessageCode.SESSION_SUCCESSION_INVALID)
-        if reset[1].state == MessageState.CLAIMED.value and not await _authorized(
-            session, previous
+        reset = await _reset_of(session, succeeds) if previous is not None else None
+        if (
+            previous is None
+            or taken is not None
+            or reset is None
+            or reset.prompt_id != succeeds_prompt
+            or not await _authorized(session, previous)
+            or _went_on(await _turn_started(session, succeeds), reset)
         ):
-            # Revoked while the reset was being carried out: revoking stops
-            # every reset not yet carried out (section 1), and accepting the
-            # successor is what carries it out.
             raise UnprocessableError(MessageCode.SESSION_SUCCESSION_INVALID)
-        message = reset[1]
-        if message.state == MessageState.CLAIMED.value:
-            message.state = MessageState.DELIVERED.value
-            message.failure = None
-            message.state_since = _now()
-            await session.flush()
-            await sessions_svc.close_on_request(
-                session,
-                org_id=org_id,
-                session_id=previous.id,
-                person_id=message.author_user_id,
-                asked_by="rule",
-            )
+        await sessions_svc.close_on_request(
+            session,
+            org_id=org_id,
+            session_id=previous.id,
+            person_id=previous.opened_by_user_id,
+            asked_by="rule",
+        )
         new_arm = ResetArm.RESTART
     elif project:
         authorized = (
@@ -355,16 +334,17 @@ async def open_session(
 
 
 # ---------------------------------------------------------------------------
-# The step at the end of a turn
+# The decision at the end of a turn
 # ---------------------------------------------------------------------------
 
 #: What the hook does next. ``write_handoff``: block the end of the turn
-#: with the instruction. ``reset_queued``: let the turn end; the relay
-#: carries the reset out. ``none``: let the turn end; ``reason`` says why.
-StepAction = Literal["none", "write_handoff", "reset_queued"]
+#: with the instruction. ``reset``: let the turn end, and order the
+#: session's launcher to type ``/clear`` once it has. ``none``: let the turn
+#: end; ``reason`` says why.
+DecisionAction = Literal["none", "write_handoff", "reset"]
 
 #: Why nothing was done, in words a log reads.
-StepReason = Literal[
+DecisionReason = Literal[
     "not_in_experiment",
     "arm_a",
     "not_authorized",
@@ -378,9 +358,9 @@ StepReason = Literal[
 
 
 @dataclass(frozen=True, slots=True)
-class Step:
-    action: StepAction
-    reason: StepReason | None = None
+class Decision:
+    action: DecisionAction
+    reason: DecisionReason | None = None
     task_id: uuid.UUID | None = None
     held: bool = False
     note_id: uuid.UUID | None = None
@@ -467,6 +447,12 @@ def _end(boundary: AgentSessionBoundary, how: BoundaryEnd, at: dt.datetime) -> N
     boundary.ended_at = at
 
 
+def _went_on(turn_started: dt.datetime | None, reset: AgentSessionBoundary) -> bool:
+    """A turn of the session began after its reset was decided: the
+    conversation the reset was for went on, and was not cleared for it."""
+    return turn_started is not None and reset.ended_at is not None and turn_started > reset.ended_at
+
+
 async def handoff_written(
     session: AsyncSession, *, row: AgentSession, boundary: AgentSessionBoundary
 ) -> bool:
@@ -482,49 +468,50 @@ async def handoff_written(
     return any(w.kind is attribution.WrittenKind.note and w.entity_id in notes for w in writes)
 
 
-async def _pending_reset(session: AsyncSession, session_id: uuid.UUID) -> bool:
-    return (
-        await session.execute(
-            select(AgentSessionMessage.id).where(
-                AgentSessionMessage.session_id == session_id,
-                AgentSessionMessage.kind == MessageKind.RESET.value,
-                AgentSessionMessage.state.in_(
-                    [MessageState.QUEUED.value, MessageState.CLAIMED.value]
-                ),
-            )
-        )
-    ).first() is not None
-
-
-async def step(
+async def decide(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
     actor_id: uuid.UUID,
     session_id: uuid.UUID,
+    prompt_id: str,
     head_moved: bool,
     failed: bool,
-) -> Step:
-    """What the end of this turn means for the rule (docs/adr/0119 sections
-    3 and 4). Made by the hook with the credential that opened the session.
+) -> Decision:
+    """What the end of the turn ``prompt_id`` means for the rule
+    (docs/adr/0119 sections 3 to 5). Asked by the ``Stop`` hook with the
+    credential that opened the session, and answered before the turn ends.
 
     With no boundary open, a clean turn that moved ``HEAD`` or delivered a
     task opens one, for the task the session holds or else the one it
-    delivered, and the answer asks for the handoff. With one open, the reset
-    is queued once a worker of the session has written on that task's work
-    note since the boundary opened. A failure ends the boundary; so does a
-    turn begun after it, which is the person, or the session, going on."""
+    delivered, and the answer asks for the handoff. With one open, a worker
+    of the session having written on that task's work note since the
+    boundary opened, the answer is a reset: the boundary ends in it, naming
+    ``prompt_id``, which is what the successor is later accepted against.
+    Asked again for the same turn, the answer is the same and nothing more
+    is recorded. A failure ends the boundary; so does a turn begun after it,
+    which is the person, or the session, going on."""
     row = await sessions_svc.own_open(
         session, org_id=org_id, actor_id=actor_id, session_id=session_id
     )
     if row.reset_arm is None:
-        return Step("none", "not_in_experiment")
+        return Decision("none", "not_in_experiment")
     if row.reset_arm != ResetArm.RESTART.value:
-        return Step("none", "arm_a")
+        return Decision("none", "arm_a")
     if not await _authorized(session, row):
-        return Step("none", "not_authorized")
-    if await _pending_reset(session, row.id):
-        return Step("reset_queued")
+        return Decision("none", "not_authorized")
+    decided = (
+        await session.execute(
+            select(AgentSessionBoundary).where(
+                AgentSessionBoundary.session_id == row.id,
+                AgentSessionBoundary.prompt_id == prompt_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if decided is not None:
+        return Decision(
+            "reset", task_id=decided.task_id, held=decided.held, cause=BoundaryCause(decided.cause)
+        )
     at = _now()
     boundary = await _open_boundary(session, row.id)
     turn_started = await _turn_started(session, row.id)
@@ -535,10 +522,10 @@ async def step(
         if boundary is not None:
             _end(boundary, BoundaryEnd.FAILED, at)
         await session.flush()
-        return Step("none", "failure")
+        return Decision("none", "failure")
 
     if boundary is not None:
-        found = Step(
+        found = Decision(
             "none",
             "no_handoff",
             task_id=boundary.task_id,
@@ -548,35 +535,25 @@ async def step(
         if not await handoff_written(session, row=row, boundary=boundary):
             await session.flush()
             return found
-        message = AgentSessionMessage(
-            org_id=org_id,
-            session_id=row.id,
-            author_user_id=row.opened_by_user_id,
-            kind=MessageKind.RESET.value,
-            body="",
-            state=MessageState.QUEUED.value,
-            state_since=at,
-        )
-        session.add(message)
-        await session.flush()
-        _end(boundary, BoundaryEnd.QUEUED, at)
-        boundary.message_id = message.id
+        _end(boundary, BoundaryEnd.RESET, at)
+        boundary.prompt_id = prompt_id
         await session.flush()
         await audit.log(
             session,
             org_id=org_id,
             actor_id=row.opened_by_user_id,
-            entity="agent_session_message",
-            entity_id=message.id,
-            action="request_reset",
+            entity="agent_session_boundary",
+            entity_id=boundary.id,
+            action="decide_reset",
             diff={
                 "session_id": str(row.id),
                 "task_id": str(boundary.task_id),
+                "prompt_id": prompt_id,
                 "asked_by": "rule",
             },
         )
-        return Step(
-            "reset_queued",
+        return Decision(
+            "reset",
             task_id=boundary.task_id,
             held=boundary.held,
             cause=BoundaryCause(boundary.cause),
@@ -584,7 +561,7 @@ async def step(
 
     if turn_started is None:
         await session.flush()
-        return Step("none", "no_turn")
+        return Decision("none", "no_turn")
     workers = await _workers(session, row.id)
     delivered = await _delivered(session, workers, turn_started)
     if head_moved:
@@ -593,17 +570,17 @@ async def step(
         cause = BoundaryCause.TASK_DELIVERED
     else:
         await session.flush()
-        return Step("none", "no_boundary")
+        return Decision("none", "no_boundary")
     held = await _held(session, workers, at)
     if len(held) > 1:
         # Which task's note carries the handoff, and which one the fresh
         # session takes back, would be a guess.
         await session.flush()
-        return Step("none", "several_tasks")
+        return Decision("none", "several_tasks")
     task_id, is_held = (held[0], True) if held else (delivered, False)
     if task_id is None:
         await session.flush()
-        return Step("none", "no_task")
+        return Decision("none", "no_task")
     boundary = AgentSessionBoundary(
         org_id=org_id,
         session_id=row.id,
@@ -615,7 +592,7 @@ async def step(
     session.add(boundary)
     await session.flush()
     notes = await _work_note(session, org_id=org_id, task_id=task_id)
-    return Step(
+    return Decision(
         "write_handoff",
         task_id=task_id,
         held=is_held,
@@ -624,31 +601,9 @@ async def step(
     )
 
 
-# ---------------------------------------------------------------------------
-# The relay's claim
-# ---------------------------------------------------------------------------
-
-
-async def claimable(session: AsyncSession, message: AgentSessionMessage) -> str | None:
-    """Why a queued reset must not be handed to the relay any more, or None.
-
-    Read at the claim, not only when it was queued: the person may have
-    revoked the project since, or the session may have started a turn,
-    which a reset would cut off."""
-    row = (
-        await session.execute(select(AgentSession).where(AgentSession.id == message.session_id))
-    ).scalar_one()
-    if row.reset_arm != ResetArm.RESTART.value or not await _authorized(session, row):
-        return "the project is no longer authorized for resets"
-    began = await _turn_started(session, row.id)
-    if began is not None and began > message.created_at:
-        return "a turn began after the reset was queued"
-    return None
-
-
 async def purge_closed(session: AsyncSession, *, before: dt.datetime) -> None:
-    """Delete the boundaries of sessions closed before ``before``, with
-    their messages (``session_messages.purge_closed``)."""
+    """Delete the boundaries of sessions closed before ``before``, when
+    their messages go (``session_messages.purge_closed``)."""
     await session.execute(
         delete(AgentSessionBoundary)
         .where(

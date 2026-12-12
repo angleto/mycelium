@@ -3,14 +3,16 @@
 
 Each test pins one refusal the design was shaped against, and one the
 happy path: no reset without a handoff written on the server by the
-session's own worker after the boundary; none after a failure; none of a
-session whose turn went on; none outside a project its person authorized,
-or in arm A; only a person authorizes; one successor per reset, and the
-successor takes back the task the old session held.
+session's own worker after the boundary; none after a failure; none
+outside a project its person authorized, or in arm A, checked when the
+decision is made; only a person authorizes; one successor per reset, for
+the turn the reset was decided at, refused once the session went on or the
+project was revoked; and the successor takes back the task the old session
+held.
 
-The hooks and the relay are one ``mcp_token`` subject (the CLI's), the
-agent inside the session another (its MCP token), the person on the web
-``human_api`` with no subject: what the server sees of each.
+The hooks are one ``mcp_token`` subject (the CLI's), the agent inside the
+session another (its MCP token), the person on the web ``human_api`` with
+no subject: what the server sees of each.
 
 Each guard below was observed failing (pytest exit 1) against the mutation
 of ``services/session_resets.py`` named beside it as ``Mutation:``, applied
@@ -32,11 +34,6 @@ from mycelium_core.embedder import set_embedder_override
 from mycelium_core.errors import ForbiddenError, UnprocessableError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.agent_session import AgentSession, Attention, SessionAgent
-from mycelium_core.models.agent_session_message import (
-    AgentSessionMessage,
-    MessageKind,
-    MessageState,
-)
 from mycelium_core.models.agent_session_reset import AgentSessionBoundary
 from mycelium_core.models.task_lease import TaskLease
 from mycelium_core.models.workflow import WorkflowState
@@ -44,7 +41,6 @@ from mycelium_core.services import agent_sessions as sessions_svc
 from mycelium_core.services import agent_workers as workers_svc
 from mycelium_core.services import note_parts as parts_svc
 from mycelium_core.services import notes as notes_svc
-from mycelium_core.services import session_messages as messages_svc
 from mycelium_core.services import session_resets as svc
 from mycelium_core.services import task_leases as leases_svc
 from mycelium_core.services import tasks as tasks_svc
@@ -53,6 +49,8 @@ from mycelium_core.services.auth import signup
 
 CC = SessionAgent.CLAUDE_CODE
 PROJECT = "humus"
+#: The turn the tests decide at: Claude Code's ``prompt_id`` of its ``Stop``.
+PROMPT = "6f1c2b9e-0d4a-4c51-9a3e-1b2c3d4e5f60"
 
 
 @pytest.fixture
@@ -100,6 +98,7 @@ async def _open(
     *,
     project: str = PROJECT,
     succeeds: uuid.UUID | None = None,
+    prompt: str | None = None,
 ) -> tuple[uuid.UUID, str, svc.Resume | None]:
     async with _token(org, user, hooks) as s:
         row, key, resume = await svc.open_session(
@@ -112,6 +111,7 @@ async def _open(
             machine="lab",
             accepts_messages=True,
             succeeds=succeeds,
+            succeeds_prompt=(prompt or PROMPT) if succeeds else None,
         )
         return row.id, key, resume
 
@@ -136,18 +136,25 @@ async def _prompt(org: uuid.UUID, user: uuid.UUID, hooks: str, sid: uuid.UUID) -
         )
 
 
-async def _step(
+async def _decide(
     org: uuid.UUID,
     user: uuid.UUID,
     hooks: str,
     sid: uuid.UUID,
     *,
+    prompt: str = PROMPT,
     head_moved: bool = True,
     failed: bool = False,
-) -> svc.Step:
+) -> svc.Decision:
     async with _token(org, user, hooks) as s:
-        return await svc.step(
-            s, org_id=org, actor_id=user, session_id=sid, head_moved=head_moved, failed=failed
+        return await svc.decide(
+            s,
+            org_id=org,
+            actor_id=user,
+            session_id=sid,
+            prompt_id=prompt,
+            head_moved=head_moved,
+            failed=failed,
         )
 
 
@@ -185,12 +192,16 @@ async def _write_handoff(
         return note.id
 
 
-async def _messages(org: uuid.UUID, user: uuid.UUID, sid: uuid.UUID) -> list[AgentSessionMessage]:
+async def _resets(org: uuid.UUID, user: uuid.UUID, sid: uuid.UUID) -> list[str | None]:
+    """The turns at whose end a reset of ``sid`` was decided."""
     async with tenant_session(str(org), str(user)) as s:
         return list(
             (
                 await s.execute(
-                    select(AgentSessionMessage).where(AgentSessionMessage.session_id == sid)
+                    select(AgentSessionBoundary.prompt_id).where(
+                        AgentSessionBoundary.session_id == sid,
+                        AgentSessionBoundary.ended == "reset",
+                    )
                 )
             )
             .scalars()
@@ -198,15 +209,20 @@ async def _messages(org: uuid.UUID, user: uuid.UUID, sid: uuid.UUID) -> list[Age
         )
 
 
-async def _claim(
-    org: uuid.UUID,
-    user: uuid.UUID,
-    hooks: str,
-    sid: uuid.UUID,
-    kinds: frozenset[MessageKind] = frozenset(MessageKind),
-) -> messages_svc.Claimed | None:
-    async with _token(org, user, hooks) as s:
-        return await messages_svc.claim(s, org_id=org, actor_id=user, session_id=sid, kinds=kinds)
+async def _closed_and_held(
+    org: uuid.UUID, user: uuid.UUID, sid: uuid.UUID, task: uuid.UUID
+) -> tuple[bool, bool]:
+    """Whether ``sid`` is closed, and whether ``task`` is still held."""
+    async with tenant_session(str(org), str(user)) as s:
+        row = (await s.execute(select(AgentSession).where(AgentSession.id == sid))).scalar_one()
+        held = (
+            await s.execute(
+                select(TaskLease.id).where(
+                    TaskLease.task_id == task, TaskLease.released_at.is_(None)
+                )
+            )
+        ).first()
+    return row.closed_at is not None, held is not None
 
 
 class _Ready:
@@ -234,6 +250,63 @@ async def _ready(*, authorize: bool = True, arm: str | None = "B") -> _Ready:
     r.task = await _held_task(r.org, r.user, r.agent, r.worker)
     await _prompt(r.org, r.user, r.hooks, r.sid)
     return r
+
+
+async def _reset(r: _Ready) -> svc.Decision:
+    """The boundary, the handoff, and the reset decided at the turn's end."""
+    assert (await _decide(r.org, r.user, r.hooks, r.sid)).action == "write_handoff"
+    await _write_handoff(r.org, r.user, r.agent, r.worker, r.task)
+    decided = await _decide(r.org, r.user, r.hooks, r.sid)
+    assert decided.action == "reset"
+    return decided
+
+
+async def _stations(org: uuid.UUID, user: uuid.UUID) -> dict[str, uuid.UUID]:
+    async with tenant_session(str(org), str(user)) as s:
+        w = await wf_svc.create_workflow(
+            s,
+            org_id=org,
+            actor_id=user,
+            name=f"stations-{uuid.uuid4().hex[:8]}",
+            states=[
+                wf_svc.StateSpec(name="todo", ord=0, is_initial=True),
+                wf_svc.StateSpec(name="in_progress", ord=1),
+                wf_svc.StateSpec(name="verify", ord=2, checks_work=True),
+                wf_svc.StateSpec(name="done", ord=3, is_terminal=True),
+            ],
+            transitions=[("todo", "in_progress"), ("in_progress", "verify"), ("verify", "done")],
+        )
+        await wf_svc.set_default_workflow(s, org_id=org, actor_id=user, workflow_id=w.id)
+        return {
+            r.name: r.id
+            for r in (
+                await s.execute(select(WorkflowState).where(WorkflowState.workflow_id == w.id))
+            )
+            .scalars()
+            .all()
+        }
+
+
+async def _move(
+    org: uuid.UUID,
+    user: uuid.UUID,
+    agent: str,
+    worker: uuid.UUID,
+    task_id: uuid.UUID,
+    state: uuid.UUID,
+) -> None:
+    async with _agent(org, user, agent, worker) as s:
+        await leases_svc.acquire(s, org_id=org, actor_id=user, task_id=task_id, worker_id=worker)
+        t = await tasks_svc.get_task(s, org_id=org, task_id=task_id)
+        await tasks_svc.set_state(
+            s,
+            org_id=org,
+            actor_id=user,
+            task_id=task_id,
+            expected_version=t.version,
+            state_id=state,
+            worker_id=worker,
+        )
 
 
 # --- who authorizes ---------------------------------------------------------
@@ -329,72 +402,71 @@ async def test_the_arm_is_drawn_only_in_an_authorized_project_and_kept() -> None
 async def test_no_instruction_and_no_reset_outside_arm_b_of_an_authorized_project(
     _embedder: None, authorize: bool, arm: str | None, reason: str
 ) -> None:
-    """Mutation: the two arm checks removed from ``step``; the arm-A and the
-    no-arm cases failed. Mutation: the authorization check removed from
-    ``step``; the unauthorized case failed."""
+    """Mutation: the two arm checks removed from ``decide``; the arm-A and
+    the no-arm cases failed. Mutation: the authorization check removed from
+    ``decide``; the unauthorized case failed."""
     r = await _ready(authorize=authorize, arm=arm)
-    first = await _step(r.org, r.user, r.hooks, r.sid)
+    first = await _decide(r.org, r.user, r.hooks, r.sid)
     assert (first.action, first.reason) == ("none", reason)
     await _write_handoff(r.org, r.user, r.agent, r.worker, r.task)
-    second = await _step(r.org, r.user, r.hooks, r.sid)
+    second = await _decide(r.org, r.user, r.hooks, r.sid)
     assert second.action == "none"
-    assert await _messages(r.org, r.user, r.sid) == []
+    assert await _resets(r.org, r.user, r.sid) == []
 
 
-async def test_a_revoked_project_stops_a_reset_already_queued(_embedder: None) -> None:
-    """Mutation: the authorization check removed from ``claimable``."""
+async def test_a_project_revoked_after_the_boundary_decides_no_reset(_embedder: None) -> None:
+    """The authorization is read when the reset is decided, not only when
+    the boundary opened.
+
+    Mutation: the authorization check in ``decide`` moved after the open
+    boundary is read, for a new boundary only."""
     r = await _ready()
-    await _step(r.org, r.user, r.hooks, r.sid)
+    assert (await _decide(r.org, r.user, r.hooks, r.sid)).action == "write_handoff"
     await _write_handoff(r.org, r.user, r.agent, r.worker, r.task)
-    assert (await _step(r.org, r.user, r.hooks, r.sid)).action == "reset_queued"
     async with _person(r.org, r.user) as s:
         await svc.revoke(s, org_id=r.org, actor_id=r.user, project=PROJECT)
-    assert await _claim(r.org, r.user, r.hooks, r.sid) is None
-    [m] = await _messages(r.org, r.user, r.sid)
-    assert m.state == MessageState.NOT_DELIVERED.value
-    assert m.failure == "the project is no longer authorized for resets"
+    decided = await _decide(r.org, r.user, r.hooks, r.sid)
+    assert (decided.action, decided.reason) == ("none", "not_authorized")
+    assert await _resets(r.org, r.user, r.sid) == []
 
 
 async def test_a_revoked_project_accepts_no_successor(_embedder: None) -> None:
-    """Revoked between the claim and the successor's start: the succession
-    is refused, so the reset fails and nothing is closed by it.
+    """Revoked between the decision and the successor's start: the
+    succession is refused, and nothing is closed by it.
 
-    Mutation: the authorization check removed from ``open_session``;
-    observed failing on 2026-12-12 (the successor was accepted)."""
+    Mutation: the authorization check removed from ``open_session``."""
     r = await _ready()
-    await _step(r.org, r.user, r.hooks, r.sid)
-    await _write_handoff(r.org, r.user, r.agent, r.worker, r.task)
-    await _step(r.org, r.user, r.hooks, r.sid)
-    assert await _claim(r.org, r.user, r.hooks, r.sid) is not None
+    await _reset(r)
     async with _person(r.org, r.user) as s:
         await svc.revoke(s, org_id=r.org, actor_id=r.user, project=PROJECT)
     with pytest.raises(UnprocessableError) as e:
         await _open(r.org, r.user, r.hooks, succeeds=r.sid)
     assert e.value.code is MessageCode.SESSION_SUCCESSION_INVALID
+    assert await _closed_and_held(r.org, r.user, r.sid, r.task) == (False, True)
 
 
 async def test_no_reset_without_a_handoff(_embedder: None) -> None:
     """Mutation: ``handoff_written`` answers True without reading anything."""
     r = await _ready()
-    first = await _step(r.org, r.user, r.hooks, r.sid)
+    first = await _decide(r.org, r.user, r.hooks, r.sid)
     assert (first.action, first.task_id, first.held) == ("write_handoff", r.task, True)
-    second = await _step(r.org, r.user, r.hooks, r.sid)
+    second = await _decide(r.org, r.user, r.hooks, r.sid)
     assert (second.action, second.reason) == ("none", "no_handoff")
-    assert await _messages(r.org, r.user, r.sid) == []
+    assert await _resets(r.org, r.user, r.sid) == []
 
 
 async def test_a_handoff_written_by_another_session_does_not_count(_embedder: None) -> None:
     """Mutation: in ``handoff_written``, the session's workers replaced by
     every worker of the workspace."""
     r = await _ready()
-    await _step(r.org, r.user, r.hooks, r.sid)
+    await _decide(r.org, r.user, r.hooks, r.sid)
     other_hooks, other_agent = str(uuid.uuid4()), str(uuid.uuid4())
     _, other_key, _ = await _open(r.org, r.user, other_hooks)
     other_worker = await _worker(r.org, r.user, other_agent, other_key)
     await _write_handoff(r.org, r.user, other_agent, other_worker, r.task)
-    second = await _step(r.org, r.user, r.hooks, r.sid)
+    second = await _decide(r.org, r.user, r.hooks, r.sid)
     assert (second.action, second.reason) == ("none", "no_handoff")
-    assert await _messages(r.org, r.user, r.sid) == []
+    assert await _resets(r.org, r.user, r.sid) == []
 
 
 async def test_a_handoff_written_before_the_boundary_does_not_count(_embedder: None) -> None:
@@ -402,24 +474,24 @@ async def test_a_handoff_written_before_the_boundary_does_not_count(_embedder: N
     epoch."""
     r = await _ready()
     await _write_handoff(r.org, r.user, r.agent, r.worker, r.task)
-    first = await _step(r.org, r.user, r.hooks, r.sid)
+    first = await _decide(r.org, r.user, r.hooks, r.sid)
     assert first.action == "write_handoff"
-    second = await _step(r.org, r.user, r.hooks, r.sid)
+    second = await _decide(r.org, r.user, r.hooks, r.sid)
     assert (second.action, second.reason) == ("none", "no_handoff")
 
 
 async def test_no_reset_after_a_failure(_embedder: None) -> None:
-    """Mutation: the failure branch of ``step`` disabled (``if False:``)."""
+    """Mutation: the failure branch of ``decide`` disabled (``if False:``)."""
     r = await _ready()
-    failed = await _step(r.org, r.user, r.hooks, r.sid, failed=True)
+    failed = await _decide(r.org, r.user, r.hooks, r.sid, failed=True)
     assert (failed.action, failed.reason) == ("none", "failure")
     # A failure after the instruction ends the boundary too.
     await _prompt(r.org, r.user, r.hooks, r.sid)
-    assert (await _step(r.org, r.user, r.hooks, r.sid)).action == "write_handoff"
+    assert (await _decide(r.org, r.user, r.hooks, r.sid)).action == "write_handoff"
     await _write_handoff(r.org, r.user, r.agent, r.worker, r.task)
-    after = await _step(r.org, r.user, r.hooks, r.sid, failed=True)
+    after = await _decide(r.org, r.user, r.hooks, r.sid, failed=True)
     assert (after.action, after.reason) == ("none", "failure")
-    assert await _messages(r.org, r.user, r.sid) == []
+    assert await _resets(r.org, r.user, r.sid) == []
     async with tenant_session(str(r.org), str(r.user)) as s:
         ends = (
             (
@@ -437,56 +509,53 @@ async def test_no_reset_after_a_failure(_embedder: None) -> None:
 
 async def test_no_boundary_without_head_moved_or_a_delivered_task(_embedder: None) -> None:
     r = await _ready()
-    step = await _step(r.org, r.user, r.hooks, r.sid, head_moved=False)
-    assert (step.action, step.reason) == ("none", "no_boundary")
+    decided = await _decide(r.org, r.user, r.hooks, r.sid, head_moved=False)
+    assert (decided.action, decided.reason) == ("none", "no_boundary")
 
 
 async def test_a_turn_begun_after_the_boundary_lapses_it(_embedder: None) -> None:
     """The session, or its person, went on: the handoff asked for belongs to
     a boundary that no longer is one."""
     r = await _ready()
-    await _step(r.org, r.user, r.hooks, r.sid)
+    await _decide(r.org, r.user, r.hooks, r.sid)
     await _prompt(r.org, r.user, r.hooks, r.sid)
     await _write_handoff(r.org, r.user, r.agent, r.worker, r.task)
-    step = await _step(r.org, r.user, r.hooks, r.sid, head_moved=False)
-    assert (step.action, step.reason) == ("none", "no_boundary")
-    assert await _messages(r.org, r.user, r.sid) == []
+    decided = await _decide(r.org, r.user, r.hooks, r.sid, head_moved=False)
+    assert (decided.action, decided.reason) == ("none", "no_boundary")
+    assert await _resets(r.org, r.user, r.sid) == []
 
 
-async def test_no_reset_of_a_session_whose_turn_went_on(_embedder: None) -> None:
-    """A reset queued, then a turn begins before the relay claims it: the
-    session is busy, and the reset is not handed out.
-
-    Mutation: ``claimable`` answers None where a turn began after the reset
-    was queued."""
-    r = await _ready()
-    await _step(r.org, r.user, r.hooks, r.sid)
-    await _write_handoff(r.org, r.user, r.agent, r.worker, r.task)
-    assert (await _step(r.org, r.user, r.hooks, r.sid)).action == "reset_queued"
-    await _prompt(r.org, r.user, r.hooks, r.sid)
-    assert await _claim(r.org, r.user, r.hooks, r.sid) is None
-    [m] = await _messages(r.org, r.user, r.sid)
-    assert (m.state, m.failure) == (
-        MessageState.NOT_DELIVERED.value,
-        "a turn began after the reset was queued",
-    )
-
-
-async def test_a_relay_that_does_not_carry_out_resets_is_never_handed_one(
+async def test_a_reset_the_session_went_on_from_closes_nothing_and_accepts_no_successor(
     _embedder: None,
 ) -> None:
+    """The launcher did not type /clear (the person was typing, or the
+    session stayed busy) and the session went on: the reset is not retried,
+    the session stays open with its leases, and a successor claiming it
+    later is refused.
+
+    Mutation: the check of a turn begun after the reset removed from
+    ``open_session``."""
     r = await _ready()
-    await _step(r.org, r.user, r.hooks, r.sid)
-    await _write_handoff(r.org, r.user, r.agent, r.worker, r.task)
-    await _step(r.org, r.user, r.hooks, r.sid)
-    assert (
-        await _claim(
-            r.org, r.user, r.hooks, r.sid, frozenset({MessageKind.TEXT, MessageKind.CLOSE})
-        )
-        is None
-    )
-    [m] = await _messages(r.org, r.user, r.sid)
-    assert m.state == MessageState.QUEUED.value
+    await _reset(r)
+    await _prompt(r.org, r.user, r.hooks, r.sid)
+    assert await _closed_and_held(r.org, r.user, r.sid, r.task) == (False, True)
+    with pytest.raises(UnprocessableError) as e:
+        await _open(r.org, r.user, r.hooks, succeeds=r.sid)
+    assert e.value.code is MessageCode.SESSION_SUCCESSION_INVALID
+    assert await _closed_and_held(r.org, r.user, r.sid, r.task) == (False, True)
+
+
+async def test_a_successor_names_the_turn_its_reset_was_decided_at(_embedder: None) -> None:
+    """The order the launcher carried names a session and a turn; a
+    successor naming another turn of that session is not its successor.
+
+    Mutation: the prompt comparison removed from ``open_session``."""
+    r = await _ready()
+    await _reset(r)
+    with pytest.raises(UnprocessableError) as e:
+        await _open(r.org, r.user, r.hooks, succeeds=r.sid, prompt=str(uuid.uuid4()))
+    assert e.value.code is MessageCode.SESSION_SUCCESSION_INVALID
+    assert await _closed_and_held(r.org, r.user, r.sid, r.task) == (False, True)
 
 
 async def test_a_task_delivered_in_the_turn_is_a_boundary_with_nothing_to_retake(
@@ -494,29 +563,7 @@ async def test_a_task_delivered_in_the_turn_is_a_boundary_with_nothing_to_retake
 ) -> None:
     org, user = await _org()
     await _authorize(org, user)
-    async with tenant_session(str(org), str(user)) as s:
-        w = await wf_svc.create_workflow(
-            s,
-            org_id=org,
-            actor_id=user,
-            name=f"stations-{uuid.uuid4().hex[:8]}",
-            states=[
-                wf_svc.StateSpec(name="todo", ord=0, is_initial=True),
-                wf_svc.StateSpec(name="in_progress", ord=1),
-                wf_svc.StateSpec(name="verify", ord=2, checks_work=True),
-                wf_svc.StateSpec(name="done", ord=3, is_terminal=True),
-            ],
-            transitions=[("todo", "in_progress"), ("in_progress", "verify"), ("verify", "done")],
-        )
-        await wf_svc.set_default_workflow(s, org_id=org, actor_id=user, workflow_id=w.id)
-        states = {
-            r.name: r.id
-            for r in (
-                await s.execute(select(WorkflowState).where(WorkflowState.workflow_id == w.id))
-            )
-            .scalars()
-            .all()
-        }
+    states = await _stations(org, user)
     hooks, agent = str(uuid.uuid4()), str(uuid.uuid4())
     sid, key, _ = await _open(org, user, hooks)
     await _set_arm(org, user, sid, "B")
@@ -524,22 +571,9 @@ async def test_a_task_delivered_in_the_turn_is_a_boundary_with_nothing_to_retake
     task_id = await _held_task(org, user, agent, worker)
     await _prompt(org, user, hooks, sid)
     for state in ("in_progress", "verify"):
-        async with _agent(org, user, agent, worker) as s:
-            await leases_svc.acquire(
-                s, org_id=org, actor_id=user, task_id=task_id, worker_id=worker
-            )
-            t = await tasks_svc.get_task(s, org_id=org, task_id=task_id)
-            await tasks_svc.set_state(
-                s,
-                org_id=org,
-                actor_id=user,
-                task_id=task_id,
-                expected_version=t.version,
-                state_id=states[state],
-                worker_id=worker,
-            )
-    step = await _step(org, user, hooks, sid, head_moved=False)
-    assert (step.action, step.task_id, step.held) == ("write_handoff", task_id, False)
+        await _move(org, user, agent, worker, task_id, states[state])
+    decided = await _decide(org, user, hooks, sid, head_moved=False)
+    assert (decided.action, decided.task_id, decided.held) == ("write_handoff", task_id, False)
 
 
 # --- the happy path ---------------------------------------------------------
@@ -548,26 +582,26 @@ async def test_a_task_delivered_in_the_turn_is_a_boundary_with_nothing_to_retake
 async def test_a_reset_closes_the_session_and_its_successor_takes_the_task_back(
     _embedder: None,
 ) -> None:
-    """The successor opens while its reset is still claimed: the launcher
-    typed /clear, and the new conversation's SessionStart arrives before the
-    relay reports. Its acceptance delivers the reset and closes the previous
-    session with its leases; the relay's report afterwards changes nothing.
+    """The server decides the reset at the end of the turn and records it
+    against that turn; the new conversation the launcher's /clear started
+    opens as its successor, which closes the previous session with its
+    leases.
 
     Mutations: the check that the reset has no successor yet (``taken``)
-    removed from ``open_session``; a successor accepted only for a reset
-    already delivered (``in_flight`` dropped), observed failing with
-    SESSION_SUCCESSION_INVALID on 2026-12-12."""
+    removed from ``open_session``; the reset row not written by ``decide``
+    (the successor is refused)."""
     r = await _ready()
-    asked = await _step(r.org, r.user, r.hooks, r.sid)
+    asked = await _decide(r.org, r.user, r.hooks, r.sid)
     assert asked.action == "write_handoff"
     note_id = await _write_handoff(r.org, r.user, r.agent, r.worker, r.task)
-    queued = await _step(r.org, r.user, r.hooks, r.sid)
-    assert (queued.action, queued.task_id) == ("reset_queued", r.task)
-    # Asking again changes nothing: one reset per boundary.
-    assert (await _step(r.org, r.user, r.hooks, r.sid)).action == "reset_queued"
-    claimed = await _claim(r.org, r.user, r.hooks, r.sid)
-    assert claimed is not None
-    assert (claimed.kind, claimed.text) == (MessageKind.RESET, "")
+    decided = await _decide(r.org, r.user, r.hooks, r.sid)
+    assert (decided.action, decided.task_id, decided.held) == ("reset", r.task, True)
+    # Asked again for the same turn, the answer is the same and one reset
+    # is recorded.
+    assert (await _decide(r.org, r.user, r.hooks, r.sid)).action == "reset"
+    assert await _resets(r.org, r.user, r.sid) == [PROMPT]
+    # Deciding closes nothing: the launcher has not typed /clear yet.
+    assert await _closed_and_held(r.org, r.user, r.sid, r.task) == (False, True)
 
     # The new conversation in the same process, after /clear.
     new_agent = str(uuid.uuid4())
@@ -579,27 +613,8 @@ async def test_a_reset_closes_the_session_and_its_successor_takes_the_task_back(
         True,
         note_id,
     )
-    async with tenant_session(str(r.org), str(r.user)) as s:
-        row = (await s.execute(select(AgentSession).where(AgentSession.id == r.sid))).scalar_one()
-        assert row.closed_at is not None
-        live = (
-            await s.execute(
-                select(TaskLease.id).where(
-                    TaskLease.task_id == r.task, TaskLease.released_at.is_(None)
-                )
-            )
-        ).first()
-    assert live is None  # the close freed it, as a person's close does
-    async with _token(r.org, r.user, r.hooks) as s:
-        view = await messages_svc.record_outcome(
-            s,
-            org_id=r.org,
-            actor_id=r.user,
-            message_id=claimed.id,
-            delivered=False,
-            failure="late",
-        )
-    assert view.status == "delivered"  # the successor's acceptance is what delivered it
+    # The close freed it, as a person's close does.
+    assert await _closed_and_held(r.org, r.user, r.sid, r.task) == (True, False)
 
     async with tenant_session(str(r.org), str(r.user)) as s:
         arm = (
@@ -631,10 +646,7 @@ async def test_a_successor_waits_for_a_prompt_until_its_first_turn(_embedder: No
     import datetime as dt
 
     r = await _ready()
-    await _step(r.org, r.user, r.hooks, r.sid)
-    await _write_handoff(r.org, r.user, r.agent, r.worker, r.task)
-    await _step(r.org, r.user, r.hooks, r.sid)
-    assert await _claim(r.org, r.user, r.hooks, r.sid) is not None
+    await _reset(r)
     succ, _key, _resume = await _open(r.org, r.user, r.hooks, succeeds=r.sid)
 
     async def waiting() -> dict[uuid.UUID | None, bool]:
@@ -650,79 +662,12 @@ async def test_a_successor_waits_for_a_prompt_until_its_first_turn(_embedder: No
     assert (await waiting())[succ] is False
 
 
-async def test_a_relay_cannot_deliver_a_reset_without_its_successor(_embedder: None) -> None:
-    """Only the successor's opening delivers a reset: a relay that says it
-    carried one out while no successor opened closes nothing.
-
-    Mutation: ``record_outcome`` delivers a reset as it delivers a close
-    (the behaviour of 7bb46b04); observed failing on 2026-12-12."""
-    r = await _ready()
-    await _step(r.org, r.user, r.hooks, r.sid)
-    await _write_handoff(r.org, r.user, r.agent, r.worker, r.task)
-    await _step(r.org, r.user, r.hooks, r.sid)
-    claimed = await _claim(r.org, r.user, r.hooks, r.sid)
-    assert claimed is not None
-    async with _token(r.org, r.user, r.hooks) as s:
-        view = await messages_svc.record_outcome(
-            s, org_id=r.org, actor_id=r.user, message_id=claimed.id, delivered=True
-        )
-    assert view.status == "claimed"
-    async with tenant_session(str(r.org), str(r.user)) as s:
-        row = (await s.execute(select(AgentSession).where(AgentSession.id == r.sid))).scalar_one()
-        held = (
-            await s.execute(
-                select(TaskLease.id).where(
-                    TaskLease.task_id == r.task, TaskLease.released_at.is_(None)
-                )
-            )
-        ).first()
-    assert row.closed_at is None
-    assert held is not None
-
-
 async def test_another_credential_cannot_succeed_a_reset_session(_embedder: None) -> None:
     r = await _ready()
-    await _step(r.org, r.user, r.hooks, r.sid)
-    await _write_handoff(r.org, r.user, r.agent, r.worker, r.task)
-    await _step(r.org, r.user, r.hooks, r.sid)
-    assert await _claim(r.org, r.user, r.hooks, r.sid) is not None
+    await _reset(r)
     with pytest.raises(UnprocessableError) as e:
         await _open(r.org, r.user, str(uuid.uuid4()), succeeds=r.sid)
     assert e.value.code is MessageCode.SESSION_SUCCESSION_INVALID
-
-
-async def test_a_failed_reset_closes_nothing(_embedder: None) -> None:
-    """The launcher could not type /clear, or no successor opened in time:
-    the relay reports the reset failed, the session stays open with its
-    leases, and a successor arriving late is refused."""
-    r = await _ready()
-    await _step(r.org, r.user, r.hooks, r.sid)
-    await _write_handoff(r.org, r.user, r.agent, r.worker, r.task)
-    await _step(r.org, r.user, r.hooks, r.sid)
-    claimed = await _claim(r.org, r.user, r.hooks, r.sid)
-    assert claimed is not None
-    async with _token(r.org, r.user, r.hooks) as s:
-        await messages_svc.record_outcome(
-            s,
-            org_id=r.org,
-            actor_id=r.user,
-            message_id=claimed.id,
-            delivered=False,
-            failure="the session is busy",
-        )
-    async with tenant_session(str(r.org), str(r.user)) as s:
-        row = (await s.execute(select(AgentSession).where(AgentSession.id == r.sid))).scalar_one()
-        held = (
-            await s.execute(
-                select(TaskLease.id).where(
-                    TaskLease.task_id == r.task, TaskLease.released_at.is_(None)
-                )
-            )
-        ).first()
-    assert row.closed_at is None
-    assert held is not None
-    with pytest.raises(UnprocessableError):
-        await _open(r.org, r.user, r.hooks, succeeds=r.sid)
 
 
 # --- adversarial verification of task ae1d48d1 (round 1) -----------------------
@@ -738,15 +683,15 @@ async def test_a_handoff_on_another_tasks_note_does_not_count(_embedder: None) -
     # The boundary task's own work note exists (written before the boundary),
     # so the check reaches the writes rather than stopping at "no note".
     await _write_handoff(r.org, r.user, r.agent, r.worker, r.task)
-    first = await _step(r.org, r.user, r.hooks, r.sid)
+    first = await _decide(r.org, r.user, r.hooks, r.sid)
     assert first.action == "write_handoff"
     async with tenant_session(str(r.org), str(r.user)) as s:
         other = await tasks_svc.create_task(s, org_id=r.org, actor_id=r.user, title="Elsewhere")
         other_id = other.id
     await _write_handoff(r.org, r.user, r.agent, r.worker, other_id)
-    second = await _step(r.org, r.user, r.hooks, r.sid)
+    second = await _decide(r.org, r.user, r.hooks, r.sid)
     assert (second.action, second.reason) == ("none", "no_handoff")
-    assert await _messages(r.org, r.user, r.sid) == []
+    assert await _resets(r.org, r.user, r.sid) == []
 
 
 async def test_a_session_holding_two_tasks_opens_no_boundary(_embedder: None) -> None:
@@ -755,56 +700,8 @@ async def test_a_session_holding_two_tasks_opens_no_boundary(_embedder: None) ->
     Mutation: the ``len(held) > 1`` guard disabled (survived)."""
     r = await _ready()
     await _held_task(r.org, r.user, r.agent, r.worker)
-    step = await _step(r.org, r.user, r.hooks, r.sid)
-    assert (step.action, step.reason) == ("none", "several_tasks")
-
-
-async def _stations(org: uuid.UUID, user: uuid.UUID) -> dict[str, uuid.UUID]:
-    async with tenant_session(str(org), str(user)) as s:
-        w = await wf_svc.create_workflow(
-            s,
-            org_id=org,
-            actor_id=user,
-            name=f"stations-{uuid.uuid4().hex[:8]}",
-            states=[
-                wf_svc.StateSpec(name="todo", ord=0, is_initial=True),
-                wf_svc.StateSpec(name="in_progress", ord=1),
-                wf_svc.StateSpec(name="verify", ord=2, checks_work=True),
-                wf_svc.StateSpec(name="done", ord=3, is_terminal=True),
-            ],
-            transitions=[("todo", "in_progress"), ("in_progress", "verify"), ("verify", "done")],
-        )
-        await wf_svc.set_default_workflow(s, org_id=org, actor_id=user, workflow_id=w.id)
-        return {
-            r.name: r.id
-            for r in (
-                await s.execute(select(WorkflowState).where(WorkflowState.workflow_id == w.id))
-            )
-            .scalars()
-            .all()
-        }
-
-
-async def _move(
-    org: uuid.UUID,
-    user: uuid.UUID,
-    agent: str,
-    worker: uuid.UUID,
-    task_id: uuid.UUID,
-    state: uuid.UUID,
-) -> None:
-    async with _agent(org, user, agent, worker) as s:
-        await leases_svc.acquire(s, org_id=org, actor_id=user, task_id=task_id, worker_id=worker)
-        t = await tasks_svc.get_task(s, org_id=org, task_id=task_id)
-        await tasks_svc.set_state(
-            s,
-            org_id=org,
-            actor_id=user,
-            task_id=task_id,
-            expected_version=t.version,
-            state_id=state,
-            worker_id=worker,
-        )
+    decided = await _decide(r.org, r.user, r.hooks, r.sid)
+    assert (decided.action, decided.reason) == ("none", "several_tasks")
 
 
 async def test_a_move_into_a_working_state_is_no_boundary(_embedder: None) -> None:
@@ -828,8 +725,8 @@ async def test_a_move_into_a_working_state_is_no_boundary(_embedder: None) -> No
     await _prompt(org, user, hooks, sid)
     # The move ends the lease taken for it (a lease lasts one state).
     await _move(org, user, agent, worker, task_id, states["in_progress"])
-    step = await _step(org, user, hooks, sid, head_moved=False)
-    assert (step.action, step.reason) == ("none", "no_boundary")
+    decided = await _decide(org, user, hooks, sid, head_moved=False)
+    assert (decided.action, decided.reason) == ("none", "no_boundary")
 
 
 async def test_the_successor_of_a_delivered_task_does_not_take_it_back(
@@ -852,11 +749,10 @@ async def test_the_successor_of_a_delivered_task_does_not_take_it_back(
     await _prompt(org, user, hooks, sid)
     await _move(org, user, agent, worker, task_id, states["in_progress"])
     await _move(org, user, agent, worker, task_id, states["verify"])
-    asked = await _step(org, user, hooks, sid, head_moved=False)
+    asked = await _decide(org, user, hooks, sid, head_moved=False)
     assert (asked.action, asked.held) == ("write_handoff", False)
     await _write_handoff(org, user, agent, worker, task_id)
-    assert (await _step(org, user, hooks, sid)).action == "reset_queued"
-    assert await _claim(org, user, hooks, sid) is not None
+    assert (await _decide(org, user, hooks, sid)).action == "reset"
     _, _, resume = await _open(org, user, hooks, succeeds=sid)
     assert resume is not None
     assert (resume.task_id, resume.retake) == (task_id, False)

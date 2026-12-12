@@ -55,13 +55,6 @@ class MessageKind(enum.StrEnum):
     #: 2026-12-08), and its outcome closes the session on the server. Its
     #: body is empty.
     CLOSE = "close"
-    #: The boundary rule clears the session (docs/adr/0119): its relay has
-    #: the session's launcher type /clear, and the new conversation opens as
-    #: its successor. That opening delivers the message and closes the
-    #: session as a person's close does. Queued by the rule on the
-    #: authorization of the person who opened the session, who is its
-    #: author. Its body is empty.
-    RESET = "reset"
 
 
 class AgentSessionMessage(UUIDPKMixin, OrgScopedMixin, TimestampMixin, Base):
@@ -73,12 +66,10 @@ class AgentSessionMessage(UUIDPKMixin, OrgScopedMixin, TimestampMixin, Base):
         ),
         CheckConstraint(
             f"(kind = 'text' AND char_length(body) BETWEEN 1 AND {MAX_BODY_CHARS}) "
-            "OR (kind IN ('close', 'reset') AND body = '')",
+            "OR (kind = 'close' AND body = '')",
             name="ck_agent_session_messages_body",
         ),
-        CheckConstraint(
-            "kind IN ('text', 'close', 'reset')", name="ck_agent_session_messages_kind"
-        ),
+        CheckConstraint("kind IN ('text', 'close')", name="ck_agent_session_messages_kind"),
     )
 
     session_id: Mapped[uuid.UUID] = mapped_column(

@@ -9,9 +9,11 @@ person's sessions and free what they held.
 ``agent_session_boundaries`` is one successful boundary of one session: the
 task whose work note must carry the handoff, whether the session held it
 (and so whether its successor takes it back), when the boundary opened, and
-how it ended. A reset is queued only for an open boundary whose handoff the
-server found, and a boundary lapses when a turn of the session begins after
-it. Rows go with their session.
+how it ended. A boundary ends in a reset only when the server, asked at the
+end of a turn, found its handoff; the row then names that turn
+(``prompt_id``), and is what the session's successor is accepted against. A
+boundary lapses when a turn of the session begins after it. Rows go with
+their session.
 """
 
 from __future__ import annotations
@@ -70,8 +72,9 @@ class BoundaryCause(enum.StrEnum):
 
 
 class BoundaryEnd(enum.StrEnum):
-    #: The handoff was found and the reset queued (``message_id``).
-    QUEUED = "queued"
+    #: The server found the handoff at the end of the turn ``prompt_id`` and
+    #: answered the hook with a reset.
+    RESET = "reset"
     #: The hook reported a failure in the turn.
     FAILED = "failed"
     #: A turn of the session began after the boundary: the person, or the
@@ -86,17 +89,16 @@ class AgentSessionBoundary(UUIDPKMixin, OrgScopedMixin, Base):
             "cause IN ('head_moved', 'task_delivered')", name="ck_agent_session_boundaries_cause"
         ),
         CheckConstraint(
-            "ended IS NULL OR ended IN ('queued', 'failed', 'lapsed')",
+            "ended IS NULL OR ended IN ('reset', 'failed', 'lapsed')",
             name="ck_agent_session_boundaries_ended",
         ),
         CheckConstraint(
             "(ended IS NULL) = (ended_at IS NULL)", name="ck_agent_session_boundaries_ended_at"
         ),
         CheckConstraint(
-            # Only a queued boundary names a message; the message itself is
-            # purged 30 days after its session closes (docs/adr/0079 section 7).
-            "message_id IS NULL OR ended = 'queued'",
-            name="ck_agent_session_boundaries_message",
+            # Exactly a boundary that ended in a reset names its turn.
+            "(prompt_id IS NOT NULL) = (ended IS NOT DISTINCT FROM 'reset')",
+            name="ck_agent_session_boundaries_prompt",
         ),
     )
 
@@ -115,8 +117,7 @@ class AgentSessionBoundary(UUIDPKMixin, OrgScopedMixin, Base):
     begun_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     ended: Mapped[str | None] = mapped_column(String(8), nullable=True)
     ended_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    message_id: Mapped[uuid.UUID | None] = mapped_column(
-        PG_UUID(as_uuid=True),
-        ForeignKey("agent_session_messages.id", ondelete="SET NULL"),
-        nullable=True,
-    )
+    #: Claude Code's id of the turn at whose end the reset was decided
+    #: (the ``prompt_id`` of its ``Stop``). Set exactly when ``ended`` is
+    #: ``reset``.
+    prompt_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
