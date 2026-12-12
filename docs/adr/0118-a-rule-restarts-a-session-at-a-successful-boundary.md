@@ -182,26 +182,24 @@ still `busy` or `waiting` (a permission, a question) after that is reported
 as `failed` and nothing is signalled. A session not in tmux is refused the
 same way.
 
-Then the relay ends the process with the same function a person's close
-uses, with one difference that is the point of a reset: the pane is never
-killed, because a killed pane has nowhere for the fresh session to start.
-Before signalling, the relay sets `remain-on-exit` on the pane, so a session
-that is the pane's own command, with no shell around it, leaves its pane
-when it exits. It sends `SIGTERM` and waits up to ten seconds; then it
-starts the fresh session in the pane (§6), whose `respawn-pane -k` ends
-whatever still runs there, the old session included if it ignored
-`SIGTERM`; it confirms the old process is gone, with `SIGKILL` as the last
-resort. A person's close keeps its own fallback, the pane after ten seconds.
+Then the relay ends the process through the same function a person's close
+uses, in the order a reset needs: it starts the fresh session in the pane
+first (§6), and `respawn-pane -k` itself ends what runs there, the old
+session with it, as closing a terminal would. Nothing is signalled before:
+a respawn that tmux refuses has touched nothing, and the old session goes on
+in its pane. The pane is never killed, since a killed pane has nowhere for
+the fresh session to start. The relay confirms the old process is gone,
+with `SIGKILL` as the last resort after ten seconds. A person's close keeps
+its own order: `SIGTERM`, the pane after ten seconds, `SIGKILL`.
 
 The relay reports `delivered` only once the fresh session has been started
-and the old process is gone. A respawn that tmux refuses is reported
-`failed` with tmux's reason, and nothing more is done: an old session that
-ignored `SIGTERM` goes on in its pane rather than leave an empty window. On
-`delivered` the server closes the session and its workers exactly as for a
-person's close, freeing what they held, and logs it as the rule's act on the
-person's authorization (`asked_by: rule`); on `failed` it closes nothing and
-accepts no successor, and the failure shows beside the session on the
-sessions page as the person's other messages do.
+and the old process is gone; a respawn that tmux refuses is reported
+`failed` with tmux's reason. On `delivered` the server closes the session
+and its workers exactly as for a person's close, freeing what they held,
+and logs it as the rule's act on the person's authorization (`asked_by:
+rule`); on `failed` it closes nothing and accepts no successor, and the
+failure shows beside the session on the sessions page as the person's other
+messages do.
 
 There is no second kill path and no keystroke is typed into the pane: the
 ADR-0079 rejection of `tmux send-keys` holds, and `/clear` typed into a pane
@@ -212,10 +210,8 @@ would hit whatever the pane shows.
 The relay starts the fresh session in the same pane: `tmux respawn-pane -k
 -t <pane> -c <directory> -e MYCELIUM_RESET_SUCCEEDS=<old session id> -e
 MYCELIUM_RESET_PROMPT=<prompt> $SHELL -ic 'claude "$MYCELIUM_RESET_PROMPT";
-unset ...; exec "$SHELL"'`, then gives the pane back its own
-`remain-on-exit`. `-k` ends what is left in the pane: the shell the old
-session ran from, and the old session itself if `SIGTERM` did not end it
-(§5). The person's shell, interactive, finds `claude` where the person's own
+unset ...; exec "$SHELL"'`. `-k` ends what runs in the pane, the old
+session with it (§5). The person's shell, interactive, finds `claude` where the person's own
 shell does, and stays as the pane's shell once the session ends. The prompt
 is a literal of the CLI and travels, like the old session's id, as an
 environment variable, never as shell syntax; nothing the server or the
@@ -257,6 +253,67 @@ the relay cannot see it at all; the shadow, which sees both ends, counts it.
 The shadow keeps its own three switches (ADR-0081). The boundary rule does
 not depend on them: it acts in arm `B` of an authorized project whether or
 not the shadow records, and a project whose shadow is off is not measured.
+
+## The end-to-end run, 2026-12-12
+
+Run on this machine with Claude Code 2.1.346, interactive (not `-p`), in a
+tmux server of its own (`tmux -L myce2e`, started in a systemd user scope),
+against the API of this branch on 127.0.0.1 and a disposable database. The
+CLI's configuration and state were in a scratch directory
+(`MYCELIUM_CONFIG_DIR`, `MYCELIUM_STATE_DIR`); `claude` was started with
+`--setting-sources project,local` and only the local MCP server, so neither
+the person's own hooks nor the production server took part. The scratch
+project was a git repository whose `.claude/settings.json` installed this
+branch's hooks as `install-hooks --relay` writes them; the project was
+authorized through the REST surface by a person signed up on the local
+server, and a task was created for each run. The person accepted Claude
+Code's trust prompt for the folder once, by hand.
+
+**Arms.** Ten sessions were opened in the project: nine drew an arm (five
+`A`, four `B`) and one inherited `B` as a successor. In arm `A`
+the boundary hook ran in 109 ms and called nothing: no instruction, no step.
+
+**A reset that succeeds** (session `13e14116`, task `b8f7f138`, times UTC):
+
+| time | what happened |
+|---|---|
+| 11:25:06-09 | `worker_open` with the join key, `task_lease_acquire`, `git commit` |
+| 11:25:12 | `Stop`: the boundary hook blocked once, with the instruction (`hook_blocking_error`); boundary opened, cause `head_moved`, task held |
+| 11:25:16-20 | the agent called `get_or_create_task_note` and `add_note_part` ("Handoff") with its `worker_id` |
+| 11:25:22 | second `Stop` (`stop_hook_active`): not blocked; the server found the handoff and queued the reset (hook 333 ms) |
+| 11:25:23 | the relay claimed it, the old session was closed, its lease released (`explicit`) |
+| 11:25:24 | the fresh `claude` opened in the same pane: session `1e68d1f8`, arm `B`, `succeeds = 13e14116` |
+| 11:25:28-31 | the successor called `worker_open` with its new join key, `list_note_parts` on the work note, `task_lease_acquire` (lease taken), `get_note_part`; it reported the handoff and that no question was recorded |
+
+**A reset that tmux refuses** (session `b2645ba2`, task `cab7ea2d`): a
+`tmux` first on the relay's PATH refused `respawn-pane` and passed every
+other command to the real one. The boundary opened at 11:30:14 and the
+reset was queued at 11:30:21; the message was recorded `failed` with "tmux
+could not start the fresh session: e2e: respawn refused"; the session was
+not closed, the lease stayed with its worker, and the old `claude` process
+was still running afterwards. The shadow recorded `boundary` and `reset`
+(naming the ended session), and `reset-shadow summary` printed "resets
+queued: 1; taken over by a fresh session: 0; with no successor: 1".
+
+**What the run corrected.**
+- The first version of §5 sent `SIGTERM` before the respawn. With a real
+  Claude Code, which exits on `SIGTERM`, a refused respawn would have left
+  the pane with no session; the order is now respawn first.
+- The relay starts the fresh session with `$SHELL -ic`, and Claude Code
+  hands its hooks the person's login shell (`SHELL=/bin/zsh` here) whatever
+  the terminal's shell was. The person's shell configuration therefore
+  decides which `claude` the fresh session runs; that is intended for a
+  person, and the run isolated it with an empty `ZDOTDIR`. In the one run
+  where it was not isolated, the fresh session loaded a second set of hooks;
+  two `SessionStart` hooks opened the same host session at once, one got a
+  database unique violation (HTTP 500) and the other, which sends no
+  `succeeds`, created the row: no succession was recorded. With one set of
+  hooks this race does not arise, but the server answering 500 to two
+  concurrent openings of one host session is a defect of its own, recorded
+  as open.
+- The shadow's `session_start` record carries no arm: it is written before
+  the hook opens the session. The summary reads a session's arm from its
+  later records.
 
 ## Consequences
 
@@ -322,11 +379,9 @@ not the shadow records, and a project whose shadow is off is not measured.
 - **The released CLI.** Its relay does not claim resets and its hooks send no
   boundary: a machine takes part only once it runs this CLI with
   `install-hooks --apply`.
-- **The end-to-end run.** `decision: block` at `Stop` was measured in print
-  mode only (§3). `respawn-pane` is exercised by the tests against a real
-  tmux server, with a stand-in for the session's process and for the
-  person's shell; the successor's start against its contract. Neither has
-  yet run against a real interactive Claude Code session in tmux.
+- **The end-to-end run with tmux as the only owner of the terminal.** The
+  run below used a tmux server of its own; a person's tmux, with its own
+  configuration and other panes, was not exercised.
 - **A successor counted only where the shadow records.** A reset with no
   successor is counted by the shadow (§7); on a machine or in a project
   whose shadow is off, a delivered reset whose fresh session never opened is

@@ -507,8 +507,9 @@ _STUBBORN = (
 def test_a_session_that_ignores_sigterm_is_replaced_in_its_own_pane(
     tmux: Path, registry: Path, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The pane is not killed: ``respawn-pane -k`` ends the old session and
-    starts the fresh one in the same pane.
+    """The pane is not killed: ``respawn-pane -k`` ends the old session,
+    whatever it does with SIGTERM, and starts the fresh one in the same
+    pane.
 
     Observed failing against 394bbe60: the close killed the pane after the
     grace, the respawn found no pane, and the reset was still reported
@@ -539,10 +540,14 @@ def test_a_respawn_that_fails_is_reported_as_the_failure(
     """tmux refusing the respawn is injected at the edge: a ``tmux`` first on
     PATH that fails ``respawn-pane`` and hands everything else to the real
     one. The relay reports the reset not delivered, with the reason, so the
-    server neither closes the session nor accepts a successor.
+    server neither closes the session nor accepts a successor, and the old
+    session, never signalled, goes on.
 
     Observed failing against 394bbe60: the failed restart was logged and the
-    reset reported delivered."""
+    reset reported delivered. Observed failing against bf65126c on the last
+    assertion: SIGTERM was sent before the respawn, so a refused respawn left
+    the pane with no session (the end-to-end run showed the same with a real
+    Claude Code, which exits on SIGTERM)."""
     real = shutil.which("tmux")
     assert real is not None
     wrapper_dir = tmp_path / "tmux-bin"
@@ -573,6 +578,8 @@ def test_a_respawn_that_fails_is_reported_as_the_failure(
     assert outcome["delivered"] is False
     assert "could not start the fresh session: no space left" in outcome["failure"]
     assert agent_host.load_state("host-a") is not None
+    # Nothing was signalled: the old session goes on in its pane.
+    assert session_relay.alive(pid)
 
 
 def test_a_reset_with_no_successor_shows_in_the_shadow_summary(project: Path) -> None:

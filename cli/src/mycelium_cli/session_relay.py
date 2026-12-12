@@ -188,53 +188,50 @@ def end(
     grace_s: float = CLOSE_GRACE_S,
     replace: Callable[[], str | None] | None = None,
 ) -> str | None:
-    """End the session's process, as an exit typed in it would. The
-    failure, or None once the process is gone.
+    """End the session's process. The failure, or None once the process is
+    gone. The relay is not in the process's group (it was started in a
+    session of its own), so none of this reaches it.
 
-    SIGTERM first: the host exits as it does on an exit typed in it, and
-    runs its ``SessionEnd`` hook. The relay is not in the process's group
-    (it was started in a session of its own), so none of this reaches it.
+    For a close: SIGTERM, so the host exits as it does on an exit typed in
+    it and runs its ``SessionEnd`` hook. A process still there after
+    ``grace_s`` loses its tmux pane, which also closes the window when it
+    was the only pane; then SIGKILL.
 
-    For a close, a process still there after ``grace_s`` loses its tmux
-    pane, which also closes the window when it was the only pane; then
-    SIGKILL.
-
-    For a reset, ``replace`` starts the fresh session in the pane, and the
-    pane is never killed: a killed pane has nowhere for the fresh session to
-    start. ``respawn-pane -k`` itself ends whatever is still running in the
-    pane, the old session included if it ignored SIGTERM. When ``replace``
-    fails, its failure is the answer and nothing more is done: the old
-    session, if it is still there, goes on rather than leave an empty
-    window. When it succeeds and the old process is still there, SIGKILL is
-    the last resort."""
+    For a reset, ``replace`` starts the fresh session in the pane before
+    anything is signalled: ``respawn-pane -k`` itself ends what runs in the
+    pane, the old session with it, as closing a terminal would. A replace
+    that fails has touched nothing: its failure is the answer, and the old
+    session goes on in its pane. The pane is never killed, since a killed
+    pane has nowhere for the fresh session to start. A process still there
+    after ``grace_s`` gets SIGKILL, the last resort."""
     pid = inbox.host_pid
-    try:
-        os.kill(pid, signal.SIGTERM)
-    except ProcessLookupError:
-        pass
-    except PermissionError as exc:
-        return f"the session's process could not be signalled: {exc}"[:_FAILURE_CHARS]
-    gone = _gone_within(pid, grace_s)
     if replace is not None:
         failure = replace()
         if failure is not None:
             return failure
-        if gone or _gone_within(pid, _KILL_WAIT_S):
+        if _gone_within(pid, grace_s):
             return None
-    elif gone:
-        return None
-    elif inbox.tmux_pane:
-        with contextlib.suppress(OSError, subprocess.SubprocessError):
-            subprocess.run(  # noqa: S603  # tmux by name, a pane id read from the host's own environment and checked to start with %
-                ["tmux", "kill-pane", "-t", inbox.tmux_pane],  # noqa: S607  # tmux is found on PATH as the person's shell finds it
-                check=False,
-                timeout=_KILL_WAIT_S,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-        if _gone_within(pid, _KILL_WAIT_S):
+    else:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
             return None
+        except PermissionError as exc:
+            return f"the session's process could not be signalled: {exc}"[:_FAILURE_CHARS]
+        if _gone_within(pid, grace_s):
+            return None
+        if inbox.tmux_pane:
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                subprocess.run(  # noqa: S603  # tmux by name, a pane id read from the host's own environment and checked to start with %
+                    ["tmux", "kill-pane", "-t", inbox.tmux_pane],  # noqa: S607  # tmux is found on PATH as the person's shell finds it
+                    check=False,
+                    timeout=_KILL_WAIT_S,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            if _gone_within(pid, _KILL_WAIT_S):
+                return None
     with contextlib.suppress(ProcessLookupError):
         os.kill(pid, signal.SIGKILL)
     if _gone_within(pid, _KILL_WAIT_S):
@@ -281,9 +278,8 @@ def _shell() -> str:
 def restart_argv(pane: str, cwd: str, previous_session_id: str) -> list[str]:
     """The tmux command that starts the fresh session in ``pane``.
 
-    ``respawn-pane -k`` ends what is left in the pane: the shell the old
-    session ran from, and the old session itself if SIGTERM did not end it
-    (:func:`end`, the one close path, decides when). Every value not written
+    ``respawn-pane -k`` ends what runs in the pane, the old session with
+    it (:func:`end`, the one close path, decides when). Every value not written
     here is an argument or an environment variable, never shell syntax."""
     return [
         "tmux",
@@ -322,19 +318,10 @@ def _tmux(argv: list[str], what: str) -> str | None:
     return None
 
 
-def hold_pane(pane: str) -> str | None:
-    """Keep the pane when its process exits (``remain-on-exit``), so a
-    session started as the pane's own command, with no shell around it,
-    leaves a pane for the fresh one. Undone by :func:`restart`."""
-    return _tmux(["set-option", "-p", "-t", pane, "remain-on-exit", "on"], "hold the pane")
-
-
 def restart(pane: str, cwd: str, previous_session_id: str) -> str | None:
-    """Start the fresh session in the pane, then let the pane go back to
-    its own ``remain-on-exit``. The failure, or None."""
-    failure = _tmux(restart_argv(pane, cwd, previous_session_id)[1:], "start the fresh session")
-    _tmux(["set-option", "-p", "-u", "-t", pane, "remain-on-exit"], "release the pane")
-    return failure
+    """Start the fresh session in the pane, ending what runs there. The
+    failure, or None."""
+    return _tmux(restart_argv(pane, cwd, previous_session_id)[1:], "start the fresh session")
 
 
 def reset(inbox: Inbox, *, idle_wait_s: float | None = None) -> str | None:
@@ -355,9 +342,6 @@ def reset(inbox: Inbox, *, idle_wait_s: float | None = None) -> str | None:
     if not_idle is not None:
         return not_idle
     cwd, previous = state.cwd, state.session_id
-    held = hold_pane(pane)
-    if held is not None:
-        return held
     failure = end(inbox, grace_s=CLOSE_GRACE_S, replace=lambda: restart(pane, cwd, previous))
     if failure is not None:
         session_hook.log(f"relay: reset of {previous}: {failure}")
