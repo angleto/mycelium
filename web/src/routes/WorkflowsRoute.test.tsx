@@ -243,3 +243,58 @@ describe('WorkflowsRoute awaits start, second verification', () => {
     expect(initial.awaits_start).not.toBe(false)
   })
 })
+
+// Fourth verification of task 47f6a1d0: the creation form has the same
+// path as the edit form. A person unticks a state's box, which writes
+// ``awaits_start: false``, then makes that state the initial one: the box
+// shows ticked and locked, and the save must not send the false the server
+// refuses. Reverting the creation form's ``sentAwaitsStart`` survived every
+// test before this one.
+describe('WorkflowsRoute awaits start, fourth verification', () => {
+  const boxesIn = (scope: ParentNode) =>
+    [...scope.querySelectorAll('label')]
+      .filter((l) => l.textContent?.includes(i18n.t('workflows.awaitsStart')))
+      .map((l) => l.querySelector('input') as HTMLInputElement)
+
+  it('the creation form sends what the locked box shows when the initial state moves', async () => {
+    const posts: unknown[] = []
+    const answer = fetchMock.getMockImplementation()!
+    fetchMock.mockImplementation(async (input: unknown, ...rest: unknown[]) => {
+      const req = input as Request
+      if (req.method === 'POST') {
+        posts.push(await req.clone().json())
+        return json({ id: WF, name: 'n', description: null, is_default: false, version: 1 }, 201)
+      }
+      return answer(input, ...rest)
+    })
+    await act(async () => button(i18n.t('workflows.newWorkflow')).click())
+    const form = [...host.querySelectorAll('form')].find((f) =>
+      f.querySelector('input[name="wf-new-default"]'),
+    ) as HTMLFormElement
+    const [, progress] = boxesIn(form)
+    await act(async () => progress.click())
+    await act(async () => progress.click())
+    expect(progress.checked).toBe(false)
+    const radios = [...form.querySelectorAll('input[name="wf-new-default"]')] as HTMLInputElement[]
+    await act(async () => radios[1].click())
+    expect(progress.checked).toBe(true)
+    expect(progress.disabled).toBe(true)
+    const nameInput = form.querySelector('input[required]') as HTMLInputElement
+    await act(async () => {
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      set.call(nameInput, 'moved-initial')
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => form.requestSubmit())
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0))
+    })
+    expect(posts).toHaveLength(1)
+    const sent = (
+      posts[0] as { states: { name: string; is_initial: boolean; awaits_start: boolean | null }[] }
+    ).states
+    const initial = sent.find((s) => s.is_initial)!
+    expect(initial.name).toBe('in_progress')
+    expect(initial.awaits_start).not.toBe(false)
+  })
+})
