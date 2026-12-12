@@ -117,11 +117,6 @@ async def test_a_model_does_not_start_a_held_back_task_through_a_dropped_state(
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="b27cb353: remove_dependency is open to any member, model included, "
-    "and the guard reads the edges as they are after the removal",
-)
 async def test_a_model_does_not_start_a_held_back_task_by_removing_its_dependency(
     _embedder: None,
 ) -> None:

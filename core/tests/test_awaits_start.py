@@ -16,15 +16,17 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
+from collections.abc import Awaitable, Callable
+from typing import Any
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from test_verification_record import AGENT, PERSON, _embedder  # type: ignore[import-not-found]
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.errors import ConflictError, DomainError, NotFoundError
 from mycelium_core.i18n import MessageCode
-from mycelium_core.models.dependency import DependencyType
+from mycelium_core.models.dependency import DependencyType, TaskDependency
 from mycelium_core.models.task import Task
 from mycelium_core.models.workflow import WorkflowState
 from mycelium_core.services import agent_workers as workers_svc
@@ -437,6 +439,105 @@ async def test_the_start_guard_judges_every_way_into_work_at_the_raw_door(
         "stamped_while_dropped": MessageCode.TASK_HELD_BACK,
         "working_to_checking": None,
     }
+
+
+async def test_no_model_ends_a_hold_on_a_task_that_has_not_started(
+    _embedder: None,
+) -> None:
+    """RELEASE_IS_A_PERSONS and NEVER_STARTED: a model does not end a hold on
+    a task that has not started, by any of the three writes that end one
+    (second verification of task 47f6a1d0, F2): removing or changing the
+    edge, deleting the predecessor, dropping the predecessor without closing
+    its work. Each is refused at the service's door and as a raw write; a
+    person does each. A model still changes the edge of a successor already
+    in work, and moves a predecessor into work, which ends no hold."""
+    ws = await _ws()
+    worker = await ws.worker()
+    agent = {**AGENT, "worker_id": str(worker)}
+
+    async def held_pair() -> tuple[uuid.UUID, uuid.UUID]:
+        pred, succ = await ws.task(), await ws.task()
+        await ws.depends(pred, succ, DependencyType.FS)
+        return pred, succ
+
+    async def edge_of(s: Any, succ: uuid.UUID) -> uuid.UUID:
+        return (
+            await s.execute(select(TaskDependency.id).where(TaskDependency.successor_id == succ))
+        ).scalar_one()
+
+    async def version(s: Any, task: uuid.UUID) -> int:
+        return (await tasks_svc.get_task(s, org_id=ws.org, task_id=task)).version
+
+    async def remove(s: Any, succ: uuid.UUID) -> None:
+        await dep_svc.remove_dependency(
+            s, org_id=ws.org, actor_id=ws.user, dependency_id=await edge_of(s, succ)
+        )
+
+    async def soft_delete(s: Any, task: uuid.UUID) -> None:
+        await tasks_svc.soft_delete_task(
+            s,
+            org_id=ws.org,
+            actor_id=ws.user,
+            task_id=task,
+            expected_version=await version(s, task),
+        )
+
+    async def as_agent(write: Callable[[Any], Awaitable[object]]) -> str | None:
+        try:
+            async with ws.session(agent) as s:  # type: ignore[attr-defined]
+                await write(s)
+        except ConflictError as exc:
+            return str(exc.code)
+        return None
+
+    _, s1 = await held_pair()
+    p2, s2 = await held_pair()
+    p3, s3 = await held_pair()
+    _, s4 = await held_pair()
+    _, s5 = await held_pair()
+    p6, _ = await held_pair()
+    _, s7 = await held_pair()
+    await ws.move(PERSON, s7, "working")
+    await ws.take(p3, worker)
+    observed = {
+        "remove_edge": await as_agent(lambda s: remove(s, s1)),
+        "delete_predecessor": await as_agent(lambda s: soft_delete(s, p2)),
+        "drop_predecessor": await as_agent(
+            lambda s: s.execute(
+                update(Task).where(Task.id == p3).values(state_id=ws.states["dropped"])
+            )
+        ),
+        "raw_delete_edge": await as_agent(
+            lambda s: s.execute(delete(TaskDependency).where(TaskDependency.successor_id == s4))
+        ),
+        "raw_retype_edge": await as_agent(
+            lambda s: s.execute(
+                update(TaskDependency)
+                .where(TaskDependency.successor_id == s5)
+                .values(type=DependencyType.SS)
+            )
+        ),
+        "edge_of_a_started_successor": await as_agent(lambda s: remove(s, s7)),
+    }
+    assert observed == {
+        "remove_edge": MessageCode.TASK_HOLD_RELEASE,
+        "delete_predecessor": MessageCode.TASK_HOLD_RELEASE,
+        "drop_predecessor": MessageCode.TASK_HOLD_RELEASE,
+        "raw_delete_edge": MessageCode.TASK_HOLD_RELEASE,
+        "raw_retype_edge": MessageCode.TASK_HOLD_RELEASE,
+        "edge_of_a_started_successor": None,
+    }
+    # A model moves the predecessor into work: that ends no hold.
+    await ws.take(p6, worker)
+    await ws.move(AGENT, p6, "working", worker)
+    # A person ends each hold.
+    async with ws.session(PERSON) as s:  # type: ignore[attr-defined]
+        await remove(s, s1)
+        await soft_delete(s, p2)
+    await ws.move(PERSON, p3, "dropped")
+    for succ in (s1, s2, s3):
+        async with ws.session(PERSON) as s:  # type: ignore[attr-defined]
+            assert not await readiness.holding_back(s, task_id=succ)
 
 
 # ----- realignment (REALIGN_KEEPS_WAITING, REALIGN_NEVER_CLOSES) -------------

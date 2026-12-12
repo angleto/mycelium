@@ -74,6 +74,18 @@ for every door that writes either:
 - the schedule writers and the timer, which write the start time;
 - a door written later.
 
+**Nor does a model end a hold on a task that has not started.** Removing
+or changing the dependency, deleting the predecessor, or moving it into a
+terminal state that does not close work each made the task no longer held
+back, and a model then started it (second verification of task 47f6a1d0).
+Angelo chose to close these rather than narrow the claim: ending a hold is
+a person's decision, and an agent escalates it. Two triggers of the same
+migration hold it, on `task_dependencies` and on the predecessor's
+`deleted_at` and `state_id`, with the refusal `task.hold.release` naming
+the successors. A predecessor that closes its work is finished, which is
+what the hold waits for, and the close guard judges that move. A
+successor already in work is not held by anything a release could end.
+
 `readiness.assert_may_start` gives the readable answer first, beside
 `escalations.assert_not_waiting`. The refusal is `task.held_back`, and it
 names the predecessors.
@@ -111,10 +123,12 @@ never enters a closing state from one that is not), not substituted for it.
   (the service's early answer, the pull's filter, the trigger).
 - `STAMP_RESPECTS_READY`: a model writes the start time of a task out of
   work only when nothing holds it back.
-- `NEVER_STARTED`: a whole run of a model's moves and stamps on a held-back
-  task, from a state out of work with no start time, ends out of work with
-  no start time. A statement about one move could not see the start in two
-  moves.
+- `RELEASE_IS_A_PERSONS`: a model does not end a hold on a task out of
+  work.
+- `NEVER_STARTED`: a whole run of a model's moves, stamps and releases on a
+  held-back task, from a state out of work with no start time, ends out of
+  work with no start time. A statement about one write could not see the
+  start in two moves, nor the start after a release.
 - `PULL_RESPECTS_READY`: a pull from a state that awaits a start hands out
   only a ready task.
 - `PULL_ON_INITIAL_BREAKS`: the counterexample to the old reading.

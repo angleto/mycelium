@@ -309,6 +309,7 @@ class MessageCode(enum.StrEnum):
     TASK_CHECK_REPORT_INVALID = "task.check_report_invalid"
     TASK_ESCALATED = "task.escalated"
     TASK_HELD_BACK = "task.held_back"
+    TASK_HOLD_RELEASE = "task.hold.release"
     TASK_ESCALATION_INVALID = "task.escalation_invalid"
     TASK_ESCALATION_PERSON_ONLY = "task.escalation_person_only"
     PERSON_DECISION_PERSON_ONLY = "task.decision_person_only"
@@ -1209,6 +1210,12 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "until the predecessors let it: a finish-to-start predecessor is finished, a "
             "start-to-start one is started. Pick another task, or move it to a state that "
             "still awaits its start"
+        ),
+        MessageCode.TASK_HOLD_RELEASE: (
+            "This write would end a dependency that holds back tasks that have not "
+            "started ({successors}): removing or changing the dependency, deleting the "
+            "predecessor, or dropping it without closing its work. Ending a hold is a "
+            "person's decision, and no agent makes it: escalate the task with your proposal"
         ),
         MessageCode.TASK_ESCALATED: (
             "This task is waiting for a person's decision ({reason}), and no agent moves "

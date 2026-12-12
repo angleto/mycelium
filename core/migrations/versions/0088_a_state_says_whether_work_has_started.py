@@ -65,6 +65,21 @@ wrong.
     read ``is_initial``; ``test_start_guard_agrees_with_readiness`` holds the
     two copies equal.
 
+``edge_holds_out_of_work(pred, succ, type)``, ``task_holds_out_of_work(pred)``,
+``task_dependencies_release_guard()`` and ``tasks_release_guard()``
+    Nor does a model end a hold on a task that has not started: removing
+    or changing the dependency, deleting the predecessor, or moving the
+    predecessor into a terminal state that does not close work. None of
+    these starts the held-back task, and each made it no longer held back,
+    so a model released it and then started it (second verification of
+    task 47f6a1d0, F2; Angelo chose to close them rather than narrow the
+    claim). The successor counts as not started in a state out of work, one
+    that awaits a start or a terminal one, as for the start itself. A
+    predecessor that ends its work through a state that closes it is
+    finished, which is what the hold waits for: the close guard judges that
+    move. A person is not stopped, and a hard delete of the predecessor
+    reaches the dependency's trigger through its cascade.
+
 ``create_default_workflow``
     The default workflow a new workspace is born with marks its initial
     state as awaiting a start, which the first CHECK requires. The function
@@ -106,6 +121,95 @@ LANGUAGE sql STABLE SET search_path = public, pg_temp AS $fn$
        AND ((d.type = 'FS' AND NOT ps.is_terminal)
             OR (d.type = 'SS' AND p.actual_start IS NULL
                 AND ps.awaits_start AND NOT ps.is_terminal))
+$fn$
+"""
+
+# Whether the edge pred -> succ of this type holds succ back while succ has
+# not started: the predicate of ``task_held_back_by`` for one edge, with the
+# successor out of work (awaiting a start, or terminal) and not deleted.
+_EDGE_HOLDS = """
+CREATE FUNCTION edge_holds_out_of_work(pred uuid, succ uuid, kind text) RETURNS boolean
+LANGUAGE sql STABLE SET search_path = public, pg_temp AS $fn$
+    SELECT EXISTS (
+        SELECT 1
+          FROM tasks p
+          JOIN workflow_states ps ON ps.id = p.state_id
+          JOIN tasks s ON s.id = succ
+          JOIN workflow_states ss ON ss.id = s.state_id
+         WHERE p.id = pred
+           AND p.deleted_at IS NULL
+           AND s.deleted_at IS NULL
+           AND (ss.awaits_start OR ss.is_terminal)
+           AND ((kind = 'FS' AND NOT ps.is_terminal)
+                OR (kind = 'SS' AND p.actual_start IS NULL
+                    AND ps.awaits_start AND NOT ps.is_terminal)))
+$fn$
+"""
+
+# The successors a predecessor holds back that have not started, for the
+# refusal to name them.
+_TASK_HOLDS = """
+CREATE FUNCTION task_holds_out_of_work(pred uuid) RETURNS text
+LANGUAGE sql STABLE SET search_path = public, pg_temp AS $fn$
+    SELECT string_agg(d.successor_id::text, ',' ORDER BY d.successor_id)
+      FROM task_dependencies d
+     WHERE d.predecessor_id = pred
+       AND edge_holds_out_of_work(d.predecessor_id, d.successor_id, d.type::text)
+$fn$
+"""
+
+# A model does not remove or change an edge that holds back a successor
+# that has not started. An UPDATE that keeps the two ends and the type
+# changes nothing the hold reads.
+_DEP_RELEASE_GUARD = """
+CREATE FUNCTION task_dependencies_release_guard() RETURNS trigger
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
+BEGIN
+    IF NOT caller_is_model() THEN
+        RETURN coalesce(NEW, OLD);
+    END IF;
+    IF TG_OP = 'UPDATE'
+       AND NEW.predecessor_id IS NOT DISTINCT FROM OLD.predecessor_id
+       AND NEW.successor_id IS NOT DISTINCT FROM OLD.successor_id
+       AND NEW.type IS NOT DISTINCT FROM OLD.type THEN
+        RETURN NEW;
+    END IF;
+    IF edge_holds_out_of_work(OLD.predecessor_id, OLD.successor_id, OLD.type::text) THEN
+        RAISE EXCEPTION 'task_hold_release:%', OLD.successor_id USING ERRCODE = 'MW004';
+    END IF;
+    RETURN coalesce(NEW, OLD);
+END
+$fn$
+"""
+
+# A model does not delete a predecessor, nor move it into a terminal state
+# that does not close work, while it holds back a successor that has not
+# started.
+_TASK_RELEASE_GUARD = """
+CREATE FUNCTION tasks_release_guard() RETURNS trigger
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
+DECLARE
+    held text;
+BEGIN
+    IF NOT caller_is_model() THEN
+        RETURN NEW;
+    END IF;
+    IF NOT (
+        (OLD.deleted_at IS NULL AND NEW.deleted_at IS NOT NULL)
+        OR (NEW.state_id IS DISTINCT FROM OLD.state_id
+            AND EXISTS (SELECT 1 FROM workflow_states s
+                         WHERE s.id = NEW.state_id AND s.is_terminal AND NOT s.closes_work)
+            AND NOT EXISTS (SELECT 1 FROM workflow_states s
+                             WHERE s.id = OLD.state_id AND s.is_terminal))
+    ) THEN
+        RETURN NEW;
+    END IF;
+    held := task_holds_out_of_work(OLD.id);
+    IF held IS NOT NULL THEN
+        RAISE EXCEPTION 'task_hold_release:%', held USING ERRCODE = 'MW004';
+    END IF;
+    RETURN NEW;
+END
 $fn$
 """
 
@@ -275,12 +379,33 @@ def upgrade() -> None:
         "CREATE TRIGGER trg_tasks_start_guard BEFORE UPDATE OF state_id, actual_start ON tasks "
         "FOR EACH ROW EXECUTE FUNCTION tasks_start_guard()"
     )
+    op.execute(_EDGE_HOLDS)
+    op.execute(_TASK_HOLDS)
+    op.execute("GRANT EXECUTE ON FUNCTION edge_holds_out_of_work(uuid, uuid, text) TO mycelium_app")
+    op.execute("GRANT EXECUTE ON FUNCTION task_holds_out_of_work(uuid) TO mycelium_app")
+    op.execute(_DEP_RELEASE_GUARD)
+    op.execute(
+        "CREATE TRIGGER trg_task_dependencies_release_guard "
+        "BEFORE UPDATE OR DELETE ON task_dependencies "
+        "FOR EACH ROW EXECUTE FUNCTION task_dependencies_release_guard()"
+    )
+    op.execute(_TASK_RELEASE_GUARD)
+    op.execute(
+        "CREATE TRIGGER trg_tasks_release_guard BEFORE UPDATE OF deleted_at, state_id ON tasks "
+        "FOR EACH ROW EXECUTE FUNCTION tasks_release_guard()"
+    )
 
 
 def downgrade() -> None:
     # The upgrade's budget: dropping the trigger and the column takes the
     # same locks on ``tasks`` and ``workflow_states`` that adding them did.
     op.execute("SET LOCAL lock_timeout = '10s'")
+    op.execute("DROP TRIGGER trg_tasks_release_guard ON tasks")
+    op.execute("DROP FUNCTION tasks_release_guard()")
+    op.execute("DROP TRIGGER trg_task_dependencies_release_guard ON task_dependencies")
+    op.execute("DROP FUNCTION task_dependencies_release_guard()")
+    op.execute("DROP FUNCTION task_holds_out_of_work(uuid)")
+    op.execute("DROP FUNCTION edge_holds_out_of_work(uuid, uuid, text)")
     op.execute("DROP TRIGGER trg_tasks_start_guard ON tasks")
     op.execute("DROP FUNCTION tasks_start_guard()")
     op.execute("DROP FUNCTION task_held_back_by(uuid)")

@@ -309,6 +309,9 @@ _UNIQUE_VIOLATION = "23505"
 # holds back (migration 0088): the predecessors follow the prefix.
 _HELD_BACK_SQLSTATE = "MW004"
 _HELD_BACK_PREFIX = "task_held_back:"
+# Same SQLSTATE, the other refusal of migration 0088: a model ending a hold
+# on a task that has not started.
+_HOLD_RELEASE_PREFIX = "task_hold_release:"
 
 
 def _refusal_from_trigger(context: Any) -> None:
@@ -350,6 +353,14 @@ def _refusal_from_trigger(context: Any) -> None:
             raise ForbiddenError(MessageCode.TASK_WRITE_NEEDS_WORKER)
         if getattr(seen, "sqlstate", None) == _DECISION_ROUND_SQLSTATE:
             raise ConflictError(MessageCode.PERSON_DECISION_ROUND_CHANGED)
+        if getattr(seen, "sqlstate", None) == _HELD_BACK_SQLSTATE and (
+            _HOLD_RELEASE_PREFIX in str(seen)
+        ):
+            text_ = str(seen)
+            raise ConflictError(
+                MessageCode.TASK_HOLD_RELEASE,
+                successors=text_.split(_HOLD_RELEASE_PREFIX, 1)[1].split()[0],
+            )
         if getattr(seen, "sqlstate", None) == _HELD_BACK_SQLSTATE:
             text_ = str(seen)
             held = (

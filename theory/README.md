@@ -680,11 +680,16 @@ the start-to-start predicate reads as a start.
   of a model reaches the trigger, which alone suffices.
 - A model writes the start time of a task out of work only when nothing
   holds the task back (`STAMP_RESPECTS_READY`).
-- A whole run of a model's moves and stamps on a held-back task, from a
-  state out of work with no start time, ends out of work with no start
-  time (`NEVER_STARTED`). This is the statement the two-move start through
-  a terminal state broke (second verification of task 47f6a1d0), which no
-  statement about one move can see.
+- A model does not end a hold on a task that has not started: removing or
+  changing the edge, deleting the predecessor, or dropping it without
+  closing its work (`RELEASE_IS_A_PERSONS`). A predecessor that closes its
+  work is finished, which is what the hold waits for.
+- A whole run of a model's moves, stamps and releases on a held-back task,
+  from a state out of work with no start time, ends out of work with no
+  start time (`NEVER_STARTED`). This is the statement that the two-move
+  start through a terminal state and the start after a release broke
+  (second verification of task 47f6a1d0), which no statement about one
+  write can see.
 - Realignment starts nothing (`REALIGN_KEEPS_WAITING`): a same-named state
   matches only when both flags agree, and the initial state always awaits a
   start. A workflow validation admits has no state that awaits a start and
@@ -705,6 +710,7 @@ state that awaits a start", its theorems are the rule of
 | a person's `set_state` (`PSET`) | not stopped (docs/adr/0104) | admits no model |
 | any other write of `tasks.state_id` (`RAW`) | trigger `tasks_start_guard`, migration 0088 | `START_RESPECTS_READY`, `NEVER_STARTED` |
 | a write of `tasks.actual_start` (the schedule writers, the timer) | trigger `tasks_start_guard`, migration 0088 | `STAMP_RESPECTS_READY`, `NEVER_STARTED` |
+| removing or changing a dependency, deleting or dropping its predecessor | triggers `task_dependencies_release_guard`, `tasks_release_guard`, migration 0088 | `RELEASE_IS_A_PERSONS`, `NEVER_STARTED` |
 | realignment (`REALIGN`) | `services/workflow.py`, `counterpart_state` | `REALIGN_KEEPS_WAITING` |
 | saving a workflow | `services/workflow.py`, `_awaits_start`; two CHECK constraints | `AWAITS_NEVER_CLOSES` |
 
@@ -713,6 +719,7 @@ state that awaits a start", its theorems are the rule of
 trigger alone. Perturbations of the theory, each leaving what it names
 unproved: the trigger judging only a move out of a waiting state
 (`START_RESPECTS_READY`, `NEVER_STARTED`); the stamp judged only in a
-waiting state (`STAMP_RESPECTS_READY`, `NEVER_STARTED`); "the same flag"
+waiting state (`STAMP_RESPECTS_READY`, `NEVER_STARTED`); the release guard admitting every write
+(`RELEASE_IS_A_PERSONS`, `NEVER_STARTED`); "the same flag"
 removed from `CP` (`REALIGN_KEEPS_WAITING`, `START_RESPECTS_READY`,
 `NEVER_STARTED`).

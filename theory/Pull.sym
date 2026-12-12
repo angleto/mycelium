@@ -249,20 +249,43 @@ proof
   by auto from ha, hm, h0, h1, hy
 qed
 
--- A run of a model's writes on one task: moves through a door, and writes
--- of its start time (WSTAMP true when this one writes it). From state x
+-- A run of a model's writes on one task: moves through a door, writes of
+-- its start time (WSTAMP true when this one writes it), and writes that end
+-- its hold (WRELEASE), after which the task is no longer held back. From state x
 -- with start time st, the run ends in state z with start time su.
-datatype wrs = WNIL | WMOVE door num wrs | WSTAMP bool wrs
+-- The release guards of 0088 (task_dependencies_release_guard and
+-- tasks_release_guard), as they return: not a model; the successor in
+-- work; otherwise refused. A release is any write that ends the hold:
+-- removing or changing the edge, deleting the predecessor, dropping it
+-- without closing its work. Closing the predecessor's work is not one: it
+-- is what the hold waits for, and the close guard judges it.
+define REL : wf -> bool -> num -> bool
+  REL (WF ini aw cw tm nm) md x = (~md \/ (~aw x /\ ~tm x))
+end
+
+-- RELEASE_IS_A_PERSONS: a model does not end a hold on a task out of work.
+theorem RELEASE_IS_A_PERSONS : !ini aw cw tm nm md x. REL (WF ini aw cw tm nm) md x ==> md ==> ~WORK (WF ini aw cw tm nm) x ==> F
+proof
+  fix ini aw cw tm nm md x
+  rewrite REL, WORK
+  assume ha hm hx
+  by auto from ha, hm, hx
+qed
+
+datatype wrs = WNIL | WMOVE door num wrs | WSTAMP bool wrs | WRELEASE wrs
 
 define RUN : wrs -> wf -> bool -> bool -> num -> bool -> num -> bool -> bool
   RUN WNIL g md hb x st z su = (z = x /\ su = st)
   RUN (WMOVE d y r) g md hb x st z su = (ADMIT d g md hb x y /\ RUN r g md hb y st z su)
   RUN (WSTAMP w r) g md hb x st z su = (STAMP g md hb x st (st \/ w) /\ RUN r g md hb x (st \/ w) z su)
+  RUN (WRELEASE r) g md hb x st z su = (REL g md x /\ RUN r g md F x st z su)
 end
 
--- NEVER_STARTED: a model's run on a task a dependency holds back throughout
--- (hb), from a state out of work with no start time, ends out of work with
--- no start time, whatever the doors, the order and the number of writes.
+-- NEVER_STARTED: a model's run on a task a dependency holds back (hb),
+-- from a state out of work with no start time, ends out of work with no
+-- start time, whatever the doors, the order and the number of writes, and
+-- whether or not the run tries to end the hold first (second verification
+-- of task 47f6a1d0, F2: a release, then a start).
 -- Ready.sym then reads the task as not started, and its start-to-start
 -- successors stay held back while it waits. With TRIG judging only a move
 -- out of a state that awaits a start, as 0088 first did, the run "into a
@@ -300,6 +323,13 @@ proof
     have hb0 : ~(st \/ b) by auto from hk, ha, hm, hs, hx, hh
     have hi : VALID (WF ini aw cw tm nm) ==> md ==> hb ==> ~WORK (WF ini aw cw tm nm) x ==> ~(st \/ b) ==> RUN r (WF ini aw cw tm nm) md hb x (st \/ b) z su ==> ~WORK (WF ini aw cw tm nm) z /\ ~su by apply ih
     by auto from hi, hv, hm, hh, hx, hb0, hn
+  case 4 r ih:
+    fix ini aw cw tm nm md hb x st z su
+    rewrite RUN
+    assume hv hm hh hx hs hr
+    have ha : REL (WF ini aw cw tm nm) md x by auto from hr
+    have hk : REL (WF ini aw cw tm nm) md x ==> md ==> ~WORK (WF ini aw cw tm nm) x ==> F by apply RELEASE_IS_A_PERSONS
+    by auto from hk, ha, hm, hx
   end
 qed
 
