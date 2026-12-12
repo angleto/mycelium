@@ -30,12 +30,13 @@ const state = (id: string, over: Partial<State>): State => ({
   closes_work: false,
   checks_work: false,
   close_evidence: 'check',
+  awaits_start: false,
   is_hidden: false,
   description: null,
   ...over,
 })
 const STATES: State[] = [
-  state('01', { name: 'todo', ord: 0, is_initial: true }),
+  state('01', { name: 'todo', ord: 0, is_initial: true, awaits_start: true }),
   state('02', { name: 'verify', ord: 1, checks_work: true }),
   state('03', { name: 'done', ord: 2, is_terminal: true, closes_work: true }),
   state('04', {
@@ -135,5 +136,110 @@ describe('WorkflowsRoute close evidence', () => {
       done: 'person_decision',
       duplicated: 'duplicate_of',
     })
+  })
+})
+
+// Where a task waits for its start (migration 0088, docs/adr/0113): the
+// initial state always does, so its box is ticked and locked; any other is
+// the person's to mark, and the mark is sent on save.
+describe('WorkflowsRoute awaits start', () => {
+  const boxes = () =>
+    [...host.querySelectorAll('label')]
+      .filter((l) => l.textContent?.includes(i18n.t('workflows.awaitsStart')))
+      .map((l) => l.querySelector('input') as HTMLInputElement)
+
+  it('locks the initial state and sends a marked state on save', async () => {
+    await act(async () => button(i18n.t('workflows.edit')).click())
+    const [todo, verify] = boxes()
+    expect(todo.checked).toBe(true)
+    expect(todo.disabled).toBe(true)
+    expect(verify.checked).toBe(false)
+    await act(async () => verify.click())
+    await act(async () => button(i18n.t('workflows.save')).click())
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0))
+    })
+    const sent = (patches[0] as { states: { name: string; awaits_start: boolean | null }[] })
+      .states
+    expect(Object.fromEntries(sent.map((s) => [s.name, s.awaits_start]))).toEqual({
+      todo: true,
+      verify: true,
+      done: false,
+      duplicated: false,
+    })
+  })
+})
+
+// Second verification of task 47f6a1d0: the creation form's box, which no
+// test covered (98556b5d), and the edit form when the person moves the
+// initial state onto a state the server sent with ``awaits_start: false``.
+describe('WorkflowsRoute awaits start, second verification', () => {
+  const boxesIn = (scope: ParentNode) =>
+    [...scope.querySelectorAll('label')]
+      .filter((l) => l.textContent?.includes(i18n.t('workflows.awaitsStart')))
+      .map((l) => l.querySelector('input') as HTMLInputElement)
+
+  it('the creation form locks the initial state and sends a marked state', async () => {
+    const posts: unknown[] = []
+    const answer = fetchMock.getMockImplementation()!
+    fetchMock.mockImplementation(async (input: unknown, ...rest: unknown[]) => {
+      const req = input as Request
+      if (req.method === 'POST') {
+        posts.push(await req.clone().json())
+        return json({ id: WF, name: 'n', description: null, is_default: false, version: 1 }, 201)
+      }
+      return answer(input, ...rest)
+    })
+    await act(async () => button(i18n.t('workflows.newWorkflow')).click())
+    const form = [...host.querySelectorAll('form')].find((f) =>
+      f.querySelector('input[name="wf-new-default"]'),
+    ) as HTMLFormElement
+    const [todo, progress, done] = boxesIn(form)
+    expect(todo.checked).toBe(true)
+    expect(todo.disabled).toBe(true)
+    expect(progress.checked).toBe(false)
+    expect(progress.disabled).toBe(false)
+    await act(async () => progress.click())
+    expect(progress.checked).toBe(true)
+    const nameInput = form.querySelector('input[required]') as HTMLInputElement
+    await act(async () => {
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      set.call(nameInput, 'with-ready')
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => form.requestSubmit())
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0))
+    })
+    expect(posts).toHaveLength(1)
+    const sent = (posts[0] as { states: { name: string; awaits_start: boolean | null }[] }).states
+    expect(Object.fromEntries(sent.map((s) => [s.name, s.awaits_start]))).toEqual({
+      todo: null,
+      in_progress: true,
+      done: null,
+    })
+    void done
+  })
+
+  // At b27cb353 the box of the new initial state showed ticked and locked,
+  // and the save sent ``awaits_start: false`` with ``is_initial: true``,
+  // which the server refuses (workflow.initial_must_await_start).
+  it('moving the initial state sends what the locked box shows', async () => {
+    await act(async () => button(i18n.t('workflows.edit')).click())
+    const radios = [...host.querySelectorAll('input[name="wf-edit-default"]')] as HTMLInputElement[]
+    await act(async () => radios[1].click())
+    const [, verify] = boxesIn(host)
+    expect(verify.checked).toBe(true)
+    expect(verify.disabled).toBe(true)
+    await act(async () => button(i18n.t('workflows.save')).click())
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0))
+    })
+    const sent = (
+      patches[0] as { states: { name: string; is_initial: boolean; awaits_start: boolean | null }[] }
+    ).states
+    const initial = sent.find((s) => s.is_initial)!
+    expect(initial.name).toBe('verify')
+    expect(initial.awaits_start).not.toBe(false)
   })
 })

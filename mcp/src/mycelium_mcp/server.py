@@ -9491,6 +9491,10 @@ def _state(st: WorkflowState) -> dict[str, Any]:
         # 0060): ``duplicate_of`` or ``person_decision``; ``check`` asks for
         # nothing beyond the check.
         "close_evidence": st.close_evidence,
+        # A task here has not been started yet (migration 0088): pulling
+        # from it is starting work, and an agent does not move a task a
+        # dependency holds back out of it into work (``task.held_back``).
+        "awaits_start": st.awaits_start,
         # Whether the SPA hides this column by default. An agent listing a
         # board wants to know that a state exists but is not on screen.
         "is_hidden": st.is_hidden,

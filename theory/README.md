@@ -661,3 +661,65 @@ stops `TAKE_TTL`; a renewal that moves the start stops `RENEW_TTL`; a take
 with a scope that checks nothing, or checks one direction of the conflict
 only, stops the scope invariant; waiting for a lock not strictly above
 those held stops the lock order.
+
+## Slice 7: where work waits for its start (`Pull.sym`, task 47f6a1d0)
+
+Claim: no model starts a task a dependency holds back, through any door,
+in one write or in several. A state may await a start
+(`workflow_states.awaits_start`, migration 0088), and a task is in work in a
+state that neither awaits a start nor is terminal. A model starts a task by
+moving it into work from a state out of work, one that awaits a start or a
+terminal one, or by writing its start time while it is out of work, which
+the start-to-start predicate reads as a start.
+
+- Through every door that writes a task's state, a model that starts a task
+  starts one no dependency holds back (`START_RESPECTS_READY`). The doors
+  are a datatype, so a door added to the model is a case the proof must
+  cover, and each door's admission is the check as the code makes it: the
+  service's early answer, the pull's filter and the trigger, and every door
+  of a model reaches the trigger, which alone suffices.
+- A model writes the start time of a task out of work only when nothing
+  holds the task back (`STAMP_RESPECTS_READY`).
+- A model does not end a hold on a task that has not started: removing or
+  changing the edge, deleting the predecessor, or dropping it without
+  closing its work (`RELEASE_IS_A_PERSONS`). A predecessor that closes its
+  work is finished, which is what the hold waits for.
+- A whole run of a model's moves, stamps and releases on a held-back task,
+  from a state out of work with no start time, ends out of work with no
+  start time (`NEVER_STARTED`). This is the statement that the two-move
+  start through a terminal state and the start after a release broke
+  (second verification of task 47f6a1d0), which no statement about one
+  write can see.
+- Realignment starts nothing (`REALIGN_KEEPS_WAITING`): a same-named state
+  matches only when both flags agree, and the initial state always awaits a
+  start. A workflow validation admits has no state that awaits a start and
+  closes work (`AWAITS_NEVER_CLOSES`), which is what keeps
+  `REALIGN_NEVER_CLOSES` true.
+- A pull from a state that awaits a start hands out only a ready task
+  (`PULL_RESPECTS_READY`); keyed on the initial state, as before 0088, it
+  did not (`PULL_ON_INITIAL_BREAKS`).
+
+`Ready.sym` is parametric in "has not started" (`iq`): read as "is in a
+state that awaits a start", its theorems are the rule of
+`services/readiness.py` since 0088, unchanged.
+
+| operation | code (2.6, task 47f6a1d0) | the claim |
+|---|---|---|
+| a model's `set_state`, the Telegram turn, `agent_run` (`MSET`) | `services/tasks.py`, `readiness.assert_may_start`, then the trigger | `START_RESPECTS_READY` |
+| the pull, with or without `transition_to` (`PULLT`) | `services/task_leases.py`, the pull's filter, then `set_state` | `PULL_RESPECTS_READY`, `START_RESPECTS_READY` |
+| a person's `set_state` (`PSET`) | not stopped (docs/adr/0104) | admits no model |
+| any other write of `tasks.state_id` (`RAW`) | trigger `tasks_start_guard`, migration 0088 | `START_RESPECTS_READY`, `NEVER_STARTED` |
+| a write of `tasks.actual_start` (the schedule writers, the timer) | trigger `tasks_start_guard`, migration 0088 | `STAMP_RESPECTS_READY`, `NEVER_STARTED` |
+| removing or changing a dependency, deleting or dropping its predecessor | triggers `task_dependencies_release_guard`, `tasks_release_guard`, migration 0088 | `RELEASE_IS_A_PERSONS`, `NEVER_STARTED` |
+| realignment (`REALIGN`) | `services/workflow.py`, `counterpart_state` | `REALIGN_KEEPS_WAITING` |
+| saving a workflow | `services/workflow.py`, `_awaits_start`; two CHECK constraints | `AWAITS_NEVER_CLOSES` |
+
+`core/tests/test_awaits_start.py` exercises each against the database, and
+`test_the_start_guard_judges_every_way_into_work_at_the_raw_door` the
+trigger alone. Perturbations of the theory, each leaving what it names
+unproved: the trigger judging only a move out of a waiting state
+(`START_RESPECTS_READY`, `NEVER_STARTED`); the stamp judged only in a
+waiting state (`STAMP_RESPECTS_READY`, `NEVER_STARTED`); the release guard admitting every write
+(`RELEASE_IS_A_PERSONS`, `NEVER_STARTED`); "the same flag"
+removed from `CP` (`REALIGN_KEEPS_WAITING`, `START_RESPECTS_READY`,
+`NEVER_STARTED`).

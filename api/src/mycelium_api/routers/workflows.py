@@ -50,6 +50,7 @@ async def create_workflow(
                 closes_work=s.closes_work,
                 checks_work=s.checks_work,
                 close_evidence=s.close_evidence,
+                awaits_start=s.awaits_start,
                 is_hidden=s.is_hidden,
                 description=s.description,
             )
@@ -85,6 +86,7 @@ def _document(body: WorkflowDocIn) -> wf_io.WorkflowDoc:
                 closes_work=s.closes_work,
                 checks_work=s.checks_work,
                 close_evidence=s.close_evidence,
+                awaits_start=s.awaits_start,
                 is_hidden=s.is_hidden,
                 description=s.description,
             )
@@ -192,6 +194,7 @@ async def update_workflow(
                 closes_work=s.closes_work,
                 checks_work=s.checks_work,
                 close_evidence=s.close_evidence,
+                awaits_start=s.awaits_start,
                 is_hidden=s.is_hidden,
                 description=s.description,
             )
@@ -263,6 +266,7 @@ async def workflow_states(
             closes_work=s.closes_work,
             checks_work=s.checks_work,
             close_evidence=s.close_evidence,
+            awaits_start=s.awaits_start,
             is_hidden=s.is_hidden,
             description=s.description,
         )

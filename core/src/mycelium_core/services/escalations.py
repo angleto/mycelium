@@ -144,13 +144,24 @@ async def assert_not_waiting(session: AsyncSession, *, task_id: uuid.UUID) -> No
     through no door that asked: third verification of task f17b0650), and
     whose refusal is mapped to this same one (``db._refusal_from_trigger``).
     This is the readable early answer, and the one a take needs before it
-    writes its lease. A person and the system are not stopped: the person is
-    who it waits for (theory/Escalate.sym, MHIDE, MHOME and MPURGE)."""
-    if not (await caller_svc.current(session)).is_model:
+    writes its lease. The system is not stopped. Nor is the person, who is
+    who the task waits for (theory/Escalate.sym, MHIDE, MHOME and MPURGE),
+    but each of these acts on a waiting task is theirs to decide, and their
+    session alone is a string a model on their machine can read and send:
+    a person does them only in a request their passkey approved
+    (docs/adr/0112; Angelo's decision on F2 of the fourth verification of
+    task 6568cd4d). Editing the task's other fields is not one of them, for
+    a person as for a model. That rule is here alone: the triggers judge
+    only a model."""
+    caller = await caller_svc.current(session)
+    if not (caller.is_model or caller.is_person):
         return
     esc = await open_for(session, task_id=task_id)
-    if esc is not None:
+    if esc is None:
+        return
+    if caller.is_model:
         raise ConflictError(MessageCode.TASK_ESCALATED, reason=esc.reason)
+    step_up.require()
 
 
 async def _raise(

@@ -81,6 +81,7 @@ from mycelium_core.services import audit, readiness
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import escalations as escalations_svc
 from mycelium_core.services import person_decisions as decisions_svc
+from mycelium_core.services import step_up as step_up_svc
 from mycelium_core.services.rbac import require_role
 
 # How many times ``pull`` re-picks after losing a candidate. It is small
@@ -835,16 +836,19 @@ async def pull(
     legitimate reason to turn it off, and that is a decision for the
     caller rather than a state of the world.
 
-    Pulling from the workflow's INITIAL state is starting work, so a task
-    a dependency still holds back is skipped there (``readiness``). From
-    any other station the task has already been started, and what holds a
-    start back no longer applies to it.
+    Pulling from a state that AWAITS A START (``awaits_start``, the initial
+    state among them) is starting work, so a task a dependency still holds
+    back is skipped there (``readiness``). From any other station the task
+    has already been started, and what holds a start back no longer applies
+    to it. Keyed on the initial state before migration 0088, a runner
+    pulling from a ``ready`` state after ``todo`` took a task whose
+    predecessor was unfinished.
     """
     await require_role(session, org_id, actor_id, Role.member)
     holder = await resolve_holder(session, org_id=org_id, actor_id=actor_id, worker_id=worker_id)
     flags = (
         await session.execute(
-            select(WorkflowState.is_initial, WorkflowState.checks_work).where(
+            select(WorkflowState.awaits_start, WorkflowState.checks_work).where(
                 WorkflowState.id == state_id
             )
         )
@@ -1635,8 +1639,14 @@ async def assert_may_close(
 
     A person and the system are not asked for the check: the person's
     decision is the second way in, and the system acts on rules a person
-    set. A model (an agent, or a Telegram turn, ``services.caller``) needs
-    all of:
+    set. That decision is a person's reserved act (docs/adr/0112) when the
+    close skips a check an agent would otherwise do, that is when the task
+    names no person as its verifier: the person's session alone is a string
+    a model on their machine can read and send, and with it a model closed
+    its own work unchecked (fourth verification of task 6568cd4d, F1). A
+    person who named themselves the verifier closes with their session, as
+    the check is theirs either way. A model (an agent, or a Telegram turn,
+    ``services.caller``) needs all of:
 
     - a live lease on the task held by the worker it names. A check is done
       by a session that took the task; a Telegram turn has no worker, so it
@@ -1667,6 +1677,17 @@ async def assert_may_close(
         ).scalar_one()
     )
     if not caller.is_model:
+        if caller.is_person:
+            verifier_kind = (
+                await session.execute(
+                    select(Identity.kind)
+                    .select_from(Task)
+                    .outerjoin(Identity, Identity.id == Task.verifier_id)
+                    .where(Task.id == task_id)
+                )
+            ).scalar_one_or_none()
+            if verifier_kind != IdentityKind.user:
+                step_up_svc.require()
         named = await _close_evidence(
             session,
             org_id=org_id,
