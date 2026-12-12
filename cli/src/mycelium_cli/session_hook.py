@@ -259,7 +259,7 @@ def _start(payload: dict[str, Any], *, relay: bool) -> int:
         from mycelium_cli import reset_shadow
 
         reset_shadow.note_successor(payload, succeeds, opened=resume is not None)
-        _tell_relay(succeeds, session["id"] if resume is not None else None)
+        _tell_relay(succeeds, session["id"] if resume is not None else None, ref)
     env_file = os.environ.get("CLAUDE_ENV_FILE")
     if env_file:
         with open(env_file, "a", encoding="utf-8") as f:
@@ -302,8 +302,9 @@ def _cleared_for_reset(payload: dict[str, Any]) -> str | None:
     return _as_uuid(sid)
 
 
-def _tell_relay(previous: str, successor: str | None) -> None:
-    """Tell the relay waiting on this reset what the server answered."""
+def _tell_relay(previous: str, successor: str | None, host_ref: str) -> None:
+    """Tell the relay waiting on this reset, and the launcher that will
+    prompt the successor, what the server answered."""
     from mycelium_cli import launcher
 
     d = os.environ.get(launcher.ENV)
@@ -314,6 +315,7 @@ def _tell_relay(previous: str, successor: str | None) -> None:
         outcome["refused"] = "the server did not recognise the succession"
     else:
         outcome["session_id"] = successor
+        outcome["host_ref"] = host_ref
     tmp = os.path.join(d, f".{launcher.SUCCESSION}.tmp")
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(outcome, f)
@@ -354,13 +356,20 @@ def handle(payload: dict[str, Any], *, relay: bool = False) -> int:
     ref = str(payload.get("session_id") or "")
     if not ref:
         return 0
+    if event == "SessionStart":
+        # The shadow's record of a start comes after the open, which is what
+        # writes the arm the server drew into the state file the record reads
+        # (docs/adr/0118 section 7); and it is written whether or not the
+        # open succeeded.
+        try:
+            return _start(payload, relay=relay)
+        finally:
+            _shadow(event, payload)
     _shadow(event, payload)
     # After the shadow, which reads events of its own (PreCompact). A branch
     # below for an event missing from READS never runs, and its test says so.
     if event not in READS:
         return 0
-    if event == "SessionStart":
-        return _start(payload, relay=relay)
     if event == "SessionEnd":
         from mycelium_cli import session_sync as sync
 

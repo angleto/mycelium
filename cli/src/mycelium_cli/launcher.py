@@ -17,6 +17,14 @@ order carries, and answers why it did not type. Keys typed while ``/clear``
 is being typed are held until its Enter, then passed on to the next
 conversation.
 
+Once the server has accepted the new conversation as the successor, which
+its ``SessionStart`` hook writes in the launcher's directory, the launcher
+types :data:`SUCCESSOR_PROMPT` into it under the same guards, so the
+successor starts working without waiting for its person. Only for a clear
+the launcher typed itself: a ``/clear`` the person types is followed by
+nothing. A prompt it cannot type within the order's bound is recorded in
+the reset shadow with the reason, and not retried.
+
 The session learns where its launcher is from ``MYCELIUM_LAUNCHER``: a
 directory of its own (mode 0700, in the user's runtime directory) holding
 the control socket the relay connects to, and the files that carry a clear
@@ -57,6 +65,16 @@ SUCCESSION = "succession.json"
 #: commands as they are typed, and Enter must find the command whole. What
 #: the person types meanwhile is held, and passed on after the Enter.
 _ENTER_AFTER_S = 0.3
+
+#: What the launcher types into the successor of a reset, once the server
+#: accepted it, to start its first turn. A literal: the handoff itself
+#: reaches the conversation through its start context, never as typed text.
+SUCCESSOR_PROMPT = "Continue from the handoff."
+
+#: How long, after ``/clear``, the launcher waits for the new conversation's
+#: ``SessionStart`` to report the server's answer: the relay's own bound
+#: (``session_relay.RESET_START_WAIT_S``) and a margin.
+_SUCCESSOR_WAIT_S = 20.0
 #: How often the registry is asked whether the session is idle while an
 #: order waits. ``claude agents --json`` costs a process; it runs beside the
 #: proxy, never in its way.
@@ -114,11 +132,21 @@ class _Idle(threading.Thread):
 
 
 class _Order:
+    """One reset, from the relay's order to the successor's first prompt.
+
+    ``phase`` is ``clear`` (typing ``/clear``), ``successor`` (waiting for
+    the new conversation's ``SessionStart`` to say what the server
+    answered) or ``prompt`` (typing :data:`SUCCESSOR_PROMPT`)."""
+
     def __init__(self, conn: socket.socket, session_id: str, wait_s: float) -> None:
-        self.conn = conn
+        self.conn: socket.socket | None = conn
         self.session_id = session_id
+        self.wait_s = wait_s
+        self.phase = "clear"
         self.deadline = time.monotonic() + wait_s
         self.enter_at: float | None = None
+        #: The new conversation's host session id, once accepted.
+        self.successor_ref = ""
 
 
 def _real_claude() -> str:
@@ -260,7 +288,7 @@ def _run(real: str, args: list[str], d: Path, listener: socket.socket) -> int:
         termios.tcsetattr(stdin, termios.TCSADRAIN, saved)
         for s, h in old_handlers.items():
             signal.signal(s, h)
-        if order is not None:
+        if order is not None and order.conn is not None:
             _reply(order.conn, {"typed": False, "reason": "the session ended first"})
     return _exit_code(status)
 
@@ -286,20 +314,31 @@ def _take(conn: socket.socket, buf: bytes, order: _Order | None) -> _Order | Non
 
 def _advance(order: _Order, line: InputLine, idle: _Idle, master: int, d: Path) -> _Order | None:
     now = time.monotonic()
+    if order.phase == "successor":
+        return _await_successor(order, d, now)
+    text = "/clear" if order.phase == "clear" else SUCCESSOR_PROMPT
     if order.enter_at is not None:
         if now < order.enter_at:
             return order
         os.write(master, b"\r")
+        idle.wanted.clear()
+        order.enter_at = None
+        if order.phase == "prompt":
+            _note_prompt(order, typed=True, reason=None)
+            return None
         (d / CLEARED).write_text(
             json.dumps({"session_id": order.session_id, "at": dt.datetime.now(dt.UTC).isoformat()}),
             encoding="utf-8",
         )
-        idle.wanted.clear()
-        _reply(order.conn, {"typed": True})
-        return None
+        if order.conn is not None:
+            _reply(order.conn, {"typed": True})
+            order.conn = None
+        order.phase = "successor"
+        order.deadline = now + _SUCCESSOR_WAIT_S
+        return order
     idle.wanted.set()
     if line.empty and idle.status == "idle":
-        os.write(master, b"/clear")
+        os.write(master, text.encode())
         order.enter_at = now + _ENTER_AFTER_S
         return order
     if now >= order.deadline:
@@ -308,9 +347,48 @@ def _advance(order: _Order, line: InputLine, idle: _Idle, master: int, d: Path) 
             why = "the person was typing"
         else:
             why = f"the session was not idle (the host listed it as {idle.status or 'unknown'})"
-        _reply(order.conn, {"typed": False, "reason": f"/clear was not typed: {why}"})
+        if order.phase == "prompt":
+            _note_prompt(order, typed=False, reason=why)
+        elif order.conn is not None:
+            _reply(order.conn, {"typed": False, "reason": f"/clear was not typed: {why}"})
         return None
     return order
+
+
+def _await_successor(order: _Order, d: Path, now: float) -> _Order | None:
+    """The new conversation's ``SessionStart`` hook writes what the server
+    answered (``session_hook._tell_relay``). Only an accepted successor of
+    this order's clear is prompted; a refusal, or nothing within
+    :data:`_SUCCESSOR_WAIT_S`, ends the order: the relay records that
+    failure, and there is no successor to prompt."""
+    try:
+        outcome = json.loads((d / SUCCESSION).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        outcome = None
+    if isinstance(outcome, dict) and outcome.get("previous") == order.session_id:
+        if not outcome.get("session_id"):
+            return None
+        order.phase = "prompt"
+        order.successor_ref = str(outcome.get("host_ref") or "")
+        order.deadline = now + order.wait_s
+        return order
+    return order if now < order.deadline else None
+
+
+def _note_prompt(order: _Order, *, typed: bool, reason: str | None) -> None:
+    """Record in the reset shadow whether the successor was prompted, and
+    why not. A prompt not typed is not retried: the successor waits for its
+    person, which the sessions page shows."""
+    if not order.successor_ref:
+        return
+    try:
+        from mycelium_cli import reset_shadow
+
+        reset_shadow.note_successor_prompt(
+            {"session_id": order.successor_ref, "cwd": os.getcwd()}, typed=typed, reason=reason
+        )
+    except Exception as exc:  # the shadow never costs the person their terminal
+        sys.stderr.write(f"mycelium claude: reset shadow: {type(exc).__name__}: {exc}\r\n")
 
 
 def order_clear(launcher_dir: str, session_id: str, *, wait_s: float) -> dict[str, Any]:

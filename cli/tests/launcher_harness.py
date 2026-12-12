@@ -51,6 +51,7 @@ class Terminal:
             stderr=slave,
             start_new_session=True,
             env=dict(os.environ),
+            cwd=str(world.parent),
         )
         os.close(slave)
         self.seen = b""

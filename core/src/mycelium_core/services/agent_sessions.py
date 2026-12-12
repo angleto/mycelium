@@ -927,6 +927,10 @@ class SessionView:
     #: ``can_send`` is made of, with the caller being a person.
     opened_by_caller: bool = False
     accepts_messages: bool = False
+    #: The session succeeds one a reset ended (docs/adr/0118), and no prompt
+    #: has reached it yet: its launcher could not type the one that starts
+    #: its first turn, so it waits for the person. Read from the turns.
+    successor_waiting: bool = False
 
 
 #: Read top to bottom, as the questions are asked. ``seen``: finished, and
@@ -1231,6 +1235,7 @@ async def overview(
                 seen_at=seen.get(s.id),
                 opened_by_caller=s.opened_by_user_id == actor_id,
                 accepts_messages=s.accepts_messages,
+                successor_waiting=s.succeeds_session_id is not None and e is None,
             )
         )
     for w in orphans:

@@ -18,6 +18,7 @@ export const en = {
     others: '{{count}} other matches',
   },
   sessions: {
+    successorWaiting: 'Successor waiting for a prompt: the restart experiment cleared the previous session, and the prompt that starts this one could not be typed.',
     nav: 'Sessions',
     title: 'Sessions',
     intro:

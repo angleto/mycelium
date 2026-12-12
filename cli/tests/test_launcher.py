@@ -27,7 +27,7 @@ from pathlib import Path
 import pytest
 from cli.tests.launcher_harness import FAKE_CLAUDE, Terminal
 
-from mycelium_cli import launcher
+from mycelium_cli import launcher, reset_shadow, session_hook
 
 
 @pytest.fixture
@@ -132,6 +132,101 @@ def test_a_running_turn_is_waited_for(term: Terminal, world: Path) -> None:
     assert answer["typed"] is False
     assert "busy" in answer["reason"]
     assert "/clear" not in term.log()
+
+
+def _accept(term: Terminal, monkeypatch: pytest.MonkeyPatch, *, accepted: bool) -> None:
+    """What the new conversation's SessionStart hook does once the server
+    answered the succession: the hook's own function, in the session's
+    environment."""
+    monkeypatch.setenv(launcher.ENV, term.launcher_dir())
+    session_hook._tell_relay("sid-1", "new" if accepted else None, "host-new")
+
+
+def _cleared(term: Terminal, world: Path, *, wait_s: float = 5) -> None:
+    _registry(world, term.child_pid, "idle")
+    assert launcher.order_clear(term.launcher_dir(), "sid-1", wait_s=wait_s) == {"typed": True}
+    term.read(0.3)
+    assert "line /clear" in term.log()
+
+
+def _prompts(term: Terminal) -> list[str]:
+    return [x for x in term.log().splitlines() if x == f"line {launcher.SUCCESSOR_PROMPT}"]
+
+
+def _prompt_records(world: Path) -> list[dict[str, object]]:
+    log = world.parent / "state" / "reset_shadow" / "log.jsonl"
+    if not log.exists():
+        return []
+    rows = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()]
+    return [r for r in rows if r.get("event") == "successor_prompt"]
+
+
+@pytest.fixture
+def shadowed(world: Path) -> None:
+    """The reset shadow records in the launcher's directory (its cwd)."""
+    reset_shadow.allow(str(world.parent))
+    reset_shadow.set_enabled(True)
+
+
+def test_the_successor_is_prompted_once_the_server_accepted_it(
+    term: Terminal, world: Path, monkeypatch: pytest.MonkeyPatch, shadowed: None
+) -> None:
+    """The new conversation starts working on its own: the launcher types
+    the fixed prompt under the guards of /clear.
+
+    Mutation: the launcher's order ends once /clear is typed; observed
+    failing on 2026-12-12 (no prompt)."""
+    _cleared(term, world)
+    _accept(term, monkeypatch, accepted=True)
+    term.wait_for(launcher.SUCCESSOR_PROMPT.encode(), seconds=10)
+    term.read(0.6)
+    assert _prompts(term) == [f"line {launcher.SUCCESSOR_PROMPT}"]
+    [record] = _prompt_records(world)
+    assert (record["session"], record["typed"]) == ("host-new", True)
+
+
+def test_no_prompt_after_a_clear_the_person_typed(
+    term: Terminal, world: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Mutation: the launcher reads the succession file whether or not it
+    typed the clear itself."""
+    _registry(world, term.child_pid, "idle")
+    term.type(b"/clear\r")
+    term.read(0.3)
+    _accept(term, monkeypatch, accepted=True)
+    term.read(2.0)
+    assert _prompts(term) == []
+
+
+def test_the_prompt_waits_while_the_person_types(
+    term: Terminal, world: Path, monkeypatch: pytest.MonkeyPatch, shadowed: None
+) -> None:
+    """Not typed within the bound: recorded with the reason, not retried.
+
+    Mutation: the empty-line guard dropped for the prompt."""
+    _cleared(term, world, wait_s=1.5)
+    term.type(b"my own")
+    _accept(term, monkeypatch, accepted=True)
+    term.read(3.0)
+    assert _prompts(term) == []
+    [record] = _prompt_records(world)
+    assert record["typed"] is False
+    assert "typing" in str(record["reason"])
+    term.type(b"\r")
+    term.read(0.5)
+    assert "line my own" in term.log()
+
+
+def test_no_prompt_when_the_successor_was_not_accepted(
+    term: Terminal, world: Path, monkeypatch: pytest.MonkeyPatch, shadowed: None
+) -> None:
+    """Mutation: the launcher prompts on any succession record, accepted or
+    refused."""
+    _cleared(term, world)
+    _accept(term, monkeypatch, accepted=False)
+    term.read(2.0)
+    assert _prompts(term) == []
+    assert _prompt_records(world) == []
 
 
 def test_the_person_quitting_passes_the_exit_status_through(term: Terminal) -> None:

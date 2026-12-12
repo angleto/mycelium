@@ -787,7 +787,8 @@ def shadow_summary() -> None:
         # experiment must not hide (docs/adr/0118 section 7).
         out().print(
             f"resets queued: {r['queued']}; taken over by a successor: {r['succeeded']}; "
-            f"with no successor: {r['orphaned']}"
+            f"with no successor: {r['orphaned']}; successor waiting for a prompt: "
+            f"{r['unprompted']}"
         )
     for arm, rows in s["arms"].items():
         table = Table("basis", "recommended", "done", "count", title=f"arm {arm}")

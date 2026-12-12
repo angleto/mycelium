@@ -19788,6 +19788,12 @@ export interface components {
              * @description The caller is a person, opened this session, and its machine delivers messages to it: sessions.send and sessions.request_close will accept it.
              */
             can_send: boolean;
+            /**
+             * Successor Waiting
+             * @description The session succeeds one the restart experiment cleared (docs/adr/0118) and no prompt has reached it yet: the launcher could not type the prompt that starts its first turn, so it waits for the person.
+             * @default false
+             */
+            successor_waiting?: boolean;
         };
         /** SessionSeenIn */
         SessionSeenIn: {

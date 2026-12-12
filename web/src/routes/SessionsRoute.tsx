@@ -283,6 +283,7 @@ function SessionItem({ row, now, inbox }: { row: SessionRow; now: number; inbox:
           <span className="sessionrow__name">{name}</span>
           <span className="sessionrow__state">{sessionState(row, now, t)}</span>
         </div>
+        {row.successor_waiting && <p className="hint">{t('sessions.successorWaiting')}</p>}
         <SessionTurn row={row} name={name} />
         <SessionTasks row={row} name={name} />
         <div className="sessionrow__meta muted">{sessionMeta(row, now, t).join(' · ')}</div>

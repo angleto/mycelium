@@ -170,6 +170,18 @@ describe('SessionsRoute', () => {
     expect(quiet.textContent).toContain('No news for 25 min')
   })
 
+  it('says when a successor of a reset waits for a prompt, and only then', async () => {
+    answer = ok(
+      page([
+        row('w1', { project: 'cleared', attention: 'your_turn', group: 'needs_you', successor_waiting: true }),
+        row('w2', { project: 'plain', attention: 'your_turn', group: 'needs_you' }),
+      ]),
+    )
+    await mount(<SessionsRoute />)
+    const items = [...host.querySelectorAll('li.sessionrow')]
+    expect(items.map((li) => li.textContent?.includes('Successor waiting for a prompt'))).toEqual([true, false])
+  })
+
   it('tells a person with no reporting session how to connect a machine', async () => {
     answer = ok(page([]))
     await mount(<SessionsRoute />)

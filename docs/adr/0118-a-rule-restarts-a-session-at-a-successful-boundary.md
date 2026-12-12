@@ -263,28 +263,54 @@ and closes the old one (§5). The answer names the task and its work note,
 and the hook tells the relay what the server answered.
 
 The handoff reaches the new conversation through the `SessionStart` hook's
-`additionalContext`, and nothing is typed as a prompt: the new conversation
-waits for its person, as any cleared one does. At its first turn the agent
-is told to open its worker with this session's join key, take the task back
-with `task_lease_acquire` when the old session held it, read the handoff in
-the work note, ask the person the question it records, and go no further
-without them. A `task.lease.held_by_other` means someone took it in between:
-the agent says so and does not work on it.
+`additionalContext`: the agent is told to open its worker with this
+session's join key, take the task back with `task_lease_acquire` when the old
+session held it, read the handoff in the work note, ask the person the
+question it records, if any, and go no further without their answer. A
+`task.lease.held_by_other` means someone took it in between: the agent says
+so and does not work on it.
+
+A cleared conversation does nothing until a prompt reaches it, so the
+launcher types one. The hook writes the server's answer in the launcher's
+directory, and once it names an accepted successor of the clear the
+launcher typed, the launcher types the literal "Continue from the handoff."
+and Enter, under the guards of `/clear` (§5): the session listed `idle`, the
+person's input line empty, keys typed between the text and its Enter held
+and passed on after it. The prompt only starts the turn; what to do is in
+the start context. It is typed only after a clear the launcher typed itself:
+after a `/clear` the person types the launcher has no order and reads
+nothing, and a refused succession, or none within 20 seconds, is not
+prompted. A prompt not typed within the order's bound (30 seconds) is not
+retried: the reset stays delivered, the launcher records it in the reset
+shadow with the reason, and the sessions page marks the successor as
+waiting for a prompt, which it reads from the server's own record of turns
+(a successor no prompt has reached), not from the machine's word.
+
+The prompt is typed rather than left to the person for three reasons. Its
+keystroke risk is the one `/clear` already carries, under the same guards.
+The person opted the project in to resets that happen without them (§1).
+And a successor that waits for its person defeats the purpose of the
+reset, which is to carry the work on clean, and leaves the task's lease
+free until they come back: the close freed it (§5), and only the
+successor's first turn takes it back.
 
 The old conversation stays resumable (`/resume`), as any cleared one is.
 
 ### 7. The shadow records the arm, and the summary splits by it
 
 Every record of the reset shadow carries `arm` (`A`, `B`, or null outside the
-experiment), read from the hooks' state file. Three events are added:
-`boundary` (the handoff was asked for), `reset` (the reset was queued; it
-names the Mycelium session it ends) and `successor` (written by the new
-conversation's start: the session it succeeds, and whether the server
-accepted the succession). What follows a prompt is `reset` when the session
+experiment), read from the hooks' state file; a start's record is written
+after the session is opened, so it carries the arm the server drew. Four
+events are added: `boundary` (the handoff was asked for), `reset` (the reset
+was queued; it names the Mycelium session it ends), `successor` (written by
+the new conversation's start: the session it succeeds, and whether the
+server accepted the succession) and `successor_prompt` (written by the
+launcher: whether it typed the successor's prompt, and why not). What follows a prompt is `reset` when the session
 ended by one, although the old session's `SessionEnd` reads `clear`: the
 `reset` record comes first. `mycelium session reset-shadow summary` prints
 its table once per arm, and above them the resets queued, how many a
-successor took over, and how many have none.
+successor took over, how many have none, and how many successors wait for
+a prompt.
 
 A reset with no successor is the state the experiment must not hide. The
 relay records each one on the server with its reason (also visible on the
@@ -342,6 +368,24 @@ A reset that succeeds (old session `1d0e1232`, task `dbe64d85`, times UTC):
 | 11:58:46 | the server accepted the successor `d3ec0fa8` (arm `B`, `succeeds = 1d0e1232`): the reset `delivered`, the old worker closed, its lease released |
 | 11:59:14 | at the person's next prompt ("Go on."), the agent opened its worker with the new join key, took the lease back and read the handoff; it then asked the person how to go on, having noticed that the commit did not match the task's title |
 
+That run predates the successor's prompt (§6): the lease was free for 28
+seconds, until the person wrote. The same reset with the prompt (old session
+`99a76924`, task `42e00cf3`, times UTC, from the server's rows and the shadow):
+
+| time | what happened |
+|---|---|
+| 12:54:55.2 | the reset was queued, after the handoff |
+| 12:55:00.1 | the launcher's `/clear`: `SessionEnd` (`clear`) closed `99a76924` |
+| 12:55:00.9-01.0 | the server accepted the successor `776c7604` (arm `B`): the reset `delivered`, the old lease released, the old worker closed |
+| 12:55:01 | the launcher typed "Continue from the handoff." (shadow `successor_prompt`, typed) |
+| 12:55:02.6 | the successor's first turn began with that prompt; no person wrote anything |
+| 12:55:05.6 | `worker_open` with the new join key |
+| 12:55:07.7 | `task_lease_acquire`: the lease taken back, 6.7 seconds after it was released |
+
+The agent then checked the commit against the handoff, found no question
+recorded, and stopped, as its start context asks. The shadow's
+`session_start` record of every session in this run carried its arm.
+
 A reset whose successor never starts (old session `69fd453d`, task
 `2a0fc45e`): the project's `SessionStart` hook was given the matcher
 `startup|resume|compact`, so a `/clear` runs no start hook. The reset was
@@ -361,8 +405,9 @@ Code's exit status through (0) and removed its directory.
 - In an authorized project, half the sessions started under the launcher
   are cleared after a turn that committed or delivered a task with nothing
   failing, once their handoff is on the server and the person is not typing,
-  and wait in the same terminal for the person, carrying the handoff and the
-  question the old conversation would have asked.
+  and the next conversation starts on its own in the same terminal, takes
+  the task back within seconds, and asks the person the question the old
+  conversation would have asked.
 - The page shows the old session closed and a new one opened in its place;
   the person's messages list shows the reset with its state, and a reset not
   carried out with its reason.
@@ -387,9 +432,9 @@ Code's exit status through (0) and removed its directory.
 - **`tmux send-keys /clear`.** Keystrokes sent from outside the terminal land
   on whatever the person is typing (ADR-0079); the launcher types only what
   it knows lands on an empty line of an idle session.
-- **Typing a prompt into the new conversation to carry the handoff.** A
-  second keystroke sequence with the same risk, and a prompt the person did
-  not write; the `SessionStart` context carries it without either.
+- **Carrying the handoff in the typed prompt.** The start context carries
+  it, and nothing the server or the transcript says is ever typed; the
+  prompt is a literal of the CLI that only starts the turn (§6).
 - **An authorization kept on the machine** (a root list like the shadow's).
   The server acts on it when it closes a session and frees its leases, and a
   file any process of the user can write would let a model with a shell
@@ -410,9 +455,10 @@ Code's exit status through (0) and removed its directory.
 
 - **The window between the close and the re-take.** Accepting the successor
   frees the task; the next conversation takes it back at its first turn,
-  which is when the person next writes to it (28 seconds in the run above,
-  any time in general). Another worker that takes the task in between holds
-  it, and the agent says so instead of working on it.
+  which the launcher starts (6.7 seconds in the run above). Another worker
+  that takes the task in between holds it, and the agent says so instead of
+  working on it. A successor whose prompt could not be typed takes it back
+  only when the person writes to it, and the page says it waits.
 - **A reset that fails after `/clear` was typed.** The old conversation has
   ended (its `SessionEnd` closed its session), and the server accepts no
   successor, so the old worker keeps its leases until they lapse or the

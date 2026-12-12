@@ -604,6 +604,34 @@ async def test_a_reset_closes_the_session_and_its_successor_takes_the_task_back(
     assert e.value.code is MessageCode.SESSION_SUCCESSION_INVALID
 
 
+async def test_a_successor_waits_for_a_prompt_until_its_first_turn(_embedder: None) -> None:
+    """The sessions page shows a successor no prompt has reached: the
+    launcher could not type its first one, so it waits for the person. Read
+    from the turns, not from what the machine says.
+
+    Observed failing before ``successor_waiting`` existed (no attribute)."""
+    import datetime as dt
+
+    r = await _ready()
+    await _step(r.org, r.user, r.hooks, r.sid)
+    await _write_handoff(r.org, r.user, r.agent, r.worker, r.task)
+    await _step(r.org, r.user, r.hooks, r.sid)
+    assert await _claim(r.org, r.user, r.hooks, r.sid) is not None
+    succ, _key, _resume = await _open(r.org, r.user, r.hooks, succeeds=r.sid)
+
+    async def waiting() -> dict[uuid.UUID | None, bool]:
+        async with tenant_session(str(r.org), str(r.user)) as s:
+            views = await sessions_svc.overview(
+                s, org_id=r.org, actor_id=r.user, limit=50, now=dt.datetime.now(dt.UTC)
+            )
+        return {v.session_id: v.successor_waiting for v in views}
+
+    before = await waiting()
+    assert before[succ] is True
+    await _prompt(r.org, r.user, r.hooks, succ)
+    assert (await waiting())[succ] is False
+
+
 async def test_a_relay_cannot_deliver_a_reset_without_its_successor(_embedder: None) -> None:
     """Only the successor's opening delivers a reset: a relay that says it
     carried one out while no successor opened closes nothing.

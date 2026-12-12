@@ -345,7 +345,43 @@ def test_the_cleared_conversation_is_told_to_take_the_task_back_and_read_the_han
     # Taken: a later /clear in the same process succeeds nothing.
     assert not (tmp_path / launcher.CLEARED).exists()
     told = json.loads((tmp_path / launcher.SUCCESSION).read_text(encoding="utf-8"))
-    assert told == {"previous": SID, "session_id": "new"}
+    assert told == {"previous": SID, "session_id": "new", "host_ref": "h2"}
+
+
+def test_the_shadow_session_start_record_carries_the_arm(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The record is written once the session is open, so the arm the server
+    drew is in the state file.
+
+    Observed failing before the fix: the record was written first, with arm
+    null."""
+    reset_shadow.allow("/w")
+    reset_shadow.set_enabled(True)
+
+    def fake_open(ref: str, cwd: str, **_k: Any) -> tuple[dict[str, Any], str, Any]:
+        # What ``sync.open_session`` keeps of the server's answer.
+        agent_host.save_state(agent_host.HookState(ref, "new", "", cwd=cwd, arm="B"))
+        return {"id": "new", "project": "w"}, "k3y", None
+
+    monkeypatch.setattr(sync, "logged_in", lambda: True)
+    monkeypatch.setattr(sync, "open_session", fake_open)
+    monkeypatch.setattr(session_hook, "_detached", lambda _mode: None)
+    payload = {
+        "hook_event_name": "SessionStart",
+        "session_id": "h9",
+        "cwd": "/w",
+        "source": "startup",
+    }
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(payload)))
+    monkeypatch.setattr("sys.stdout", io.StringIO())
+    assert session_hook.main([]) == 0
+    starts = [
+        json.loads(x)
+        for x in reset_shadow.read_log()
+        if json.loads(x).get("event") == "session_start"
+    ]
+    assert [(r["session"], r["arm"]) for r in starts] == [("h9", "B")]
 
 
 @pytest.mark.parametrize(
@@ -429,12 +465,12 @@ def _hook_on_clear(term: Terminal, *, accepted: bool) -> threading.Thread:
 
     def run() -> None:
         cleared = Path(term.launcher_dir()) / launcher.CLEARED
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 30  # counts the launcher's idle checks too
         while not cleared.exists() and time.monotonic() < deadline:
             time.sleep(0.05)
         previous = session_hook._cleared_for_reset({"source": "clear"})
         if previous is not None:
-            session_hook._tell_relay(previous, "new" if accepted else None)
+            session_hook._tell_relay(previous, "new" if accepted else None, "h-new")
 
     t = threading.Thread(target=run, daemon=True)
     t.start()
@@ -541,10 +577,13 @@ def test_a_reset_with_no_successor_shows_in_the_shadow_summary(project: Path) ->
         reset_shadow.note_boundary({"session_id": ref, "cwd": str(project)}, "reset_queued", None)
     reset_shadow.note_successor({"session_id": "new-1", "cwd": str(project)}, "m-old-1", True)
     reset_shadow.note_successor({"session_id": "new-2", "cwd": str(project)}, "m-old-2", False)
+    reset_shadow.note_successor_prompt(
+        {"session_id": "new-1", "cwd": str(project)}, typed=False, reason="the person was typing"
+    )
 
     s = reset_shadow.summary(reset_shadow.read_log())
 
-    assert s["resets"] == {"queued": 2, "succeeded": 1, "orphaned": 1}
+    assert s["resets"] == {"queued": 2, "succeeded": 1, "orphaned": 1, "unprompted": 1}
 
 
 # ---------------------------------------------------------------------------

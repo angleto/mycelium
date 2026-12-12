@@ -17,6 +17,7 @@ export const it: Catalog = {
     others: 'altre {{count}} corrispondenze',
   },
   sessions: {
+    successorWaiting: 'Successore in attesa di un prompt: l\'esperimento di riavvio ha azzerato la sessione precedente, e il prompt che avvia questa non è stato digitato.',
     nav: 'Sessioni',
     title: 'Sessioni',
     intro:

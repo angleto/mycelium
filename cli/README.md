@@ -215,9 +215,10 @@ boundary: a turn that committed (or delivered its task) with nothing failed
 in it. The hooks first ask the session to write a handoff to its task's work
 note; once the server has it, the relay asks the session's launcher to type
 `/clear` into it, in the same process and the same terminal. The new
-conversation opens as the successor of the old one, takes the task back and
-asks you the question the old one was about to ask. The other half goes on
-as now, for comparison.
+conversation opens as the successor of the old one, and the launcher types
+`Continue from the handoff.` into it, so it takes the task back within
+seconds and asks you the question the old one was about to ask. The other
+half goes on as now, for comparison.
 
 The launcher is `mycelium claude`: Claude Code under a terminal Mycelium
 owns, with every argument passed through. Alias it:
@@ -226,9 +227,11 @@ owns, with every argument passed through. Alias it:
 alias claude='mycelium claude'
 ```
 
-It types `/clear` only when the turn has ended and your input line is empty;
-while you type, it waits, and a clear it could not type within 30 s is
-recorded as not done, with the reason. The experiment needs the relay
+It types `/clear`, and the prompt after it, only when the turn has ended and
+your input line is empty; while you type, it waits. A clear it could not type
+within 30 s is recorded as not done, with the reason; a prompt it could not
+type leaves the successor waiting for you, which the sessions page and
+`reset-shadow summary` show. The experiment needs the relay
 (`install-hooks --apply --relay`) and a session started under the launcher;
 any other session is never cleared, and the reset shadow keeps recording it.
 

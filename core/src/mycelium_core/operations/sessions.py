@@ -387,6 +387,12 @@ class SessionRowOut(BaseModel):
         description="The caller is a person, opened this session, and its machine delivers "
         "messages to it: sessions.send and sessions.request_close will accept it."
     )
+    successor_waiting: bool = Field(
+        default=False,
+        description="The session succeeds one the restart experiment cleared (docs/adr/0118) "
+        "and no prompt has reached it yet: the launcher could not type the prompt that starts "
+        "its first turn, so it waits for the person.",
+    )
 
 
 class SessionCounts(BaseModel):
@@ -468,6 +474,7 @@ async def list_(ctx: OpCtx, p: SessionsListIn) -> SessionsPage:
             touched_more=v.touched_more,
             seen_at=v.seen_at,
             can_send=is_person and v.opened_by_caller and v.accepts_messages,
+            successor_waiting=v.successor_waiting,
         )
         for v in views
     ]

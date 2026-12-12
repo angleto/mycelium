@@ -386,12 +386,34 @@ def note_successor(payload: dict[str, Any], succeeds: str, opened: bool) -> None
     )
 
 
+def note_successor_prompt(payload: dict[str, Any], *, typed: bool, reason: str | None) -> None:
+    """Record whether the launcher typed the prompt that starts a
+    successor's first turn (docs/adr/0118 section 6), and why not. Written
+    by the launcher, under the successor's host session id."""
+    if not _recording(payload):
+        return
+    ref = str(payload.get("session_id") or "")
+    if not ref:
+        return
+    record: dict[str, Any] = {
+        **_base(ref, str(payload.get("cwd") or "")),
+        "event": "successor_prompt",
+        "typed": typed,
+    }
+    if reason:
+        record["reason"] = reason
+    _append(record)
+
+
 def resets(lines: list[str]) -> dict[str, int]:
     """The resets the hooks queued, and how many of them a successor
     took over: ``queued`` reset records, ``succeeded`` those whose ended
-    session a successor record names as accepted, ``orphaned`` the rest."""
+    session a successor record names as accepted, ``orphaned`` the rest;
+    and ``unprompted``, accepted successors whose launcher could not type
+    the prompt that starts their first turn, so they wait for the person."""
     queued: set[str] = set()
     succeeded: set[str] = set()
+    unprompted: set[str] = set()
     unnamed = 0
     for line in lines:
         try:
@@ -407,11 +429,14 @@ def resets(lines: list[str]) -> dict[str, int]:
                 unnamed += 1
         elif r.get("event") == "successor" and r.get("opened") is True and r.get("succeeds"):
             succeeded.add(str(r["succeeds"]))
+        elif r.get("event") == "successor_prompt" and r.get("typed") is False:
+            unprompted.add(str(r.get("session")))
     took = len(queued & succeeded)
     return {
         "queued": len(queued) + unnamed,
         "succeeded": took,
         "orphaned": len(queued) - took + unnamed,
+        "unprompted": len(unprompted),
     }
 
 
