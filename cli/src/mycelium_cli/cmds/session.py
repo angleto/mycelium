@@ -781,6 +781,14 @@ def shadow_summary() -> None:
     )
     # One table per arm of the restart experiment (docs/adr/0118): A goes on
     # as now, B is restarted at a successful boundary, none is outside it.
+    r = s["resets"]
+    if r["queued"]:
+        # A reset that no fresh session took over is the failure the
+        # experiment must not hide (docs/adr/0118 section 7).
+        out().print(
+            f"resets queued: {r['queued']}; taken over by a fresh session: {r['succeeded']}; "
+            f"with no successor: {r['orphaned']}"
+        )
     for arm, rows in s["arms"].items():
         table = Table("basis", "recommended", "done", "count", title=f"arm {arm}")
         for p in rows:

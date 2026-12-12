@@ -355,7 +355,64 @@ def note_boundary(payload: dict[str, Any], action: str, reason: Any) -> None:
     if not ref:
         return
     event = "boundary" if action == "write_handoff" else "reset"
-    _append({**_base(ref, str(payload.get("cwd") or "")), "event": event})
+    record = {**_base(ref, str(payload.get("cwd") or "")), "event": event}
+    if event == "reset":
+        # The Mycelium session the reset ends: the id its successor names
+        # (``note_successor``), which is how the summary tells a reset that
+        # led to a fresh session from one that did not.
+        state = agent_host.load_state(ref)
+        record["ended_session"] = state.session_id if state else None
+    _append(record)
+
+
+def note_successor(payload: dict[str, Any], succeeds: str, opened: bool) -> None:
+    """Record, at the start of a session the relay started after a reset,
+    which session it succeeds and whether the server accepted the
+    succession (docs/adr/0118 section 7). A reset with no such record never
+    led to a working successor: the restart failed, the fresh ``claude`` did
+    not start, or the server refused the succession."""
+    if not _recording(payload):
+        return
+    ref = str(payload.get("session_id") or "")
+    if not ref:
+        return
+    _append(
+        {
+            **_base(ref, str(payload.get("cwd") or "")),
+            "event": "successor",
+            "succeeds": succeeds,
+            "opened": opened,
+        }
+    )
+
+
+def resets(lines: list[str]) -> dict[str, int]:
+    """The resets the hooks queued, and how many of them a fresh session
+    took over: ``queued`` reset records, ``succeeded`` those whose ended
+    session a successor record names as accepted, ``orphaned`` the rest."""
+    queued: set[str] = set()
+    succeeded: set[str] = set()
+    unnamed = 0
+    for line in lines:
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(r, dict):
+            continue
+        if r.get("event") == "reset":
+            if r.get("ended_session"):
+                queued.add(str(r["ended_session"]))
+            else:
+                unnamed += 1
+        elif r.get("event") == "successor" and r.get("opened") is True and r.get("succeeds"):
+            succeeded.add(str(r["succeeds"]))
+    took = len(queued & succeeded)
+    return {
+        "queued": len(queued) + unnamed,
+        "succeeded": took,
+        "orphaned": len(queued) - took + unnamed,
+    }
 
 
 def observe(event: str, payload: dict[str, Any]) -> None:
@@ -544,6 +601,7 @@ def summary(lines: list[str]) -> dict[str, Any]:
         "sessions": len(by_session),
         "pairs": _rows(pairs),
         "arms": {arm: _rows(c) for arm, c in sorted(by_arm.items())},
+        "resets": resets(lines),
         "quality": {
             model: {
                 "null": q.null,

@@ -259,6 +259,10 @@ def _start(payload: dict[str, Any], *, relay: bool) -> int:
         # any other, and takes nothing back; the log says why.
         log(f"SessionStart: succession of {succeeds} refused: {exc}")
         session, key, resume = sync.open_session(ref, cwd, accepts_messages=inbox is not None)
+    if succeeds:
+        from mycelium_cli import reset_shadow
+
+        reset_shadow.note_successor(payload, succeeds, opened=resume is not None)
     env_file = os.environ.get("CLAUDE_ENV_FILE")
     if env_file:
         with open(env_file, "a", encoding="utf-8") as f:

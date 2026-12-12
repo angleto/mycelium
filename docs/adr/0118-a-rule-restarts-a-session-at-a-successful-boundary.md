@@ -179,13 +179,29 @@ that waits for its person with nothing on screen. The reset is queued by the
 `Stop` hook of the turn it follows, which may still be finishing when the
 relay claims it, so the relay asks again for up to ten seconds. A session
 still `busy` or `waiting` (a permission, a question) after that is reported
-as `failed` and nothing is signalled. A
-session not in tmux is refused the same way. Then the relay ends the process
-with the same function a person's close uses (`SIGTERM`, the pane after ten
-seconds, `SIGKILL`), and reports `delivered` once it is gone. The server then
-closes the session and its workers exactly as for a person's close, freeing
-what they held, and logs it as the rule's act on the person's authorization
-(`asked_by: rule`).
+as `failed` and nothing is signalled. A session not in tmux is refused the
+same way.
+
+Then the relay ends the process with the same function a person's close
+uses, with one difference that is the point of a reset: the pane is never
+killed, because a killed pane has nowhere for the fresh session to start.
+Before signalling, the relay sets `remain-on-exit` on the pane, so a session
+that is the pane's own command, with no shell around it, leaves its pane
+when it exits. It sends `SIGTERM` and waits up to ten seconds; then it
+starts the fresh session in the pane (§6), whose `respawn-pane -k` ends
+whatever still runs there, the old session included if it ignored
+`SIGTERM`; it confirms the old process is gone, with `SIGKILL` as the last
+resort. A person's close keeps its own fallback, the pane after ten seconds.
+
+The relay reports `delivered` only once the fresh session has been started
+and the old process is gone. A respawn that tmux refuses is reported
+`failed` with tmux's reason, and nothing more is done: an old session that
+ignored `SIGTERM` goes on in its pane rather than leave an empty window. On
+`delivered` the server closes the session and its workers exactly as for a
+person's close, freeing what they held, and logs it as the rule's act on the
+person's authorization (`asked_by: rule`); on `failed` it closes nothing and
+accepts no successor, and the failure shows beside the session on the
+sessions page as the person's other messages do.
 
 There is no second kill path and no keystroke is typed into the pane: the
 ADR-0079 rejection of `tmux send-keys` holds, and `/clear` typed into a pane
@@ -193,19 +209,17 @@ would hit whatever the pane shows.
 
 ### 6. The fresh session, in the same window, takes back what the old one held
 
-Once the process is gone, the relay starts the fresh session in the same
-pane: `tmux respawn-pane -k -t <pane> -c <directory> -e
-MYCELIUM_RESET_SUCCEEDS=<old session id> -e MYCELIUM_RESET_PROMPT=<prompt>
-$SHELL -ic 'claude "$MYCELIUM_RESET_PROMPT"; unset ...; exec "$SHELL"'`.
-`-k` ends what is left in the pane, the shell the old session ran from,
-which is idle: the session itself was already ended through §5. The
-person's shell, interactive, finds `claude` where the person's own shell
-does, and stays as the pane's shell once the session ends. The prompt is a
-literal of the CLI and travels, like the old session's id, as an
+The relay starts the fresh session in the same pane: `tmux respawn-pane -k
+-t <pane> -c <directory> -e MYCELIUM_RESET_SUCCEEDS=<old session id> -e
+MYCELIUM_RESET_PROMPT=<prompt> $SHELL -ic 'claude "$MYCELIUM_RESET_PROMPT";
+unset ...; exec "$SHELL"'`, then gives the pane back its own
+`remain-on-exit`. `-k` ends what is left in the pane: the shell the old
+session ran from, and the old session itself if `SIGTERM` did not end it
+(§5). The person's shell, interactive, finds `claude` where the person's own
+shell does, and stays as the pane's shell once the session ends. The prompt
+is a literal of the CLI and travels, like the old session's id, as an
 environment variable, never as shell syntax; nothing the server or the
-transcript says reaches the command line. If the pane is gone (the close had
-to kill it), no fresh session is started and the relay logs it; the reset
-is still reported delivered, because the old session was closed.
+transcript says reaches the command line.
 
 The fresh session's `SessionStart` (source `startup`) opens its own session
 with `succeeds`. The server accepts it only for a session this credential
@@ -224,10 +238,21 @@ by accident.
 ### 7. The shadow records the arm, and the summary splits by it
 
 Every record of the reset shadow carries `arm` (`A`, `B`, or null outside the
-experiment), read from the hooks' state file. Two events are added:
-`boundary` (the handoff was asked for) and `reset` (the reset was queued).
-What follows a prompt is `reset` when the session ended by one.
-`mycelium session reset-shadow summary` prints its table once per arm.
+experiment), read from the hooks' state file. Three events are added:
+`boundary` (the handoff was asked for), `reset` (the reset was queued; it
+names the Mycelium session it ends) and `successor` (written by the fresh
+session's start: the session it succeeds, and whether the server accepted
+the succession). What follows a prompt is `reset` when the session ended by
+one. `mycelium session reset-shadow summary` prints its table once per arm,
+and above them the resets queued, how many a fresh session took over, and
+how many have no successor.
+
+A reset with no successor is the state the experiment must not hide: the
+relay refused it or tmux did (also visible on the sessions page, §5), or the
+relay delivered it and the fresh `claude` never opened its session (it did
+not start, or its start hook failed, or the server refused the succession).
+The server cannot tell the last case from a successor still starting, and
+the relay cannot see it at all; the shadow, which sees both ends, counts it.
 
 The shadow keeps its own three switches (ADR-0081). The boundary rule does
 not depend on them: it acts in arm `B` of an authorized project whether or
@@ -302,6 +327,7 @@ not the shadow records, and a project whose shadow is off is not measured.
   tmux server, with a stand-in for the session's process and for the
   person's shell; the successor's start against its contract. Neither has
   yet run against a real interactive Claude Code session in tmux.
-- **A restart that failed.** It is in the relay's log, not in the shadow,
-  and the server sees only the close: a session reset with no successor is
-  not told apart from one whose successor never opened.
+- **A successor counted only where the shadow records.** A reset with no
+  successor is counted by the shadow (§7); on a machine or in a project
+  whose shadow is off, a delivered reset whose fresh session never opened is
+  seen by nobody.

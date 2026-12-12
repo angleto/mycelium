@@ -469,6 +469,129 @@ def test_a_reset_ends_the_session_and_starts_the_fresh_one_in_its_pane(
     assert agent_host.load_state("host-a") is None  # ended on purpose: nothing to restore
 
 
+def _fresh_shell(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A stand-in for the person's shell that writes down how the fresh
+    session was started; the file it writes, once it has run."""
+    seen = tmp_path / "fresh.txt"
+    shell = tmp_path / "fake-shell"
+    shell.write_text(
+        f"#!/bin/sh\necho \"succeeds=${session_relay.ENV_SUCCEEDS}\" > '{seen}'\nexec sleep 600\n",
+        encoding="utf-8",
+    )
+    shell.chmod(0o755)
+    monkeypatch.setenv("SHELL", str(shell))
+    return seen
+
+
+def _pane_running(command: str, project: Path) -> str:
+    subprocess.run(  # noqa: S603  # a literal tmux argv against the test's own server
+        ["tmux", "new-session", "-d", "-s", "t", "-c", str(project), command],  # noqa: S607  # tmux from PATH
+        check=True,
+    )
+    return subprocess.run(
+        ["tmux", "display-message", "-p", "-t", "t", "#{pane_id}"],  # noqa: S607  # tmux from PATH
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+#: A session that ignores SIGTERM and is the pane's own process, with no
+#: shell around it: the two ways a close ends with no pane left.
+_STUBBORN = (
+    "import os, signal, sys, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+    "open(sys.argv[1], 'w').write(str(os.getpid())); time.sleep(600)"
+)
+
+
+def test_a_session_that_ignores_sigterm_is_replaced_in_its_own_pane(
+    tmux: Path, registry: Path, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pane is not killed: ``respawn-pane -k`` ends the old session and
+    starts the fresh one in the same pane.
+
+    Observed failing against 394bbe60: the close killed the pane after the
+    grace, the respawn found no pane, and the reset was still reported
+    delivered with no fresh session."""
+    monkeypatch.setattr(session_relay, "CLOSE_GRACE_S", 0.5)
+    seen = _fresh_shell(tmp_path, monkeypatch)
+    pidfile = tmp_path / "host.pid"
+    pane = _pane_running(f'{sys.executable} -c "{_STUBBORN}" {pidfile}', project)
+    pid = int(_wait_for(pidfile))
+    _listed(registry, pid, "idle")
+
+    assert session_relay.reset(_inbox(pid, pane, project), idle_wait_s=0) is None
+
+    assert not session_relay.alive(pid)
+    assert _wait_for(seen).strip() == f"succeeds={SID}"
+    panes = subprocess.run(
+        ["tmux", "list-panes", "-a", "-F", "#{pane_id}"],  # noqa: S607  # tmux from PATH
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.split()
+    assert panes == [pane]
+
+
+def test_a_respawn_that_fails_is_reported_as_the_failure(
+    tmux: Path, registry: Path, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """tmux refusing the respawn is injected at the edge: a ``tmux`` first on
+    PATH that fails ``respawn-pane`` and hands everything else to the real
+    one. The relay reports the reset not delivered, with the reason, so the
+    server neither closes the session nor accepts a successor.
+
+    Observed failing against 394bbe60: the failed restart was logged and the
+    reset reported delivered."""
+    real = shutil.which("tmux")
+    assert real is not None
+    wrapper_dir = tmp_path / "tmux-bin"
+    wrapper_dir.mkdir()
+    wrapper = wrapper_dir / "tmux"
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        'for a in "$@"; do [ "$a" = respawn-pane ] && { echo "no space left" >&2; exit 1; }; done\n'
+        f'exec {real} "$@"\n',
+        encoding="utf-8",
+    )
+    wrapper.chmod(0o755)
+    _fresh_shell(tmp_path, monkeypatch)
+    pidfile = tmp_path / "host.pid"
+    pane = _pane_running(f"sh -c 'sleep 600 & echo $! > {pidfile}; wait; exec sleep 600'", project)
+    pid = int(_wait_for(pidfile))
+    _listed(registry, pid, "idle")
+    monkeypatch.setenv("PATH", f"{wrapper_dir}{os.pathsep}{os.environ['PATH']}")
+    server = _Server({"id": "m-1", "kind": "reset", "text": ""})
+    relay = session_relay.Relay(
+        _inbox(pid, pane, project),
+        httpx.Client(transport=httpx.MockTransport(server.handle), base_url="http://t"),
+    )
+
+    relay.poll()
+
+    [outcome] = server.outcomes
+    assert outcome["delivered"] is False
+    assert "could not start the fresh session: no space left" in outcome["failure"]
+    assert agent_host.load_state("host-a") is not None
+
+
+def test_a_reset_with_no_successor_shows_in_the_shadow_summary(project: Path) -> None:
+    """Mutation: ``resets`` counts a successor whether or not the server
+    accepted it."""
+    reset_shadow.allow(str(project))
+    reset_shadow.set_enabled(True)
+    for ref, mid in (("old-1", "m-old-1"), ("old-2", "m-old-2"), ("new-1", "m-new-1")):
+        agent_host.save_state(agent_host.HookState(ref, mid, "", cwd=str(project), arm="B"))
+    for ref in ("old-1", "old-2"):
+        reset_shadow.note_boundary({"session_id": ref, "cwd": str(project)}, "reset_queued", None)
+    reset_shadow.note_successor({"session_id": "new-1", "cwd": str(project)}, "m-old-1", True)
+    reset_shadow.note_successor({"session_id": "new-2", "cwd": str(project)}, "m-old-2", False)
+
+    s = reset_shadow.summary(reset_shadow.read_log())
+
+    assert s["resets"] == {"queued": 2, "succeeded": 1, "orphaned": 1}
+
+
 # ---------------------------------------------------------------------------
 # The shadow
 # ---------------------------------------------------------------------------
