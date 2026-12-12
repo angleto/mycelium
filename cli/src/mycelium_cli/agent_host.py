@@ -316,6 +316,14 @@ class HookState:
     profile: str | None = None
     join_key: str | None = None
     accepts_messages: bool = False
+    #: The session's directory: where the relay starts the fresh session a
+    #: reset asks for (docs/adr/0118). A local fact; it never reaches the
+    #: server.
+    cwd: str | None = None
+    #: The arm of the restart experiment the server assigned (``A``, ``B``),
+    #: or None outside it. Read by the boundary hook, which does nothing
+    #: outside arm B, and written into every record of the reset shadow.
+    arm: str | None = None
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -325,6 +333,8 @@ class HookState:
             "profile": self.profile,
             "join_key": self.join_key,
             "accepts_messages": self.accepts_messages,
+            "cwd": self.cwd,
+            "arm": self.arm,
         }
 
 
@@ -352,6 +362,8 @@ def load_state(host_ref: str) -> HookState | None:
             profile=data.get("profile"),
             join_key=data.get("join_key"),
             accepts_messages=bool(data.get("accepts_messages")),
+            cwd=data.get("cwd"),
+            arm=data.get("arm") if data.get("arm") in ("A", "B") else None,
         )
     except KeyError:
         return None

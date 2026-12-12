@@ -364,9 +364,9 @@ def _start_hook(
     opened: list[bool | None] = []
     started: list[str] = []
 
-    def fake_open(ref: str, cwd: str, **k: Any) -> tuple[dict[str, Any], str]:
+    def fake_open(ref: str, cwd: str, **k: Any) -> tuple[dict[str, Any], str, None]:
         opened.append(k.get("accepts_messages"))
-        return {"id": "sid", "project": "p"}, "key"
+        return {"id": "sid", "project": "p"}, "key", None
 
     monkeypatch.setattr(sync, "logged_in", lambda: True)
     monkeypatch.setattr(sync, "open_session", fake_open)

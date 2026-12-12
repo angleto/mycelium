@@ -415,22 +415,28 @@ def hook() -> None:
 #: cannot; SessionEnd because the process is exiting and an async child can
 #: be killed with it. Every other event is async: it must never make the
 #: person wait.
-_EVENTS: tuple[tuple[str, bool, int], ...] = (
-    ("SessionStart", False, 10),
-    ("UserPromptSubmit", True, 15),
-    ("PostToolUse", True, 15),
+_EVENTS: tuple[tuple[str, bool, int, str | None], ...] = (
+    ("SessionStart", False, 10, None),
+    ("UserPromptSubmit", True, 15, None),
+    ("PostToolUse", True, 15, None),
     # A tool call that failed fires this instead of PostToolUse: the session
     # is still working, and the reset shadow marks the next prompt as one
     # that follows a failure.
-    ("PostToolUseFailure", True, 15),
-    ("Notification", True, 15),
-    ("Stop", True, 30),
-    ("StopFailure", True, 15),
-    ("SessionEnd", False, 5),
+    ("PostToolUseFailure", True, 15, None),
+    ("Notification", True, 15, None),
+    ("Stop", True, 30, None),
+    # The boundary rule (docs/adr/0118): synchronous, because only a
+    # synchronous Stop hook can keep the turn going to ask for the handoff.
+    # Outside arm B of the restart experiment it reads one state file and
+    # answers nothing; in arm B it reads the turn's end of the transcript
+    # and asks the server once, within the hook timeout of the CLI (4 s).
+    ("Stop", False, 15, "--boundary"),
+    ("StopFailure", True, 15, None),
+    ("SessionEnd", False, 5, None),
     # Only the reset shadow reads it (docs/adr/0081): the payload's
     # ``trigger`` is the one place a manual compaction is told from an
     # automatic one.
-    ("PreCompact", True, 5),
+    ("PreCompact", True, 5, None),
 )
 
 _MARK = "mycelium-hook"
@@ -438,6 +444,16 @@ _MARK = "mycelium-hook"
 #: On ``SessionStart`` only: start the relay that writes messages from the
 #: sessions page into the session (docs/adr/0079).
 RELAY_FLAG = "--with-relay"
+
+#: The modes a hook entry of ours runs in besides the default one. An entry
+#: is the same entry as a desired one when it runs the same mode: the
+#: boundary hook beside the attention hook on Stop is a second entry, not a
+#: duplicate of the first.
+_MODES = ("--boundary",)
+
+
+def _mode_of(command: str) -> str | None:
+    return next((m for m in _MODES if m in command.split()), None)
 
 
 def _hook_command() -> str:
@@ -448,21 +464,23 @@ def _hook_command() -> str:
     return str(beside) if beside.exists() else _MARK
 
 
-def _command_for(event: str, command: str, *, relay: bool) -> str:
+def _command_for(event: str, command: str, *, relay: bool, mode: str | None = None) -> str:
+    if mode:
+        return f"{command} {mode}"
     return f"{command} {RELAY_FLAG}" if relay and event == "SessionStart" else command
 
 
 def hooks_block(command: str, *, relay: bool = False) -> dict[str, list[dict[str, Any]]]:
     block: dict[str, list[dict[str, Any]]] = {}
-    for event, is_async, timeout in _EVENTS:
+    for event, is_async, timeout, mode in _EVENTS:
         h: dict[str, Any] = {
             "type": "command",
-            "command": _command_for(event, command, relay=relay),
+            "command": _command_for(event, command, relay=relay, mode=mode),
             "timeout": timeout,
         }
         if is_async:
             h["async"] = True
-        block[event] = [{"hooks": [h]}]
+        block.setdefault(event, []).append({"hooks": [h]})
     return block
 
 
@@ -474,27 +492,38 @@ def merge_hooks(settings: dict[str, Any], command: str, *, relay: bool | None = 
     of another tool are left exactly as they are."""
     hooks = settings.setdefault("hooks", {})
     changed: list[str] = []
-    for event, groups in hooks_block(command, relay=bool(relay)).items():
+    for event, wanted in hooks_block(command, relay=bool(relay)).items():
         current = hooks.setdefault(event, [])
-        ours = [
+        for group in wanted:
+            mode = _mode_of(str(group["hooks"][0]["command"]))
+            ours = [
+                h
+                for g in current
+                if isinstance(g, dict)
+                for h in g.get("hooks", [])
+                if isinstance(h, dict)
+                and _MARK in str(h.get("command", ""))
+                and _mode_of(str(h.get("command", ""))) == mode
+            ]
+            if not ours:
+                current.append(group)
+                if event not in changed:
+                    changed.append(event)
+        if relay is None or event != "SessionStart":
+            continue
+        for h in (
             h
             for g in current
             if isinstance(g, dict)
             for h in g.get("hooks", [])
             if isinstance(h, dict) and _MARK in str(h.get("command", ""))
-        ]
-        if not ours:
-            current.extend(groups)
-            changed.append(event)
-            continue
-        if relay is None or event != "SessionStart":
-            continue
-        for h in ours:
+        ):
             base = str(h["command"]).removesuffix(f" {RELAY_FLAG}")
             want = _command_for(event, base, relay=relay)
             if h["command"] != want:
                 h["command"] = want
-                changed.append(event)
+                if event not in changed:
+                    changed.append(event)
     return changed
 
 
@@ -723,7 +752,11 @@ def shadow_summary() -> None:
     continue or compact, or None for a model the rule has no price for. done is
     what the session did before its next prompt: continue, compact_manual,
     compact_auto, restart_clean (a /clear), delegate (an Agent or Task call),
-    ended.
+    reset (the boundary rule restarted it), ended.
+
+    The table is printed once per arm of the restart experiment: A (sessions
+    left as they are), B (restarted at a successful boundary), none (outside
+    the experiment). The totals above it are over every arm.
 
     A session's last prompt has no "done" yet and is counted as waiting, not
     as continued. A prompt before the session's first model call, the first
@@ -746,10 +779,13 @@ def shadow_summary() -> None:
         f"{s['origin_unknown']} of unknown origin; "
         f"{s['injected']} turns injected by the harness left out."
     )
-    table = Table("basis", "recommended", "done", "count")
-    for p in s["pairs"]:
-        table.add_row(p["basis"], str(p["recommended"]), p["done"], str(p["count"]))
-    out().print(table)
+    # One table per arm of the restart experiment (docs/adr/0118): A goes on
+    # as now, B is restarted at a successful boundary, none is outside it.
+    for arm, rows in s["arms"].items():
+        table = Table("basis", "recommended", "done", "count", title=f"arm {arm}")
+        for p in rows:
+            table.add_row(p["basis"], str(p["recommended"]), p["done"], str(p["count"]))
+        out().print(table)
     for model, q in s["quality"].items():
         out().print(
             f"[dim]{model}: quality terms null on {q['source']}; 95% upper bounds of the "

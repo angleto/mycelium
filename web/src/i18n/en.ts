@@ -45,6 +45,20 @@ export const en = {
       button: 'Seen',
       label: 'Mark the last turn of {{name}} as seen',
     },
+    resets: {
+      title: 'Restart experiment',
+      intro:
+        'In these projects, half of the sessions you open (drawn at random) are restarted clean in the same tmux window at a successful boundary: after a commit, or a task delivered, with nothing failed in the turn. The session first writes a handoff to its task; the fresh one takes the task back and asks you its question. The other half go on as now, for comparison.',
+      none: 'No project yet: no session is restarted.',
+      listLabel: 'Projects in the restart experiment',
+      inputLabel: 'Project to add to the restart experiment',
+      placeholder: 'Project name (its directory name)',
+      authorize: 'Add',
+      revoke: 'Remove',
+      revokeLabel: 'Remove {{project}} from the restart experiment',
+      loadError: 'Could not read the projects of the restart experiment.',
+      message: 'Restart at a boundary',
+    },
     close: {
       button: 'Close session',
       label: 'Close {{name}}',

@@ -7853,6 +7853,92 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/sessions/reset-projects": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Session Reset Projects
+         * @description The projects where you let the boundary rule restart your sessions.
+         */
+        get: operations["list_session_reset_projects_sessions_reset_projects_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/reset-projects/authorize": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Authorize Session Reset Project
+         * @description Let the boundary rule restart the sessions you open in a project, at a
+         *     successful boundary and once their handoff is written. Half of them,
+         *     drawn by the server, are left as they are, for comparison.
+         */
+        post: operations["authorize_session_reset_project_sessions_reset_projects_authorize_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/reset-projects/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Revoke Session Reset Project
+         * @description Stop the boundary rule in a project. A reset not yet carried out is
+         *     not carried out.
+         */
+        post: operations["revoke_session_reset_project_sessions_reset_projects_revoke_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/reset-step": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Session Reset Step
+         * @description At the end of a turn of a session in arm B of an authorized project:
+         *     open a boundary and ask for the handoff, or, once a worker of the session
+         *     has written it on the task's work note, queue the reset in the session's
+         *     inbox. Only the credential that opened the session may ask.
+         */
+        post: operations["session_reset_step_sessions_reset_step_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/confirmations": {
         parameters: {
             query?: never;
@@ -16242,7 +16328,7 @@ export interface components {
          * MessageKind
          * @enum {string}
          */
-        MessageKind: "text" | "close";
+        MessageKind: "text" | "close" | "reset";
         /** MeterIn */
         MeterIn: {
             /** Operation Id */
@@ -18683,6 +18769,13 @@ export interface components {
             /** Currency */
             currency: string;
         };
+        /**
+         * ResetArm
+         * @description The arm of the restart experiment a session was assigned to
+         *     (docs/adr/0118 section 2). A session outside it has none.
+         * @enum {string}
+         */
+        ResetArm: "A" | "B";
         /** ResetPasswordIn */
         ResetPasswordIn: {
             /** Token */
@@ -19432,6 +19525,11 @@ export interface components {
              * @default false
              */
             accepts_messages?: boolean;
+            /**
+             * Succeeds
+             * @description The session a reset ended to start this one in its window (docs/adr/0118). Accepted only for a session this credential opened, closed by a delivered reset, with no successor yet; refused otherwise.
+             */
+            succeeds?: string | null;
         };
         /** SessionOpenedOut */
         SessionOpenedOut: {
@@ -19441,6 +19539,8 @@ export interface components {
              * @description Shown once. Give it to the agent inside the session, which passes it to worker_open so its worker joins this session.
              */
             join_key: string;
+            /** @description With succeeds: what the fresh session takes back from the one it succeeds. */
+            resume?: components["schemas"]["SessionResumeOut"] | null;
         };
         /** SessionOut */
         SessionOut: {
@@ -19476,6 +19576,8 @@ export interface components {
             /** Closed At */
             closed_at: string | null;
             closed_reason: components["schemas"]["SessionCloseReason"] | null;
+            /** @description The arm of the restart experiment (docs/adr/0118): A, sessions go on as now; B, the boundary rule restarts the session at a successful boundary. Null: not in the experiment. */
+            reset_arm?: components["schemas"]["ResetArm"] | null;
         };
         /** SessionReconcileIn */
         SessionReconcileIn: {
@@ -19531,6 +19633,90 @@ export interface components {
              * Format: uuid
              */
             session_id: string;
+        };
+        /** SessionResetProjectIn */
+        SessionResetProjectIn: {
+            /**
+             * Project
+             * @description The project's name as the hooks send it: the repository's directory name.
+             */
+            project: string;
+        };
+        /** SessionResetProjectsOut */
+        SessionResetProjectsOut: {
+            /**
+             * Projects
+             * @description The projects where the boundary rule may restart the sessions you open.
+             */
+            projects: string[];
+        };
+        /** SessionResetStepIn */
+        SessionResetStepIn: {
+            /**
+             * Session Id
+             * Format: uuid
+             */
+            session_id: string;
+            /**
+             * Head Moved
+             * @description HEAD's reflog in the session's directory moved during the turn.
+             */
+            head_moved: boolean;
+            /**
+             * Failed
+             * @description A tool result or an API call failed during the turn, read from its transcript.
+             */
+            failed: boolean;
+        };
+        /** SessionResetStepOut */
+        SessionResetStepOut: {
+            /**
+             * Action
+             * @description write_handoff: block the end of the turn and ask for the handoff on the task's work note. reset_queued: let the turn end; the relay restarts the session. none: let the turn end.
+             * @enum {string}
+             */
+            action: "none" | "write_handoff" | "reset_queued";
+            /**
+             * Reason
+             * @description Why nothing was done.
+             */
+            reason: ("not_in_experiment" | "arm_a" | "not_authorized" | "failure" | "no_turn" | "no_boundary" | "no_task" | "several_tasks" | "no_handoff") | null;
+            /** Task Id */
+            task_id: string | null;
+            /**
+             * Held
+             * @description The session holds the task: its successor takes it back.
+             */
+            held: boolean;
+            /**
+             * Note Id
+             * @description The task's work note, when it exists.
+             */
+            note_id: string | null;
+        };
+        /** SessionResumeOut */
+        SessionResumeOut: {
+            /**
+             * Previous Session Id
+             * Format: uuid
+             */
+            previous_session_id: string;
+            /**
+             * Task Id
+             * Format: uuid
+             * @description The task whose work note holds the handoff.
+             */
+            task_id: string;
+            /**
+             * Retake
+             * @description The ended session held the task: take it back with task_lease_acquire.
+             */
+            retake: boolean;
+            /**
+             * Note Id
+             * @description The task's work note, when it exists.
+             */
+            note_id: string | null;
         };
         /** SessionRowOut */
         SessionRowOut: {
@@ -38168,6 +38354,158 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SessionSeenOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_session_reset_projects_sessions_reset_projects_get: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionResetProjectsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    authorize_session_reset_project_sessions_reset_projects_authorize_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionResetProjectIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionResetProjectsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    revoke_session_reset_project_sessions_reset_projects_revoke_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionResetProjectIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionResetProjectsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    session_reset_step_sessions_reset_step_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionResetStepIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionResetStepOut"];
                 };
             };
             /** @description Validation Error */

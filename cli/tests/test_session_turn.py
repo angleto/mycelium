@@ -345,10 +345,10 @@ def _reap(p: subprocess.Popen[bytes]) -> None:
         time.sleep(0.05)
 
 
-def test_the_relay_asks_for_closes(host: subprocess.Popen[bytes]) -> None:
+def test_the_relay_asks_for_closes_and_resets(host: subprocess.Popen[bytes]) -> None:
     server = _Server(None)
     _relay(server, host.pid).poll()
-    assert server.claims == [{"session_id": "sid-a", "kinds": ["text", "close"]}]
+    assert server.claims == [{"session_id": "sid-a", "kinds": ["text", "close", "reset"]}]
 
 
 def test_a_close_ends_the_process_and_is_reported_once_it_is_gone(

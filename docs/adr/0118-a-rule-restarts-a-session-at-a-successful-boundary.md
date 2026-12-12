@@ -77,6 +77,8 @@ process of the user, so a model with a shell could otherwise authorize
 itself, and the authorization is what lets a rule end the person's sessions.
 It is stored in `session_reset_projects` (workspace, person, project), the
 project being the name the hooks already send (ADR-0078 §1), never a path.
+The person sets it on the sessions page, in a folded "Restart experiment"
+section that lists the projects and adds or removes one.
 Revoking it stops every reset not yet carried out: the authorization is read
 again when the reset is queued and again when the relay claims it.
 
@@ -173,8 +175,11 @@ and no turn has begun since it was queued; otherwise it is recorded as
 
 Before ending anything the relay asks the host's registry
 (`claude agents --json`) for the session's process: only `idle` is a session
-that waits for its person with nothing on screen. `busy` or `waiting` (a
-permission, a question) is reported as `failed` and nothing is signalled. A
+that waits for its person with nothing on screen. The reset is queued by the
+`Stop` hook of the turn it follows, which may still be finishing when the
+relay claims it, so the relay asks again for up to ten seconds. A session
+still `busy` or `waiting` (a permission, a question) after that is reported
+as `failed` and nothing is signalled. A
 session not in tmux is refused the same way. Then the relay ends the process
 with the same function a person's close uses (`SIGTERM`, the pane after ten
 seconds, `SIGKILL`), and reports `delivered` once it is gone. The server then
@@ -190,12 +195,17 @@ would hit whatever the pane shows.
 
 Once the process is gone, the relay starts the fresh session in the same
 pane: `tmux respawn-pane -k -t <pane> -c <directory> -e
-MYCELIUM_RESET_SUCCEEDS=<old session id> claude <prompt>`. `-k` ends what is
-left in the pane, the shell the old session ran from, which is idle: the
-session itself was already ended through §5. The prompt is a literal of the
-CLI; nothing the server or the transcript says reaches the command line. If
-the pane is gone (the close had to kill it), no fresh session is started,
-and that is logged and recorded in the shadow.
+MYCELIUM_RESET_SUCCEEDS=<old session id> -e MYCELIUM_RESET_PROMPT=<prompt>
+$SHELL -ic 'claude "$MYCELIUM_RESET_PROMPT"; unset ...; exec "$SHELL"'`.
+`-k` ends what is left in the pane, the shell the old session ran from,
+which is idle: the session itself was already ended through §5. The
+person's shell, interactive, finds `claude` where the person's own shell
+does, and stays as the pane's shell once the session ends. The prompt is a
+literal of the CLI and travels, like the old session's id, as an
+environment variable, never as shell syntax; nothing the server or the
+transcript says reaches the command line. If the pane is gone (the close had
+to kill it), no fresh session is started and the relay logs it; the reset
+is still reported delivered, because the old session was closed.
 
 The fresh session's `SessionStart` (source `startup`) opens its own session
 with `succeeds`. The server accepts it only for a session this credential
@@ -288,6 +298,10 @@ not the shadow records, and a project whose shadow is off is not measured.
   boundary: a machine takes part only once it runs this CLI with
   `install-hooks --apply`.
 - **The end-to-end run.** `decision: block` at `Stop` was measured in print
-  mode only (§3). `respawn-pane` and the successor's start are exercised by
-  the tests against their contracts, not yet against a real interactive
-  Claude Code session in tmux.
+  mode only (§3). `respawn-pane` is exercised by the tests against a real
+  tmux server, with a stand-in for the session's process and for the
+  person's shell; the successor's start against its contract. Neither has
+  yet run against a real interactive Claude Code session in tmux.
+- **A restart that failed.** It is in the relay's log, not in the shadow,
+  and the server sees only the close: a session reset with no successor is
+  not told apart from one whose successor never opened.

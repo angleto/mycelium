@@ -25,6 +25,11 @@ In a project the person allowed, every event also passes through the reset
 shadow (``reset_shadow``, docs/adr/0081), which writes a local record and
 sends nothing.
 
+``--boundary`` is the boundary rule's synchronous ``Stop`` hook
+(``session_boundary``, docs/adr/0118): in arm B of the restart experiment it
+asks the session for its handoff at a successful boundary, and lets the
+server queue the reset once the handoff is there.
+
 Two properties decide its shape.
 
 **It never fails the session it observes.** Every error is written to the
@@ -47,6 +52,7 @@ import shlex
 import subprocess
 import sys
 import traceback
+import uuid
 from typing import Any
 
 from mycelium_cli import agent_host
@@ -55,6 +61,12 @@ from mycelium_cli import agent_host
 #: ``mycelium worker open``. Not imported from ``cmds.worker``, which pulls
 #: in typer and the HTTP client on the hook's fast path.
 ENV_SESSION_KEY = "MYCELIUM_SESSION_KEY"
+
+#: Set by the relay on the fresh session it starts after a reset: the
+#: Mycelium session it succeeds (docs/adr/0118 section 6). Read only at a
+#: ``SessionStart`` whose source is ``startup``: the variable stays in the
+#: process's environment, and a later ``/clear`` in it succeeds nothing.
+ENV_RESET_SUCCEEDS = "MYCELIUM_RESET_SUCCEEDS"
 
 #: The longest prompt and answer the server keeps
 #: (``models/agent_session_exchange`` in the core); a test holds the two
@@ -174,12 +186,16 @@ def turn_text(event: str, payload: dict[str, Any]) -> dict[str, str]:
     return {}
 
 
-def context_for_agent(session: dict[str, Any], key: str) -> str:
+def context_for_agent(
+    session: dict[str, Any], key: str, resume: dict[str, Any] | None = None
+) -> str:
     """What the agent inside the session is told at its start. Short, and it
     names the one action it asks for, because it is read by a model at the
-    top of every session."""
+    top of every session. A session a reset started is also told what to
+    take back and where its handoff is (docs/adr/0118 section 6); the ids in
+    it are the server's, each checked to be a uuid."""
     project = session.get("project") or "this project"
-    return (
+    text = (
         f"Mycelium has registered this Claude Code session ({project}) so the person can see "
         "from the Mycelium sessions page whether it is waiting for them and what it is "
         "working on. When you open your Mycelium worker, pass "
@@ -188,11 +204,42 @@ def context_for_agent(session: dict[str, Any], key: str) -> str:
         "own. If worker_open refuses the key as unknown, open the worker without it and tell "
         "the person the session is not joined."
     )
+    task_id = _as_uuid((resume or {}).get("task_id"))
+    if task_id is None:
+        return text
+    note_id = _as_uuid((resume or {}).get("note_id"))
+    where = (
+        f"the work note {note_id}"
+        if note_id
+        else f"the task's work note (get_or_create_task_note with task_id='{task_id}')"
+    )
+    retake = (
+        f"Then take the task back: task_lease_acquire(task_id='{task_id}', worker_id=<yours>). "
+        "If it answers task.lease.held_by_other, someone took it in between: say so to the "
+        "person and do not work on it. "
+        if (resume or {}).get("retake")
+        else ""
+    )
+    return (
+        f"{text}\n\nThis session was started by Mycelium's restart experiment (mycelium "
+        "docs/adr/0118) in place of a session it ended at a successful boundary of task "
+        f"{task_id}. Open your worker now, with the join key above. {retake}Read the handoff "
+        f"the previous session wrote in {where}: its last part. Ask the person the question it "
+        "records, if any, and go no further without their answer."
+    )
+
+
+def _as_uuid(value: Any) -> str | None:
+    try:
+        return str(uuid.UUID(str(value)))
+    except ValueError:
+        return None
 
 
 def _start(payload: dict[str, Any], *, relay: bool) -> int:
     from mycelium_cli import session_relay
     from mycelium_cli import session_sync as sync
+    from mycelium_cli.http import CLIError
 
     if not sync.logged_in():
         log("SessionStart: the CLI is not logged in; run `mycelium auth login`")
@@ -200,7 +247,18 @@ def _start(payload: dict[str, Any], *, relay: bool) -> int:
     ref = str(payload.get("session_id") or "")
     cwd = str(payload.get("cwd") or "")
     inbox = session_relay.Inbox.from_env(os.environ) if relay else None
-    session, key = sync.open_session(ref, cwd, accepts_messages=inbox is not None)
+    succeeds = os.environ.get(ENV_RESET_SUCCEEDS) if payload.get("source") == "startup" else None
+    try:
+        session, key, resume = sync.open_session(
+            ref, cwd, accepts_messages=inbox is not None, succeeds=succeeds or None
+        )
+    except CLIError as exc:
+        if not succeeds or sync.SUCCESSION_INVALID not in str(exc):
+            raise
+        # The server does not recognise the succession: the session opens as
+        # any other, and takes nothing back; the log says why.
+        log(f"SessionStart: succession of {succeeds} refused: {exc}")
+        session, key, resume = sync.open_session(ref, cwd, accepts_messages=inbox is not None)
     env_file = os.environ.get("CLAUDE_ENV_FILE")
     if env_file:
         with open(env_file, "a", encoding="utf-8") as f:
@@ -209,7 +267,7 @@ def _start(payload: dict[str, Any], *, relay: bool) -> int:
         {
             "hookSpecificOutput": {
                 "hookEventName": "SessionStart",
-                "additionalContext": context_for_agent(session, key),
+                "additionalContext": context_for_agent(session, key, resume),
             }
         },
         sys.stdout,
@@ -297,6 +355,15 @@ def main(argv: list[str] | None = None) -> int:
 
             if sync.logged_in():
                 sync.reconcile()
+            return 0
+        if args == ["--boundary"]:
+            from mycelium_cli import session_boundary
+
+            raw = sys.stdin.read()
+            payload = json.loads(raw) if raw.strip() else {}
+            answer = session_boundary.handle(payload) if isinstance(payload, dict) else None
+            if answer is not None:
+                json.dump(answer, sys.stdout)
             return 0
         if args == ["--relay"]:
             from mycelium_cli import session_relay

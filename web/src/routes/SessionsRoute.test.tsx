@@ -315,3 +315,84 @@ describe('writing to a session', () => {
     expect(box()!.value).toBe('rebase onto 2.4')
   })
 })
+
+// The projects of the restart experiment (docs/adr/0118): the person sees
+// them, adds one and removes one, against a double of the three endpoints
+// that keeps the list the way the server does. Observed failing (vitest,
+// 1 failed) on 2026-12-12 against each mutation, applied alone: the remove
+// button posting to authorize; no reload after a change; a refused add
+// clearing the name.
+describe('the restart experiment', () => {
+  const json = (body: unknown, status = 200) =>
+    Promise.resolve(
+      new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } }),
+    )
+  let projects: string[]
+  let posted: { path: string; body: unknown }[]
+
+  beforeEach(() => {
+    projects = ['mycelium']
+    posted = []
+    fetchMock.mockImplementation((input: unknown, init?: unknown) => {
+      const req = input instanceof Request ? input : new Request(String(input), init as RequestInit)
+      const path = new URL(req.url).pathname
+      if (path.endsWith('/sessions/reset-projects')) return json({ projects })
+      if (path.includes('/sessions/reset-projects/')) {
+        return req.json().then((b: { project: string }) => {
+          posted.push({ path, body: b })
+          if (b.project === 'x'.repeat(5)) return json({ detail: 'refused' }, 422)
+          projects = path.endsWith('/authorize')
+            ? [...new Set([...projects, b.project])].sort()
+            : projects.filter((p) => p !== b.project)
+          return json({ projects })
+        })
+      }
+      return json(page([]))
+    })
+  })
+
+  const list = () => host.querySelector('ul[aria-label="Projects in the restart experiment"]')
+  const input = () =>
+    host.querySelector<HTMLInputElement>('input[aria-label="Project to add to the restart experiment"]')!
+
+  async function type(value: string) {
+    await act(async () => {
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      set.call(input(), value)
+      input().dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  }
+
+  async function click(button: HTMLButtonElement) {
+    await act(async () => {
+      button.click()
+    })
+    await settle()
+    await settle()
+  }
+
+  it('lists the projects, adds one and removes one', async () => {
+    await mount(<SessionsRoute />)
+    expect(list()?.textContent).toContain('mycelium')
+
+    await type('  humus ')
+    const add = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Add')!
+    await click(add)
+    expect(posted).toEqual([{ path: '/api/sessions/reset-projects/authorize', body: { project: 'humus' } }])
+    expect(list()?.textContent).toContain('humus')
+    expect(input().value).toBe('')
+
+    await click(host.querySelector<HTMLButtonElement>('button[aria-label="Remove mycelium from the restart experiment"]')!)
+    expect(posted[1]).toEqual({ path: '/api/sessions/reset-projects/revoke', body: { project: 'mycelium' } })
+    expect(list()?.textContent).not.toContain('mycelium')
+  })
+
+  it('says why when the server refuses, and keeps the name', async () => {
+    await mount(<SessionsRoute />)
+    await type('xxxxx')
+    const add = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Add')!
+    await click(add)
+    expect(host.querySelector('.sessionspage__resets [role="alert"]')?.textContent).toBe('refused')
+    expect(input().value).toBe('xxxxx')
+  })
+})

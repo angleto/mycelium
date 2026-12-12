@@ -316,6 +316,48 @@ EVENTS: frozenset[str] = frozenset(
 )
 
 
+def _base(ref: str, cwd: str) -> dict[str, Any]:
+    """What every record carries. ``arm`` is the restart experiment's
+    (docs/adr/0118), from the hooks' state file: ``A``, ``B``, or None for a
+    session outside it, so the summary can split by arm."""
+    state = agent_host.load_state(ref)
+    return {
+        "ts": _now(),
+        "session": ref,
+        "project": agent_host.project_name(cwd),
+        "arm": state.arm if state else None,
+    }
+
+
+def _recording(payload: dict[str, Any]) -> bool:
+    """The three switches, cheapest first. A ``ValueError`` from an
+    unrecognised session switch reaches the hook's own guard, which logs it."""
+    if session_switch() is False:
+        return False
+    if not allow_path().exists():
+        return False
+    current = settings()
+    if not current.enabled:
+        return False
+    return is_allowed(str(payload.get("cwd") or ""), list(current.roots))
+
+
+def note_boundary(payload: dict[str, Any], action: str, reason: Any) -> None:
+    """Record what the boundary rule did at the end of a turn
+    (docs/adr/0118): ``boundary`` when it asked for the handoff, ``reset``
+    when the reset was queued. Nothing is recorded for a turn that was no
+    boundary: the prompt records already say what the session did next."""
+    if action not in ("write_handoff", "reset_queued"):
+        return
+    if not _recording(payload):
+        return
+    ref = str(payload.get("session_id") or "")
+    if not ref:
+        return
+    event = "boundary" if action == "write_handoff" else "reset"
+    _append({**_base(ref, str(payload.get("cwd") or "")), "event": event})
+
+
 def observe(event: str, payload: dict[str, Any]) -> None:
     """Record what this hook event means for the shadow, if anything.
 
@@ -326,20 +368,13 @@ def observe(event: str, payload: dict[str, Any]) -> None:
     # and its test says so, instead of running here and never being installed.
     if event not in EVENTS:
         return
-    if session_switch() is False:
-        return
-    if not allow_path().exists():
-        return
-    current = settings()
-    if not current.enabled:
+    if not _recording(payload):
         return
     cwd = str(payload.get("cwd") or "")
-    if not is_allowed(cwd, list(current.roots)):
-        return
     ref = str(payload.get("session_id") or "")
     if not ref:
         return
-    base = {"ts": _now(), "session": ref, "project": agent_host.project_name(cwd)}
+    base = _base(ref, cwd)
 
     if event == "UserPromptSubmit":
         progress = _load(ref)
@@ -426,6 +461,10 @@ def _done_after(events: list[dict[str, Any]]) -> str:
             return f"compact_{e.get('trigger') or 'unknown'}"
         if kind == "session_start" and e.get("source") == "clear":
             return "restart_clean"
+        if kind == "reset":
+            # The boundary rule queued a reset: what ends the session next is
+            # its doing, not the person's (docs/adr/0118).
+            return "reset"
         if kind == "session_end":
             return "restart_clean" if e.get("reason") == "clear" else "ended"
         if kind == "delegated":
@@ -457,12 +496,16 @@ def summary(lines: list[str]) -> dict[str, Any]:
         if isinstance(r, dict) and r.get("session"):
             by_session.setdefault(str(r["session"]), []).append(r)
     pairs: Counter[tuple[str, str, str]] = Counter()
+    #: The same pairs per arm of the restart experiment (docs/adr/0118); a
+    #: session's arm is the one its records carry, "none" outside it.
+    by_arm: dict[str, Counter[tuple[str, str, str]]] = {}
     pending = 0
     prompts = 0
     unobserved = 0
     injected = 0
     origin_unknown = 0
     for records in by_session.values():
+        arm = next((str(r["arm"]) for r in records if r.get("arm") in ("A", "B")), "none")
         origin = {
             str(r.get("prompt_id")): str(r.get("source"))
             for r in records
@@ -489,7 +532,9 @@ def summary(lines: list[str]) -> dict[str, Any]:
             if last and not any(e.get("event") == "session_end" for e in tail):
                 pending += 1
                 continue
-            pairs[(str(rec.get("basis")), str(rec.get("recommended")), _done_after(tail))] += 1
+            key = (str(rec.get("basis")), str(rec.get("recommended")), _done_after(tail))
+            pairs[key] += 1
+            by_arm.setdefault(arm, Counter())[key] += 1
     return {
         "prompts": prompts,
         "pending": pending,
@@ -497,10 +542,8 @@ def summary(lines: list[str]) -> dict[str, Any]:
         "injected": injected,
         "origin_unknown": origin_unknown,
         "sessions": len(by_session),
-        "pairs": [
-            {"basis": b, "recommended": r, "done": d, "count": c}
-            for (b, r, d), c in sorted(pairs.items())
-        ],
+        "pairs": _rows(pairs),
+        "arms": {arm: _rows(c) for arm, c in sorted(by_arm.items())},
         "quality": {
             model: {
                 "null": q.null,
@@ -511,6 +554,13 @@ def summary(lines: list[str]) -> dict[str, Any]:
             for model, q in PARAMETERS.quality.items()
         },
     }
+
+
+def _rows(pairs: Counter[tuple[str, str, str]]) -> list[dict[str, Any]]:
+    return [
+        {"basis": b, "recommended": r, "done": d, "count": c}
+        for (b, r, d), c in sorted(pairs.items())
+    ]
 
 
 def read_log() -> list[str]:

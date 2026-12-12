@@ -128,7 +128,106 @@ export function SessionsRoute() {
       )}
 
       {s.known && <p className="hint sessionspage__foot">{t('sessions.refreshNote')}</p>}
+
+      <ResetProjects />
     </section>
+  )
+}
+
+// The projects where the person lets the boundary rule restart their
+// sessions (docs/adr/0118). Only a person may change the list, which is why
+// it lives here and not in the CLI an agent can run: the server refuses the
+// change to anything but a person's own sign-in. Folded, because it is set
+// once and then left alone.
+function ResetProjects() {
+  const { t } = useTranslation()
+  const [projects, setProjects] = useState<string[] | null>(null)
+  const [name, setName] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const [nudge, setNudge] = useState(0)
+
+  useEffect(() => {
+    let live = true
+    void api
+      .GET('/sessions/reset-projects', { params: { header: workspaceHeader() } })
+      .then(({ data, error }) => {
+        if (!live) return
+        if (error || !Array.isArray(data?.projects)) {
+          setErr(error ? errMessage(error) : t('sessions.resets.loadError'))
+          return
+        }
+        setErr(null)
+        setProjects(data.projects)
+      })
+    return () => {
+      live = false
+    }
+  }, [nudge, t])
+
+  async function change(path: '/sessions/reset-projects/authorize' | '/sessions/reset-projects/revoke', project: string) {
+    if (busy) return
+    setBusy(true)
+    setErr(null)
+    const { error } = await api.POST(path, {
+      params: { header: workspaceHeader() },
+      body: { project },
+    })
+    setBusy(false)
+    if (error) {
+      setErr(errMessage(error))
+      return
+    }
+    if (path.endsWith('/authorize')) setName('')
+    setNudge((n) => n + 1)
+  }
+
+  function authorize(e: FormEvent) {
+    e.preventDefault()
+    if (name.trim()) void change('/sessions/reset-projects/authorize', name.trim())
+  }
+
+  return (
+    <details className="sessionspage__resets">
+      <summary>{t('sessions.resets.title')}</summary>
+      <p className="hint">{t('sessions.resets.intro')}</p>
+      {projects !== null && projects.length === 0 && <p className="muted">{t('sessions.resets.none')}</p>}
+      {projects !== null && projects.length > 0 && (
+        <ul aria-label={t('sessions.resets.listLabel')}>
+          {projects.map((p) => (
+            <li key={p}>
+              <span>{p}</span>{' '}
+              <button
+                type="button"
+                className="btn btn--ghost"
+                disabled={busy}
+                aria-label={t('sessions.resets.revokeLabel', { project: p })}
+                onClick={() => void change('/sessions/reset-projects/revoke', p)}
+              >
+                {t('sessions.resets.revoke')}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <form onSubmit={authorize}>
+        <input
+          aria-label={t('sessions.resets.inputLabel')}
+          placeholder={t('sessions.resets.placeholder')}
+          value={name}
+          maxLength={128}
+          onChange={(e) => setName(e.target.value)}
+        />{' '}
+        <button type="submit" className="btn" disabled={busy || !name.trim()}>
+          {t('sessions.resets.authorize')}
+        </button>
+      </form>
+      {err && (
+        <p className="err" role="alert">
+          {err}
+        </p>
+      )}
+    </details>
   )
 }
 
@@ -274,7 +373,11 @@ function Composer({
           {messages.map((m) => (
             <li key={m.id} className={`sessionmsg sessionmsg--${m.status}`}>
               <span className="sessionmsg__body">
-                {m.kind === 'close' ? t('sessions.close.message') : m.body}
+                {m.kind === 'close'
+                  ? t('sessions.close.message')
+                  : m.kind === 'reset'
+                    ? t('sessions.resets.message')
+                    : m.body}
               </span>
               <span className="sessionmsg__state">{messageState(m, t, i18n.language)}</span>
             </li>

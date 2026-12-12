@@ -225,7 +225,7 @@ def test_session_start_hands_the_agent_its_key_and_the_shell_its_variable(
     monkeypatch.setattr(
         sync,
         "open_session",
-        lambda ref, cwd, **_k: ({"id": "sid", "project": "humus"}, "k3y-value"),
+        lambda ref, cwd, **_k: ({"id": "sid", "project": "humus"}, "k3y-value", None),
     )
     monkeypatch.setattr(session_hook, "_detached", lambda _mode: None)
 
@@ -263,7 +263,7 @@ def test_the_merge_adds_the_hook_once_and_leaves_other_hooks_alone() -> None:
     added = session_cmd.merge_hooks(settings, "/usr/local/bin/mycelium-hook")
     again = session_cmd.merge_hooks(settings, "/usr/local/bin/mycelium-hook")
 
-    assert set(added) == {e for e, _, _ in session_cmd._EVENTS}
+    assert set(added) == {e for e, _, _, _ in session_cmd._EVENTS}
     assert again == []
     assert settings["model"] == "x"
     assert settings["hooks"]["SessionStart"][0]["hooks"] == [theirs]

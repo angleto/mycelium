@@ -32,6 +32,12 @@ the same version to end it within four seconds and to run its
 typed in the terminal would. If the process is still there after
 :data:`CLOSE_GRACE_S`, its tmux pane is killed, and then the process.
 
+A message of kind ``reset`` (docs/adr/0118) is the boundary rule's: the
+relay checks that the session is idle in the host's registry and runs in
+tmux, ends it with the same :func:`end` a person's close uses, and starts a
+fresh session in the same pane (:func:`restart`), which opens as the
+successor of this one.
+
 The relay exits at the first poll that finds that process gone. A dead
 process's pid is not taken again within one poll: on the machine this was
 measured on, pids advanced by about a hundred a second against a
@@ -75,7 +81,32 @@ _FAILURE_CHARS = 300
 
 #: What this relay carries out, said at every claim. ``close`` is in it:
 #: a relay that leaves it out is never handed one by the server.
-KINDS = ("text", "close")
+KINDS = ("text", "close", "reset")
+
+#: How long a reset waits for the host to list its session as idle. The
+#: reset is queued by the ``Stop`` hook of the turn it follows, which may
+#: still be running when the relay claims it; a session still not idle after
+#: this long is busy, and the reset fails rather than cut a turn.
+RESET_IDLE_WAIT_S = 10.0
+
+#: What the fresh session is asked first. A literal: nothing from the server
+#: or the transcript reaches the command line. What to take back and where
+#: the handoff is reach it through its start context (``session_hook``).
+RESTART_PROMPT = (
+    "Mycelium restarted this session at a successful boundary of the previous one "
+    "(mycelium docs/adr/0118). Follow this session's Mycelium context: open your worker, "
+    "take the task back, read the handoff, and ask the person the question it records."
+)
+
+#: The variables the fresh session's shell is given (docs/adr/0118 section 6).
+ENV_SUCCEEDS = "MYCELIUM_RESET_SUCCEEDS"
+_ENV_PROMPT = "MYCELIUM_RESET_PROMPT"
+
+#: What the pane runs: the person's shell, interactive so it finds ``claude``
+#: where the person's own shell does, starting the session and then staying
+#: as the shell the pane had. Literal: the prompt and the predecessor travel
+#: as environment variables (``-e``), never as shell syntax.
+_RESTART_SCRIPT = f'claude "${_ENV_PROMPT}"; unset {ENV_SUCCEEDS} {_ENV_PROMPT}; exec "$SHELL"'
 
 #: How long a process asked to end with SIGTERM is given before its pane is
 #: killed. Measured: Claude Code 2.1.340 ended in under four seconds, hooks
@@ -198,6 +229,102 @@ def alive(pid: int) -> bool:
     return True
 
 
+def _idle(host_pid: int, wait_s: float) -> str | None:
+    """None once the host lists the process's session as ``idle``, else why
+    not. ``busy`` and ``waiting`` (a permission, a question) are a session
+    in use; a registry that cannot be read is no answer to act on."""
+    deadline = time.monotonic() + wait_s
+    while True:
+        try:
+            live = [x for x in agent_host.live_sessions() if x.pid == host_pid]
+        except agent_host.HostRegistryError as exc:
+            return f"the host's registry could not be read: {exc}"[:_FAILURE_CHARS]
+        status = live[0].status if live else None
+        if status == "idle":
+            return None
+        if time.monotonic() >= deadline:
+            return (
+                "the session is not idle, so it was not reset: "
+                + (f"the host lists it as {status}" if live else "the host does not list it")
+            )[:_FAILURE_CHARS]
+        time.sleep(0.5)
+
+
+def _shell() -> str:
+    shell = os.environ.get("SHELL") or ""
+    return shell if shell.startswith("/") else "/bin/sh"
+
+
+def restart_argv(pane: str, cwd: str, previous_session_id: str) -> list[str]:
+    """The tmux command that starts the fresh session in ``pane``.
+
+    ``respawn-pane -k`` ends what is left in the pane, which is the shell the
+    old session ran from and is idle: the session itself was already ended
+    by :func:`end`, the one close path. Every value not written here is an
+    argument or an environment variable, never shell syntax."""
+    return [
+        "tmux",
+        "respawn-pane",
+        "-k",
+        "-t",
+        pane,
+        "-c",
+        cwd,
+        "-e",
+        f"{ENV_SUCCEEDS}={previous_session_id}",
+        "-e",
+        f"{_ENV_PROMPT}={RESTART_PROMPT}",
+        _shell(),
+        "-ic",
+        _RESTART_SCRIPT,
+    ]
+
+
+def restart(pane: str, cwd: str, previous_session_id: str) -> str | None:
+    """Start the fresh session in the pane. The failure, or None."""
+    try:
+        r = subprocess.run(  # noqa: S603  # argv list, no shell: tmux by name, a pane id checked to start with %, a directory and two environment values as arguments
+            restart_argv(pane, cwd, previous_session_id),
+            check=False,
+            timeout=_KILL_WAIT_S,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"tmux could not start the fresh session: {exc}"[:_FAILURE_CHARS]
+    if r.returncode != 0:
+        return f"tmux could not start the fresh session: {r.stderr.strip()}"[:_FAILURE_CHARS]
+    return None
+
+
+def reset(inbox: Inbox, *, idle_wait_s: float | None = None) -> str | None:
+    """Carry out a reset: refuse a session not in tmux or not idle, end it as
+    a close does, start the fresh one in its pane. The failure, or None once
+    the old process is gone, whether or not the fresh one started: the
+    session is closed either way, and a restart that failed is logged."""
+    ref = _current_ref(inbox.host_pid)
+    state = agent_host.load_state(ref) if ref else None
+    if state is None or not state.cwd:
+        return "the session's directory is not known on this machine, so it was not reset"
+    if not inbox.tmux_pane:
+        return "the session is not in tmux, so a fresh one has no window to start in"
+    not_idle = _idle(inbox.host_pid, RESET_IDLE_WAIT_S if idle_wait_s is None else idle_wait_s)
+    if not_idle is not None:
+        return not_idle
+    failure = end(inbox, grace_s=CLOSE_GRACE_S)
+    if failure is not None:
+        return failure
+    started = restart(inbox.tmux_pane, state.cwd, state.session_id)
+    if started is not None:
+        session_hook.log(f"relay: reset of {state.session_id}: {started}")
+    # Ended on purpose, not lost: nothing for a restore to offer
+    # (docs/adr/0080). The old session stays resumable by its id.
+    agent_host.drop_state(state.host_ref)
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Which session the process is in
 # ---------------------------------------------------------------------------
@@ -230,13 +357,18 @@ def point(host_pid: int, host_ref: str) -> None:
         raise
 
 
+def _current_ref(host_pid: int) -> str | None:
+    """The host's id of the session the process is in, or None."""
+    try:
+        return _pointer(host_pid).read_text(encoding="utf-8").strip() or None
+    except OSError:
+        return None
+
+
 def _current_session(host_pid: int) -> str | None:
     """The Mycelium session id of the session the process is in, or None
     when its hooks have not opened one."""
-    try:
-        ref = _pointer(host_pid).read_text(encoding="utf-8").strip()
-    except OSError:
-        return None
+    ref = _current_ref(host_pid)
     state = agent_host.load_state(ref) if ref else None
     return state.session_id if state else None
 
@@ -275,6 +407,8 @@ class Relay:
             return
         if message.get("kind") == "close":
             failure = end(self.inbox, grace_s=CLOSE_GRACE_S)
+        elif message.get("kind") == "reset":
+            failure = reset(self.inbox)
         else:
             failure = write(self.inbox, str(message["text"]))
         self._settle(

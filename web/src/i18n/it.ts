@@ -44,6 +44,20 @@ export const it: Catalog = {
       button: 'Visto',
       label: 'Segna come visto l’ultimo turno di {{name}}',
     },
+    resets: {
+      title: 'Esperimento di riavvio',
+      intro:
+        'In questi progetti metà delle sessioni che apri (estratte a caso) viene riavviata pulita nella stessa finestra tmux a un confine riuscito: dopo un commit, o un task consegnato, senza fallimenti nel turno. Prima la sessione scrive un passaggio di consegne sul suo task; quella nuova riprende il task e ti fa la sua domanda. L\'altra metà continua come ora, per confronto.',
+      none: 'Nessun progetto: nessuna sessione viene riavviata.',
+      listLabel: 'Progetti nell\'esperimento di riavvio',
+      inputLabel: 'Progetto da aggiungere all\'esperimento di riavvio',
+      placeholder: 'Nome del progetto (il nome della sua cartella)',
+      authorize: 'Aggiungi',
+      revoke: 'Togli',
+      revokeLabel: 'Togli {{project}} dall\'esperimento di riavvio',
+      loadError: 'Non è stato possibile leggere i progetti dell\'esperimento di riavvio.',
+      message: 'Riavvio a un confine',
+    },
     close: {
       button: 'Chiudi sessione',
       label: 'Chiudi {{name}}',

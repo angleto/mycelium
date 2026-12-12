@@ -195,16 +195,36 @@ were measured and are not distinguishable from zero, so cost decides) or
 side is unknown). `recommended` is `continue` or `compact`, or `None` for a
 model the rule has no price for. `done` is what the session did before its
 next prompt: `continue`, `compact_manual`, `compact_auto`, `restart_clean`
-(a `/clear`), `delegate` (an Agent or Task call), `ended`. A session's last
+(a `/clear`), `delegate` (an Agent or Task call), `reset` (the boundary rule
+restarted it), `ended`. A session's last
 prompt is counted as waiting, not as continued, and a prompt before the
 session's first model call (the first of each session, and the first after a
 `/clear`) is counted apart: there was nothing to keep or compact. The quality bounds the rule
 used are printed under the table: a cost recommendation is not a quality one.
 
+The table is printed once per arm of the restart experiment
+(docs/adr/0118-a-rule-restarts-a-session-at-a-successful-boundary.md): `A`
+for sessions left as they are, `B` for sessions restarted at a successful
+boundary, `none` for sessions outside it.
+
+### The restart experiment
+
+In a project you add under "Restart experiment" on the sessions page, half
+of the sessions you open, drawn at random, are restarted clean in the same
+tmux window at a successful boundary: a turn that committed (or delivered
+its task) with nothing failed in it. The hooks first ask the session to
+write a handoff to its task's work note; once the server has it, the relay
+ends the session as a close from the page does and starts a fresh `claude`
+in the pane, which takes the task back and asks you the question the old
+one was about to ask. The other half goes on as now, for comparison. It
+needs the relay (`install-hooks --apply --relay`) and a session in
+tmux; anything else is never restarted.
+
 Run `install-hooks --apply` again after upgrading: a release can read a new
 event (2.4.29 added `PreCompact`, the only one that tells a manual compaction
 from an automatic one; 2.4.30 added `PostToolUseFailure`, without which a
-failed tool call goes unseen). Claude Code normally picks up the change in
+failed tool call goes unseen; the restart experiment added a second, synchronous
+`Stop` hook, `mycelium-hook --boundary`). Claude Code normally picks up the change in
 sessions already open; a session that does not list the new hooks in
 `/hooks` needs a restart.
 
