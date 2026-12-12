@@ -52,6 +52,7 @@ from mycelium_core.services import dependencies as dep_svc
 from mycelium_core.services import readiness
 from mycelium_core.services import task_leases as leases_svc
 from mycelium_core.services import tasks as tasks_svc
+from mycelium_core.services import time_tracking as time_svc
 from mycelium_core.services.auth import signup
 
 
@@ -125,6 +126,27 @@ async def _pair(
         type=dep_type,
     )
     return pred.id, succ.id
+
+
+#: The caller of the tests that track time: a person, since the server's own
+#: caller (the default of ``tenant_session``) may not write time
+#: (``time_tracking._writer``).
+_PERSON = {"actor_kind": "human_api"}
+
+
+async def _track(s: AsyncSession, org: uuid.UUID, user: uuid.UUID, task_id: uuid.UUID) -> None:
+    """Ten minutes of time tracked on the task, which gives it an
+    ``actual_start`` (``time_tracking._touch_actual_start``) and leaves its
+    state alone: started, in Ready.sym's ``st p``, while still in its
+    workflow's initial state."""
+    await time_svc.add_manual_entry(
+        s,
+        org_id=org,
+        actor_id=user,
+        task_id=task_id,
+        started_at=dt.datetime(2026, 1, 12, 9, 0, tzinfo=dt.UTC),
+        duration_seconds=600,
+    )
 
 
 async def _blocked(s: AsyncSession, org: uuid.UUID, task_id: uuid.UUID) -> bool:
@@ -256,9 +278,13 @@ async def test_progress_of_a_predecessor_never_holds_a_ready_task_back() -> None
     a task that is already ready, through the services the code uses.
 
     Observed failing on 2026-12-08 with SS holding back while the
-    predecessor is not finished (the started case)."""
+    predecessor is not finished (the started case). Observed passing on
+    2026-12-12 with SS ignoring ``actual_start`` (third verification of task
+    afe570cd, mutant R3-SS-START): every predecessor here was started by a
+    change of state, none by time tracked in its initial state. The tracked
+    case was added and fails under that mutant."""
     org, user = await _workspace()
-    async with tenant_session(str(org), str(user)) as s:
+    async with tenant_session(str(org), str(user), **_PERSON) as s:
         pred, succ = await _pair(s, org, user, DependencyType.SS)
         await _move(s, org, user, pred, await _state(s, pred, initial=False, terminal=False))
         assert not await _blocked(s, org, succ), "started"
@@ -266,6 +292,24 @@ async def test_progress_of_a_predecessor_never_holds_a_ready_task_back() -> None
         assert not await _blocked(s, org, succ), "started, then closed"
         await _soft_delete(s, org, user, pred)
         assert not await _blocked(s, org, succ), "closed, then deleted"
+
+        # Started by the time tracked on it while still in its initial
+        # state (``~st p`` false, ``iq p`` true): ready, and kept ready as
+        # the predecessor then leaves the initial state, closes, is deleted.
+        pred, succ = await _pair(s, org, user, DependencyType.SS)
+        assert await _blocked(s, org, succ), "not started yet"
+        await _track(s, org, user, pred)
+        assert (
+            await _state(s, pred, initial=True, terminal=False)
+            == (await tasks_svc.get_task(s, org_id=org, task_id=pred)).state_id
+        ), "time tracking leaves the state alone"
+        assert not await _blocked(s, org, succ), "started by time tracking, in the initial state"
+        await _move(s, org, user, pred, await _state(s, pred, initial=False, terminal=False))
+        assert not await _blocked(s, org, succ), "tracked, then out of the initial state"
+        await _move(s, org, user, pred, await _state(s, pred, initial=False, terminal=True))
+        assert not await _blocked(s, org, succ), "tracked, then closed"
+        await _soft_delete(s, org, user, pred)
+        assert not await _blocked(s, org, succ), "tracked, closed, then deleted"
 
         pred, succ = await _pair(s, org, user, DependencyType.FS)
         await _move(s, org, user, pred, await _state(s, pred, initial=False, terminal=False))
@@ -337,12 +381,16 @@ async def _graph(
 
     A random graph over eight tasks (every pair tried in both directions, so
     the cycle check refuses some) whose tasks are then left in random
-    states, deleted ones included; a ring of three open tasks whose closing
-    edge must be refused; and an open task whose only predecessor, by FS, is
-    finished. Random pairs alone rarely close a cycle whose every task lacks
-    a free predecessor elsewhere, and rarely leave an open successor whose
-    every FS predecessor is finished, or deleted before it finished: the
-    fixed parts make sure the checks below meet all three."""
+    states, deleted ones included, and some started by time tracked on them
+    while still in their initial state; a ring of three open tasks whose
+    closing edge must be refused; an open task whose only predecessor, by
+    FS, is finished; one whose only predecessor, by FS, is deleted; and one
+    whose only predecessor, by SS, was started by time tracking in its
+    initial state. Random pairs alone rarely close a cycle whose every task
+    lacks a free predecessor elsewhere, and rarely leave an open successor
+    whose every FS predecessor is finished, or deleted before it finished,
+    or whose SS predecessor is started without having moved: the fixed
+    parts make sure the checks below meet all four."""
     ids = [
         (await tasks_svc.create_task(s, org_id=org, actor_id=user, title=f"t{i}")).id
         for i in range(8)
@@ -385,11 +433,72 @@ async def _graph(
             await _move(s, org, user, t, await _state(s, t, initial=False, terminal=True))
         elif roll < 0.5:
             await _soft_delete(s, org, user, t)
+        elif roll < 0.65:
+            await _track(s, org, user, t)
     done, _after_done = await _pair(s, org, user, DependencyType.FS)
     await _move(s, org, user, done, await _state(s, done, initial=False, terminal=False))
     await _move(s, org, user, done, await _state(s, done, initial=False, terminal=True))
     gone, _after_gone = await _pair(s, org, user, DependencyType.FS)
     await _soft_delete(s, org, user, gone)
+    tracked, _after_tracked = await _pair(s, org, user, DependencyType.SS)
+    await _track(s, org, user, tracked)
+
+
+class _Rows:
+    """The state of every task of the workspace and every dependency, read
+    from the rows, with Ready.sym's predicate written over them rather than
+    taken from the code's SQL: ``dl`` deleted, ``tm`` in a terminal state,
+    ``st`` has an ``actual_start``, ``iq`` in its workflow's initial state."""
+
+    def __init__(
+        self,
+        tasks: list[tuple[uuid.UUID, bool, bool, bool, bool]],
+        deps: list[tuple[uuid.UUID, uuid.UUID, DependencyType]],
+    ) -> None:
+        self.dl = {t: d for t, d, _tm, _st, _iq in tasks}
+        self.tm = {t: tm for t, _d, tm, _st, _iq in tasks}
+        self.st = {t: st for t, _d, _tm, st, _iq in tasks}
+        self.iq = {t: iq for t, _d, _tm, _st, iq in tasks}
+        self.deps = deps
+
+    def holds(self, p: uuid.UUID, kind: DependencyType) -> bool:
+        """``~dl p /\\ ((FS p t /\\ ~tm p) \\/ (SS p t /\\ ~st p /\\ iq p /\\ ~tm p))``
+        for one dependency of ``kind`` out of ``p``."""
+        return not self.dl[p] and (
+            (kind == DependencyType.FS and not self.tm[p])
+            or (kind == DependencyType.SS and not self.st[p] and self.iq[p] and not self.tm[p])
+        )
+
+    def holding_edges(self) -> set[tuple[uuid.UUID, uuid.UUID]]:
+        return {(p, q) for p, q, kind in self.deps if self.holds(p, kind)}
+
+    def open_(self) -> set[uuid.UUID]:
+        return {t for t in self.dl if not self.dl[t] and not self.tm[t]}
+
+    def started_in_initial_state(self) -> set[uuid.UUID]:
+        return {t for t in self.dl if self.st[t] and self.iq[t] and not self.tm[t]}
+
+
+async def _rows(s: AsyncSession, org: uuid.UUID) -> _Rows:
+    tasks = await s.execute(
+        select(
+            Task.id,
+            Task.deleted_at.is_not(None),
+            WorkflowState.is_terminal,
+            Task.actual_start.is_not(None),
+            WorkflowState.is_initial,
+        )
+        .join(WorkflowState, WorkflowState.id == Task.state_id)
+        .where(Task.org_id == org)
+    )
+    deps = await s.execute(
+        select(
+            TaskDependency.predecessor_id,
+            TaskDependency.successor_id,
+            TaskDependency.type,
+        ).where(TaskDependency.org_id == org)
+    )
+    return _Rows(list(tasks.tuples().all()), list(deps.tuples().all()))
 
 
 @pytest.mark.parametrize("seed", [1, 2, 3])
@@ -411,13 +520,26 @@ async def test_every_open_task_waits_on_an_open_task_nothing_holds_back(seed: in
     predecessor is finished; with that break the test fails for every
     seed. Observed failing on the same day, every seed, with a deleted
     predecessor holding back (``held_back`` without ``deleted_at``): the
-    code's blocked set is no longer the set the holding edges give."""
+    code's blocked set is no longer the set the holding edges give.
+
+    Observed passing on 2026-12-12, every seed, with SS ignoring
+    ``actual_start`` (third verification of task afe570cd, mutant
+    R3-SS-START): the edges were the code's own ``holds_back``, so the walk
+    ran over whatever the code held back, and no predecessor was started
+    without leaving its initial state. The edges the code holds back must
+    now be those Ready.sym's rule gives from the rows (``_Rows``), and the
+    graph carries predecessors started by time tracking in their initial
+    state; with that break the test fails for every seed."""
     rng = random.Random(seed)  # noqa: S311 -- a seeded sequence of operations, not a secret
     org, user = await _workspace()
-    async with tenant_session(str(org), str(user)) as s:
+    async with tenant_session(str(org), str(user), **_PERSON) as s:
         await _graph(s, org, user, rng, [DependencyType.FS, DependencyType.SS])
         open_ = await _open_tasks(s, org)
         holding = await _holding_edges(s, org)
+        rows = await _rows(s, org)
+        assert rows.open_() == open_
+        assert rows.started_in_initial_state(), "no task started without leaving its initial state"
+        assert holding == rows.holding_edges(), "the code holds back what Ready.sym does not"
         held = {q for _p, q in holding}
         assert held & open_ == await dep_svc.blocked_task_ids(s, org_id=org, node_ids=open_)
         waits_on: dict[uuid.UUID, set[uuid.UUID]] = {}
@@ -459,56 +581,27 @@ async def test_some_open_task_can_always_start_whatever_the_dependencies(seed: i
     back, against the theorem's predicate, and reaches nothing that can
     start. Observed failing on the same day, every seed, with a deleted
     predecessor holding back (``held_back`` without ``deleted_at``): the
-    theorem's predicate asks for a predecessor that is not deleted."""
+    theorem's predicate asks for a predecessor that is not deleted.
+
+    Observed passing on 2026-12-12, every seed, with SS ignoring
+    ``actual_start`` (third verification of task afe570cd, mutant
+    R3-SS-START): the graph never held a predecessor started without
+    leaving its initial state, the one case where ``~st p`` decides. The
+    graph now carries one fixed and some random ones, started by time
+    tracking; with that break the test fails for every seed."""
     rng = random.Random(seed)  # noqa: S311 -- a seeded sequence of operations, not a secret
     org, user = await _workspace()
-    async with tenant_session(str(org), str(user)) as s:
+    async with tenant_session(str(org), str(user), **_PERSON) as s:
         await _graph(s, org, user, rng, list(DependencyType))
-        rows = await s.execute(
-            select(
-                Task.id,
-                Task.deleted_at.is_not(None),
-                WorkflowState.is_terminal,
-                Task.actual_start.is_not(None),
-                WorkflowState.is_initial,
-            )
-            .join(WorkflowState, WorkflowState.id == Task.state_id)
-            .where(Task.org_id == org)
-        )
-        dl, tm, st, iq = {}, {}, {}, {}
-        for tid, deleted, terminal, started, initial in rows.tuples().all():
-            dl[tid], tm[tid], st[tid], iq[tid] = deleted, terminal, started, initial
-        deps = (
-            (
-                await s.execute(
-                    select(
-                        TaskDependency.predecessor_id,
-                        TaskDependency.successor_id,
-                        TaskDependency.type,
-                    ).where(TaskDependency.org_id == org)
-                )
-            )
-            .tuples()
-            .all()
-        )
-
-        def held_back(r: uuid.UUID) -> bool:
-            return any(
-                q == r
-                and not dl[p]
-                and (
-                    (kind == DependencyType.FS and not tm[p])
-                    or (kind == DependencyType.SS and not st[p] and iq[p] and not tm[p])
-                )
-                for p, q, kind in deps
-            )
-
-        open_ = {t for t in dl if not dl[t] and not tm[t]}
+        rows = await _rows(s, org)
+        assert rows.started_in_initial_state(), "no task started without leaving its initial state"
+        held = {q for _p, q in rows.holding_edges()}
+        open_ = rows.open_()
         blocked = await dep_svc.blocked_task_ids(s, org_id=org, node_ids=open_)
-        assert blocked == {r for r in open_ if held_back(r)}
+        assert blocked == open_ & held
         assert blocked, "the graph held nothing back: the walk below would check nothing"
         edges: dict[uuid.UUID, set[uuid.UUID]] = {}
-        for p, q, kind in deps:
+        for p, q, kind in rows.deps:
             if kind in (DependencyType.FS, DependencyType.SS):
                 edges.setdefault(q, set()).add(p)
         for t in open_:
