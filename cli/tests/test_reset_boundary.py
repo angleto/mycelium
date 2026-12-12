@@ -485,7 +485,7 @@ def test_a_reset_is_a_clear_whose_successor_the_server_accepted(
     _idle(term)
     hook = _hook_on_clear(term, accepted=True)
     failure = session_relay.reset(
-        _inbox(term, project), launcher_dir=term.launcher_dir(), start_wait_s=10
+        _inbox(term, project), session_id=SID, launcher_dir=term.launcher_dir(), start_wait_s=10
     )
     hook.join(5)
     assert failure is None
@@ -502,7 +502,7 @@ def test_no_successor_start_is_the_failure_and_the_session_goes_on(
     Observed failing against the mutation above (``reset`` answered None)."""
     _idle(term)
     failure = session_relay.reset(
-        _inbox(term, project), launcher_dir=term.launcher_dir(), start_wait_s=1
+        _inbox(term, project), session_id=SID, launcher_dir=term.launcher_dir(), start_wait_s=1
     )
     assert failure is not None and "no new conversation opened" in failure
     assert term.proc.poll() is None
@@ -513,7 +513,7 @@ def test_a_successor_the_server_refused_is_the_failure(term: Terminal, project: 
     _idle(term)
     hook = _hook_on_clear(term, accepted=False)
     failure = session_relay.reset(
-        _inbox(term, project), launcher_dir=term.launcher_dir(), start_wait_s=10
+        _inbox(term, project), session_id=SID, launcher_dir=term.launcher_dir(), start_wait_s=10
     )
     hook.join(5)
     assert failure is not None and "not accepted" in failure
@@ -525,7 +525,9 @@ def test_a_session_not_under_the_launcher_is_refused_the_reset(
     """Mutation: the launcher check removed from ``session_relay.reset``."""
     _idle(term)
     for d in (None, str(tmp_path / "gone")):
-        failure = session_relay.reset(_inbox(term, project), launcher_dir=d, start_wait_s=1)
+        failure = session_relay.reset(
+            _inbox(term, project), session_id=SID, launcher_dir=d, start_wait_s=1
+        )
         assert failure is not None and "mycelium claude" in failure
     term.read(0.5)
     assert "/clear" not in term.log()
@@ -564,6 +566,30 @@ def test_a_reset_the_person_is_typing_through_is_reported_failed(
     assert outcome["delivered"] is False
     assert "typing" in outcome["failure"]
     assert "/clear" not in term.log()
+
+
+def test_the_relay_orders_the_session_it_claimed_for(
+    term: Terminal, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The order names the session the reset was claimed for, read once: a
+    conversation that started after the claim (the person's /clear) is not
+    the one to reset.
+
+    Mutation: ``reset`` reads the current session again; observed failing on
+    2026-12-12 (the order named the later session)."""
+    monkeypatch.setattr(session_relay, "RESET_TYPE_WAIT_S", 5.0)
+    monkeypatch.setattr(session_relay, "RESET_START_WAIT_S", 0.5)
+    _idle(term)
+    inbox = _inbox(term, project)
+    seen = iter([SID, str(uuid.uuid4())])
+    monkeypatch.setattr(session_relay, "_current_session", lambda _pid: next(seen))
+    server = _Server({"id": "m-1", "kind": "reset", "text": ""})
+    relay = session_relay.Relay(
+        inbox, httpx.Client(transport=httpx.MockTransport(server.handle), base_url="http://t")
+    )
+    relay.poll()
+    cleared = json.loads((Path(term.launcher_dir()) / launcher.CLEARED).read_text("utf-8"))
+    assert cleared["session_id"] == SID
 
 
 def test_a_reset_with_no_successor_shows_in_the_shadow_summary(project: Path) -> None:

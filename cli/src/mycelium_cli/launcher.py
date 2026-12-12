@@ -95,6 +95,8 @@ class InputLine:
 
     def __init__(self) -> None:
         self.empty = True
+        #: When the person last submitted a line (wall clock), or None.
+        self.last_submit: float | None = None
 
     def feed(self, data: bytes) -> None:
         for report in _FOCUS_REPORTS:
@@ -106,6 +108,7 @@ class InputLine:
             submitted = data.rfind(b"\r", 0, submitted - 1)
         if submitted >= 0:
             self.empty = data[submitted + 1 :] == b""
+            self.last_submit = time.time()
         else:
             self.empty = False
 
@@ -142,9 +145,10 @@ class _Idle(threading.Thread):
             self.wanted.wait()
             with self._lock:
                 asked = self._generation
+            answer: str
             try:
                 live = [x for x in agent_host.live_sessions() if x.pid == self.pid]
-                answer = live[0].status if live else "unlisted"
+                answer = (live[0].status or "unknown") if live else "unlisted"
             except agent_host.HostRegistryError as exc:
                 answer = f"unreadable ({exc})"
             with self._lock:
@@ -160,9 +164,15 @@ class _Order:
     the new conversation's ``SessionStart`` to say what the server
     answered) or ``prompt`` (typing :data:`SUCCESSOR_PROMPT`)."""
 
-    def __init__(self, conn: socket.socket, session_id: str, wait_s: float) -> None:
+    def __init__(
+        self, conn: socket.socket, session_id: str, wait_s: float, since: float | None = None
+    ) -> None:
         self.conn: socket.socket | None = conn
         self.session_id = session_id
+        #: When the relay read which conversation the process is in (wall
+        #: clock). A line the person submits from then on may have changed
+        #: it (a /clear) or started a turn: the order no longer holds.
+        self.since = time.time() if since is None else since
         self.wait_s = wait_s
         self.phase = "clear"
         self.deadline = time.monotonic() + wait_s
@@ -328,13 +338,14 @@ def _take(conn: socket.socket, buf: bytes, order: _Order | None) -> _Order | Non
         req = json.loads(buf.split(b"\n", 1)[0] or b"{}")
         session_id = str(req["clear"])
         wait_s = float(req.get("wait_s") or 30)
+        since = float(req["since"]) if req.get("since") is not None else None
     except (ValueError, KeyError, TypeError):
         _reply(conn, {"typed": False, "reason": "the order was not understood"})
         return order
     if order is not None:
         _reply(conn, {"typed": False, "reason": "another clear is waiting"})
         return order
-    return _Order(conn, session_id, wait_s)
+    return _Order(conn, session_id, wait_s, since)
 
 
 def _advance(order: _Order, line: InputLine, idle: _Idle, master: int, d: Path) -> _Order | None:
@@ -358,9 +369,26 @@ def _advance(order: _Order, line: InputLine, idle: _Idle, master: int, d: Path) 
         if order.conn is not None:
             _reply(order.conn, {"typed": True})
             order.conn = None
+        # From the clear's Enter on, a line the person submits is written to
+        # the next conversation: it is theirs, and is not prompted over.
+        order.since = time.time()
         order.phase = "successor"
         order.deadline = now + _SUCCESSOR_WAIT_S
         return order
+    if line.last_submit is not None and line.last_submit >= order.since:
+        idle.end()
+        if order.phase == "prompt":
+            _note_prompt(order, typed=False, reason="the person wrote to the successor first")
+        elif order.conn is not None:
+            _reply(
+                order.conn,
+                {
+                    "typed": False,
+                    "reason": "/clear was not typed: the person submitted a line after the "
+                    "reset was ordered, so the conversation it names may be gone",
+                },
+            )
+        return None
     if not order.asked:
         idle.begin()
         order.asked = True
@@ -419,15 +447,20 @@ def _note_prompt(order: _Order, *, typed: bool, reason: str | None) -> None:
         sys.stderr.write(f"mycelium claude: reset shadow: {type(exc).__name__}: {exc}\r\n")
 
 
-def order_clear(launcher_dir: str, session_id: str, *, wait_s: float) -> dict[str, Any]:
+def order_clear(
+    launcher_dir: str, session_id: str, *, wait_s: float, since: float | None = None
+) -> dict[str, Any]:
     """Ask the launcher at ``launcher_dir`` to type ``/clear`` for
-    ``session_id`` within ``wait_s``. Its answer: ``{"typed": True}`` or
-    ``{"typed": False, "reason": ...}``."""
+    ``session_id`` within ``wait_s``. ``since`` is when the caller read that
+    ``session_id`` is the conversation the process is in (wall clock; now
+    when omitted): a line the person submits from then on voids the order.
+    Its answer: ``{"typed": True}`` or ``{"typed": False, "reason": ...}``."""
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(wait_s + 5)
     try:
         s.connect(str(Path(launcher_dir) / SOCKET))
-        s.sendall(json.dumps({"clear": session_id, "wait_s": wait_s}).encode() + b"\n")
+        order = {"clear": session_id, "wait_s": wait_s, "since": since}
+        s.sendall(json.dumps(order).encode() + b"\n")
         buf = b""
         while b"\n" not in buf:
             chunk = s.recv(4096)

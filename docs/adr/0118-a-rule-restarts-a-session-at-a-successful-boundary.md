@@ -186,7 +186,9 @@ end-to-end run below has six more).
 The launcher types only when both of these hold, and otherwise waits:
 
 - **the turn has ended**: the host's registry (`claude agents --json`) lists
-  the process as `idle`, asked every second while the order waits. `busy`
+  the process as `idle`, asked every second while the order waits. Only an
+  answer to a query begun after the order began counts: a session idle
+  during an earlier order may be busy now. `busy`
   is a turn still running (the reset is queued by the `Stop` hook of the
   turn it follows, which may still be finishing), `waiting` a permission or
   a question;
@@ -194,7 +196,13 @@ The launcher types only when both of these hold, and otherwise waits:
   through the launcher, which counts the line empty at the start and after
   an Enter with nothing typed after it, and not empty after any other key,
   including those that leave no text. It cannot see the line, only the
-  keys, and a line it is not sure of is not empty.
+  keys, and a line it is not sure of is not empty;
+- **the conversation is still the one the reset names**: the relay claims
+  the reset for the session it read the process to be in, and passes that
+  session and the moment it read it to the launcher, never reading it
+  again. A line the person submits from that moment on (their own
+  `/clear`, or a prompt) voids the order: the conversation it names may be
+  gone, or a turn may have begun.
 
 Between `/clear` and its Enter the launcher waits 0.3 seconds, for Claude
 Code's input to take the command whole; keys the person types in that
@@ -275,8 +283,10 @@ launcher types one. The hook writes the server's answer in the launcher's
 directory, and once it names an accepted successor of the clear the
 launcher typed, the launcher types the literal "Continue from the handoff."
 and Enter, under the guards of `/clear` (§5): the session listed `idle`, the
-person's input line empty, keys typed between the text and its Enter held
-and passed on after it. The prompt only starts the turn; what to do is in
+person's input line empty, no line submitted by the person since the
+launcher's own `/clear` (a person who wrote to the new conversation first is
+not prompted over), keys typed between the text and its Enter held and
+passed on after it. The prompt only starts the turn; what to do is in
 the start context. It is typed only after a clear the launcher typed itself:
 after a `/clear` the person types the launcher has no order and reads
 nothing, and a refused succession, or none within 20 seconds, is not

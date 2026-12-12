@@ -221,6 +221,8 @@ def alive(pid: int) -> bool:
 def reset(
     inbox: Inbox,
     *,
+    session_id: str,
+    since: float | None = None,
     launcher_dir: str | None,
     type_wait_s: float | None = None,
     start_wait_s: float | None = None,
@@ -228,6 +230,11 @@ def reset(
     """Carry out a reset: the launcher types ``/clear``, and the new
     conversation's ``SessionStart`` opens it as the successor. The failure,
     or None once the server has accepted the successor.
+
+    ``session_id`` is the session the reset was claimed for, read once by
+    the caller at ``since``: a conversation that started after it (the
+    person's own /clear) is not the one the reset names, and the launcher
+    refuses an order the person has submitted a line after.
 
     Nothing is ended here. A reset the launcher could not type leaves the
     session as it was. One typed whose successor did not open within
@@ -238,9 +245,6 @@ def reset(
         return (
             "the session was not started with `mycelium claude`, so nothing can type /clear into it"
         )
-    session_id = _current_session(inbox.host_pid)
-    if session_id is None:
-        return "the session is not known on this machine, so it was not reset"
     succession = Path(launcher_dir) / launcher.SUCCESSION
     with contextlib.suppress(FileNotFoundError):
         succession.unlink()
@@ -248,6 +252,7 @@ def reset(
         launcher_dir,
         session_id,
         wait_s=RESET_TYPE_WAIT_S if type_wait_s is None else type_wait_s,
+        since=since,
     )
     if answer.get("typed") is not True:
         return str(answer.get("reason") or "/clear was not typed")[:_FAILURE_CHARS]
@@ -337,6 +342,9 @@ class Relay:
     def poll(self) -> None:
         if self.unsent is not None:
             self._settle(self.unsent)
+        # Read once: the reset below acts on the session claimed for, and on
+        # nothing the person submitted after this moment.
+        seen_at = time.time()
         session_id = _current_session(self.inbox.host_pid)
         if session_id is None:
             return
@@ -353,7 +361,12 @@ class Relay:
         if message.get("kind") == "close":
             failure = end(self.inbox, grace_s=CLOSE_GRACE_S)
         elif message.get("kind") == "reset":
-            failure = reset(self.inbox, launcher_dir=os.environ.get(launcher.ENV))
+            failure = reset(
+                self.inbox,
+                session_id=session_id,
+                since=seen_at,
+                launcher_dir=os.environ.get(launcher.ENV),
+            )
         else:
             failure = write(self.inbox, str(message["text"]))
         self._settle(

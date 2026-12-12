@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -247,6 +248,41 @@ def test_another_orders_succession_is_not_prompted(
     term.wait_for(launcher.SUCCESSOR_PROMPT.encode(), seconds=10)
     term.read(0.6)
     assert _prompts(term) == [f"line {launcher.SUCCESSOR_PROMPT}"]
+
+
+def test_a_line_submitted_after_the_order_was_claimed_voids_it(term: Terminal, world: Path) -> None:
+    """A /clear (or any line) the person submits after the relay looked at the
+    session means the order may name a conversation that is gone: the
+    launcher does not type.
+
+    Mutation: the launcher ignores ``since``; observed failing on
+    2026-12-12 (``{'typed': True}``)."""
+    _registry(world, term.child_pid, "idle")
+    since = time.time()
+    time.sleep(0.05)
+    term.type(b"/clear\r")
+    term.read(0.5)
+    answer = launcher.order_clear(term.launcher_dir(), "sid-1", wait_s=2, since=since)
+    assert answer["typed"] is False, answer
+    assert "submitted" in answer["reason"]
+    assert [x for x in term.log().splitlines() if x == "line /clear"] == ["line /clear"]
+
+
+def test_the_successor_the_person_wrote_to_first_is_not_prompted(
+    term: Terminal, world: Path, monkeypatch: pytest.MonkeyPatch, shadowed: None
+) -> None:
+    """Mutation: the prompt phase ignores the person's submit."""
+    _registry(world, term.child_pid, "busy")
+    _registry(world, term.child_pid, "idle")
+    assert launcher.order_clear(term.launcher_dir(), "sid-1", wait_s=2) == {"typed": True}
+    term.read(0.5)
+    term.type(b"my own prompt\r")
+    term.read(0.3)
+    _accept(term, monkeypatch, accepted=True)
+    term.read(3.0)
+    assert _prompts(term) == []
+    [record] = _prompt_records(world)
+    assert record["typed"] is False and "wrote" in str(record["reason"])
 
 
 def test_the_person_quitting_passes_the_exit_status_through(term: Terminal) -> None:
