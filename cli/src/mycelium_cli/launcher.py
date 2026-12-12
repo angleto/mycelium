@@ -111,23 +111,45 @@ class InputLine:
 
 
 class _Idle(threading.Thread):
-    """Asks the host's registry whether ``pid`` is idle while an order
-    waits; ``status`` is its last answer."""
+    """Asks the host's registry whether ``pid`` is idle, every second while
+    something waits on the answer; ``status`` is the last answer to the
+    current request.
+
+    An answer belongs to the request that asked for it. :meth:`begin` starts
+    a request: it forgets the last answer, and an answer to a query that
+    began before it is dropped, so no order or phase ever types on what the
+    registry said before it began (a session idle then may be busy now)."""
 
     def __init__(self, pid: int) -> None:
         super().__init__(daemon=True)
         self.pid = pid
         self.status: str | None = None
         self.wanted = threading.Event()
+        self._lock = threading.Lock()
+        self._generation = 0
+
+    def begin(self) -> None:
+        with self._lock:
+            self._generation += 1
+            self.status = None
+        self.wanted.set()
+
+    def end(self) -> None:
+        self.wanted.clear()
 
     def run(self) -> None:
         while True:
             self.wanted.wait()
+            with self._lock:
+                asked = self._generation
             try:
                 live = [x for x in agent_host.live_sessions() if x.pid == self.pid]
-                self.status = live[0].status if live else "unlisted"
+                answer = live[0].status if live else "unlisted"
             except agent_host.HostRegistryError as exc:
-                self.status = f"unreadable ({exc})"
+                answer = f"unreadable ({exc})"
+            with self._lock:
+                if asked == self._generation and self.wanted.is_set():
+                    self.status = answer
             time.sleep(_IDLE_EVERY_S)
 
 
@@ -147,6 +169,9 @@ class _Order:
         self.enter_at: float | None = None
         #: The new conversation's host session id, once accepted.
         self.successor_ref = ""
+        #: Whether this phase has asked the registry yet: its answer must be
+        #: one given after the phase began.
+        self.asked = False
 
 
 def _real_claude() -> str:
@@ -321,7 +346,7 @@ def _advance(order: _Order, line: InputLine, idle: _Idle, master: int, d: Path) 
         if now < order.enter_at:
             return order
         os.write(master, b"\r")
-        idle.wanted.clear()
+        idle.end()
         order.enter_at = None
         if order.phase == "prompt":
             _note_prompt(order, typed=True, reason=None)
@@ -336,13 +361,15 @@ def _advance(order: _Order, line: InputLine, idle: _Idle, master: int, d: Path) 
         order.phase = "successor"
         order.deadline = now + _SUCCESSOR_WAIT_S
         return order
-    idle.wanted.set()
+    if not order.asked:
+        idle.begin()
+        order.asked = True
     if line.empty and idle.status == "idle":
         os.write(master, text.encode())
         order.enter_at = now + _ENTER_AFTER_S
         return order
     if now >= order.deadline:
-        idle.wanted.clear()
+        idle.end()
         if not line.empty:
             why = "the person was typing"
         else:
@@ -369,6 +396,7 @@ def _await_successor(order: _Order, d: Path, now: float) -> _Order | None:
         if not outcome.get("session_id"):
             return None
         order.phase = "prompt"
+        order.asked = False
         order.successor_ref = str(outcome.get("host_ref") or "")
         order.deadline = now + order.wait_s
         return order

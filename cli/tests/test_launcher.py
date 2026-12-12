@@ -267,11 +267,6 @@ def test_without_a_terminal_the_launcher_is_plain_claude(world: Path) -> None:
     assert "env \n" in (world / "child.log").read_text(encoding="utf-8")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="defect found in verification of ae1d48d1: _Idle.status keeps the previous "
-    "order's answer, and a new order types /clear on it before asking the registry again",
-)
 def test_a_second_order_does_not_trust_an_idle_answer_from_the_first(
     term: Terminal, world: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
