@@ -57,8 +57,9 @@ The upgrade runs in this order, in one transaction:
      other. SQLSTATE MW006, which ``db._refusal_from_trigger`` turns into
      ``memory.project_tag_mismatch`` (422). Deferred, because the sync
      functions move a blob's scalar and its tags in two statements.
-     Every trigger function reads under the row's own org, never the one
-     the caller's session names at commit (comment above ``_SET_KIND``).
+     The deferred checks read under the row's own org, never the one the
+     caller's session names at commit; the BEFORE trigger reads under the
+     statement's (comment above ``_SET_KIND``).
 
    The triggers on ``memory_blob_tags`` take no column list. The first
    version of this revision listened to ``UPDATE OF tag_id`` only, and an
@@ -287,16 +288,27 @@ def realign(bind: sa.Connection) -> dict[str, int]:
     return changed
 
 
-# The three functions read memory_blobs and memory_blob_tags as the role that
-# fired them, under the tenant policies, which key on app.current_org. That
-# setting belongs to the caller: the deferred checks run at COMMIT, after the
-# caller may have pointed it at another org or cleared it, and then the blob
-# is invisible and the check passes (verification of task ba568e20, round 3:
-# scalar P and tag Q committed). So each function pins the org to the row's
-# own org_id, which the WITH CHECK of the policy bound to the statement's org
-# when the row was written. The function's ``SET app.current_org`` clause
-# makes PostgreSQL restore the caller's value on exit, so the
-# ``set_config(..., true)`` inside never leaks into the caller's transaction.
+# The two deferred functions read memory_blobs and memory_blob_tags as the
+# role that fired them, under the tenant policies, which key on
+# app.current_org. That setting belongs to the caller, and the deferred checks
+# run at COMMIT, after the caller may have pointed it at another org or
+# cleared it: the blob is then invisible and the check passes (verification
+# of task ba568e20, round 3: scalar P and tag Q committed). So each pins the
+# org to the row's own org_id for its reads. That value is trustworthy there
+# because a constraint trigger fires after the row passed the policy's WITH
+# CHECK, which bound it to the statement's org. The function's
+# ``SET app.current_org`` clause makes PostgreSQL restore the caller's value
+# on exit, so the ``set_config(..., true)`` inside never leaks into the
+# caller's transaction.
+#
+# The BEFORE trigger (``memory_blob_tags_set_kind``) does not pin, and must
+# not: a BEFORE ROW trigger fires before the WITH CHECK, so NEW.org_id is
+# still whatever the caller wrote. Pinned, an insert from a session of org A
+# naming org B's blob read B's tags, and its refusal (MW006 naming B's
+# project tag, against a foreign-key error) told the caller which tag ids
+# exist in B (verification of task ba568e20, round 4). It reads under the
+# statement's org, where B's rows are invisible, and the WITH CHECK then
+# refuses the row.
 #
 # Rejected: SECURITY DEFINER. In production the owner is neither superuser
 # nor BYPASSRLS and the tables are FORCE (docs/adr/0015, amendment of
@@ -308,13 +320,12 @@ def realign(bind: sa.Connection) -> dict[str, int]:
 # fix would have passed the tests and failed open in production.
 _SET_KIND = """
 CREATE FUNCTION memory_blob_tags_set_kind() RETURNS trigger
-LANGUAGE plpgsql SET search_path = public, pg_temp SET app.current_org = '' AS $fn$
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
 DECLARE
     kind tag_kind;
     other uuid;
 BEGIN
-    -- The row's org, never the caller's (comment above _SET_KIND).
-    PERFORM set_config('app.current_org', NEW.org_id::text, true);
+    -- Read under the statement's org, not pinned (comment above _SET_KIND).
     SELECT t.kind INTO kind
       FROM tags t WHERE t.id = NEW.tag_id AND t.org_id = NEW.org_id;
     IF kind IS NULL THEN

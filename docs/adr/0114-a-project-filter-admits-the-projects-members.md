@@ -109,17 +109,21 @@ not enough:
      `memory_blobs` only `project_id` is listened to: its `id` and `org_id`
      are the key `memory_blob_tags` refers to, which refuses changing them
      while a tag points at the blob.
-   - Every function behind these triggers reads under the row's own
-     workspace: it sets `app.current_org` to the row's `org_id` for its own
-     reads, and its `SET app.current_org` clause gives the caller its value
-     back on exit. The setting is the caller's to choose, and the deferred
-     checks run at COMMIT: the third verification
+   - The two deferred checks read under the row's own workspace: each
+     sets `app.current_org` to the row's `org_id` for its own reads, and
+     its `SET app.current_org` clause gives the caller its value back on
+     exit. The setting is the caller's to choose, and the deferred checks
+     run at COMMIT: the third verification
      (`core/tests/test_verify_ba568e20_r3_attacks.py`) pointed it at another
      workspace, or cleared it, between the write and the commit, the checks
      saw no blob under the tenant policy and passed, and a blob committed
-     with scalar P and tag Q. The row's `org_id` is trustworthy: the policy's
-     `WITH CHECK` bound it to the statement's workspace when the row was
-     written.
+     with scalar P and tag Q. There the row's `org_id` is trustworthy: a
+     constraint trigger fires after the policy's `WITH CHECK` bound it to
+     the statement's workspace. The BEFORE trigger does not pin: it fires
+     before the `WITH CHECK`, so its `org_id` is still what the caller
+     wrote, and the fourth verification showed a pinned one reading another
+     workspace's tags and naming them in its refusal. It reads under the
+     statement's workspace, and the `WITH CHECK` refuses the row.
 
    No trigger on `memory_blob_tags` takes a column list. The first version
    of 0081 listened to `UPDATE OF tag_id`, and the second verification

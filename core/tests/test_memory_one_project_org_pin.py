@@ -1,5 +1,7 @@
-"""The one-project triggers of migration 0081 pin ``app.current_org`` to the
-row's org for their own reads, and give the caller its value back.
+"""The deferred one-project checks of migration 0081 pin ``app.current_org``
+to the row's org for their own reads, and give the caller its value back.
+The BEFORE trigger does not pin (it fires before the policy's WITH CHECK):
+``test_verify_ba568e20_r4_attacks`` holds that side.
 
 The deferred checks run at COMMIT, after the caller may have moved the
 setting; the round-3 attacks in ``test_verify_ba568e20_r3_attacks`` show the
