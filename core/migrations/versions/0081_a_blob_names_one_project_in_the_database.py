@@ -44,8 +44,9 @@ The upgrade runs in this order, in one transaction:
      states another kind, on INSERT and on any UPDATE. A tag keeps its
      kind (trigger on ``tags``, and the same key refuses changing the kind
      of a tag a blob carries), so the copy cannot go stale;
-   - ``uq_memory_blob_tags_one_project``: unique ``(blob_id)`` where the
-     kind is ``project``. Two overlapping inserts serialise on it;
+   - ``uq_memory_blob_tags_one_project``: unique ``(org_id, blob_id)``
+     where the kind is ``project``; the org leads so a collision is never
+     with another org's row. Two overlapping inserts serialise on it;
    - the BEFORE trigger, on INSERT and on any UPDATE, refuses a tag of
      another workspace and a second project tag, naming both;
    - two constraint triggers, deferred to commit: a project tag on a blob
@@ -475,7 +476,11 @@ def upgrade() -> None:
     op.create_index(
         "uq_memory_blob_tags_one_project",
         "memory_blob_tags",
-        ["blob_id"],
+        # The org first: a key of blob_id alone is checked on insert, before
+        # the foreign key, so a collision on another org's blob would tell
+        # the writer that blob has a project (task bb7f1e6c). A blob's id
+        # names one org, so the rule it holds is the same.
+        ["org_id", "blob_id"],
         unique=True,
         postgresql_where=sa.text("tag_kind = 'project'"),
     )

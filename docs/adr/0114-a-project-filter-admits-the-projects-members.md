@@ -97,7 +97,13 @@ not enough:
      on any UPDATE. A tag keeps its kind (a trigger on `tags` refuses a
      change, and the same key refuses changing the kind of a tag a blob
      carries), so the copy cannot drift from the tag either way.
-   - A partial unique index allows one `project` row per blob. The BEFORE
+   - A partial unique index allows one `project` row per blob, keyed on
+     `(org_id, blob_id)`: a key of `blob_id` alone is checked on insert,
+     before the foreign key, so a row naming another workspace's blob was
+     refused as a duplicate when that blob had a project and as a missing
+     reference when it had none, which told the writer which (task
+     bb7f1e6c). A blob's id belongs to one workspace, so the rule is the
+     same. The BEFORE
      trigger, on INSERT and on any UPDATE, refuses a second project tag
      first, naming both; whether the row is a project tag is read from the
      tag, not from the kind the row states.

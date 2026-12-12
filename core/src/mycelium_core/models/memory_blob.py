@@ -181,6 +181,7 @@ class MemoryBlobTag(Base):
         ),
         Index(
             "uq_memory_blob_tags_one_project",
+            "org_id",
             "blob_id",
             unique=True,
             postgresql_where=text("tag_kind = 'project'"),
