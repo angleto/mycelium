@@ -23,6 +23,7 @@ from sqlalchemy import text
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.errors import DomainError, ForbiddenError, NotFoundError, UnprocessableError
 from mycelium_core.i18n import MessageCode
+from mycelium_core.models.activity_log import ActivityLog
 from mycelium_core.models.agent_session import SessionAgent
 from mycelium_core.models.time_entry import TimeEntry
 from mycelium_core.services import agent_sessions as sessions_svc
@@ -153,7 +154,7 @@ async def test_an_agent_cannot_stop_the_persons_timer() -> None:
     assert (await w.entry(mine.id)).ended_at is None
 
 
-async def test_pausing_and_correcting_time_are_the_persons() -> None:
+async def test_correcting_time_is_the_persons() -> None:
     w = await _world()
     task = await w.task("t")
     token = str(uuid.uuid4())
@@ -163,8 +164,6 @@ async def test_pausing_and_correcting_time_are_the_persons() -> None:
     for entry in (mine, theirs):  # not even its own
         async with w.agent(token) as s:
             calls = [
-                tt.pause_timer(s, org_id=w.org, actor_id=w.user, task_id=task),
-                tt.resume_timer(s, org_id=w.org, actor_id=w.user, task_id=task),
                 tt.update_entry(
                     s,
                     org_id=w.org,
@@ -180,6 +179,183 @@ async def test_pausing_and_correcting_time_are_the_persons() -> None:
                     await call
                 assert refused.value.code is MessageCode.AGENT_PERSON_ONLY
     assert (await w.entry(mine.id)).resumed_at is not None  # never paused
+
+
+# ---------------------------------------------------------------------------
+# Pausing: an agent's pause ends its entry, its resume starts the next one
+# ---------------------------------------------------------------------------
+
+
+async def _actions(w: _World, entry_id: uuid.UUID) -> list[str]:
+    async with w.person() as s:
+        rows = await s.execute(
+            sa.select(ActivityLog.action)
+            .where(ActivityLog.entity_id == entry_id)
+            .order_by(ActivityLog.ts)
+        )
+        return [r[0] for r in rows]
+
+
+async def test_an_agent_pauses_and_resumes_its_own_timer() -> None:
+    w = await _world()
+    task = await w.task("t")
+    token = str(uuid.uuid4())
+    worker = await w.worker(token)
+    mine = await _start(w, None, task)
+    first = await _start(w, token, task, worker_id=worker, memo="drafting", billable=False)
+
+    async with w.agent(token) as s:
+        paused = await tt.pause_timer(s, org_id=w.org, actor_id=w.user, worker_id=worker)
+    assert paused.id == first.id
+    assert paused.ended_at is not None  # ended, not held open
+    assert paused.resumed_at is None
+    assert paused.duration_seconds == paused.accumulated_seconds
+    assert await _actions(w, first.id) == ["start", "pause"]
+
+    async with w.agent(token) as s:  # a second pause answers the same entry
+        again = await tt.pause_timer(
+            s, org_id=w.org, actor_id=w.user, task_id=task, worker_id=worker
+        )
+    assert again.id == first.id
+    assert again.version == paused.version
+
+    async with w.agent(token) as s:
+        resumed = await tt.resume_timer(s, org_id=w.org, actor_id=w.user, worker_id=worker)
+    assert resumed.id != first.id
+    assert resumed.ended_at is None and resumed.resumed_at == resumed.started_at
+    assert resumed.worker_id == worker and resumed.parallel is True
+    assert resumed.user_id == w.user
+    assert (resumed.task_id, resumed.note_id, resumed.memo, resumed.billable) == (
+        task,
+        None,
+        "drafting",
+        False,
+    )
+    assert (resumed.rate_snapshot, resumed.currency) == (first.rate_snapshot, first.currency)
+    assert await _actions(w, resumed.id) == ["resume"]
+
+    async with w.agent(token) as s:  # a second resume answers the running entry
+        again = await tt.resume_timer(
+            s, org_id=w.org, actor_id=w.user, task_id=task, worker_id=worker
+        )
+    assert again.id == resumed.id
+
+    person = await w.entry(mine.id)  # the person's timer never moved
+    assert person.ended_at is None and person.resumed_at is not None
+    assert person.version == mine.version
+
+
+async def test_an_agent_resumes_the_task_it_names_and_stays_serial() -> None:
+    w = await _world()
+    a, b = await w.task("a"), await w.task("b")
+    token = str(uuid.uuid4())
+    worker = await w.worker(token)
+    on_a = await _start(w, token, a, worker_id=worker)
+    async with w.agent(token) as s:
+        await tt.pause_timer(s, org_id=w.org, actor_id=w.user, worker_id=worker)
+    on_b = await _start(w, token, b, worker_id=worker)
+    async with w.agent(token) as s:
+        back_on_a = await tt.resume_timer(
+            s, org_id=w.org, actor_id=w.user, task_id=a, worker_id=worker
+        )
+    assert back_on_a.task_id == a and back_on_a.id != on_a.id
+    assert (await w.entry(on_b.id)).ended_at is not None  # one running per worker
+
+
+async def test_an_agent_without_a_worker_neither_pauses_nor_resumes() -> None:
+    w = await _world()
+    task = await w.task("t")
+    token = str(uuid.uuid4())
+    mine = await _start(w, None, task)
+    async with w.agent(token) as s:
+        for act in (tt.pause_timer, tt.resume_timer):
+            for target in (None, task):
+                with pytest.raises(UnprocessableError) as refused:
+                    await act(s, org_id=w.org, actor_id=w.user, task_id=target)
+                assert refused.value.code is MessageCode.TIMER_WORKER_REQUIRED
+    assert (await w.entry(mine.id)).resumed_at is not None
+
+
+async def test_an_agent_cannot_pause_or_resume_the_persons_timer() -> None:
+    w = await _world()
+    task = await w.task("t")
+    token = str(uuid.uuid4())
+    worker = await w.worker(token)  # it has never timed anything
+    mine = await _start(w, None, task)
+    async with w.agent(token) as s:
+        for act in (tt.pause_timer, tt.resume_timer):
+            for target in (None, task):
+                with pytest.raises(DomainError) as refused:
+                    await act(s, org_id=w.org, actor_id=w.user, task_id=target, worker_id=worker)
+                assert refused.value.code is MessageCode.NO_RUNNING_TIMER
+    async with w.person() as s:  # paused by the person, still not the agent's
+        await tt.pause_timer(s, org_id=w.org, actor_id=w.user, task_id=task)
+    async with w.agent(token) as s:
+        with pytest.raises(DomainError) as refused:
+            await tt.resume_timer(s, org_id=w.org, actor_id=w.user, task_id=task, worker_id=worker)
+        assert refused.value.code is MessageCode.NO_RUNNING_TIMER
+    person = await w.entry(mine.id)
+    assert person.ended_at is None and person.resumed_at is None  # the person's pause
+
+
+async def test_a_persons_pause_holds_one_entry_and_leaves_the_agents_running() -> None:
+    w = await _world()
+    task = await w.task("t")
+    token = str(uuid.uuid4())
+    worker = await w.worker(token)
+    mine = await _start(w, None, task)
+    theirs = await _start(w, token, task, worker_id=worker)
+    async with w.person() as s:
+        paused = await tt.pause_timer(s, org_id=w.org, actor_id=w.user, task_id=task)
+        assert paused.id == mine.id and paused.ended_at is None and paused.resumed_at is None
+        resumed = await tt.resume_timer(s, org_id=w.org, actor_id=w.user, task_id=task)
+        assert resumed.id == mine.id and resumed.resumed_at is not None
+        with pytest.raises(UnprocessableError) as refused:
+            await tt.pause_timer(s, org_id=w.org, actor_id=w.user, worker_id=worker)
+        assert refused.value.code is MessageCode.TIMER_WORKER_NOT_A_PERSONS
+    agent = await w.entry(theirs.id)
+    assert agent.ended_at is None and agent.version == theirs.version
+
+
+async def test_an_agents_pause_keeps_the_elapsed_billing_true(monkeypatch) -> None:
+    """docs/adr/0083 bills agents as the union of their intervals. Agent A
+    works 30 min, pauses an hour while agent B works, then works 30 min
+    more: two hours of elapsed agent time, no overlap. A paused entry held
+    open would span B's hour and the union would bill 75 minutes."""
+    clock = [dt.datetime(2026, 1, 12, 9, 0, tzinfo=dt.UTC)]
+    monkeypatch.setattr(tt, "_now", lambda: clock[0])
+
+    def advance(minutes: int) -> None:
+        clock[0] += dt.timedelta(minutes=minutes)
+
+    w = await _world()
+    task = await w.task("t")
+    ta, tb = str(uuid.uuid4()), str(uuid.uuid4())
+    wa, wb = await w.worker(ta), await w.worker(tb)
+    await _start(w, ta, task, worker_id=wa)
+    advance(30)
+    async with w.agent(ta) as s:
+        await tt.pause_timer(s, org_id=w.org, actor_id=w.user, worker_id=wa)
+    await _start(w, tb, task, worker_id=wb)
+    advance(60)
+    async with w.agent(tb) as s:
+        await tt.stop_timer(s, org_id=w.org, actor_id=w.user, worker_id=wb)
+    async with w.agent(ta) as s:
+        await tt.resume_timer(s, org_id=w.org, actor_id=w.user, worker_id=wa)
+    advance(30)
+    async with w.agent(ta) as s:
+        await tt.stop_timer(s, org_id=w.org, actor_id=w.user, worker_id=wa)
+
+    async with w.person() as s:
+        entries = list(
+            (await s.execute(sa.select(TimeEntry).where(TimeEntry.worker_id.in_([wa, wb]))))
+            .scalars()
+            .all()
+        )
+    # Observed failing (4500, the 75 minutes above) against a mutant that
+    # held an agent's paused entry open the way a person's is.
+    assert sum(tt._union_shares(entries).values()) == 2 * 3600
+    assert len(entries) == 3  # one entry per active stretch
 
 
 async def test_an_agent_adds_the_persons_time_and_is_recorded_as_its_writer() -> None:

@@ -64,7 +64,7 @@ from mycelium_core.models.task import Task
 from mycelium_core.models.task_lease import TaskLease
 from mycelium_core.models.verification import FailureCause, Verification, VerificationOutcome
 from mycelium_core.services import agent_workers as workers_svc
-from mycelium_core.services import audit, economics
+from mycelium_core.services import audit, economics, step_up
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import workflow as wf
 from mycelium_core.services.economics import EconomicGrant
@@ -720,10 +720,9 @@ async def escalate(
 
 
 async def _require_person(session: AsyncSession) -> caller_svc.Caller:
-    caller = await caller_svc.current(session)
-    if not caller.is_person:
-        raise ForbiddenError(MessageCode.TASK_ESCALATION_PERSON_ONLY)
-    return caller
+    return await caller_svc.require_person_act(
+        session, ForbiddenError(MessageCode.TASK_ESCALATION_PERSON_ONLY)
+    )
 
 
 async def resolve(
@@ -805,8 +804,13 @@ async def resolve_by_move(
     caller = await caller_svc.current(session)
     if not caller.is_person:
         return None
+    waiting = await open_all(session, task_id=task_id)
+    if waiting:
+        # Resolving is a person's act, so the move that resolves is one
+        # their passkey approved (docs/adr/0112).
+        step_up.require()
     closed = None
-    for esc in await open_all(session, task_id=task_id):
+    for esc in waiting:
         closed = await _close(
             session,
             org_id=org_id,

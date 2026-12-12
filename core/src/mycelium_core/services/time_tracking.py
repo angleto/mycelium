@@ -15,8 +15,10 @@ the one serial caller, keeps one running serial timer, and starting another
 stops it. Every other caller is a model or the server, never serial with
 the person: it times as the worker it works as, one running timer per
 worker, beside the person's and beside other agents'. It cannot touch an
-entry of the person's and does not pause: pausing, corrections and deletions
-are the person's. A model may add a finished entry to the person's time
+entry of the person's. It pauses and resumes its own timer, but an agent's
+entry never holds a pause: pausing ends it and resuming starts the next one
+(see :func:`pause_timer`). Corrections and deletions are the person's. A
+model may add a finished entry to the person's time
 (docs/adr/0089), which records who wrote it; the surfaces let only an
 assistant granted ``time:log`` reach that call.
 """
@@ -285,6 +287,21 @@ async def _running_for_worker(
     return (await session.execute(stmt)).scalar_one_or_none()
 
 
+async def _last_ended_for_worker(
+    session: AsyncSession, *, worker_id: uuid.UUID, task_id: uuid.UUID | None = None
+) -> TimeEntry | None:
+    """The worker's most recently ended timer entry: what an agent's pause
+    ended, and what its resume starts again. Manual entries carry no worker,
+    so every entry read here is a timer's."""
+    stmt = select(TimeEntry).where(
+        TimeEntry.worker_id == worker_id, TimeEntry.ended_at.is_not(None)
+    )
+    if task_id is not None:
+        stmt = stmt.where(TimeEntry.task_id == task_id)
+    stmt = stmt.order_by(TimeEntry.ended_at.desc(), TimeEntry.started_at.desc()).limit(1)
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
 async def _timer_worker(
     session: AsyncSession,
     *,
@@ -312,14 +329,13 @@ async def _timer_worker(
 
 
 async def _person_only(session: AsyncSession) -> None:
-    """Pausing, corrections and deletions are a person's.
-    An agent does not pause: a paused entry keeps only its active total, so
-    its interval could not be told apart from a gap. And a model moving an
+    """Correcting and deleting an entry are a person's: a model moving an
     interval of the person's billable time leaves nothing to check it
     against. A model adding a finished entry is the one exception, and it
-    is recorded as the writer (``_writer``, docs/adr/0089)."""
-    if not (await caller_svc.current(session)).is_person:
-        raise ForbiddenError(MessageCode.AGENT_PERSON_ONLY)
+    is recorded as the writer (``_writer``, docs/adr/0089). Pausing and
+    resuming are not here: a model pauses its own worker's timer
+    (:func:`pause_timer`)."""
+    await caller_svc.require_person_act(session, ForbiddenError(MessageCode.AGENT_PERSON_ONLY))
 
 
 async def _writer(
@@ -351,6 +367,7 @@ async def _stop_entry(
     actor_id: uuid.UUID,
     entry: TimeEntry,
     memo: str | None = None,
+    action: str = "stop",
 ) -> TimeEntry:
     ended = _now()
     # Bank the live segment (if running) on top of what previous
@@ -382,7 +399,7 @@ async def _stop_entry(
         actor_id=actor_id,
         entity="time_entry",
         entity_id=entry.id,
-        action="stop",
+        action=action,
     )
     return await _load_entry(session, org_id=org_id, entry_id=entry.id)
 
@@ -447,22 +464,35 @@ async def start_timer(
         parallel=parallel or worker is not None,
         worker_id=worker,
     )
+    await _open_entry(session, org_id=org_id, actor_id=actor_id, entry=entry, action="start")
+    await _touch_actual_start(session, task_id, started)
+    return entry
+
+
+async def _open_entry(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    entry: TimeEntry,
+    action: str,
+) -> None:
+    """Insert a running entry; a second running one where the partial
+    unique indexes admit one only is TIMER_ALREADY_RUNNING."""
     try:
         async with session.begin_nested():
             session.add(entry)
             await session.flush()
     except IntegrityError as exc:
         raise DomainError(MessageCode.TIMER_ALREADY_RUNNING) from exc
-    await _touch_actual_start(session, task_id, started)
     await audit.log(
         session,
         org_id=org_id,
         actor_id=actor_id,
         entity="time_entry",
         entity_id=entry.id,
-        action="start",
+        action=action,
     )
-    return entry
 
 
 async def stop_timer(
@@ -522,7 +552,8 @@ async def end_for_workers(
         end = func.greatest(TimeEntry.started_at, AgentWorker.last_seen_at, session_seen)
     else:
         end = func.greatest(TimeEntry.started_at, at)
-    # An agent's entry never pauses, so ``resumed_at`` is its start; the
+    # An agent's entry never holds a pause (``pause_timer`` ends it), so
+    # ``resumed_at`` is its start; the
     # general form still banks a segment the way ``_stop_entry`` does.
     seconds = TimeEntry.accumulated_seconds + func.coalesce(
         cast(func.floor(func.extract("epoch", end - TimeEntry.resumed_at)), Integer), 0
@@ -564,16 +595,40 @@ async def pause_timer(
     org_id: uuid.UUID,
     actor_id: uuid.UUID,
     task_id: uuid.UUID | None = None,
+    worker_id: uuid.UUID | None = None,
 ) -> TimeEntry:
-    """Pause a running timer without finalizing it: bank the live
-    segment into ``accumulated_seconds`` and clear ``resumed_at`` so the
-    elapsed freezes. The entry stays open (``ended_at IS NULL``), so it
-    keeps its serial / per-task slot and can be resumed later. Targets
-    the ``task_id`` timer, or the serial one when omitted. Pausing an
-    already-paused timer is a no-op; NO_RUNNING_TIMER if nothing is
-    open."""
+    """Pause a running timer. Targets the ``task_id`` timer, or the serial
+    one when omitted; NO_RUNNING_TIMER if there is nothing to pause, and a
+    second pause is a no-op that answers the same entry.
+
+    A person's timer stays one entry: the live segment is banked into
+    ``accumulated_seconds`` and ``resumed_at`` is cleared, so the elapsed
+    freezes while the entry stays open and keeps its serial or per-task
+    slot.
+
+    Any other caller pauses the timer of ``worker_id``, its own, and never
+    the person's. Its entry does not stay open: pausing ends it exactly as
+    :func:`stop_timer` does, and :func:`resume_timer` starts the next one.
+    An open entry stores only its active total, not its segments, so a
+    paused agent entry would put its pause inside its interval, and the
+    elapsed billing of agents (the union of their intervals per person and
+    client, docs/adr/0083) would count another agent working during that
+    pause as overlap. One entry per active stretch keeps every agent
+    interval equal to its active time. With nothing running, the worker's
+    latest ended entry (for ``task_id`` when given) is the no-op answer;
+    a worker that never timed anything gets NO_RUNNING_TIMER."""
     await require_role(session, org_id, actor_id, Role.member)
-    await _person_only(session)
+    worker = await _timer_worker(session, org_id=org_id, actor_id=actor_id, worker_id=worker_id)
+    if worker is not None:
+        running = await _running_for_worker(session, worker_id=worker, task_id=task_id)
+        if running is not None:
+            return await _stop_entry(
+                session, org_id=org_id, actor_id=actor_id, entry=running, action="pause"
+            )
+        latest = await _last_ended_for_worker(session, worker_id=worker, task_id=task_id)
+        if latest is None:
+            raise DomainError(MessageCode.NO_RUNNING_TIMER)
+        return latest  # already paused (or stopped): idempotent
     if task_id is not None:
         entry = await running_for_task(session, org_id=org_id, user_id=actor_id, task_id=task_id)
     else:
@@ -581,7 +636,7 @@ async def pause_timer(
     if entry is None:
         raise DomainError(MessageCode.NO_RUNNING_TIMER)
     if entry.resumed_at is None:
-        return entry  # already paused — idempotent
+        return entry  # already paused: idempotent
     now = _now()
     banked = entry.accumulated_seconds + int((now - entry.resumed_at).total_seconds())
     await optimistic_update(
@@ -608,14 +663,27 @@ async def resume_timer(
     org_id: uuid.UUID,
     actor_id: uuid.UUID,
     task_id: uuid.UUID | None = None,
+    worker_id: uuid.UUID | None = None,
 ) -> TimeEntry:
-    """Resume a paused timer: open a new active segment
-    (``resumed_at = server_now``) so the elapsed ticks again from the
-    banked ``accumulated_seconds``. Targets the ``task_id`` timer, or the
-    serial one when omitted. Resuming an already-running timer is a
-    no-op; NO_RUNNING_TIMER if there is no open (paused) entry."""
+    """Resume a paused timer. Targets the ``task_id`` timer, or the serial
+    one when omitted; resuming a running timer is a no-op that answers it.
+
+    A person's paused entry opens a new active segment (``resumed_at`` =
+    now), so the elapsed ticks again from the banked total;
+    NO_RUNNING_TIMER if they have no open entry.
+
+    Any other caller resumes for ``worker_id``, its own: its pause ended the
+    entry (:func:`pause_timer`), so resuming starts a new one from the
+    worker's latest ended entry (for ``task_id`` when given), with its task,
+    work note, billability, memo and rate snapshot, so a pause never
+    reprices the work. A worker running a timer already gets it back
+    unchanged; one with no ended entry to resume gets NO_RUNNING_TIMER."""
     await require_role(session, org_id, actor_id, Role.member)
-    await _person_only(session)
+    worker = await _timer_worker(session, org_id=org_id, actor_id=actor_id, worker_id=worker_id)
+    if worker is not None:
+        return await _resume_worker(
+            session, org_id=org_id, actor_id=actor_id, worker=worker, task_id=task_id
+        )
     if task_id is not None:
         entry = await running_for_task(session, org_id=org_id, user_id=actor_id, task_id=task_id)
     else:
@@ -623,7 +691,7 @@ async def resume_timer(
     if entry is None:
         raise DomainError(MessageCode.NO_RUNNING_TIMER)
     if entry.resumed_at is not None:
-        return entry  # already running — idempotent
+        return entry  # already running: idempotent
     await optimistic_update(
         session,
         TimeEntry,
@@ -640,6 +708,50 @@ async def resume_timer(
         action="resume",
     )
     return await _load_entry(session, org_id=org_id, entry_id=entry.id)
+
+
+async def _resume_worker(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    worker: uuid.UUID,
+    task_id: uuid.UUID | None,
+) -> TimeEntry:
+    """An agent's resume (:func:`resume_timer`)."""
+    running = await _running_for_worker(session, worker_id=worker, task_id=task_id)
+    if running is not None:
+        return running  # already running: idempotent
+    previous = await _last_ended_for_worker(session, worker_id=worker, task_id=task_id)
+    if previous is None:
+        raise DomainError(MessageCode.NO_RUNNING_TIMER)
+    # A worker is serial: resuming one task's timer while it times another
+    # stops that one, as starting a timer does.
+    current = await _running_for_worker(session, worker_id=worker)
+    if current is not None:
+        await _stop_entry(session, org_id=org_id, actor_id=actor_id, entry=current)
+    started = _now()
+    entry = TimeEntry(
+        org_id=org_id,
+        task_id=previous.task_id,
+        user_id=actor_id,
+        started_at=started,
+        ended_at=None,
+        duration_seconds=None,
+        accumulated_seconds=0,
+        resumed_at=started,
+        source=TimeSource.timer,
+        executor_kind=previous.executor_kind,
+        billable=previous.billable,
+        rate_snapshot=previous.rate_snapshot,
+        currency=previous.currency,
+        memo=previous.memo,
+        note_id=previous.note_id,
+        parallel=True,
+        worker_id=worker,
+    )
+    await _open_entry(session, org_id=org_id, actor_id=actor_id, entry=entry, action="resume")
+    return entry
 
 
 async def add_manual_entry(

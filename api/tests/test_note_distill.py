@@ -10,7 +10,8 @@ from collections.abc import Iterator
 
 import pytest
 from _fake_ai import FakeLLM
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 from mycelium_core.ai_providers import set_llm_override
@@ -30,7 +31,7 @@ def _email() -> str:
 
 
 async def test_distill_note_creates_humus_and_is_idempotent(_llm: None) -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = (
             await c.post(

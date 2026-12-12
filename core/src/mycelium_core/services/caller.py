@@ -146,3 +146,24 @@ async def actor_kind(session: AsyncSession) -> str:
 
 
 __all__ = ["Caller", "CallerClass", "actor_kind", "classify", "current"]
+
+
+async def require_person_act(
+    session: AsyncSession, refusal: Exception, /, *, system_passes: bool = False
+) -> Caller:
+    """An act reserved to a person (docs/adr/0112).
+
+    A model is refused with ``refusal``. A person does it only in a request
+    their passkey approved (``services.step_up``): their session alone is a
+    string a model on their machine can read and send. The platform itself
+    passes when ``system_passes`` (an indexer, a migration), and is refused
+    otherwise."""
+    from mycelium_core.services import step_up
+
+    caller = await current(session)
+    if caller.is_person:
+        step_up.require()
+        return caller
+    if caller.is_model or not system_passes:
+        raise refusal
+    return caller

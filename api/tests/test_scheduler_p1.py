@@ -18,9 +18,9 @@ import uuid
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 from sqlalchemy import select, update
-from tests_helpers import seed_ai_assistant_identity
+from tests_helpers import StepUpTransport, seed_ai_assistant_identity
 
 from mycelium_api.main import app
 from mycelium_core.db import admin_session, tenant_session
@@ -221,7 +221,7 @@ async def test_recompute_out_makespan_and_projected_credit_cost() -> None:
     projected_credit_cost == Sum(llm effort * rate) for a non-zero-rate
     executor; ScheduleOut carries projected_cost; the API surfaces it
     without a recompute."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = (
             await c.post(

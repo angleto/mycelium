@@ -34,7 +34,8 @@ import uuid
 from collections.abc import Iterator
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 # The webhook router reads Settings at request time and Settings is a cached
 # singleton, so the bot must be configured before the app is imported.
@@ -123,7 +124,7 @@ async def _prefs(c: AsyncClient, headers: dict[str, str]) -> dict[str, dict[str,
 
 async def test_a_member_cannot_rewrite_another_members_pref() -> None:
     a_email, b_email = _email(), _email()
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         a = await _signup(c, a_email)
         b = await _signup(c, b_email)
         org = a["workspace_id"]
@@ -148,7 +149,7 @@ async def test_a_member_cannot_rewrite_another_members_pref() -> None:
 
 async def test_the_destination_is_not_free_text_even_for_oneself() -> None:
     email = _email()
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         a = await _signup(c, email)
         h = _h(a["token"], a["workspace_id"])
         await c.put(
@@ -166,7 +167,7 @@ async def test_the_destination_is_not_free_text_even_for_oneself() -> None:
 
 
 async def test_a_request_naming_a_destination_is_refused() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         a = await _signup(c, _email())
         r = await c.put(
             "/notifications/prefs",
@@ -181,7 +182,7 @@ async def test_a_request_naming_a_destination_is_refused() -> None:
 
 
 async def test_telegram_cannot_be_enabled_without_a_link() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         a = await _signup(c, _email())
         r = await c.put(
             "/notifications/prefs",
@@ -196,7 +197,7 @@ async def test_telegram_destination_is_the_linked_chat(_fake_tg: FakeTelegramApi
     # Requesting the fixture by name, although it is autouse, is what lets the
     # last assertion read what the bot sent.
     chat_id = uuid.uuid4().int & 0xFFFFFFFF
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         a = await _signup(c, _email())
         h = _h(a["token"], a["workspace_id"])
         issued = (await c.post("/telegram/link/request", headers=h)).json()
@@ -225,7 +226,7 @@ async def test_telegram_destination_is_the_linked_chat(_fake_tg: FakeTelegramApi
 
 async def test_mcp_writes_only_the_callers_own_pref() -> None:
     a_email, b_email = _email(), _email()
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         a = await _signup(c, a_email)
         b = await _signup(c, b_email)
         org = a["workspace_id"]

@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 
@@ -37,7 +38,7 @@ async def _comment(c: AsyncClient, h: dict[str, str]) -> dict:
 
 
 async def test_assign_inbox_and_clear_round_trip() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         a = await _comment(c, h)
@@ -72,7 +73,7 @@ async def test_assign_inbox_and_clear_round_trip() -> None:
 
 
 async def test_assign_unknown_handle_404() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         a = await _comment(c, h)
@@ -85,7 +86,7 @@ async def test_assign_unknown_handle_404() -> None:
 
 
 async def test_assigned_route_does_not_collide_with_id_route() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         # /annotations/assigned resolves to the inbox (a list), not the

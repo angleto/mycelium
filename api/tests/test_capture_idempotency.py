@@ -20,7 +20,8 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 
@@ -44,7 +45,7 @@ async def _owner(c: AsyncClient, name: str = "IDEM") -> dict[str, str]:
 
 
 async def test_a_retried_task_capture_returns_the_first_task() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _owner(c)
         key = uuid.uuid4().hex
@@ -65,7 +66,7 @@ async def test_a_retried_task_capture_returns_the_first_task() -> None:
 
 
 async def test_a_retried_note_capture_returns_the_first_note() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _owner(c)
         key = uuid.uuid4().hex
@@ -84,7 +85,7 @@ async def test_the_same_key_with_a_different_body_is_refused() -> None:
     """Otherwise a client that reuses a key by mistake is answered with a
     result belonging to a different question, which is worse than an
     error: it looks like it worked."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _owner(c)
         key = uuid.uuid4().hex
@@ -94,7 +95,7 @@ async def test_the_same_key_with_a_different_body_is_refused() -> None:
 
 
 async def test_two_different_keys_create_two_things() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _owner(c)
         body = {"title": "same title, deliberately"}
@@ -106,7 +107,7 @@ async def test_two_different_keys_create_two_things() -> None:
 async def test_the_header_is_optional_and_absence_behaves_as_before() -> None:
     """Every client that exists today creates without one. Requiring the
     header would have made this a breaking change for all of them."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _owner(c)
         body = {"title": "no key here"}
@@ -121,7 +122,7 @@ async def test_a_key_is_scoped_to_the_workspace_it_was_used_in() -> None:
     not need it because an issuer profile already implies one workspace.
     One person retrying in two workspaces with a colliding client-generated
     key must not be told the second capture was a replay of the first."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _owner(c)
         second = (await c.post("/workspaces", headers=h, json={"name": "Second"})).json()
@@ -139,7 +140,7 @@ async def test_a_key_is_scoped_to_the_workspace_it_was_used_in() -> None:
 
 
 async def test_one_persons_key_is_not_anothers() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         mine = await _owner(c)
         theirs = await _owner(c)

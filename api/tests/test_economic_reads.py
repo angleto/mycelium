@@ -24,7 +24,8 @@ from dataclasses import dataclass
 from typing import Any
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 from mycelium_core.errors import ForbiddenError, NotFoundError
@@ -153,7 +154,7 @@ async def _workspace(c: AsyncClient) -> _Workspace:
 
 @pytest.fixture
 async def http() -> AsyncIterator[AsyncClient]:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         yield c
 
 

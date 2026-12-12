@@ -52,7 +52,7 @@ import pytest
 from _fake_embedder import FakeEmbedder
 from pydantic import BaseModel
 from sqlalchemy import text
-from tests_helpers import live_api, stdio_agent, stdio_params
+from tests_helpers import approved_act, live_api, stdio_agent, stdio_params
 
 from mycelium_core import operations as ops
 from mycelium_core.db import admin_session, tenant_session
@@ -75,8 +75,6 @@ PERSON_ACTS = frozenset(
     {
         "accept_suggestion",
         "reject_suggestion",
-        "pause_timer",
-        "resume_timer",
         "update_time_entry",
         "delete_time_entry",
         "create_workflow",
@@ -204,15 +202,16 @@ async def test_a_stdio_session_does_not_decide_for_the_person(_embedder: None) -
             )
     assert refused.value.code == MessageCode.PERSON_DECISION_PERSON_ONLY
     assert "web app" in str(refused.value) and "mycelium auth unlock" in str(refused.value)
-    async with tenant_session(org, str(user), actor_kind="human_api") as s:
-        await decisions_svc.decide(
-            s,
-            org_id=uuid.UUID(org),
-            actor_id=user,
-            kind=DecisionKind.wontfix,
-            task_ids=[task.id],
-            reason="the person's",
-        )
+    with approved_act():
+        async with tenant_session(org, str(user), actor_kind="human_api") as s:
+            await decisions_svc.decide(
+                s,
+                org_id=uuid.UUID(org),
+                actor_id=user,
+                kind=DecisionKind.wontfix,
+                task_ids=[task.id],
+                reason="the person's",
+            )
 
 
 async def test_a_stdio_session_does_not_close_work(_embedder: None) -> None:
@@ -227,35 +226,36 @@ async def test_a_stdio_session_does_not_close_work(_embedder: None) -> None:
 
     token, org, user = await _person()
     org_id = uuid.UUID(org)
-    async with tenant_session(org, str(user), actor_kind="human_api") as s:
-        w = await wf_svc.create_workflow(
-            s,
-            org_id=org_id,
-            actor_id=user,
-            name="stdio",
-            states=[
-                wf_svc.StateSpec(name="queued", ord=0, is_initial=True),
-                wf_svc.StateSpec(name="working", ord=1),
-                wf_svc.StateSpec(name="closed", ord=2, is_terminal=True),
-            ],
-            transitions=[("queued", "working"), ("working", "closed")],
-        )
-        await wf_svc.set_default_workflow(s, org_id=org_id, actor_id=user, workflow_id=w.id)
-        states = {
-            row.name: row.id
-            for row in (
-                await s.execute(select(WorkflowState).where(WorkflowState.workflow_id == w.id))
-            ).scalars()
-        }
-        task = await tasks_svc.create_task(s, org_id=org_id, actor_id=user, title="t")
-        version = await tasks_svc.set_state(
-            s,
-            org_id=org_id,
-            actor_id=user,
-            task_id=task.id,
-            expected_version=task.version,
-            state_id=states["working"],
-        )
+    with approved_act():
+        async with tenant_session(org, str(user), actor_kind="human_api") as s:
+            w = await wf_svc.create_workflow(
+                s,
+                org_id=org_id,
+                actor_id=user,
+                name="stdio",
+                states=[
+                    wf_svc.StateSpec(name="queued", ord=0, is_initial=True),
+                    wf_svc.StateSpec(name="working", ord=1),
+                    wf_svc.StateSpec(name="closed", ord=2, is_terminal=True),
+                ],
+                transitions=[("queued", "working"), ("working", "closed")],
+            )
+            await wf_svc.set_default_workflow(s, org_id=org_id, actor_id=user, workflow_id=w.id)
+            states = {
+                row.name: row.id
+                for row in (
+                    await s.execute(select(WorkflowState).where(WorkflowState.workflow_id == w.id))
+                ).scalars()
+            }
+            task = await tasks_svc.create_task(s, org_id=org_id, actor_id=user, title="t")
+            version = await tasks_svc.set_state(
+                s,
+                org_id=org_id,
+                actor_id=user,
+                task_id=task.id,
+                expected_version=task.version,
+                state_id=states["working"],
+            )
     await stdio_agent(token, org)
     with pytest.raises(ConflictError) as refused:
         await server.set_task_state(

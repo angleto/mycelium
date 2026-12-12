@@ -789,6 +789,10 @@ UNBOUND_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/search"),
         ("POST", "/search/click"),
         ("POST", "/search/reindex"),
+        # A person's act held for their passkey and its approval (docs/adr/0112):
+        # the person's own, in their session; no agent reaches either.
+        ("GET", "/step-up/{step_up_id}"),
+        ("POST", "/step-up/{step_up_id}/approve"),
         ("GET", "/tags"),
         ("POST", "/tags"),
         ("PATCH", "/tags/{tag_id}"),

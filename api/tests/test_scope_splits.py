@@ -22,7 +22,8 @@ from __future__ import annotations
 import uuid
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.deps import require_agent_scope
 from mycelium_api.main import app
@@ -226,7 +227,7 @@ async def test_agent_self_answers_a_scoped_credential_over_http() -> None:
     must be able to learn its own scope from the server -- the whole point
     is that it stops hardcoding what it was minted with."""
     granted = ["tasks:read", "tasks:state", "tags:assign", "search:read"]
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         owner = await _signup_owner(c)
         headers = await _assistant(c, owner, granted)
@@ -256,7 +257,7 @@ async def test_agent_self_answers_a_credential_granted_nothing() -> None:
     # The case the META sentinel exists for: with an empty scope the
     # client still has to be able to find out that it may do nothing,
     # rather than guessing from a 403 on some unrelated route.
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         owner = await _signup_owner(c)
         headers = await _assistant(c, owner, [])
@@ -268,7 +269,7 @@ async def test_agent_self_answers_a_credential_granted_nothing() -> None:
 
 
 async def test_a_human_session_reads_no_restriction() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         owner = await _signup_owner(c)
         body = (await c.get("/agent/self", headers=owner)).json()

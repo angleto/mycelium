@@ -16,7 +16,8 @@ from __future__ import annotations
 import uuid
 from decimal import Decimal
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 
@@ -33,7 +34,7 @@ async def _signup(c: AsyncClient) -> tuple[str, str]:
 
 
 async def test_owner_acting_as_user_cannot_grant_credits() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         token, ws = await _signup(c)
         base = {"Authorization": f"Bearer {token}", "X-Workspace-Id": ws}
@@ -64,7 +65,7 @@ async def test_owner_acting_as_user_cannot_grant_credits() -> None:
 
 
 async def test_owner_acting_as_owner_can_grant_credits() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         token, ws = await _signup(c)
         base = {"Authorization": f"Bearer {token}", "X-Workspace-Id": ws}

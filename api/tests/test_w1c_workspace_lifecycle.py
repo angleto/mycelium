@@ -10,8 +10,9 @@ import base64
 import json
 import uuid
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 from sqlalchemy import text
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 from mycelium_core.db import tenant_session
@@ -33,7 +34,7 @@ def _sub(token: str) -> str:
 
 
 async def test_archive_unarchive_workspace() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = (
             await c.post(
@@ -70,7 +71,7 @@ async def test_archive_unarchive_workspace() -> None:
 
 
 async def test_delete_workspace_cascades_and_safeguards() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = (
             await c.post(
@@ -129,7 +130,7 @@ async def test_workspace_me_reports_its_own_archived_state() -> None:
     """The SPA's switcher badges the workspace you are STANDING IN as
     archived. Before ``status`` was on ``WorkspaceOut`` that fact was
     only obtainable by fetching the whole roster."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = (
             await c.post(
@@ -162,7 +163,7 @@ async def test_member_cannot_archive_or_delete_and_is_told_why() -> None:
     RENDERED message. The archive path used to raise the templated
     ``rbac.role_insufficient`` with no params, so the user was shown the
     literal ``Role {current} is insufficient, requires >= {minimum}``."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         owner = (
             await c.post(

@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 
@@ -17,7 +18,7 @@ def _email() -> str:
 
 
 async def test_export_pdf_returns_real_pdf() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = (
             await c.post(
@@ -58,14 +59,14 @@ async def test_export_pdf_returns_real_pdf() -> None:
 
 
 async def test_export_pdf_requires_auth() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         r = await c.post("/export/pdf", json={"title": "x", "html": "<p>x</p>"})
         assert r.status_code == 401
 
 
 async def test_export_pdf_rejects_huge_payload() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = (
             await c.post(

@@ -29,9 +29,9 @@ import datetime as dt
 import uuid
 from decimal import Decimal
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 from sqlalchemy import select, update
-from tests_helpers import seed_ai_assistant_identity
+from tests_helpers import StepUpTransport, seed_ai_assistant_identity
 
 from mycelium_api.main import app
 from mycelium_core.db import admin_session, tenant_session
@@ -76,7 +76,7 @@ def _overlap_for(rows: list[Schedule], executor_id: uuid.UUID) -> int:
 
 
 async def test_registry_crud_owner_member_and_optimistic_concurrency() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = (
             await c.post(
@@ -338,7 +338,7 @@ async def test_no_capable_agent_marks_unassignable_and_count_matches() -> None:
     """A required capability no enabled agent advertises -> the task is
     unassignable with no_capable_agent; RecomputeOut.unassignable_count
     matches the flagged rows; the API surfaces it."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = (
             await c.post(
@@ -710,7 +710,7 @@ async def test_a_task_addressed_to_a_deactivated_assistant_is_a_visible_gap() ->
     resolves the assignee through the identities resolver, which refuses
     a deactivated assistant outright.
     """
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = (
             await c.post(
@@ -787,7 +787,7 @@ async def test_an_external_assistant_task_stays_out_of_the_llm_pool() -> None:
     and not ``unassignable`` either, because nothing failed to be
     admitted -- it was never a candidate.
     """
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = (
             await c.post(
@@ -880,7 +880,7 @@ async def test_an_external_assistant_task_with_a_collaborator_is_that_persons_wo
     work -- but it is a different outcome from the test above, so it is
     asserted rather than discovered.
     """
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = (
             await c.post(

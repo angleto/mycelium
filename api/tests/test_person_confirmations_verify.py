@@ -17,10 +17,10 @@ from typing import Any
 import pytest
 import sqlalchemy as sa
 from _fake_embedder import FakeEmbedder  # type: ignore[import-not-found]
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
-from tests_helpers import live_api, stdio_agent, stdio_params
+from tests_helpers import StepUpTransport, live_api, stdio_agent, stdio_params
 
 from mycelium_api.main import app
 from mycelium_core.db import tenant_session
@@ -40,7 +40,7 @@ def _embedder() -> Iterator[None]:
 
 
 def _client() -> AsyncClient:
-    return AsyncClient(transport=ASGITransport(app=app), base_url="http://t")
+    return AsyncClient(transport=StepUpTransport(app), base_url="http://t")
 
 
 async def _signup(c: AsyncClient) -> dict[str, Any]:

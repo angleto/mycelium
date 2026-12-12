@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import datetime as dt
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 from test_verification_record_surfaces import (  # type: ignore[import-not-found]
     _cli_token,
     _owner,
@@ -16,6 +16,7 @@ from test_verification_record_surfaces import (  # type: ignore[import-not-found
     _task,
     _to,
 )
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 
@@ -25,7 +26,7 @@ async def test_a_renewal_refused_by_the_budget_does_not_answer_with_a_future_dea
     HTTP 200. A client that renews reads ``expires_at`` to know until when it
     holds the task: the answer must not be a success that carries a deadline
     still in the future for a possession that has ended."""
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         owner = await _owner(c)
         states = await _station_workflow(c, owner)
         cli = await _cli_token(c, owner)

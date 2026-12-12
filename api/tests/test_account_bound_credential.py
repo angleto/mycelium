@@ -25,7 +25,8 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 
@@ -91,7 +92,7 @@ async def _connect_panel(
 
 
 async def test_the_panel_credential_follows_its_holder_into_their_other_workspace() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         owner, _ = await _signup(c, "First")
         first = owner["X-Workspace-Id"]
@@ -110,7 +111,7 @@ async def test_it_is_refused_in_a_workspace_its_holder_does_not_belong_to() -> N
     """The reach is the HOLDER's, not the credential's. A workspace they
     were never added to is refused for the same reason their own session
     would be: there is no membership to authorize against."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         mine, _ = await _signup(c, "Mine")
         stranger, _ = await _signup(c, "Theirs")
@@ -135,7 +136,7 @@ async def test_it_is_a_guest_where_its_holder_is_a_guest() -> None:
     able to write, because the person cannot: the effective role is
     clamped to the membership of the workspace the request names, never
     to the one the credential was minted in."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         mine, my_email = await _signup(c, "Mine")
         host, _ = await _signup(c, "Host")
@@ -174,7 +175,7 @@ async def test_it_is_a_guest_where_its_holder_is_a_guest() -> None:
 async def test_the_scope_list_still_applies_in_every_workspace() -> None:
     """Reaching further is not doing more. A route outside the panel's
     scope is refused wherever it is called."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         owner, _ = await _signup(c, "First")
         second = await _second_workspace(c, owner)
@@ -195,7 +196,7 @@ async def test_account_reach_is_refused_for_anything_wider_than_the_panel() -> N
     account reach with a wider scope is refused outright rather than
     quietly narrowed: a client told "connected" would otherwise discover
     the truth one workspace later."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         owner, _ = await _signup(c, "First")
         status, body = await _connect_panel(
@@ -218,7 +219,7 @@ async def test_a_member_may_connect_their_own_browser() -> None:
     default and switches up only on request, so the owner met the refusal
     too, on their own workspace, with no hint that a role lever was the
     thing in the way."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         host, _ = await _signup(c, "Host")
         joiner, joiner_email = await _signup(c, "Joiner")
@@ -250,7 +251,7 @@ async def test_a_credential_can_ask_which_workspaces_it_may_act_in() -> None:
     cannot put one in the header before it knows which ones exist for it.
     A confined credential gets the one it was minted for, so the same
     call answers both shapes."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         owner, _ = await _signup(c, "First")
         first = owner["X-Workspace-Id"]

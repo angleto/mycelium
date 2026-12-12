@@ -23,8 +23,8 @@ from __future__ import annotations
 import uuid
 
 import pytest
-from httpx import ASGITransport, AsyncClient
-from tests_helpers import stdio_agent
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport, stdio_agent
 
 from mycelium_api.main import app
 from mycelium_core.config import get_settings
@@ -64,7 +64,7 @@ async def test_creating_a_part_over_the_cap_is_refused() -> None:
     Also the proof that the route inherits the core's cap instead of
     carrying one of its own: nothing in the API layer was changed, and
     ``NotePartCreateIn.body`` still has no ``max_length``."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         nid = await _note(c, h)
@@ -77,7 +77,7 @@ async def test_creating_a_part_over_the_cap_is_refused() -> None:
 
 async def test_replacing_a_part_body_over_the_cap_is_refused() -> None:
     """``note_parts.update_part``, the verb an editor saves through."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         nid = await _note(c, h)
@@ -101,7 +101,7 @@ async def test_a_flat_note_body_over_the_cap_is_refused() -> None:
     ``_upsert_part_zero``, so a cap mounted only on the part mutators
     would leave open exactly the door the setting's own comment named
     first."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         nid = await _note(c, h)
@@ -115,7 +115,7 @@ async def test_a_flat_note_body_over_the_cap_is_refused() -> None:
 async def test_a_task_description_over_the_cap_is_refused() -> None:
     """``tasks.create_task``. The description shares the cap with note
     bodies and shared none of its enforcement."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         r = await c.post(
@@ -151,7 +151,7 @@ async def test_a_body_exactly_at_the_cap_is_accepted() -> None:
     """The boundary, so the comparison stays ``>`` and never drifts to
     ``>=``. Every pre-existing call site used strict greater; a body of
     exactly ``note_body_max_bytes`` is conforming and must stay so."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         nid = await _note(c, h)
@@ -167,7 +167,7 @@ async def test_the_cap_counts_bytes_and_not_characters() -> None:
     refused for the right reason: this is the shape under which a
     character-counting cap would let through twice what the cap allows,
     and this workspace writes Italian."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         nid = await _note(c, h)

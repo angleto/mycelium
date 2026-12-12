@@ -16,8 +16,8 @@ import json
 import uuid
 from typing import Any
 
-from httpx import ASGITransport, AsyncClient
-from tests_helpers import stdio_agent
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport, stdio_agent
 
 from mycelium_api.main import app
 
@@ -104,7 +104,7 @@ async def _now() -> dt.datetime:
 
 
 async def test_a_task_with_only_a_comment_in_the_window_is_listed() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c)
         cli, proj = await _client_and_project(c, h, "Acme")
         t = await _task(c, h, "only commented", proj)
@@ -130,7 +130,7 @@ async def test_a_task_with_only_a_comment_in_the_window_is_listed() -> None:
 
 
 async def test_the_scope_is_the_client_and_the_bin_is_left_out() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c)
         cli_a, proj_a = await _client_and_project(c, h, "A")
         _, proj_b = await _client_and_project(c, h, "B")
@@ -158,7 +158,7 @@ async def test_the_scope_is_the_client_and_the_bin_is_left_out() -> None:
 
 
 async def test_time_entries_by_start_with_memo_and_only_completed_ones_counted() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c)
         cli, proj = await _client_and_project(c, h, "Time")
         t = await _task(c, h, "tracked", proj)
@@ -193,7 +193,7 @@ async def test_time_entries_by_start_with_memo_and_only_completed_ones_counted()
 
 
 async def test_a_state_change_names_both_states() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c)
         cli, proj = await _client_and_project(c, h, "States")
         t = await _task(c, h, "moved", proj)
@@ -217,7 +217,7 @@ async def test_a_state_change_names_both_states() -> None:
 
 
 async def test_consecutive_description_edits_fold_into_one() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c)
         cli, proj = await _client_and_project(c, h, "Desc")
         t = await _task(c, h, "described", proj)
@@ -251,7 +251,7 @@ async def test_consecutive_description_edits_fold_into_one() -> None:
 
 
 async def test_the_window_is_validated() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c)
         now = await _now()
         cases = [
@@ -276,7 +276,7 @@ async def test_a_quarter_across_a_daylight_saving_change_is_one_call() -> None:
     exactly this window for Oct 1 - Dec 31 (web/src/routes/DiaryRoute.test.tsx
     asserts it in Europe/Rome); until 2026-11-22 it sent both ends in UTC and
     the quarter was refused."""
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c)
         q4 = {"start_from": "2026-10-01T00:00:00+02:00", "start_to": "2027-01-01T00:00:00+01:00"}
         r = await c.get("/tasks/digest", headers=h, params=q4)
@@ -310,7 +310,7 @@ async def _logged_at(c: AsyncClient, h: dict[str, str], task_id: str, action: st
 
 
 async def test_an_event_at_the_exclusive_end_is_out_and_one_microsecond_later_is_in() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c)
         cli, proj = await _client_and_project(c, h, "Edge")
         t = await _task(c, h, "at the edge", proj)
@@ -335,7 +335,7 @@ async def test_an_event_at_the_exclusive_end_is_out_and_one_microsecond_later_is
 
 
 async def test_a_deleted_comment_is_not_in_the_diary() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c)
         cli, proj = await _client_and_project(c, h, "Retract")
         t = await _task(c, h, "commented twice", proj)
@@ -357,7 +357,7 @@ async def test_a_deleted_comment_is_not_in_the_diary() -> None:
 async def test_hours_on_a_task_in_the_bin_are_not_reported() -> None:
     """The time entries come from the time service, which does not know
     about the bin: only the digest's own scope keeps the task out."""
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c)
         cli, proj = await _client_and_project(c, h, "Binned")
         kept = await _task(c, h, "still here", proj)
@@ -393,7 +393,7 @@ async def _assistant(c: AsyncClient, owner: dict[str, str], scope: list[str]) ->
 
 
 async def test_a_section_the_credential_may_not_read_is_withheld() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c)
         cli, proj = await _client_and_project(c, h, "Scoped")
         start = await _now()
@@ -428,7 +428,7 @@ async def test_a_section_the_credential_may_not_read_is_withheld() -> None:
 
 
 async def test_another_workspace_sees_nothing() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c)
         cli, proj = await _client_and_project(c, h, "Mine")
         start = await _now()
@@ -458,7 +458,7 @@ async def test_the_mcp_tool_is_the_same_operation_and_honours_the_scope() -> Non
     await stdio_agent(token, org)
     assert token is not None
     h = {"Authorization": f"Bearer {token}", "X-Workspace-Id": org, "X-Workspace-Role": "owner"}
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         cli, proj = await _client_and_project(c, h, "Mcp")
         start = await _now()
         t = await _task(c, h, "over mcp", proj)
@@ -495,7 +495,7 @@ async def test_the_mcp_tool_is_the_same_operation_and_honours_the_scope() -> Non
 
 
 async def test_an_accepted_suggestion_is_a_description_edit_not_a_comment() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c)
         cli, proj = await _client_and_project(c, h, "Sugg")
         t = await _task(c, h, "suggested", proj, description="ship on friday")
@@ -528,7 +528,7 @@ async def test_an_accepted_suggestion_is_a_description_edit_not_a_comment() -> N
 async def test_an_offset_no_clock_on_earth_uses_is_refused() -> None:
     """ISO 8601 admits offsets up to 23:59 either way. Accepted, they let the
     elapsed span exceed the 92-day bound by almost two days."""
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c)
         for start, end in (
             ("2026-01-01T00:00:00+23:59", "2026-04-03T00:00:00-23:59"),
@@ -557,7 +557,7 @@ async def test_an_offset_no_clock_on_earth_uses_is_refused() -> None:
 
 
 async def test_only_billable_time_counts_as_billable() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c)
         cli, proj = await _client_and_project(c, h, "Bill")
         t = await _task(c, h, "billed", proj)
@@ -586,7 +586,7 @@ async def test_only_billable_time_counts_as_billable() -> None:
 
 
 async def test_an_archived_task_is_kept_and_says_so() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c)
         cli, proj = await _client_and_project(c, h, "Arch")
         start = await _now()
@@ -602,7 +602,7 @@ async def test_an_archived_task_is_kept_and_says_so() -> None:
 async def test_terminal_state_order_and_reply_are_reported() -> None:
     """The newest activity first; a finished task says it is finished; a
     reply names the comment it answers."""
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c)
         cli, proj = await _client_and_project(c, h, "Order")
         start = await _now()
@@ -652,7 +652,7 @@ async def test_re_entering_the_same_state_is_not_a_transition() -> None:
 
     from mycelium_core.config import get_settings
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c)
         cli, proj = await _client_and_project(c, h, "Same")
         t = await _task(c, h, "stays", proj)
@@ -693,7 +693,7 @@ async def test_time_an_agent_logged_says_so() -> None:
 
     from mycelium_core.config import get_settings
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c)
         cli, proj = await _client_and_project(c, h, "Exec")
         mine = await _task(c, h, "by me", proj)

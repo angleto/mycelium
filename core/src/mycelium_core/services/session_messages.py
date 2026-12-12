@@ -106,9 +106,18 @@ def _view(m: AgentSessionMessage, at: dt.datetime) -> MessageView:
     )
 
 
-async def _require_person(session: AsyncSession, org_id: uuid.UUID, actor_id: uuid.UUID) -> None:
-    if not (await caller_svc.current(session)).is_person:
-        raise ForbiddenError(MessageCode.AGENT_PERSON_ONLY)
+async def _require_person(
+    session: AsyncSession, org_id: uuid.UUID, actor_id: uuid.UUID, *, act: bool
+) -> None:
+    """A person, and for an ``act`` (a message, a request to close) one
+    whose passkey approved this request: what reaches a session reaches the
+    agent in it as the person's own words, with that session's
+    permissions."""
+    refusal = ForbiddenError(MessageCode.AGENT_PERSON_ONLY)
+    if act:
+        await caller_svc.require_person_act(session, refusal)
+    elif not (await caller_svc.current(session)).is_person:
+        raise refusal
     await require_role(session, org_id, actor_id, Role.member)
 
 
@@ -151,7 +160,7 @@ async def send(
     body: str,
 ) -> MessageView:
     """Queue a message for an open session the caller opened."""
-    await _require_person(session, org_id, actor_id)
+    await _require_person(session, org_id, actor_id, act=True)
     text = body.strip()
     if not text or len(text) > MAX_BODY_CHARS:
         raise UnprocessableError(MessageCode.SESSION_MESSAGE_BODY, max=MAX_BODY_CHARS)
@@ -197,7 +206,7 @@ async def request_close(
     and frees what its agents held (:func:`record_outcome`). A request
     already waiting is answered again rather than doubled: closing twice
     asks nothing more."""
-    await _require_person(session, org_id, actor_id)
+    await _require_person(session, org_id, actor_id, act=True)
     await _own_target(session, org_id=org_id, actor_id=actor_id, session_id=session_id)
     at = _now()
     pending = (
@@ -245,7 +254,7 @@ async def mine(
 ) -> list[MessageView]:
     """The caller's latest messages to each open session they opened,
     newest first, :data:`PER_SESSION` per session."""
-    await _require_person(session, org_id, actor_id)
+    await _require_person(session, org_id, actor_id, act=False)
     at = now or _now()
     rank = (
         func.row_number()

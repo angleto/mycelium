@@ -23,8 +23,8 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import ASGITransport, AsyncClient
-from tests_helpers import seed_ai_assistant_identity
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport, seed_ai_assistant_identity
 
 from mycelium_api.main import app
 from mycelium_core.db import tenant_session
@@ -77,7 +77,7 @@ async def _agent_setup(
 # create-side: the JSON create must record the ai_assistant badge (role-free)
 # --------------------------------------------------------------------------
 async def test_json_create_comment_attributes_assistant_identity() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         _, ah, _, ai_id, pid = await _agent_setup(c)
         made = (
@@ -94,7 +94,7 @@ async def test_json_create_comment_attributes_assistant_identity() -> None:
 
 
 async def test_json_create_suggestion_attributes_assistant_identity() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         _, ah, _, ai_id, pid = await _agent_setup(c)
         made = (
@@ -134,7 +134,7 @@ async def _agent_stream_comment(c: AsyncClient, ah: dict[str, str], pid: str) ->
 
 
 async def test_agent_edits_own_comment_via_json_under_member_role() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         _, ah, ahm, _, pid = await _agent_setup(c)
         cid, ver = await _agent_stream_comment(c, ah, pid)
@@ -150,7 +150,7 @@ async def test_agent_edits_own_comment_via_json_under_member_role() -> None:
 
 
 async def test_agent_deletes_own_comment_via_json_under_member_role() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         _, ah, ahm, _, pid = await _agent_setup(c)
         cid, ver = await _agent_stream_comment(c, ah, pid)
@@ -162,7 +162,7 @@ async def test_agent_edits_own_comment_via_stream_under_member_role() -> None:
     """Control: the streaming edit already threads the badge, so it works
     under the member clamp today. Proves the seam is JSON-vs-stream, not the
     clamp itself."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         _, ah, ahm, _, pid = await _agent_setup(c)
         cid, ver = await _agent_stream_comment(c, ah, pid)
@@ -181,7 +181,7 @@ async def test_agent_edits_own_comment_via_stream_under_member_role() -> None:
 # does), not the token-owner's user identity.
 # --------------------------------------------------------------------------
 async def test_json_resolve_attributes_assistant_identity() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         _, ah, _, ai_id, pid = await _agent_setup(c)
         cid, ver = await _agent_stream_comment(c, ah, pid)

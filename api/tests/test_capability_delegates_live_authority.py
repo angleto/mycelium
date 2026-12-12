@@ -24,8 +24,8 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import ASGITransport, AsyncClient
-from tests_helpers import seed_ai_assistant_identity
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport, seed_ai_assistant_identity
 
 from mycelium_api.main import app
 from mycelium_core.db import admin_session, tenant_session
@@ -86,7 +86,7 @@ async def test_the_grant_remembers_which_credential_made_it() -> None:
     """The column the rest rests on. Without it the redemption path has
     nothing to re-evaluate and can only trust a snapshot."""
     org, user, human = await _workspace()
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = {"Authorization": f"Bearer {human}", "X-Workspace-Id": str(org)}
         _nid, pid = await _part(c, h)
@@ -114,7 +114,7 @@ async def test_a_human_minted_grant_records_no_credential() -> None:
     subject, so the column stays NULL and the redemption inherits
     nothing: the change must not fence the human path it never touched."""
     org, user, human = await _workspace()
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = {"Authorization": f"Bearer {human}", "X-Workspace-Id": str(org)}
         _nid, pid = await _part(c, h)
@@ -151,7 +151,7 @@ async def test_what_the_minter_may_not_do_it_cannot_delegate() -> None:
     does not run, and the same write succeeded -- the restriction laundered
     away by handing the work to a credential that carries no restriction."""
     org, user, human = await _workspace()
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = {"Authorization": f"Bearer {human}", "X-Workspace-Id": str(org)}
         nid, pid = await _part(c, h)
@@ -171,7 +171,7 @@ async def test_a_minter_that_may_do_it_still_can() -> None:
     """The half that keeps the gate from being an outage: the same flow,
     with the write scope actually granted, still works end to end."""
     org, user, human = await _workspace()
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = {"Authorization": f"Bearer {human}", "X-Workspace-Id": str(org)}
         nid, pid = await _part(c, h)
@@ -196,7 +196,7 @@ async def test_revoking_the_minter_revokes_what_it_delegated() -> None:
     touching them one by one -- which is what somebody reacting to a
     leaked agent token actually needs."""
     org, user, human = await _workspace()
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = {"Authorization": f"Bearer {human}", "X-Workspace-Id": str(org)}
         nid, pid = await _part(c, h)
@@ -223,7 +223,7 @@ async def test_a_grant_minted_by_a_bare_token_is_refused_a_person_only_route() -
     back, every test stayed green, because the route then failed later and
     for another reason (verification of task f34a0292, 2026-11-16)."""
     org, user, human = await _workspace()
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = {"Authorization": f"Bearer {human}", "X-Workspace-Id": str(org)}
         _nid, pid = await _part(c, h)

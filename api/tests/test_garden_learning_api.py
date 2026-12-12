@@ -10,7 +10,8 @@ from __future__ import annotations
 import datetime
 import uuid
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 
@@ -50,7 +51,7 @@ async def _reject_tag(c: AsyncClient, h: dict[str, str], node_id: str, tag_id: s
 
 
 async def test_telemetry_reports_reject_hotspots() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         node = await _make_note(c, h)
@@ -68,7 +69,7 @@ async def test_telemetry_reports_reject_hotspots() -> None:
 
 
 async def test_rollback_endpoint_returns_a_diff_and_is_self_scoped() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         node = await _make_note(c, h)
@@ -85,7 +86,7 @@ async def test_rollback_endpoint_returns_a_diff_and_is_self_scoped() -> None:
 
 
 async def test_telemetry_is_cross_tenant_isolated() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h_a = await _signup(c)
         h_b = await _signup(c)

@@ -21,7 +21,8 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 
@@ -41,7 +42,7 @@ async def _states(c: AsyncClient, h: dict[str, str], task_id: str) -> dict[str, 
 
 
 async def test_the_board_reads_who_holds_what_and_who_passed_it_on() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         held = (await c.post("/tasks", headers=h, json={"title": "held"})).json()
@@ -101,7 +102,7 @@ async def test_finishing_a_task_is_not_passing_it_on() -> None:
     me" with "nobody, it is finished" would put a name on every closed
     card at the station where the rule about not checking your own work
     is read."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         task = (await c.post("/tasks", headers=h, json={"title": "finished"})).json()
@@ -143,7 +144,7 @@ async def test_the_holder_name_is_resolved_for_a_whole_page_at_once() -> None:
     one page, each named correctly -- because the count itself is not
     visible from here.
     """
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         expected: dict[str, str] = {}
@@ -171,7 +172,7 @@ async def test_the_history_pages_over_http_and_my_sessions_can_be_told_apart() -
     read, and asking it to round-trip a base64 blob buys nothing it
     cannot do itself.
     """
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         worker = (await c.post("/tasks/workers", headers=h, json={"label": "pager"})).json()

@@ -49,7 +49,13 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAuthToken
 from pydantic import AnyUrl
 from starlette.routing import Mount
-from tests_helpers import InProcessServer, free_port, random_ula48, streamed_response
+from tests_helpers import (
+    InProcessServer,
+    StepUpTransport,
+    free_port,
+    random_ula48,
+    streamed_response,
+)
 
 from mycelium_api.app import create_app
 from mycelium_core.config import get_settings
@@ -207,7 +213,8 @@ class _Person:
         }
 
     async def open_authorization_url(self, url: str) -> None:
-        async with httpx.AsyncClient(timeout=_HELPER_TIMEOUT) as h:
+        transport = StepUpTransport(inner=httpx.AsyncHTTPTransport(), prefix="/api")
+        async with httpx.AsyncClient(timeout=_HELPER_TIMEOUT, transport=transport) as h:
             first = await h.get(url, follow_redirects=False)
             assert first.status_code == 302, first.text
             consent = urlsplit(first.headers["location"])
@@ -353,7 +360,8 @@ async def test_a_static_bearer_on_the_slashless_url_needs_no_redirect() -> None:
     async with _server() as (base, edge):
         person = _Person(base)
         await person.sign_up()
-        async with httpx.AsyncClient(timeout=_HELPER_TIMEOUT) as h:
+        transport = StepUpTransport(inner=httpx.AsyncHTTPTransport(), prefix="/api")
+        async with httpx.AsyncClient(timeout=_HELPER_TIMEOUT, transport=transport) as h:
             created = await h.post(
                 f"{base}/api/ai-assistants",
                 headers=person.headers,
@@ -380,7 +388,8 @@ async def test_a_stopped_test_server_leaves_no_shutdown_flag_behind() -> None:
     async with _server() as (base, _edge):
         person = _Person(base)
         await person.sign_up()
-        async with httpx.AsyncClient(timeout=_HELPER_TIMEOUT) as h:
+        transport = StepUpTransport(inner=httpx.AsyncHTTPTransport(), prefix="/api")
+        async with httpx.AsyncClient(timeout=_HELPER_TIMEOUT, transport=transport) as h:
             created = await h.post(
                 f"{base}/api/ai-assistants",
                 headers=person.headers,

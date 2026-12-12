@@ -37,6 +37,7 @@ from tests_helpers import (
     confirm_with_passkey,
     register_passkey,
     stdio_agent,
+    stepped_up,
 )
 
 from mycelium_api.main import app
@@ -197,10 +198,12 @@ async def test_a_person_keeps_more_than_one_passkey_and_revokes_them() -> None:
     async with _client() as c:
         p = await _signup(c)
         first = await register_passkey(c, p.h(), _PASSWORD)
-        second = await register_passkey(c, p.h(), _PASSWORD)
+        # Adding and revoking a passkey are the person's acts: each is
+        # approved with a passkey they hold (docs/adr/0112).
+        second = await register_passkey(c, p.h(), _PASSWORD, approver=first)
         listed = (await c.get("/passkeys", headers=p.h())).json()
         assert len(listed) == 2
-        r = await c.delete(f"/passkeys/{listed[0]['id']}", headers=p.h())
+        r = await stepped_up(c, p.h(), second, "DELETE", f"/passkeys/{listed[0]['id']}")
         assert r.status_code == 204, r.text
         _task, cid, digest = await p.propose()
         # The revoked one signs nothing any more; the other does.
@@ -208,7 +211,7 @@ async def test_a_person_keeps_more_than_one_passkey_and_revokes_them() -> None:
         _refused(r, MessageCode.PASSKEY_ASSERTION_REFUSED)
         r = await confirm_with_passkey(c, p.h(), cid, digest, second)
         assert r.status_code == 200, r.text
-        r = await c.delete(f"/passkeys/{listed[1]['id']}", headers=p.h())
+        r = await stepped_up(c, p.h(), second, "DELETE", f"/passkeys/{listed[1]['id']}")
         assert r.status_code == 204, r.text
         _task, cid, digest = await p.propose("another")
         r = await confirm_with_passkey(c, p.h(), cid, digest, second)

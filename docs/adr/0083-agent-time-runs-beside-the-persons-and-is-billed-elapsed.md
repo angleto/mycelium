@@ -54,6 +54,11 @@ Amended by ADR-0089 (2026-12-03): manual entries are no longer the person's
 alone. An assistant granted `time:log` adds a finished entry to the person's
 time, and the entry records who wrote it.
 
+Amended on 2026-12-12 by Angelo's decision: pausing and resuming are no longer
+the person's alone. A model pauses and resumes the timer of the worker it
+works as, never the person's, the way section 2 says an agent does it.
+Corrections and deletions stay the person's.
+
 The person's own controls see only the person's own timers. `stop_timer`
 with a task, the serial timer, `GET /time/running` and
 `list_running_timers` ignore every entry with a worker, so an agent timing
@@ -77,7 +82,9 @@ and with the person through their own workers.
 
 Agents do not pause. A paused entry stores only its active total, not its
 segments, so its interval cannot enter a union. An agent stops and starts
-again instead.
+again instead. The `pause_timer` and `resume_timer` tools do exactly that
+for an agent: pausing ends its worker's entry, and resuming starts a new one
+from that entry's task, note, billability, memo and rate.
 
 ### 3. It ends with the agent's last sign of life
 

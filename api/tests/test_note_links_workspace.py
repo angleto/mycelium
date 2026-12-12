@@ -15,7 +15,8 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 
@@ -45,7 +46,7 @@ async def _make_note(c: AsyncClient, h: dict[str, str], title: str) -> str:
 
 
 async def test_list_workspace_note_links_returns_every_edge() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         a = await _make_note(c, h, "alpha")
@@ -77,7 +78,7 @@ async def test_list_workspace_note_links_returns_every_edge() -> None:
 
 
 async def test_list_workspace_note_links_isolated_per_workspace() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h1 = await _signup(c)
         a = await _make_note(c, h1, "in-ws1-a")
@@ -110,7 +111,7 @@ async def test_list_workspace_links_does_not_shadow_single_note_route() -> None:
     # The literal path /notes/links must not interfere with /notes/{note_id}/links
     # when {note_id} is a real UUID. Sanity check that the per-note GET
     # still returns the NoteWithLinksOut envelope, not a flat list.
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         a = await _make_note(c, h, "anchor")

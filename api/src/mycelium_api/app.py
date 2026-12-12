@@ -66,6 +66,7 @@ from mycelium_api.routers import (
     schedule,
     search,
     sessions,
+    step_up,
     tags,
     task_relations,
     tasks,
@@ -79,6 +80,7 @@ from mycelium_api.routers import (
 from mycelium_api.routers import (
     annotations as annotations_router,
 )
+from mycelium_api.step_up_gate import step_up_gate, step_up_refused
 from mycelium_core.ai_providers import set_llm_override
 from mycelium_core.config import Settings, get_settings
 from mycelium_core.errors import (
@@ -100,6 +102,7 @@ from mycelium_core.readiness import not_ready_because
 from mycelium_core.schema_revision import verify_schema_revision
 from mycelium_core.services.mailer import build_system_mailer, set_mailer
 from mycelium_core.services.notification_sender import build_notification_sender
+from mycelium_core.services.step_up import StepUpRequired
 
 _STATUS: dict[type[DomainError], int] = {
     AuthError: 401,
@@ -358,7 +361,7 @@ def create_app() -> FastAPI:
         # not speaking MCP -- same token, ungated transport (task c19f2f63,
         # enabler B). No-op for human sessions, bare tokens and capability
         # tokens.
-        dependencies=[Depends(enforce_route_scope)],
+        dependencies=[Depends(enforce_route_scope), Depends(step_up_gate)],
     )
 
     @app.get("/healthz", tags=["meta"])
@@ -392,6 +395,9 @@ def create_app() -> FastAPI:
 
     for exc_type, status in _STATUS.items():
         app.add_exception_handler(exc_type, _make_handler(status))
+    # Before the generic 403: a reserved act refused for want of the
+    # person's passkey is held and answered with where to approve it.
+    app.add_exception_handler(StepUpRequired, step_up_refused)
     app.add_exception_handler(Exception, _unhandled)
 
     # Outermost of the user middleware, so the identifier exists before
@@ -436,6 +442,7 @@ def create_app() -> FastAPI:
     app.include_router(admin_sdi.router)
     app.include_router(mfa.router)
     app.include_router(passkeys.router)
+    app.include_router(step_up.router)
     app.include_router(workspace.router)
     app.include_router(tags.router)
     app.include_router(tasks.router)

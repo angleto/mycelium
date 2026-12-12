@@ -13,7 +13,8 @@ import sys
 import uuid
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 
@@ -63,7 +64,7 @@ async def _triangle(c: AsyncClient, h: dict[str, str], prefix: str) -> list[str]
 async def test_clusters_split_two_triangles() -> None:
     pytest.importorskip("igraph")
     pytest.importorskip("leidenalg")
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         a1, a2, a3 = await _triangle(c, h, "A")
@@ -90,7 +91,7 @@ async def test_clusters_degrade_when_extra_absent(monkeypatch: pytest.MonkeyPatc
     # raise), so the graceful-degrade branch is exercised deterministically.
     monkeypatch.setitem(sys.modules, "igraph", None)
     monkeypatch.setitem(sys.modules, "leidenalg", None)
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         await _make_note(c, h, "solo")

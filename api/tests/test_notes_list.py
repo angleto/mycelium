@@ -5,7 +5,8 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 
@@ -15,7 +16,7 @@ def _email() -> str:
 
 
 async def test_notes_list_and_auto_title() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = (
             await c.post(
@@ -58,7 +59,7 @@ async def test_notes_list_q_search() -> None:
     """``GET /notes?q=`` filters server-side over the WHOLE corpus: title,
     part body, and tag name. Multiple terms are ANDed, fields ORed, and
     matching is case-insensitive."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = (
             await c.post(
@@ -141,7 +142,7 @@ async def _note(c: AsyncClient, h: dict[str, str], title: str) -> str:
 
 
 async def test_the_cursor_walks_disjoint_pages_to_the_end() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _workspace(c)
         made = [await _note(c, h, f"n{i}") for i in range(5)]
         seen: list[str] = []
@@ -162,7 +163,7 @@ async def test_the_bin_finds_a_note_deleted_long_before_the_newest_page() -> Non
     """The bin used to take the newest page of every state and keep the
     deleted rows, so an old deletion fell off it. Asked by state, it is the
     first row of its own page."""
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _workspace(c)
         old = await _note(c, h, "old")
         for i in range(3):
@@ -181,7 +182,7 @@ async def test_the_bin_finds_a_note_deleted_long_before_the_newest_page() -> Non
 
 
 async def test_notes_are_read_by_id_whatever_their_age() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _workspace(c)
         a = await _note(c, h, "a")
         b = await _note(c, h, "b")
@@ -191,7 +192,7 @@ async def test_notes_are_read_by_id_whatever_their_age() -> None:
 
 
 async def test_a_malformed_cursor_is_a_coded_refusal() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _workspace(c)
         r = await c.get("/notes", headers=h, params={"cursor": "not-a-cursor"})
         assert r.status_code == 422
@@ -202,7 +203,7 @@ async def test_a_focus_is_a_full_page_of_focused_notes() -> None:
     """The notes page used to filter its focus over the page it had loaded,
     so a focus whose notes were older than that page showed nothing. The
     server filters now: any of the focus's tags, before paging."""
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _workspace(c)
         # Creating a project is an owner's act, taken with "act as owner".
         owner = {**h, "X-Workspace-Role": "owner"}

@@ -24,8 +24,8 @@ from __future__ import annotations
 import uuid
 
 import pytest
-from httpx import ASGITransport, AsyncClient
-from tests_helpers import seed_ai_assistant_identity
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport, seed_ai_assistant_identity
 
 from mycelium_api.main import app
 from mycelium_core.db import admin_session, tenant_session
@@ -90,7 +90,7 @@ async def test_the_rest_door_refuses_an_assistant_credential() -> None:
     note_id = await _protected_note(org, user)
     agent = await _agent_bearer(org, user)
 
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         parts = (await c.get(f"/notes/{note_id}/parts", headers=_h(human, org))).json()
         pid, ver = parts[0]["id"], parts[0]["version"]
@@ -115,7 +115,7 @@ async def test_the_same_write_succeeds_for_a_person() -> None:
     org, user, human = await _workspace()
     note_id = await _protected_note(org, user)
 
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         parts = (await c.get(f"/notes/{note_id}/parts", headers=_h(human, org))).json()
         r = await c.patch(
@@ -137,7 +137,7 @@ async def test_an_unprotected_note_is_untouched_by_the_gate() -> None:
         )
         note_id = note.id
 
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         parts = (await c.get(f"/notes/{note_id}/parts", headers=_h(human, org))).json()
         r = await c.patch(
@@ -164,7 +164,7 @@ async def test_the_flag_guards_its_own_switch() -> None:
         )
         note_id = note.id
 
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         cur = (await c.get(f"/notes/{note_id}", headers=_h(human, org))).json()
         protect = await c.post(
@@ -362,7 +362,7 @@ async def test_the_cli_token_is_refused_on_both_note_doors() -> None:
     note_id = await _protected_note(org, user)
     cli = await _cli_bearer(org, user)
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         note = (await c.get(f"/notes/{note_id}", headers=_h(human, org))).json()
         r = await c.patch(
             f"/notes/{note_id}",

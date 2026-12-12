@@ -17,8 +17,8 @@ from typing import Any
 
 import httpx
 import pytest
-from httpx import ASGITransport, AsyncClient
-from tests_helpers import as_agent, stdio_agent
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport, as_agent, stdio_agent
 
 from mycelium_api.main import app
 from mycelium_cli.cmds import tasks as tasks_cmd
@@ -127,7 +127,7 @@ async def _to(
 async def test_rest_carries_the_evidence_the_verifier_and_the_close_rule(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         owner = await _owner(c)
         states = await _station_workflow(c, owner)
         assert states["duplicated"]["close_evidence"] == "duplicate_of"
@@ -239,7 +239,7 @@ async def test_mcp_carries_the_verifier_and_the_evidence() -> None:
         )
     assert su.token is not None
     org = str(su.org_id)
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         owner = {
             "Authorization": f"Bearer {su.token}",
             "X-Workspace-Id": org,
@@ -302,7 +302,7 @@ async def test_mcp_carries_the_verifier_and_the_evidence() -> None:
         expected_version=task["version"],
     )
     assert refused == "task.verifier_person_only"
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         r = await c.post(
             "/tasks/verifier",
             headers=owner,

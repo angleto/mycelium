@@ -21,7 +21,8 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 from mycelium_core.config import get_settings
@@ -108,7 +109,7 @@ def _wrap_riceve_fatture(fattura: bytes, ident: str, first_name: str) -> bytes:
 
 
 async def test_post_esito_committente_endpoint(_ec_signing: None) -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         signed = (
             await c.post(

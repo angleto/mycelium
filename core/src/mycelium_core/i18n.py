@@ -321,6 +321,12 @@ class MessageCode(enum.StrEnum):
     CONFIRMATION_PASSKEY_NONE = "confirmation.passkey_none"
     CONFIRMATION_PASSKEY_MISSING = "confirmation.passkey_missing"
     PASSKEY_CHALLENGE_SPENT = "passkey.challenge_spent"
+    STEP_UP_REQUIRED = "step_up.required"
+    STEP_UP_PASSKEY_NONE = "step_up.passkey_none"
+    STEP_UP_TOO_MANY = "step_up.too_many"
+    STEP_UP_NOT_FOUND = "step_up.not_found"
+    STEP_UP_SPENT = "step_up.spent"
+    STEP_UP_UNDECLARED = "step_up.undeclared"
     PASSKEY_ASSERTION_REFUSED = "passkey.assertion_refused"
     PASSKEY_SIGN_COUNT = "passkey.sign_count"
     PASSKEY_PASSWORD = "passkey.password"  # noqa: S105 (a message code, not a secret)
@@ -1097,6 +1103,26 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.CONFIRMATION_PASSKEY_MISSING: (
             "A confirmation is signed with your passkey, on the confirmation's page in the "
             "web app: no session, token or password confirms one on its own."
+        ),
+        MessageCode.STEP_UP_REQUIRED: (
+            "This act is reserved to you, and a session alone does not do it: approve it with "
+            "your passkey, on the page the refusal links, and send it again."
+        ),
+        MessageCode.STEP_UP_PASSKEY_NONE: (
+            "This act is reserved to you and is approved with a passkey, and you have none: "
+            "register one in the web app, Settings, Passkeys."
+        ),
+        MessageCode.STEP_UP_TOO_MANY: (
+            "{limit} acts are already waiting for your passkey: approve them or let them "
+            "expire before asking for another."
+        ),
+        MessageCode.STEP_UP_NOT_FOUND: "No act waiting for your approval has this id.",
+        MessageCode.STEP_UP_SPENT: (
+            "This act is approved, done or expired already: ask for it again to approve it anew."
+        ),
+        MessageCode.STEP_UP_UNDECLARED: (
+            "This act is reserved to you, but its route does not hold acts for approval: a "
+            "server defect. Do it from the web app, and report it."
         ),
         MessageCode.PASSKEY_CHALLENGE_SPENT: (
             "This passkey challenge is used, expired or not yours: ask for a new one and sign "

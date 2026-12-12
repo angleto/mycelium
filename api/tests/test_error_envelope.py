@@ -27,7 +27,8 @@ from __future__ import annotations
 
 import pytest
 from fastapi import FastAPI
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api import correlation
 from mycelium_api.app import create_app
@@ -62,7 +63,7 @@ _APP = _build_app()
 
 
 async def _get(path: str, headers: dict[str, str] | None = None):  # type: ignore[no-untyped-def]
-    transport = ASGITransport(app=_APP, raise_app_exceptions=False)
+    transport = StepUpTransport(_APP, raise_app_exceptions=False)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         return await c.get(path, headers=headers or {})
 

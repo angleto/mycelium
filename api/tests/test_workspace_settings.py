@@ -6,7 +6,8 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 
@@ -16,7 +17,7 @@ def _email() -> str:
 
 
 async def test_estimate_presets_default_update_validation() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = (
             await c.post(
@@ -66,7 +67,7 @@ async def test_estimate_presets_default_update_validation() -> None:
 
 
 async def test_retrieval_semantic_floor_roundtrip_and_merge() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = (
             await c.post(
@@ -123,7 +124,7 @@ async def test_retrieval_semantic_floor_roundtrip_and_merge() -> None:
 
 
 async def test_attachment_max_bytes_roundtrip_merge_and_clamp() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = (
             await c.post(
@@ -204,7 +205,7 @@ async def test_retrieval_grader_floor_roundtrip_and_merge() -> None:
     workspace settings surface (default off, set, presets-only save must not
     clobber it, out-of-range rejected) -- same contract as the semantic
     floor, so the SPA can tune it live."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = (
             await c.post(
@@ -268,7 +269,7 @@ async def test_autonomous_budget_settings_roundtrip_and_merge() -> None:
     """WS-F5: the kill-switch + daily cap round-trip through the workspace
     settings surface (defaults: enabled, no cap), are merge-safe against a
     presets-only save, and reject a negative cap."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = (
             await c.post(

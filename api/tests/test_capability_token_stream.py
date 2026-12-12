@@ -12,7 +12,8 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 from mycelium_core.db import tenant_session
@@ -50,7 +51,7 @@ async def _mint_for(org: uuid.UUID, user: uuid.UUID, part_id: uuid.UUID) -> str:
 
 
 async def test_stream_with_capability_token_writes_and_is_single_use() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, org, user = await _signup(c)
         nid, pid, v = await _note_with_part(c, h, "original")
@@ -81,7 +82,7 @@ async def test_stream_with_capability_token_writes_and_is_single_use() -> None:
 
 
 async def test_capability_token_wrong_part_is_forbidden() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, org, user = await _signup(c)
         nid, pid, v = await _note_with_part(c, h, "original")

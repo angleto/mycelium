@@ -25,6 +25,7 @@ from typing import Any
 import httpx
 import pytest
 from sqlalchemy import select
+from tests_helpers import StepUpTransport
 
 from mycelium_core.config import get_settings
 from mycelium_core.crypto import decrypt_secret
@@ -241,9 +242,9 @@ async def _seed_default_calendar(org_id: uuid.UUID, user_id: uuid.UUID) -> Worki
 
 
 def _client_for_app(app, configure_google: bool = True):
-    from httpx import ASGITransport, AsyncClient
+    from httpx import AsyncClient
 
-    return AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
+    return AsyncClient(transport=StepUpTransport(app), base_url="http://test")
 
 
 async def test_callback_creates_gmail_account_and_calendar_subscription(

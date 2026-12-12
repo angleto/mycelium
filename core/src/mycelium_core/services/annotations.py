@@ -389,8 +389,11 @@ async def _guard_instruction(session: AsyncSession, *, ann: Annotation, action: 
     mutator of a comment must call it too."""
     if not await _is_instruction(session, ann):
         return
-    if (await caller_svc.current(session)).is_model:
-        raise ForbiddenError(MessageCode.ANNOTATION_INSTRUCTION_RESERVED, action=action)
+    await caller_svc.require_person_act(
+        session,
+        ForbiddenError(MessageCode.ANNOTATION_INSTRUCTION_RESERVED, action=action),
+        system_passes=True,
+    )
 
 
 async def _check_instruction_link(

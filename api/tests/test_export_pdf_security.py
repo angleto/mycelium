@@ -17,7 +17,8 @@ from __future__ import annotations
 import uuid
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 from mycelium_api.routers.export import _STATIC, _SafeUrlFetcher
@@ -70,7 +71,7 @@ async def test_export_renders_and_a_hostile_file_url_does_not_crash() -> None:
     """A benign export succeeds; an export whose HTML tries to pull
     ``file:///etc/passwd`` still returns a PDF (the fetcher blocked the file, so
     WeasyPrint skipped it) rather than 500ing or leaking the file."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _owner_headers(c)
 

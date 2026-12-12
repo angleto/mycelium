@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 
@@ -27,7 +28,7 @@ async def _signup(c: AsyncClient, name: str) -> dict[str, str]:
 
 
 async def test_task_relations_symmetric_dedupe_and_cascade() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = await _signup(c, "A")
         h = {
@@ -102,7 +103,7 @@ async def test_task_relations_symmetric_dedupe_and_cascade() -> None:
 
 async def test_task_relations_org_isolation() -> None:
     """A task relation in workspace A is invisible from workspace B."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = await _signup(c, "A")
         b = await _signup(c, "B")

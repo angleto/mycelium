@@ -18,13 +18,13 @@ import datetime as dt
 import uuid
 from typing import Any
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 from test_verification_record_surfaces import (  # type: ignore[import-not-found]
     _cli_token,
     _task,
     _to,
 )
-from tests_helpers import as_agent, stdio_agent
+from tests_helpers import StepUpTransport, as_agent, stdio_agent
 
 from mycelium_api.main import app
 from mycelium_core.config import get_settings
@@ -70,7 +70,7 @@ async def _recorded_lease(
 
 
 async def test_rest_answers_a_lease_as_it_is_recorded() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         owner, _raw, _org = await _signup(c)
         agent = await _cli_token(c, owner)
         tid = await _task(c, owner)
@@ -133,7 +133,7 @@ async def test_mcp_answers_a_lease_as_it_is_recorded() -> None:
         worker_open,
     )
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         owner, raw_owner, org = await _signup(c)
         agent = await _cli_token(c, owner)
         tid = await _task(c, owner)
@@ -176,7 +176,7 @@ async def test_mcp_answers_a_lease_as_it_is_recorded() -> None:
 async def test_an_escalation_and_a_decision_are_answered_as_recorded() -> None:
     from mycelium_mcp import tools_tasks
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         owner, _raw_owner, _org = await _signup(c)
         agent = await _cli_token(c, owner)
         raw = agent["Authorization"].split(" ", 1)[1]

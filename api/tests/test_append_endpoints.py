@@ -11,7 +11,8 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 
@@ -37,7 +38,7 @@ async def test_note_append_extends_transcript_with_separator() -> None:
     """First append fills an empty transcript; a second append joins
     with the default ``\\n\\n`` separator. ``appended_chars`` reports
     the length of the *added* text, not the resulting body."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         note_id = (
@@ -71,7 +72,7 @@ async def test_note_append_extends_transcript_with_separator() -> None:
 async def test_note_append_summary_target() -> None:
     """The ``target`` field picks summary vs transcript; appending to
     one leaves the other untouched."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         note_id = (
@@ -98,7 +99,7 @@ async def test_note_append_dedupe_no_op() -> None:
     """``dedupe_if_tail_matches=true`` makes a retry a no-op when the
     body already ends with the text (modulo whitespace). The version
     must NOT bump and ``appended_chars`` must report 0."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         note_id = (
@@ -129,7 +130,7 @@ async def test_note_append_expected_version_mismatch_conflicts() -> None:
     """When the caller supplies ``expected_version`` and it doesn't
     match the current row, the optimistic concurrency layer raises
     stale_version. (Omitting the field appends onto any current state.)"""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         note_id = (await c.post("/notes", headers=h, json={"kind": "text", "title": "v"})).json()[
@@ -150,7 +151,7 @@ async def test_note_append_body_limit_exceeded() -> None:
     """A single append that would push the body past
     ``MYCELIUM_NOTE_BODY_MAX_BYTES`` is rejected with ``body.limit_exceeded``
     -- the SPA / MCP caller can chunk further or stop."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         note_id = (await c.post("/notes", headers=h, json={"kind": "text", "title": "big"})).json()[
@@ -171,7 +172,7 @@ async def test_note_append_body_limit_exceeded() -> None:
 async def test_task_description_append_concat_and_returns_version() -> None:
     """The task-description endpoint mirrors the note one: returns
     ``{id, version, appended_chars}``, separator collapsing matches."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         task_id = (
@@ -199,7 +200,7 @@ async def test_task_description_append_concat_and_returns_version() -> None:
 async def test_task_description_prepend_puts_text_in_front() -> None:
     """Prepend mirrors append but on the front: the new text precedes the
     existing body, joined by the default separator (task 5662a07f)."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         task_id = (
@@ -225,7 +226,7 @@ async def test_task_description_prepend_puts_text_in_front() -> None:
 async def test_note_part_prepend_puts_text_at_front_of_part() -> None:
     """POST /notes/{id}/parts/{pid}/prepend adds text to the front of a
     part body raw (no separator), concurrency-safe (task 5662a07f)."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         note_id = (await c.post("/notes", headers=h, json={"kind": "text", "title": "Doc"})).json()[
@@ -261,7 +262,7 @@ async def test_note_part_replace_swaps_text_and_counts() -> None:
     """POST /notes/{id}/parts/{pid}/replace swaps the literal ``find`` for
     ``replace`` inside one part, returns the count, and is concurrency-safe
     (task 5662a07f)."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         note_id = (await c.post("/notes", headers=h, json={"kind": "text", "title": "R"})).json()[
@@ -291,7 +292,7 @@ async def test_note_part_replace_swaps_text_and_counts() -> None:
 
 async def test_note_part_replace_count_limits_first_n() -> None:
     """A positive ``count`` replaces only the first N occurrences."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         note_id = (await c.post("/notes", headers=h, json={"kind": "text", "title": "R"})).json()[
@@ -315,7 +316,7 @@ async def test_note_part_replace_count_limits_first_n() -> None:
 async def test_note_part_replace_no_op_when_find_absent() -> None:
     """When ``find`` is absent the call is a no-op: ``replacements=0`` and
     the version does NOT bump (so a stale cursor is irrelevant on a no-op)."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         note_id = (await c.post("/notes", headers=h, json={"kind": "text", "title": "R"})).json()[
@@ -340,7 +341,7 @@ async def test_note_part_replace_no_op_when_find_absent() -> None:
 async def test_note_part_replace_stale_version_conflicts() -> None:
     """A real replacement with a stale ``expected_version`` raises
     stale_version (no last-write-wins)."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         note_id = (await c.post("/notes", headers=h, json={"kind": "text", "title": "R"})).json()[

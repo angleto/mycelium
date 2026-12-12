@@ -156,6 +156,7 @@ async def pause_timer(
         org_id=ctx.org_id,
         actor_id=ctx.user_id,
         task_id=body.task_id,
+        worker_id=body.worker_id,
     )
     return await _out_one(ctx, e)
 
@@ -170,6 +171,7 @@ async def resume_timer(
         org_id=ctx.org_id,
         actor_id=ctx.user_id,
         task_id=body.task_id,
+        worker_id=body.worker_id,
     )
     return await _out_one(ctx, e)
 

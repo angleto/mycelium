@@ -11,7 +11,8 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 
@@ -43,7 +44,7 @@ async def _signup(c: AsyncClient, ws: str = "GH") -> dict[str, str]:
 
 
 async def test_garden_health_contract() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         r = await c.get("/garden/health", headers=h)
@@ -67,7 +68,7 @@ async def test_garden_health_contract() -> None:
 
 
 async def test_garden_health_timeseries_contract() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         # Default window and a custom one: a fresh workspace has no
@@ -85,7 +86,7 @@ async def test_garden_health_timeseries_contract() -> None:
 
 
 async def test_garden_health_events_empty_and_bounds() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         # Fresh workspace: nothing has changed yet -> empty timeline.
@@ -103,7 +104,7 @@ async def test_garden_health_events_surfaces_bulk_create() -> None:
     SPA renders (at / kind / detail)."""
     from mycelium_core.services.garden_health import BULK_EDIT_THRESHOLD
 
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         for i in range(BULK_EDIT_THRESHOLD):

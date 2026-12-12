@@ -11,13 +11,13 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 from test_verification_record_surfaces import (  # type: ignore[import-not-found]
     _cli_token,
     _owner,
     _task,
 )
-from tests_helpers import as_agent
+from tests_helpers import StepUpTransport, as_agent
 
 from mycelium_api.main import app
 from mycelium_core.db import admin_session, tenant_session
@@ -27,7 +27,7 @@ from mycelium_mcp import tools_person_acts
 
 
 async def test_rest_records_a_person_s_decision_and_refuses_an_agent_s() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         owner = await _owner(c)
         cli = await _cli_token(c, owner)
         a, b, other = await _task(c, owner), await _task(c, owner), await _task(c, owner)
@@ -60,7 +60,7 @@ async def test_mcp_reads_decisions_and_does_not_record_one() -> None:
         )
     assert su.token is not None
     org = str(su.org_id)
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         owner = {
             "Authorization": f"Bearer {su.token}",
             "X-Workspace-Id": org,

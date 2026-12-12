@@ -748,8 +748,7 @@ async def mark_seen(
 
     A person's act: an agent that could mark sessions seen could empty the
     group that tells the person who needs them."""
-    if not (await caller_svc.current(session)).is_person:
-        raise ForbiddenError(MessageCode.AGENT_PERSON_ONLY)
+    await caller_svc.require_person_act(session, ForbiddenError(MessageCode.AGENT_PERSON_ONLY))
     await require_role(session, org_id, actor_id, Role.member)
     found = (
         await session.execute(

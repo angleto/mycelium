@@ -15,7 +15,8 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 
@@ -68,7 +69,7 @@ async def _credential(c: AsyncClient, headers: dict[str, str], binding: str) -> 
 
 
 async def test_the_owner_marks_and_unmarks_and_the_flag_is_read_back() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         owner, _ = await _signup(c)
         ws = owner["X-Workspace-Id"]
         assert (await c.get("/workspaces/me", headers=owner)).json()["personal"] is False
@@ -85,7 +86,7 @@ async def test_the_owner_marks_and_unmarks_and_the_flag_is_read_back() -> None:
 
 
 async def test_marking_with_another_member_is_refused_and_says_why() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         owner, _ = await _signup(c)
         guest, guest_email = await _signup(c, "Guest")
         added = await c.post(
@@ -105,7 +106,7 @@ async def test_marking_with_another_member_is_refused_and_says_why() -> None:
 
 
 async def test_nobody_else_is_added_to_a_personal_workspace() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         owner, _ = await _signup(c)
         _, other_email = await _signup(c, "Other")
         await c.post(f"/workspaces/{owner['X-Workspace-Id']}/personal", headers=_bearer(owner))
@@ -121,7 +122,7 @@ async def test_an_account_credential_is_refused_in_a_personal_workspace_only() -
     """Minted in an ordinary workspace, which then becomes personal: the
     case where the credential's own home is the personal workspace. It
     keeps working in the holder's other, ordinary workspace."""
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         owner, _ = await _signup(c)
         home = owner["X-Workspace-Id"]
         other = (await c.post("/workspaces", headers=owner, json={"name": "Work"})).json()["id"]
@@ -158,7 +159,7 @@ async def test_an_account_credential_is_refused_in_a_personal_workspace_only() -
 
 async def test_a_workspace_credential_minted_in_the_personal_workspace_works() -> None:
     """How the owner's own connector reaches their own data."""
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         owner, _ = await _signup(c)
         home = owner["X-Workspace-Id"]
         await c.post(f"/workspaces/{home}/personal", headers=_bearer(owner))
@@ -175,7 +176,7 @@ async def test_a_workspace_credential_minted_in_the_personal_workspace_works() -
 
 
 async def test_no_account_credential_is_minted_in_a_personal_workspace() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         owner, _ = await _signup(c)
         await c.post(f"/workspaces/{owner['X-Workspace-Id']}/personal", headers=_bearer(owner))
         status, body = await _credential(c, owner, "account")
@@ -187,7 +188,7 @@ async def test_quick_create_is_refused_when_the_credentials_home_is_personal() -
     """``POST /notes/quick-create`` writes into the credential's home and
     used to open its session by hand, outside the door every other route
     goes through."""
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         owner, _ = await _signup(c)
         home = owner["X-Workspace-Id"]
         status, secret = await _credential(c, owner, "account")

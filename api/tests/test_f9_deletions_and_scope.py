@@ -30,7 +30,8 @@ from collections.abc import Iterator
 import pytest
 from _fake_ai import FakeSTT
 from _fake_embedder import FakeEmbedder
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 from mycelium_core.ai_providers import set_stt_override
@@ -95,7 +96,7 @@ async def _grant_and_rate(c: AsyncClient, h: dict[str, str]) -> None:
 
 
 async def test_archived_tag_excluded_by_default_and_everywhere() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
 
@@ -146,7 +147,7 @@ async def test_archived_client_and_project_excluded_from_their_own_endpoints() -
     offered by all four. The exclusion is in ``taxonomy.list_clients`` /
     ``list_projects``; this is the gate that keeps it there.
     """
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         oh = _owner(h)
@@ -204,7 +205,7 @@ async def test_archived_client_and_project_excluded_from_their_own_endpoints() -
 
 
 async def test_for_client_and_for_project_scoping() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         oh = _owner(h)
@@ -287,7 +288,7 @@ async def test_for_client_and_for_project_scoping() -> None:
 
 
 async def test_delete_memory_blob_and_cross_org_isolation(_fake_embedder: None) -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         ha = await _signup(c)
         hb = await _signup(c)
@@ -328,7 +329,7 @@ async def test_delete_memory_blob_and_cross_org_isolation(_fake_embedder: None) 
 async def test_note_transcript_memory_tagged_with_note_channel(
     _fake_stt_embedder: None,
 ) -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         await _grant_and_rate(c, h)

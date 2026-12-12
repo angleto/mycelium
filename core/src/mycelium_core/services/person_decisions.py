@@ -61,9 +61,9 @@ async def decide(
     reason they give. Refused to anyone but a person acting with their own
     credential: no agent, no Telegram turn, not the system."""
     await require_role(session, org_id, actor_id, Role.member)
-    caller = await caller_svc.current(session)
-    if not caller.is_person:
-        raise ForbiddenError(MessageCode.PERSON_DECISION_PERSON_ONLY)
+    caller = await caller_svc.require_person_act(
+        session, ForbiddenError(MessageCode.PERSON_DECISION_PERSON_ONLY)
+    )
     text = reason.strip()
     if not text:
         raise _invalid("reason_missing")
@@ -147,9 +147,9 @@ async def revoke(
     and never undone; refused to anyone but a person acting with their own
     credential, as the decision itself is."""
     await require_role(session, org_id, actor_id, Role.member)
-    caller = await caller_svc.current(session)
-    if not caller.is_person:
-        raise ForbiddenError(MessageCode.PERSON_DECISION_PERSON_ONLY)
+    await caller_svc.require_person_act(
+        session, ForbiddenError(MessageCode.PERSON_DECISION_PERSON_ONLY)
+    )
     row = (
         await session.execute(
             select(PersonDecision)

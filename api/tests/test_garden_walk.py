@@ -15,7 +15,8 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 
@@ -60,7 +61,7 @@ async def test_focused_walk_ranks_hub_neighbours() -> None:
     """A 5-leaf star: focused walk seeded on the hub returns each
     leaf with non-zero mass, ranked by step index. The hub itself
     is excluded from the output (the caller already has it)."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         hub = await _note(c, h, "hub")
@@ -87,7 +88,7 @@ async def test_focused_walk_ranks_hub_neighbours() -> None:
 async def test_free_wander_walk_is_reproducible() -> None:
     """``seed_rng`` pins the RNG: two calls with the same seed return
     the same trajectory (modulo trailing termination ties)."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         a = await _note(c, h, "a")
@@ -113,7 +114,7 @@ async def test_free_wander_walk_is_reproducible() -> None:
 async def test_walk_across_tenants_is_isolated() -> None:
     """A note id from another workspace must not be walkable from
     ours. The seed has nothing to walk to, so the response is empty."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h1 = await _signup(c, ws="W1")
         h2 = await _signup(c, ws="W2")

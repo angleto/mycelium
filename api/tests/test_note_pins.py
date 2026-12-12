@@ -14,9 +14,9 @@ import uuid
 from typing import Any
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 from sqlalchemy import func, select
-from tests_helpers import stdio_agent
+from tests_helpers import StepUpTransport, stdio_agent
 
 from mycelium_api.main import app
 
@@ -52,7 +52,7 @@ async def _pinned(c: AsyncClient, h: dict[str, str]) -> list[str]:
 
 
 async def test_pin_lists_newest_first_and_unpin_removes() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c)
         a = await _note(c, h, "first pinned")
         b = await _note(c, h, "second pinned")
@@ -75,7 +75,7 @@ async def test_pin_lists_newest_first_and_unpin_removes() -> None:
 async def test_the_pin_order_decides_what_fits_in_the_page() -> None:
     """With more pins than ``limit``, the page is the most recently pinned,
     not the most recently created, and it says it was cut."""
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c)
         old = await _note(c, h, "old note, pinned last")
         new = await _note(c, h, "new note, pinned first")
@@ -89,7 +89,7 @@ async def test_the_pin_order_decides_what_fits_in_the_page() -> None:
 
 
 async def test_both_directions_are_idempotent_and_repinning_keeps_the_order() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c)
         a = await _note(c, h, "a")
         b = await _note(c, h, "b")
@@ -109,7 +109,7 @@ async def test_both_directions_are_idempotent_and_repinning_keeps_the_order() ->
 
 
 async def test_an_archived_note_stays_pinned() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c)
         n = await _note(c, h, "archived but at hand")
         await c.post("/notes/pin", headers=h, json={"note_id": n["id"]})
@@ -135,7 +135,7 @@ async def test_pinning_changes_nothing_on_the_note_and_is_not_a_touch() -> None:
     from mycelium_core.models.note import Note
     from mycelium_core.services import note_touch
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c)
         me = (await c.get("/auth/me", headers=h)).json()
         org = h["X-Workspace-Id"]
@@ -181,7 +181,7 @@ async def test_pinning_changes_nothing_on_the_note_and_is_not_a_touch() -> None:
 
 
 async def test_a_note_in_the_bin_cannot_be_pinned_and_drops_out_of_the_list() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c)
         n = await _note(c, h, "binned")
         await c.post("/notes/pin", headers=h, json={"note_id": n["id"]})
@@ -205,7 +205,7 @@ async def test_pins_are_personal() -> None:
     from mycelium_core.models.membership import Membership, Role
     from mycelium_core.services.auth import login, signup
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         owner_email = f"{uuid.uuid4().hex[:10]}@example.test"
         member_email = f"{uuid.uuid4().hex[:10]}@example.test"
         async with admin_session() as s:
@@ -233,7 +233,7 @@ async def test_pins_are_personal() -> None:
 
 
 async def test_a_note_of_another_workspace_cannot_be_pinned_or_seen() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c, "MINE")
         other = await _owner(c, "OTHER")
         foreign = await _note(c, other, "not yours")
@@ -252,7 +252,7 @@ async def test_a_cursor_is_refused_on_the_pinned_list() -> None:
     creation order has nothing to continue, so it is an error, not ignored.
     The cursor is a real one the list issued, so the refusal can only come
     from the pinned list and not from a cursor that fails to decode."""
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c)
         a = await _note(c, h, "a")
         await _note(c, h, "b")
@@ -272,7 +272,7 @@ async def test_every_pin_is_read_before_the_page_is_cut() -> None:
     """Three pins, a page of one, and the note pinned last is the OLDEST: it
     can come first only if every pinned row was read and ordered by pin,
     not just the newest-created ``limit + 1``."""
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c)
         oldest = await _note(c, h, "oldest, pinned last")
         middle = await _note(c, h, "middle")
@@ -302,7 +302,7 @@ async def test_a_proposal_cannot_be_pinned_and_leaves_the_pinned_list() -> None:
     """A note still awaiting review is not openable through the normal read
     path, so it is neither pinnable nor listed among the pins, even when the
     list is asked to include the bin."""
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c)
         me = (await c.get("/auth/me", headers=h)).json()
         proposed = await _note(c, h, "a proposal")
@@ -326,7 +326,7 @@ async def test_a_new_pin_past_the_cap_is_refused(monkeypatch: pytest.MonkeyPatch
     from mycelium_core.services import note_pins
 
     monkeypatch.setattr(note_pins, "MAX_PINS", 2)
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c)
         notes = [await _note(c, h, x) for x in ("a", "b", "c")]
         a, b, extra = notes
@@ -352,7 +352,7 @@ async def test_recent_by_work_counts_a_part_edit_and_not_a_system_write() -> Non
     from mycelium_core.db import tenant_session
     from mycelium_core.services import note_parts
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c)
         me = (await c.get("/auth/me", headers=h)).json()
         older = await _note(c, h, "older, then worked on")
@@ -412,7 +412,7 @@ async def test_the_mcp_tools_are_the_same_operation() -> None:
     token, org = r.token, str(r.org_id)
     await stdio_agent(token, org)
     assert token is not None
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = {"Authorization": f"Bearer {token}", "X-Workspace-Id": org}
         n = await _note(c, h, "pinned over MCP")
 
@@ -446,7 +446,7 @@ async def test_concurrent_new_pins_cannot_pass_the_cap_together(
 
     monkeypatch.setattr(note_pins, "MAX_PINS", 1)
     presses = 6
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c)
         notes = [await _note(c, h, f"n{i}") for i in range(presses)]
         arrived = 0
@@ -488,7 +488,7 @@ async def test_a_pin_on_a_note_in_the_bin_still_counts(monkeypatch: pytest.Monke
     from mycelium_core.services import note_pins
 
     monkeypatch.setattr(note_pins, "MAX_PINS", 2)
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c)
         a, b, extra = [await _note(c, h, x) for x in ("a", "b", "c")]
         for n in (a, b):
@@ -511,7 +511,7 @@ async def test_the_cap_counts_one_workspace(monkeypatch: pytest.MonkeyPatch) -> 
     from mycelium_core.services.auth import login, signup
 
     monkeypatch.setattr(note_pins, "MAX_PINS", 1)
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         email = f"{uuid.uuid4().hex[:10]}@example.test"
         other_email = f"{uuid.uuid4().hex[:10]}@example.test"
         async with admin_session() as s:
@@ -555,7 +555,7 @@ async def test_a_note_sent_back_to_review_loses_its_pins() -> None:
     from mycelium_core.services import note_pins
     from mycelium_core.services import notes as nt
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c)
         me = str((await c.get("/auth/me", headers=h)).json()["user_id"])
     org, user = uuid.UUID(h["X-Workspace-Id"]), uuid.UUID(me)
@@ -610,7 +610,7 @@ async def test_every_reader_of_the_clock_gives_the_same_order(
     from mycelium_core.services import note_touch
     from mycelium_core.services import notes as notes_svc
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c)
         me = str((await c.get("/auth/me", headers=h)).json()["user_id"])
         org = h["X-Workspace-Id"]
@@ -712,7 +712,7 @@ async def test_the_touch_walk_misses_no_touch_that_shares_an_instant() -> None:
     from mycelium_core.models.activity_log import ActivityLog
     from mycelium_core.services import note_touch
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         h = await _owner(c)
         me = str((await c.get("/auth/me", headers=h)).json()["user_id"])
         org = h["X-Workspace-Id"]

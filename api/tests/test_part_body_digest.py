@@ -23,8 +23,8 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import ASGITransport, AsyncClient
-from tests_helpers import stdio_agent
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport, stdio_agent
 
 from mycelium_api.main import app
 from mycelium_core.db import admin_session
@@ -92,7 +92,7 @@ async def test_the_full_projection_carries_the_same_digest() -> None:
 
 
 async def test_the_rest_projection_carries_it_too() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, nid = await _rest(c)
         await c.post(f"/notes/{nid}/parts", headers=h, json={"body": _BODY})
@@ -106,7 +106,7 @@ async def test_the_digest_moves_when_the_body_does() -> None:
     note = await mcp_create_note(token=token, org_id=org, kind="text", text=_BODY)
     before = (await mcp_list_note_parts(token=token, org_id=org, note_id=note["id"]))[0]
 
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         # Same workspace, over REST, so the two surfaces are shown to
         # agree about one row rather than each about its own.

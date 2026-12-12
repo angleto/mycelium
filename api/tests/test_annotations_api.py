@@ -21,7 +21,8 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 
@@ -43,7 +44,7 @@ async def _note_with_part(c: AsyncClient, h: dict[str, str], body: str) -> tuple
 
 
 async def test_task_comment_is_annotation_and_legacy_endpoint_works() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         tid = (await c.post("/tasks", headers=h, json={"title": "Ship it"})).json()["id"]
@@ -81,7 +82,7 @@ async def test_task_comment_is_annotation_and_legacy_endpoint_works() -> None:
 
 
 async def test_note_part_anchored_comment_and_reply() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         _nid, pid = await _note_with_part(c, h, "The quick brown fox jumps.")
@@ -119,7 +120,7 @@ async def test_note_part_anchored_comment_and_reply() -> None:
 
 
 async def test_suggestion_accept_splices_body() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         nid, pid = await _note_with_part(c, h, "The quick brown fox jumps.")
@@ -155,7 +156,7 @@ async def test_suggestion_accept_splices_body() -> None:
 
 
 async def test_suggestion_goes_stale_when_target_gone() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         nid, pid = await _note_with_part(c, h, "Alpha beta gamma.")
@@ -211,7 +212,7 @@ async def test_accept_splices_markdown_source() -> None:
     stale the moment the span touched any markup. Quoting the source is now
     the contract, and the SPA captures in the same domain because its
     document IS the source."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
 
@@ -263,7 +264,7 @@ async def test_accept_refuses_a_structural_change() -> None:
     cells as the header has -- so the author's last cell silently disappears.
     markdown-it emits the same token stream either way, which is why the gate
     compares the rows' SOURCE cell counts too."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         table = "| a | b |\n| --- | --- |\n| 1 | 2 |\n"
@@ -283,7 +284,7 @@ async def test_accept_refuses_a_structural_change() -> None:
 
 
 async def test_lifecycle_resolve_reopen_edit_delete() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         tid = (await c.post("/tasks", headers=h, json={"title": "T"})).json()["id"]
@@ -350,7 +351,7 @@ async def test_replace_in_annotation_body_over_rest() -> None:
     """Anchored find/replace on a comment body: the twin of the note-part
     replace, which the annotation family did not have at any scope. The
     no-op contract matches too (no version bump, stale cursor ignored)."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         tid = (await c.post("/tasks", headers=h, json={"title": "T"})).json()["id"]
@@ -390,7 +391,7 @@ async def test_replace_in_annotation_body_over_rest() -> None:
 
 
 async def test_accept_rejects_a_plain_comment() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         tid = (await c.post("/tasks", headers=h, json={"title": "T"})).json()["id"]
@@ -408,7 +409,7 @@ async def test_accept_rejects_a_plain_comment() -> None:
 
 
 async def test_cross_org_isolation() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h1 = await _signup(c)
         h2 = await _signup(c)
@@ -426,7 +427,7 @@ async def test_ui_state_persists_collapse_per_card() -> None:
     """The SPA card collapse (migration 0084): no row = expanded; the
     per-card PUT persists the caller's state across fresh reads (list and
     single GET) and the upsert toggles back."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         tid = (await c.post("/tasks", headers=h, json={"title": "collapse me"})).json()["id"]
@@ -462,7 +463,7 @@ async def test_ui_state_bulk_collapse_all_and_empty_doc() -> None:
     segment is not captured as an annotation id). Replies keep their own
     state — folding a thread is the root's job — and an annotation-less
     document is a 200 [] no-op."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         _nid, pid = await _note_with_part(c, h, "Body under discussion.")
@@ -522,7 +523,7 @@ async def test_ui_state_is_per_user_and_org_scoped() -> None:
     """Collapse state is the caller's own: a teammate in the same workspace
     still sees the card expanded; a stranger from another org gets a clean
     404 on the card id (RLS)."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         owner_email = _email()
         owner = (
@@ -575,7 +576,7 @@ async def test_the_anchor_domain_is_declared_by_whoever_captured_it() -> None:
     read in the other's domain, which does not merely fail to locate: it can
     match the WRONG passage.
     """
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         body = "The **quick** brown fox."

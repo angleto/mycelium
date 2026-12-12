@@ -17,7 +17,7 @@ from typing import Any
 
 import httpx
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 from test_verification_record_surfaces import (  # type: ignore[import-not-found]
     _Bridge,
     _call,
@@ -28,7 +28,7 @@ from test_verification_record_surfaces import (  # type: ignore[import-not-found
     _task,
     _to,
 )
-from tests_helpers import as_agent
+from tests_helpers import StepUpTransport, as_agent
 from typer.testing import CliRunner
 
 from mycelium_api.main import app
@@ -48,7 +48,7 @@ async def _default_workflow(c: AsyncClient, owner: dict[str, str]) -> dict[str, 
 
 
 async def test_rest_escalates_and_a_person_resolves() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         owner = await _owner(c)
         states = await _station_workflow(c, owner)
         cli = await _cli_token(c, owner)
@@ -116,7 +116,7 @@ async def test_mcp_escalates_and_does_not_resolve() -> None:
         )
     assert su.token is not None
     org = str(su.org_id)
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         owner = {
             "Authorization": f"Bearer {su.token}",
             "X-Workspace-Id": org,
@@ -164,7 +164,7 @@ def _runner() -> Iterator[CliRunner]:
 async def test_the_cli_escalates_and_shows_why(
     monkeypatch: pytest.MonkeyPatch, _runner: CliRunner
 ) -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         owner = await _owner(c)
         states = await _station_workflow(c, owner)
         cli = await _cli_token(c, owner)

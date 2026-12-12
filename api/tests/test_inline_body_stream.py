@@ -18,8 +18,8 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import ASGITransport, AsyncClient
-from tests_helpers import seed_ai_assistant_identity
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport, seed_ai_assistant_identity
 
 from mycelium_api.main import app
 from mycelium_core.config import get_settings
@@ -48,7 +48,7 @@ async def _note_with_part(c: AsyncClient, h: dict[str, str], body: str) -> tuple
 # note parts
 # --------------------------------------------------------------------------
 async def test_note_part_create_stream() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         nid = (await c.post("/notes", headers=h, json={"kind": "text", "text": "seed"})).json()[
@@ -71,7 +71,7 @@ async def test_note_part_create_stream() -> None:
 
 
 async def test_note_part_body_replace_stream_and_stale() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         nid, pid, v = await _note_with_part(c, h, "original body")
@@ -97,7 +97,7 @@ async def test_note_part_body_replace_stream_and_stale() -> None:
 
 
 async def test_note_part_stream_oversize_rejected() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         nid = (await c.post("/notes", headers=h, json={"kind": "text", "text": "x"})).json()["id"]
@@ -108,7 +108,7 @@ async def test_note_part_stream_oversize_rejected() -> None:
 
 
 async def test_note_part_stream_invalid_utf8_rejected() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         nid = (await c.post("/notes", headers=h, json={"kind": "text", "text": "x"})).json()["id"]
@@ -122,7 +122,7 @@ async def test_note_part_stream_invalid_utf8_rejected() -> None:
 # annotations
 # --------------------------------------------------------------------------
 async def test_comment_stream_on_note_part() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         _nid, pid, _v = await _note_with_part(c, h, "The quick brown fox jumps.")
@@ -143,7 +143,7 @@ async def test_comment_stream_on_note_part() -> None:
 
 
 async def test_comment_stream_empty_body_rejected() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         _nid, pid, _v = await _note_with_part(c, h, "body")
@@ -158,7 +158,7 @@ async def test_comment_stream_empty_body_rejected() -> None:
 
 
 async def test_suggestion_stream_proposes_streamed_replacement() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         _nid, pid, _v = await _note_with_part(c, h, "The quick brown fox jumps.")
@@ -184,7 +184,7 @@ async def test_suggestion_stream_proposes_streamed_replacement() -> None:
 
 
 async def test_edit_annotation_body_stream() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         _nid, pid, _v = await _note_with_part(c, h, "body")
@@ -213,7 +213,7 @@ async def test_comment_stream_attributes_ai_assistant_identity() -> None:
     """An agent token streams the comment with its AI-assistant identity
     badge (same attribution as the MCP ``add_annotation`` tool); a human
     session bearer is attributed to a different identity."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         su = (
             await c.post("/auth/signup", json={"email": _email(), "password": "pw-strong-123"})

@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 
@@ -31,7 +32,7 @@ async def _version(c: AsyncClient, h: dict[str, str], iid: str, view: str | None
 
 
 async def test_invoice_trash_restore_archive_flow() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = (
             await c.post(
@@ -137,7 +138,7 @@ async def test_invoice_trash_restore_archive_flow() -> None:
 
 
 async def test_transmitted_invoice_can_be_trashed_but_not_purged() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         a = (
             await c.post(

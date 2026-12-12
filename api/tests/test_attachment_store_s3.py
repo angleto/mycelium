@@ -17,8 +17,9 @@ from collections.abc import Iterator
 
 import pytest
 from _fake_attachment_store import FakeAttachmentStore
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 from sqlalchemy import text
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 from mycelium_core.attachment_store import set_attachment_store_override
@@ -71,7 +72,7 @@ async def test_s3_backend_upload_download_byte_identical(
     _s3_backend: FakeAttachmentStore,
 ) -> None:
     png = _png_bytes()
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, ws, uid = await _signup(c)
         task = (await c.post("/tasks", headers=h, json={"title": "T s3"})).json()
@@ -127,7 +128,7 @@ async def test_s3_backend_delete_removes_object_and_row(
     _s3_backend: FakeAttachmentStore,
 ) -> None:
     body = b"plain s3 body\n"
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, _ws, _uid = await _signup(c)
         task = (await c.post("/tasks", headers=h, json={"title": "T"})).json()
@@ -163,7 +164,7 @@ async def test_stream_upload_through_backend_byte_identical(
     the binary never leaks back over the wire. S3 is never exposed: the
     bytes go store-side only, via the backend."""
     body = b"streamed-MRI-bytes\n" * 5000  # ~90 KiB, several chunks
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, ws, uid = await _signup(c)
         tid = (await c.post("/tasks", headers=h, json={"title": "T stream"})).json()["id"]
@@ -210,7 +211,7 @@ async def test_stream_upload_rejected_on_pg_backend() -> None:
     ``_s3_backend`` override) the endpoint refuses with
     ATTACHMENT_STREAM_UNSUPPORTED -- the pg marker keeps bytes in the row
     and has no chunked path -- and nothing is created."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, _ws, _uid = await _signup(c)
         tid = (await c.post("/tasks", headers=h, json={"title": "T pg"})).json()["id"]
@@ -235,7 +236,7 @@ async def test_stream_upload_too_large_aborts(
     (ATTACHMENT_TOO_LARGE) and nothing is committed -- no row, no object
     (the multipart upload is aborted, the in-row path never reached)."""
     monkeypatch.setattr(get_settings(), "attachment_stream_max_bytes", 16, raising=True)
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h, _ws, _uid = await _signup(c)
         tid = (await c.post("/tasks", headers=h, json={"title": "T big"})).json()["id"]

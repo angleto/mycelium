@@ -18,8 +18,8 @@ from typing import Any
 
 import httpx
 import pytest
-from httpx import ASGITransport, AsyncClient
-from tests_helpers import as_agent
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport, as_agent
 from typer.testing import CliRunner
 
 from mycelium_api.main import app
@@ -128,7 +128,7 @@ SHA = "abcdef0123456789abcdef0123456789abcdef01"
 
 
 async def test_rest_writes_and_reads_the_record() -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         owner = await _owner(c)
         states = await _station_workflow(c, owner)
         cli = await _cli_token(c, owner)
@@ -206,7 +206,7 @@ async def test_mcp_writes_and_reads_the_record() -> None:
         )
     assert su.token is not None
     org = str(su.org_id)
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         owner = {
             "Authorization": f"Bearer {su.token}",
             "X-Workspace-Id": org,
@@ -261,7 +261,7 @@ def _runner() -> Iterator[CliRunner]:
 async def test_the_cli_writes_and_reads_the_record(
     monkeypatch: pytest.MonkeyPatch, _runner: CliRunner
 ) -> None:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         owner = await _owner(c)
         states = await _station_workflow(c, owner)
         cli = await _cli_token(c, owner)
@@ -330,7 +330,7 @@ async def test_the_cli_writes_and_reads_the_record(
 
 
 async def _checks(owner: dict[str, str], tid: str) -> list[dict[str, Any]]:
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         got = (await c.get("/tasks/checks", headers=owner, params={"task_id": tid})).json()
     assert isinstance(got, list)
     return got

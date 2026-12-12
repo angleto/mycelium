@@ -12,7 +12,16 @@ from __future__ import annotations
 import datetime
 import uuid
 
-from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, LargeBinary, String
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Integer,
+    LargeBinary,
+    String,
+    Text,
+)
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -78,6 +87,54 @@ class PasskeyChallenge(UUIDPKMixin, TimestampMixin, Base):
     confirmation_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
     expires_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, index=True
+    )
+    used_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
+class StepUp(UUIDPKMixin, TimestampMixin, Base):
+    """A reserved act a person's session asked for, held until the person's
+    passkey signs for it (migration 0087, ``services.step_up``).
+
+    The act is kept as the server received it: ``method``, ``path`` with its
+    query, ``route`` (the route's name, what the approval page calls it),
+    ``workspace_id`` and ``authority`` (the request headers that decide
+    where and as what it runs), ``content_type`` and the ``body``, kept
+    whole up to a limit and otherwise only measured (``body_size``,
+    ``body_sha256``). ``act_digest`` is the digest of all of it, and what
+    the passkey signs is that digest bound to ``nonce``, the row and the
+    person. ``approved_at`` is set by the signature, ``used_at`` by the one
+    request that matched the digest and ran."""
+
+    __tablename__ = "step_ups"
+    __table_args__ = (
+        CheckConstraint("used_at IS NULL OR approved_at IS NOT NULL", name="used_after_approved"),
+        CheckConstraint("octet_length(act_digest) = 32", name="digest"),
+    )
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    nonce: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    act_digest: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    method: Mapped[str] = mapped_column(String(8), nullable=False)
+    path: Mapped[str] = mapped_column(Text, nullable=False)
+    route: Mapped[str] = mapped_column(Text, nullable=False)
+    workspace_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
+    authority: Mapped[str] = mapped_column(Text, nullable=False)
+    content_type: Mapped[str] = mapped_column(Text, nullable=False)
+    body: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    body_size: Mapped[int] = mapped_column(Integer, nullable=False)
+    body_sha256: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    expires_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, index=True
+    )
+    approved_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
     )
     used_at: Mapped[datetime.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True

@@ -14,7 +14,8 @@ from collections.abc import Iterator
 
 import pytest
 from _fake_embedder import FakeEmbedder
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 from mycelium_core.embedder import set_embedder_override
@@ -70,7 +71,7 @@ async def _grant_and_rate(c: AsyncClient, h: dict[str, str]) -> None:
 async def test_create_task_makes_it_searchable(_fake_embedder: None) -> None:
     """A fresh task is indexed at commit time: /search finds it by a
     title token immediately, no async backfill needed."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         await _grant_and_rate(c, h)
@@ -99,7 +100,7 @@ async def test_checklist_text_is_indexed(_fake_embedder: None) -> None:
     """A checklist item word makes the parent task findable even when
     the title doesn't contain it: the resync renders ``title +
     description + checklist`` as one blob."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         await _grant_and_rate(c, h)
@@ -132,7 +133,7 @@ async def test_checklist_text_is_indexed(_fake_embedder: None) -> None:
 async def test_delete_task_drops_the_blob(_fake_embedder: None) -> None:
     """Deleting the task removes its pointer and the underlying blob;
     a subsequent search no longer returns it."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         await _grant_and_rate(c, h)
@@ -200,7 +201,7 @@ async def test_delete_task_drops_the_blob(_fake_embedder: None) -> None:
 
 async def test_archived_task_hidden_by_default(_fake_embedder: None) -> None:
     """An archived task is filtered out unless include_archived=true."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         await _grant_and_rate(c, h)
@@ -245,7 +246,7 @@ async def test_note_is_searchable_as_kind_note(_fake_embedder: None) -> None:
     and surfaces in /search as a titled ``kind='note'`` hit that carries
     ``note_id`` + ``part_id`` (resolved via ``note_part_index_pointer``),
     not as an opaque ``kind='blob'`` row."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         await _grant_and_rate(c, h)
@@ -284,7 +285,7 @@ async def test_note_blob_is_deduped_from_blob_kind(_fake_embedder: None) -> None
     emitted once as the titled ``kind='note'`` row, not also as the
     opaque ``kind='blob'`` row (the catch-all blob branch spans the note
     channel, so without dedup the same blob would appear twice)."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         await _grant_and_rate(c, h)
@@ -317,7 +318,7 @@ async def test_soft_deleted_note_hidden_unless_include_deleted(_fake_embedder: N
     """A soft-deleted note is filtered out of ``kind='note'`` hits by
     default (the part blob lingers but the note row is hidden), and
     re-appears with include_deleted=true -- mirroring the task branch."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         await _grant_and_rate(c, h)
@@ -365,7 +366,7 @@ async def test_grader_floor_abstains_through_unified_search(_fake_embedder: None
     answer" over "weak answer"), and a tiny positive floor lets the genuine
     hit back -- proving the floor is a real threshold applied on the unified
     surface that the SPA and the MCP agents share."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         await _grant_and_rate(c, h)
@@ -426,7 +427,7 @@ async def test_searching_an_id_returns_the_entity_it_names(_fake_embedder: None)
 
     Neither half is reachable through similarity: a task does not contain
     its own id, and a hex token has no neighbours worth having."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         await _grant_and_rate(c, h)
@@ -482,7 +483,7 @@ async def test_an_id_that_matches_nothing_returns_nothing(_fake_embedder: None) 
 
     ``5d44d8e5`` in the field was a REVISION id: never an entity, never
     written in prose. It came back with five results anyway."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         await _grant_and_rate(c, h)
@@ -534,7 +535,7 @@ async def test_the_branch_with_the_real_match_leads_even_when_the_other_pads(
 
     What must still hold, and is asserted below: the branch that really
     matched is found, and it LEADS."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         await _grant_and_rate(c, h)
@@ -573,7 +574,7 @@ async def test_two_parts_of_one_note_take_one_slot(_fake_embedder: None) -> None
     were two sources, so both survived and both took a slot. On the frozen
     gold set that happened on 4 of 20 questions, i.e. 40% of a five-slot
     window spent on one document."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         await _grant_and_rate(c, h)
@@ -627,7 +628,7 @@ async def test_a_note_with_many_parts_does_not_starve_the_page(_fake_embedder: N
     headroom is what pays for the repeats. This pins the case that matters:
     a five-part note and a one-part note both matching, at limit=2, and BOTH
     are on the page."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         await _grant_and_rate(c, h)

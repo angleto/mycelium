@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 
@@ -51,7 +52,7 @@ async def test_get_note_returns_empty_parts_for_fresh_note() -> None:
     pre-existing transcripts; new writes flow through Phase 2 of the
     chunker, which is 2b). GET /notes/{id} must surface an empty
     list, not 404 or undefined."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         note_id = await _make_note(c, h, "fresh")
@@ -63,7 +64,7 @@ async def test_create_list_update_delete_round_trip() -> None:
     """The canonical CRUD lifecycle: append two parts, list them in
     order, patch one body, delete the other. The ords stay stable
     across the lifecycle (no compaction on delete)."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         note_id = await _make_note(c, h, "n")
@@ -116,7 +117,7 @@ async def test_resending_the_same_body_is_not_an_edit() -> None:
     look, from here, exactly like a human edit. The client no longer
     sends such a write; the server no longer records one either, so the
     revision timeline stays a record of real edits."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         note_id = await _make_note(c, h, "idempotent")
@@ -170,7 +171,7 @@ async def test_a_stale_version_conflicts_even_when_the_body_is_identical() -> No
     Paired with ``test_resending_the_same_body_is_not_an_edit`` above,
     which holds the other half: a CURRENT version still collapses to the
     no-op. One rule must not have eaten the other."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         note_id = await _make_note(c, h, "stale")
@@ -211,7 +212,7 @@ async def test_create_at_specific_ord_shifts_existing_parts() -> None:
     """Inserting at ord=0 pushes every existing part forward by one
     via a single UPDATE; the deferred unique constraint tolerates
     the transient collision until COMMIT."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         note_id = await _make_note(c, h, "n")
@@ -230,7 +231,7 @@ async def test_reorder_full_set_required_partial_set_refused() -> None:
     """``PUT /parts/order`` must receive the full set of part ids.
     A missing id (or an extra one) is a domain error -- otherwise a
     bug in the SPA could silently drop a row on reorder."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         note_id = await _make_note(c, h, "n")
@@ -261,7 +262,7 @@ async def test_ui_state_persists_collapse_per_user() -> None:
     """No row in note_part_ui_state ≡ collapsed=false. PUTting
     ``collapsed=true`` materialises the row and a subsequent GET
     /notes/{id} surfaces the state on the part."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         note_id = await _make_note(c, h, "n")
@@ -288,7 +289,7 @@ async def test_ui_state_bulk_collapses_and_expands_all_parts() -> None:
     carries the full parts list with the new state, and a fresh
     GET /notes/{id} confirms it persisted per-user. Reuses the literal
     ``ui-state`` segment that must not be mistaken for a part id."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         note_id = await _make_note(c, h, "n")
@@ -318,7 +319,7 @@ async def test_ui_state_bulk_on_note_without_parts_is_noop() -> None:
     """Collapse-all on a parts-less note returns an empty list rather
     than erroring — the SPA shows the toggle only past one part, but
     the endpoint must not 404/500 if called on an empty note."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         note_id = await _make_note(c, h, "n")
@@ -331,7 +332,7 @@ async def test_patch_optimistic_version_conflict() -> None:
     """A stale ``expected_version`` raises stale_version; without
     optimistic concurrency the SPA autosave could silently overwrite
     a concurrent edit (the same contract as update_note)."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         note_id = await _make_note(c, h, "n")
@@ -349,7 +350,7 @@ async def test_merge_notes_appends_source_parts_and_soft_deletes_source() -> Non
     """task 71c9d670 Phase 2b: POST /notes/merge folds source parts
     into the target (with merged_from_note_id stamped), soft-deletes
     the source, and records a `supersedes` link target -> source."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         src = await _make_note(c, h, "src")
@@ -387,7 +388,7 @@ async def test_merge_self_or_deleted_target_refused() -> None:
     """Self-merge and a soft-deleted target both raise domain errors;
     the source's idempotent skip (already deleted) returns 200 without
     re-running so a retry is safe."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         n = await _make_note(c, h, "n")
@@ -403,7 +404,7 @@ async def test_merge_idempotent_on_already_merged_source() -> None:
     """A second POST /notes/merge with the same source is a no-op
     (the source is already soft-deleted; the service returns the
     target unchanged)."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         src = await _make_note(c, h, "src")
@@ -429,7 +430,7 @@ async def test_trash_list_restore_round_trip_over_rest() -> None:
     """The restorable delete at the integration boundary: POST .../trash
     removes the part, GET /parts:trashed surfaces it, POST .../restore
     puts the SAME id back at its old ord."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         note_id = await _make_note(c, h, "n")
@@ -459,7 +460,7 @@ async def test_trash_list_restore_round_trip_over_rest() -> None:
 async def test_trash_expected_version_guard_over_rest() -> None:
     """The optional concurrency guard is a query param; a stale value
     409s and leaves the part in place."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         note_id = await _make_note(c, h, "n")
@@ -481,7 +482,7 @@ async def test_trash_expected_version_guard_over_rest() -> None:
 
 async def test_purge_is_not_restorable_over_rest() -> None:
     """DELETE stays the irreversible verb: after it, restore 404s."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         note_id = await _make_note(c, h, "n")
@@ -501,7 +502,7 @@ async def test_flat_body_write_on_a_multipart_note() -> None:
     so an agent reading ``transcript`` and PATCHing it back DUPLICATED every
     part after the first. Collapsing instead would have been worse: deleting
     the surviving parts cascades ``annotation.note_part_id``."""
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         note_id = await _make_note(c, h, "flat body")

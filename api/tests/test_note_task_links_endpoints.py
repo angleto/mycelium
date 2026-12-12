@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import uuid
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 
@@ -53,7 +54,7 @@ async def _make_task(c: AsyncClient, h: dict[str, str], title: str) -> str:
 
 
 async def test_note_side_link_unlink_subject_artifact() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         note_id = await _make_note(c, h, "anchor")
@@ -110,7 +111,7 @@ async def test_note_side_link_unlink_subject_artifact() -> None:
 
 
 async def test_task_side_link_unlink_mirrors_note_side() -> None:
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         note_id = await _make_note(c, h, "n")
@@ -149,7 +150,7 @@ async def test_promoted_from_unlink_is_refused() -> None:
     the ``promoted_from`` link would orphan that timestamp. The service
     raises DomainError -> the router surfaces a 4xx, not a silent 204."""
 
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         note_id = await _make_note(c, h, "to-promote")
@@ -186,7 +187,7 @@ async def test_linked_task_count_includes_all_four_kinds() -> None:
     which omits subject/artifact links -- a note whose only link was
     ``subject`` showed no chip even though the drawer listed it.
     """
-    transport = ASGITransport(app=app)
+    transport = StepUpTransport(app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
 

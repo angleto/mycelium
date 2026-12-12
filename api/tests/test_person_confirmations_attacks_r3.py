@@ -27,6 +27,7 @@ from tests_helpers import (
     register_passkey,
     stdio_agent,
     stdio_params,
+    stepped_up,
 )
 
 from mycelium_api.main import app
@@ -220,7 +221,8 @@ async def test_a_registration_challenge_does_not_confirm() -> None:
         p = await _signup(c)
         key = await register_passkey(c, p.h(), _PASSWORD)
         _t, cid, digest = await p.propose()
-        r = await c.post("/passkeys/begin", headers=p.h(), json={"password": _PASSWORD})
+        # A second registration is approved with the passkey held (round 4).
+        r = await stepped_up(c, p.h(), key, "POST", "/passkeys/begin", json={"password": _PASSWORD})
         begun = r.json()
         options = {"rpId": begun["options"]["rp"]["id"], "challenge": begun["options"]["challenge"]}
         r = await p.confirm(cid, digest, begun["challenge_id"], key.get(options))
@@ -432,7 +434,10 @@ def test_0086_steps_down_and_up_with_passkeys_and_challenges(own_migrated_databa
     finally:
         engine.dispose()
     assert gone
-    assert rev == "0086"
+    # Back at the head, whatever migrations came after 0086.
+    from alembic.script import ScriptDirectory
+
+    assert rev == ScriptDirectory.from_config(cfg).get_current_head()
     assert rows == 0
     assert grant
     assert check == 1

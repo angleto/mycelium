@@ -11,8 +11,9 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 from sqlalchemy import select, text
+from tests_helpers import StepUpTransport
 
 from mycelium_api.main import app
 from mycelium_cli.http import WORKER_HEADER
@@ -146,7 +147,7 @@ async def test_a_close_that_names_its_worker_only_in_the_header_is_accepted() ->
     workers of one credential, the author hands in, the other closes, and
     no call carries ``worker_id`` in its body. Every model move on record
     names the worker of its call."""
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         owner, user = await _owner(c)
         org = owner["X-Workspace-Id"]
         agent = await _agent(c, owner)
@@ -211,7 +212,7 @@ async def test_a_change_of_project_records_its_move_under_the_worker_of_the_call
 
     Observed on b44ec976: the realign move's worker_id is NULL while the
     task's revisions of the same call name the extension's worker."""
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         owner, user = await _owner(c)
         org = owner["X-Workspace-Id"]
         project, _states = await _station_project(org, user)
@@ -258,7 +259,7 @@ async def test_an_old_extension_is_told_to_update_on_every_edit_it_makes() -> No
     2.4.0); POST /tasks/{id}/attachments answers 200 with no worker (ADR-0115,
     "the refusal guards the rows of tasks and comments"), unreachable from
     the old panel since its capture fails first."""
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         owner, _user = await _owner(c)
         old_panel = await _extension(c, owner)
         task = (await c.post("/tasks", headers=owner, json={"title": "t"})).json()
@@ -289,7 +290,7 @@ async def test_the_new_extension_names_its_worker_on_each_write() -> None:
     its worker in the header is accepted and stamped with that worker:
     capture, PATCH, append, attachment. (The panel's /state is held by
     task 0ce74183, 409 task.lease.required, opened apart.)"""
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         owner, _user = await _owner(c)
         org = owner["X-Workspace-Id"]
         credential = await _extension(c, owner)
@@ -332,7 +333,7 @@ async def test_a_person_on_the_web_still_writes_with_no_worker() -> None:
     """Regression from the fixes: the person's session writes with no
     worker on every door, including a move (set_state now asks
     ``call_worker``) and a comment, and none of it is stamped."""
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=StepUpTransport(app), base_url="http://t") as c:
         owner, _user = await _owner(c)
         org = owner["X-Workspace-Id"]
         task = (await c.post("/tasks", headers=owner, json={"title": "mine"})).json()
