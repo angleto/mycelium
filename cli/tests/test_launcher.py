@@ -229,6 +229,26 @@ def test_no_prompt_when_the_successor_was_not_accepted(
     assert _prompt_records(world) == []
 
 
+def test_another_orders_succession_is_not_prompted(
+    term: Terminal, world: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An outcome naming another session (a stale file from an earlier order)
+    is not this order's: no prompt, and the order keeps waiting until its own
+    outcome arrives.
+
+    Mutation: ``_await_successor`` takes any outcome (the ``previous`` check
+    replaced with ``True``); observed failing on 2026-12-12."""
+    _cleared(term, world)
+    monkeypatch.setenv(launcher.ENV, term.launcher_dir())
+    session_hook._tell_relay("sid-earlier", "stale", "host-stale")
+    term.read(2.0)
+    assert _prompts(term) == []
+    session_hook._tell_relay("sid-1", "new", "host-new")
+    term.wait_for(launcher.SUCCESSOR_PROMPT.encode(), seconds=10)
+    term.read(0.6)
+    assert _prompts(term) == [f"line {launcher.SUCCESSOR_PROMPT}"]
+
+
 def test_the_person_quitting_passes_the_exit_status_through(term: Terminal) -> None:
     term.type(b"quit 3\r")
     assert term.proc.wait(timeout=10) == 3

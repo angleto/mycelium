@@ -330,6 +330,26 @@ def test_a_row_says_what_the_person_would_do_about_it() -> None:
     ) == ("not reporting · seen 25 min ago")
 
 
+def test_a_successor_no_prompt_reached_says_it_waits_for_one() -> None:
+    """As the web page does (docs/adr/0118 section 6): the launcher could not
+    type the prompt that starts a reset's successor, so it waits for the
+    person; it did not finish anything. Observed failing before the CLI read
+    ``successor_waiting`` ("finished, your turn · 12 min")."""
+    now = dt.datetime(2026, 11, 26, 18, 0, tzinfo=dt.UTC)
+    since = (now - dt.timedelta(minutes=12)).isoformat()
+    row = {
+        "attention": "your_turn",
+        "attention_since": since,
+        "heard_at": since,
+        "group": "needs_you",
+        "successor_waiting": True,
+    }
+    assert session_cmd.state_words(row, now) == "successor waiting for a prompt · 12 min"
+    assert session_cmd.state_words({**row, "successor_waiting": False}, now) == (
+        "finished, your turn · 12 min"
+    )
+
+
 # ---------------------------------------------------------------------------
 # The shell's worker
 # ---------------------------------------------------------------------------

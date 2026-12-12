@@ -113,6 +113,10 @@ def state_words(row: dict[str, Any], now: dt.datetime) -> str:
             else "waiting for an answer"
         )
         return what + for_
+    if row.get("successor_waiting"):
+        # A reset's successor no prompt has reached (docs/adr/0118 section 6):
+        # it finished nothing, and waits for the person to start it.
+        return "successor waiting for a prompt" + for_
     if attention == "your_turn":
         return "finished, your turn" + for_
     heard = f"{duration((now - _ts(row['heard_at'])).total_seconds())}"
