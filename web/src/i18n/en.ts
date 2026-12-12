@@ -549,7 +549,7 @@ export const en = {
     headerRole: 'With the workspace role',
     body: 'What it sends',
     noBody: 'No body.',
-    bodyHidden: 'A body of {{size}} bytes, not shown; sha256 {{sha}}',
+    bodyGone: 'The body is no longer kept: the act was done or has expired',
     expires: 'Expires {{when}}',
     approve: 'Approve with your passkey',
     withPasskey: 'Your device asks you to unlock your passkey; approving does not run the act.',

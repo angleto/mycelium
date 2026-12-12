@@ -39,18 +39,26 @@ import datetime as dt
 import hashlib
 import json
 import os
+import re
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.config import get_settings
 from mycelium_core.db import admin_session
-from mycelium_core.errors import ForbiddenError, NotFoundError, QuotaExceededError
+from mycelium_core.errors import (
+    ForbiddenError,
+    NotFoundError,
+    QuotaExceededError,
+    UnprocessableError,
+)
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.passkey import StepUp
+from mycelium_core.redact import MARK, redact
 from mycelium_core.services import passkeys
 
 #: What separates an act's digest, and what a passkey signs for an act, from
@@ -58,9 +66,32 @@ from mycelium_core.services import passkeys
 _ACT = b"mycelium.act.v1\x00"
 _SIGN = b"mycelium.step-up.v1\x00"
 
-#: A body up to this size is kept whole and shown; a larger one is shown by
-#: its size and digest only.
-BODY_SHOWN_MAX = 64 * 1024
+
+# The largest body an act is held with. The page shows the whole act, and
+# what it cannot show it does not offer to sign: a larger body is refused
+# rather than held, so no padding pushes what runs out of the person's
+# sight. The largest body a reserved act carries is a note's, capped by
+# ``note_body_max_bytes``; the envelope around it is what the 64 KiB add.
+def body_shown_max() -> int:
+    """Read when an act is held, not at import: a process that imports
+    this module without the server's settings (a generator, a script)
+    must not need them."""
+    return get_settings().note_body_max_bytes + 64 * 1024
+
+
+#: A field whose name ends in one of these words holds a credential: its
+#: value is not kept and not shown (docs/adr/0023: no secret is returned).
+#: The last word of the name, so ``tokens`` of a budget and
+#: ``token_endpoint_auth_method`` stay readable and ``client_secret`` does
+#: not.
+_SECRET_FIELD = re.compile(
+    r"(?i)(?:^|[_-])(?:secret|token|password|passwd|passphrase|api[_-]?key|"
+    r"private[_-]?key|access[_-]?key|credentials?)$"
+)
+
+#: How long a row outlives its expiry, so the page can still say what
+#: became of an act; the sweep deletes it then.
+KEPT_AFTER_EXPIRY = dt.timedelta(days=1)
 
 #: Acts a person may have waiting at once. A model looping on a refused act
 #: would otherwise write a row per attempt.
@@ -194,6 +225,7 @@ async def hold(*, person_id: uuid.UUID, act: Act) -> StepUp:
     (the refusal says where to register one)."""
     if not await passkeys.has_passkey(person_id):
         raise ForbiddenError(MessageCode.STEP_UP_PASSKEY_NONE)
+    shown = rendered(act)
     async with admin_session() as s:
         live = (
             await s.execute(
@@ -218,7 +250,7 @@ async def hold(*, person_id: uuid.UUID, act: Act) -> StepUp:
             workspace_id=act.workspace_id,
             authority=json.dumps(sorted(act.authority)),
             content_type=act.content_type,
-            body=act.body if len(act.body) <= BODY_SHOWN_MAX else None,
+            body=shown.encode(),
             body_size=len(act.body),
             body_sha256=act.body_sha256,
             expires_at=_ttl(),
@@ -245,8 +277,6 @@ def _row_digest(row: StepUp) -> bytes:
     than read: the page shows the row, and the passkey signs what the row
     holds."""
     authority = [(str(k), str(v)) for k, v in json.loads(row.authority)]
-    if row.body is not None and hashlib.sha256(row.body).digest() != row.body_sha256:
-        raise ForbiddenError(MessageCode.STEP_UP_NOT_FOUND)
     return act_digest(row.method, row.path, authority, row.content_type, row.body_sha256)
 
 
@@ -278,19 +308,57 @@ class Shown:
     options: dict[str, Any] | None
 
 
-def _body_text(row: StepUp) -> str | None:
-    if row.body is None:
-        return None
+def _hidden(value: Any) -> Any:
+    """``value`` with every credential in it taken out: a field named as
+    one loses its value, and any other string loses what has the shape of
+    one (``redact``)."""
+    if isinstance(value, dict):
+        return {
+            k: (MARK if _SECRET_FIELD.search(k) and v not in (None, "") else _hidden(v))
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_hidden(v) for v in value]
+    if isinstance(value, str):
+        return redact(value)
+    return value
+
+
+def rendered(act: Act) -> str:
+    """The act's body as the page shows it, whole, with its credentials
+    taken out; what is kept on the row. The raw body is never kept: the
+    signature covers its digest, and the client sends it again.
+
+    Refused, and so never held, when it cannot be shown whole: over
+    :func:`body_shown_max`, or not text."""
+    limit = body_shown_max()
+    if len(act.body) > limit:
+        raise UnprocessableError(MessageCode.STEP_UP_UNSHOWN, size=len(act.body), limit=limit)
     try:
-        text = row.body.decode()
+        text = act.body.decode()
     except UnicodeDecodeError:
-        return None
-    if row.content_type.startswith("application/json"):
-        try:
-            return json.dumps(json.loads(text), indent=2, ensure_ascii=False, sort_keys=True)
-        except ValueError:
-            return text
-    return text
+        raise UnprocessableError(
+            MessageCode.STEP_UP_UNSHOWN, size=len(act.body), limit=limit
+        ) from None
+    if not text:
+        return ""
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        return redact(text)
+    return json.dumps(_hidden(parsed), indent=2, ensure_ascii=False, sort_keys=True)
+
+
+def _body_text(row: StepUp) -> str | None:
+    return row.body.decode() if row.body is not None else None
+
+
+async def sweep(session: AsyncSession, *, now: dt.datetime | None = None) -> int:
+    """Delete the rows :data:`KEPT_AFTER_EXPIRY` past their expiry, approved,
+    spent or not. Returns how many."""
+    cutoff = (now or dt.datetime.now(dt.UTC)) - KEPT_AFTER_EXPIRY
+    result = await session.execute(delete(StepUp).where(StepUp.expires_at < cutoff))
+    return int(getattr(result, "rowcount", 0) or 0)
 
 
 async def show(*, person_id: uuid.UUID, step_up_id: uuid.UUID) -> Shown:
@@ -372,7 +440,7 @@ async def spend(*, person_id: uuid.UUID, step_up_id: uuid.UUID, act: Act) -> boo
                     StepUp.expires_at > func.now(),
                     StepUp.act_digest == act.digest(),
                 )
-                .values(used_at=func.now())
+                .values(used_at=func.now(), body=None)
                 .returning(StepUp.id)
             )
         ).scalar_one_or_none()

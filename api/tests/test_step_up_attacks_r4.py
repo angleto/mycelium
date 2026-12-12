@@ -142,6 +142,11 @@ async def _close_path(p: _P, tid: str, token: str) -> tuple[list[str], str]:
     raise AssertionError((states, edges))
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason="F1 of the fourth verification waits for Angelo's decision on task 6568cd4d "
+    "(comment 2a1948cc); not to be changed until it is written on the task",
+)
 async def test_a_model_on_the_terminal_does_not_close_unchecked_work() -> None:
     """Acceptance of 6568cd4d: from the mediated terminal a close goes
     through the agent-verification rule (b871a510), and a person's own
@@ -189,9 +194,15 @@ async def test_a_padded_body_does_not_hide_the_act_from_the_person() -> None:
         body = {
             "name": "looks-harmless",
             "scope": "cli",
-            "zz": "x" * (step_up_svc.BODY_SHOWN_MAX + 1),
+            "zz": "x" * (step_up_svc.body_shown_max() + 1),
         }
         r = await c.post("/agent-tokens", headers=p.h(stolen), json=body)
+        if r.status_code == 422 and r.json()["code"] == "step_up.unshown":
+            # Not held, so not offered: what the page cannot show whole is
+            # not signed (round 5). And it did not run.
+            tokens = await p.get("/agent-tokens")
+            assert all(t.get("name") != "looks-harmless" for t in tokens), tokens
+            return
         held = _held(r)
         shown = await p.get(f"/step-up/{held['step_up_id']}")
         offered = shown["status"] == "waiting" and shown["options"] is not None
@@ -312,6 +323,11 @@ async def test_another_member_neither_reads_nor_approves_the_act() -> None:
         assert st["status"] == "waiting", st
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason="F2 of the fourth verification waits for Angelo's decision on task 6568cd4d "
+    "(comment 2a1948cc); not to be changed until it is written on the task",
+)
 async def test_a_model_on_the_terminal_waits_on_an_escalation() -> None:
     """Acceptance of 6568cd4d, as written: from the mediated terminal the
     escalation wait fires (migration 0062 refuses a model's write to a

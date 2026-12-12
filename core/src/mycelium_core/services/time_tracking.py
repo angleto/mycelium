@@ -725,6 +725,11 @@ async def _resume_worker(
     previous = await _last_ended_for_worker(session, worker_id=worker, task_id=task_id)
     if previous is None:
         raise DomainError(MessageCode.NO_RUNNING_TIMER)
+    # A new entry is a start on that task, so it meets what a start meets:
+    # a task that is gone (deleted, or out of the caller's reach) is
+    # refused here as start_timer refuses it, and no billable time opens
+    # on it.
+    await get_task(session, org_id=org_id, task_id=previous.task_id)
     # A worker is serial: resuming one task's timer while it times another
     # stops that one, as starting a timer does.
     current = await _running_for_worker(session, worker_id=worker)

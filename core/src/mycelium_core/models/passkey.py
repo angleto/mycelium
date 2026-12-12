@@ -100,9 +100,11 @@ class StepUp(UUIDPKMixin, TimestampMixin, Base):
     The act is kept as the server received it: ``method``, ``path`` with its
     query, ``route`` (the route's name, what the approval page calls it),
     ``workspace_id`` and ``authority`` (the request headers that decide
-    where and as what it runs), ``content_type`` and the ``body``, kept
-    whole up to a limit and otherwise only measured (``body_size``,
-    ``body_sha256``). ``act_digest`` is the digest of all of it, and what
+    where and as what it runs), ``content_type``, and the body measured
+    (``body_size``, ``body_sha256``). ``body`` is not the body received: it
+    is what the approval page shows, the whole body with its credentials
+    taken out (``step_up.rendered``), and it is cleared when the act is
+    spent. ``act_digest`` is the digest of all of it, and what
     the passkey signs is that digest bound to ``nonce``, the row and the
     person. ``approved_at`` is set by the signature, ``used_at`` by the one
     request that matched the digest and ran."""

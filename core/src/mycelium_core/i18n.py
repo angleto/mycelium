@@ -327,6 +327,7 @@ class MessageCode(enum.StrEnum):
     STEP_UP_NOT_FOUND = "step_up.not_found"
     STEP_UP_SPENT = "step_up.spent"
     STEP_UP_UNDECLARED = "step_up.undeclared"
+    STEP_UP_UNSHOWN = "step_up.unshown"
     PASSKEY_ASSERTION_REFUSED = "passkey.assertion_refused"
     PASSKEY_SIGN_COUNT = "passkey.sign_count"
     PASSKEY_PASSWORD = "passkey.password"  # noqa: S105 (a message code, not a secret)
@@ -1119,6 +1120,11 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.STEP_UP_NOT_FOUND: "No act waiting for your approval has this id.",
         MessageCode.STEP_UP_SPENT: (
             "This act is approved, done or expired already: ask for it again to approve it anew."
+        ),
+        MessageCode.STEP_UP_UNSHOWN: (
+            "This act is reserved to you and is approved on a page that shows it whole, and "
+            "its body ({size} bytes, over {limit}, or not text) cannot be shown: it is not "
+            "held for approval. Send it without what makes it so."
         ),
         MessageCode.STEP_UP_UNDECLARED: (
             "This act is reserved to you, but its route does not hold acts for approval: a "

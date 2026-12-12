@@ -54,7 +54,8 @@ Amended by ADR-0089 (2026-12-03): manual entries are no longer the person's
 alone. An assistant granted `time:log` adds a finished entry to the person's
 time, and the entry records who wrote it.
 
-Amended on 2026-12-12 by Angelo's decision: pausing and resuming are no longer
+Amended on 2026-12-12 by Angelo's decision (task 6568cd4d), superseding the
+pause and resume of ADR-0089 section 3: pausing and resuming are no longer
 the person's alone. A model pauses and resumes the timer of the worker it
 works as, never the person's, the way section 2 says an agent does it.
 Corrections and deletions stay the person's.

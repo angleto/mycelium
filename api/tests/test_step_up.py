@@ -389,15 +389,19 @@ SERVICE_GUARDS: dict[str, str] = {
         "test_step_up_services.py::test_message_and_close_request"
     ),
     "services/escalations.py:_require_person": (
-        "test_step_up.py::test_a_model_reading_the_terminal_does_not_set_a_budget"
+        "core/tests/test_step_up_service_guards.py::test_budget_and_threshold_at_the_service"
     ),
     "services/escalations.py:resolve_by_move": "test_step_up_services.py::test_resolve_by_move",
-    "services/person_decisions.py:decide": "test_step_up_services.py::test_decide_and_revoke",
-    "services/person_decisions.py:revoke": "test_step_up_services.py::test_decide_and_revoke",
+    "services/person_decisions.py:decide": (
+        "core/tests/test_step_up_service_guards.py::test_decide_and_revoke_at_the_service"
+    ),
+    "services/person_decisions.py:revoke": (
+        "core/tests/test_step_up_service_guards.py::test_decide_and_revoke_at_the_service"
+    ),
     "services/tasks.py:set_verifier": "test_step_up_services.py::test_set_verifier",
     "services/time_tracking.py:_person_only": "test_step_up_services.py::test_time_entry",
     "services/workflow.py:_require_not_a_model": (
-        "test_step_up.py::test_no_reserved_route_runs_on_a_session_alone"
+        "core/tests/test_step_up_service_guards.py::test_workflow_edit_at_the_service"
     ),
     "services/annotations.py:_guard_instruction": (
         "test_step_up_services.py::test_instruction_comment"
@@ -435,11 +439,16 @@ def _guards() -> set[str]:
 
 
 def test_every_service_guard_names_the_test_that_attacks_it() -> None:
+    """The map is complete: every guard a service calls is in it, and each
+    names a test that exists. That the named test fails without its guard
+    is not shown here; the mutants that remove each guard and run the
+    suite without this test show it (task 6568cd4d, round 5)."""
     assert _guards() == set(SERVICE_GUARDS), sorted(_guards() ^ set(SERVICE_GUARDS))
     here = Path(__file__).parent
     for ref in SERVICE_GUARDS.values():
         file, name = ref.split("::")
-        assert f"def {name}(" in (here / file).read_text(), ref
+        path = here.parent.parent / file if "/" in file else here / file
+        assert f"def {name}(" in path.read_text(), ref
 
 
 async def test_an_approval_ends_with_its_request() -> None:
@@ -475,3 +484,103 @@ async def test_an_approval_ends_with_its_request() -> None:
             json={"expected_version": entry["version"], "memo": "moved"},
         )
         _held(r)
+
+
+async def test_the_page_shows_every_field_of_a_padded_act_and_no_credential() -> None:
+    """Claim: the page shows the whole act, and no credential in it.
+    Attack: an agent token whose name and scope sit beside 600 KiB of a
+    field the route ignores, and a key-carrying act: the person reads the
+    name and the scope; the key is neither shown nor kept, and the row
+    loses the body once the act is spent."""
+    async with _client() as c:
+        p = await _signup(c)
+        body = {"aa": "x" * (600 * 1024), "name": "looks-harmless", "scope": "cli"}
+        held = _held(await c.post("/agent-tokens", headers=p.h(), json=body))
+        r = await c.get(f"/step-up/{held['step_up_id']}", headers=p.h())
+        shown = r.json()["body"]
+        assert '"name": "looks-harmless"' in shown and '"scope": "cli"' in shown
+        assert len(shown) > 600 * 1024
+
+        key = f"sk-placeholder-{uuid.uuid4().hex}"
+        provider = {"provider": "openai", "model": "gpt-x", "api_key": key, "client_secret": "s"}
+        held = _held(await c.put("/llm-provider", headers=p.h(), json=provider))
+        r = await c.get(f"/step-up/{held['step_up_id']}", headers=p.h())
+        shown = r.json()["body"]
+        assert key not in shown and '"api_key": "[redacted]"' in shown
+        assert '"client_secret": "[redacted]"' in shown and '"model": "gpt-x"' in shown
+        assert p.key is not None
+        r = await c.post(
+            f"/step-up/{held['step_up_id']}/approve",
+            headers=p.h(),
+            json={"assertion": p.key.get(held["options"])},
+        )
+        assert r.status_code == 204
+        r = await c.put(
+            "/llm-provider",
+            headers={**p.h(), step_up_svc.HEADER: held["step_up_id"]},
+            json=provider,
+        )
+        # Past the gate: the route ran (here it validates the placeholder
+        # key with the provider and refuses it, which is the route's own).
+        assert r.status_code != 403, r.text
+        r = await c.get(f"/step-up/{held['step_up_id']}", headers=p.h())
+        assert r.json()["status"] == "used" and r.json()["body"] is None
+
+
+async def test_the_sweep_deletes_rows_a_day_past_their_expiry() -> None:
+    """Claim: no held act is kept for good. Attack: a row is left; the
+    sweep at its expiry plus a day deletes it, and not before."""
+    import datetime as dt
+
+    from mycelium_core.db import admin_session
+
+    async with _client() as c:
+        p = await _signup(c)
+        task_id = await p.task()
+        held = _held(
+            await c.post("/tasks/budget", headers=p.h(), json={"task_id": task_id, "tokens": 3})
+        )
+        expires = dt.datetime.fromisoformat(held["expires_at"])
+        async with admin_session() as s:
+            await step_up_svc.sweep(s, now=expires + dt.timedelta(hours=23))
+        r = await c.get(f"/step-up/{held['step_up_id']}", headers=p.h())
+        assert r.status_code == 200
+        async with admin_session() as s:
+            await step_up_svc.sweep(s, now=expires + dt.timedelta(days=1, seconds=1))
+        r = await c.get(f"/step-up/{held['step_up_id']}", headers=p.h())
+        assert r.status_code == 404
+
+
+async def test_an_act_the_page_cannot_show_whole_is_not_held() -> None:
+    """Claim: what the page cannot show whole is not offered to sign.
+    Attack: a reserved act one byte over the cap, and one whose body is
+    not text: each is refused with step_up.unshown, no row is held, and
+    the act does not run."""
+    async with _client() as c:
+        p = await _signup(c)
+        task_id = await p.task()
+        pad = "x" * (step_up_svc.body_shown_max() + 1)
+        r = await c.post(
+            "/tasks/budget", headers=p.h(), json={"task_id": task_id, "tokens": 7, "zz": pad}
+        )
+        assert r.status_code == 422 and r.json()["code"] == "step_up.unshown", r.text[:300]
+        r = await c.post(
+            "/tasks/budget",
+            headers={**p.h(), "Content-Type": "application/json"},
+            content=b'{"task_id": "' + task_id.encode() + b'", "tokens": 7, "zz": "\xff\xfe"}',
+        )
+        # Refused before the gate when the route parses JSON (400), by the
+        # gate when it would hold it (422): either way not held.
+        assert r.status_code in (400, 422) and r.json().get("code") != "step_up.required"
+        assert await p.budget(task_id) != 7
+        from sqlalchemy import text
+
+        from mycelium_core.db import admin_session
+
+        async with admin_session() as s:
+            rows = (
+                await s.execute(
+                    text("SELECT count(*) FROM step_ups WHERE user_id = :u"), {"u": p.user_id}
+                )
+            ).scalar_one()
+        assert rows == 0

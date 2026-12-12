@@ -106,13 +106,26 @@ so its time stays a set of whole intervals that the elapsed union reads.
 ### Holding an act, and approving it
 
 A request that does a reserved act without an approval is not run. The
-server keeps the act as it received it (`step_ups`, migration 0087): the
-method, the path with its query, the headers that decide where and as what
-it runs (`X-Workspace-Id`, `X-Admin-Mode`, `X-Workspace-Role`), the content
-type and the body (a form is spelled one way whatever its boundary), and
-the digest of all of it. It answers 403 `step_up.required` with the row's
-id, `approve_url` (`{frontend_base_url}/step-up/{id}`, valid for
-`step_up_ttl_seconds`, 600) and the WebAuthn options.
+server keeps the act (`step_ups`, migration 0087): the method, the path
+with its query, the headers that decide where and as what it runs
+(`X-Workspace-Id`, `X-Admin-Mode`, `X-Workspace-Role`), the content type,
+the digest of the body as received (a form is spelled one way whatever its
+boundary) and the digest of all of it. It answers 403 `step_up.required`
+with the row's id, `approve_url` (`{frontend_base_url}/step-up/{id}`, valid
+for `step_up_ttl_seconds`, 600) and the WebAuthn options.
+
+The body itself is not kept as received. The row keeps what the page
+shows: the whole body, with every credential in it taken out (a field
+whose name ends in secret, token, password, key and the like loses its
+value, and any other string loses what has the shape of a credential, by
+the rules of `mycelium_core.redact`). No secret is returned (ADR-0023),
+and the page is a read any holder of the session does; the client sends
+the body again, and the signature covers its digest. A body the page
+cannot show whole, over the cap (a note body's, `note_body_max_bytes`,
+plus 64 KiB of envelope) or not text, is refused with `step_up.unshown`
+and never held: what the person does not see is not offered to sign. The
+row loses the body when its act is spent, and the worker deletes rows a
+day past their expiry.
 
 What the passkey signs is `sha256("mycelium.step-up.v1\0" ‖ nonce ‖ row id
 ‖ person id ‖ act digest)`, computed again from the row when the signature
@@ -163,7 +176,12 @@ the directory it was started in, which the model it serves reads.
   protected note or messaging a session asks for one each time. Delegating
   a class of acts to an agent, approved once, is task 8a35f199; approving
   several waiting acts with one touch is task c1c6251f.
-- **A body over 64 KiB** is kept as its size and digest, not shown.
+- **A credential is shown as `[redacted]`**, so the person approves a key
+  they typed without reading it back; a field named like a credential that
+  is not one is hidden too.
+- **A body over a note's cap plus 64 KiB, or not text,** is refused, not
+  held: such an act cannot be done from a session that needs the
+  approval page.
 - **A route that streams its body** is not kept unless it is a reserved
   route; a service that reserves an act on such a route answers
   `step_up.undeclared` instead of holding it. None does today.

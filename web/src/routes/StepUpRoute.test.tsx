@@ -197,11 +197,12 @@ describe('StepUpRoute', () => {
     expect(approveButton()).not.toBeNull()
   })
 
-  it('names a body it does not show by size and digest', async () => {
+  it('does not offer to sign a body it does not show', async () => {
     body = null
     await mount()
     expect(host.querySelector('pre')).toBeNull()
-    expect(host.textContent).toContain(i18n.t('stepUp.bodyHidden', { size: 2048, sha: SHA }))
+    expect(host.textContent).toContain(i18n.t('stepUp.bodyGone'))
+    expect(approveButton()).toBeNull()
   })
 
   it('approves with the passkey, then says the act can be sent again', async () => {

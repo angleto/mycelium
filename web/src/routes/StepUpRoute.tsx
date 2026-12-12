@@ -191,9 +191,7 @@ export function StepUpRoute() {
           ) : s.body !== null ? (
             <pre className="step-up__body">{s.body}</pre>
           ) : (
-            <span className="hint">
-              {t('stepUp.bodyHidden', { size: s.body_size, sha: s.body_sha256 })}
-            </span>
+            <span className="hint">{t('stepUp.bodyGone')}</span>
           )}
         </dd>
       </dl>
@@ -205,7 +203,9 @@ export function StepUpRoute() {
         </p>
       )}
       {approved && <p className="hint">{t('stepUp.approved')}</p>}
-      {s.status === 'waiting' && s.options && (
+      {/* What the page does not show it does not offer to sign: the server
+          holds no act it cannot show whole, and this says so again. */}
+      {s.status === 'waiting' && s.options && (s.body !== null || s.body_size === 0) && (
         <div className="step-up__actions">
           <p className="hint">{t('stepUp.withPasskey')}</p>
           <button

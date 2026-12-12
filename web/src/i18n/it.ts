@@ -548,7 +548,7 @@ export const it: Catalog = {
     headerRole: 'Con il ruolo nel workspace',
     body: 'Cosa invia',
     noBody: 'Nessun contenuto.',
-    bodyHidden: 'Un contenuto di {{size}} byte, non mostrato; sha256 {{sha}}',
+    bodyGone: 'Il contenuto non è più conservato: l’atto è stato eseguito o è scaduto',
     expires: 'Scade {{when}}',
     approve: 'Approva con la tua passkey',
     withPasskey: "Il dispositivo ti chiede di sbloccare la passkey; approvare non esegue l'atto.",
