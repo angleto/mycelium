@@ -29,6 +29,7 @@ FS and SS dependencies, some work can always start (``NO_DEADLOCK``).
 from __future__ import annotations
 
 import datetime as dt
+import itertools
 import random
 import uuid
 from collections.abc import Iterator
@@ -45,7 +46,9 @@ from mycelium_core.errors import DomainError, NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.dependency import DependencyType, TaskDependency
 from mycelium_core.models.project_profile import ProjectProfile
+from mycelium_core.models.tag import Tag, TagKind
 from mycelium_core.models.task import Task
+from mycelium_core.models.task_tag import TaskTag
 from mycelium_core.models.workflow import WorkflowState, WorkflowTransition
 from mycelium_core.services import agent_workers as workers_svc
 from mycelium_core.services import connections as conn_svc
@@ -116,9 +119,22 @@ async def _move(
 
 
 async def _pair(
-    s: AsyncSession, org: uuid.UUID, user: uuid.UUID, dep_type: DependencyType
+    s: AsyncSession,
+    org: uuid.UUID,
+    user: uuid.UUID,
+    dep_type: DependencyType,
+    *,
+    project: uuid.UUID | None = None,
 ) -> tuple[uuid.UUID, uuid.UUID]:
-    pred = await tasks_svc.create_task(s, org_id=org, actor_id=user, title=f"before {dep_type}")
+    """A dependency of ``dep_type`` between two new tasks; the predecessor
+    in ``project`` when given, the successor in the default project."""
+    pred = await tasks_svc.create_task(
+        s,
+        org_id=org,
+        actor_id=user,
+        title=f"before {dep_type}",
+        tag_ids=[project] if project is not None else [],
+    )
     succ = await tasks_svc.create_task(s, org_id=org, actor_id=user, title=f"after {dep_type}")
     await dep_svc.add_dependency(
         s,
@@ -154,7 +170,8 @@ async def _track(s: AsyncSession, org: uuid.UUID, user: uuid.UUID, task_id: uuid
 
 async def _born_finished(s: AsyncSession, org: uuid.UUID, user: uuid.UUID) -> uuid.UUID:
     """A project whose workflow's initial state is also its terminal one:
-    ``noted`` (initial, terminal), and ``doing`` to and from it.
+    ``noted`` (initial, terminal), ``doing`` to and from it, and ``filed``
+    (terminal) after ``doing``.
     ``create_workflow`` accepts it, since there is one initial state and
     every state reaches a terminal one. A task created in the project is
     finished (``tm p``) and in its initial state (``iq p``) at once, the one
@@ -169,8 +186,9 @@ async def _born_finished(s: AsyncSession, org: uuid.UUID, user: uuid.UUID) -> uu
             states=[
                 wf_svc.StateSpec(name="noted", ord=0, is_initial=True, is_terminal=True),
                 wf_svc.StateSpec(name="doing", ord=1),
+                wf_svc.StateSpec(name="filed", ord=2, is_terminal=True),
             ],
-            transitions=[("noted", "doing"), ("doing", "noted")],
+            transitions=[("noted", "doing"), ("doing", "noted"), ("doing", "filed")],
         )
     ).id
     project = await create_project(s, org_id=org, actor_id=user, name=uuid.uuid4().hex[:8])
@@ -405,22 +423,64 @@ async def test_a_reopened_or_restored_predecessor_holds_its_successor_back_again
     whatever state the successor itself has reached.
 
     Observed failing on 2026-12-08 with FS holding back only while the
-    predecessor is in the initial state: the reopen lands elsewhere."""
+    predecessor is in the initial state: the reopen lands elsewhere.
+
+    Each case is run with the predecessor beside its successor and in a
+    project on a workflow of its own: Ready.sym's rule has no project in it.
+    Observed passing on 2026-12-12 with a ``held_back`` that ignores a
+    predecessor in another project or another workflow (fifth verification
+    of task afe570cd, F4 and F5): every predecessor here was beside its
+    successor."""
     org, user = await _workspace()
     async with tenant_session(str(org), str(user)) as s:
-        pred, succ = await _pair(s, org, user, DependencyType.FS)
-        await _move(s, org, user, pred, await _state(s, pred, initial=False, terminal=False))
-        await _move(s, org, user, pred, await _state(s, pred, initial=False, terminal=True))
-        await _move(s, org, user, succ, await _state(s, succ, initial=False, terminal=False))
-        assert not await _blocked(s, org, succ)
-        await _move(s, org, user, pred, await _reopened(s, pred))
-        assert await _blocked(s, org, succ), "reopened, with the successor already started"
+        for project in (None, await _reopenable(s, org, user)):
+            where = "in another workflow" if project else "beside it"
+            pred, succ = await _pair(s, org, user, DependencyType.FS, project=project)
+            await _move(s, org, user, pred, await _state(s, pred, initial=False, terminal=False))
+            await _move(s, org, user, pred, await _state(s, pred, initial=False, terminal=True))
+            await _move(s, org, user, succ, await _state(s, succ, initial=False, terminal=False))
+            assert not await _blocked(s, org, succ), where
+            await _move(s, org, user, pred, await _reopened(s, pred))
+            assert await _blocked(s, org, succ), f"reopened {where}, the successor started"
 
-        pred, succ = await _pair(s, org, user, DependencyType.FS)
-        await _soft_delete(s, org, user, pred)
-        assert not await _blocked(s, org, succ), "a deleted predecessor holds nothing back"
-        await _restore(s, org, user, pred)
-        assert await _blocked(s, org, succ), "restored, not finished"
+            pred, succ = await _pair(s, org, user, DependencyType.FS, project=project)
+            await _soft_delete(s, org, user, pred)
+            assert not await _blocked(s, org, succ), f"deleted {where}: holds nothing back"
+            await _restore(s, org, user, pred)
+            assert await _blocked(s, org, succ), f"restored {where}, not finished"
+
+
+async def _reopenable(s: AsyncSession, org: uuid.UUID, user: uuid.UUID) -> uuid.UUID:
+    """A project on a workflow of its own whose terminal state leads back
+    to a working one: ``open`` (initial), ``working``, ``closed``
+    (terminal), and ``closed`` to ``working``, a reopen."""
+    wid = (
+        await wf_svc.create_workflow(
+            s,
+            org_id=org,
+            actor_id=user,
+            name=f"reopenable-{uuid.uuid4().hex[:8]}",
+            states=[
+                wf_svc.StateSpec(name="open", ord=0, is_initial=True),
+                wf_svc.StateSpec(name="working", ord=1),
+                wf_svc.StateSpec(name="closed", ord=2, is_terminal=True),
+            ],
+            transitions=[("open", "working"), ("working", "closed"), ("closed", "working")],
+        )
+    ).id
+    project = await create_project(s, org_id=org, actor_id=user, name=uuid.uuid4().hex[:8])
+    version = (
+        await s.execute(select(ProjectProfile.version).where(ProjectProfile.tag_id == project.id))
+    ).scalar_one()
+    await wf_svc.set_project_workflow(
+        s,
+        org_id=org,
+        actor_id=user,
+        project_tag_id=project.id,
+        workflow_id=wid,
+        expected_version=version,
+    )
+    return project.id
 
 
 async def _open_tasks(s: AsyncSession, org: uuid.UUID) -> set[uuid.UUID]:
@@ -456,6 +516,8 @@ async def _graph(
     user: uuid.UUID,
     rng: random.Random,
     types: list[DependencyType],
+    *,
+    classes: bool,
 ) -> None:
     """The graphs of the progress tests, through the services the code uses.
 
@@ -476,7 +538,9 @@ async def _graph(
     is FF or SF and open; and the default workflow never has a state both
     initial and terminal: the fixed parts make sure the checks below meet
     every one of these cases, on every seed and whatever types the caller
-    draws the random edges from."""
+    draws the random edges from. With ``classes``, one dependency of every
+    class of :data:`_CLASSES` too (``_class_graph``): the classes do not
+    depend on the seed, so one seed carries them, at about 25 seconds."""
     ids = [
         (await tasks_svc.create_task(s, org_id=org, actor_id=user, title=f"t{i}")).id
         for i in range(8)
@@ -561,6 +625,103 @@ async def _graph(
     # none; with SF holding back like FS, NO_DEADLOCK on 7 of 10.
     await _pair(s, org, user, DependencyType.FF)
     await _pair(s, org, user, DependencyType.SF)
+    if classes:
+        await _class_graph(s, org, user)
+
+
+#: The classes of a dependency that Ready.sym's rule tells apart, and the
+#: boundary the rule does not read (theory/README.md, Slice 3, "Classes"):
+#: its type; the predecessor's ``(dl, tm, st, iq)``, every one of the sixteen
+#: reachable (``st`` is written by time tracking only, so it is free of the
+#: state; a state both initial and terminal exists in a workflow of its own;
+#: any task can be deleted); and where the predecessor lives against its
+#: successor: the same project, another project on the same workflow, or a
+#: project on another workflow. ``_graph`` holds one dependency of each
+#: (``_class_graph``), so a rule that reads anything of these the theorem
+#: does not, or misses something it does, meets its case on every seed.
+_TYPES = tuple(DependencyType)
+_FLAGS = tuple(itertools.product((False, True), repeat=4))
+_BOUNDARIES = ("same project", "other project", "other workflow")
+_CLASSES = frozenset(itertools.product(_TYPES, _FLAGS, _BOUNDARIES))
+
+
+async def _class_graph(s: AsyncSession, org: uuid.UUID, user: uuid.UUID) -> None:
+    """One dependency for each class of :data:`_CLASSES`, through the
+    services the code uses: a predecessor for each of the sixteen ``(dl, tm,
+    st, iq)``, and out of it, for each type and boundary, a dependency to a
+    successor of its own, open. A predecessor in a state both initial and
+    terminal lives in a project on ``_born_finished``'s workflow, every other
+    one in the workspace's default project; ``other project`` is a second
+    project on the same workflow, ``other workflow`` a project on the other
+    one. The successor is open in every class (in ``doing`` on the
+    born-finished workflow, whose initial state is terminal), so the code's
+    blocked set and Ready.sym's agree or disagree on it alone."""
+    born = await _born_finished(s, org, user)
+    born_too = (await create_project(s, org_id=org, actor_id=user, name=uuid.uuid4().hex[:8])).id
+    version = (
+        await s.execute(select(ProjectProfile.version).where(ProjectProfile.tag_id == born_too))
+    ).scalar_one()
+    born_wf = (
+        await s.execute(select(ProjectProfile.workflow_id).where(ProjectProfile.tag_id == born))
+    ).scalar_one()
+    await wf_svc.set_project_workflow(
+        s,
+        org_id=org,
+        actor_id=user,
+        project_tag_id=born_too,
+        workflow_id=born_wf,
+        expected_version=version,
+    )
+    plain = (await create_project(s, org_id=org, actor_id=user, name=uuid.uuid4().hex[:8])).id
+    # Where a successor goes, by the predecessor's home and the boundary.
+    # ``None`` is the workspace's default project.
+    homes: dict[bool, dict[str, uuid.UUID | None]] = {
+        False: {"same project": None, "other project": plain, "other workflow": born},
+        True: {"same project": born, "other project": born_too, "other workflow": None},
+    }
+    for dl, tm, st, iq in _FLAGS:
+        on_born = iq and tm
+        pred = (
+            await tasks_svc.create_task(
+                s,
+                org_id=org,
+                actor_id=user,
+                title=f"class dl={dl} tm={tm} st={st} iq={iq}",
+                tag_ids=[born] if on_born else [],
+            )
+        ).id
+        if st:
+            await _track(s, org, user, pred)
+        if not iq:
+            await _move(s, org, user, pred, await _state(s, pred, initial=False, terminal=False))
+            if tm:
+                await _move(s, org, user, pred, await _state(s, pred, initial=False, terminal=True))
+        for dep_type, boundary in itertools.product(_TYPES, _BOUNDARIES):
+            project = homes[on_born][boundary]
+            succ = (
+                await tasks_svc.create_task(
+                    s,
+                    org_id=org,
+                    actor_id=user,
+                    title=f"after {dep_type} {boundary}",
+                    tag_ids=[project] if project is not None else [],
+                )
+            ).id
+            if project in (born, born_too):
+                await _move(
+                    s, org, user, succ, await _state(s, succ, initial=False, terminal=False)
+                )
+            await dep_svc.add_dependency(
+                s,
+                org_id=org,
+                actor_id=user,
+                predecessor_id=pred,
+                successor_id=succ,
+                type=dep_type,
+            )
+        if dl:
+            await _soft_delete(s, org, user, pred)
+        assert await _flags(s, pred) == (iq, tm, st), f"class dl={dl} tm={tm} st={st} iq={iq}"
 
 
 class _Rows:
@@ -571,14 +732,30 @@ class _Rows:
 
     def __init__(
         self,
-        tasks: list[tuple[uuid.UUID, bool, bool, bool, bool]],
+        tasks: list[tuple[uuid.UUID, bool, bool, bool, bool, uuid.UUID]],
         deps: list[tuple[uuid.UUID, uuid.UUID, DependencyType]],
+        projects: dict[uuid.UUID, uuid.UUID],
     ) -> None:
-        self.dl = {t: d for t, d, _tm, _st, _iq in tasks}
-        self.tm = {t: tm for t, _d, tm, _st, _iq in tasks}
-        self.st = {t: st for t, _d, _tm, st, _iq in tasks}
-        self.iq = {t: iq for t, _d, _tm, _st, iq in tasks}
+        self.dl = {t: d for t, d, _tm, _st, _iq, _wf in tasks}
+        self.tm = {t: tm for t, _d, tm, _st, _iq, _wf in tasks}
+        self.st = {t: st for t, _d, _tm, st, _iq, _wf in tasks}
+        self.iq = {t: iq for t, _d, _tm, _st, iq, _wf in tasks}
+        self.workflow = {t: wf for t, _d, _tm, _st, _iq, wf in tasks}
+        self.project = projects
         self.deps = deps
+
+    def classes(self) -> set[tuple[DependencyType, tuple[bool, bool, bool, bool], str]]:
+        """The class of every dependency (:data:`_CLASSES`), from the rows."""
+        out = set()
+        for p, q, kind in self.deps:
+            if self.project[p] == self.project[q]:
+                boundary = "same project"
+            elif self.workflow[p] == self.workflow[q]:
+                boundary = "other project"
+            else:
+                boundary = "other workflow"
+            out.add((kind, (self.dl[p], self.tm[p], self.st[p], self.iq[p]), boundary))
+        return out
 
     def holds(self, p: uuid.UUID, kind: DependencyType) -> bool:
         """``~dl p /\\ ((FS p t /\\ ~tm p) \\/ (SS p t /\\ ~st p /\\ iq p /\\ ~tm p))``
@@ -606,6 +783,7 @@ async def _rows(s: AsyncSession, org: uuid.UUID) -> _Rows:
             WorkflowState.is_terminal,
             Task.actual_start.is_not(None),
             WorkflowState.is_initial,
+            WorkflowState.workflow_id,
         )
         .join(WorkflowState, WorkflowState.id == Task.state_id)
         .where(Task.org_id == org)
@@ -617,7 +795,14 @@ async def _rows(s: AsyncSession, org: uuid.UUID) -> _Rows:
             TaskDependency.type,
         ).where(TaskDependency.org_id == org)
     )
-    return _Rows(list(tasks.tuples().all()), list(deps.tuples().all()))
+    projects = await s.execute(
+        select(TaskTag.task_id, TaskTag.tag_id)
+        .join(Tag, Tag.id == TaskTag.tag_id)
+        .where(Tag.kind == TagKind.project, Tag.org_id == org)
+    )
+    return _Rows(
+        list(tasks.tuples().all()), list(deps.tuples().all()), dict(projects.tuples().all())
+    )
 
 
 @pytest.mark.parametrize("seed", [1, 2, 3])
@@ -659,12 +844,14 @@ async def test_every_open_task_waits_on_an_open_task_nothing_holds_back(seed: in
     rng = random.Random(seed)  # noqa: S311 -- a seeded sequence of operations, not a secret
     org, user = await _workspace()
     async with tenant_session(str(org), str(user), **_PERSON) as s:
-        await _graph(s, org, user, rng, [DependencyType.FS, DependencyType.SS])
+        await _graph(s, org, user, rng, [DependencyType.FS, DependencyType.SS], classes=seed == 1)
         open_ = await _open_tasks(s, org)
         holding = await _holding_edges(s, org)
         rows = await _rows(s, org)
         assert rows.open_() == open_
         assert rows.started_in_initial_state(), "no task started without leaving its initial state"
+        if seed == 1:
+            assert _CLASSES <= rows.classes(), f"classes missing: {_CLASSES - rows.classes()}"
         assert holding == rows.holding_edges(), "the code holds back what Ready.sym does not"
         held = {q for _p, q in holding}
         assert held & open_ == await dep_svc.blocked_task_ids(s, org_id=org, node_ids=open_)
@@ -726,9 +913,11 @@ async def test_some_open_task_can_always_start_whatever_the_dependencies(seed: i
     rng = random.Random(seed)  # noqa: S311 -- a seeded sequence of operations, not a secret
     org, user = await _workspace()
     async with tenant_session(str(org), str(user), **_PERSON) as s:
-        await _graph(s, org, user, rng, list(DependencyType))
+        await _graph(s, org, user, rng, list(DependencyType), classes=seed == 1)
         rows = await _rows(s, org)
         assert rows.started_in_initial_state(), "no task started without leaving its initial state"
+        if seed == 1:
+            assert _CLASSES <= rows.classes(), f"classes missing: {_CLASSES - rows.classes()}"
         held = {q for _p, q in rows.holding_edges()}
         open_ = rows.open_()
         blocked = await dep_svc.blocked_task_ids(s, org_id=org, node_ids=open_)
