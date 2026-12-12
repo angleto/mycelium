@@ -77,8 +77,28 @@ wrong.
     that awaits a start or a terminal one, as for the start itself. A
     predecessor that ends its work through a state that closes it is
     finished, which is what the hold waits for: the close guard judges that
-    move. A person is not stopped, and a hard delete of the predecessor
-    reaches the dependency's trigger through its cascade.
+    move. A person is not stopped.
+
+    A successor in the bin still counts as held. Skipping it let a model
+    put the successor in the bin, remove the edge or delete the
+    predecessor, restore the successor and start it (fourth verification of
+    task 47f6a1d0, G2 and G3). The cost: while a held successor sits in the
+    bin, a model leaves its edge and its predecessor alone, as it would if
+    the successor were not in the bin.
+
+``tasks_delete_hold_note()``, ``tasks_delete_hold_check()``
+    A hard delete of the predecessor ends the hold through the edge's ON
+    DELETE CASCADE, and inside the cascade the predecessor row is already
+    gone, so the edge's trigger cannot tell a predecessor that held the
+    successor back from one that had finished (same verification, G1). The
+    judgement is therefore taken before the row goes: a BEFORE DELETE
+    trigger notes the successors the predecessor holds back, in a
+    transaction-local setting, and a constraint trigger deferred to the
+    commit refuses if any of them still exists. Deferred because one
+    statement that deletes both ends, emptying the bin or purging a
+    project, deletes them in an order nobody chooses: judged row by row, the
+    same purge would pass or fail by that order. At the commit a successor
+    deleted with its predecessor is gone and releases nothing.
 
 ``create_default_workflow``
     The default workflow a new workspace is born with marks its initial
@@ -90,7 +110,7 @@ No task moves, and the migration arms no caller, so the triggers that
 judge a move by its caller (0062, 0063) have nothing to judge.
 
 Revision ID: 0088
-Revises: 0087
+Revises: 0085
 Create Date: 2026-12-08
 """
 
@@ -126,7 +146,7 @@ $fn$
 
 # Whether the edge pred -> succ of this type holds succ back while succ has
 # not started: the predicate of ``task_held_back_by`` for one edge, with the
-# successor out of work (awaiting a start, or terminal) and not deleted.
+# successor out of work (awaiting a start, or terminal), in the bin or not.
 _EDGE_HOLDS = """
 CREATE FUNCTION edge_holds_out_of_work(pred uuid, succ uuid, kind text) RETURNS boolean
 LANGUAGE sql STABLE SET search_path = public, pg_temp AS $fn$
@@ -138,7 +158,6 @@ LANGUAGE sql STABLE SET search_path = public, pg_temp AS $fn$
           JOIN workflow_states ss ON ss.id = s.state_id
          WHERE p.id = pred
            AND p.deleted_at IS NULL
-           AND s.deleted_at IS NULL
            AND (ss.awaits_start OR ss.is_terminal)
            AND ((kind = 'FS' AND NOT ps.is_terminal)
                 OR (kind = 'SS' AND p.actual_start IS NULL
@@ -209,6 +228,55 @@ BEGIN
         RAISE EXCEPTION 'task_hold_release:%', held USING ERRCODE = 'MW004';
     END IF;
     RETURN NEW;
+END
+$fn$
+"""
+
+# The hard delete of a predecessor, judged on the row before it goes: the
+# successors it holds back are noted for the commit, which refuses if one
+# survives. A person is not stopped, and a model's note is all a person's
+# later delete in the same transaction would leave behind.
+_HOLD_NOTE_SETTING = "mycelium.hold_release_on_delete"
+
+_TASK_DELETE_NOTE = f"""
+CREATE FUNCTION tasks_delete_hold_note() RETURNS trigger
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
+DECLARE
+    held text;
+    noted text;
+BEGIN
+    IF NOT caller_is_model() THEN
+        RETURN OLD;
+    END IF;
+    held := task_holds_out_of_work(OLD.id);
+    IF held IS NOT NULL THEN
+        noted := coalesce(current_setting('{_HOLD_NOTE_SETTING}', true), '');
+        PERFORM set_config('{_HOLD_NOTE_SETTING}',
+                           CASE WHEN noted = '' THEN held ELSE noted || ',' || held END,
+                           true);
+    END IF;
+    RETURN OLD;
+END
+$fn$
+"""
+
+_TASK_DELETE_CHECK = f"""
+CREATE FUNCTION tasks_delete_hold_check() RETURNS trigger
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
+DECLARE
+    noted text := coalesce(current_setting('{_HOLD_NOTE_SETTING}', true), '');
+    left_held text;
+BEGIN
+    IF noted = '' THEN
+        RETURN NULL;
+    END IF;
+    SELECT string_agg(t.id::text, ',' ORDER BY t.id) INTO left_held
+      FROM tasks t
+     WHERE t.id = ANY(string_to_array(noted, ',')::uuid[]);
+    IF left_held IS NOT NULL THEN
+        RAISE EXCEPTION 'task_hold_release:%', left_held USING ERRCODE = 'MW004';
+    END IF;
+    RETURN NULL;
 END
 $fn$
 """
@@ -394,12 +462,30 @@ def upgrade() -> None:
         "CREATE TRIGGER trg_tasks_release_guard BEFORE UPDATE OF deleted_at, state_id ON tasks "
         "FOR EACH ROW EXECUTE FUNCTION tasks_release_guard()"
     )
+    op.execute(_TASK_DELETE_NOTE)
+    op.execute(
+        "CREATE TRIGGER trg_tasks_delete_hold_note BEFORE DELETE ON tasks "
+        "FOR EACH ROW EXECUTE FUNCTION tasks_delete_hold_note()"
+    )
+    op.execute(_TASK_DELETE_CHECK)
+    # The WHEN keeps the deferred queue empty unless a model's delete noted
+    # a hold: emptying a large bin queues nothing otherwise.
+    op.execute(
+        "CREATE CONSTRAINT TRIGGER trg_tasks_delete_hold_check AFTER DELETE ON tasks "
+        "DEFERRABLE INITIALLY DEFERRED FOR EACH ROW "
+        f"WHEN (coalesce(current_setting('{_HOLD_NOTE_SETTING}', true), '') <> '') "
+        "EXECUTE FUNCTION tasks_delete_hold_check()"
+    )
 
 
 def downgrade() -> None:
     # The upgrade's budget: dropping the trigger and the column takes the
     # same locks on ``tasks`` and ``workflow_states`` that adding them did.
     op.execute("SET LOCAL lock_timeout = '10s'")
+    op.execute("DROP TRIGGER trg_tasks_delete_hold_check ON tasks")
+    op.execute("DROP FUNCTION tasks_delete_hold_check()")
+    op.execute("DROP TRIGGER trg_tasks_delete_hold_note ON tasks")
+    op.execute("DROP FUNCTION tasks_delete_hold_note()")
     op.execute("DROP TRIGGER trg_tasks_release_guard ON tasks")
     op.execute("DROP FUNCTION tasks_release_guard()")
     op.execute("DROP TRIGGER trg_task_dependencies_release_guard ON task_dependencies")

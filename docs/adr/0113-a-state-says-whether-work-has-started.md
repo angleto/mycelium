@@ -86,6 +86,21 @@ the successors. A predecessor that closes its work is finished, which is
 what the hold waits for, and the close guard judges that move. A
 successor already in work is not held by anything a release could end.
 
+The fourth verification found three more releases, and they are closed
+the same way:
+
+- **A successor in the bin still counts as held.** When the guards skipped
+  it, a model put the successor in the bin, removed its edge or deleted its
+  predecessor, restored it and started it. While a held successor is in the
+  bin, a model leaves its edge and its predecessor alone.
+- **A hard delete of the predecessor is judged at the commit.** The edge
+  goes in the predecessor's cascade, after the row, so the edge's trigger
+  can no longer see whether the predecessor had finished. A trigger notes
+  the successors the predecessor holds back before the row goes, and a
+  constraint trigger deferred to the commit refuses if one of them still
+  exists. A delete that takes both ends, emptying the bin or purging a
+  project, releases nothing that survives, whatever order the rows go in.
+
 `readiness.assert_may_start` gives the readable answer first, beside
 `escalations.assert_not_waiting`. The refusal is `task.held_back`, and it
 names the predecessors.
@@ -124,11 +139,12 @@ never enters a closing state from one that is not), not substituted for it.
 - `STAMP_RESPECTS_READY`: a model writes the start time of a task out of
   work only when nothing holds it back.
 - `RELEASE_IS_A_PERSONS`: a model does not end a hold on a task out of
-  work.
-- `NEVER_STARTED`: a whole run of a model's moves, stamps and releases on a
-  held-back task, from a state out of work with no start time, ends out of
-  work with no start time. A statement about one write could not see the
-  start in two moves, nor the start after a release.
+  work, in the bin or not.
+- `NEVER_STARTED`: a whole run of a model's moves, stamps, releases, and
+  deletes and restores of the task, on a held-back task, from a state out
+  of work with no start time, ends out of work with no start time. A
+  statement about one write could not see the start in two moves, nor the
+  start after a release, nor the release while the task sits in the bin.
 - `PULL_RESPECTS_READY`: a pull from a state that awaits a start hands out
   only a ready task.
 - `PULL_ON_INITIAL_BREAKS`: the counterexample to the old reading.

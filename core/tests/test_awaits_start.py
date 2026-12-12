@@ -540,6 +540,115 @@ async def test_no_model_ends_a_hold_on_a_task_that_has_not_started(
             assert not await readiness.holding_back(s, task_id=succ)
 
 
+async def test_a_hard_delete_releases_only_what_dies_with_it(
+    _embedder: None,
+) -> None:
+    """RELEASE_IS_A_PERSONS for a hard delete (fourth verification of task
+    47f6a1d0, G1): the edge goes in the predecessor's ON DELETE CASCADE,
+    after the row, so the hold is noted before the row goes and judged at
+    the commit. A model's hard delete of a predecessor whose successor
+    survives is refused, with the successor named. One that takes both ends,
+    in either order and in one statement or two, releases nothing that
+    survives and is admitted: emptying the bin, purging a project. A
+    finished predecessor holds nothing, and a person is not stopped."""
+    ws = await _ws()
+    worker = await ws.worker()
+    agent = {**AGENT, "worker_id": str(worker)}
+
+    async def held_pair() -> tuple[uuid.UUID, uuid.UUID]:
+        pred, succ = await ws.task(), await ws.task()
+        await ws.depends(pred, succ, DependencyType.FS)
+        return pred, succ
+
+    async def hard_delete(who: dict[str, Any], *batches: list[uuid.UUID]) -> str | None:
+        try:
+            async with ws.session(who) as s:  # type: ignore[attr-defined]
+                for ids in batches:
+                    await s.execute(delete(Task).where(Task.id.in_(ids)))
+        except ConflictError as exc:
+            assert exc.code == MessageCode.TASK_HOLD_RELEASE
+            return str(exc.params.get("successors"))
+        return None
+
+    async def exists(task: uuid.UUID) -> bool:
+        async with ws.session(PERSON) as s:  # type: ignore[attr-defined]
+            return (await s.get(Task, task)) is not None
+
+    p1, s1 = await held_pair()
+    assert await hard_delete(agent, [p1]) == str(s1)
+    assert await exists(p1)
+    async with ws.session(PERSON) as s:  # type: ignore[attr-defined]
+        assert await readiness.holding_back(s, task_id=s1)
+
+    # Both ends: one statement, then two in each order.
+    p2, s2 = await held_pair()
+    assert await hard_delete(agent, [p2, s2]) is None
+    p3, s3 = await held_pair()
+    assert await hard_delete(agent, [p3], [s3]) is None
+    p4, s4 = await held_pair()
+    assert await hard_delete(agent, [s4], [p4]) is None
+    assert not any([await exists(t) for t in (p2, s2, p3, s3, p4, s4)])
+
+    # A predecessor that closed its work holds nothing back.
+    p5, s5 = await held_pair()
+    for station in ("working", "checking", "closed"):
+        await ws.move(PERSON, p5, station)
+    assert await hard_delete(agent, [p5]) is None
+    assert await exists(s5) and not await exists(p5)
+
+    # A person ends the hold by a hard delete.
+    p6, s6 = await held_pair()
+    assert await hard_delete(PERSON, [p6]) is None
+    async with ws.session(PERSON) as s:  # type: ignore[attr-defined]
+        assert not await readiness.holding_back(s, task_id=s6)
+
+
+async def test_a_successor_in_the_bin_stays_held(
+    _embedder: None,
+) -> None:
+    """RELEASE_IS_A_PERSONS with the successor in the bin (fourth
+    verification of task 47f6a1d0, G2 and G3): the release guards do not
+    skip a deleted successor, so a model that puts it in the bin cannot
+    remove its edge or delete its predecessor, and restoring it brings back
+    a task still held. A model may put the held task itself in the bin:
+    deleting a task is not starting it."""
+    ws = await _ws()
+    worker = await ws.worker()
+    agent = {**AGENT, "worker_id": str(worker)}
+    pred, succ = await ws.task(), await ws.task()
+    await ws.depends(pred, succ, DependencyType.FS)
+
+    async def as_agent(write: Callable[[Any], Awaitable[object]]) -> str | None:
+        try:
+            async with ws.session(agent) as s:  # type: ignore[attr-defined]
+                await write(s)
+        except ConflictError as exc:
+            return str(exc.code)
+        return None
+
+    async def soft_delete(s: Any, task: uuid.UUID) -> None:
+        version = (
+            await tasks_svc.get_task(s, org_id=ws.org, task_id=task, include_deleted=True)
+        ).version
+        await tasks_svc.soft_delete_task(
+            s, org_id=ws.org, actor_id=ws.user, task_id=task, expected_version=version
+        )
+
+    assert await as_agent(lambda s: soft_delete(s, succ)) is None
+    observed = {
+        "remove_edge": await as_agent(
+            lambda s: s.execute(delete(TaskDependency).where(TaskDependency.successor_id == succ))
+        ),
+        "delete_predecessor": await as_agent(lambda s: soft_delete(s, pred)),
+    }
+    assert observed == {
+        "remove_edge": MessageCode.TASK_HOLD_RELEASE,
+        "delete_predecessor": MessageCode.TASK_HOLD_RELEASE,
+    }
+    async with ws.session(PERSON) as s:  # type: ignore[attr-defined]
+        assert await readiness.holding_back(s, task_id=succ)
+
+
 # ----- realignment (REALIGN_KEEPS_WAITING, REALIGN_NEVER_CLOSES) -------------
 
 

@@ -13,7 +13,6 @@ import datetime as dt
 import uuid
 from typing import Any
 
-import pytest
 from sqlalchemy import delete, select, text, update
 from test_awaits_start import _ws  # type: ignore[import-not-found]
 from test_verification_record import AGENT, PERSON, _embedder  # type: ignore[import-not-found]
@@ -36,11 +35,6 @@ async def _version(ws: Any, s: Any, task: uuid.UUID) -> int:
     return (await tasks_svc.get_task(s, org_id=ws.org, task_id=task, include_deleted=True)).version
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="e9b5faba: in the ON DELETE CASCADE the predecessor row is already gone, "
-    "so edge_holds_out_of_work finds no predecessor and the edge guard admits the delete",
-)
 async def test_a_model_does_not_release_a_hold_by_hard_deleting_the_predecessor(
     _embedder: None,
 ) -> None:
@@ -69,11 +63,6 @@ async def test_a_model_does_not_release_a_hold_by_hard_deleting_the_predecessor(
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="e9b5faba: edge_holds_out_of_work requires the successor not "
-    "deleted, and restore_task asks nothing about holds",
-)
 async def test_a_model_does_not_release_a_hold_by_deleting_and_restoring_the_successor(
     _embedder: None,
 ) -> None:
@@ -237,11 +226,6 @@ async def test_a_model_stamps_the_start_of_work_a_person_started(
     assert got is not None
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="e9b5faba: task_holds_out_of_work skips a deleted successor, "
-    "and restore_task asks nothing about holds",
-)
 async def test_a_model_does_not_drop_a_hold_while_the_successor_sits_deleted(
     _embedder: None,
 ) -> None:

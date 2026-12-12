@@ -250,53 +250,66 @@ proof
 qed
 
 -- A run of a model's writes on one task: moves through a door, writes of
--- its start time (WSTAMP true when this one writes it), and writes that end
--- its hold (WRELEASE), after which the task is no longer held back. From state x
--- with start time st, the run ends in state z with start time su.
--- The release guards of 0088 (task_dependencies_release_guard and
--- tasks_release_guard), as they return: not a model; the successor in
+-- its start time (WSTAMP true when this one writes it), writes that end
+-- its hold (WRELEASE), after which the task is no longer held back, and the
+-- soft delete and the restore of the task itself (WDELETE, WRESTORE), which
+-- move it in and out of the bin without touching its state. From state x
+-- with start time st and deleted flag dl, the run ends in state z with
+-- start time su.
+-- The release guards of 0088 (task_dependencies_release_guard,
+-- tasks_release_guard, and for a hard delete of the predecessor
+-- tasks_delete_hold_check), as they return: not a model; the successor in
 -- work; otherwise refused. A release is any write that ends the hold:
--- removing or changing the edge, deleting the predecessor, dropping it
--- without closing its work. Closing the predecessor's work is not one: it
--- is what the hold waits for, and the close guard judges it.
-define REL : wf -> bool -> num -> bool
-  REL (WF ini aw cw tm nm) md x = (~md \/ (~aw x /\ ~tm x))
+-- removing or changing the edge, deleting the predecessor (soft or hard),
+-- dropping it without closing its work. Closing the predecessor's work is
+-- not one: it is what the hold waits for, and the close guard judges it.
+-- The guards do not read whether the successor sits in the bin, so REL
+-- does not read dl. When the guard skipped a successor in the bin, as 0088
+-- did at e9b5faba, REL was ~md \/ dl \/ (~aw x /\ ~tm x), and the run "delete
+-- the task, release its hold, restore it, start it" was a counterexample
+-- to NEVER_STARTED (fourth verification of task 47f6a1d0, G2 and G3).
+define REL : wf -> bool -> bool -> num -> bool
+  REL (WF ini aw cw tm nm) md dl x = (~md \/ (~aw x /\ ~tm x))
 end
 
--- RELEASE_IS_A_PERSONS: a model does not end a hold on a task out of work.
-theorem RELEASE_IS_A_PERSONS : !ini aw cw tm nm md x. REL (WF ini aw cw tm nm) md x ==> md ==> ~WORK (WF ini aw cw tm nm) x ==> F
+-- RELEASE_IS_A_PERSONS: a model does not end a hold on a task out of work,
+-- in the bin or not.
+theorem RELEASE_IS_A_PERSONS : !ini aw cw tm nm md dl x. REL (WF ini aw cw tm nm) md dl x ==> md ==> ~WORK (WF ini aw cw tm nm) x ==> F
 proof
-  fix ini aw cw tm nm md x
+  fix ini aw cw tm nm md dl x
   rewrite REL, WORK
   assume ha hm hx
   by auto from ha, hm, hx
 qed
 
-datatype wrs = WNIL | WMOVE door num wrs | WSTAMP bool wrs | WRELEASE wrs
+datatype wrs = WNIL | WMOVE door num wrs | WSTAMP bool wrs | WRELEASE wrs | WDELETE wrs | WRESTORE wrs
 
-define RUN : wrs -> wf -> bool -> bool -> num -> bool -> num -> bool -> bool
-  RUN WNIL g md hb x st z su = (z = x /\ su = st)
-  RUN (WMOVE d y r) g md hb x st z su = (ADMIT d g md hb x y /\ RUN r g md hb y st z su)
-  RUN (WSTAMP w r) g md hb x st z su = (STAMP g md hb x st (st \/ w) /\ RUN r g md hb x (st \/ w) z su)
-  RUN (WRELEASE r) g md hb x st z su = (REL g md x /\ RUN r g md F x st z su)
+define RUN : wrs -> wf -> bool -> bool -> bool -> num -> bool -> num -> bool -> bool
+  RUN WNIL g md hb dl x st z su = (z = x /\ su = st)
+  RUN (WMOVE d y r) g md hb dl x st z su = (ADMIT d g md hb x y /\ RUN r g md hb dl y st z su)
+  RUN (WSTAMP w r) g md hb dl x st z su = (STAMP g md hb x st (st \/ w) /\ RUN r g md hb dl x (st \/ w) z su)
+  RUN (WRELEASE r) g md hb dl x st z su = (REL g md dl x /\ RUN r g md F dl x st z su)
+  RUN (WDELETE r) g md hb dl x st z su = RUN r g md hb T x st z su
+  RUN (WRESTORE r) g md hb dl x st z su = RUN r g md hb F x st z su
 end
 
 -- NEVER_STARTED: a model's run on a task a dependency holds back (hb),
 -- from a state out of work with no start time, ends out of work with no
 -- start time, whatever the doors, the order and the number of writes, and
 -- whether or not the run tries to end the hold first (second verification
--- of task 47f6a1d0, F2: a release, then a start).
+-- of task 47f6a1d0, F2: a release, then a start), and whether or not it
+-- passes the task through the bin on the way (fourth verification, G2).
 -- Ready.sym then reads the task as not started, and its start-to-start
 -- successors stay held back while it waits. With TRIG judging only a move
 -- out of a state that awaits a start, as 0088 first did, the run "into a
 -- terminal state, then into work" is a counterexample, and this does not
 -- hold.
-theorem NEVER_STARTED : !r ini aw cw tm nm md hb x st z su. VALID (WF ini aw cw tm nm) ==> md ==> hb ==> ~WORK (WF ini aw cw tm nm) x ==> ~st ==> RUN r (WF ini aw cw tm nm) md hb x st z su ==> ~WORK (WF ini aw cw tm nm) z /\ ~su
+theorem NEVER_STARTED : !r ini aw cw tm nm md hb dl x st z su. VALID (WF ini aw cw tm nm) ==> md ==> hb ==> ~WORK (WF ini aw cw tm nm) x ==> ~st ==> RUN r (WF ini aw cw tm nm) md hb dl x st z su ==> ~WORK (WF ini aw cw tm nm) z /\ ~su
 proof
   fix r
   induction r using WRS_INDUCT
   case 1:
-    fix ini aw cw tm nm md hb x st z su
+    fix ini aw cw tm nm md hb dl x st z su
     rewrite RUN
     assume hv hm hh hx hs hr
     have ez : z = x by auto from hr
@@ -304,32 +317,44 @@ proof
     rewrite ez, es
     by auto from hx, hs
   case 2 d y r ih:
-    fix ini aw cw tm nm md hb x st z su
+    fix ini aw cw tm nm md hb dl x st z su
     rewrite RUN
     assume hv hm hh hx hs hr
     have ha : ADMIT d (WF ini aw cw tm nm) md hb x y by auto from hr
-    have hn : RUN r (WF ini aw cw tm nm) md hb y st z su by auto from hr
+    have hn : RUN r (WF ini aw cw tm nm) md hb dl y st z su by auto from hr
     have hk : VALID (WF ini aw cw tm nm) ==> ADMIT d (WF ini aw cw tm nm) md hb x y ==> md ==> ~WORK (WF ini aw cw tm nm) x ==> WORK (WF ini aw cw tm nm) y ==> ~hb by apply START_RESPECTS_READY
     have hy : ~WORK (WF ini aw cw tm nm) y by auto from hk, hv, ha, hm, hx, hh
-    have hi : VALID (WF ini aw cw tm nm) ==> md ==> hb ==> ~WORK (WF ini aw cw tm nm) y ==> ~st ==> RUN r (WF ini aw cw tm nm) md hb y st z su ==> ~WORK (WF ini aw cw tm nm) z /\ ~su by apply ih
+    have hi : VALID (WF ini aw cw tm nm) ==> md ==> hb ==> ~WORK (WF ini aw cw tm nm) y ==> ~st ==> RUN r (WF ini aw cw tm nm) md hb dl y st z su ==> ~WORK (WF ini aw cw tm nm) z /\ ~su by apply ih
     by auto from hi, hv, hm, hh, hy, hs, hn
   case 3 b r ih:
-    fix ini aw cw tm nm md hb x st z su
+    fix ini aw cw tm nm md hb dl x st z su
     rewrite RUN
     assume hv hm hh hx hs hr
     have ha : STAMP (WF ini aw cw tm nm) md hb x st (st \/ b) by auto from hr
-    have hn : RUN r (WF ini aw cw tm nm) md hb x (st \/ b) z su by auto from hr
+    have hn : RUN r (WF ini aw cw tm nm) md hb dl x (st \/ b) z su by auto from hr
     have hk : STAMP (WF ini aw cw tm nm) md hb x st (st \/ b) ==> md ==> ~st ==> (st \/ b) ==> ~WORK (WF ini aw cw tm nm) x ==> ~hb by apply STAMP_RESPECTS_READY
     have hb0 : ~(st \/ b) by auto from hk, ha, hm, hs, hx, hh
-    have hi : VALID (WF ini aw cw tm nm) ==> md ==> hb ==> ~WORK (WF ini aw cw tm nm) x ==> ~(st \/ b) ==> RUN r (WF ini aw cw tm nm) md hb x (st \/ b) z su ==> ~WORK (WF ini aw cw tm nm) z /\ ~su by apply ih
+    have hi : VALID (WF ini aw cw tm nm) ==> md ==> hb ==> ~WORK (WF ini aw cw tm nm) x ==> ~(st \/ b) ==> RUN r (WF ini aw cw tm nm) md hb dl x (st \/ b) z su ==> ~WORK (WF ini aw cw tm nm) z /\ ~su by apply ih
     by auto from hi, hv, hm, hh, hx, hb0, hn
   case 4 r ih:
-    fix ini aw cw tm nm md hb x st z su
+    fix ini aw cw tm nm md hb dl x st z su
     rewrite RUN
     assume hv hm hh hx hs hr
-    have ha : REL (WF ini aw cw tm nm) md x by auto from hr
-    have hk : REL (WF ini aw cw tm nm) md x ==> md ==> ~WORK (WF ini aw cw tm nm) x ==> F by apply RELEASE_IS_A_PERSONS
+    have ha : REL (WF ini aw cw tm nm) md dl x by auto from hr
+    have hk : REL (WF ini aw cw tm nm) md dl x ==> md ==> ~WORK (WF ini aw cw tm nm) x ==> F by apply RELEASE_IS_A_PERSONS
     by auto from hk, ha, hm, hx
+  case 5 r ih:
+    fix ini aw cw tm nm md hb dl x st z su
+    rewrite RUN
+    assume hv hm hh hx hs hr
+    have hi : VALID (WF ini aw cw tm nm) ==> md ==> hb ==> ~WORK (WF ini aw cw tm nm) x ==> ~st ==> RUN r (WF ini aw cw tm nm) md hb T x st z su ==> ~WORK (WF ini aw cw tm nm) z /\ ~su by apply ih
+    by auto from hi, hv, hm, hh, hx, hs, hr
+  case 6 r ih:
+    fix ini aw cw tm nm md hb dl x st z su
+    rewrite RUN
+    assume hv hm hh hx hs hr
+    have hi : VALID (WF ini aw cw tm nm) ==> md ==> hb ==> ~WORK (WF ini aw cw tm nm) x ==> ~st ==> RUN r (WF ini aw cw tm nm) md hb F x st z su ==> ~WORK (WF ini aw cw tm nm) z /\ ~su by apply ih
+    by auto from hi, hv, hm, hh, hx, hs, hr
   end
 qed
 
