@@ -468,12 +468,16 @@ when it does not:
   named in the acquire row go red; the serial tests of
   `test_lease_theory.py` stay green, because one step after the other
   cannot show the race the lock prevents;
-- pull chooses its task under `FOR UPDATE ... SKIP LOCKED`, so it steps
-  over a task another transaction is taking. Measured on 2026-12-12 with
-  that clause taken out:
+- pull locks the task it chooses in the statement that chooses it
+  (`FOR UPDATE ... SKIP LOCKED`), so no other transaction is taking it
+  between the choice and the take. The `FOR UPDATE` is what serialises:
+  measured on 2026-12-12 with it taken out of the choice,
   `test_lease_theory.py::test_two_pulls_at_once_do_not_receive_the_same_task`
   and `test_lease_theory.py::test_a_pull_and_an_acquire_of_one_task_at_once_one_holds`
-  (the acquire first) go red;
+  (the acquire first) go red. `SKIP LOCKED` makes the pull step over a
+  locked task instead of waiting for it, which is liveness and not
+  atomicity: with it taken out alone, no test of the slice goes red
+  (measured on 2026-12-12; second verification of the task);
 - renew and the end of a row write one row, under its own row lock and only
   while it is unreleased (`released_at IS NULL` in the update of
   `_extend` and `_end_leases`). Measured on 2026-12-12 with that condition
@@ -482,8 +486,8 @@ when it does not:
 
 | operation | code (2.6) | the invariant | test |
 |---|---|---|---|
-| acquire a new possession, after ending the row it found (expired, the caller's own with no worker, or preempted by the owner), under the task's row lock, fence one past the highest ever issued, the time granted clamped by the budget (`LTAKE`) | `services/task_leases.py`, `acquire`, `_lock_task`, `_reclaim_expired`, `_next_fence`, `_admit`, `_insert_lease` | kept (`LSTEP_KEEPS`) | `test_lease_theory.py::test_any_sequence_of_lease_operations_keeps_one_unreleased_row`, `test_lease_theory.py::test_a_pull_and_an_acquire_of_one_task_at_once_one_holds`, `test_verify_df71c84f_attacks.py::test_two_acquires_of_a_free_task_at_once_one_holds_the_other_is_told`, `test_verify_df71c84f_attacks.py::test_two_takes_over_an_expired_lease_at_once_issue_one_new_fence`, `test_task_lease_interleavings.py::test_a_reclaim_waiting_on_the_holders_reacquire_is_refused`, `test_task_lease_interleavings.py::test_the_holders_reacquire_waiting_on_a_reclaim_is_refused`, `test_task_lease_interleavings.py::test_an_idempotent_acquire_waiting_on_a_state_change_takes_a_new_possession` |
-| pull a task nobody holds, chosen under `FOR UPDATE ... SKIP LOCKED`, ending an expired row first, clamped as acquire is (`LPULL`) | `pull`, `_unheld`, `_take`, `_admit` | kept (`LSTEP_KEEPS`) | `test_lease_theory.py::test_any_sequence_of_lease_operations_keeps_one_unreleased_row`, `test_lease_theory.py::test_two_pulls_at_once_do_not_receive_the_same_task`, `test_lease_theory.py::test_a_pull_and_an_acquire_of_one_task_at_once_one_holds` |
+| acquire a new possession, after ending the row it found (expired, the caller's own with no worker, or preempted by the owner), under the task's row lock, fence one past the highest ever issued, the time granted clamped by the budget (`LTAKE`) | `services/task_leases.py`, `acquire`, `_lock_task`, `_reclaim_expired`, `_next_fence`, `_admit`, `_insert_lease` | kept (`LSTEP_KEEPS`) | `test_lease_theory.py::test_any_sequence_of_lease_operations_keeps_one_unreleased_row`, `test_lease_theory.py::test_a_pull_and_an_acquire_of_one_task_at_once_one_holds`, `test_verify_df71c84f_attacks.py::test_two_acquires_of_a_free_task_at_once_one_holds_the_other_is_told`, `test_verify_df71c84f_attacks.py::test_two_takes_over_an_expired_lease_at_once_issue_one_new_fence`, `test_task_lease_interleavings.py::test_a_reclaim_waiting_on_the_holders_reacquire_is_refused`, `test_task_lease_interleavings.py::test_the_holders_reacquire_waiting_on_a_reclaim_is_refused`, `test_task_lease_interleavings.py::test_an_idempotent_acquire_waiting_on_a_state_change_takes_a_new_possession`, `test_lease_theory.py::test_a_models_take_records_a_deadline_within_the_budget`, `test_lease_theory.py::test_a_models_take_counts_an_unreleased_rows_spend_up_to_now`, `test_verify_df71c84f_r2_attacks.py::test_a_take_when_the_spend_equals_the_budget_is_refused`, `test_verify_df71c84f_r2_attacks.py::test_a_take_after_a_fractional_spend_stays_within_the_budget` |
+| pull a task nobody holds, chosen under `FOR UPDATE ... SKIP LOCKED`, ending an expired row first, clamped as acquire is (`LPULL`) | `pull`, `_unheld`, `_take`, `_admit` | kept (`LSTEP_KEEPS`) | `test_lease_theory.py::test_any_sequence_of_lease_operations_keeps_one_unreleased_row`, `test_lease_theory.py::test_two_pulls_at_once_do_not_receive_the_same_task`, `test_lease_theory.py::test_a_pull_and_an_acquire_of_one_task_at_once_one_holds`, `test_lease_theory.py::test_a_models_pull_records_a_deadline_within_the_budget` |
 | renew with a fence, renew or acquire again with none, as the holder of the unreleased row; past the budget a model's possession ends instead (`LRENEW`, `LEXTEND`) | `renew`, `acquire`, `Holder.holds`, `_admit`, `_extend`; `services/escalations.py`, `renewal_over_budget`, `refuse_renewal` | kept (`LSTEP_KEEPS`) | `test_lease_theory.py::test_any_sequence_of_lease_operations_keeps_one_unreleased_row`, `test_lease_theory.py::test_a_models_renewal_records_a_deadline_within_the_budget`, `test_lease_theory.py::test_a_models_acquire_again_records_a_deadline_within_the_budget`, `test_lease_theory.py::test_a_renewal_to_exactly_the_budget_is_within_it_and_a_microsecond_more_is_not`, `test_task_lease_races.py::test_a_renewal_after_the_sweep_does_not_extend_a_released_lease`, `test_task_lease_races.py::test_an_idempotent_acquire_after_the_sweep_takes_the_task_again` |
 | the end of a row: release, a move out of its state, a worker closing, preempt, the sweep, a reclaim (`LEND`) | `_end_leases` and its callers, `release_all_for_worker` for a worker closing | kept (`LSTEP_KEEPS`) | `test_lease_theory.py::test_any_sequence_of_lease_operations_keeps_one_unreleased_row`, `test_task_lease_races.py::test_a_worker_closing_while_another_reclaims_logs_once` |
 | any sequence of them from no lease | | at most one unreleased row (`ONE_LIVE_LEASE`) | `test_lease_theory.py::test_any_sequence_of_lease_operations_keeps_one_unreleased_row`, `test_lease_theory.py::test_a_pull_and_an_acquire_of_one_task_at_once_one_holds`, `test_verify_df71c84f_attacks.py::test_two_acquires_of_a_free_task_at_once_one_holds_the_other_is_told`, `test_verify_df71c84f_attacks.py::test_two_takes_over_an_expired_lease_at_once_issue_one_new_fence` |
@@ -528,11 +532,19 @@ clock (`task_leases._now`).
 
 The budget in seconds is in the steps, as `_admit` applies it, and the
 bound is proved from them, not assumed. What the task's possessions spent is
-the code's sum of `coalesce(released_at, now) - acquired_at` over its rows,
+the code's sum of `coalesce(released_at, now) - acquired_at` over its rows
+(a row not yet released counted to now: with `spent` reading
+`released_at` alone,
+`test_lease_theory.py::test_a_models_take_counts_an_unreleased_rows_spend_up_to_now`
+goes red, measured on 2026-12-12),
 kept in the model as its two halves (`HELD_TO`, the instants the rows ended,
 and `HELD_FROM`, the instants they began) because the model's numbers have
 no subtraction. A model's take on a task with a budget is refused when the
-rows spent it (`after_spend`), and is otherwise granted the least of the TTL
+rows spent it (`after_spend`: spent at or above the budget, the model's
+`HELD_TO < bud + HELD_FROM` negated; measured on 2026-12-12 with `>=` turned
+into `>`,
+`test_verify_df71c84f_r2_attacks.py::test_a_take_when_the_spend_equals_the_budget_is_refused`
+goes red), and is otherwise granted the least of the TTL
 asked and what the budget leaves (`GRANT` of `LTAKE` and `LPULL`, the
 `min(ttl, seconds_left)` of `_admit`); so the deadline the row records plus
 what the rows spent before is within the budget (`TAKE_WITHIN_BUDGET`,

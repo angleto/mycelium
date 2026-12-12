@@ -718,6 +718,53 @@ async def test_a_models_acquire_again_records_a_deadline_within_the_budget(
     assert [r for r in await _rows(o, task_id) if r.released_at is None] == []
 
 
+async def test_a_models_take_counts_an_unreleased_rows_spend_up_to_now(_embedder: None) -> None:
+    """Lease.sym, ``TAKE_WITHIN_BUDGET`` over a row that ``HELD_TO`` counts
+    to the instant of the step: the spend is ``coalesce(released_at, now) -
+    acquired_at``, and a row that expired and was never released spends up
+    to now, not nothing. On a task with 120 seconds of budget, another
+    worker's possession taken 100 seconds ago and expired unreleased, a
+    model asking a day is granted what the budget leaves after those 100
+    seconds, and the rows, the expired one ended by the take, hold no more
+    than the budget.
+
+    ``acquire`` counts the spend (``_admit``) before it ends the expired row
+    it found (``_reclaim_expired``), so the row is unreleased when it is
+    counted. Observed failing on 2026-12-12 with ``spent`` summing
+    ``released_at - acquired_at`` alone: the take was granted the whole 120
+    and the rows held 220 (third round of task df71c84f)."""
+    o = await _org()
+    task_id = await o.task()
+    await o.move(PERSON, task_id, "working")
+    await _budget_seconds(o, task_id, 120)
+    gone = await o.worker("gone")
+    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        expired = await leases_svc.acquire(
+            s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=gone, ttl_seconds=60
+        )
+    as_owner(
+        TaskLease.__table__.update()
+        .where(TaskLease.id == expired.id)
+        .values(
+            acquired_at=sa.func.now() - dt.timedelta(seconds=100),
+            expires_at=sa.func.now() - dt.timedelta(seconds=1),
+        )
+    )
+    w = await o.worker("holder")
+    async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        lease = await leases_svc.acquire(
+            s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=w, ttl_seconds=86400
+        )
+    rows = await _rows(o, task_id)
+    _assert_invariant(rows)
+    ended = next(r for r in rows if r.id == expired.id)
+    assert ended.released_at is not None
+    before = _seconds(ended.released_at, ended.acquired_at)
+    granted = _seconds(lease.expires_at, lease.acquired_at)
+    assert 100 <= before and before + granted <= 120, (before, granted)
+    assert granted >= 18, granted
+
+
 async def test_a_renewal_to_exactly_the_budget_is_within_it_and_a_microsecond_more_is_not(
     _embedder: None,
 ) -> None:
