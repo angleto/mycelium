@@ -58,6 +58,10 @@ _WORST = {
     "netrc-logins": "machine h login a ",
     "netrc-no-password": "machine h login a passwor ",
     "netrc-quote-open": 'machine h password "',
+    "hyphen-run": "a-",
+    "machine-run": "machine ",
+    "netrc-quote-starts": '"default password a',
+    "netrc-quoted-entries": '"default password a"',
 }
 
 #: The longest answer the row keeps; the server redacts before it clips, so

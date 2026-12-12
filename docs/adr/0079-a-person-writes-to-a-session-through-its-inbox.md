@@ -348,10 +348,20 @@ characters 2 096, 2 096 and 1 606.
   Slack, Stripe, Google, AWS key ids), JSON Web Tokens, the value after
   `Bearer` or `Authorization: Basic`, the password in a URL, and the value
   assigned to a name that says it is a secret, in shell, dotenv, JSON,
-  YAML, INI and TOML styles and in an HTTP header (`X-Api-Key: ...`, a
-  name with a hyphen, which the first rules let through), and the password
-  of a `.netrc` entry (`machine <host> [login <user>] password <secret>`;
-  verification of 2026-12-12). The server's pass is in `record_turn`, the only path
+  YAML, INI and TOML styles, in an option or a query parameter
+  (`--api-key=...`, `?api-key=...`) and in an HTTP header (`X-Api-Key: ...`),
+  and the password of a `.netrc` entry (`machine <host> [login <user>]
+  password <secret>`). The words that say a name holds a secret are one
+  list, read by every rule that reads a name, and a key's two words take
+  `_`, `-` or nothing between them: when each rule kept its own list, a
+  spelling added to one (the hyphen, for the header) was missing from the
+  others (`--api-key=...` passed; verification of 2026-12-12), and a test
+  generated from the list crosses each spelling with each form. A `.netrc`
+  entry is recognised by its grammar at both ends: it begins a line or a
+  quote, and its password is followed by the end of the line, the quote
+  that opened it or the next word of the grammar; its words alone are
+  also English and Italian prose (`set the default password on the build
+  machine`). The server's pass is in `record_turn`, the only path
   that writes `agent_session_exchanges`, so a message written on the page,
   which becomes a prompt from its body on the server, and a host that does
   not redact are covered as the hook is; the first version redacted on the
@@ -491,11 +501,20 @@ characters 2 096, 2 096 and 1 606.
 **Limits.**
 
 - The redaction recognises shapes, not secrets. What it misses reaches every
-  member of the workspace. A `.netrc` password is recognised only where its
-  entry opens, after `machine <host>` or `default` and at most a `login` or
-  `account`: a password written after a `macdef` or after both a login and
-  an account is not, because `login <word> password <word>` without the
-  opening words matched prose (measured on 2026-12-12).
+  member of the workspace. Names it does not read as a secret's: one with a
+  dot between a key's words (`api.key`), a header whose name says key
+  without saying api, private or access (`Ocp-Apim-Subscription-Key`), an
+  option whose value follows a space (`--api-key v`), and outside JSON an
+  unquoted value of letters only (task f83f4e32).
+- A `.netrc` password is recognised only where its entry opens at the start
+  of a line or of a quote, after `machine <host>` or `default` and at most a
+  `login` or `account`, and only when its value ends the line, the quote or
+  comes before the next word of the grammar. Not recognised: an entry
+  begun mid-line outside quotes, a password written after a `macdef` or
+  after both a login and an account, a comment inside the entry, a quoted
+  login, an escape in the value (task f83f4e32). Taken although it is not a
+  password: a quoted sentence of exactly that shape (`"default password
+  policy"`), which has the shape of `"default password <secret>"`.
 - The hooks run asynchronously. An answer whose prompt has not arrived
   yet, while the row still shows the previous turn (a turn shorter than the
   hook's start, about a second), names another turn and is dropped with

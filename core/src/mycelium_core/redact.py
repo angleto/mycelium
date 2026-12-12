@@ -27,12 +27,15 @@ What it recognises, each by its shape and never by guessing at entropy:
 - JSON Web Tokens, and the value after ``Bearer``;
 - the password in a URL (``scheme://user:password@host``);
 - the value assigned to a name that says it is a secret: shell and dotenv
-  (``API_KEY=...``), JSON (``"password": "..."``), YAML, INI and TOML
-  (``password: ...``, ``aws_secret_access_key = ...``, ``token = "..."``);
+  (``API_KEY=...``), an option or a query parameter (``--api-key=...``),
+  JSON (``"password": "..."``), YAML, INI and TOML (``password: ...``,
+  ``aws_secret_access_key = ...``, ``token = "..."``). The words that say
+  so are one list, :data:`_SENSITIVE_NAME`, read by each of these rules;
 - the credentials of HTTP basic authentication (``Authorization: Basic``),
   and the value of a header whose name says it is a key (``X-Api-Key: ...``);
 - the password of a ``.netrc`` entry (``machine <host> login <user> password
-  <secret>``, the login optional).
+  <secret>``, the login optional) that begins a line or a quote and whose
+  value ends the line, the quote or comes before the next word of the file.
 
 What it does not: a secret with no recognisable shape (a bare random
 string, a password typed as prose), or one split across lines; in the
@@ -81,6 +84,20 @@ import re
 #: What a redacted secret is replaced with.
 MARK = "[redacted]"
 
+#: The words that say a name holds a secret, written once for every rule that
+#: reads a name (fifth verification of task 7150f74f: each rule spelled its
+#: own list, and ``--api-key=v`` passed the shell rule while the
+#: configuration rule took ``X-Api-Key: v``). A key's words take ``_``,
+#: ``-`` or nothing between them, in every rule alike. Measured on 2026-12-12
+#: against the rules before it, with the anchored ``.netrc`` rule below: over
+#: the repository's tracked files (1 993 files, 23.6 million characters) it
+#: changed 8, each a fixture under a key's name, a placeholder in a document,
+#: a test's dictionary or a package whose name holds ``secret`` and its
+#: version (as ``jsonwebtoken`` already was); over the text blocks of the
+#: local transcripts (38 561 blocks, 157.2 million characters) it changed 7,
+#: each quoting this task's own cases.
+_SENSITIVE_NAME = r"(?:secret|token|password|passwd|api[_-]?key|private[_-]?key|access[_-]?key)"
+
 _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(
@@ -118,20 +135,23 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     # whose characters run on through ``a.b.c`` and would be tried from
     # each of them.
     (re.compile(r"(?<=[a-z0-9+.-])://([^\s/:@]++):[^\s/@]++@"), rf"://\1:{MARK}@"),
-    # NAME=value where the name says it is a secret, shell or dotenv style.
+    # NAME=value where the name says it is a secret, shell or dotenv style,
+    # and an option or a query parameter (``--api-key=v``, ``?api-key=v``).
+    # The name takes ``-``, so it begins where a run of name characters
+    # begins: a ``\b`` would open it again after every hyphen of the run.
     (
         re.compile(
-            r"(?i)\b(?=[A-Z0-9_]*?(?:SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY))"
-            r"([A-Z0-9_]++)=(['\"]?)[^\s'\"]{6,}+\2"
+            r"(?i)(?<![A-Z0-9_-])(?=[A-Z0-9_-]*?" + _SENSITIVE_NAME + r")"
+            r"([A-Z0-9_-]++)=(['\"]?)[^\s'\"]{6,}+\2"
         ),
         rf"\1={MARK}",
     ),
     # "name": "value" where the name says it is a secret, JSON or YAML style.
     (
         re.compile(
-            r"(?i)([\"']?(?<![A-Za-z0-9_])"
-            r"(?=[A-Za-z0-9_]*?(?:secret|token|password|passwd|api_?key|private_?key))"
-            r"[A-Za-z0-9_]++[\"']?\s*+:\s*+)([\"'])[^\"'\s]{6,}+\2"
+            r"(?i)([\"']?(?<![A-Za-z0-9_-])"
+            r"(?=[A-Za-z0-9_-]*?" + _SENSITIVE_NAME + r")"
+            r"[A-Za-z0-9_-]++[\"']?\s*+:\s*+)([\"'])[^\"'\s]{6,}+\2"
         ),
         rf"\1\2{MARK}\2",
     ),
@@ -152,7 +172,7 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(
             r"(?im)(?<![A-Za-z0-9_.-])"
-            r"(?=[A-Za-z0-9_.-]*?(?:secret|token|password|passwd|api[_-]?key|private[_-]?key|access[_-]?key))"
+            r"(?=[A-Za-z0-9_.-]*?" + _SENSITIVE_NAME + r")"
             r"([A-Za-z0-9_.-]++[\"']?(?:[ \t]*+:[ \t]*+|[ \t]++=[ \t]*+|[ \t]*+=[ \t]++))"
             r"([\"']?)(?![a-z][a-z0-9+.-]*+://)"
             r"(?=[A-Za-z0-9_+/=.~!@#$%^&*-]*?[0-9])(?=[A-Za-z0-9_+/=.~!@#$%^&*-]*?[A-Za-z])"
@@ -163,17 +183,33 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     # A ``.netrc`` entry: ``machine <host> [login <user>] password <secret>``
     # (or ``default ...``), on one line or over several, with a space and no
     # sign before the value; the login may come before the password, after
-    # it, or not at all. The entry's opening words are the evidence:
+    # it, or not at all. The grammar of the file is the evidence, at both
+    # ends of the match, because its words are also English and Italian:
+    #
+    # - the entry begins a line (after its indentation) or a quote (``echo
+    #   "machine ..." >> ~/.netrc``, a Markdown code span); ``default`` or
+    #   ``machine <word>`` anywhere else is prose (fifth verification of task
+    #   7150f74f: ``set the default password on the build machine``);
+    # - the value is followed by the end of its line, by the quote that
+    #   opened the entry (the same character) or by the next word of the
+    #   grammar (``login``, ``account``, ``macdef``, ``machine``,
+    #   ``default``), never by another word of a sentence (``machine
+    #   learning password managers are ...``).
+    #
     # ``login <word> password <word>`` alone matched Italian prose (``Il
     # login vuole password e TOTP``) in 1 of 46 579 transcript blocks measured
-    # on 2026-12-12, where this form matched only lines quoting a ``.netrc``.
-    # Any value is taken, the grammar says it is one: a quoted one whole,
-    # spaces and all, an unquoted one up to a space or a backtick (the end of
-    # a quote in Markdown, measured in that same block).
+    # on 2026-12-12. Any value is taken, the grammar says it is one: a quoted
+    # one whole, spaces and all, an unquoted one up to a space or a backtick.
+    # The unquoted run is the one run here that gives characters back: a
+    # quote inside a password stays in it, a quote closing the line's own
+    # quote is left to end it. It is begun only after the words that open an
+    # entry, so each run is given back at most once.
     (
         re.compile(
-            r"(?i)\b((?:machine\s++\S++|default)(?:\s++(?:login|account)\s++\S++)?"
-            r"\s++passw(?:or)?d)\s++(?:\"[^\"\n]*+\"|[^\s`]++)"
+            r"(?im)((?:^[ \t]*+|(?<=([\"'`])))"
+            r"(?:machine[ \t]++\S++|default)(?:\s++(?:login|account)\s++\S++)?"
+            r"\s++passw(?:or)?d)[ \t]++(?:\"[^\"\n]*+\"|[^\s`]+)"
+            r"(?=[ \t]*+(?:$|(?(2)\2|(?!)))|\s++(?:login|account|macdef|machine|default)\b)"
         ),
         rf"\1 {MARK}",
     ),
