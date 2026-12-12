@@ -54,6 +54,10 @@ _WORST = {
     "bearer-space": "bearer ",
     "basic-auth": "authorization: ",
     "name-value-no-digit": "token: abcdefgh,",
+    "hyphen-key-names": "x-api-key-",
+    "netrc-logins": "machine h login a ",
+    "netrc-no-password": "machine h login a passwor ",
+    "netrc-quote-open": 'machine h password "',
 }
 
 #: The longest answer the row keeps; the server redacts before it clips, so

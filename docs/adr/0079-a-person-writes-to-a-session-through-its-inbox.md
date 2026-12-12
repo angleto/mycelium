@@ -348,7 +348,10 @@ characters 2 096, 2 096 and 1 606.
   Slack, Stripe, Google, AWS key ids), JSON Web Tokens, the value after
   `Bearer` or `Authorization: Basic`, the password in a URL, and the value
   assigned to a name that says it is a secret, in shell, dotenv, JSON,
-  YAML, INI and TOML styles. The server's pass is in `record_turn`, the only path
+  YAML, INI and TOML styles and in an HTTP header (`X-Api-Key: ...`, a
+  name with a hyphen, which the first rules let through), and the password
+  of a `.netrc` entry (`machine <host> [login <user>] password <secret>`;
+  verification of 2026-12-12). The server's pass is in `record_turn`, the only path
   that writes `agent_session_exchanges`, so a message written on the page,
   which becomes a prompt from its body on the server, and a host that does
   not redact are covered as the hook is; the first version redacted on the
@@ -488,7 +491,11 @@ characters 2 096, 2 096 and 1 606.
 **Limits.**
 
 - The redaction recognises shapes, not secrets. What it misses reaches every
-  member of the workspace.
+  member of the workspace. A `.netrc` password is recognised only where its
+  entry opens, after `machine <host>` or `default` and at most a `login` or
+  `account`: a password written after a `macdef` or after both a login and
+  an account is not, because `login <word> password <word>` without the
+  opening words matched prose (measured on 2026-12-12).
 - The hooks run asynchronously. An answer whose prompt has not arrived
   yet, while the row still shows the previous turn (a turn shorter than the
   hook's start, about a second), names another turn and is dropped with

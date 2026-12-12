@@ -29,7 +29,10 @@ What it recognises, each by its shape and never by guessing at entropy:
 - the value assigned to a name that says it is a secret: shell and dotenv
   (``API_KEY=...``), JSON (``"password": "..."``), YAML, INI and TOML
   (``password: ...``, ``aws_secret_access_key = ...``, ``token = "..."``);
-- the credentials of HTTP basic authentication (``Authorization: Basic``).
+- the credentials of HTTP basic authentication (``Authorization: Basic``),
+  and the value of a header whose name says it is a key (``X-Api-Key: ...``);
+- the password of a ``.netrc`` entry (``machine <host> login <user> password
+  <secret>``, the login optional).
 
 What it does not: a secret with no recognisable shape (a bare random
 string, a password typed as prose), or one split across lines; in the
@@ -134,7 +137,9 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
     # The configuration files an agent quotes: YAML with the value unquoted
     # (``password: v``), INI and TOML with spaces around the sign
-    # (``aws_secret_access_key = v``, ``token = "v"``). Without quotes or a
+    # (``aws_secret_access_key = v``, ``token = "v"``), and HTTP headers,
+    # whose names take a hyphen (``X-Api-Key: v``; fourth verification of
+    # task 7150f74f, where ``api_?key`` let it through). Without quotes or a
     # shell's ``NAME=v`` there is less evidence, so the value must look like
     # one: at least 8 characters, a letter and a digit among them, no URL,
     # and it ends where a value ends, never before ``(``. Measured on
@@ -147,13 +152,30 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(
             r"(?im)(?<![A-Za-z0-9_.-])"
-            r"(?=[A-Za-z0-9_.-]*?(?:secret|token|password|passwd|api_?key|private_?key|access_?key))"
+            r"(?=[A-Za-z0-9_.-]*?(?:secret|token|password|passwd|api[_-]?key|private[_-]?key|access[_-]?key))"
             r"([A-Za-z0-9_.-]++[\"']?(?:[ \t]*+:[ \t]*+|[ \t]++=[ \t]*+|[ \t]*+=[ \t]++))"
             r"([\"']?)(?![a-z][a-z0-9+.-]*+://)"
             r"(?=[A-Za-z0-9_+/=.~!@#$%^&*-]*?[0-9])(?=[A-Za-z0-9_+/=.~!@#$%^&*-]*?[A-Za-z])"
             r"[A-Za-z0-9][A-Za-z0-9_+/=.~!@#$%^&*-]{7,}+\2(?=$|[\s,;'\"`)\]}])"
         ),
         rf"\1\2{MARK}\2",
+    ),
+    # A ``.netrc`` entry: ``machine <host> [login <user>] password <secret>``
+    # (or ``default ...``), on one line or over several, with a space and no
+    # sign before the value; the login may come before the password, after
+    # it, or not at all. The entry's opening words are the evidence:
+    # ``login <word> password <word>`` alone matched Italian prose (``Il
+    # login vuole password e TOTP``) in 1 of 46 579 transcript blocks measured
+    # on 2026-12-12, where this form matched only lines quoting a ``.netrc``.
+    # Any value is taken, the grammar says it is one: a quoted one whole,
+    # spaces and all, an unquoted one up to a space or a backtick (the end of
+    # a quote in Markdown, measured in that same block).
+    (
+        re.compile(
+            r"(?i)\b((?:machine\s++\S++|default)(?:\s++(?:login|account)\s++\S++)?"
+            r"\s++passw(?:or)?d)\s++(?:\"[^\"\n]*+\"|[^\s`]++)"
+        ),
+        rf"\1 {MARK}",
     ),
     # HTTP basic credentials: base64 of user:password after the scheme.
     (
