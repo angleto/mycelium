@@ -146,10 +146,8 @@ jobs:
       - run: uv sync --all-packages
       # cli/tests/test_shell_completion.py autoloads the zsh completion script
       # in a real zsh and fails, rather than skips, when zsh is missing.
-      # cli/tests/test_reset_boundary.py restarts a session in a pane of a
-      # real tmux server of its own, and fails, rather than skips, without it.
-      - name: Install zsh and tmux
-        run: sudo apt-get install -y --no-install-recommends zsh tmux
+      - name: Install zsh
+        run: sudo apt-get install -y --no-install-recommends zsh
       - name: Bootstrap runtime role (mycelium_app)
         run: |
           PGPASSWORD=mycelium psql -h localhost -U mycelium -d mycelium \

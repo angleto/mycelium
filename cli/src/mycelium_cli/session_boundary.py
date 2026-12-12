@@ -23,8 +23,8 @@ checks the rest (``sessions.reset_step``):
   have run yet;
 - whether ``HEAD`` moved in the turn: its reflog's newest entry is not older
   than the turn's first record;
-- whether the session runs in tmux: the fresh session starts in its pane,
-  and has nowhere to start otherwise.
+- whether the session runs under ``mycelium claude``: only its launcher can
+  type the ``/clear`` that starts the new conversation.
 
 Like every hook here it never fails the session it observes: an error is
 logged and the turn ends as it would have.
@@ -158,18 +158,19 @@ def instruction(task_id: str, note_id: str | None, held: bool) -> str:
         else f"its work note (get_or_create_task_note with task_id='{task_id}', then add a part)"
     )
     back = (
-        " The fresh session will take the task back."
+        " The next conversation will take the task back."
         if held
-        else " The task is delivered; the fresh session will not take it back."
+        else " The task is delivered; the next conversation will not take it back."
     )
     return (
         "Mycelium restart experiment (mycelium docs/adr/0118): this turn ended at a successful "
-        "boundary, and this session will be restarted clean in this window once its handoff is "
-        f"on the server.{back} Before ending the turn, write the handoff for task {task_id} into "
+        "boundary, and this conversation will be cleared (/clear, typed by its launcher) once "
+        f"its handoff is on the server.{back} Before ending the turn, write the handoff for task "
+        f"{task_id} into "
         f"{where}, passing your worker_id on the write: what was done, the exact next step, and "
         "the question you were about to ask the person, if any. Then end your turn with that "
-        "question. Start no new work. If you cannot write it, just end the turn: the session is "
-        "then not restarted."
+        "question. Start no new work. If you cannot write it, just end the turn: the conversation "
+        "is then not cleared."
     )
 
 
@@ -182,7 +183,11 @@ def handle(payload: dict[str, Any], env: dict[str, str] | None = None) -> dict[s
     if state is None or state.arm != "B":
         return None
     environ = os.environ if env is None else env
-    if not str(environ.get("TMUX_PANE") or "").startswith("%"):
+    from mycelium_cli import launcher
+
+    if not os.path.isdir(str(environ.get(launcher.ENV) or "")):
+        # Not under ``mycelium claude``: nothing could type /clear, so the
+        # handoff is not asked for.
         return None
     prompt_id = str(payload.get("prompt_id") or "")
     transcript = str(payload.get("transcript_path") or "")

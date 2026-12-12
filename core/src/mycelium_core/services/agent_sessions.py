@@ -806,7 +806,10 @@ async def close_on_request(
 
     ``asked_by`` is ``rule`` for a reset (docs/adr/0118): the boundary rule
     asked, on the standing authorization of ``person_id``, who opened the
-    session; the close is the same, and the log says which it was."""
+    session. There the process goes on, and what ended is its conversation:
+    the launcher typed /clear, and the successor that opened is the proof.
+    The workers closed are the ones joined to the ended conversation; the
+    successor opens its own. The log says which it was."""
     row = (
         await session.execute(
             select(AgentSession)

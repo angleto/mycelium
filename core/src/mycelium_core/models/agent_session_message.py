@@ -55,11 +55,12 @@ class MessageKind(enum.StrEnum):
     #: 2026-12-08), and its outcome closes the session on the server. Its
     #: body is empty.
     CLOSE = "close"
-    #: The boundary rule ends the session to start a fresh one in its window
-    #: (docs/adr/0118). Carried out as a close is, by the same relay
-    #: function, then followed by the restart; its outcome closes the
-    #: session the same way. Queued by the rule on the authorization of the
-    #: person who opened the session, who is its author. Its body is empty.
+    #: The boundary rule clears the session (docs/adr/0118): its relay has
+    #: the session's launcher type /clear, and the new conversation opens as
+    #: its successor. That opening delivers the message and closes the
+    #: session as a person's close does. Queued by the rule on the
+    #: authorization of the person who opened the session, who is its
+    #: author. Its body is empty.
     RESET = "reset"
 
 

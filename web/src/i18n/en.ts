@@ -48,7 +48,7 @@ export const en = {
     resets: {
       title: 'Restart experiment',
       intro:
-        'In these projects, half of the sessions you open (drawn at random) are restarted clean in the same tmux window at a successful boundary: after a commit, or a task delivered, with nothing failed in the turn. The session first writes a handoff to its task; the fresh one takes the task back and asks you its question. The other half go on as now, for comparison.',
+        'In these projects, half of the sessions you open (drawn at random) are cleared (/clear, typed by the mycelium claude launcher) at a successful boundary: after a commit, or a task delivered, with nothing failed in the turn. The session first writes a handoff to its task; the next conversation takes the task back and asks you its question. Sessions not started with mycelium claude are never cleared. The other half go on as now, for comparison.',
       none: 'No project yet: no session is restarted.',
       listLabel: 'Projects in the restart experiment',
       inputLabel: 'Project to add to the restart experiment',

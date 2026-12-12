@@ -530,8 +530,15 @@ async def test_a_task_delivered_in_the_turn_is_a_boundary_with_nothing_to_retake
 async def test_a_reset_closes_the_session_and_its_successor_takes_the_task_back(
     _embedder: None,
 ) -> None:
-    """Mutation: the check that the reset has no successor yet (``taken``)
-    removed from ``open_session``."""
+    """The successor opens while its reset is still claimed: the launcher
+    typed /clear, and the new conversation's SessionStart arrives before the
+    relay reports. Its acceptance delivers the reset and closes the previous
+    session with its leases; the relay's report afterwards changes nothing.
+
+    Mutations: the check that the reset has no successor yet (``taken``)
+    removed from ``open_session``; a successor accepted only for a reset
+    already delivered (``in_flight`` dropped), observed failing with
+    SESSION_SUCCESSION_INVALID on 2026-12-12."""
     r = await _ready()
     asked = await _step(r.org, r.user, r.hooks, r.sid)
     assert asked.action == "write_handoff"
@@ -543,11 +550,17 @@ async def test_a_reset_closes_the_session_and_its_successor_takes_the_task_back(
     claimed = await _claim(r.org, r.user, r.hooks, r.sid)
     assert claimed is not None
     assert (claimed.kind, claimed.text) == (MessageKind.RESET, "")
-    async with _token(r.org, r.user, r.hooks) as s:
-        view = await messages_svc.record_outcome(
-            s, org_id=r.org, actor_id=r.user, message_id=claimed.id, delivered=True
-        )
-    assert view.status == "delivered"
+
+    # The new conversation in the same process, after /clear.
+    new_agent = str(uuid.uuid4())
+    succ, succ_key, resume = await _open(r.org, r.user, r.hooks, succeeds=r.sid)
+    assert resume is not None
+    assert (resume.previous_session_id, resume.task_id, resume.retake, resume.note_id) == (
+        r.sid,
+        r.task,
+        True,
+        note_id,
+    )
     async with tenant_session(str(r.org), str(r.user)) as s:
         row = (await s.execute(select(AgentSession).where(AgentSession.id == r.sid))).scalar_one()
         assert row.closed_at is not None
@@ -559,17 +572,17 @@ async def test_a_reset_closes_the_session_and_its_successor_takes_the_task_back(
             )
         ).first()
     assert live is None  # the close freed it, as a person's close does
+    async with _token(r.org, r.user, r.hooks) as s:
+        view = await messages_svc.record_outcome(
+            s,
+            org_id=r.org,
+            actor_id=r.user,
+            message_id=claimed.id,
+            delivered=False,
+            failure="late",
+        )
+    assert view.status == "delivered"  # the successor's acceptance is what delivered it
 
-    # The fresh session in the same window.
-    new_agent = str(uuid.uuid4())
-    succ, succ_key, resume = await _open(r.org, r.user, r.hooks, succeeds=r.sid)
-    assert resume is not None
-    assert (resume.previous_session_id, resume.task_id, resume.retake, resume.note_id) == (
-        r.sid,
-        r.task,
-        True,
-        note_id,
-    )
     async with tenant_session(str(r.org), str(r.user)) as s:
         arm = (
             await s.execute(select(AgentSession.reset_arm).where(AgentSession.id == succ))
@@ -591,7 +604,12 @@ async def test_a_reset_closes_the_session_and_its_successor_takes_the_task_back(
     assert e.value.code is MessageCode.SESSION_SUCCESSION_INVALID
 
 
-async def test_another_credential_cannot_succeed_a_reset_session(_embedder: None) -> None:
+async def test_a_relay_cannot_deliver_a_reset_without_its_successor(_embedder: None) -> None:
+    """Only the successor's opening delivers a reset: a relay that says it
+    carried one out while no successor opened closes nothing.
+
+    Mutation: ``record_outcome`` delivers a reset as it delivers a close
+    (the behaviour of 7bb46b04); observed failing on 2026-12-12."""
     r = await _ready()
     await _step(r.org, r.user, r.hooks, r.sid)
     await _write_handoff(r.org, r.user, r.agent, r.worker, r.task)
@@ -599,17 +617,38 @@ async def test_another_credential_cannot_succeed_a_reset_session(_embedder: None
     claimed = await _claim(r.org, r.user, r.hooks, r.sid)
     assert claimed is not None
     async with _token(r.org, r.user, r.hooks) as s:
-        await messages_svc.record_outcome(
+        view = await messages_svc.record_outcome(
             s, org_id=r.org, actor_id=r.user, message_id=claimed.id, delivered=True
         )
+    assert view.status == "claimed"
+    async with tenant_session(str(r.org), str(r.user)) as s:
+        row = (await s.execute(select(AgentSession).where(AgentSession.id == r.sid))).scalar_one()
+        held = (
+            await s.execute(
+                select(TaskLease.id).where(
+                    TaskLease.task_id == r.task, TaskLease.released_at.is_(None)
+                )
+            )
+        ).first()
+    assert row.closed_at is None
+    assert held is not None
+
+
+async def test_another_credential_cannot_succeed_a_reset_session(_embedder: None) -> None:
+    r = await _ready()
+    await _step(r.org, r.user, r.hooks, r.sid)
+    await _write_handoff(r.org, r.user, r.agent, r.worker, r.task)
+    await _step(r.org, r.user, r.hooks, r.sid)
+    assert await _claim(r.org, r.user, r.hooks, r.sid) is not None
     with pytest.raises(UnprocessableError) as e:
         await _open(r.org, r.user, str(uuid.uuid4()), succeeds=r.sid)
     assert e.value.code is MessageCode.SESSION_SUCCESSION_INVALID
 
 
 async def test_a_failed_reset_closes_nothing(_embedder: None) -> None:
-    """The relay found the session busy, or not in tmux: it reports the
-    reset failed, and the session stays open with its leases."""
+    """The launcher could not type /clear, or no successor opened in time:
+    the relay reports the reset failed, the session stays open with its
+    leases, and a successor arriving late is refused."""
     r = await _ready()
     await _step(r.org, r.user, r.hooks, r.sid)
     await _write_handoff(r.org, r.user, r.agent, r.worker, r.task)

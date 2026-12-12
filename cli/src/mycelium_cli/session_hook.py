@@ -62,11 +62,6 @@ from mycelium_cli import agent_host
 #: in typer and the HTTP client on the hook's fast path.
 ENV_SESSION_KEY = "MYCELIUM_SESSION_KEY"
 
-#: Set by the relay on the fresh session it starts after a reset: the
-#: Mycelium session it succeeds (docs/adr/0118 section 6). Read only at a
-#: ``SessionStart`` whose source is ``startup``: the variable stays in the
-#: process's environment, and a later ``/clear`` in it succeeds nothing.
-ENV_RESET_SUCCEEDS = "MYCELIUM_RESET_SUCCEEDS"
 
 #: The longest prompt and answer the server keeps
 #: (``models/agent_session_exchange`` in the core); a test holds the two
@@ -221,11 +216,12 @@ def context_for_agent(
         else ""
     )
     return (
-        f"{text}\n\nThis session was started by Mycelium's restart experiment (mycelium "
-        "docs/adr/0118) in place of a session it ended at a successful boundary of task "
-        f"{task_id}. Open your worker now, with the join key above. {retake}Read the handoff "
-        f"the previous session wrote in {where}: its last part. Ask the person the question it "
-        "records, if any, and go no further without their answer."
+        f"{text}\n\nThis conversation was started by Mycelium's restart experiment (mycelium "
+        "docs/adr/0118): it typed /clear after the previous conversation reached a successful "
+        f"boundary of task {task_id}. At your first turn, open your worker with the join key "
+        f"above. {retake}Read the handoff the previous conversation wrote in {where}: its last "
+        "part. Ask the person the question it records, if any, and go no further without "
+        "their answer."
     )
 
 
@@ -247,7 +243,7 @@ def _start(payload: dict[str, Any], *, relay: bool) -> int:
     ref = str(payload.get("session_id") or "")
     cwd = str(payload.get("cwd") or "")
     inbox = session_relay.Inbox.from_env(os.environ) if relay else None
-    succeeds = os.environ.get(ENV_RESET_SUCCEEDS) if payload.get("source") == "startup" else None
+    succeeds = _cleared_for_reset(payload)
     try:
         session, key, resume = sync.open_session(
             ref, cwd, accepts_messages=inbox is not None, succeeds=succeeds or None
@@ -263,6 +259,7 @@ def _start(payload: dict[str, Any], *, relay: bool) -> int:
         from mycelium_cli import reset_shadow
 
         reset_shadow.note_successor(payload, succeeds, opened=resume is not None)
+        _tell_relay(succeeds, session["id"] if resume is not None else None)
     env_file = os.environ.get("CLAUDE_ENV_FILE")
     if env_file:
         with open(env_file, "a", encoding="utf-8") as f:
@@ -281,6 +278,46 @@ def _start(payload: dict[str, Any], *, relay: bool) -> int:
         _detached("--relay")
     _detached("--reconcile")
     return 0
+
+
+def _cleared_for_reset(payload: dict[str, Any]) -> str | None:
+    """The session a reset ended, when this ``SessionStart`` is the new
+    conversation the launcher's ``/clear`` started (docs/adr/0118 section
+    6): source ``clear``, and the launcher's record of the clear it typed,
+    which is taken here so no later ``/clear`` reads it again. Any other
+    start succeeds nothing."""
+    from mycelium_cli import launcher
+
+    d = os.environ.get(launcher.ENV)
+    if payload.get("source") != "clear" or not d:
+        return None
+    cleared = os.path.join(d, launcher.CLEARED)
+    try:
+        with open(cleared, encoding="utf-8") as f:
+            record = json.load(f)
+        os.unlink(cleared)
+    except (OSError, ValueError):
+        return None
+    sid = record.get("session_id") if isinstance(record, dict) else None
+    return _as_uuid(sid)
+
+
+def _tell_relay(previous: str, successor: str | None) -> None:
+    """Tell the relay waiting on this reset what the server answered."""
+    from mycelium_cli import launcher
+
+    d = os.environ.get(launcher.ENV)
+    if not d:
+        return
+    outcome: dict[str, Any] = {"previous": previous}
+    if successor is None:
+        outcome["refused"] = "the server did not recognise the succession"
+    else:
+        outcome["session_id"] = successor
+    tmp = os.path.join(d, f".{launcher.SUCCESSION}.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(outcome, f)
+    os.replace(tmp, os.path.join(d, launcher.SUCCESSION))
 
 
 def _detached(mode: str) -> None:

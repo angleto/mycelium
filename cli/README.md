@@ -196,7 +196,7 @@ side is unknown). `recommended` is `continue` or `compact`, or `None` for a
 model the rule has no price for. `done` is what the session did before its
 next prompt: `continue`, `compact_manual`, `compact_auto`, `restart_clean`
 (a `/clear`), `delegate` (an Agent or Task call), `reset` (the boundary rule
-restarted it), `ended`. A session's last
+cleared it), `ended`. A session's last
 prompt is counted as waiting, not as continued, and a prompt before the
 session's first model call (the first of each session, and the first after a
 `/clear`) is counted apart: there was nothing to keep or compact. The quality bounds the rule
@@ -204,21 +204,33 @@ used are printed under the table: a cost recommendation is not a quality one.
 
 The table is printed once per arm of the restart experiment
 (docs/adr/0118-a-rule-restarts-a-session-at-a-successful-boundary.md): `A`
-for sessions left as they are, `B` for sessions restarted at a successful
+for sessions left as they are, `B` for sessions cleared at a successful
 boundary, `none` for sessions outside it.
 
 ### The restart experiment
 
 In a project you add under "Restart experiment" on the sessions page, half
-of the sessions you open, drawn at random, are restarted clean in the same
-tmux window at a successful boundary: a turn that committed (or delivered
-its task) with nothing failed in it. The hooks first ask the session to
-write a handoff to its task's work note; once the server has it, the relay
-ends the session as a close from the page does and starts a fresh `claude`
-in the pane, which takes the task back and asks you the question the old
-one was about to ask. The other half goes on as now, for comparison. It
-needs the relay (`install-hooks --apply --relay`) and a session in
-tmux; anything else is never restarted.
+of the sessions you open, drawn at random, are cleared at a successful
+boundary: a turn that committed (or delivered its task) with nothing failed
+in it. The hooks first ask the session to write a handoff to its task's work
+note; once the server has it, the relay asks the session's launcher to type
+`/clear` into it, in the same process and the same terminal. The new
+conversation opens as the successor of the old one, takes the task back and
+asks you the question the old one was about to ask. The other half goes on
+as now, for comparison.
+
+The launcher is `mycelium claude`: Claude Code under a terminal Mycelium
+owns, with every argument passed through. Alias it:
+
+```sh
+alias claude='mycelium claude'
+```
+
+It types `/clear` only when the turn has ended and your input line is empty;
+while you type, it waits, and a clear it could not type within 30 s is
+recorded as not done, with the reason. The experiment needs the relay
+(`install-hooks --apply --relay`) and a session started under the launcher;
+any other session is never cleared, and the reset shadow keeps recording it.
 
 Run `install-hooks --apply` again after upgrading: a release can read a new
 event (2.4.29 added `PreCompact`, the only one that tells a manual compaction

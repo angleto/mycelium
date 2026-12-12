@@ -752,10 +752,10 @@ def shadow_summary() -> None:
     continue or compact, or None for a model the rule has no price for. done is
     what the session did before its next prompt: continue, compact_manual,
     compact_auto, restart_clean (a /clear), delegate (an Agent or Task call),
-    reset (the boundary rule restarted it), ended.
+    reset (the boundary rule cleared it), ended.
 
     The table is printed once per arm of the restart experiment: A (sessions
-    left as they are), B (restarted at a successful boundary), none (outside
+    left as they are), B (cleared at a successful boundary), none (outside
     the experiment). The totals above it are over every arm.
 
     A session's last prompt has no "done" yet and is counted as waiting, not
@@ -780,13 +780,13 @@ def shadow_summary() -> None:
         f"{s['injected']} turns injected by the harness left out."
     )
     # One table per arm of the restart experiment (docs/adr/0118): A goes on
-    # as now, B is restarted at a successful boundary, none is outside it.
+    # as now, B is cleared at a successful boundary, none is outside it.
     r = s["resets"]
     if r["queued"]:
-        # A reset that no fresh session took over is the failure the
+        # A reset that no successor took over is the failure the
         # experiment must not hide (docs/adr/0118 section 7).
         out().print(
-            f"resets queued: {r['queued']}; taken over by a fresh session: {r['succeeded']}; "
+            f"resets queued: {r['queued']}; taken over by a successor: {r['succeeded']}; "
             f"with no successor: {r['orphaned']}"
         )
     for arm, rows in s["arms"].items():

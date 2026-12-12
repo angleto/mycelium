@@ -1,0 +1,343 @@
+"""``mycelium claude``: Claude Code under a terminal the launcher owns
+(docs/adr/0118 section 5).
+
+The launcher runs ``claude`` on a pty of its own and passes everything
+through: the person's keystrokes to the session, the session's output to the
+terminal, window resizes, signals, and at the end the session's exit status.
+It is meant to be aliased as ``claude``. Without a terminal (``claude -p``
+in a pipe) it is plain ``claude``: there is nothing to own.
+
+What owning the terminal adds is one act, for the boundary rule: when the
+relay orders a reset, the launcher types ``/clear`` and Enter into the
+session, as the person would, in the same process. It types only when the
+host's registry lists the session as idle (its turn has ended) and the
+person's input line is empty, which the launcher knows because every byte
+the person types passes through it. Otherwise it waits, up to the bound the
+order carries, and answers why it did not type. Keys typed while ``/clear``
+is being typed are held until its Enter, then passed on to the next
+conversation.
+
+The session learns where its launcher is from ``MYCELIUM_LAUNCHER``: a
+directory of its own (mode 0700, in the user's runtime directory) holding
+the control socket the relay connects to, and the files that carry a clear
+to the next ``SessionStart`` (``cleared.json``, written here) and its
+outcome back to the relay (``succession.json``, written by that hook).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import datetime as dt
+import errno
+import fcntl
+import json
+import os
+import pty
+import select
+import shutil
+import signal
+import socket
+import sys
+import tempfile
+import termios
+import threading
+import time
+import tty
+from pathlib import Path
+from typing import Any
+
+from mycelium_cli import agent_host
+
+ENV = "MYCELIUM_LAUNCHER"
+SOCKET = "control.sock"
+CLEARED = "cleared.json"
+SUCCESSION = "succession.json"
+
+#: Between ``/clear`` and Enter: Claude Code's input completes slash
+#: commands as they are typed, and Enter must find the command whole. What
+#: the person types meanwhile is held, and passed on after the Enter.
+_ENTER_AFTER_S = 0.3
+#: How often the registry is asked whether the session is idle while an
+#: order waits. ``claude agents --json`` costs a process; it runs beside the
+#: proxy, never in its way.
+_IDLE_EVERY_S = 1.0
+_FOCUS_REPORTS = (b"\x1b[I", b"\x1b[O")
+
+
+class InputLine:
+    """Whether the person's input line is empty, from the bytes they typed.
+
+    Empty at the start, and again after an Enter with nothing typed after
+    it. Anything else typed makes it not empty until the next Enter, even
+    keys that leave no text (an arrow, a deletion): the launcher cannot see
+    the line, only the keys, and a line it is not sure of is not empty. The
+    terminal's focus reports are not the person typing. Enter is a carriage
+    return not preceded by Escape (Option or Alt with Enter inserts a new
+    line in Claude Code's input instead)."""
+
+    def __init__(self) -> None:
+        self.empty = True
+
+    def feed(self, data: bytes) -> None:
+        for report in _FOCUS_REPORTS:
+            data = data.replace(report, b"")
+        if not data:
+            return
+        submitted = data.rfind(b"\r")
+        while submitted > 0 and data[submitted - 1 : submitted] == b"\x1b":
+            submitted = data.rfind(b"\r", 0, submitted - 1)
+        if submitted >= 0:
+            self.empty = data[submitted + 1 :] == b""
+        else:
+            self.empty = False
+
+
+class _Idle(threading.Thread):
+    """Asks the host's registry whether ``pid`` is idle while an order
+    waits; ``status`` is its last answer."""
+
+    def __init__(self, pid: int) -> None:
+        super().__init__(daemon=True)
+        self.pid = pid
+        self.status: str | None = None
+        self.wanted = threading.Event()
+
+    def run(self) -> None:
+        while True:
+            self.wanted.wait()
+            try:
+                live = [x for x in agent_host.live_sessions() if x.pid == self.pid]
+                self.status = live[0].status if live else "unlisted"
+            except agent_host.HostRegistryError as exc:
+                self.status = f"unreadable ({exc})"
+            time.sleep(_IDLE_EVERY_S)
+
+
+class _Order:
+    def __init__(self, conn: socket.socket, session_id: str, wait_s: float) -> None:
+        self.conn = conn
+        self.session_id = session_id
+        self.deadline = time.monotonic() + wait_s
+        self.enter_at: float | None = None
+
+
+def _real_claude() -> str:
+    found = shutil.which("claude")
+    if found is None:
+        raise SystemExit("mycelium claude: no `claude` on PATH")
+    return found
+
+
+def _exit_code(status: int) -> int:
+    code = os.waitstatus_to_exitcode(status)
+    return 128 - code if code < 0 else code
+
+
+def _launcher_dir() -> Path:
+    """A directory of this launcher's own, mode 0700, where sockets go: the
+    user's runtime directory, else the system's temporary one. Not the state
+    directory: a socket's path is limited to 107 bytes, and a state directory
+    can be deeper than that (measured: a test's temporary state directory
+    under xdist was)."""
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    base = runtime if runtime and os.path.isdir(runtime) else None
+    return Path(tempfile.mkdtemp(prefix="mycelium-claude-", dir=base))
+
+
+def _copy_winsize(master: int) -> None:
+    with contextlib.suppress(OSError):
+        size = fcntl.ioctl(sys.stdin.fileno(), termios.TIOCGWINSZ, b"\0" * 8)
+        fcntl.ioctl(master, termios.TIOCSWINSZ, size)
+
+
+def _reply(conn: socket.socket, answer: dict[str, Any]) -> None:
+    with contextlib.suppress(OSError):
+        conn.sendall(json.dumps(answer).encode() + b"\n")
+    conn.close()
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    real = _real_claude()
+    if os.environ.get(ENV) or not (sys.stdin.isatty() and sys.stdout.isatty()):
+        # Nested under a launcher already, or no terminal to own.
+        os.execvp(real, [real, *args])  # noqa: S606  # the person's own claude, with their arguments
+    d = _launcher_dir()
+    sock_path = d / SOCKET
+    with contextlib.suppress(FileNotFoundError):
+        sock_path.unlink()
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    listener.bind(str(sock_path))
+    listener.listen(4)
+    try:
+        return _run(real, args, d, listener)
+    finally:
+        listener.close()
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def _run(real: str, args: list[str], d: Path, listener: socket.socket) -> int:
+    pid, master = pty.fork()
+    if pid == 0:  # the session
+        os.environ[ENV] = str(d)
+        os.execvp(real, [real, *args])  # noqa: S606  # the person's own claude, with their arguments
+    stdin = sys.stdin.fileno()
+    stdout = sys.stdout.fileno()
+    _copy_winsize(master)
+    saved = termios.tcgetattr(stdin)
+    resized = threading.Event()
+    forwarded = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGQUIT)
+    old_handlers = {s: signal.getsignal(s) for s in (*forwarded, signal.SIGWINCH)}
+    signal.signal(signal.SIGWINCH, lambda *_: resized.set())
+    for s in forwarded:
+        signal.signal(s, lambda signum, _frame: _forward(pid, signum))
+    line = InputLine()
+    idle = _Idle(pid)
+    idle.start()
+    order: _Order | None = None
+    clients: dict[int, tuple[socket.socket, bytes]] = {}
+    held = b""
+    status: int | None = None
+    tty.setraw(stdin)
+    try:
+        while status is None:
+            if resized.is_set():
+                resized.clear()
+                _copy_winsize(master)
+            fds = [master, stdin, listener.fileno(), *clients]
+            try:
+                readable, _, _ = select.select(fds, [], [], 0.1)
+            except InterruptedError:
+                readable = []
+            if master in readable:
+                try:
+                    data = os.read(master, 65536)
+                except OSError as exc:
+                    if exc.errno != errno.EIO:
+                        raise
+                    data = b""
+                if data:
+                    os.write(stdout, data)
+            if stdin in readable:
+                data = os.read(stdin, 65536)
+                if not data:  # the terminal went away
+                    _forward(pid, signal.SIGHUP)
+                elif order is not None and order.enter_at is not None:
+                    # /clear is half typed: the person's keys wait for its
+                    # Enter, and then go to the next conversation.
+                    held += data
+                else:
+                    line.feed(data)
+                    os.write(master, data)
+            if listener.fileno() in readable:
+                conn, _ = listener.accept()
+                clients[conn.fileno()] = (conn, b"")
+            for fd in [f for f in clients if f in readable]:
+                conn, buf = clients[fd]
+                chunk = conn.recv(4096)
+                buf += chunk
+                if b"\n" in buf or not chunk:
+                    del clients[fd]
+                    order = _take(conn, buf, order)
+                else:
+                    clients[fd] = (conn, buf)
+            if order is not None:
+                order = _advance(order, line, idle, master, d)
+            if held and (order is None or order.enter_at is None):
+                line.feed(held)
+                os.write(master, held)
+                held = b""
+            done, st = os.waitpid(pid, os.WNOHANG)
+            if done:
+                status = st
+        with contextlib.suppress(OSError):
+            while select.select([master], [], [], 0.05)[0]:
+                data = os.read(master, 65536)
+                if not data:
+                    break
+                os.write(stdout, data)
+    finally:
+        termios.tcsetattr(stdin, termios.TCSADRAIN, saved)
+        for s, h in old_handlers.items():
+            signal.signal(s, h)
+        if order is not None:
+            _reply(order.conn, {"typed": False, "reason": "the session ended first"})
+    return _exit_code(status)
+
+
+def _forward(pid: int, signum: int) -> None:
+    with contextlib.suppress(ProcessLookupError):
+        os.kill(pid, signum)
+
+
+def _take(conn: socket.socket, buf: bytes, order: _Order | None) -> _Order | None:
+    try:
+        req = json.loads(buf.split(b"\n", 1)[0] or b"{}")
+        session_id = str(req["clear"])
+        wait_s = float(req.get("wait_s") or 30)
+    except (ValueError, KeyError, TypeError):
+        _reply(conn, {"typed": False, "reason": "the order was not understood"})
+        return order
+    if order is not None:
+        _reply(conn, {"typed": False, "reason": "another clear is waiting"})
+        return order
+    return _Order(conn, session_id, wait_s)
+
+
+def _advance(order: _Order, line: InputLine, idle: _Idle, master: int, d: Path) -> _Order | None:
+    now = time.monotonic()
+    if order.enter_at is not None:
+        if now < order.enter_at:
+            return order
+        os.write(master, b"\r")
+        (d / CLEARED).write_text(
+            json.dumps({"session_id": order.session_id, "at": dt.datetime.now(dt.UTC).isoformat()}),
+            encoding="utf-8",
+        )
+        idle.wanted.clear()
+        _reply(order.conn, {"typed": True})
+        return None
+    idle.wanted.set()
+    if line.empty and idle.status == "idle":
+        os.write(master, b"/clear")
+        order.enter_at = now + _ENTER_AFTER_S
+        return order
+    if now >= order.deadline:
+        idle.wanted.clear()
+        if not line.empty:
+            why = "the person was typing"
+        else:
+            why = f"the session was not idle (the host listed it as {idle.status or 'unknown'})"
+        _reply(order.conn, {"typed": False, "reason": f"/clear was not typed: {why}"})
+        return None
+    return order
+
+
+def order_clear(launcher_dir: str, session_id: str, *, wait_s: float) -> dict[str, Any]:
+    """Ask the launcher at ``launcher_dir`` to type ``/clear`` for
+    ``session_id`` within ``wait_s``. Its answer: ``{"typed": True}`` or
+    ``{"typed": False, "reason": ...}``."""
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(wait_s + 5)
+    try:
+        s.connect(str(Path(launcher_dir) / SOCKET))
+        s.sendall(json.dumps({"clear": session_id, "wait_s": wait_s}).encode() + b"\n")
+        buf = b""
+        while b"\n" not in buf:
+            chunk = s.recv(4096)
+            if not chunk:
+                break
+            buf += chunk
+    except OSError as exc:
+        return {"typed": False, "reason": f"the launcher could not be reached: {exc}"}
+    finally:
+        s.close()
+    try:
+        answer = json.loads(buf.split(b"\n", 1)[0])
+    except ValueError:
+        return {"typed": False, "reason": "the launcher gave no answer"}
+    return answer if isinstance(answer, dict) else {"typed": False, "reason": "unreadable answer"}
+
+
+if __name__ == "__main__":
+    sys.exit(main())

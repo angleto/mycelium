@@ -193,23 +193,31 @@ def _draw_arm() -> ResetArm:
     return ResetArm.RESTART if secrets.randbelow(2) else ResetArm.AS_NOW
 
 
-async def _reset_of(session: AsyncSession, previous_id: uuid.UUID) -> AgentSessionBoundary | None:
-    """The boundary whose reset ended ``previous_id``: queued, and its
-    message delivered."""
-    return (
+async def _reset_of(
+    session: AsyncSession, previous_id: uuid.UUID, *, in_flight: bool = False
+) -> tuple[AgentSessionBoundary, AgentSessionMessage] | None:
+    """The boundary whose reset ended ``previous_id``, with its message:
+    queued, and the message delivered, or with ``in_flight`` also claimed
+    (a relay is carrying it out and has not reported yet)."""
+    states = [MessageState.DELIVERED.value]
+    if in_flight:
+        states.append(MessageState.CLAIMED.value)
+    row = (
         await session.execute(
-            select(AgentSessionBoundary)
+            select(AgentSessionBoundary, AgentSessionMessage)
             .join(AgentSessionMessage, AgentSessionMessage.id == AgentSessionBoundary.message_id)
             .where(
                 AgentSessionBoundary.session_id == previous_id,
                 AgentSessionBoundary.ended == BoundaryEnd.QUEUED.value,
                 AgentSessionMessage.kind == MessageKind.RESET.value,
-                AgentSessionMessage.state == MessageState.DELIVERED.value,
+                AgentSessionMessage.state.in_(states),
             )
             .order_by(AgentSessionBoundary.begun_at.desc())
             .limit(1)
+            .with_for_update(of=AgentSessionMessage)
         )
-    ).scalar_one_or_none()
+    ).first()
+    return (row[0], row[1]) if row is not None else None
 
 
 async def _work_note(
@@ -226,9 +234,10 @@ async def resume_of(session: AsyncSession, row: AgentSession) -> Resume | None:
     None when it succeeds none."""
     if row.succeeds_session_id is None:
         return None
-    boundary = await _reset_of(session, row.succeeds_session_id)
-    if boundary is None:
+    found = await _reset_of(session, row.succeeds_session_id)
+    if found is None:
         return None
+    boundary = found[0]
     notes = await _work_note(session, org_id=row.org_id, task_id=boundary.task_id)
     return Resume(
         previous_session_id=row.succeeds_session_id,
@@ -256,11 +265,18 @@ async def open_session(
     new session in a project its opener authorized, and, with ``succeeds``,
     the session as the successor of one a reset ended.
 
-    A successor is accepted only for a session this credential opened, that a
-    delivered reset closed, and that has no successor yet; it inherits arm
-    ``B``, because the chain is the unit that was assigned. Anything else is
-    refused, never opened as an ordinary session that silently takes back
-    nothing: the host learns its succession was not recognised."""
+    A successor is accepted only for a session this credential opened, whose
+    reset is being carried out (claimed by its relay) or was delivered, and
+    that has no successor yet; it inherits arm ``B``, because the chain is
+    the unit that was assigned. The successor opening is what the reset was
+    for, so accepting it is what delivers the reset: the message is marked
+    delivered, and the previous session is closed and what its agents held
+    freed, as a person's close does (``close_on_request``, asked by the
+    rule). The previous session's ``SessionEnd`` for the ``/clear`` usually
+    closed it already; its workers and their leases are closed here either
+    way. A reset its relay reported failed accepts no successor. Anything
+    else is refused, never opened as an ordinary session that silently takes
+    back nothing: the host learns its succession was not recognised."""
     new_arm: ResetArm | None = None
     if succeeds is not None:
         caller = await caller_svc.current(session)
@@ -272,7 +288,6 @@ async def open_session(
                     AgentSession.org_id == org_id,
                     AgentSession.opened_by_user_id == actor_id,
                     AgentSession.opened_by_token_id == caller.token_id,
-                    AgentSession.closed_at.is_not(None),
                 )
                 .with_for_update()
             )
@@ -282,8 +297,22 @@ async def open_session(
                 select(AgentSession.id).where(AgentSession.succeeds_session_id == succeeds)
             )
         ).first()
-        if previous is None or taken is not None or await _reset_of(session, succeeds) is None:
+        reset = await _reset_of(session, succeeds, in_flight=True)
+        if previous is None or taken is not None or reset is None:
             raise UnprocessableError(MessageCode.SESSION_SUCCESSION_INVALID)
+        message = reset[1]
+        if message.state == MessageState.CLAIMED.value:
+            message.state = MessageState.DELIVERED.value
+            message.failure = None
+            message.state_since = _now()
+            await session.flush()
+            await sessions_svc.close_on_request(
+                session,
+                org_id=org_id,
+                session_id=previous.id,
+                person_id=message.author_user_id,
+                asked_by="rule",
+            )
         new_arm = ResetArm.RESTART
     elif project:
         authorized = (

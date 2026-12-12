@@ -359,7 +359,7 @@ def note_boundary(payload: dict[str, Any], action: str, reason: Any) -> None:
     if event == "reset":
         # The Mycelium session the reset ends: the id its successor names
         # (``note_successor``), which is how the summary tells a reset that
-        # led to a fresh session from one that did not.
+        # led to a successor from one that did not.
         state = agent_host.load_state(ref)
         record["ended_session"] = state.session_id if state else None
     _append(record)
@@ -387,7 +387,7 @@ def note_successor(payload: dict[str, Any], succeeds: str, opened: bool) -> None
 
 
 def resets(lines: list[str]) -> dict[str, int]:
-    """The resets the hooks queued, and how many of them a fresh session
+    """The resets the hooks queued, and how many of them a successor
     took over: ``queued`` reset records, ``succeeded`` those whose ended
     session a successor record names as accepted, ``orphaned`` the rest."""
     queued: set[str] = set()

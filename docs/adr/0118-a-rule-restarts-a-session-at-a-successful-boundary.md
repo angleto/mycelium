@@ -3,7 +3,9 @@
 Status: Proposed (2026-12-12; the policy was decided by Angelo in task
 ae1d48d1, project mycelium, on the analysis in note 522daf83, project
 engineering-handbook; the mechanism below is this record's and is not yet
-accepted). Follows [ADR-0081](0081-a-reset-is-recommended-in-the-shadow-before-it-is-decided.md)
+accepted. Revised the same day: a reset is a `/clear` typed by the launcher
+that owns the session's terminal, no longer a restart of the process in
+tmux; §5 says why). Follows [ADR-0081](0081-a-reset-is-recommended-in-the-shadow-before-it-is-decided.md)
 and supersedes nothing of it. Extends who may close a session, which
 [ADR-0078](0078-a-session-is-what-a-person-steers.md) and
 [ADR-0079](0079-a-person-writes-to-a-session-through-its-inbox.md) (their
@@ -15,11 +17,13 @@ who opened it. Relates to [ADR-0063](0063-possession-is-not-state.md)
 session stays resumable by its id).
 
 This record decides when a rule, and not the person, may end a coding-agent
-session and start a fresh one in its place: the boundary it waits for, the
-handoff that must exist on the server before anything is closed, the one
-close path it uses, how the fresh session takes back what the old one held,
-who allows it and where, how sessions are split into the two arms of the
-experiment that decides whether it stays, and what it does not cover.
+session's conversation and start the next one in its place: the boundary it
+waits for, the handoff that must exist on the server before anything is
+closed, how the conversation is cleared (by the launcher that owns the
+session's terminal typing `/clear`) and the old session closed, how the next
+conversation takes back what the old one held, who allows it and where, how
+sessions are split into the two arms of the experiment that decides whether
+it stays, and what it does not cover.
 
 ## Context
 
@@ -50,11 +54,10 @@ confirm.
 
 Two facts constrain the mechanism. Claude Code 2.1.346 gives neither the
 model nor a hook a way to clear or end its own session (its binary searched
-for a hook output field that would: none). And the one way Mycelium ends a
-session from outside is the close of ADR-0079's amendment: a message of its
-own kind in the session's inbox, carried out by the relay, which ends the
-host's process and reports it, after which the server closes the session and
-frees what its workers held.
+for a hook output field that would: none); what clears a conversation is
+`/clear` typed into its terminal. And Mycelium reaches a session from outside
+only through its inbox (ADR-0079): a message of its own kind, claimed by the
+session's relay, which carries it out and reports what happened.
 
 One more was measured for this record, over the 4 030 turns with a tool call
 in this machine's transcripts on 2026-12-12: 582 (14.4%) carry at least one
@@ -124,8 +127,8 @@ arm `B`. For one that is, the turn is a boundary when all of these hold:
   work or ends it (the server answers this one);
 - **the turn is ending on its own**: `Stop` fired, which it does not on an
   interrupt, a permission prompt or an API error;
-- **the session runs in tmux**: the fresh one has nowhere to start otherwise
-  (§6).
+- **the session runs under the launcher** (`mycelium claude`, §5): only the
+  launcher can type the `/clear` that starts the next conversation.
 
 The hook then calls `sessions.reset_step`, which re-checks on the server what
 it can (§4) and opens a boundary for the task the session holds, or, when it
@@ -165,164 +168,206 @@ otherwise answers why it did not:
 The reset is then a message of kind `reset` in the session's inbox, with an
 empty body, authored as the person whose authorization it acts on.
 
-### 5. One close path
+### 5. The launcher types `/clear`; nothing is killed
 
-The relay claims a `reset` like any message; a relay released before resets
-existed does not list the kind and is never handed one (ADR-0079, the claim's
-`kinds`). The server hands it out only while the project is still authorized
-and no turn has begun since it was queued; otherwise it is recorded as
-`not_delivered` with the reason.
+A reset does not end the host's process. The session runs under
+`mycelium claude`, a launcher that starts Claude Code on a pseudo-terminal
+of its own and passes everything through to the real one: keystrokes,
+output, window resizes, signals, and the exit status. The person aliases it
+as `claude`. To reset, the relay asks the launcher, over a socket in a
+directory only the person can open, to type `/clear` and Enter into the
+session. `/clear` is Claude Code's own way to end a conversation and start
+the next in the same process: measured on 2.1.346, typed in a terminal, it
+fires `SessionEnd` with reason `clear` for the old session id and, within
+a second, `SessionStart` with source `clear` under a new one (the person's
+own shadow log has three such pairs, 2026-12-08 and 2026-12-12; the
+end-to-end run below has six more).
 
-Before ending anything the relay asks the host's registry
-(`claude agents --json`) for the session's process: only `idle` is a session
-that waits for its person with nothing on screen. The reset is queued by the
-`Stop` hook of the turn it follows, which may still be finishing when the
-relay claims it, so the relay asks again for up to ten seconds. A session
-still `busy` or `waiting` (a permission, a question) after that is reported
-as `failed` and nothing is signalled. A session not in tmux is refused the
-same way.
+The launcher types only when both of these hold, and otherwise waits:
 
-Then the relay ends the process through the same function a person's close
-uses, in the order a reset needs: it starts the fresh session in the pane
-first (§6), and `respawn-pane -k` itself ends what runs there, the old
-session with it, as closing a terminal would. Nothing is signalled before:
-a respawn that tmux refuses has touched nothing, and the old session goes on
-in its pane. The pane is never killed, since a killed pane has nowhere for
-the fresh session to start. The relay confirms the old process is gone,
-with `SIGKILL` as the last resort after ten seconds. A person's close keeps
-its own order: `SIGTERM`, the pane after ten seconds, `SIGKILL`.
+- **the turn has ended**: the host's registry (`claude agents --json`) lists
+  the process as `idle`, asked every second while the order waits. `busy`
+  is a turn still running (the reset is queued by the `Stop` hook of the
+  turn it follows, which may still be finishing), `waiting` a permission or
+  a question;
+- **the person's input line is empty**: every byte the person types passes
+  through the launcher, which counts the line empty at the start and after
+  an Enter with nothing typed after it, and not empty after any other key,
+  including those that leave no text. It cannot see the line, only the
+  keys, and a line it is not sure of is not empty.
 
-The relay reports `delivered` only once the fresh session has been started
-and the old process is gone; a respawn that tmux refuses is reported
-`failed` with tmux's reason. On `delivered` the server closes the session
-and its workers exactly as for a person's close, freeing what they held,
-and logs it as the rule's act on the person's authorization (`asked_by:
-rule`); on `failed` it closes nothing and accepts no successor, and the
-failure shows beside the session on the sessions page as the person's other
-messages do.
+Between `/clear` and its Enter the launcher waits 0.3 seconds, for Claude
+Code's input to take the command whole; keys the person types in that
+window are held, and passed on after the Enter, to the next conversation.
+An order not typed within 30 seconds is answered with the reason ("the
+person was typing", or what the registry listed), and the relay records the
+reset `failed` with it. A session not started under the launcher is
+refused the reset, with a reason that names the launcher, and the boundary
+hook does not ask it for a handoff at all (§3): nothing could type `/clear`
+into it.
 
-There is no second kill path and no keystroke is typed into the pane: the
-ADR-0079 rejection of `tmux send-keys` holds, and `/clear` typed into a pane
-would hit whatever the pane shows.
+Once `/clear` is typed, the relay waits up to 15 seconds for the new
+conversation's `SessionStart` to say whether the server accepted it as the
+successor (§6), through a file in the launcher's directory. Accepted, the
+reset is done, and the relay reports it so; refused, or no start within the
+bound, the relay reports `failed` with the reason, and the server then
+accepts no successor for it. The relay never reports a reset delivered on
+its own word: the server ignores a `delivered` for a reset (below).
 
-### 6. The fresh session, in the same window, takes back what the old one held
+The close of the old session is the server's, done when it accepts the
+successor, through the same `close_on_request` a person's close from the
+page uses: the reset message becomes `delivered`, the old session is closed
+if its own `SessionEnd(clear)` has not closed it already, and its workers
+are closed and what they held is freed, logged as the rule's act on the
+person's authorization (`asked_by: rule`). The successor opening is the
+proof that the reset happened, and it is the only one: a relay that claims
+a reset delivered without it changes nothing.
 
-The relay starts the fresh session in the same pane: `tmux respawn-pane -k
--t <pane> -c <directory> -e MYCELIUM_RESET_SUCCEEDS=<old session id> -e
-MYCELIUM_RESET_PROMPT=<prompt> $SHELL -ic 'claude "$MYCELIUM_RESET_PROMPT";
-unset ...; exec "$SHELL"'`. `-k` ends what runs in the pane, the old
-session with it (§5). The person's shell, interactive, finds `claude` where the person's own
-shell does, and stays as the pane's shell once the session ends. The prompt
-is a literal of the CLI and travels, like the old session's id, as an
-environment variable, never as shell syntax; nothing the server or the
-transcript says reaches the command line.
+A person's close keeps its own path (ADR-0079's amendment): `SIGTERM`, then,
+for a session in a tmux pane, `tmux kill-pane` after ten seconds, then
+`SIGKILL`. `kill-pane` stays there, and only there: a reset kills nothing.
 
-The fresh session's `SessionStart` (source `startup`) opens its own session
-with `succeeds`. The server accepts it only for a session this credential
-opened, closed by a delivered reset, with no successor yet; the new session
-inherits arm `B` and the answer names the task and its work note. The agent
-is told, in its start context: open the worker with this session's join key,
-take the task back with `task_lease_acquire` when the old session held it,
-read the handoff in the work note, ask the person again the question it
-records, and go no further without them. A `task.lease.held_by_other` means
-someone took it in between: the agent says so and does not work on it.
+**Why `/clear` typed by the terminal's owner, and not a restart.** The
+first version of this record ended the process and started a fresh
+`claude` in the same tmux pane (`respawn-pane`), and its end-to-end run
+(below) worked. What that run also showed is what a restart costs, all of
+it from replacing the process rather than its conversation: the fresh
+`claude` is found by the person's shell configuration, which in one run
+started a different `claude` with a second set of hooks; the old command
+line's flags (model, permission mode, settings) are lost; the old process
+must be made to go, with a kill escalation for one that does not; and it
+needs tmux, because only a multiplexer can start a process in the place of
+another. `/clear` keeps the process, its flags, its MCP connections and its
+terminal, and has Claude Code itself end the conversation and fire the
+hooks it fires for a person's `/clear`. What it requires is someone to
+type it, and typing into a session is safe only for whoever sees every key
+the person types: ADR-0079 rejected `tmux send-keys` because keystrokes
+sent from outside land on whatever the person is doing. The launcher owns
+the terminal, so it knows. tmux was one possible owner of the terminal, not
+the requirement; the launcher is the one that sees the person's input.
 
-The old session stays resumable by its id (`claude --resume`), as any ended
-session is; its state file is deleted by the relay, because it did not end
-by accident.
+### 6. The next conversation, in the same process, takes back what the old one held
+
+When the launcher types `/clear` it writes, in its directory, which
+Mycelium session the reset ends. The `SessionStart` hook that fires with
+source `clear` in a process whose environment names a launcher takes that
+record (it is deleted on reading, so no later `/clear` reads it again) and
+opens its own session with `succeeds`. A `/clear` the person types finds no
+record and succeeds nothing; a start that is not a `clear` never reads it.
+
+The server accepts the succession only for a session this credential
+opened, whose reset is claimed by its relay (being carried out) or already
+delivered, and that has no successor yet; a reset reported `failed` accepts
+none. The new session inherits arm `B`, and accepting it delivers the reset
+and closes the old one (§5). The answer names the task and its work note,
+and the hook tells the relay what the server answered.
+
+The handoff reaches the new conversation through the `SessionStart` hook's
+`additionalContext`, and nothing is typed as a prompt: the new conversation
+waits for its person, as any cleared one does. At its first turn the agent
+is told to open its worker with this session's join key, take the task back
+with `task_lease_acquire` when the old session held it, read the handoff in
+the work note, ask the person the question it records, and go no further
+without them. A `task.lease.held_by_other` means someone took it in between:
+the agent says so and does not work on it.
+
+The old conversation stays resumable (`/resume`), as any cleared one is.
 
 ### 7. The shadow records the arm, and the summary splits by it
 
 Every record of the reset shadow carries `arm` (`A`, `B`, or null outside the
 experiment), read from the hooks' state file. Three events are added:
 `boundary` (the handoff was asked for), `reset` (the reset was queued; it
-names the Mycelium session it ends) and `successor` (written by the fresh
-session's start: the session it succeeds, and whether the server accepted
-the succession). What follows a prompt is `reset` when the session ended by
-one. `mycelium session reset-shadow summary` prints its table once per arm,
-and above them the resets queued, how many a fresh session took over, and
-how many have no successor.
+names the Mycelium session it ends) and `successor` (written by the new
+conversation's start: the session it succeeds, and whether the server
+accepted the succession). What follows a prompt is `reset` when the session
+ended by one, although the old session's `SessionEnd` reads `clear`: the
+`reset` record comes first. `mycelium session reset-shadow summary` prints
+its table once per arm, and above them the resets queued, how many a
+successor took over, and how many have none.
 
-A reset with no successor is the state the experiment must not hide: the
-relay refused it or tmux did (also visible on the sessions page, §5), or the
-relay delivered it and the fresh `claude` never opened its session (it did
-not start, or its start hook failed, or the server refused the succession).
-The server cannot tell the last case from a successor still starting, and
-the relay cannot see it at all; the shadow, which sees both ends, counts it.
+A reset with no successor is the state the experiment must not hide. The
+relay records each one on the server with its reason (also visible on the
+sessions page), and the shadow, which sees both ends on the machine, counts
+it. A session not under the launcher is never reset, and the shadow keeps
+recording it as before.
 
 The shadow keeps its own three switches (ADR-0081). The boundary rule does
 not depend on them: it acts in arm `B` of an authorized project whether or
 not the shadow records, and a project whose shadow is off is not measured.
 
-## The end-to-end run, 2026-12-12
+## The end-to-end runs, 2026-12-12
 
-Run on this machine with Claude Code 2.1.346, interactive (not `-p`), in a
-tmux server of its own (`tmux -L myce2e`, started in a systemd user scope),
-against the API of this branch on 127.0.0.1 and a disposable database. The
-CLI's configuration and state were in a scratch directory
-(`MYCELIUM_CONFIG_DIR`, `MYCELIUM_STATE_DIR`); `claude` was started with
+Both ran on this machine with Claude Code 2.1.346, interactive, against
+the API of this branch on 127.0.0.1 and a disposable database. The CLI's
+configuration and state were in a scratch directory (`MYCELIUM_CONFIG_DIR`,
+`MYCELIUM_STATE_DIR`); `claude` was started with
 `--setting-sources project,local` and only the local MCP server, so neither
 the person's own hooks nor the production server took part. The scratch
 project was a git repository whose `.claude/settings.json` installed this
 branch's hooks as `install-hooks --relay` writes them; the project was
 authorized through the REST surface by a person signed up on the local
 server, and a task was created for each run. The person accepted Claude
-Code's trust prompt for the folder once, by hand.
+Code's trust prompt for the folder once, by hand. Before and after each run
+the files of the person's own Mycelium state and configuration were hashed:
+the runs changed none.
 
-**Arms.** Ten sessions were opened in the project: nine drew an arm (five
-`A`, four `B`) and one inherited `B` as a successor. In arm `A`
-the boundary hook ran in 109 ms and called nothing: no instruction, no step.
+**The restart, in tmux (superseded).** The first mechanism was run in a
+tmux server of its own. A reset succeeded (session `13e14116`, successor
+`1e68d1f8`, which took the task back), and a reset that tmux refused was
+recorded `failed` with the session and its lease kept. It also showed the
+costs that §5 lists: the relay first sent `SIGTERM` before the respawn,
+which with a real Claude Code would have left the pane with no session; the
+fresh `claude` was found by the person's shell configuration, which in one
+unisolated run loaded a second set of hooks, and two `SessionStart` hooks
+then opened the same host session at once, one getting a database unique
+violation (HTTP 500). That 500 is a defect of the server's own, recorded as
+open.
 
-**A reset that succeeds** (session `13e14116`, task `b8f7f138`, times UTC):
+**The launcher.** `mycelium claude` ran on a pseudo-terminal owned by a
+small driver in a systemd user scope of its own, no tmux. In arm `A` a
+`/clear` typed by the person fired `SessionEnd` (`clear`) and, within a
+second, `SessionStart` (`clear`, new id), which opened a new session that
+drew its arm again; five clears drew `A`, `A`, `A`, `A`, `B`.
+
+A reset that succeeds (old session `1d0e1232`, task `dbe64d85`, times UTC):
 
 | time | what happened |
 |---|---|
-| 11:25:06-09 | `worker_open` with the join key, `task_lease_acquire`, `git commit` |
-| 11:25:12 | `Stop`: the boundary hook blocked once, with the instruction (`hook_blocking_error`); boundary opened, cause `head_moved`, task held |
-| 11:25:16-20 | the agent called `get_or_create_task_note` and `add_note_part` ("Handoff") with its `worker_id` |
-| 11:25:22 | second `Stop` (`stop_hook_active`): not blocked; the server found the handoff and queued the reset (hook 333 ms) |
-| 11:25:23 | the relay claimed it, the old session was closed, its lease released (`explicit`) |
-| 11:25:24 | the fresh `claude` opened in the same pane: session `1e68d1f8`, arm `B`, `succeeds = 13e14116` |
-| 11:25:28-31 | the successor called `worker_open` with its new join key, `list_note_parts` on the work note, `task_lease_acquire` (lease taken), `get_note_part`; it reported the handoff and that no question was recorded |
+| 11:58:17 | the person's prompt: open the worker, take the task, commit a line |
+| 11:58:22 | `task_lease_acquire` by the session's worker |
+| 11:58:29 | `Stop`: the boundary hook blocked once; boundary opened, task held |
+| 11:58:41 | second `Stop`: the handoff was on the work note; the reset was queued |
+| 11:58:45 | the launcher typed `/clear`; `SessionEnd` (`clear`) closed `1d0e1232`; `SessionStart` (`clear`) fired under a new id |
+| 11:58:46 | the server accepted the successor `d3ec0fa8` (arm `B`, `succeeds = 1d0e1232`): the reset `delivered`, the old worker closed, its lease released |
+| 11:59:14 | at the person's next prompt ("Go on."), the agent opened its worker with the new join key, took the lease back and read the handoff; it then asked the person how to go on, having noticed that the commit did not match the task's title |
 
-**A reset that tmux refuses** (session `b2645ba2`, task `cab7ea2d`): a
-`tmux` first on the relay's PATH refused `respawn-pane` and passed every
-other command to the real one. The boundary opened at 11:30:14 and the
-reset was queued at 11:30:21; the message was recorded `failed` with "tmux
-could not start the fresh session: e2e: respawn refused"; the session was
-not closed, the lease stayed with its worker, and the old `claude` process
-was still running afterwards. The shadow recorded `boundary` and `reset`
-(naming the ended session), and `reset-shadow summary` printed "resets
-queued: 1; taken over by a fresh session: 0; with no successor: 1".
+A reset whose successor never starts (old session `69fd453d`, task
+`2a0fc45e`): the project's `SessionStart` hook was given the matcher
+`startup|resume|compact`, so a `/clear` runs no start hook. The reset was
+queued at 12:00:39; the launcher typed `/clear` at 12:00:41; at 12:00:56 the
+relay recorded it `failed`: "/clear was typed but no new conversation
+opened as the successor within 15 s". No successor exists, the worker was not
+closed and the lease stayed with it, and the launcher and the Claude Code
+process went on. The old session's row was closed at 12:00:41, by its own
+`SessionEnd` (`clear`): once `/clear` is typed, the old conversation has
+ended whatever happens next (see the limits).
 
-**What the run corrected.**
-- The first version of §5 sent `SIGTERM` before the respawn. With a real
-  Claude Code, which exits on `SIGTERM`, a refused respawn would have left
-  the pane with no session; the order is now respawn first.
-- The relay starts the fresh session with `$SHELL -ic`, and Claude Code
-  hands its hooks the person's login shell (`SHELL=/bin/zsh` here) whatever
-  the terminal's shell was. The person's shell configuration therefore
-  decides which `claude` the fresh session runs; that is intended for a
-  person, and the run isolated it with an empty `ZDOTDIR`. In the one run
-  where it was not isolated, the fresh session loaded a second set of hooks;
-  two `SessionStart` hooks opened the same host session at once, one got a
-  database unique violation (HTTP 500) and the other, which sends no
-  `succeeds`, created the row: no succession was recorded. With one set of
-  hooks this race does not arise, but the server answering 500 to two
-  concurrent openings of one host session is a defect of its own, recorded
-  as open.
-- The shadow's `session_start` record carries no arm: it is written before
-  the hook opens the session. The summary reads a session's arm from its
-  later records.
+The person quit each session with `/exit`; the launcher passed Claude
+Code's exit status through (0) and removed its directory.
 
 ## Consequences
 
-- In an authorized project, half the sessions restart after a turn that
-  committed or delivered a task with nothing failing, once their handoff is
-  on the server, and wait in the same window for the person with the
-  question the old one would have asked.
+- In an authorized project, half the sessions started under the launcher
+  are cleared after a turn that committed or delivered a task with nothing
+  failing, once their handoff is on the server and the person is not typing,
+  and wait in the same terminal for the person, carrying the handoff and the
+  question the old conversation would have asked.
 - The page shows the old session closed and a new one opened in its place;
-  the person's messages list shows the reset with its state.
+  the person's messages list shows the reset with its state, and a reset not
+  carried out with its reason.
+- A person who wants the experiment starts Claude Code as `mycelium claude`
+  (aliased as `claude`); one who does not is never reset.
 - The experiment's outcome (rework on the commits after a boundary, per arm,
   read by the handbook's rework reader, after two weeks) decides whether the
   restart becomes a handbook rule. Nothing in this record reads it.
@@ -334,10 +379,17 @@ queued: 1; taken over by a fresh session: 0; with no successor: 1".
   the cost the task removes.
 - **Compacting instead of restarting.** Measured above: it carries about 21k
   more tokens into every later call and writes a 17.7k summary.
-- **`tmux send-keys /clear`, or a kill path of the boundary rule's own.** One
-  close path exists and frees the leases; a second would be a second
-  definition of what ending a session means, and keystrokes land on whatever
-  the pane shows (ADR-0079).
+- **Ending the process and starting a fresh `claude` in its tmux pane.** The
+  first version of this record, built and run end to end; replaced for the
+  reasons in §5: it loses the old command line, depends on the person's
+  shell configuration to find `claude`, needs a kill escalation and needs
+  tmux.
+- **`tmux send-keys /clear`.** Keystrokes sent from outside the terminal land
+  on whatever the person is typing (ADR-0079); the launcher types only what
+  it knows lands on an empty line of an idle session.
+- **Typing a prompt into the new conversation to carry the handoff.** A
+  second keystroke sequence with the same risk, and a prompt the person did
+  not write; the `SessionStart` context carries it without either.
 - **An authorization kept on the machine** (a root list like the shadow's).
   The server acts on it when it closes a session and frees its leases, and a
   file any process of the user can write would let a model with a shell
@@ -349,17 +401,24 @@ queued: 1; taken over by a fresh session: 0; with no successor: 1".
 - **Reading a failure from the shadow's mark.** The mark is written by an
   asynchronous hook and can arrive after `Stop`; the transcript is already
   written when `Stop` fires.
-- **Keeping the old session's lease for the fresh one on the server.** It
-  would make a closed worker hold a live lease, which ADR-0063's possession
-  rules do not admit, to close a window of seconds (see below). Not done
-  without a decision on possession itself.
+- **Keeping the old session's lease for the next conversation on the
+  server.** It would make a closed worker hold a live lease, which
+  ADR-0063's possession rules do not admit, to close the window below. Not
+  done without a decision on possession itself.
 
 ## What this does not cover
 
-- **The window between the close and the re-take.** The close frees the
-  task; the fresh session takes it back seconds later. Another worker that
-  takes it in between holds it, and the fresh session says so instead of
-  working on it. Not measured end to end.
+- **The window between the close and the re-take.** Accepting the successor
+  frees the task; the next conversation takes it back at its first turn,
+  which is when the person next writes to it (28 seconds in the run above,
+  any time in general). Another worker that takes the task in between holds
+  it, and the agent says so instead of working on it.
+- **A reset that fails after `/clear` was typed.** The old conversation has
+  ended (its `SessionEnd` closed its session), and the server accepts no
+  successor, so the old worker keeps its leases until they lapse or the
+  person frees them, while the new conversation goes on as an ordinary
+  session. Only a reset refused before typing (busy, the person typing, no
+  launcher) leaves the old conversation itself in place.
 - **Whether the handoff is a good one.** The server verifies that a write on
   the work note by this session exists after the boundary, not what it says.
 - **`HEAD` in another directory.** A session that commits in a worktree other
@@ -368,21 +427,15 @@ queued: 1; taken over by a fresh session: 0; with no successor: 1".
 - **The project as a name.** Two repositories with the same directory name
   are one project for the authorization (ADR-0078 §1 keeps paths off the
   server).
-- **How the old session was started.** The fresh one runs `claude` with the
-  person's settings and no flags: a model or a permission mode given on the
-  old command line is not carried over.
-- **A prompt typed in the last second.** The registry is read just before
-  `SIGTERM`; a prompt typed between that read and the signal is lost with the
-  process, as it would be on a close from the page.
-- **Sessions not in tmux, and hosts other than Claude Code**, which have no
-  boundary hook and no restart.
+- **What the launcher cannot see of the input line.** It counts keys, not
+  the line: a line emptied with deletions still counts as not empty until
+  the next Enter, so such a reset waits and may fail.
+- **Sessions not under the launcher, and hosts other than Claude Code**,
+  which are never reset.
 - **The released CLI.** Its relay does not claim resets and its hooks send no
   boundary: a machine takes part only once it runs this CLI with
-  `install-hooks --apply`.
-- **The end-to-end run with tmux as the only owner of the terminal.** The
-  run below used a tmux server of its own; a person's tmux, with its own
-  configuration and other panes, was not exercised.
-- **A successor counted only where the shadow records.** A reset with no
-  successor is counted by the shadow (§7); on a machine or in a project
-  whose shadow is off, a delivered reset whose fresh session never opened is
-  seen by nobody.
+  `install-hooks --apply`, and its sessions under `mycelium claude`.
+- **A Claude Code that changes what `/clear` does.** The mechanism rests on
+  the two hooks measured on 2.1.346 (§5); a version that stops firing
+  `SessionStart` with source `clear` makes every reset fail, visibly, and
+  clears nothing it should not.

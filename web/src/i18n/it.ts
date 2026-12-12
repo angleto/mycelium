@@ -47,7 +47,7 @@ export const it: Catalog = {
     resets: {
       title: 'Esperimento di riavvio',
       intro:
-        'In questi progetti metà delle sessioni che apri (estratte a caso) viene riavviata pulita nella stessa finestra tmux a un confine riuscito: dopo un commit, o un task consegnato, senza fallimenti nel turno. Prima la sessione scrive un passaggio di consegne sul suo task; quella nuova riprende il task e ti fa la sua domanda. L\'altra metà continua come ora, per confronto.',
+        'In questi progetti metà delle sessioni che apri (estratte a caso) viene azzerata (/clear, digitato dal launcher mycelium claude) a un confine riuscito: dopo un commit, o un task consegnato, senza fallimenti nel turno. Prima la sessione scrive un passaggio di consegne sul suo task; la conversazione successiva riprende il task e ti fa la sua domanda. Le sessioni non avviate con mycelium claude non vengono mai azzerate. L\'altra metà continua come ora, per confronto.',
       none: 'Nessun progetto: nessuna sessione viene riavviata.',
       listLabel: 'Progetti nell\'esperimento di riavvio',
       inputLabel: 'Progetto da aggiungere all\'esperimento di riavvio',
