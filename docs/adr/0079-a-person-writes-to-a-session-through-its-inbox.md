@@ -514,11 +514,14 @@ characters 2 096, 2 096 and 1 606.
   after both a login and an account, a comment inside the entry, a quoted
   login, an escape in the value, an entry over several lines inside a JSON
   string (its line breaks are the two characters `\n`; task f83f4e32).
-  Taken although it is not a password: the last word of any line or quoted
-  text that is, whole, `default` or `machine <word>`, at most a `login` or
-  `account` and its word, then `password` and one word (`Default password
-  policy` as a heading, `"default password policy"`): it has the shape of
-  an entry, and the rule reads shape.
+  Taken although it is not a password: the word after `password` in any
+  line or quoted text that begins with `default` or `machine <word>`, at
+  most a `login` or `account` and its word, then `password` and one word,
+  when that word is followed by the end of the line or of the quote, or by
+  a word of the grammar (`login`, `account`, `macdef`, `machine`,
+  `default`) and whatever follows it (`Default password policy` as a
+  heading, `"default password policy"`, `Default password reset login
+  flow`): it has the shape of an entry, and the rule reads shape.
 - The hooks run asynchronously. An answer whose prompt has not arrived
   yet, while the row still shows the previous turn (a turn shorter than the
   hook's start, about a second), names another turn and is dropped with
