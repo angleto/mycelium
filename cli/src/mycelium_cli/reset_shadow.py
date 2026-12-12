@@ -318,7 +318,7 @@ EVENTS: frozenset[str] = frozenset(
 
 def _base(ref: str, cwd: str) -> dict[str, Any]:
     """What every record carries. ``arm`` is the restart experiment's
-    (docs/adr/0118), from the hooks' state file: ``A``, ``B``, or None for a
+    (docs/adr/0119), from the hooks' state file: ``A``, ``B``, or None for a
     session outside it, so the summary can split by arm."""
     state = agent_host.load_state(ref)
     return {
@@ -344,7 +344,7 @@ def _recording(payload: dict[str, Any]) -> bool:
 
 def note_boundary(payload: dict[str, Any], action: str, reason: Any) -> None:
     """Record what the boundary rule did at the end of a turn
-    (docs/adr/0118): ``boundary`` when it asked for the handoff, ``reset``
+    (docs/adr/0119): ``boundary`` when it asked for the handoff, ``reset``
     when the reset was queued. Nothing is recorded for a turn that was no
     boundary: the prompt records already say what the session did next."""
     if action not in ("write_handoff", "reset_queued"):
@@ -368,7 +368,7 @@ def note_boundary(payload: dict[str, Any], action: str, reason: Any) -> None:
 def note_successor(payload: dict[str, Any], succeeds: str, opened: bool) -> None:
     """Record, at the start of a session the relay started after a reset,
     which session it succeeds and whether the server accepted the
-    succession (docs/adr/0118 section 7). A reset with no such record never
+    succession (docs/adr/0119 section 7). A reset with no such record never
     led to a working successor: the restart failed, the fresh ``claude`` did
     not start, or the server refused the succession."""
     if not _recording(payload):
@@ -388,7 +388,7 @@ def note_successor(payload: dict[str, Any], succeeds: str, opened: bool) -> None
 
 def note_successor_prompt(payload: dict[str, Any], *, typed: bool, reason: str | None) -> None:
     """Record whether the launcher typed the prompt that starts a
-    successor's first turn (docs/adr/0118 section 6), and why not. Written
+    successor's first turn (docs/adr/0119 section 6), and why not. Written
     by the launcher, under the successor's host session id."""
     if not _recording(payload):
         return
@@ -545,7 +545,7 @@ def _done_after(events: list[dict[str, Any]]) -> str:
             return "restart_clean"
         if kind == "reset":
             # The boundary rule queued a reset: what ends the session next is
-            # its doing, not the person's (docs/adr/0118).
+            # its doing, not the person's (docs/adr/0119).
             return "reset"
         if kind == "session_end":
             return "restart_clean" if e.get("reason") == "clear" else "ended"
@@ -578,7 +578,7 @@ def summary(lines: list[str]) -> dict[str, Any]:
         if isinstance(r, dict) and r.get("session"):
             by_session.setdefault(str(r["session"]), []).append(r)
     pairs: Counter[tuple[str, str, str]] = Counter()
-    #: The same pairs per arm of the restart experiment (docs/adr/0118); a
+    #: The same pairs per arm of the restart experiment (docs/adr/0119); a
     #: session's arm is the one its records carry, "none" outside it.
     by_arm: dict[str, Counter[tuple[str, str, str]]] = {}
     pending = 0

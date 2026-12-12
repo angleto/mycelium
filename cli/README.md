@@ -203,7 +203,7 @@ session's first model call (the first of each session, and the first after a
 used are printed under the table: a cost recommendation is not a quality one.
 
 The table is printed once per arm of the restart experiment
-(docs/adr/0118-a-rule-restarts-a-session-at-a-successful-boundary.md): `A`
+(docs/adr/0119-a-rule-restarts-a-session-at-a-successful-boundary.md): `A`
 for sessions left as they are, `B` for sessions cleared at a successful
 boundary, `none` for sessions outside it.
 

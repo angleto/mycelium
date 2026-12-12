@@ -1,4 +1,4 @@
-"""What the boundary rule reads and writes (docs/adr/0118).
+"""What the boundary rule reads and writes (docs/adr/0119).
 
 ``session_reset_projects`` is a person's standing authorization: in this
 project, sessions they open may be restarted by the rule. Only a person

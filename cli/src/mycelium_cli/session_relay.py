@@ -32,7 +32,7 @@ the same version to end it within four seconds and to run its
 typed in the terminal would. If the process is still there after
 :data:`CLOSE_GRACE_S`, its tmux pane is killed, and then the process.
 
-A message of kind ``reset`` (docs/adr/0118) is the boundary rule's, and
+A message of kind ``reset`` (docs/adr/0119) is the boundary rule's, and
 nothing is ended for it: the relay asks the session's launcher
 (``mycelium claude``, :mod:`mycelium_cli.launcher`) to type ``/clear`` into
 it, which starts a new conversation in the same process, and waits for that

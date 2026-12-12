@@ -26,7 +26,7 @@ shadow (``reset_shadow``, docs/adr/0081), which writes a local record and
 sends nothing.
 
 ``--boundary`` is the boundary rule's synchronous ``Stop`` hook
-(``session_boundary``, docs/adr/0118): in arm B of the restart experiment it
+(``session_boundary``, docs/adr/0119): in arm B of the restart experiment it
 asks the session for its handoff at a successful boundary, and lets the
 server queue the reset once the handoff is there.
 
@@ -187,7 +187,7 @@ def context_for_agent(
     """What the agent inside the session is told at its start. Short, and it
     names the one action it asks for, because it is read by a model at the
     top of every session. A session a reset started is also told what to
-    take back and where its handoff is (docs/adr/0118 section 6); the ids in
+    take back and where its handoff is (docs/adr/0119 section 6); the ids in
     it are the server's, each checked to be a uuid."""
     project = session.get("project") or "this project"
     text = (
@@ -217,7 +217,7 @@ def context_for_agent(
     )
     return (
         f"{text}\n\nThis conversation was started by Mycelium's restart experiment (mycelium "
-        "docs/adr/0118): it typed /clear after the previous conversation reached a successful "
+        "docs/adr/0119): it typed /clear after the previous conversation reached a successful "
         f"boundary of task {task_id}. At your first turn, open your worker with the join key "
         f"above. {retake}Read the handoff the previous conversation wrote in {where}: its last "
         "part. Ask the person the question it records, if any, and go no further without "
@@ -282,7 +282,7 @@ def _start(payload: dict[str, Any], *, relay: bool) -> int:
 
 def _cleared_for_reset(payload: dict[str, Any]) -> str | None:
     """The session a reset ended, when this ``SessionStart`` is the new
-    conversation the launcher's ``/clear`` started (docs/adr/0118 section
+    conversation the launcher's ``/clear`` started (docs/adr/0119 section
     6): source ``clear``, and the launcher's record of the clear it typed,
     which is taken here so no later ``/clear`` reads it again. Any other
     start succeeds nothing."""
@@ -359,7 +359,7 @@ def handle(payload: dict[str, Any], *, relay: bool = False) -> int:
     if event == "SessionStart":
         # The shadow's record of a start comes after the open, which is what
         # writes the arm the server drew into the state file the record reads
-        # (docs/adr/0118 section 7); and it is written whether or not the
+        # (docs/adr/0119 section 7); and it is written whether or not the
         # open succeeded.
         try:
             return _start(payload, relay=relay)

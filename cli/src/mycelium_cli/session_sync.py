@@ -50,7 +50,7 @@ def logged_in() -> bool:
 
 
 #: The code the server answers a succession it does not recognise with
-#: (docs/adr/0118 section 6).
+#: (docs/adr/0119 section 6).
 SUCCESSION_INVALID = "session.succession_invalid"
 
 
@@ -64,7 +64,7 @@ def open_session(
 ) -> tuple[dict[str, Any], str, dict[str, Any] | None]:
     """Open the session, or reopen it under the same host id. Returns the
     session, its join key, and, with ``succeeds``, what it takes back from
-    the session a reset ended (docs/adr/0118).
+    the session a reset ended (docs/adr/0119).
 
     ``accepts_messages`` is decided by ``SessionStart``, the one hook that
     starts a relay; None, from a reopening in any other hook, repeats what
@@ -210,7 +210,7 @@ def reconcile(*, force: bool = False, live: Iterable[agent_host.LiveSession] | N
 
 def reset_step(session_id: str, *, head_moved: bool, failed: bool) -> dict[str, Any]:
     """Ask the server what the end of this turn means for the boundary rule
-    (docs/adr/0118): ``write_handoff``, ``reset_queued`` or ``none``."""
+    (docs/adr/0119): ``write_handoff``, ``reset_queued`` or ``none``."""
     with client(timeout=HOOK_TIMEOUT_S) as c:
         return dict(
             get_json(

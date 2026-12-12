@@ -1,5 +1,5 @@
 """The terminal a launcher test runs ``mycelium claude`` in, and the
-stand-in ``claude`` it starts (docs/adr/0118 section 5). Shared by
+stand-in ``claude`` it starts (docs/adr/0119 section 5). Shared by
 test_launcher.py and test_reset_boundary.py.
 
 The launcher runs as a real process on a real pty the test owns, the way a

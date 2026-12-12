@@ -328,7 +328,7 @@ describe('writing to a session', () => {
   })
 })
 
-// The projects of the restart experiment (docs/adr/0118): the person sees
+// The projects of the restart experiment (docs/adr/0119): the person sees
 // them, adds one and removes one, against a double of the three endpoints
 // that keeps the list the way the server does. Observed failing (vitest,
 // 1 failed) on 2026-12-12 against each mutation, applied alone: the remove

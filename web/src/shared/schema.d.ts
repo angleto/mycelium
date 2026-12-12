@@ -18772,7 +18772,7 @@ export interface components {
         /**
          * ResetArm
          * @description The arm of the restart experiment a session was assigned to
-         *     (docs/adr/0118 section 2). A session outside it has none.
+         *     (docs/adr/0119 section 2). A session outside it has none.
          * @enum {string}
          */
         ResetArm: "A" | "B";
@@ -19527,7 +19527,7 @@ export interface components {
             accepts_messages?: boolean;
             /**
              * Succeeds
-             * @description The session a reset ended to start this one in its window (docs/adr/0118). Accepted only for a session this credential opened, closed by a delivered reset, with no successor yet; refused otherwise.
+             * @description The session a reset ended to start this one in its window (docs/adr/0119). Accepted only for a session this credential opened, closed by a delivered reset, with no successor yet; refused otherwise.
              */
             succeeds?: string | null;
         };
@@ -19576,7 +19576,7 @@ export interface components {
             /** Closed At */
             closed_at: string | null;
             closed_reason: components["schemas"]["SessionCloseReason"] | null;
-            /** @description The arm of the restart experiment (docs/adr/0118): A, sessions go on as now; B, the boundary rule restarts the session at a successful boundary. Null: not in the experiment. */
+            /** @description The arm of the restart experiment (docs/adr/0119): A, sessions go on as now; B, the boundary rule restarts the session at a successful boundary. Null: not in the experiment. */
             reset_arm?: components["schemas"]["ResetArm"] | null;
         };
         /** SessionReconcileIn */
@@ -19790,7 +19790,7 @@ export interface components {
             can_send: boolean;
             /**
              * Successor Waiting
-             * @description The session succeeds one the restart experiment cleared (docs/adr/0118) and no prompt has reached it yet: the launcher could not type the prompt that starts its first turn, so it waits for the person.
+             * @description The session succeeds one the restart experiment cleared (docs/adr/0119) and no prompt has reached it yet: the launcher could not type the prompt that starts its first turn, so it waits for the person.
              * @default false
              */
             successor_waiting?: boolean;

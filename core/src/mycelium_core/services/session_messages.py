@@ -306,7 +306,7 @@ async def claim(
     close's empty body into the session and report it delivered, and the
     server would close a session whose process is still running.
 
-    A reset (docs/adr/0118) is handed out only while it still holds: the
+    A reset (docs/adr/0119) is handed out only while it still holds: the
     project still authorized, no turn begun since it was queued. One that no
     longer holds is settled as ``not_delivered`` with the reason, and the
     next message is taken instead."""
@@ -392,7 +392,7 @@ async def record_outcome(
     at = _now()
     if msg.kind == MessageKind.RESET.value and delivered:
         # A reset is delivered by its successor's opening, and by nothing
-        # else (``session_resets.open_session``, docs/adr/0118 section 6): a
+        # else (``session_resets.open_session``, docs/adr/0119 section 6): a
         # relay's word that it was carried out is not that proof, and leaves
         # the message as it is. Its failure is recorded like any other.
         return _view(msg, at)

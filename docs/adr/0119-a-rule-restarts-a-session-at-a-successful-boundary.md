@@ -1,4 +1,4 @@
-# ADR-0118: A rule restarts a session at a successful boundary, in projects the person authorized, as an experiment
+# ADR-0119: A rule restarts a session at a successful boundary, in projects the person authorized, as an experiment
 
 Status: Proposed (2026-12-12; the policy was decided by Angelo in task
 ae1d48d1, project mycelium, on the analysis in note 522daf83, project

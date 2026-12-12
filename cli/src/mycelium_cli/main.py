@@ -133,7 +133,7 @@ def _entrypoint() -> int:
 
 def main() -> int:
     # ``mycelium claude [args]`` is Claude Code under the launcher
-    # (docs/adr/0118). Its arguments are Claude Code's, passed through
+    # (docs/adr/0119). Its arguments are Claude Code's, passed through
     # untouched, so they never reach this CLI's own parser.
     if sys.argv[1:2] == ["claude"]:
         from mycelium_cli import launcher

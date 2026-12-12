@@ -1,5 +1,5 @@
 """``mycelium claude``, the launcher that owns the session's terminal
-(docs/adr/0118 section 5): it runs Claude Code under a pty of its own,
+(docs/adr/0119 section 5): it runs Claude Code under a pty of its own,
 passes everything through, and types ``/clear`` for a reset only when the
 turn has ended and the person's input line is empty.
 

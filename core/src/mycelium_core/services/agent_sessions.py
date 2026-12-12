@@ -184,7 +184,7 @@ async def open_session(
     next session start.
 
     ``new_arm`` and ``succeeds_session_id`` are written only when the row is
-    created (docs/adr/0118): the arm of the restart experiment is assigned
+    created (docs/adr/0119): the arm of the restart experiment is assigned
     once, and a reopening keeps it. ``session_resets.open_session`` decides
     both; nothing else passes them."""
     await require_role(session, org_id, actor_id, Role.member)
@@ -804,7 +804,7 @@ async def close_on_request(
     and the process is known to be gone, so nothing is still writing under
     those leases (docs/adr/0079, amendment of 2026-12-08).
 
-    ``asked_by`` is ``rule`` for a reset (docs/adr/0118): the boundary rule
+    ``asked_by`` is ``rule`` for a reset (docs/adr/0119): the boundary rule
     asked, on the standing authorization of ``person_id``, who opened the
     session. There the process goes on, and what ended is its conversation:
     the launcher typed /clear, and the successor that opened is the proof.
@@ -927,7 +927,7 @@ class SessionView:
     #: ``can_send`` is made of, with the caller being a person.
     opened_by_caller: bool = False
     accepts_messages: bool = False
-    #: The session succeeds one a reset ended (docs/adr/0118), and no prompt
+    #: The session succeeds one a reset ended (docs/adr/0119), and no prompt
     #: has reached it yet: its launcher could not type the one that starts
     #: its first turn, so it waits for the person. Read from the turns.
     successor_waiting: bool = False

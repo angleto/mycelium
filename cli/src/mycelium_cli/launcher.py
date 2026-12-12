@@ -1,5 +1,5 @@
 """``mycelium claude``: Claude Code under a terminal the launcher owns
-(docs/adr/0118 section 5).
+(docs/adr/0119 section 5).
 
 The launcher runs ``claude`` on a pty of its own and passes everything
 through: the person's keystrokes to the session, the session's output to the

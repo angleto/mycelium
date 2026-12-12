@@ -331,7 +331,7 @@ def test_a_row_says_what_the_person_would_do_about_it() -> None:
 
 
 def test_a_successor_no_prompt_reached_says_it_waits_for_one() -> None:
-    """As the web page does (docs/adr/0118 section 6): the launcher could not
+    """As the web page does (docs/adr/0119 section 6): the launcher could not
     type the prompt that starts a reset's successor, so it waits for the
     person; it did not finish anything. Observed failing before the CLI read
     ``successor_waiting`` ("finished, your turn · 12 min")."""

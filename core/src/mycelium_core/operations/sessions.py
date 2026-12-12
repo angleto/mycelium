@@ -62,7 +62,7 @@ class SessionOut(BaseModel):
     closed_reason: SessionCloseReason | None
     reset_arm: ResetArm | None = Field(
         default=None,
-        description="The arm of the restart experiment (docs/adr/0118): A, sessions go on as "
+        description="The arm of the restart experiment (docs/adr/0119): A, sessions go on as "
         "now; B, the boundary rule restarts the session at a successful boundary. Null: not in "
         "the experiment.",
     )
@@ -119,7 +119,7 @@ class SessionOpenIn(BaseModel):
     )
     succeeds: uuid.UUID | None = Field(
         default=None,
-        description="The session a reset ended to start this one in its window (docs/adr/0118). "
+        description="The session a reset ended to start this one in its window (docs/adr/0119). "
         "Accepted only for a session this credential opened, closed by a delivered reset, with "
         "no successor yet; refused otherwise.",
     )
@@ -389,7 +389,7 @@ class SessionRowOut(BaseModel):
     )
     successor_waiting: bool = Field(
         default=False,
-        description="The session succeeds one the restart experiment cleared (docs/adr/0118) "
+        description="The session succeeds one the restart experiment cleared (docs/adr/0119) "
         "and no prompt has reached it yet: the launcher could not type the prompt that starts "
         "its first turn, so it waits for the person.",
     )
@@ -743,7 +743,7 @@ async def mark_seen(ctx: OpCtx, p: SessionSeenIn) -> SessionSeenOut:
 
 
 # ---------------------------------------------------------------------------
-# The boundary rule (docs/adr/0118)
+# The boundary rule (docs/adr/0119)
 # ---------------------------------------------------------------------------
 
 _RESET_PERSON_ONLY = (

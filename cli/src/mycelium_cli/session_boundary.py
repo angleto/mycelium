@@ -1,6 +1,6 @@
 """The boundary rule's hook: at the end of a turn of a session in arm B of
 the restart experiment, ask for the handoff, then let the server queue the
-reset (docs/adr/0118).
+reset (docs/adr/0119).
 
 ``mycelium-hook --boundary`` runs on ``Stop``, synchronously, because only a
 synchronous ``Stop`` hook can keep the turn going with ``decision: block``.
@@ -163,7 +163,7 @@ def instruction(task_id: str, note_id: str | None, held: bool) -> str:
         else " The task is delivered; the next conversation will not take it back."
     )
     return (
-        "Mycelium restart experiment (mycelium docs/adr/0118): this turn ended at a successful "
+        "Mycelium restart experiment (mycelium docs/adr/0119): this turn ended at a successful "
         "boundary, and this conversation will be cleared (/clear, typed by its launcher) once "
         f"its handoff is on the server.{back} Before ending the turn, write the handoff for task "
         f"{task_id} into "

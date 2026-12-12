@@ -1,5 +1,5 @@
 """A rule restarts a session at a successful boundary, in projects a person
-authorized, as an experiment (docs/adr/0118).
+authorized, as an experiment (docs/adr/0119).
 
 ``session_reset_projects``  a person's standing authorization, per project
                      name: the rule may restart the sessions that person

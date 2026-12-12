@@ -317,7 +317,7 @@ class HookState:
     join_key: str | None = None
     accepts_messages: bool = False
     #: The session's directory: where the relay starts the fresh session a
-    #: reset asks for (docs/adr/0118). A local fact; it never reaches the
+    #: reset asks for (docs/adr/0119). A local fact; it never reaches the
     #: server.
     cwd: str | None = None
     #: The arm of the restart experiment the server assigned (``A``, ``B``),

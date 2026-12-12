@@ -84,7 +84,7 @@ class SessionCloseReason(enum.StrEnum):
 
 class ResetArm(enum.StrEnum):
     """The arm of the restart experiment a session was assigned to
-    (docs/adr/0118 section 2). A session outside it has none."""
+    (docs/adr/0119 section 2). A session outside it has none."""
 
     #: Sessions go on as they do without the rule.
     AS_NOW = "A"
@@ -160,7 +160,7 @@ class AgentSession(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Ba
 
     # The arm of the restart experiment, assigned once by the server when it
     # first opens a session in a project its opener authorized, and kept by
-    # every reopening (docs/adr/0118 section 2). NULL: not in the experiment.
+    # every reopening (docs/adr/0119 section 2). NULL: not in the experiment.
     reset_arm: Mapped[str | None] = mapped_column(String(1), nullable=True)
     # The session a reset ended to start this one in its window. At most one
     # successor per session (a partial unique index), so a reset cannot be

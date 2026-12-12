@@ -1,4 +1,4 @@
-"""The boundary rule on the machine (docs/adr/0118): the synchronous Stop
+"""The boundary rule on the machine (docs/adr/0119): the synchronous Stop
 hook that asks for the handoff, the relay that has the launcher type
 ``/clear``, the successor's start, and the arm in the reset shadow. The
 server side is in core/tests/test_session_resets.py; the launcher itself in

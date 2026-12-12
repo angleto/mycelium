@@ -1,5 +1,5 @@
 """The boundary rule restarts a session at a successful boundary
-(docs/adr/0118), against Postgres.
+(docs/adr/0119), against Postgres.
 
 Each test pins one refusal the design was shaped against, and one the
 happy path: no reset without a handoff written on the server by the

@@ -135,7 +135,7 @@ export function SessionsRoute() {
 }
 
 // The projects where the person lets the boundary rule restart their
-// sessions (docs/adr/0118). Only a person may change the list, which is why
+// sessions (docs/adr/0119). Only a person may change the list, which is why
 // it lives here and not in the CLI an agent can run: the server refuses the
 // change to anything but a person's own sign-in. Folded, because it is set
 // once and then left alone.

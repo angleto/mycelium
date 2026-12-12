@@ -114,7 +114,7 @@ def state_words(row: dict[str, Any], now: dt.datetime) -> str:
         )
         return what + for_
     if row.get("successor_waiting"):
-        # A reset's successor no prompt has reached (docs/adr/0118 section 6):
+        # A reset's successor no prompt has reached (docs/adr/0119 section 6):
         # it finished nothing, and waits for the person to start it.
         return "successor waiting for a prompt" + for_
     if attention == "your_turn":
@@ -429,7 +429,7 @@ _EVENTS: tuple[tuple[str, bool, int, str | None], ...] = (
     ("PostToolUseFailure", True, 15, None),
     ("Notification", True, 15, None),
     ("Stop", True, 30, None),
-    # The boundary rule (docs/adr/0118): synchronous, because only a
+    # The boundary rule (docs/adr/0119): synchronous, because only a
     # synchronous Stop hook can keep the turn going to ask for the handoff.
     # Outside arm B of the restart experiment it reads one state file and
     # answers nothing; in arm B it reads the turn's end of the transcript
@@ -783,12 +783,12 @@ def shadow_summary() -> None:
         f"{s['origin_unknown']} of unknown origin; "
         f"{s['injected']} turns injected by the harness left out."
     )
-    # One table per arm of the restart experiment (docs/adr/0118): A goes on
+    # One table per arm of the restart experiment (docs/adr/0119): A goes on
     # as now, B is cleared at a successful boundary, none is outside it.
     r = s["resets"]
     if r["queued"]:
         # A reset that no successor took over is the failure the
-        # experiment must not hide (docs/adr/0118 section 7).
+        # experiment must not hide (docs/adr/0119 section 7).
         out().print(
             f"resets queued: {r['queued']}; taken over by a successor: {r['succeeded']}; "
             f"with no successor: {r['orphaned']}; successor waiting for a prompt: "

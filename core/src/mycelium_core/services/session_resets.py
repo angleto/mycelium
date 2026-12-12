@@ -1,5 +1,5 @@
 """The boundary rule: a session restarted at a successful boundary, in
-projects a person authorized, as an experiment (docs/adr/0118).
+projects a person authorized, as an experiment (docs/adr/0119).
 
 Who may do what is decided by what a reset does: it ends a person's session
 and frees the tasks its agents held.
@@ -498,7 +498,7 @@ async def step(
     head_moved: bool,
     failed: bool,
 ) -> Step:
-    """What the end of this turn means for the rule (docs/adr/0118 sections
+    """What the end of this turn means for the rule (docs/adr/0119 sections
     3 and 4). Made by the hook with the credential that opened the session.
 
     With no boundary open, a clean turn that moved ``HEAD`` or delivered a
