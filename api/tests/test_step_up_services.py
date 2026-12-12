@@ -200,8 +200,9 @@ async def test_message_and_close_request() -> None:
 
 
 async def _walk_to_the_end(p: _P, tid: str) -> dict[str, Any]:
-    """Move the task, by the person, along the default workflow up to the
-    state before one that ends the work; return that ending state."""
+    """Move the task, by the person with their passkey, along the default
+    workflow up to the state before one that ends the work; return that
+    ending state."""
     wf = next(w for w in await p.get("/workflows") if w["is_default"])
     states = {s["id"]: s for s in await p.get(f"/tasks/{tid}/states")}
     edges = await p.get(f"/workflows/{wf['id']}/transitions")
@@ -223,7 +224,9 @@ async def _walk_to_the_end(p: _P, tid: str) -> dict[str, Any]:
     assert end is not None, (states, edges)
     for step in path[end][:-1]:
         version = (await p.get(f"/tasks/{tid}"))["version"]
-        r = await p.send(
+        # A move of a waiting task is the person's decision, approved with
+        # their passkey (task 6568cd4d, F2 as Angelo decided it).
+        r = await p.approved(
             "POST", f"/tasks/{tid}/state", {"state_id": step, "expected_version": version}
         )
         assert r.status_code == 200, r.text

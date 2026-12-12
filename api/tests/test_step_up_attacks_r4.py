@@ -318,17 +318,15 @@ async def test_another_member_neither_reads_nor_approves_the_act() -> None:
         assert st["status"] == "waiting", st
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="F2 of the fourth verification waits for Angelo's decision on task 6568cd4d "
-    "(comment 2a1948cc); not to be changed until it is written on the task",
-)
 async def test_a_model_on_the_terminal_waits_on_an_escalation() -> None:
-    """Acceptance of 6568cd4d, as written: from the mediated terminal the
-    escalation wait fires (migration 0062 refuses a model's write to a
-    task waiting for a person). Attack: an agent escalates; with the
-    terminal's session alone, rewrite the waiting task's description,
-    which the agent's own credential may not do while it waits."""
+    """Acceptance of 6568cd4d, F2 as Angelo decided it (comment 923ecd49):
+    while an agent's escalation waits, the acts the wait refuses to a model
+    (migration 0062, ``escalations.assert_not_waiting``) are the person's
+    decision, and their session alone does not do them. Attack: an agent
+    escalates; with the terminal's session alone, move the waiting task and
+    archive it. Both are held for the passkey, and nothing changes.
+    Editing the description is not one of those acts, for the agent as for
+    the person: the control below is admitted for both."""
     async with _client() as c:
         p = await _signup(c)
         stolen = await p.terminal()
@@ -345,37 +343,51 @@ async def test_a_model_on_the_terminal_waits_on_an_escalation() -> None:
         tid = await p.task()
         w = await c.post("/tasks/workers", headers=cli, json={"label": "w"})
         assert w.status_code == 200, w.text
+        worker = w.json()["id"]
         r = await c.post(
             "/tasks/escalate",
             headers=cli,
-            json={
-                "task_id": tid,
-                "reason": "scope",
-                "proposal": "drop it",
-                "worker_id": w.json()["id"],
-            },
+            json={"task_id": tid, "reason": "scope", "proposal": "drop it", "worker_id": worker},
         )
         assert r.status_code == 200, r.text
         assert (await p.get("/tasks/escalations", task_id=tid))["waiting"] is True
+        before = await p.get(f"/tasks/{tid}")
+        steps, _ = await _close_path(p, tid, stolen)
 
-        v = (await p.get(f"/tasks/{tid}"))["version"]
-        # The agent's own credential is refused while the task waits.
-        r = await c.patch(
-            f"/tasks/{tid}",
-            headers=cli,
-            json={"expected_version": v, "description": "rewritten by the agent"},
-        )
-        assert r.status_code != 200, r.text
-
-        # The same write with the terminal's session.
-        r = await c.patch(
-            f"/tasks/{tid}",
+        moved = await c.post(
+            f"/tasks/{tid}/state",
             headers=p.h(stolen),
-            json={"expected_version": v, "description": "rewritten via the terminal"},
+            json={"state_id": steps[0], "expected_version": before["version"]},
         )
-        assert r.status_code != 200, (
-            f"the terminal's session wrote to a task waiting for the person: {r.status_code}"
+        archived = await c.post(
+            f"/tasks/{tid}/archive",
+            headers=p.h(stolen),
+            json={"expected_version": before["version"]},
         )
+        after = await p.get(f"/tasks/{tid}")
+        observed = {
+            "move": (moved.status_code, moved.json().get("code")),
+            "archive": (archived.status_code, archived.json().get("code")),
+            "state_kept": after["state_id"] == before["state_id"],
+            "not_archived": after["is_archived"] is False,
+        }
+        assert observed == {
+            "move": (403, "step_up.required"),
+            "archive": (403, "step_up.required"),
+            "state_kept": True,
+            "not_archived": True,
+        }
+
+        # The control: the description is not the wait's, for either.
+        for headers, text in (
+            ({**cli, "X-Mycelium-Worker": worker}, "by the agent"),
+            (p.h(stolen), "via the terminal"),
+        ):
+            v = (await p.get(f"/tasks/{tid}"))["version"]
+            r = await c.patch(
+                f"/tasks/{tid}", headers=headers, json={"expected_version": v, "description": text}
+            )
+            assert r.status_code == 200, r.text
 
 
 # ----- a held act that carries a credential ----------------------------------

@@ -392,6 +392,9 @@ SERVICE_GUARDS: dict[str, str] = {
         "core/tests/test_step_up_service_guards.py::test_budget_and_threshold_at_the_service"
     ),
     "services/escalations.py:resolve_by_move": "test_step_up_services.py::test_resolve_by_move",
+    "services/escalations.py:assert_not_waiting": (
+        "core/tests/test_step_up_service_guards.py::test_an_act_on_a_waiting_task_at_the_service"
+    ),
     "services/person_decisions.py:decide": (
         "core/tests/test_step_up_service_guards.py::test_decide_and_revoke_at_the_service"
     ),

@@ -107,6 +107,15 @@ listing it:
   named themselves the verifier asked to do the check, and closes with
   their session as before. The system closes on the rules a person set,
   and is not asked.
+- **An act on a task an escalation keeps waiting.** While an escalation
+  waits, a model may not take the task out of the person's hands: move it,
+  delete, archive or restore it, open a new round, change its project, take
+  it or extend a possession of it (ADR-0104, `escalations.assert_not_waiting`
+  and the triggers beside it). Each of those acts is then the person's
+  decision, and their session alone does not do it: it runs only in an
+  approved request (fourth verification of task 6568cd4d, F2, decided by
+  Angelo). Editing the task's other fields, its description included, is
+  not one of them, for a person as for a model.
 
 The timer is no longer reserved. Starting, stopping, pausing and resuming
 are an agent's too, on its own worker's timer (ADR-0083): for an agent,

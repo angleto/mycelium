@@ -247,3 +247,42 @@ async def test_a_person_who_checks_the_work_closes_it_with_their_session() -> No
         await tasks.set_state(
             s, org_id=org, actor_id=user, task_id=tid, expected_version=version, state_id=close_into
         )
+
+
+async def test_an_act_on_a_waiting_task_at_the_service() -> None:
+    """F2 of the fourth verification of task 6568cd4d, as Angelo decided it
+    (comment 923ecd49): while an escalation waits, the acts the wait refuses
+    to a model are the person's decision, and their session alone does not
+    do them. Archiving stands for the set: each door of the set asks the
+    same guard (``escalations.assert_not_waiting``). Editing the title is
+    not in the set, and is done with the session alone."""
+    from mycelium_core.models.escalation import EscalationReason
+
+    org, user = await _person()
+    tid = await _task(org, user)
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
+        await escalations.escalate(
+            s,
+            org_id=org,
+            actor_id=user,
+            task_id=tid,
+            reason=EscalationReason.scope,
+            proposal="split it",
+        )
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
+        await tasks.update_task(
+            s,
+            org_id=org,
+            actor_id=user,
+            task_id=tid,
+            expected_version=await _version(org, user, tid),
+            values={"title": "renamed with the session"},
+        )
+    version = await _version(org, user, tid)
+    await _held_then_done(
+        org,
+        user,
+        lambda s: tasks.archive_task(
+            s, org_id=org, actor_id=user, task_id=tid, expected_version=version, archived=True
+        ),
+    )
