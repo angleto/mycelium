@@ -43,6 +43,7 @@ from mycelium_core.models.user import User
 from mycelium_core.services import agent_sessions as sessions_svc
 from mycelium_core.services import audit
 from mycelium_core.services import caller as caller_svc
+from mycelium_core.services import session_resets as resets_svc
 from mycelium_core.services.rbac import require_role
 
 #: A message claimed this long ago with no outcome is shown as uncertain:
@@ -415,6 +416,7 @@ async def purge_closed(session: AsyncSession, *, now: dt.datetime | None = None)
     """Delete the messages of sessions closed more than
     :data:`RETAIN_AFTER_CLOSE` ago. Run by the sweep, per workspace."""
     cutoff = (now or _now()) - RETAIN_AFTER_CLOSE
+    await resets_svc.purge_closed(session, before=cutoff)
     old_sessions = select(AgentSession.id).where(AgentSession.closed_at < cutoff)
     deleted = await session.execute(
         delete(AgentSessionMessage)

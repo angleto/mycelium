@@ -195,16 +195,57 @@ were measured and are not distinguishable from zero, so cost decides) or
 side is unknown). `recommended` is `continue` or `compact`, or `None` for a
 model the rule has no price for. `done` is what the session did before its
 next prompt: `continue`, `compact_manual`, `compact_auto`, `restart_clean`
-(a `/clear`), `delegate` (an Agent or Task call), `ended`. A session's last
+(a `/clear`), `delegate` (an Agent or Task call), `reset` (the boundary rule
+cleared it), `ended`. A session's last
 prompt is counted as waiting, not as continued, and a prompt before the
 session's first model call (the first of each session, and the first after a
 `/clear`) is counted apart: there was nothing to keep or compact. The quality bounds the rule
 used are printed under the table: a cost recommendation is not a quality one.
 
+The table is printed once per arm of the restart experiment
+(docs/adr/0119-a-rule-restarts-a-session-at-a-successful-boundary.md): `A`
+for sessions left as they are, `B` for sessions cleared at a successful
+boundary, `none` for sessions outside it.
+
+### The restart experiment
+
+In a project you add under "Restart experiment" on the sessions page, half
+of the sessions you open, drawn at random, are cleared at a successful
+boundary: a turn that committed (or delivered its task) with nothing failed
+in it. At the end of such a turn the session's own `Stop` hook asks the
+server, which first has the session write a handoff to its task's work note;
+once the server has it, the hook hands the session's launcher an order to
+type `/clear` into it, in the same process and the same terminal, as soon as
+the turn has ended. The new
+conversation opens as the successor of the old one, and the launcher types
+`Continue from the handoff.` into it, so it takes the task back within
+seconds and asks you the question the old one was about to ask. The other
+half goes on as now, for comparison.
+
+The launcher is `mycelium claude`: Claude Code under a terminal Mycelium
+owns, with every argument passed through. Alias it:
+
+```sh
+alias claude='mycelium claude'
+```
+
+It types `/clear`, and the prompt after it, only when the turn has ended and
+your input line is empty; while you type, it waits, and a line you submit
+during the turn cancels the order. Before typing `/clear` it checks the
+order with the server, which confirms it once, for the reset it decided at
+that turn: an order any other process sends to the launcher is never typed.
+A clear it could not type within 30 s is recorded as missed, with the reason, in the hooks' log and the reset shadow,
+and is not tried again; a prompt it could not type leaves the successor
+waiting for you, which the sessions page and `reset-shadow summary` show.
+The experiment needs the hooks (`install-hooks --apply`) and a session
+started under the launcher; any other session is never cleared, and the
+reset shadow keeps recording it.
+
 Run `install-hooks --apply` again after upgrading: a release can read a new
 event (2.4.29 added `PreCompact`, the only one that tells a manual compaction
 from an automatic one; 2.4.30 added `PostToolUseFailure`, without which a
-failed tool call goes unseen). Claude Code normally picks up the change in
+failed tool call goes unseen; the restart experiment added a second, synchronous
+`Stop` hook, `mycelium-hook --boundary`). Claude Code normally picks up the change in
 sessions already open; a session that does not list the new hooks in
 `/hooks` needs a restart.
 

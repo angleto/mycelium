@@ -225,7 +225,7 @@ def test_session_start_hands_the_agent_its_key_and_the_shell_its_variable(
     monkeypatch.setattr(
         sync,
         "open_session",
-        lambda ref, cwd, **_k: ({"id": "sid", "project": "humus"}, "k3y-value"),
+        lambda ref, cwd, **_k: ({"id": "sid", "project": "humus"}, "k3y-value", None),
     )
     monkeypatch.setattr(session_hook, "_detached", lambda _mode: None)
 
@@ -263,7 +263,7 @@ def test_the_merge_adds_the_hook_once_and_leaves_other_hooks_alone() -> None:
     added = session_cmd.merge_hooks(settings, "/usr/local/bin/mycelium-hook")
     again = session_cmd.merge_hooks(settings, "/usr/local/bin/mycelium-hook")
 
-    assert set(added) == {e for e, _, _ in session_cmd._EVENTS}
+    assert set(added) == {e for e, _, _, _ in session_cmd._EVENTS}
     assert again == []
     assert settings["model"] == "x"
     assert settings["hooks"]["SessionStart"][0]["hooks"] == [theirs]
@@ -328,6 +328,26 @@ def test_a_row_says_what_the_person_would_do_about_it() -> None:
     assert words(
         {"attention": None, "attention_since": None, "heard_at": heard, "group": "working"}, now
     ) == ("not reporting · seen 25 min ago")
+
+
+def test_a_successor_no_prompt_reached_says_it_waits_for_one() -> None:
+    """As the web page does (docs/adr/0119 section 6): the launcher could not
+    type the prompt that starts a reset's successor, so it waits for the
+    person; it did not finish anything. Observed failing before the CLI read
+    ``successor_waiting`` ("finished, your turn · 12 min")."""
+    now = dt.datetime(2026, 11, 26, 18, 0, tzinfo=dt.UTC)
+    since = (now - dt.timedelta(minutes=12)).isoformat()
+    row = {
+        "attention": "your_turn",
+        "attention_since": since,
+        "heard_at": since,
+        "group": "needs_you",
+        "successor_waiting": True,
+    }
+    assert session_cmd.state_words(row, now) == "successor waiting for a prompt · 12 min"
+    assert session_cmd.state_words({**row, "successor_waiting": False}, now) == (
+        "finished, your turn · 12 min"
+    )
 
 
 # ---------------------------------------------------------------------------

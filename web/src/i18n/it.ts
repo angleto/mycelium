@@ -17,6 +17,7 @@ export const it: Catalog = {
     others: 'altre {{count}} corrispondenze',
   },
   sessions: {
+    successorWaiting: 'Successore in attesa di un prompt: l\'esperimento di riavvio ha azzerato la sessione precedente, e il prompt che avvia questa non è stato digitato.',
     nav: 'Sessioni',
     title: 'Sessioni',
     intro:
@@ -43,6 +44,19 @@ export const it: Catalog = {
     seen: {
       button: 'Visto',
       label: 'Segna come visto l’ultimo turno di {{name}}',
+    },
+    resets: {
+      title: 'Esperimento di riavvio',
+      intro:
+        'In questi progetti metà delle sessioni che apri (estratte a caso) viene azzerata (/clear, digitato dal launcher mycelium claude) a un confine riuscito: dopo un commit, o un task consegnato, senza fallimenti nel turno. Prima la sessione scrive un passaggio di consegne sul suo task; la conversazione successiva riprende il task e ti fa la sua domanda. Le sessioni non avviate con mycelium claude non vengono mai azzerate. L\'altra metà continua come ora, per confronto.',
+      none: 'Nessun progetto: nessuna sessione viene riavviata.',
+      listLabel: 'Progetti nell\'esperimento di riavvio',
+      inputLabel: 'Progetto da aggiungere all\'esperimento di riavvio',
+      placeholder: 'Nome del progetto (il nome della sua cartella)',
+      authorize: 'Aggiungi',
+      revoke: 'Togli',
+      revokeLabel: 'Togli {{project}} dall\'esperimento di riavvio',
+      loadError: 'Non è stato possibile leggere i progetti dell\'esperimento di riavvio.',
     },
     close: {
       button: 'Chiudi sessione',

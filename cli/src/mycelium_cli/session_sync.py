@@ -15,6 +15,7 @@ joined, because it joined that row.
 
 from __future__ import annotations
 
+import datetime as dt
 import time
 from collections.abc import Iterable
 from pathlib import Path
@@ -49,10 +50,24 @@ def logged_in() -> bool:
     return True
 
 
+#: The code the server answers a succession it does not recognise with
+#: (docs/adr/0119 section 6).
+SUCCESSION_INVALID = "session.succession_invalid"
+
+
 def open_session(
-    host_ref: str, cwd: str, *, title: str | None = None, accepts_messages: bool | None = None
-) -> tuple[dict[str, Any], str]:
-    """Open the session, or reopen it under the same host id.
+    host_ref: str,
+    cwd: str,
+    *,
+    title: str | None = None,
+    accepts_messages: bool | None = None,
+    succeeds: str | None = None,
+    succeeds_prompt: str | None = None,
+) -> tuple[dict[str, Any], str, dict[str, Any] | None]:
+    """Open the session, or reopen it under the same host id. Returns the
+    session, its join key, and, with ``succeeds`` and ``succeeds_prompt``,
+    what it takes back from the session a reset ended at the end of that
+    turn (docs/adr/0119).
 
     ``accepts_messages`` is decided by ``SessionStart``, the one hook that
     starts a relay; None, from a reopening in any other hook, repeats what
@@ -61,7 +76,7 @@ def open_session(
     previous = agent_host.load_state(host_ref)
     if accepts_messages is None:
         accepts_messages = previous.accepts_messages if previous else False
-    body = {
+    body: dict[str, Any] = {
         "agent": agent_host.CLAUDE_CODE,
         "host_ref": host_ref,
         "project": agent_host.project_name(cwd) if cwd else None,
@@ -70,6 +85,9 @@ def open_session(
         "join_key": previous.join_key if previous else None,
         "accepts_messages": accepts_messages,
     }
+    if succeeds:
+        body["succeeds"] = succeeds
+        body["succeeds_prompt"] = succeeds_prompt
     with client(timeout=HOOK_TIMEOUT_S) as c:
         out = get_json(c.post("/sessions/open", json=body))
     session, key = out["session"], str(out["join_key"])
@@ -81,9 +99,11 @@ def open_session(
             profile=profile_name(),
             join_key=key,
             accepts_messages=accepts_messages,
+            cwd=cwd or (previous.cwd if previous else None),
+            arm=session.get("reset_arm"),
         )
     )
-    return session, key
+    return session, key, out.get("resume")
 
 
 def _encode(attention: str, blocked_on: str | None) -> str:
@@ -128,7 +148,7 @@ def report(
         resp = c.post("/sessions/report", json=body)
         if resp.status_code == 404 and "session.not_found" in resp.text:
             # Reopened with the key it had, so the agent's stays valid.
-            session, _ = open_session(host_ref, cwd, title=title)
+            session, _, _ = open_session(host_ref, cwd, title=title)
             body["session_id"] = session["id"]
             resp = c.post("/sessions/report", json=body)
         get_json(resp)
@@ -190,3 +210,41 @@ def reconcile(*, force: bool = False, live: Iterable[agent_host.LiveSession] | N
         if st.session_id in closed:
             agent_host.drop_state(ref)
     return True
+
+
+def reset_decision(
+    session_id: str,
+    *,
+    prompt_id: str,
+    head_moved: bool,
+    failed: bool,
+    turn_started: dt.datetime | None = None,
+) -> dict[str, Any]:
+    """Ask the server what the end of the turn ``prompt_id`` (begun at
+    ``turn_started``) means for the boundary rule (docs/adr/0119):
+    ``write_handoff``, ``reset`` (with the single-use ``order_token`` the
+    launcher redeems) or ``none``, decided before the turn ends."""
+    body: dict[str, Any] = {
+        "session_id": session_id,
+        "prompt_id": prompt_id,
+        "head_moved": head_moved,
+        "failed": failed,
+    }
+    if turn_started is not None:
+        body["turn_started"] = turn_started.isoformat()
+    with client(timeout=HOOK_TIMEOUT_S) as c:
+        return dict(get_json(c.post("/sessions/reset-decision", json=body)))
+
+
+def reset_redeem(session_id: str, *, prompt_id: str, token: str) -> tuple[str, float]:
+    """Redeem a decided reset's order, once, right before ``/clear`` is
+    typed: the host's id of the conversation it is for, and when its turn
+    began (wall clock). Raises :class:`CLIError` when the server refuses."""
+    with client(timeout=HOOK_TIMEOUT_S, as_worker=False) as c:
+        got = get_json(
+            c.post(
+                "/sessions/reset-redeem",
+                json={"session_id": session_id, "prompt_id": prompt_id, "token": token},
+            )
+        )
+    return str(got["host_ref"]), dt.datetime.fromisoformat(str(got["turn_started"])).timestamp()

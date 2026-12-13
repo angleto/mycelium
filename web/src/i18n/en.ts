@@ -18,6 +18,7 @@ export const en = {
     others: '{{count}} other matches',
   },
   sessions: {
+    successorWaiting: 'Successor waiting for a prompt: the restart experiment cleared the previous session, and the prompt that starts this one could not be typed.',
     nav: 'Sessions',
     title: 'Sessions',
     intro:
@@ -44,6 +45,19 @@ export const en = {
     seen: {
       button: 'Seen',
       label: 'Mark the last turn of {{name}} as seen',
+    },
+    resets: {
+      title: 'Restart experiment',
+      intro:
+        'In these projects, half of the sessions you open (drawn at random) are cleared (/clear, typed by the mycelium claude launcher) at a successful boundary: after a commit, or a task delivered, with nothing failed in the turn. The session first writes a handoff to its task; the next conversation takes the task back and asks you its question. Sessions not started with mycelium claude are never cleared. The other half go on as now, for comparison.',
+      none: 'No project yet: no session is restarted.',
+      listLabel: 'Projects in the restart experiment',
+      inputLabel: 'Project to add to the restart experiment',
+      placeholder: 'Project name (its directory name)',
+      authorize: 'Add',
+      revoke: 'Remove',
+      revokeLabel: 'Remove {{project}} from the restart experiment',
+      loadError: 'Could not read the projects of the restart experiment.',
     },
     close: {
       button: 'Close session',
