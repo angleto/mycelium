@@ -5,20 +5,28 @@ The projection is tested against the database in
 ``core/tests/test_body_references.py``; here the HTTP contract: a note
 created through the API is a backlink of the note it cites with its
 sentence, a missing target is a 404, an unknown kind is a 422, and choosing a
-target for an occurrence that is not ambiguous is refused.
+target for an occurrence that is not ambiguous is refused. A task cited in
+the written form ``@<code>`` is a backlink of that task over REST and MCP,
+and every syntax the database admits is one the answer can carry.
 """
 
 from __future__ import annotations
 
+import re
+import typing
 import uuid
 from collections.abc import Iterator
 
 import pytest
 from _fake_embedder import FakeEmbedder
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import text
+from tests_helpers import as_agent
 
 from mycelium_api.main import app
+from mycelium_core.db import admin_session
 from mycelium_core.embedder import set_embedder_override
+from mycelium_core.operations.garden_views import GardenWrittenBacklink
 
 
 @pytest.fixture(autouse=True)
@@ -95,6 +103,57 @@ async def test_backlinks_over_http() -> None:
             },
         )
         assert refused.status_code == 409, refused.text
+
+
+async def test_a_task_cited_with_at_is_a_backlink_over_rest_and_mcp() -> None:
+    from mycelium_mcp.tools_garden import TOOLS
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        h = await _signup(c)
+        made = await c.post("/tasks", headers=h, json={"title": "the cited task"})
+        assert made.status_code == 200, made.text
+        target = str(made.json()["id"])
+        citing = await c.post(
+            "/tasks",
+            headers=h,
+            json={"title": "citing", "description": f"It waits for @{target[:8]} first. Then go."},
+        )
+        assert citing.status_code == 200, citing.text
+        citing_id = str(citing.json()["id"])
+        params = {"target_kind": "task", "target_id": target}
+
+        r = await c.get("/garden/references/backlinks", headers=h, params=params)
+        assert r.status_code == 200, r.text
+        (row,) = r.json()["backlinks"]
+        assert (row["task_id"], row["syntax"], row["status"]) == (citing_id, "at", "resolved")
+        assert row["quote_exact"].endswith(target[:8]), row
+
+        owner = {**h, "X-Workspace-Role": "owner"}
+        agent = await c.post("/agent-tokens", headers=owner, json={"name": "cli", "scope": "cli"})
+        assert agent.status_code in (200, 201), agent.text
+    async with as_agent(agent.json()["raw"]):
+        got = await TOOLS["list_written_backlinks"](token="", org_id="", **params)
+    (mcp_row,) = got["backlinks"]
+    assert (mcp_row["task_id"], mcp_row["syntax"]) == (citing_id, "at"), got
+
+
+async def test_the_answer_admits_every_syntax_the_database_admits() -> None:
+    # The response model and the table's constraint name the same set: a form
+    # the table accepts and the answer refuses turns every backlink of a target
+    # cited in that form into an internal error.
+    async with admin_session() as s:
+        definition = (
+            await s.execute(
+                text(
+                    "SELECT pg_get_constraintdef(oid) FROM pg_constraint"
+                    " WHERE conrelid = 'body_reference'::regclass AND contype = 'c'"
+                    " AND conname LIKE '%syntax'"
+                )
+            )
+        ).scalar_one()
+    admitted = set(re.findall(r"'(\w+)'", definition))
+    answered = set(typing.get_args(GardenWrittenBacklink.model_fields["syntax"].annotation))
+    assert admitted and admitted == answered, (admitted, answered)
 
 
 async def test_link_proposal_round_trip_over_http() -> None:
