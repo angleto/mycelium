@@ -10,6 +10,7 @@ gone. The server side is in core/tests/test_session_row.py.
 
 from __future__ import annotations
 
+import datetime as dt
 import io
 import json
 import os
@@ -419,4 +420,38 @@ def test_the_terminal_view_names_what_a_session_delivered_with_its_state() -> No
             {"task_id": "t2", "title": "Write the ADR"},
         ],
     }
-    assert session_cmd.tasks_words(row) == "Fix the sweep (verify), Write the ADR, +2"
+    now = dt.datetime(2026, 12, 13, 12, 0, tzinfo=dt.UTC)
+    assert session_cmd.tasks_words(row, now) == "Fix the sweep (verify), Write the ADR, +2"
+
+
+def test_the_terminal_view_says_how_long_a_stale_hold_went_without_a_write() -> None:
+    from mycelium_cli.cmds import session as session_cmd
+
+    now = dt.datetime(2026, 12, 13, 12, 0, tzinfo=dt.UTC)
+    row = {
+        "touched": [{"task_id": "t1", "title": "Fix the sweep", "state": "in_progress"}],
+        "held": [
+            {
+                "task_id": "t1",
+                "title": "Fix the sweep",
+                "stale": True,
+                "idle_since": "2026-12-13T11:20:00Z",
+            },
+            {
+                "task_id": "t2",
+                "title": "Write the ADR",
+                "stale": True,
+                "idle_since": "2026-12-13T11:18:00Z",
+            },
+            {
+                "task_id": "t3",
+                "title": "Fresh",
+                "stale": False,
+                "idle_since": "2026-12-13T11:59:00Z",
+            },
+        ],
+    }
+    assert session_cmd.tasks_words(row, now) == (
+        "Fix the sweep (in_progress, nothing written 40 min), "
+        "Write the ADR (held, nothing written 42 min), Fresh"
+    )

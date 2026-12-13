@@ -68,6 +68,7 @@ function page(rows: Row[]): Page {
       quiet: count('quiet'),
     },
     quiet_after_seconds: 900,
+    stale_hold_after_seconds: 1800,
     now: NOW,
   }
 }
@@ -90,6 +91,8 @@ const FULL = page([
         task_id: '00000000-0000-4000-8000-00000000f001',
         title: 'Fix the lease sweep',
         expires_at: ago(-600),
+        idle_since: ago(45 * 60),
+        stale: true,
       },
     ],
   }),
@@ -160,6 +163,14 @@ describe('SessionsRoute', () => {
     expect(link?.getAttribute('href')).toBe('/tasks/00000000-0000-4000-8000-00000000f001')
     // Hrefs may carry ids; what a person reads must not.
     expect(host.textContent).not.toMatch(UUID_RE)
+  })
+
+  it('says a held task has gone without a write, measured on the server clock', async () => {
+    await mount(<SessionsRoute />)
+    const item = [...host.querySelectorAll('li')].find((li) =>
+      li.textContent?.startsWith('Fix the lease sweep'),
+    )
+    expect(item?.textContent).toBe('Fix the lease sweep held nothing written on it for 45 min')
   })
 
   it('shows which waiting sessions tell the person, and sends a new choice', async () => {

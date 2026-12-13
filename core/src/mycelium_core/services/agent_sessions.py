@@ -88,6 +88,17 @@ from mycelium_core.session_excerpt import Excerpt, excerpt
 #: shorter would mark the normal case as suspect.
 QUIET_AFTER = dt.timedelta(minutes=15)
 
+#: A task held this long without a write of its holder on it is shown as a
+#: stale hold: the session may well be alive and reporting (that is what
+#: ``QUIET_AFTER`` measures), and still be doing nothing on the task it keeps
+#: from everyone else. Thirty minutes, the value proposed and accepted on
+#: task 1d684424: twice ``QUIET_AFTER``, because a write on the task comes
+#: after the work it records (a test run, a build), never during it, so the
+#: margin has to cover a whole step and not only one tool call. What it does
+#: not cover: a holder that writes only somewhere else (a note, a commit)
+#: while it works on the task reads as stale here.
+STALE_HOLD_AFTER = dt.timedelta(minutes=30)
+
 #: How recently a session must have been heard from for :func:`reconcile`
 #: to leave it open although the host did not list it. The host reads its
 #: list before the call reaches the server, and a session that opened in
@@ -964,6 +975,11 @@ class HeldTask:
     task_id: uuid.UUID
     title: str
     expires_at: dt.datetime
+    #: Since when the holder has written nothing on the task: its last write
+    #: there, or the taking of the lease when it wrote nothing since.
+    idle_since: dt.datetime
+    #: Held, live, and idle for more than :data:`STALE_HOLD_AFTER`.
+    stale: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -1180,6 +1196,65 @@ async def touched_in_turn(
     return out
 
 
+async def held_tasks(
+    session: AsyncSession, worker_ids: Sequence[uuid.UUID], at: dt.datetime
+) -> dict[uuid.UUID, list[HeldTask]]:
+    """What each worker holds, oldest possession first, and whether each
+    hold is stale: live, and nothing written on the task by its holder for
+    more than :data:`STALE_HOLD_AFTER`.
+
+    A write is what :func:`attribution.writes_by_workers` reads (an edit, a
+    comment, an entry of the activity log), attributed to the holding worker:
+    the credential is shared by every session, so a write of another worker
+    on the same task does not count. Renewing the lease is not a write, so a
+    session that only keeps extending what it holds goes stale like one
+    that does nothing. Derived on read, with no column: the time it depends
+    on is the reader's."""
+    if not worker_ids:
+        return {}
+    rows = (
+        await session.execute(
+            select(
+                TaskLease.holder_worker_id,
+                Task.id,
+                Task.title,
+                TaskLease.acquired_at,
+                TaskLease.expires_at,
+            )
+            .join(Task, Task.id == TaskLease.task_id)
+            .where(
+                TaskLease.holder_worker_id.in_(worker_ids),
+                TaskLease.released_at.is_(None),
+                Task.deleted_at.is_(None),
+            )
+            .order_by(TaskLease.acquired_at.asc())
+        )
+    ).all()
+    if not rows:
+        return {}
+    holders = list({holder for holder, *_ in rows})
+    floor = min(acquired_at for *_, acquired_at, _ in rows)
+    last_write = {
+        (w.worker_id, w.entity_id): w.last_at
+        for w in await attribution.writes_by_workers(session, holders, floor)
+        if w.kind is attribution.WrittenKind.task
+    }
+    held: dict[uuid.UUID, list[HeldTask]] = {}
+    for holder, task_id, title, acquired_at, expires_at in rows:
+        wrote = last_write.get((holder, task_id))
+        idle_since = acquired_at if wrote is None else max(acquired_at, wrote)
+        held.setdefault(holder, []).append(
+            HeldTask(
+                task_id=task_id,
+                title=title,
+                expires_at=expires_at,
+                idle_since=idle_since,
+                stale=expires_at > at and at - idle_since > STALE_HOLD_AFTER,
+            )
+        )
+    return held
+
+
 def _sort_key(v: SessionView) -> tuple[int, int, float]:
     # Within "needs you": a blocked session cannot go on at all, a finished
     # one only waits for more, so blocked first; then whoever has waited
@@ -1236,24 +1311,7 @@ async def overview(
         .all()
     )
     worker_ids = [w.id for w in workers]
-    held: dict[uuid.UUID, list[HeldTask]] = {}
-    if worker_ids:
-        rows = (
-            await session.execute(
-                select(TaskLease.holder_worker_id, Task.id, Task.title, TaskLease.expires_at)
-                .join(Task, Task.id == TaskLease.task_id)
-                .where(
-                    TaskLease.holder_worker_id.in_(worker_ids),
-                    TaskLease.released_at.is_(None),
-                    Task.deleted_at.is_(None),
-                )
-                .order_by(TaskLease.acquired_at.asc())
-            )
-        ).all()
-        for holder, task_id, title, expires_at in rows:
-            held.setdefault(holder, []).append(
-                HeldTask(task_id=task_id, title=title, expires_at=expires_at)
-            )
+    held = await held_tasks(session, worker_ids, at)
 
     session_ids = [s.id for s in sessions]
     turns: dict[uuid.UUID, AgentSessionExchange] = {}

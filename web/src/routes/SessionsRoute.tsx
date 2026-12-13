@@ -332,7 +332,7 @@ function SessionItem({ row, now, inbox }: { row: SessionRow; now: number; inbox:
         </div>
         {row.successor_waiting && <p className="hint">{t('sessions.successorWaiting')}</p>}
         <SessionTurn row={row} name={name} />
-        <SessionTasks row={row} name={name} />
+        <SessionTasks row={row} name={name} now={now} />
         <div className="sessionrow__meta muted">{sessionMeta(row, now, t).join(' · ')}</div>
         {row.can_send && row.session_id && (
           <Composer

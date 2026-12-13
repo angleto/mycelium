@@ -23,6 +23,8 @@ const fetchMock = vi.hoisted(() => {
 })
 
 const NOW = '2026-12-08T12:00:00Z'
+const NOW_MS = Date.parse(NOW)
+const MIN_AGO = (m: number) => new Date(NOW_MS - m * 60_000).toISOString()
 const SID = '00000000-0000-4000-8000-0000000000e1'
 const TASK = '00000000-0000-4000-8000-00000000f0e1'
 const REPLY =
@@ -72,6 +74,7 @@ const IMPLICIT: Record<string, string> = {
   button: 'button',
   link: 'a[href]',
   list: 'ul',
+  listitem: 'li',
   region: 'section[aria-label]',
   group: 'details, [role="group"]',
   alert: '[role="alert"]',
@@ -170,7 +173,7 @@ describe('SessionTasks', () => {
       ],
       touched_more: 2,
     })
-    await mount(<SessionTasks row={r} name="humus" />)
+    await mount(<SessionTasks row={r} name="humus" now={NOW_MS} />)
     const list = byRole('list', 'Tasks humus touched in its last turn, and those it holds')!
     const link = byRole('link', 'Fix the sweep', list)!
     expect(link.getAttribute('href')).toBe(`/tasks/${TASK}`)
@@ -181,19 +184,54 @@ describe('SessionTasks', () => {
 
   it('says a task waits for a decision, and does not list a held task twice', async () => {
     const r = row({
-      held: [{ task_id: TASK, title: 'Fix the sweep', expires_at: NOW }],
+      held: [{ task_id: TASK, title: 'Fix the sweep', expires_at: NOW, idle_since: NOW, stale: false }],
       touched: [
         { task_id: TASK, title: 'Fix the sweep', state: 'verify', escalated: true, touched_at: NOW },
       ],
     })
-    await mount(<SessionTasks row={r} name="humus" />)
+    await mount(<SessionTasks row={r} name="humus" now={NOW_MS} />)
     const list = byRole('list', /^Tasks humus touched/)!
     expect(allByRole('link', list)).toHaveLength(1)
     expect(list.textContent).toContain('verify, waiting for a decision')
   })
 
+  it('says how long a stale hold has gone without a write, and only on a stale one', async () => {
+    const OTHER = '00000000-0000-4000-8000-00000000f0e2'
+    const r = row({
+      held: [
+        { task_id: TASK, title: 'Fix the sweep', expires_at: NOW, idle_since: MIN_AGO(42), stale: true },
+        { task_id: OTHER, title: 'Write the ADR', expires_at: NOW, idle_since: MIN_AGO(5), stale: false },
+      ],
+      touched: [],
+    })
+    await mount(<SessionTasks row={r} name="humus" now={NOW_MS} />)
+    const items = allByRole('listitem', byRole('list', /^Tasks humus touched/)!)
+    expect(items[0].textContent).toBe('Fix the sweep held nothing written on it for 42 min')
+    expect(items[1].textContent).toBe('Write the ADR held')
+  })
+
+  it('marks a stale hold on a task also touched this turn', async () => {
+    const r = row({
+      held: [{ task_id: TASK, title: 'Fix the sweep', expires_at: NOW, idle_since: MIN_AGO(31), stale: true }],
+      touched: [
+        { task_id: TASK, title: 'Fix the sweep', state: 'in_progress', escalated: false, touched_at: NOW },
+      ],
+    })
+    await mount(<SessionTasks row={r} name="humus" now={NOW_MS} />)
+    expect(host.textContent).toContain('Fix the sweep in_progress nothing written on it for 31 min')
+  })
+
+  it('says a stale hold in Italian', async () => {
+    await i18n.changeLanguage('it')
+    const r = row({
+      held: [{ task_id: TASK, title: 'Fix the sweep', expires_at: NOW, idle_since: MIN_AGO(42), stale: true }],
+    })
+    await mount(<SessionTasks row={r} name="humus" now={NOW_MS} />)
+    expect(host.textContent).toContain('Fix the sweep in mano niente scritto da 42 min')
+  })
+
   it('says so when the last turn touched nothing and nothing is held', async () => {
-    await mount(<SessionTasks row={row()} name="humus" />)
+    await mount(<SessionTasks row={row()} name="humus" now={NOW_MS} />)
     expect(allByRole('list')).toHaveLength(0)
     expect(host.textContent).toBe('No task in its last turn')
   })

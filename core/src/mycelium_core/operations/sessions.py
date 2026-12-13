@@ -336,6 +336,14 @@ class HeldTaskOut(BaseModel):
     task_id: uuid.UUID
     title: str
     expires_at: dt.datetime
+    idle_since: dt.datetime = Field(
+        description="Since when the holder has written nothing on the task: its last write "
+        "there, or the taking of the possession when it wrote nothing since."
+    )
+    stale: bool = Field(
+        description="A live possession with no write of its holder on the task for more than "
+        "stale_hold_after_seconds: the session may be reporting and still not working on it."
+    )
 
 
 class TouchedTaskOut(BaseModel):
@@ -428,6 +436,7 @@ class SessionsPage(BaseModel):
     sessions: list[SessionRowOut] = Field(description="Ordered: who needs the person first.")
     counts: SessionCounts
     quiet_after_seconds: int
+    stale_hold_after_seconds: int
     now: dt.datetime = Field(description="The server's clock, to measure every 'since' against.")
     alerts: SessionAlertLevel = Field(
         default=SessionAlertLevel.ALL,
@@ -474,7 +483,13 @@ async def list_(ctx: OpCtx, p: SessionsListIn) -> SessionsPage:
             heard_at=v.heard_at,
             group=v.group,
             held=[
-                HeldTaskOut(task_id=t.task_id, title=t.title, expires_at=t.expires_at)
+                HeldTaskOut(
+                    task_id=t.task_id,
+                    title=t.title,
+                    expires_at=t.expires_at,
+                    idle_since=t.idle_since,
+                    stale=t.stale,
+                )
                 for t in v.held
             ],
             turn=None
@@ -516,6 +531,7 @@ async def list_(ctx: OpCtx, p: SessionsListIn) -> SessionsPage:
         sessions=rows,
         counts=counts,
         quiet_after_seconds=int(svc.QUIET_AFTER.total_seconds()),
+        stale_hold_after_seconds=int(svc.STALE_HOLD_AFTER.total_seconds()),
         now=now,
         alerts=await svc.alert_level(ctx.session, org_id=ctx.org_id, user_id=ctx.actor_id),
     )

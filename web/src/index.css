@@ -8814,6 +8814,12 @@ button.btn--danger:hover {
   color: var(--muted);
 }
 
+/* A stale hold: the one fact on the task line a glance has to pick out. */
+.sessionrow__stale {
+  font-size: 0.82rem;
+  color: var(--err);
+}
+
 /* The last turn of a session (docs/adr/0079, amendment of 2026-12-08): what
    was asked, where things stand, and what the session asks back. */
 .sessionturn {
