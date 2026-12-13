@@ -66,15 +66,15 @@ describe('waited', () => {
 describe('sessionState', () => {
   it('tells a permission from a question, with how long it has waited', () => {
     expect(
-      sessionState(row({ attention: 'blocked', blocked_on: 'permission', attention_since: ago(12 * 60), group: 'needs_you' }), NOW, t),
+      sessionState(row({ attention: 'blocked', blocked_on: 'permission', attention_since: ago(12 * 60), group: 'asks_you' }), NOW, t),
     ).toBe('Waiting for a permission · 12 min')
     expect(
-      sessionState(row({ attention: 'blocked', blocked_on: 'question', attention_since: ago(90), group: 'needs_you' }), NOW, t),
+      sessionState(row({ attention: 'blocked', blocked_on: 'question', attention_since: ago(90), group: 'asks_you' }), NOW, t),
     ).toBe('Waiting for an answer · 1 min')
   })
 
   it('says a finished session waits for the next instruction', () => {
-    expect(sessionState(row({ attention: 'your_turn', attention_since: ago(3 * 3600), group: 'needs_you' }), NOW, t)).toBe(
+    expect(sessionState(row({ attention: 'your_turn', attention_since: ago(3 * 3600), group: 'finished_unseen' }), NOW, t)).toBe(
       'Finished, waiting for your next instruction · 3 h',
     )
   })
@@ -115,8 +115,8 @@ describe('sessionName and sessionMeta', () => {
 
 describe('sessionTone', () => {
   it('marks blocked apart from a finished turn', () => {
-    expect(sessionTone(row({ attention: 'blocked', blocked_on: 'permission', group: 'needs_you' }))).toBe('blocked')
-    expect(sessionTone(row({ attention: 'your_turn', group: 'needs_you' }))).toBe('turn')
+    expect(sessionTone(row({ attention: 'blocked', blocked_on: 'permission', group: 'asks_you' }))).toBe('blocked')
+    expect(sessionTone(row({ attention: 'your_turn', group: 'finished_unseen' }))).toBe('turn')
     expect(sessionTone(row())).toBe('working')
     expect(sessionTone(row({ group: 'quiet' }))).toBe('quiet')
   })

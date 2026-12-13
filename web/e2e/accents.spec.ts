@@ -16,7 +16,9 @@ async function login(page: Page) {
   await page.locator('input[type=email]').fill(EMAIL)
   await page.locator('input[type=password]').fill(PASSWORD)
   await page.locator('button[type=submit]').click()
-  await page.waitForURL('**/notes', { timeout: 15_000 })
+  await page.waitForURL('**/today', { timeout: 15_000 })
+  // The home is Oggi; these specs work on the notes page.
+  await page.goto('/notes')
 }
 
 async function openFreshNoteEditor(page: Page) {

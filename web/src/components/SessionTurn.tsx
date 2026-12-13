@@ -100,7 +100,8 @@ export function SessionActions({
   const [err, setErr] = useState<string | null>(null)
   const sid = row.session_id
   if (!sid) return null
-  const canSee = row.group === 'needs_you' && row.attention === 'your_turn'
+  const canSee =
+    (row.group === 'asks_you' || row.group === 'finished_unseen') && row.attention === 'your_turn'
   const canClose = row.can_send
   if (!canSee && !canClose) return null
 
