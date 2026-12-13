@@ -1323,6 +1323,8 @@ class WorkflowDocIn(BaseModel):
     name: str
     description: str | None = None
     escalate_after_failures: int | None = None
+    escalation_at_risk_hours: int | None = None
+    escalation_overdue_hours: int | None = None
     states: list[WorkflowDocStateIn] = Field(default_factory=list)
     transitions: list[WorkflowDocTransitionIn] = Field(default_factory=list)
 
@@ -1335,6 +1337,10 @@ class WorkflowOut(BaseModel):
     # Send-backs from a checking station that return a task to a person
     # (docs/adr/0104).
     escalate_after_failures: int = 3
+    # Hours an escalation stays open before its owner is told it is at
+    # risk, and then late (task 1aa26d26).
+    escalation_at_risk_hours: int = 24
+    escalation_overdue_hours: int = 72
     version: int
 
 

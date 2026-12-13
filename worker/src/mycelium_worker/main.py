@@ -24,6 +24,7 @@ from mycelium_core.services.mailer import build_system_mailer, set_mailer
 from mycelium_core.services.notification_sender import build_notification_sender
 from mycelium_worker import (
     body_references,
+    decision_deadlines,
     dispatch,
     email_responder,
     email_sync,
@@ -61,6 +62,9 @@ def _enabled_jobs() -> list[Callable[[], Awaitable[None]]]:
      - reminders + notification-dispatch tick (FR-12);
      - task-lease sweep: reclaims the possession of agent sessions that
        died mid-task, which before it existed left a task held forever;
+     - decision deadlines (task 1aa26d26): tells a person about an
+       escalation or a confirmation past its threshold and a session that
+       has waited for them, and never resolves anything;
      - OAuth sweep (ADR-0069): deletes dynamic client registrations nobody
        completed and long-expired authorization requests, the rows the
        open registration and authorize endpoints write;
@@ -92,6 +96,7 @@ def _enabled_jobs() -> list[Callable[[], Awaitable[None]]]:
         email_responder.run_forever,
         reminders.run_forever,
         task_leases.run_forever,
+        decision_deadlines.run_forever,
         oauth_sweep.run_forever,
         task_search_backfill.run_forever,
         note_search_backfill.run_forever,

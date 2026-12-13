@@ -27,6 +27,7 @@ from mycelium_core.db import tenant_session
 from mycelium_core.embedder import set_embedder_override
 from mycelium_core.models.person_confirmation import PersonConfirmation
 from mycelium_core.services import person_confirmations as svc
+from mycelium_core.services import person_notify
 from mycelium_mcp.tools_person_acts import TOOLS
 
 
@@ -286,7 +287,7 @@ async def test_the_cap_holds_when_proposals_arrive_together() -> None:
             token=p["token"], org_id=p["workspace_id"], task_id=task_id, tokens=1
         )
 
-    await asyncio.gather(*(one() for _ in range(svc.NOTIFY_PER_HOUR * 2)))
+    await asyncio.gather(*(one() for _ in range(person_notify.NOTIFY_PER_HOUR * 2)))
     async with tenant_session(p["workspace_id"], p["user_id"], actor_kind="human_api") as s:
         sent = (
             (
@@ -304,7 +305,7 @@ async def test_the_cap_holds_when_proposals_arrive_together() -> None:
     for ch in sent:
         per[ch] = per.get(ch, 0) + 1
     assert per, "no notification at all"
-    assert max(per.values()) <= svc.NOTIFY_PER_HOUR, per
+    assert max(per.values()) <= person_notify.NOTIFY_PER_HOUR, per
 
 
 # ----- e. what stdio is told ------------------------------------------------

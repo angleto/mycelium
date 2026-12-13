@@ -42,9 +42,9 @@ async function login(page: Page) {
   await page.waitForURL('**/notes', { timeout: 15_000 })
 }
 
-/** A new note holding TABLE, saved; returns its id. It opens as a dialog
+/** A new note holding `source` (TABLE by default), saved; returns its id. It opens as a dialog
  *  over the notes list, which is where a note opens from a click. */
-async function noteWithTable(page: Page): Promise<string> {
+async function noteWithTable(page: Page, source = TABLE): Promise<string> {
   await page.getByRole('button', { name: 'New note' }).click()
   await page.locator('.modal__panel input').first().fill(`e2e table grid ${Date.now()}`)
   await page.locator('.modal__foot button:not(.btn--ghost)').first().click()
@@ -64,7 +64,7 @@ async function noteWithTable(page: Page): Promise<string> {
       r.ok(),
     { timeout: 15_000 },
   )
-  await setSource(page, TABLE)
+  await setSource(page, source)
   await saved
   const m = /open=note(?::|%3A)([0-9a-f-]{36})/.exec(page.url())
   expect(m, `no open=note in ${page.url()}`).not.toBeNull()
@@ -77,11 +77,11 @@ async function noteWithTable(page: Page): Promise<string> {
  *  draws only the lines near the visible area, and when the table fills the
  *  dialog that line is not in the DOM at all (CI run 47696000849, where the
  *  part loaded whole from the server and the click waited 45s on nothing). */
-async function caretAfterTable(page: Page) {
+async function caretAfterTable(page: Page, rows = 4) {
   await page.getByRole('dialog').locator('.cm-content').focus()
   await page.keyboard.press('ControlOrMeta+End')
   await expect(page.getByRole('dialog').locator('.cm-line', { hasText: /^fine$/ })).toBeVisible()
-  await expect(page.locator('.cm-md-trow')).toHaveCount(4)
+  await expect(page.locator('.cm-md-trow')).toHaveCount(rows)
 }
 
 type Box = { x: number; y: number; width: number; height: number }
@@ -205,4 +205,67 @@ test('the same table opened from its address is the same grid, edited the same w
   await caretAfterTable(page)
   await assertAligned(page)
   await clickAndType(page, 3, 3, 'come B', "l'accesso derivato")
+})
+
+// A table narrower than the editor, the shape of the one in task 399579f6:
+// its rows are not clamped to the editor's width, so each is as wide as its
+// own `max-width` in `ch`. The header once carried its bold on the row, where
+// `ch` measured wider than on the body rows, and its columns no longer met
+// the body's. Observed failing with the weight back on `.cm-md-trow--head`
+// (theme.ts, branch table-head-width off 2.6 at 23e5c9a2): the header row
+// came out 70.3px wider than the body rows.
+const NARROW = [
+  '| Stage | 6/12 items | 13/12 items | 6/12 decisions | 13/12 decisions |',
+  '|---|---|---|---|---|',
+  '| S1 first import on a test server | 36/38 | 36/38 | 1/1 | 1/1 |',
+  '| S2 real traffic beside the old system for a while | 8/49 | 8/52 | 16/118 | 16/118 |',
+  '| S3 new view behind a switch, run twice | 7/11 | 7/11 | 5/12 | 5/12 |',
+  '| S4 first customers | 3/44 | 3/46 | 29/58 | 29/59 |',
+  '',
+  'fine',
+].join('\n')
+
+test('a table narrower than the editor keeps its header on the columns of its body', async ({
+  page,
+}) => {
+  await login(page)
+  await noteWithTable(page, NARROW)
+  // The defect shows only in a face whose bold digits are wider than its
+  // regular ones; Liberation Sans and Noto Sans have equal ones and would let
+  // it pass. Pin such a face, and check that it is the one in use: a probe
+  // that finds bold and regular equally wide means this test can no longer
+  // see the defect, which is a failure, not a pass.
+  await page.addStyleTag({
+    content: ".cm-scroller { font-family: 'DejaVu Sans', 'Bitstream Vera Sans', Verdana !important; }",
+  })
+  const [regular, bold] = await page.locator('.cm-scroller').evaluate((el) => {
+    const probe = (weight: string) => {
+      const s = document.createElement('span')
+      s.style.fontWeight = weight
+      s.style.position = 'absolute'
+      s.textContent = '0'.repeat(50)
+      el.appendChild(s)
+      const w = s.getBoundingClientRect().width
+      s.remove()
+      return w
+    }
+    return [probe('400'), probe('700')]
+  })
+  expect(bold, 'no face with wider bold digits is installed').toBeGreaterThan(regular + 10)
+  await caretAfterTable(page, 5)
+  const rows = page.locator('.cm-md-trow')
+  const widths: number[] = []
+  for (let r = 0; r < 5; r += 1) widths.push((await rows.nth(r).boundingBox())!.width)
+  const editor = (await page.locator('.rte__src .cm-content').boundingBox())!
+  // The case under test: rows narrower than the editor, not clamped to it.
+  expect(widths[1]).toBeLessThan(editor.width - 50)
+  for (const w of widths) expect(Math.abs(w - widths[0])).toBeLessThanOrEqual(1)
+  const boxes = await cellBoxes(page)
+  expect(boxes.map((r) => r.length)).toEqual([5, 5, 5, 5, 5])
+  for (let c = 0; c < 5; c += 1) {
+    for (const row of boxes) {
+      expect(Math.abs(row[c].x - boxes[0][c].x)).toBeLessThanOrEqual(1)
+      expect(Math.abs(row[c].width - boxes[0][c].width)).toBeLessThanOrEqual(1)
+    }
+  }
 })

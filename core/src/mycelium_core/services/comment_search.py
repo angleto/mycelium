@@ -500,7 +500,7 @@ async def run_backfill(
     after: tuple[dt.datetime, uuid.UUID] | None = None,
 ) -> BackfillSweep:
     """Index comments that have no pointer yet: the ones written before this
-    index existed (migration 0090). The worker calls it a comment per
+    index existed (migration 0092). The worker calls it a comment per
     transaction (``note_search_backfill._drain``).
 
     Skips those whose parent is not indexed, which have no pointer by

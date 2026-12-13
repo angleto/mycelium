@@ -1,4 +1,4 @@
-"""The set of search blobs of one comment (migration 0090, docs/adr/0120).
+"""The set of search blobs of one comment (migration 0092, docs/adr/0120).
 
 A comment on a task, or an annotation on a note part, is its own source in
 the search index: one blob per chunk, chunked like a note part, with

@@ -8648,6 +8648,17 @@ button.btn--danger:hover {
 .sessionspage__head .hint {
   margin: 0;
 }
+/* Which waiting sessions tell the person when they are away: a choice made
+   once, so a plain select beside the intro, not a control on every row. */
+.sessionspage__alerts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-4);
+}
+.sessionspage__alerts .err {
+  margin: 0;
+}
 .sessionspage__group {
   display: flex;
   flex-direction: column;

@@ -29,8 +29,8 @@ from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 
 from mycelium_core.migration_rls import create_owner_session_policy
 
-revision: str = "0090"
-down_revision: str | None = "0089"
+revision: str = "0092"
+down_revision: str | None = "0091"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

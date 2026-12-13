@@ -4,7 +4,7 @@ import { api, authFetch, errMessage, workspaceHeader } from '../api/client'
 import { useSession } from '../auth/useSession'
 import type { components } from '../shared'
 import { EscapeRates } from '../components/EscapeRates'
-import { EscalationThreshold } from '../components/TaskEscalation'
+import { EscalationDeadlines, EscalationThreshold } from '../components/TaskEscalation'
 import { downloadResponse, sanitizeFilename } from '../lib/downloadFile'
 
 type Workflow = components['schemas']['WorkflowOut']
@@ -437,6 +437,12 @@ export function WorkflowsRoute() {
                   <EscalationThreshold
                     workflowId={w.id}
                     failures={w.escalate_after_failures ?? 3}
+                    onSaved={() => void load()}
+                  />
+                  <EscalationDeadlines
+                    workflowId={w.id}
+                    atRiskHours={w.escalation_at_risk_hours ?? 24}
+                    overdueHours={w.escalation_overdue_hours ?? 72}
                     onSaved={() => void load()}
                   />
                   {!w.is_default && (

@@ -80,15 +80,12 @@ _log = logging.getLogger("mycelium.mcp.gateway")
 #: keeps the catalogue's descriptions surface-neutral instead of rewriting
 #: every one of them.
 _CALLING_GATEWAY = (
-    "CALLING CONVENTION, read this before your first call: the only tools on this "
-    "surface are search_tools, describe_tools, execute_tool and ping. Every other "
-    "Mycelium tool -- 'whoami', 'help', 'memory_write', the whole catalogue -- is NOT a "
-    "tool here: you run it as execute_tool(name='<tool>', arguments={...}). Tool descriptions "
-    "and tool results name a tool together with its arguments in the compact source-like "
-    "form a reader expects -- a write_hint spelling out memory_write and its parameters, "
-    "for instance. That is the tool's name and signature, it is never a tool you can call "
-    "directly. Find tools with search_tools, load their schemas with describe_tools, and "
-    "read the platform documentation with "
+    "CALLING CONVENTION, read before your first call: this surface has only search_tools, "
+    "describe_tools, execute_tool and ping. Every other Mycelium tool ('whoami', 'help', "
+    "'memory_write', the whole catalogue) runs as execute_tool(name='<tool>', "
+    "arguments={...}); a tool written with its arguments in a description or a result is a "
+    "name and a signature, never a tool you can call directly. Find tools with search_tools, "
+    "their schemas with describe_tools, and the documentation with "
     "execute_tool(name='help', arguments={'topic': '<topic>'})."
 )
 

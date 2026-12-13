@@ -115,6 +115,11 @@ only record that the work was in flight. Applied to this object the same
 criterion selects for the lease. Three things that refusal rejected stay
 rejected and are respected here: no host column on `agent_tokens`, no presence
 table, and optimistic concurrency remains the arbiter of field writes.
+*Amended 2026-12-13 by [ADR-0121](0121-a-run-executes-in-a-client-of-the-hub.md)
+(P1): possession also binds a model's writes on a task, not only its moves. A
+worker that does not hold the live lease does not write on the task while
+another worker holds it; optimistic concurrency remains the arbiter between
+the writers possession admits.*
 
 **Extend `offered` + `claim_task`.** It is atomic, and it is not a queue: it
 needs an owner to offer each task first, it awards to a `user_id` that is

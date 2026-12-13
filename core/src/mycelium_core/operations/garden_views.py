@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 
 from mycelium_core.models.proposal_check import CheckVerdict, ClaimStatus
 from mycelium_core.services.garden_delegation import DecisionKind, TargetKind, Verdict
+from mycelium_core.services.reference_extract import Syntax
 
 # --- Garden graph (note↔note weighted + PageRank centrality) -------
 # Tasks 4467acb4 (note_edge_strength v1) + 8c0a8f08 (PageRank Phase 1).
@@ -754,11 +755,13 @@ class GardenWrittenBacklink(BaseModel):
     to choose. ``quote_prefix`` + ``quote_exact`` + ``quote_suffix`` is the
     sentence as a reader sees it. ``also_typed`` says whether the two ends
     also hold a typed link. ``first_seen_at`` is null for references found by
-    the backfill, whose writing time is not known."""
+    the backfill, whose writing time is not known. ``syntax`` is the form
+    the reference was written in, from the extractor's own set: ``at`` for
+    ``@<code>``, the form every reference is written in since ADR-0096."""
 
     reference_id: uuid.UUID
     status: Literal["resolved", "ambiguous"]
-    syntax: Literal["mention", "chip", "bare"]
+    syntax: Syntax
     source_kind: Literal["note_part", "task"]
     note_id: uuid.UUID | None = None
     part_id: uuid.UUID | None = None

@@ -79,7 +79,7 @@ async def test_the_backfill_indexes_a_comment_written_before_the_index(_embedder
     org, owner = await _org()
     _tid, cid = await _task_comment(org, owner, "scritto prima dell'indice")
     async with tenant_session(str(org), str(owner)) as s:
-        # What a comment written before migration 0090 looks like: no
+        # What a comment written before migration 0092 looks like: no
         # pointer, no blob.
         blobs = await _blobs_of(s, cid)
         assert blobs

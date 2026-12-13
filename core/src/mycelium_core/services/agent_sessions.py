@@ -58,7 +58,10 @@ from mycelium_core.models.agent_session_exchange import (
     MAX_REPLY_CHARS,
     MAX_TURN_KEY_CHARS,
     AgentSessionExchange,
+    AgentSessionMute,
     AgentSessionSeen,
+    SessionAlertLevel,
+    SessionAlertPref,
 )
 from mycelium_core.models.agent_session_message import AgentSessionMessage, MessageState
 from mycelium_core.models.agent_worker import AgentWorker
@@ -268,8 +271,16 @@ async def report(
     prompt: str | None = None,
     reply: str | None = None,
     turn: str | None = None,
+    person_idle: bool = False,
 ) -> AgentSession:
     """Record what the session says about itself now.
+
+    ``person_idle`` is the host saying its person has not touched the
+    session since the current wait began (Claude Code's ``idle_prompt``,
+    about a minute after a turn ends with nothing typed). It goes with a
+    wait, never with ``working``, and is kept on the row until the attention
+    changes: it is what lets the person be told a session waits for them
+    when they are away, and not while they sit at it.
 
     ``blocked_on`` goes with ``blocked`` and with nothing else, refused
     rather than dropped: a caller that sends ``working`` with a reason has a
@@ -288,6 +299,8 @@ async def report(
     that the session was heard from."""
     if (attention is Attention.BLOCKED) != (blocked_on is not None):
         raise UnprocessableError(MessageCode.SESSION_BLOCKED_ON_MISMATCH)
+    if person_idle and attention is Attention.WORKING:
+        raise UnprocessableError(MessageCode.SESSION_IDLE_WHILE_WORKING)
     row = await own_open(session, org_id=org_id, actor_id=actor_id, session_id=session_id)
     at = _now()
     key = _clip(turn, MAX_TURN_KEY_CHARS)
@@ -324,6 +337,9 @@ async def report(
         row.attention = attention.value
         row.blocked_on = blocked_on.value if blocked_on else None
         row.attention_since = at
+        row.person_idle_at = None
+    if person_idle and row.person_idle_at is None:
+        row.person_idle_at = at
     row.title = _clip(title, 200) or row.title
     row.last_seen_at = at
     row.version += 1
@@ -362,7 +378,7 @@ async def _forget_turns(session: AsyncSession, session_ids: Sequence[uuid.UUID])
     close paths, beside :func:`_abandon_queued`."""
     if not session_ids:
         return
-    for model in (AgentSessionExchange, AgentSessionSeen):
+    for model in (AgentSessionExchange, AgentSessionSeen, AgentSessionMute):
         await session.execute(
             delete(model)
             .where(model.session_id.in_(session_ids))
@@ -784,6 +800,90 @@ async def mark_seen(
     return at
 
 
+async def _person_act(session: AsyncSession, org_id: uuid.UUID, actor_id: uuid.UUID) -> None:
+    """What a person decides about being told: an agent that could decide
+    it could keep a person from hearing that a session needs them."""
+    if not (await caller_svc.current(session)).is_person:
+        raise ForbiddenError(MessageCode.AGENT_PERSON_ONLY)
+    await require_role(session, org_id, actor_id, Role.member)
+
+
+async def set_muted(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    session_id: uuid.UUID,
+    muted: bool,
+) -> bool:
+    """Silence one open session for the caller, or lift it. A silenced
+    session tells the caller nothing while it waits; the page still shows
+    it, and the silence ends when the session closes."""
+    await _person_act(session, org_id, actor_id)
+    found = (
+        await session.execute(
+            select(AgentSession.id).where(
+                AgentSession.id == session_id,
+                AgentSession.org_id == org_id,
+                AgentSession.closed_at.is_(None),
+            )
+        )
+    ).scalar_one_or_none()
+    if found is None:
+        raise NotFoundError(MessageCode.SESSION_NOT_FOUND)
+    if muted:
+        await session.execute(
+            pg_insert(AgentSessionMute)
+            .values(session_id=session_id, user_id=actor_id, org_id=org_id, muted_at=_now())
+            .on_conflict_do_nothing(
+                index_elements=[AgentSessionMute.session_id, AgentSessionMute.user_id]
+            )
+        )
+    else:
+        await session.execute(
+            delete(AgentSessionMute).where(
+                AgentSessionMute.session_id == session_id,
+                AgentSessionMute.user_id == actor_id,
+            )
+        )
+    return muted
+
+
+async def alert_level(
+    session: AsyncSession, *, org_id: uuid.UUID, user_id: uuid.UUID
+) -> SessionAlertLevel:
+    """Which waiting sessions of the workspace are told to this person."""
+    level = (
+        await session.execute(
+            select(SessionAlertPref.level).where(
+                SessionAlertPref.org_id == org_id, SessionAlertPref.user_id == user_id
+            )
+        )
+    ).scalar_one_or_none()
+    return SessionAlertLevel(level) if level else SessionAlertLevel.ALL
+
+
+async def set_alert_level(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    level: SessionAlertLevel,
+) -> SessionAlertLevel:
+    """Choose which waiting sessions of the workspace are told to you: all,
+    only those that cannot go on without you, or none."""
+    await _person_act(session, org_id, actor_id)
+    await session.execute(
+        pg_insert(SessionAlertPref)
+        .values(org_id=org_id, user_id=actor_id, level=level.value)
+        .on_conflict_do_update(
+            index_elements=[SessionAlertPref.org_id, SessionAlertPref.user_id],
+            set_={"level": level.value, "updated_at": _now()},
+        )
+    )
+    return level
+
+
 async def close_on_request(
     session: AsyncSession,
     *,
@@ -932,6 +1032,9 @@ class SessionView:
     #: has reached it yet: its launcher could not type the one that starts
     #: its first turn, so it waits for the person. Read from the turns.
     successor_waiting: bool = False
+    #: The caller silenced this session: it tells them nothing while it
+    #: waits. The page still shows it where it belongs.
+    muted: bool = False
 
 
 #: Read top to bottom, as the questions are asked. ``seen``: finished, and
@@ -1180,6 +1283,20 @@ async def overview(
             .tuples()
             .all()
         )
+    muted: set[uuid.UUID] = set()
+    if session_ids:
+        muted = set(
+            (
+                await session.execute(
+                    select(AgentSessionMute.session_id).where(
+                        AgentSessionMute.session_id.in_(session_ids),
+                        AgentSessionMute.user_id == actor_id,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
     touched = await touched_in_turn(
         session, org_id=org_id, since={sid: e.turn_started_at for sid, e in turns.items()}
     )
@@ -1237,6 +1354,7 @@ async def overview(
                 opened_by_caller=s.opened_by_user_id == actor_id,
                 accepts_messages=s.accepts_messages,
                 successor_waiting=s.succeeds_session_id is not None and e is None,
+                muted=s.id in muted,
             )
         )
     for w in orphans:

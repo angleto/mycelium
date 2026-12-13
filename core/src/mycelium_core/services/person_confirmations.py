@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from pydantic import BaseModel
-from sqlalchemy import func, select, text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core import operations as ops
@@ -174,64 +174,23 @@ async def propose(
     return row
 
 
-#: How many proposals an hour reach the person on a channel. Past it the
-#: proposal is still written and listed in the app, and nothing is sent: a
-#: model that loops does not flood the person's phone.
-NOTIFY_PER_HOUR = 10
-
-
 async def _tell_the_person(
     session: AsyncSession, row: PersonConfirmation, op: ops.Operation
 ) -> None:
     """A message on each channel that reaches the person, with the link."""
-    from mycelium_core.models.notification import Notification
-    from mycelium_core.services import notifications as notify_svc
+    from mycelium_core.i18n import render
+    from mycelium_core.services import person_notify
 
-    channels = await notify_svc.reachable_channels(
-        session, org_id=row.org_id, user_id=row.person_id
+    lang = await person_notify.language_of(session, row.person_id)
+    await person_notify.tell(
+        session,
+        org_id=row.org_id,
+        person_id=row.person_id,
+        kind=NOTIFICATION_KIND,
+        title=render(MessageCode.CONFIRM_TITLE, lang, summary=op.summary),
+        body=render(MessageCode.CONFIRM_BODY, lang, url=confirm_url(row.id, row.org_id)),
+        dedupe_key=f"confirm:{row.id}",
     )
-    # One order for every proposal, so two that lock the same channels never
-    # wait on each other crosswise.
-    for channel in sorted(channels, key=lambda c: c.value):
-        # Count and send under one lock per (workspace, person, channel), held
-        # to the end of the transaction that writes the notification: without
-        # it, proposals made together each counted the committed rows only,
-        # and 20 at once sent 16 emails against a cap of 10. The next proposal
-        # waits for this one to commit and counts its row.
-        await session.execute(
-            text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
-            {"k": f"person_confirmation_notify:{row.org_id}:{row.person_id}:{channel.value}"},
-        )
-        since = (await session.execute(text("SELECT now() - interval '1 hour'"))).scalar_one()
-        sent = (
-            await session.execute(
-                select(func.count())
-                .select_from(Notification)
-                .where(
-                    Notification.org_id == row.org_id,
-                    Notification.user_id == row.person_id,
-                    Notification.kind == NOTIFICATION_KIND,
-                    Notification.channel == channel,
-                    Notification.created_at >= since,
-                )
-            )
-        ).scalar_one()
-        if sent >= NOTIFY_PER_HOUR:
-            continue
-        await notify_svc.enqueue(
-            session,
-            org_id=row.org_id,
-            actor_id=row.person_id,
-            user_id=row.person_id,
-            channel=channel,
-            kind=NOTIFICATION_KIND,
-            title=f"To confirm: {op.summary}",
-            body=(
-                "Proposed over MCP; nothing happens unless you confirm it: "
-                f"{confirm_url(row.id, row.org_id)}"
-            ),
-            dedupe_key=f"confirm:{row.id}:{channel.value}",
-        )
 
 
 async def _for_decision(
@@ -538,6 +497,11 @@ async def proposer(session: AsyncSession, row: PersonConfirmation) -> str:
     if row.proposed_by_kind == "mcp_token" and not who:
         who.append("an agent token")
     return ", ".join(who) or row.proposed_by_kind
+
+
+def summary_of(row: PersonConfirmation) -> str:
+    """What the proposed act does, in the words its notification used."""
+    return ops.get(row.operation).summary
 
 
 def confirm_url(confirmation_id: uuid.UUID, org_id: uuid.UUID) -> str:

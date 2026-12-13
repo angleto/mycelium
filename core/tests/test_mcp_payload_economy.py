@@ -434,6 +434,9 @@ _NOT_AN_ENTITY_ID = {
     "decision_comment_id",
     # The verifier is an identity (migration 0060), like the assignee.
     "verifier_id",
+    # An agent session (mute_session): its own kind, which resolve_prefix
+    # cannot reach.
+    "session_id",
     "dependency_id",
     # A knowledge-graph fact (kg_review_*): resolve_prefix reaches tasks and
     # notes, not facts.

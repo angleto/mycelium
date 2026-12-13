@@ -45,6 +45,18 @@ export const it: Catalog = {
       button: 'Visto',
       label: 'Segna come visto l’ultimo turno di {{name}}',
     },
+    mute: {
+      button: 'Silenzia',
+      label: 'Non farti più avvisare da {{name}} quando ti aspetta',
+      lift: 'Silenziata',
+      liftLabel: '{{name}} non ti avvisa mentre aspetta: togli il silenzio',
+    },
+    alerts: {
+      label: 'Avvisami quando una sessione aspetta e non ci sono:',
+      all: 'ogni sessione',
+      blocked: 'solo quelle che non possono andare avanti',
+      none: 'mai',
+    },
     resets: {
       title: 'Esperimento di riavvio',
       intro:
@@ -757,6 +769,9 @@ export const it: Catalog = {
     budgetHint: 'Vuoto è nessun limite. Quando un possesso che finisce raggiunge il budget, il task torna a una persona.',
     threshold: 'Rimandi prima che un task torni a una persona',
     saveThreshold: 'Salva la soglia',
+    atRiskHours: 'Ore prima che una decisione aperta sia a rischio',
+    overdueHours: 'Ore prima che sia in ritardo',
+    saveDeadlines: 'Salva le scadenze',
   },
   decision: {
     title: 'Le tue decisioni',

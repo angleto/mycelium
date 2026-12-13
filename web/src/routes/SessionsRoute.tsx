@@ -71,6 +71,7 @@ export function SessionsRoute() {
       <header className="sessionspage__head">
         <h1 className="page-title">{t('sessions.title')}</h1>
         <p className="hint">{t('sessions.intro')}</p>
+        {s.page && <SessionAlerts level={s.page.alerts ?? 'all'} />}
       </header>
 
       {s.failed && (
@@ -131,6 +132,52 @@ export function SessionsRoute() {
 
       <ResetProjects />
     </section>
+  )
+}
+
+type AlertLevel = 'all' | 'blocked' | 'none'
+
+// Which of this workspace's sessions tell the person, on their phone or by
+// mail, when they wait for them and the person is away. The page lists
+// every session whatever is chosen. A person's choice: over MCP an agent
+// can only propose it.
+function SessionAlerts({ level }: { level: AlertLevel }) {
+  const { t } = useTranslation()
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+
+  async function choose(next: AlertLevel) {
+    setBusy(true)
+    setErr(null)
+    const { error } = await api.POST('/sessions/alerts', {
+      params: { header: workspaceHeader() },
+      body: { level: next },
+    })
+    setBusy(false)
+    if (error) setErr(errMessage(error))
+    else void refreshSessions()
+  }
+
+  return (
+    <div className="sessionspage__alerts">
+      <label>
+        {t('sessions.alerts.label')}{' '}
+        <select
+          value={level}
+          disabled={busy}
+          onChange={(e) => void choose(e.target.value as AlertLevel)}
+        >
+          <option value="all">{t('sessions.alerts.all')}</option>
+          <option value="blocked">{t('sessions.alerts.blocked')}</option>
+          <option value="none">{t('sessions.alerts.none')}</option>
+        </select>
+      </label>
+      {err && (
+        <p className="err" role="alert">
+          {err}
+        </p>
+      )}
+    </div>
   )
 }
 

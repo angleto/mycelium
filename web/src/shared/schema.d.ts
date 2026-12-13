@@ -1267,6 +1267,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/tasks/escalation-deadlines": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Set Escalation Deadlines
+         * @description How long an escalation of a workflow's task may stay open before its
+         *     owner is told it is at risk (24 hours by default) and then late (72).
+         *     A deadline only notifies; it never resolves the decision. Part of the
+         *     workflow, so a person's act, by an admin.
+         */
+        post: operations["set_escalation_deadlines_tasks_escalation_deadlines_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/tasks/digest": {
         parameters: {
             query?: never;
@@ -7787,6 +7810,51 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/sessions/mute": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mute Session
+         * @description Silence an open session for you, or lift it: while silenced it tells
+         *     you nothing when it waits for you, and the page still lists it where it
+         *     belongs. The silence ends when the session closes. Yours to decide: over
+         *     MCP it is a proposal you confirm.
+         */
+        post: operations["mute_session_sessions_mute_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/alerts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Set Session Alerts
+         * @description Choose which of this workspace's sessions tell you when they wait for
+         *     you and you are away. The page lists them all whatever you choose.
+         *     Yours to decide: over MCP it is a proposal you confirm.
+         */
+        post: operations["set_session_alerts_sessions_alerts_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/sessions/reset-projects": {
         parameters: {
             query?: never;
@@ -11816,6 +11884,36 @@ export interface components {
              */
             day: string;
         };
+        /** DeadlinesIn */
+        DeadlinesIn: {
+            /**
+             * Workflow Id
+             * Format: uuid
+             */
+            workflow_id: string;
+            /**
+             * At Risk Hours
+             * @description Hours an escalation stays open before its owner is told it is at risk.
+             */
+            at_risk_hours: number;
+            /**
+             * Overdue Hours
+             * @description Hours before the owner is told the decision is late; more than at_risk_hours.
+             */
+            overdue_hours: number;
+        };
+        /** DeadlinesOut */
+        DeadlinesOut: {
+            /**
+             * Workflow Id
+             * Format: uuid
+             */
+            workflow_id: string;
+            /** At Risk Hours */
+            at_risk_hours: number;
+            /** Overdue Hours */
+            overdue_hours: number;
+        };
         /** DecideIn */
         DecideIn: {
             /**
@@ -14236,7 +14334,9 @@ export interface components {
          *     to choose. ``quote_prefix`` + ``quote_exact`` + ``quote_suffix`` is the
          *     sentence as a reader sees it. ``also_typed`` says whether the two ends
          *     also hold a typed link. ``first_seen_at`` is null for references found by
-         *     the backfill, whose writing time is not known.
+         *     the backfill, whose writing time is not known. ``syntax`` is the form
+         *     the reference was written in, from the extractor's own set: ``at`` for
+         *     ``@<code>``, the form every reference is written in since ADR-0096.
          */
         GardenWrittenBacklink: {
             /**
@@ -14253,7 +14353,7 @@ export interface components {
              * Syntax
              * @enum {string}
              */
-            syntax: "mention" | "chip" | "bare";
+            syntax: "at" | "mention" | "chip" | "bare";
             /**
              * Source Kind
              * @enum {string}
@@ -19219,6 +19319,22 @@ export interface components {
          * @enum {string}
          */
         SessionAgent: "claude_code";
+        /**
+         * SessionAlertLevel
+         * @description Which waiting sessions are told to their person: every one, only
+         *     those that cannot go on without them, or none.
+         * @enum {string}
+         */
+        SessionAlertLevel: "all" | "blocked" | "none";
+        /** SessionAlertsIn */
+        SessionAlertsIn: {
+            /** @description all: every session that waits for you; blocked: only those that cannot go on without you (a permission or a question); none: no session is told to you. */
+            level: components["schemas"]["SessionAlertLevel"];
+        };
+        /** SessionAlertsOut */
+        SessionAlertsOut: {
+            level: components["schemas"]["SessionAlertLevel"];
+        };
         /** SessionCloseIn */
         SessionCloseIn: {
             /**
@@ -19336,6 +19452,30 @@ export interface components {
              * @description Your latest messages to each open session you opened, newest first.
              */
             messages: components["schemas"]["SessionMessageOut"][];
+        };
+        /** SessionMuteIn */
+        SessionMuteIn: {
+            /**
+             * Session Id
+             * Format: uuid
+             */
+            session_id: string;
+            /**
+             * Muted
+             * @description False lifts it.
+             * @default true
+             */
+            muted?: boolean;
+        };
+        /** SessionMuteOut */
+        SessionMuteOut: {
+            /**
+             * Session Id
+             * Format: uuid
+             */
+            session_id: string;
+            /** Muted */
+            muted: boolean;
         };
         /** SessionOpenIn */
         SessionOpenIn: {
@@ -19477,6 +19617,12 @@ export interface components {
              * @description The turn this report belongs to, named by the host: the same key with the prompt that begins it and with the your_turn and the answer that end it (Claude Code's prompt_id). A your_turn naming another turn than the row's is the late end of an earlier one: its answer and its attention are dropped. Without it, every end closes the turns open since the last one, and is dropped the same way when two are open; a message delivered from the page and the host's prompt with the same text are one turn.
              */
             turn?: string | null;
+            /**
+             * Person Idle
+             * @description With your_turn or blocked: the person has not touched the session since it began waiting (Claude Code's idle notification). Kept until the attention changes; it is what tells the person, when they are away, that the session waits for them.
+             * @default false
+             */
+            person_idle?: boolean;
         };
         /** SessionRequestCloseIn */
         SessionRequestCloseIn: {
@@ -19693,6 +19839,12 @@ export interface components {
              * @default false
              */
             successor_waiting?: boolean;
+            /**
+             * Muted
+             * @description The caller silenced this session (sessions.mute): it tells them nothing while it waits. Where it is listed does not change.
+             * @default false
+             */
+            muted?: boolean;
         };
         /** SessionSeenIn */
         SessionSeenIn: {
@@ -19744,6 +19896,11 @@ export interface components {
              * @description The server's clock, to measure every 'since' against.
              */
             now: string;
+            /**
+             * @description Which waiting sessions of this workspace are told to the caller (sessions.set_alerts): all, blocked (only those that cannot go on) or none.
+             * @default all
+             */
+            alerts?: components["schemas"]["SessionAlertLevel"];
         };
         /** SetBudgetIn */
         SetBudgetIn: {
@@ -21430,6 +21587,10 @@ export interface components {
             description?: string | null;
             /** Escalate After Failures */
             escalate_after_failures?: number | null;
+            /** Escalation At Risk Hours */
+            escalation_at_risk_hours?: number | null;
+            /** Escalation Overdue Hours */
+            escalation_overdue_hours?: number | null;
             /** States */
             states?: components["schemas"]["WorkflowDocStateIn"][];
             /** Transitions */
@@ -21500,6 +21661,16 @@ export interface components {
              * @default 3
              */
             escalate_after_failures?: number;
+            /**
+             * Escalation At Risk Hours
+             * @default 24
+             */
+            escalation_at_risk_hours?: number;
+            /**
+             * Escalation Overdue Hours
+             * @default 72
+             */
+            escalation_overdue_hours?: number;
             /** Version */
             version: number;
         };
@@ -24138,6 +24309,45 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ThresholdOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_escalation_deadlines_tasks_escalation_deadlines_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeadlinesIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeadlinesOut"];
                 };
             };
             /** @description Validation Error */
@@ -38159,6 +38369,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SessionSeenOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    mute_session_sessions_mute_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionMuteIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionMuteOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_session_alerts_sessions_alerts_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionAlertsIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionAlertsOut"];
                 };
             };
             /** @description Validation Error */
