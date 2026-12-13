@@ -14236,7 +14236,9 @@ export interface components {
          *     to choose. ``quote_prefix`` + ``quote_exact`` + ``quote_suffix`` is the
          *     sentence as a reader sees it. ``also_typed`` says whether the two ends
          *     also hold a typed link. ``first_seen_at`` is null for references found by
-         *     the backfill, whose writing time is not known.
+         *     the backfill, whose writing time is not known. ``syntax`` is the form
+         *     the reference was written in, from the extractor's own set: ``at`` for
+         *     ``@<code>``, the form every reference is written in since ADR-0096.
          */
         GardenWrittenBacklink: {
             /**
@@ -14253,7 +14255,7 @@ export interface components {
              * Syntax
              * @enum {string}
              */
-            syntax: "mention" | "chip" | "bare";
+            syntax: "at" | "mention" | "chip" | "bare";
             /**
              * Source Kind
              * @enum {string}
