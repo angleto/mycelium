@@ -16,6 +16,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_core.models.agent_session import (
     AgentSession,
     Attention,
@@ -28,9 +29,10 @@ from mycelium_core.models.agent_session_exchange import (
     MAX_PROMPT_CHARS,
     MAX_REPLY_CHARS,
     MAX_TURN_KEY_CHARS,
+    SessionAlertLevel,
 )
 from mycelium_core.models.agent_session_message import MAX_BODY_CHARS, MessageKind
-from mycelium_core.operations import Kind, OpCtx, operation
+from mycelium_core.operations import Kind, OpCtx, Target, operation
 from mycelium_core.services import agent_sessions as svc
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import session_messages as messages_svc
@@ -230,6 +232,12 @@ class SessionReportIn(BaseModel):
         "the turns open since the last one, and is dropped the same way when two are open; a "
         "message delivered from the page and the host's prompt with the same text are one turn.",
     )
+    person_idle: bool = Field(
+        default=False,
+        description="With your_turn or blocked: the person has not touched the session since "
+        "it began waiting (Claude Code's idle notification). Kept until the attention changes; "
+        "it is what tells the person, when they are away, that the session waits for them.",
+    )
 
 
 @operation(
@@ -257,6 +265,7 @@ async def report(ctx: OpCtx, p: SessionReportIn) -> SessionOut:
         prompt=p.prompt,
         reply=p.reply,
         turn=p.turn,
+        person_idle=p.person_idle,
     )
     return _out(row)
 
@@ -401,6 +410,11 @@ class SessionRowOut(BaseModel):
         "and no prompt has reached it yet: the launcher could not type the prompt that starts "
         "its first turn, so it waits for the person.",
     )
+    muted: bool = Field(
+        default=False,
+        description="The caller silenced this session (sessions.mute): it tells them nothing "
+        "while it waits. Where it is listed does not change.",
+    )
 
 
 class SessionCounts(BaseModel):
@@ -415,6 +429,11 @@ class SessionsPage(BaseModel):
     counts: SessionCounts
     quiet_after_seconds: int
     now: dt.datetime = Field(description="The server's clock, to measure every 'since' against.")
+    alerts: SessionAlertLevel = Field(
+        default=SessionAlertLevel.ALL,
+        description="Which waiting sessions of this workspace are told to the caller "
+        "(sessions.set_alerts): all, blocked (only those that cannot go on) or none.",
+    )
 
 
 class SessionsListIn(BaseModel):
@@ -483,6 +502,7 @@ async def list_(ctx: OpCtx, p: SessionsListIn) -> SessionsPage:
             seen_at=v.seen_at,
             can_send=is_person and v.opened_by_caller and v.accepts_messages,
             successor_waiting=v.successor_waiting,
+            muted=v.muted,
         )
         for v in views
     ]
@@ -497,6 +517,7 @@ async def list_(ctx: OpCtx, p: SessionsListIn) -> SessionsPage:
         counts=counts,
         quiet_after_seconds=int(svc.QUIET_AFTER.total_seconds()),
         now=now,
+        alerts=await svc.alert_level(ctx.session, org_id=ctx.org_id, user_id=ctx.actor_id),
     )
 
 
@@ -748,6 +769,72 @@ async def mark_seen(ctx: OpCtx, p: SessionSeenIn) -> SessionSeenOut:
         ctx.session, org_id=ctx.org_id, actor_id=ctx.actor_id, session_id=p.session_id
     )
     return SessionSeenOut(session_id=p.session_id, seen_at=at)
+
+
+class SessionMuteIn(BaseModel):
+    session_id: uuid.UUID
+    muted: bool = Field(default=True, description="False lifts it.")
+
+
+class SessionMuteOut(BaseModel):
+    session_id: uuid.UUID
+    muted: bool
+
+
+@operation(
+    "sessions.mute",
+    domain=SESSIONS,
+    kind=Kind.WRITE,
+    access=HUMAN_ONLY,
+    params=SessionMuteIn,
+    result=SessionMuteOut,
+    targets=(Target("agent_sessions", "session_id"),),
+)
+async def mute(ctx: OpCtx, p: SessionMuteIn) -> SessionMuteOut:
+    """Silence an open session for you, or lift it: while silenced it tells
+    you nothing when it waits for you, and the page still lists it where it
+    belongs. The silence ends when the session closes. Yours to decide: over
+    MCP it is a proposal you confirm."""
+    muted = await svc.set_muted(
+        ctx.session,
+        org_id=ctx.org_id,
+        actor_id=ctx.actor_id,
+        session_id=p.session_id,
+        muted=p.muted,
+    )
+    return SessionMuteOut(session_id=p.session_id, muted=muted)
+
+
+class SessionAlertsIn(BaseModel):
+    level: SessionAlertLevel = Field(
+        description="all: every session that waits for you; blocked: only those that cannot go "
+        "on without you (a permission or a question); none: no session is told to you."
+    )
+
+
+class SessionAlertsOut(BaseModel):
+    level: SessionAlertLevel
+
+
+@operation(
+    "sessions.set_alerts",
+    domain=SESSIONS,
+    kind=Kind.WRITE,
+    access=HUMAN_ONLY,
+    params=SessionAlertsIn,
+    result=SessionAlertsOut,
+    # The caller's own preference: a row it creates or rewrites, no object
+    # of anyone else's.
+    targets=(),
+)
+async def set_alerts(ctx: OpCtx, p: SessionAlertsIn) -> SessionAlertsOut:
+    """Choose which of this workspace's sessions tell you when they wait for
+    you and you are away. The page lists them all whatever you choose.
+    Yours to decide: over MCP it is a proposal you confirm."""
+    level = await svc.set_alert_level(
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.actor_id, level=p.level
+    )
+    return SessionAlertsOut(level=level)
 
 
 # ---------------------------------------------------------------------------

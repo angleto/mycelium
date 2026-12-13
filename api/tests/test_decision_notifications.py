@@ -7,8 +7,9 @@ Against real Postgres, through the surfaces that raise each thing:
   then late, once each, and stays open;
 - a confirmation past half its life tells the person it will expire, and
   stays pending;
-- a session that has waited for its person past the grace tells them once
-  per wait, and a wait answered within the grace tells nobody;
+- a session that waits for its person tells them once per wait when they
+  are away (the host's idle signal, a minute blocked, five minutes with no
+  signal), and not when they saw it, silenced it or chose not to hear it;
 - the deadlines are the workflow's, set by a person and carried by its
   document;
 - a task waiting for a person holds no lease and spends nothing.
@@ -355,10 +356,13 @@ async def _report(c: AsyncClient, hooks: dict[str, str], sid: str, **body: Any) 
     assert r.status_code == 200, r.text
 
 
-async def test_a_session_waiting_past_the_grace_tells_its_person_once_per_wait(
+async def _session_alerts(p: dict[str, Any]) -> list[Notification]:
+    return await _notes(p, decision_deadlines.NOTIFICATION_KIND_SESSION)
+
+
+async def test_a_blocked_session_is_told_after_a_minute_once_per_wait(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    kind = decision_deadlines.NOTIFICATION_KIND_SESSION
     async with _client() as c:
         p = await _signup(c)
         hooks, sid = await _session(c, p)
@@ -367,29 +371,168 @@ async def test_a_session_waiting_past_the_grace_tells_its_person_once_per_wait(
             c, hooks, sid, attention="blocked", blocked_on="permission", title="Refactor the parser"
         )
 
-    # Answered within the grace: nobody is told.
-    await _pass_at(monkeypatch, p, dt.timedelta(minutes=2))
-    assert await _notes(p, kind) == []
+    # The person may still be reading the prompt: nobody is told.
+    await _pass_at(monkeypatch, p, dt.timedelta(seconds=30))
+    assert await _session_alerts(p) == []
 
-    told = await _pass_at(monkeypatch, p, dt.timedelta(minutes=6))
+    told = await _pass_at(monkeypatch, p, dt.timedelta(seconds=70))
     assert told.sessions >= 1
-    (note,) = await _notes(p, kind)
+    (note,) = await _session_alerts(p)
     assert note.title == "A session is waiting for you: Refactor the parser"
     assert note.body.startswith("It asks for a permission and cannot go on without you.")
     assert f"/sessions?workspace={p['workspace_id']}" in note.body
 
     # The same wait, later: nothing new.
     await _pass_at(monkeypatch, p, dt.timedelta(minutes=30))
-    assert len(await _notes(p, kind)) == 1
+    assert len(await _session_alerts(p)) == 1
 
-    # Working again, then waiting again, is a new wait.
+
+async def test_a_finished_turn_is_told_when_the_host_says_the_person_is_away(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     async with _client() as c:
-        await _report(c, hooks, sid, attention="working", title="Refactor the parser")
-        await _report(c, hooks, sid, attention="your_turn", title="Refactor the parser")
+        p = await _signup(c)
+        hooks, sid = await _session(c, p)
+        await _report(c, hooks, sid, attention="working", title="Write the docs")
+        await _report(c, hooks, sid, attention="your_turn", title="Write the docs")
+
+    # A turn just ended, the person may be at the keyboard: nothing.
+    await _pass_at(monkeypatch, p, dt.timedelta(minutes=2))
+    assert await _session_alerts(p) == []
+
+    # Claude Code says nothing was typed since: the person is told at once.
+    async with _client() as c:
+        await _report(c, hooks, sid, attention="your_turn", person_idle=True)
+    await _pass_at(monkeypatch, p, dt.timedelta(minutes=2))
+    (note,) = await _session_alerts(p)
+    assert note.body.startswith("It finished and waits for your next instruction.")
+
+    # Working again clears it: the next wait waits for its own signal.
+    async with _client() as c:
+        await _report(c, hooks, sid, attention="working")
+        await _report(c, hooks, sid, attention="your_turn")
+    await _pass_at(monkeypatch, p, dt.timedelta(minutes=2))
+    assert len(await _session_alerts(p)) == 1
+
+
+async def test_with_no_sign_from_the_host_a_finished_turn_is_told_after_five_minutes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with _client() as c:
+        p = await _signup(c)
+        hooks, sid = await _session(c, p)
+        await _report(c, hooks, sid, attention="your_turn", title="Old host")
+    await _pass_at(monkeypatch, p, dt.timedelta(minutes=4))
+    assert await _session_alerts(p) == []
     await _pass_at(monkeypatch, p, dt.timedelta(minutes=6))
-    bodies = [n.body for n in await _notes(p, kind)]
-    assert len(bodies) == 2
-    assert bodies[1].startswith("It finished and waits for your next instruction.")
+    assert len(await _session_alerts(p)) == 1
+
+
+async def test_the_person_is_not_told_of_a_wait_they_have_seen(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with _client() as c:
+        p = await _signup(c)
+        hooks, sid = await _session(c, p)
+        await _report(c, hooks, sid, attention="your_turn", person_idle=True)
+        r = await c.post("/sessions/seen", headers=_owner(p), json={"session_id": sid})
+        assert r.status_code == 200, r.text
+    await _pass_at(monkeypatch, p, dt.timedelta(minutes=10))
+    assert await _session_alerts(p) == []
+
+    # Seen before it began does not cover a new wait.
+    async with _client() as c:
+        await _report(c, hooks, sid, attention="working")
+        await _report(c, hooks, sid, attention="blocked", blocked_on="question")
+    await _pass_at(monkeypatch, p, dt.timedelta(minutes=2))
+    (note,) = await _session_alerts(p)
+    assert note.body.startswith("It asks you a question")
+
+
+async def test_a_silenced_session_tells_nothing_until_the_silence_is_lifted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with _client() as c:
+        p = await _signup(c)
+        hooks, sid = await _session(c, p)
+        await _report(c, hooks, sid, attention="blocked", blocked_on="permission")
+        r = await c.post("/sessions/mute", headers=_owner(p), json={"session_id": sid})
+        assert r.status_code == 200, r.text
+        assert r.json() == {"session_id": sid, "muted": True}
+        row = next(
+            x
+            for x in (await c.get("/sessions", headers=_owner(p))).json()["sessions"]
+            if x["session_id"] == sid
+        )
+        # Silenced, and still listed where it belongs.
+        assert (row["muted"], row["group"]) == (True, "needs_you")
+    await _pass_at(monkeypatch, p, dt.timedelta(minutes=10))
+    assert await _session_alerts(p) == []
+
+    async with _client() as c:
+        r = await c.post(
+            "/sessions/mute", headers=_owner(p), json={"session_id": sid, "muted": False}
+        )
+        assert r.status_code == 200, r.text
+    await _pass_at(monkeypatch, p, dt.timedelta(minutes=10))
+    assert len(await _session_alerts(p)) == 1
+
+
+@pytest.mark.parametrize(
+    ("level", "told"),
+    [("all", {"your_turn", "blocked"}), ("blocked", {"blocked"}), ("none", set())],
+)
+async def test_the_person_chooses_which_sessions_are_told(
+    monkeypatch: pytest.MonkeyPatch, level: str, told: set[str]
+) -> None:
+    async with _client() as c:
+        p = await _signup(c)
+        r = await c.post("/sessions/alerts", headers=_owner(p), json={"level": level})
+        assert r.status_code == 200, r.text
+        assert (await c.get("/sessions", headers=_owner(p))).json()["alerts"] == level
+        hooks, finished = await _session(c, p)
+        await _report(c, hooks, finished, attention="your_turn", person_idle=True)
+        hooks2, blocked = await _session(c, p)
+        await _report(c, hooks2, blocked, attention="blocked", blocked_on="permission")
+    await _pass_at(monkeypatch, p, dt.timedelta(minutes=10))
+    bodies = [n.body for n in await _session_alerts(p)]
+    got = {"your_turn" if b.startswith("It finished") else "blocked" for b in bodies}
+    assert got == told
+
+
+async def test_an_agent_can_neither_silence_nor_choose(monkeypatch: pytest.MonkeyPatch) -> None:
+    from mycelium_mcp.tools_person_acts import TOOLS
+
+    async with _client() as c:
+        p = await _signup(c)
+        hooks, sid = await _session(c, p)
+        for path, body in (
+            ("/sessions/mute", {"session_id": sid}),
+            ("/sessions/alerts", {"level": "none"}),
+        ):
+            r = await c.post(path, headers=hooks, json=body)
+            assert r.status_code == 403, r.text
+    # Over MCP each is a proposal for the person to confirm.
+    await stdio_agent(p["token"], p["workspace_id"])
+    for tool, args in (
+        ("mute_session", {"session_id": sid}),
+        ("set_session_alerts", {"level": "none"}),
+    ):
+        prop = await TOOLS[tool](token=p["token"], org_id=p["workspace_id"], **args)
+        assert prop["status"] == "pending", prop
+
+
+async def test_idle_goes_with_a_wait_only() -> None:
+    async with _client() as c:
+        p = await _signup(c)
+        hooks, sid = await _session(c, p)
+        r = await c.post(
+            "/sessions/report",
+            headers=hooks,
+            json={"session_id": sid, "attention": "working", "person_idle": True},
+        )
+        assert r.status_code == 422, r.text
+        assert r.json()["code"] == "session.idle_while_working"
 
 
 async def test_a_working_session_tells_nobody(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -398,7 +541,7 @@ async def test_a_working_session_tells_nobody(monkeypatch: pytest.MonkeyPatch) -
         hooks, sid = await _session(c, p)
         await _report(c, hooks, sid, attention="working")
     await _pass_at(monkeypatch, p, dt.timedelta(hours=2))
-    assert await _notes(p, decision_deadlines.NOTIFICATION_KIND_SESSION) == []
+    assert await _session_alerts(p) == []
 
 
 # ----- waiting costs nothing ------------------------------------------------

@@ -46,6 +46,18 @@ export const en = {
       button: 'Seen',
       label: 'Mark the last turn of {{name}} as seen',
     },
+    mute: {
+      button: 'Silence',
+      label: 'Stop {{name}} telling you when it waits for you',
+      lift: 'Silenced',
+      liftLabel: '{{name}} tells you nothing while it waits: lift the silence',
+    },
+    alerts: {
+      label: 'Tell me when a session waits and I am away:',
+      all: 'every session',
+      blocked: 'only those that cannot go on',
+      none: 'never',
+    },
     resets: {
       title: 'Restart experiment',
       intro:

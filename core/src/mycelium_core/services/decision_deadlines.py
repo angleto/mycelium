@@ -18,11 +18,26 @@ still open, a confirmation at risk is still pending.
   (escalation 62c01b65 on task 1aa26d26).
 - A confirmation still pending past half its life tells the person it will
   expire. Its second threshold is its expiry, which it already has.
-- A session that has waited for its person (``your_turn`` or ``blocked``)
-  longer than ``SESSION_WAIT_GRACE`` tells them once per wait. Not at the
-  change itself: a session reports ``your_turn`` at the end of every turn
-  and ``blocked`` at every permission prompt, and the person at the keyboard
-  answers most of them in seconds.
+- A session that waits for its person (``your_turn`` or ``blocked``) tells
+  them once per wait, when they are away, as Angelo chose on 13 December
+  2026 ("andrei con il better design, non con la cosa più comoda", comment
+  f114d725 on task 1aa26d26). Not at the change itself: a session reports
+  ``your_turn`` at the end of every turn and ``blocked`` at every permission
+  prompt, and the person at the keyboard answers most of them in seconds.
+  "Away" is the best evidence the server has, in this order:
+
+  - the host said so (``person_idle_at``: Claude Code's ``idle_prompt``,
+    about a minute after a turn ends with nothing typed);
+  - a session blocked for ``SESSION_BLOCKED_GRACE``: Claude Code reports a
+    permission prompt only after about six seconds without typing, and says
+    nothing later while it stays open, so a minute more is the same minute
+    the idle signal waits;
+  - a session waiting ``SESSION_WAIT_FALLBACK`` with no signal at all: a
+    host that sends none, or one whose signal was lost.
+
+  A wait the person marked seen after it began is not told: they know. A
+  session they silenced is not told, and neither is a wait their level for
+  the workspace leaves out (``all``, ``blocked``, ``none``).
 """
 
 from __future__ import annotations
@@ -32,11 +47,17 @@ import math
 import uuid
 from dataclasses import dataclass
 
-from sqlalchemy import select, text
+from sqlalchemy import and_, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.i18n import MessageCode, render
 from mycelium_core.models.agent_session import AgentSession, Attention, BlockedOn
+from mycelium_core.models.agent_session_exchange import (
+    AgentSessionMute,
+    AgentSessionSeen,
+    SessionAlertLevel,
+    SessionAlertPref,
+)
 from mycelium_core.models.escalation import TaskEscalation
 from mycelium_core.models.person_confirmation import PersonConfirmation
 from mycelium_core.models.task import Task
@@ -44,8 +65,13 @@ from mycelium_core.services import person_notify
 from mycelium_core.services import workflow as wf
 from mycelium_core.services.escalations import NOTIFICATION_KIND_ESCALATION
 
-#: How long a session waits for its person before they are told.
-SESSION_WAIT_GRACE = dt.timedelta(minutes=5)
+#: How long a session blocked on a permission or a question waits before
+#: its person is told, past the seconds the host already waited.
+SESSION_BLOCKED_GRACE = dt.timedelta(minutes=1)
+
+#: How long a session waits before its person is told when its host sent no
+#: sign of whether they are there.
+SESSION_WAIT_FALLBACK = dt.timedelta(minutes=5)
 
 #: A wait older than this is not announced any more: the person has seen the
 #: session since, or the worker was down, and a message about a wait of last
@@ -170,23 +196,74 @@ _WAITING_TEXT: dict[tuple[str, str | None], MessageCode] = {
 
 
 async def tell_waiting_sessions(session: AsyncSession, *, org_id: uuid.UUID) -> int:
-    """Tell the person of each open session that has waited for them longer
-    than ``SESSION_WAIT_GRACE``, once per wait; return how many messages were
-    queued now. A wait is one ``attention_since``: the session working
-    again and waiting again is a new wait."""
+    """Tell the person of each open session that waits for them while they
+    are away, once per wait; return how many messages were queued now. A
+    wait is one ``attention_since``: the session working again and waiting
+    again is a new wait. The rules are the module's."""
     now = await _now(session)
+    person = AgentSession.opened_by_user_id
+    level = SessionAlertPref.level
     rows = (
         (
             await session.execute(
                 select(AgentSession)
+                .outerjoin(
+                    AgentSessionSeen,
+                    and_(
+                        AgentSessionSeen.session_id == AgentSession.id,
+                        AgentSessionSeen.user_id == person,
+                    ),
+                )
+                .outerjoin(
+                    AgentSessionMute,
+                    and_(
+                        AgentSessionMute.session_id == AgentSession.id,
+                        AgentSessionMute.user_id == person,
+                    ),
+                )
+                .outerjoin(
+                    SessionAlertPref,
+                    and_(
+                        SessionAlertPref.org_id == AgentSession.org_id,
+                        SessionAlertPref.user_id == person,
+                    ),
+                )
                 .where(
                     AgentSession.org_id == org_id,
                     AgentSession.closed_at.is_(None),
-                    AgentSession.attention.in_(
-                        [Attention.YOUR_TURN.value, Attention.BLOCKED.value]
-                    ),
-                    AgentSession.attention_since <= now - SESSION_WAIT_GRACE,
                     AgentSession.attention_since > now - SESSION_WAIT_HORIZON,
+                    # What the person chose to hear.
+                    AgentSessionMute.session_id.is_(None),
+                    or_(
+                        level.is_(None),
+                        level == SessionAlertLevel.ALL.value,
+                        and_(
+                            level == SessionAlertLevel.BLOCKED.value,
+                            AgentSession.attention == Attention.BLOCKED.value,
+                        ),
+                    ),
+                    # Not a wait they have already looked at.
+                    or_(
+                        AgentSessionSeen.seen_at.is_(None),
+                        AgentSessionSeen.seen_at < AgentSession.attention_since,
+                    ),
+                    # Away, on the best evidence there is.
+                    or_(
+                        and_(
+                            AgentSession.attention.in_(
+                                [Attention.YOUR_TURN.value, Attention.BLOCKED.value]
+                            ),
+                            AgentSession.person_idle_at.is_not(None),
+                        ),
+                        and_(
+                            AgentSession.attention == Attention.BLOCKED.value,
+                            AgentSession.attention_since <= now - SESSION_BLOCKED_GRACE,
+                        ),
+                        and_(
+                            AgentSession.attention == Attention.YOUR_TURN.value,
+                            AgentSession.attention_since <= now - SESSION_WAIT_FALLBACK,
+                        ),
+                    ),
                 )
                 .order_by(AgentSession.attention_since, AgentSession.id)
             )
@@ -225,7 +302,8 @@ __all__ = [
     "NOTIFICATION_KIND_DEADLINE",
     "NOTIFICATION_KIND_ESCALATION",
     "NOTIFICATION_KIND_SESSION",
-    "SESSION_WAIT_GRACE",
+    "SESSION_BLOCKED_GRACE",
+    "SESSION_WAIT_FALLBACK",
     "Told",
     "run",
     "tell_confirmations_at_risk",

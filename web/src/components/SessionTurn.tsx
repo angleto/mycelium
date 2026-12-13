@@ -81,10 +81,12 @@ export function SessionTasks({ row, name }: { row: SessionRow; name: string }) {
   )
 }
 
-// Two acts on the row. "Seen" takes a finished session out of the group
+// Three acts on the row. "Seen" takes a finished session out of the group
 // that waits for this person until its next turn ends; it closes nothing.
-// "Close" asks the session's relay to end it on its machine, after a
-// confirmation, because it ends a process the person may still want.
+// "Silence" stops this session telling the person when it waits for them,
+// until they lift it or it closes; the row stays where it is. "Close" asks
+// the session's relay to end it on its machine, after a confirmation,
+// because it ends a process the person may still want.
 export function SessionActions({
   row,
   name,
@@ -102,7 +104,7 @@ export function SessionActions({
   if (!sid) return null
   const canSee = row.group === 'needs_you' && row.attention === 'your_turn'
   const canClose = row.can_send
-  if (!canSee && !canClose) return null
+  const muted = row.muted ?? false
 
   async function seen() {
     setBusy(true)
@@ -110,6 +112,18 @@ export function SessionActions({
     const { error } = await api.POST('/sessions/seen', {
       params: { header: workspaceHeader() },
       body: { session_id: sid! },
+    })
+    setBusy(false)
+    if (error) setErr(errMessage(error))
+    else onDone()
+  }
+
+  async function mute() {
+    setBusy(true)
+    setErr(null)
+    const { error } = await api.POST('/sessions/mute', {
+      params: { header: workspaceHeader() },
+      body: { session_id: sid!, muted: !muted },
     })
     setBusy(false)
     if (error) setErr(errMessage(error))
@@ -142,6 +156,16 @@ export function SessionActions({
           {t('sessions.seen.button')}
         </button>
       )}
+      <button
+        type="button"
+        className="btn btn--ghost"
+        disabled={busy}
+        aria-pressed={muted}
+        aria-label={t(muted ? 'sessions.mute.liftLabel' : 'sessions.mute.label', { name })}
+        onClick={() => void mute()}
+      >
+        {t(muted ? 'sessions.mute.lift' : 'sessions.mute.button')}
+      </button>
       {canClose && !confirming && (
         <button
           type="button"

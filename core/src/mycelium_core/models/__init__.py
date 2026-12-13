@@ -11,7 +11,12 @@ from mycelium_core.models.adjudication import (
 )
 from mycelium_core.models.agent_run import AgentRun, AgentRunStatus
 from mycelium_core.models.agent_session import AgentSession
-from mycelium_core.models.agent_session_exchange import AgentSessionExchange, AgentSessionSeen
+from mycelium_core.models.agent_session_exchange import (
+    AgentSessionExchange,
+    AgentSessionMute,
+    AgentSessionSeen,
+    SessionAlertPref,
+)
 from mycelium_core.models.agent_session_message import AgentSessionMessage
 from mycelium_core.models.agent_session_reset import AgentSessionBoundary, SessionResetProject
 from mycelium_core.models.agent_token import AgentToken
@@ -245,6 +250,7 @@ __all__ = [
     "AgentSessionBoundary",
     "AgentSessionExchange",
     "AgentSessionMessage",
+    "AgentSessionMute",
     "AgentSessionSeen",
     "AgentToken",
     "AgentWorker",
@@ -394,6 +400,7 @@ __all__ = [
     "SdiStatus",
     "SdiTransmissionCounter",
     "SearchClick",
+    "SessionAlertPref",
     "SessionResetProject",
     "StorageKind",
     "StorageRate",

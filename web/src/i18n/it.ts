@@ -45,6 +45,18 @@ export const it: Catalog = {
       button: 'Visto',
       label: 'Segna come visto l’ultimo turno di {{name}}',
     },
+    mute: {
+      button: 'Silenzia',
+      label: 'Non farti più avvisare da {{name}} quando ti aspetta',
+      lift: 'Silenziata',
+      liftLabel: '{{name}} non ti avvisa mentre aspetta: togli il silenzio',
+    },
+    alerts: {
+      label: 'Avvisami quando una sessione aspetta e non ci sono:',
+      all: 'ogni sessione',
+      blocked: 'solo quelle che non possono andare avanti',
+      none: 'mai',
+    },
     resets: {
       title: 'Esperimento di riavvio',
       intro:

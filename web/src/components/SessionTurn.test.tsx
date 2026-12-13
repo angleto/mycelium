@@ -238,6 +238,30 @@ describe('SessionActions', () => {
     expect(byRole('button', 'Close humus')).toBeUndefined()
   })
 
+  it('silences a session and lifts the silence, the button saying which it is', async () => {
+    const done = vi.fn()
+    await mount(<SessionActions row={row()} name="humus" onDone={done} />)
+    const silence = byRole('button', 'Stop humus telling you when it waits for you')!
+    expect(silence.getAttribute('aria-pressed')).toBe('false')
+    await click(silence)
+    expect(posted).toEqual([{ path: '/api/sessions/mute', body: { session_id: SID, muted: true } }])
+    expect(done).toHaveBeenCalledOnce()
+  })
+
+  it('offers to lift the silence of a silenced session, blocked or not', async () => {
+    await mount(
+      <SessionActions
+        row={row({ muted: true, attention: 'blocked', blocked_on: 'permission', can_send: false })}
+        name="humus"
+        onDone={() => {}}
+      />,
+    )
+    const lift = byRole('button', 'humus tells you nothing while it waits: lift the silence')!
+    expect(lift.getAttribute('aria-pressed')).toBe('true')
+    await click(lift)
+    expect(posted).toEqual([{ path: '/api/sessions/mute', body: { session_id: SID, muted: false } }])
+  })
+
   it('says why when the server refuses the close', async () => {
     fetchMock.mockImplementation(async () =>
       new Response(JSON.stringify({ detail: 'session not found' }), {

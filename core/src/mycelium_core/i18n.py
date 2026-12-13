@@ -332,6 +332,7 @@ class MessageCode(enum.StrEnum):
     SESSION_HOST_REF_REQUIRED = "session.host_ref_required"
     SESSION_MACHINE_REQUIRED = "session.machine_required"
     SESSION_BLOCKED_ON_MISMATCH = "session.blocked_on_mismatch"
+    SESSION_IDLE_WHILE_WORKING = "session.idle_while_working"
     SESSION_JOIN_KEY_UNKNOWN = "session.join_key_unknown"
     SESSION_MESSAGE_BODY = "session.message_body"
     SESSION_MESSAGES_NOT_ACCEPTED = "session.messages_not_accepted"
@@ -1245,6 +1246,10 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.SESSION_BLOCKED_ON_MISMATCH: (
             "blocked_on goes with attention 'blocked' and with nothing else: say what the "
             "session is blocked on, or do not say it is blocked"
+        ),
+        MessageCode.SESSION_IDLE_WHILE_WORKING: (
+            "person_idle says the person has not touched a session that waits for them: it goes "
+            "with 'your_turn' or 'blocked', never with 'working'"
         ),
         MessageCode.SESSION_JOIN_KEY_UNKNOWN: (
             "This join key names no open session of yours. Its session was closed or opened "

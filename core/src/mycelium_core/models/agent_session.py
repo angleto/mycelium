@@ -119,6 +119,9 @@ class AgentSession(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Ba
         CheckConstraint(
             "reset_arm IS NULL OR reset_arm IN ('A', 'B')", name="ck_agent_sessions_reset_arm"
         ),
+        CheckConstraint(
+            "person_idle_at IS NULL OR attention <> 'working'", name="person_idle_waits"
+        ),
     )
 
     # Provenance and the binding, the same three columns as a worker and
@@ -145,6 +148,12 @@ class AgentSession(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Ba
     attention: Mapped[str] = mapped_column(String(16), nullable=False)
     attention_since: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     blocked_on: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    #: When the host said its person has not touched the session since the
+    #: current wait began (Claude Code's ``idle_prompt``). Belongs to the
+    #: wait the row shows: a change of attention clears it.
+    person_idle_at: Mapped[dt.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     # SHA-256 of the join key. The key itself is returned once, by the
     # opening, and never stored: a reader of this table cannot join a worker

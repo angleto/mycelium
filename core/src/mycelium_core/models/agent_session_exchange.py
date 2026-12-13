@@ -22,14 +22,20 @@ are the point of it:
 ``agent_session_seen`` is a person's mark that they have read a session's
 last turn: it moves a finished session out of the group that waits for that
 person, and nobody else's. Deleted with the session or the person.
+
+``agent_session_mutes`` is a person's choice that one session tells them
+nothing while it waits, and ``session_alert_prefs`` which waiting sessions of
+the workspace are told to them at all (docs/adr/0104, amendment of
+2026-12-13). Neither changes what the sessions page shows.
 """
 
 from __future__ import annotations
 
 import datetime as dt
+import enum
 import uuid
 
-from sqlalchemy import DateTime, ForeignKey, SmallInteger, String, Text
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, SmallInteger, String, Text, text
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -104,3 +110,50 @@ class AgentSessionSeen(OrgScopedMixin, Base):
         PG_UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
     )
     seen_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class SessionAlertLevel(enum.StrEnum):
+    """Which waiting sessions are told to their person: every one, only
+    those that cannot go on without them, or none."""
+
+    ALL = "all"
+    BLOCKED = "blocked"
+    NONE = "none"
+
+
+class SessionAlertPref(Base):
+    """A person's choice, per workspace, of which waiting sessions are told
+    to them. No row is :attr:`SessionAlertLevel.ALL`."""
+
+    __tablename__ = "session_alert_prefs"
+    __table_args__ = (CheckConstraint("level IN ('all', 'blocked', 'none')", name="level"),)
+
+    org_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    level: Mapped[str] = mapped_column(String(16), nullable=False)
+    updated_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=text("now()")
+    )
+
+
+class AgentSessionMute(OrgScopedMixin, Base):
+    """A person silenced one session: nothing about it is told to them until
+    they lift it or the session closes."""
+
+    __tablename__ = "agent_session_mutes"
+
+    session_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("agent_sessions.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    muted_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
