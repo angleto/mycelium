@@ -120,6 +120,7 @@ def report(
     prompt: str | None = None,
     reply: str | None = None,
     turn: str | None = None,
+    person_idle: bool = False,
 ) -> None:
     """Send the session's attention, opening the session first if this
     machine never opened it (hooks installed mid-session) or the server
@@ -132,7 +133,7 @@ def report(
         state = agent_host.load_state(host_ref)
         if state is None:
             raise CLIError(f"the session state for {host_ref} could not be written")
-    body = {
+    body: dict[str, Any] = {
         "session_id": state.session_id,
         "attention": attention,
         "blocked_on": blocked_on,
@@ -144,6 +145,10 @@ def report(
         body["reply"] = reply
     if turn is not None:
         body["turn"] = turn
+    if person_idle:
+        # Only when true: a server older than the field refuses no report
+        # but this one.
+        body["person_idle"] = True
     with client(timeout=HOOK_TIMEOUT_S) as c:
         resp = c.post("/sessions/report", json=body)
         if resp.status_code == 404 and "session.not_found" in resp.text:

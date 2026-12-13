@@ -9,6 +9,7 @@ whether the session needs its person.
 | PostToolUse, PostToolUseFailure | working |
 | Notification permission_prompt | blocked on a permission |
 | Notification elicitation_dialog | blocked on a question |
+| Notification idle_prompt | the wait already sent, and that its person has not typed since |
 | Stop | your turn, with the agent's last answer, redacted; and the machine's live sessions |
 | StopFailure | your turn; and the machine's live sessions |
 | SessionEnd | the session is closed |
@@ -76,13 +77,21 @@ _WORKING = ("working", None)
 _YOUR_TURN = ("your_turn", None)
 
 #: ``notification_type`` values that mean the session cannot go on. Others
-#: (auth, quota, idle_prompt, which repeats a Stop already sent) say nothing
-#: about whether the person is needed beyond what is already known.
+#: (auth, quota) say nothing about whether the person is needed beyond what
+#: is already known; ``idle_prompt`` says something else, below.
 _BLOCKING_NOTIFICATIONS = {
     "permission_prompt": ("blocked", "permission"),
     "elicitation_dialog": ("blocked", "question"),
     "elicitation_url_dialog": ("blocked", "question"),
 }
+
+
+#: Claude Code sends it about a minute after a turn ends when its person has
+#: typed nothing since (and no background agent still runs). It is not a new
+#: attention: it says the person is away from a wait already reported, which
+#: is what lets the server tell them on their phone and not while they sit
+#: at the keyboard (docs/adr/0104, amendment of 2026-12-13).
+_IDLE_NOTIFICATION = "idle_prompt"
 
 
 def log(message: str) -> None:
@@ -388,6 +397,8 @@ def handle(payload: dict[str, Any], *, relay: bool = False) -> int:
         if sync.logged_in():
             sync.close(ref)
         return 0
+    if event == "Notification" and payload.get("notification_type") == _IDLE_NOTIFICATION:
+        return _person_idle(ref, payload)
     want = desired(event, payload)
     if want is None:
         return 0
@@ -400,12 +411,38 @@ def handle(payload: dict[str, Any], *, relay: bool = False) -> int:
 
         if not sync.logged_in():
             return 0
-        named = {"turn": key} if key else {}
-        sync.report(ref, str(payload.get("cwd") or ""), want[0], want[1], **exchange, **named)
+        # Only the keywords the event carries: the report sends what it is
+        # given, and a key it is not given stays off the wire.
+        named: dict[str, Any] = {**exchange, **({"turn": key} if key else {})}
+        sync.report(ref, str(payload.get("cwd") or ""), want[0], want[1], **named)
     if event in ("Stop", "StopFailure"):
         from mycelium_cli import session_sync as sync
 
         sync.reconcile()
+    return 0
+
+
+def _person_idle(ref: str, payload: dict[str, Any]) -> int:
+    """Repeat the wait this machine last sent for the session, saying its
+    person is away. Nothing when the last thing sent was not a wait: the
+    hook never invents an attention it did not see."""
+    state = agent_host.load_state(ref)
+    if state is None or not state.sent:
+        return 0
+    attention, _, blocked_on = state.sent.partition(":")
+    if attention not in ("your_turn", "blocked"):
+        return 0
+    from mycelium_cli import session_sync as sync
+
+    if not sync.logged_in():
+        return 0
+    sync.report(
+        ref,
+        str(payload.get("cwd") or ""),
+        attention,
+        blocked_on or None,
+        person_idle=True,
+    )
     return 0
 
 

@@ -340,3 +340,74 @@ many send-backs as that leaves before an escalation stops it.
   A workspace whose history holds many such rounds pays for them; on the
   bench, 400 such rounds for 100 tasks waiting by round cost about 400
   index lookups.
+
+## Amendment (2026-12-13, task 1aa26d26): a decision waiting for a person reaches them, with two deadlines
+
+Accepted by Angelo on 13 December 2026 (escalation 62c01b65 on task 1aa26d26,
+specification in Mycelium note 87dc2b6e): "può andare bene quello che hai
+proposto ma il secondo destinatario non penso sia utile". Migrations 0090
+and 0091.
+
+Until now an escalation was written and waited to be read: nothing told the
+person. A confirmation was announced when proposed (ADR-0066 amendment), and
+nothing else was.
+
+1. **An escalation tells the task's owner when it opens**, on every channel
+   that reaches them (ADR-0082), with the reason, the agent's proposal (its
+   first 600 characters; the whole of it is on the task) and the link. Not
+   when the owner opened it by their own act. The message is linked to the
+   task, so a task closed before it is sent drops it.
+2. **Two deadlines, both to the same person.** An escalation open for
+   `escalation_at_risk_hours` of its task's workflow (24 by default) tells
+   the owner it is at risk; open for `escalation_overdue_hours` (72), that
+   the decision is late. A confirmation still pending past half its life
+   tells the person it will expire; its second deadline is its expiry,
+   which it already had. There is no second recipient: Angelo decided that
+   one is not wanted, and that a second recipient, if ever, is not chosen
+   by role.
+3. **A deadline never decides.** It queues a message and nothing else: an
+   escalation past both deadlines is still open, a confirmation at risk is
+   still pending. The tests assert both.
+4. **The deadlines are the workflow's**, beside `escalate_after_failures`,
+   set by an admin and a person (`tasks.set_escalation_deadlines`, proposed
+   over MCP like the threshold), carried by the workflow's document, and
+   bounded: 1 to 720 hours for the first, more than the first and at most
+   2160 for the second.
+5. **A session waiting for its person tells them once per wait, when they
+   are away**, and not at the change itself: a session reports `your_turn`
+   at the end of every turn and `blocked` at every permission prompt, and
+   the person at the keyboard answers most of them in seconds. The
+   specification said "at the change of state"; Angelo chose this design
+   over a fixed delay on the same day ("andrei con il better design, non
+   con la cosa più comoda", comment f114d725 on the task). "Away" is the
+   best evidence the server has:
+   - the host says so: Claude Code's `idle_prompt`, about a minute after a
+     turn ends with nothing typed, which the hook sends as `person_idle` on
+     the wait it already reported (`agent_sessions.person_idle_at`, cleared
+     when the attention changes; migration 0091);
+   - a session `blocked` for a minute: Claude Code reports a permission
+     prompt only after about six seconds without typing, and says nothing
+     later while it stays open;
+   - a session waiting five minutes with no signal: a host that sends none,
+     or a signal lost on the way.
+
+   A wait the person marked seen after it began is not told. A person
+   silences one session (`sessions.mute`) or chooses, per workspace, which
+   waiting sessions are told to them, all, only the blocked, or none
+   (`sessions.set_alerts`); both are their acts, proposed over MCP, and
+   neither changes what the sessions page lists. A wait older than a day is
+   not announced. The worker looks every 20 seconds, so a blocked session
+   is told within about 80 seconds of its prompt.
+6. **One place sends** every message of this family (`person_notify`): the
+   same cap of ten an hour per person, channel and kind that confirmations
+   had, the same per-key dedupe, a lock per person, channel and kind. The
+   worker's pass (`decision_deadlines`) reads shared rows, so any replica
+   may run it and two running together send each message once.
+7. **Waiting costs nothing.** A task that waits for a person holds no lease
+   (the holder's `escalate` releases it, and no model takes it while it
+   waits), so the wait consumes neither a lease's TTL nor the task's budget
+   of seconds. This was already true; a test now names it.
+
+Not here: when the person saw the message (`seen_at`) and a decision
+"ignored" are task f180a4bb; a possession that writes nothing is task
+1d684424.

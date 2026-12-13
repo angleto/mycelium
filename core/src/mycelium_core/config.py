@@ -217,6 +217,11 @@ class Settings(BaseSettings):
     # a workload.
     task_lease_sweep_interval_seconds: int = 60
     task_lease_sweep_batch: int = 200
+    # How often the worker looks for decisions past a deadline and sessions
+    # waiting for their person (``decision_deadlines``, task 1aa26d26). The
+    # shortest wait it serves is a minute (a blocked session, or the host's
+    # idle signal); every 20 s tells the person within 80 s of the prompt.
+    decision_deadline_sweep_interval_seconds: int = 20
     # How long a working session (``agent_workers``) may go unseen, holding
     # nothing, before the sweep closes it. A session that is killed never
     # calls ``worker_close``, and before this the panel counted every one

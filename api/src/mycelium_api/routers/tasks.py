@@ -153,6 +153,13 @@ bind_route(
     "tasks.set_escalation_threshold",
     name="set_escalation_threshold",
 )
+bind_route(
+    router,
+    "POST",
+    "/escalation-deadlines",
+    "tasks.set_escalation_deadlines",
+    name="set_escalation_deadlines",
+)
 # What happened on a client's or project's tasks in a window, the MCP tool
 # ``work_digest`` on the other side. Declared here, at import, so it is
 # registered before ``GET /{task_id}`` and is never read as a task id.

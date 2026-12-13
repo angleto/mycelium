@@ -189,7 +189,52 @@ def test_each_event_sends_what_it_means(
     assert sent == [expected]
 
 
-@pytest.mark.parametrize("kind", ["idle_prompt", "auth_success", "quota_auto_resume_fired"])
+@pytest.mark.parametrize(
+    ("sent_before", "expected"),
+    [("your_turn:", ("your_turn", None)), ("blocked:permission", ("blocked", "permission"))],
+)
+def test_the_idle_notice_repeats_the_wait_and_says_the_person_is_away(
+    monkeypatch: pytest.MonkeyPatch, sent_before: str, expected: tuple[str, str | None]
+) -> None:
+    """Claude Code's idle_prompt is not a new attention: it says the person
+    has not typed since the wait this machine already reported."""
+    agent_host.save_state(agent_host.HookState("s-idle", "sid", sent_before))
+    sent: list[tuple[str, str | None, dict[str, Any]]] = []
+    monkeypatch.setattr(sync, "logged_in", lambda: True)
+    monkeypatch.setattr(sync, "report", lambda _r, _c, a, b, **k: sent.append((a, b, k)))
+
+    _run_hook(
+        {
+            "hook_event_name": "Notification",
+            "session_id": "s-idle",
+            "notification_type": "idle_prompt",
+        },
+        monkeypatch,
+    )
+
+    assert sent == [(*expected, {"person_idle": True})]
+
+
+@pytest.mark.parametrize("sent_before", [None, "working:"])
+def test_the_idle_notice_invents_no_wait(
+    monkeypatch: pytest.MonkeyPatch, sent_before: str | None
+) -> None:
+    if sent_before is not None:
+        agent_host.save_state(agent_host.HookState("s-none", "sid", sent_before))
+    monkeypatch.setattr(sync, "logged_in", lambda: True)
+    monkeypatch.setattr(sync, "report", _boom)
+    code, _ = _run_hook(
+        {
+            "hook_event_name": "Notification",
+            "session_id": "s-none",
+            "notification_type": "idle_prompt",
+        },
+        monkeypatch,
+    )
+    assert code == 0
+
+
+@pytest.mark.parametrize("kind", ["auth_success", "quota_auto_resume_fired"])
 def test_a_notification_that_is_not_a_prompt_says_nothing(
     monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:

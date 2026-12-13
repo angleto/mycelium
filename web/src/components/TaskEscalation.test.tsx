@@ -70,9 +70,8 @@ vi.mock('../auth/useReadsEconomics', () => ({
   useReadsEconomics: () => reads.economics,
 }))
 
-const { TaskEscalation, EscalationThreshold, TaskDecisions, WaitingForPerson } = await import(
-  './TaskEscalation'
-)
+const { TaskEscalation, EscalationDeadlines, EscalationThreshold, TaskDecisions, WaitingForPerson } =
+  await import('./TaskEscalation')
 const { MemoryRouter } = await import('react-router-dom')
 
 let host: HTMLDivElement
@@ -251,6 +250,31 @@ describe('EscalationThreshold', () => {
     expect(POST).toHaveBeenCalledWith('/tasks/escalation-threshold', {
       params: { header: { 'X-Workspace-Id': 'ws-1' } },
       body: { workflow_id: 'wf-1', failures: 5 },
+    })
+    expect(saved).toHaveBeenCalled()
+  })
+})
+
+describe('EscalationDeadlines', () => {
+  it("saves the workflow's two deadlines through their own endpoint", async () => {
+    const saved = vi.fn()
+    act(() =>
+      root.render(
+        <EscalationDeadlines workflowId="wf-1" atRiskHours={24} overdueHours={72} onSaved={saved} />,
+      ),
+    )
+    const button = host.querySelector<HTMLButtonElement>('button[type="submit"]')!
+    expect(button.disabled).toBe(true)
+    const [atRisk, overdue] = Array.from(host.querySelectorAll('input'))
+    type(atRisk, '8')
+    type(overdue, '48')
+    await act(async () => {
+      host.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true }))
+    })
+    await flush()
+    expect(POST).toHaveBeenCalledWith('/tasks/escalation-deadlines', {
+      params: { header: { 'X-Workspace-Id': 'ws-1' } },
+      body: { workflow_id: 'wf-1', at_risk_hours: 8, overdue_hours: 48 },
     })
     expect(saved).toHaveBeenCalled()
   })

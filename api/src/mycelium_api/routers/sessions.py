@@ -23,6 +23,8 @@ _ROUTES: tuple[tuple[str, str, str, str], ...] = (
     ("POST", "/messages/outcome", "sessions.message_outcome", "record_session_message_outcome"),
     ("POST", "/request-close", "sessions.request_close", "request_session_close"),
     ("POST", "/seen", "sessions.mark_seen", "mark_session_seen"),
+    ("POST", "/mute", "sessions.mute", "mute_session"),
+    ("POST", "/alerts", "sessions.set_alerts", "set_session_alerts"),
     ("GET", "/reset-projects", "sessions.reset_projects", "list_session_reset_projects"),
     (
         "POST",

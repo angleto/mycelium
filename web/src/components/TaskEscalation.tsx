@@ -301,6 +301,78 @@ export function EscalationThreshold({
   )
 }
 
+// How long an escalation of a workflow's task stays open before its owner is
+// told it is at risk, and then late (task 1aa26d26). A deadline only
+// notifies: the decision stays the person's.
+export function EscalationDeadlines({
+  workflowId,
+  atRiskHours,
+  overdueHours,
+  onSaved,
+}: {
+  workflowId: string
+  atRiskHours: number
+  overdueHours: number
+  onSaved: () => void
+}) {
+  const { t } = useTranslation()
+  const [atRisk, setAtRisk] = useState<string | null>(null)
+  const [overdue, setOverdue] = useState<string | null>(null)
+  const [err, setErr] = useState<string | null>(null)
+  const atRiskValue = atRisk ?? String(atRiskHours)
+  const overdueValue = overdue ?? String(overdueHours)
+  const unchanged = atRiskValue === String(atRiskHours) && overdueValue === String(overdueHours)
+
+  async function onSave(e: FormEvent) {
+    e.preventDefault()
+    const { error } = await api.POST('/tasks/escalation-deadlines', {
+      params: { header: workspaceHeader() },
+      body: {
+        workflow_id: workflowId,
+        at_risk_hours: Number(atRiskValue),
+        overdue_hours: Number(overdueValue),
+      },
+    })
+    if (error) {
+      setErr(errMessage(error))
+      return
+    }
+    setErr(null)
+    setAtRisk(null)
+    setOverdue(null)
+    onSaved()
+  }
+
+  return (
+    <form className="row" onSubmit={(e) => void onSave(e)}>
+      <label>
+        {t('escalation.atRiskHours')}
+        <input
+          type="number"
+          min={1}
+          max={720}
+          value={atRiskValue}
+          onChange={(e) => setAtRisk(e.target.value)}
+        />
+      </label>
+      <label>
+        {t('escalation.overdueHours')}
+        <input
+          type="number"
+          min={2}
+          max={2160}
+          value={overdueValue}
+          onChange={(e) => setOverdue(e.target.value)}
+        />
+      </label>
+      <button type="submit" className="btn--ghost btn--sm" disabled={unchanged}>
+        {t('escalation.saveDeadlines')}
+      </button>
+      {err && <span className="error">{err}</span>}
+    </form>
+  )
+}
+
 // A person's decision that tasks are not to be done (docs/adr/0102): the
 // page offers it, lists those taken, and lets the person revoke one that is
 // still live; the server refuses both to an agent. A decision is about the

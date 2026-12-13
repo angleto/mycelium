@@ -162,6 +162,36 @@ describe('SessionsRoute', () => {
     expect(host.textContent).not.toMatch(UUID_RE)
   })
 
+  it('shows which waiting sessions tell the person, and sends a new choice', async () => {
+    answer = ok({ ...FULL, alerts: 'blocked' })
+    const posts: { path: string; body: unknown }[] = []
+    fetchMock.mockImplementation(async (input: unknown, init?: unknown) => {
+      const req = input instanceof Request ? input : new Request(String(input), init as RequestInit)
+      const path = new URL(req.url).pathname
+      if (req.method === 'POST') {
+        posts.push({ path, body: await req.json() })
+        return new Response(JSON.stringify({ level: 'none' }), {
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return answer()
+    })
+    await mount(<SessionsRoute />)
+    const select = host.querySelector<HTMLSelectElement>('.sessionspage__alerts select')!
+    expect(select.value).toBe('blocked')
+    expect([...select.options].map((o) => o.textContent)).toEqual([
+      'every session',
+      'only those that cannot go on',
+      'never',
+    ])
+    await act(async () => {
+      select.value = 'none'
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await settle()
+    expect(posts).toEqual([{ path: '/api/sessions/alerts', body: { level: 'none' } }])
+  })
+
   it('folds the sessions that went quiet away from the working ones', async () => {
     await mount(<SessionsRoute />)
     const quiet = host.querySelector('details')!

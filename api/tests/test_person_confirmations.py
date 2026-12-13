@@ -88,6 +88,7 @@ from mycelium_core.errors import ForbiddenError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.services import memberships as members_svc
 from mycelium_core.services import person_confirmations as svc
+from mycelium_core.services import person_notify
 from mycelium_mcp import server
 from mycelium_mcp.tools_person_acts import TOOLS
 
@@ -651,7 +652,9 @@ async def test_the_person_is_told_with_the_link_and_not_flooded() -> None:
                 )
             )
         task = await _task(p)
-        props = [await _propose_budget(p, task["id"]) for _ in range(svc.NOTIFY_PER_HOUR + 2)]
+        props = [
+            await _propose_budget(p, task["id"]) for _ in range(person_notify.NOTIFY_PER_HOUR + 2)
+        ]
         listed = (await c.get("/confirmations", headers=p.h())).json()["confirmations"]
         assert {x["confirmation_id"] for x in props} <= {x["id"] for x in listed}
     async with tenant_session(p.org, str(p.user_id), actor_kind="human_api") as s:
@@ -671,6 +674,6 @@ async def test_the_person_is_told_with_the_link_and_not_flooded() -> None:
     per_channel: dict[NotificationChannelKind, int] = {}
     for n in sent:
         per_channel[n.channel] = per_channel.get(n.channel, 0) + 1
-    assert per_channel[NotificationChannelKind.telegram] == svc.NOTIFY_PER_HOUR
-    assert set(per_channel.values()) == {svc.NOTIFY_PER_HOUR}, per_channel
+    assert per_channel[NotificationChannelKind.telegram] == person_notify.NOTIFY_PER_HOUR
+    assert set(per_channel.values()) == {person_notify.NOTIFY_PER_HOUR}, per_channel
     assert any(props[0]["confirm_url"] in n.body for n in sent)
