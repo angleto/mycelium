@@ -298,10 +298,19 @@ def realign(bind: sa.Connection) -> dict[str, int]:
 # of task ba568e20, round 3: scalar P and tag Q committed). So each pins the
 # org to the row's own org_id for its reads. That value is trustworthy there
 # because a constraint trigger fires after the row passed the policy's WITH
-# CHECK, which bound it to the statement's org. The function's
-# ``SET app.current_org`` clause makes PostgreSQL restore the caller's value
-# on exit, so the ``set_config(..., true)`` inside never leaks into the
-# caller's transaction.
+# CHECK, which bound it to the statement's org. Each function reads the
+# caller's two settings on entry and writes them back before it returns, so
+# the ``set_config(..., true)`` inside never leaks into the caller's
+# transaction; a refusal aborts the transaction, which undoes the settings
+# with it.
+#
+# Not a ``SET app.current_org = ''`` clause on the function, which would say
+# the same thing more briefly: for a setting no extension defines, PostgreSQL
+# lets only a superuser (or a role granted SET on that parameter) attach it
+# to a function. The production owner is neither, and the clause failed the
+# 2.6.5 release there with "permission denied to set parameter
+# app.current_project", after passing every test as the superuser of dev and
+# CI.
 #
 # The BEFORE trigger (``memory_blob_tags_set_kind``) does not pin, and must
 # not: a BEFORE ROW trigger fires before the WITH CHECK, so NEW.org_id is
@@ -366,29 +375,32 @@ $fn$
 # another perimeter, and the check would pass by not seeing it.
 _TAG_AGREES = """
 CREATE FUNCTION memory_blob_tags_agree_with_scalar() RETURNS trigger
-LANGUAGE plpgsql SET search_path = public, pg_temp SET app.current_project = ''
-SET app.current_org = '' AS $fn$
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
 DECLARE
+    caller_org text := current_setting('app.current_org', true);
+    caller_project text := current_setting('app.current_project', true);
     scalar uuid;
 BEGIN
-    -- The row's org, never the caller's (comment above _SET_KIND).
-    PERFORM set_config('app.current_org', NEW.org_id::text, true);
     IF NEW.tag_kind <> 'project' THEN
         RETURN NULL;
     END IF;
+    -- The row's org, never the caller's (comment above _SET_KIND).
+    PERFORM set_config('app.current_org', NEW.org_id::text, true);
+    PERFORM set_config('app.current_project', '', true);
     PERFORM 1 FROM memory_blob_tags bt
      WHERE bt.blob_id = NEW.blob_id AND bt.tag_id = NEW.tag_id;
-    IF NOT FOUND THEN
-        RETURN NULL;
+    IF FOUND THEN
+        SELECT b.project_id INTO scalar
+          FROM memory_blobs b
+         WHERE b.id = NEW.blob_id AND b.org_id = NEW.org_id
+           FOR SHARE;
+        IF scalar IS NOT NULL AND scalar <> NEW.tag_id THEN
+            RAISE EXCEPTION 'memory_project_tag_mismatch:%:%', scalar, NEW.tag_id
+                USING ERRCODE = 'MW006';
+        END IF;
     END IF;
-    SELECT b.project_id INTO scalar
-      FROM memory_blobs b
-     WHERE b.id = NEW.blob_id AND b.org_id = NEW.org_id
-       FOR SHARE;
-    IF scalar IS NOT NULL AND scalar <> NEW.tag_id THEN
-        RAISE EXCEPTION 'memory_project_tag_mismatch:%:%', scalar, NEW.tag_id
-            USING ERRCODE = 'MW006';
-    END IF;
+    PERFORM set_config('app.current_org', coalesce(caller_org, ''), true);
+    PERFORM set_config('app.current_project', coalesce(caller_project, ''), true);
     RETURN NULL;
 END
 $fn$
@@ -396,26 +408,29 @@ $fn$
 
 _SCALAR_AGREES = """
 CREATE FUNCTION memory_blobs_scalar_agrees_with_tags() RETURNS trigger
-LANGUAGE plpgsql SET search_path = public, pg_temp SET app.current_project = ''
-SET app.current_org = '' AS $fn$
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
 DECLARE
+    caller_org text := current_setting('app.current_org', true);
+    caller_project text := current_setting('app.current_project', true);
     scalar uuid;
     others text;
 BEGIN
     -- The row's org, never the caller's (comment above _SET_KIND).
     PERFORM set_config('app.current_org', NEW.org_id::text, true);
+    PERFORM set_config('app.current_project', '', true);
     SELECT b.project_id INTO scalar
       FROM memory_blobs b WHERE b.id = NEW.id AND b.org_id = NEW.org_id;
-    IF scalar IS NULL THEN
-        RETURN NULL;
+    IF scalar IS NOT NULL THEN
+        SELECT string_agg(bt.tag_id::text, ',' ORDER BY bt.tag_id) INTO others
+          FROM memory_blob_tags bt
+         WHERE bt.blob_id = NEW.id AND bt.tag_kind = 'project' AND bt.tag_id <> scalar;
+        IF others IS NOT NULL THEN
+            RAISE EXCEPTION 'memory_project_tag_mismatch:%:%', scalar, others
+                USING ERRCODE = 'MW006';
+        END IF;
     END IF;
-    SELECT string_agg(bt.tag_id::text, ',' ORDER BY bt.tag_id) INTO others
-      FROM memory_blob_tags bt
-     WHERE bt.blob_id = NEW.id AND bt.tag_kind = 'project' AND bt.tag_id <> scalar;
-    IF others IS NOT NULL THEN
-        RAISE EXCEPTION 'memory_project_tag_mismatch:%:%', scalar, others
-            USING ERRCODE = 'MW006';
-    END IF;
+    PERFORM set_config('app.current_org', coalesce(caller_org, ''), true);
+    PERFORM set_config('app.current_project', coalesce(caller_project, ''), true);
     RETURN NULL;
 END
 $fn$
