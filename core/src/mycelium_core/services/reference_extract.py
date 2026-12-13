@@ -36,8 +36,8 @@ the migration of task 17013870 rewrites them, and then retired:
     turns into a chip (``web/src/shared/prefix.ts``). The kind is unknown
     until resolution.
 ``bare``
-    An 8-hex code or a full UUID typed in prose, under the gate of the
-    normaliser that used to backtick them (``normalize_note_uuids``):
+    An 8-hex code or a full UUID typed in prose, under the gate the removed
+    one-shot normaliser applied before backticking them (task 17013870):
     never inside code, a link, an autolink or a bare URL, and bounded so it
     is never a run inside a longer hex or dashed token. A bare token is a
     reference only if it resolves, which is decided later; here it is a
@@ -91,7 +91,7 @@ _AT_RE = re.compile(
 )
 # ``@`` with any word as a type, for masking (see :func:`_bare_in_text`).
 _AT_ANY_RE = re.compile(r"@(?:[A-Za-z]+:)?[0-9a-fA-F-]+")
-# normalize_note_uuids._TOKEN_RE: a full UUID or an 8-hex run, never a
+# A full UUID or an 8-hex run, never a
 # sub-run of a longer hex, dashed or word token, and never the code of an
 # ``at`` reference (the ``@`` in the lookbehind).
 _BARE_RE = re.compile(
