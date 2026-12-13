@@ -46,7 +46,7 @@ _CASES = [
     (["what-now", "--help"], "--duration"),
     (["what-now", "--help"], "--min-priority"),
     (["what-now", "--help"], "--narrate"),
-    (["today", "--help"], "--date"),
+    (["today", "--help"], "Oggi"),
     (["week", "--help"], "--from"),
     (["open", "--help"], "ref"),
     (["client", "list", "--help"], "Personal"),

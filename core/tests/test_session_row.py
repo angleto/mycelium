@@ -676,7 +676,7 @@ async def test_a_person_who_saw_a_finished_turn_no_longer_has_it_waiting_until_t
     await _turn(org, user, hooks, sid, prompt="Fallo.")
     await _turn(org, user, hooks, sid, reply=FIRST)
     row = await _row(org, user, sid)
-    assert row is not None and row.group == "needs_you"
+    assert row is not None and row.group == "asks_you"
 
     async with _person(org, user) as s:
         await svc.mark_seen(s, org_id=org, actor_id=user, session_id=sid)
@@ -685,13 +685,13 @@ async def test_a_person_who_saw_a_finished_turn_no_longer_has_it_waiting_until_t
     assert seen is not None and seen.group == "seen" and seen.seen_at is not None
     # Someone else's mark is not this member's.
     theirs = await _row(org, other, sid)
-    assert theirs is not None and theirs.group == "needs_you"
+    assert theirs is not None and theirs.group == "asks_you"
 
     # The next turn ends: it needs the person again, mark or not.
     await _turn(org, user, hooks, sid, prompt="Ancora.")
     await _turn(org, user, hooks, sid, reply=SECOND)
     again = await _row(org, user, sid)
-    assert again is not None and again.group == "needs_you"
+    assert again is not None and again.group == "finished_unseen"
 
 
 async def test_an_answer_that_arrives_after_the_mark_needs_the_person_again(
@@ -728,7 +728,7 @@ async def test_an_answer_that_arrives_after_the_mark_needs_the_person_again(
     again = await _row(org, user, sid)
     assert again is not None and again.turn is not None and again.turn.reply == SECOND
     assert again.attention_since == seen.attention_since  # the state did not move
-    assert again.group == "needs_you"
+    assert again.group == "finished_unseen"
 
 
 async def test_only_a_person_marks_a_session_seen(_embedder: None) -> None:

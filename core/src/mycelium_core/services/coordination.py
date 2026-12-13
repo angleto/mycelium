@@ -463,6 +463,76 @@ async def list_handoffs(
     )
 
 
+async def handoffs_for_person(
+    session: AsyncSession, *, org_id: uuid.UUID, user_id: uuid.UUID, limit: int = 50
+) -> list[tuple[TaskHandoff, Task, Task]]:
+    """The handoffs delivered to ``user_id`` whose successor has not started
+    yet, oldest first, each with its predecessor and its successor: what Oggi
+    lists as "addressed to you" (``attention.today``).
+
+    Delivered is the human path of :func:`_deliver_one`; who it was delivered
+    to is read again here with the same :func:`_human_recipients`, never
+    stored, so a reassignment since moves the row with the task. A person has
+    no act that consumes a handoff, so the row lasts while its successor
+    waits to start (a state that awaits a start) and goes when the work on it
+    begins or the task closes."""
+    from mycelium_core.models.workflow import WorkflowState
+
+    successor = Task.__table__.alias("successor")
+    rows = (
+        await session.execute(
+            select(TaskHandoff)
+            .join(successor, successor.c.id == TaskHandoff.successor_task_id)
+            .join(WorkflowState, WorkflowState.id == successor.c.state_id)
+            .where(
+                TaskHandoff.org_id == org_id,
+                TaskHandoff.status == HandoffStatus.delivered,
+                successor.c.deleted_at.is_(None),
+                WorkflowState.awaits_start.is_(True),
+            )
+            .order_by(TaskHandoff.delivered_at, TaskHandoff.id)
+        )
+    ).scalars()
+    out: list[tuple[TaskHandoff, Task, Task]] = []
+    for ho in rows:
+        executor = await _resolved_executor(session, task_id=ho.successor_task_id)
+        recipients = await _human_recipients(
+            session, task_id=ho.successor_task_id, executor=executor
+        )
+        if user_id not in recipients:
+            continue
+        pred = await session.get(Task, ho.predecessor_task_id)
+        succ = await session.get(Task, ho.successor_task_id)
+        if pred is None or succ is None:
+            continue
+        out.append((ho, pred, succ))
+        if len(out) >= limit:
+            break
+    return out
+
+
+async def offers_for_person(
+    session: AsyncSession, *, org_id: uuid.UUID, user_id: uuid.UUID, limit: int = 50
+) -> list[Task]:
+    """The tasks offered to ``user_id`` and not claimed yet, oldest first:
+    those marked offered whose eligible members (:func:`_eligible_member_users`,
+    the audience :func:`offer_task` notified) include them."""
+    offered = (
+        await session.execute(
+            select(Task)
+            .where(Task.org_id == org_id, Task.offered.is_(True), Task.deleted_at.is_(None))
+            .order_by(Task.updated_at, Task.id)
+        )
+    ).scalars()
+    out: list[Task] = []
+    for task in offered:
+        if user_id in await _eligible_member_users(session, org_id=org_id, task=task):
+            out.append(task)
+            if len(out) >= limit:
+                break
+    return out
+
+
 # --------------------------------------------------------------------- #
 # Contract-net delegation (human-side primitive)
 # --------------------------------------------------------------------- #

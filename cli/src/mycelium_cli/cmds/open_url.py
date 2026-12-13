@@ -25,7 +25,7 @@ def open_url(
 
     # Static views.
     static = {
-        "today": "/tasks?focus=today",
+        "today": "/today",
         "tasks": "/tasks",
         "notes": "/notes",
         "garden": "/garden",

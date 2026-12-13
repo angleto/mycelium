@@ -106,8 +106,16 @@ async def test_the_rest_worker_joins_by_key_and_the_page_shows_it() -> None:
         (row,) = page["sessions"]
         assert row["session_id"] == opened["session"]["id"]
         assert row["worker_ids"] == [w.json()["id"]]
-        assert row["group"] == "needs_you"
-        assert page["counts"] == {"needs_you": 1, "working": 0, "seen": 0, "quiet": 0}
+        # Opened, no turn yet: it asks nothing, so it is finished and unseen,
+        # not in the first group of the attention order.
+        assert row["group"] == "finished_unseen"
+        assert page["counts"] == {
+            "asks_you": 0,
+            "finished_unseen": 1,
+            "working": 0,
+            "seen": 0,
+            "quiet": 0,
+        }
 
 
 async def test_a_persons_browser_cannot_open_or_report_a_session() -> None:

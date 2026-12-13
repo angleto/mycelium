@@ -56,8 +56,7 @@ person closes it from the web app.
 
 ```sh
 # Browse + capture
-mycelium today                              # running timer + appointments + deadlines
-mycelium today --date tomorrow              # any day, including +N / -N offsets
+mycelium today                              # what waits for you: asks, addressed to you, finished, agenda
 mycelium week                               # next 7 days grouped per day
 mycelium task list                          # open tasks only, sorted by due/priority
 mycelium task list --tag client-acme --all  # include terminal states; filter by tag

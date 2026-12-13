@@ -313,7 +313,7 @@ def test_a_row_says_what_the_person_would_do_about_it() -> None:
     heard = (now - dt.timedelta(minutes=25)).isoformat()
 
     def row(**kw: Any) -> dict[str, Any]:
-        return {"attention_since": since, "heard_at": heard, "group": "needs_you", **kw}
+        return {"attention_since": since, "heard_at": heard, "group": "asks_you", **kw}
 
     words = session_cmd.state_words
     assert words(row(attention="blocked", blocked_on="permission"), now) == (
@@ -341,7 +341,7 @@ def test_a_successor_no_prompt_reached_says_it_waits_for_one() -> None:
         "attention": "your_turn",
         "attention_since": since,
         "heard_at": since,
-        "group": "needs_you",
+        "group": "asks_you",
         "successor_waiting": True,
     }
     assert session_cmd.state_words(row, now) == "successor waiting for a prompt · 12 min"
