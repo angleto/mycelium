@@ -97,7 +97,12 @@ a shell carried none.
    change of project named no worker while its move named the call's
    (third verification of 06283377, 2026-12-11).
 
-5. **The server mints the worker of an execution it hosts.** A dispatched
+5. *(Amendment proposed 2026-12-13 by [ADR-0121](0121-a-run-executes-in-a-client-of-the-hub.md):
+   this holds while the server hosts executions. When the in-process runtime
+   retires, a hosted executor opens its own worker with its delegated
+   credential, like any client, and once the Telegram assistant becomes an
+   executor `mint_hosted` has no caller.)*
+   **The server mints the worker of an execution it hosts.** A dispatched
    run and a Telegram turn are a model's work with no credential of its own,
    so no client opens them a worker, and one opened on the person's session
    would be the person's. The server is their host: `agent_runtime.start_run`
