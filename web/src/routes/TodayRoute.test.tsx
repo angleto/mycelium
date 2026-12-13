@@ -136,12 +136,12 @@ let current: Page
 let posted: { path: string; body: unknown }[]
 let host: HTMLDivElement
 let root: Root
-let seenSearch = ''
-
+// Where the router stands, rendered rather than written to a variable from
+// the render: a component may not reassign what lives outside it.
 function Where() {
-  seenSearch = useLocation().search
-  return null
+  return <output aria-label="location">{useLocation().search}</output>
 }
+const seenSearch = () => host.querySelector('output[aria-label="location"]')?.textContent ?? ''
 
 async function settle(): Promise<void> {
   await act(async () => {
@@ -253,7 +253,7 @@ describe('TodayRoute', () => {
     await act(async () => {
       comment.click()
     })
-    expect(new URLSearchParams(seenSearch).get('comment')).toBe(ANN)
+    expect(new URLSearchParams(seenSearch()).get('comment')).toBe(ANN)
   })
 
   it('says nothing waits, in the server words, when every group is empty', async () => {
