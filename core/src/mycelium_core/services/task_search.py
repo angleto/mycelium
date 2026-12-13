@@ -77,6 +77,8 @@ from sqlalchemy import (
     or_,
     select,
     tuple_,
+    union,
+    union_all,
     update,
 )
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
@@ -88,6 +90,7 @@ from sqlalchemy.orm import Session, object_session
 from mycelium_core.embed_dims import EMBED_DIM
 from mycelium_core.embedder import Embedder, EmbedResult, EmbedSide, get_embedder
 from mycelium_core.errors import DomainError
+from mycelium_core.models.comment_index_pointer import CommentIndexPointer
 from mycelium_core.models.identity import Identity
 from mycelium_core.models.index_scope import IndexScope
 from mycelium_core.models.memory_blob import BlobSource, MemoryBlob
@@ -97,7 +100,7 @@ from mycelium_core.models.note_part_index_pointer import NotePartIndexPointer
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_checklist_item import TaskChecklistItem
 from mycelium_core.models.task_index_pointer import TaskIndexPointer
-from mycelium_core.services import body_references
+from mycelium_core.services import body_references, comment_search
 from mycelium_core.services.blob_locks import lock_blobs_for_tagging
 from mycelium_core.services.fts_language import detect_fts_language
 from mycelium_core.services.note_effective import note_is_effective
@@ -667,14 +670,26 @@ async def sync_task_blob_tags(
     from mycelium_core.models.tag import STRUCTURAL_TAG_KINDS, Tag, TagKind
     from mycelium_core.models.task_tag import TaskTag
 
-    pointers = select(TaskIndexPointer.blob_id).where(TaskIndexPointer.task_id.in_(task_ids))
+    # The task's index blob and its comments' blobs (docs/adr/0120): a
+    # comment is seen where its task is, so its blobs carry the task's tags
+    # and follow them the same way.
+    own_blobs = select(TaskIndexPointer.blob_id).where(TaskIndexPointer.task_id.in_(task_ids))
+    pointers = union(own_blobs, comment_search.blobs_of_tasks(task_ids))
     derived = _derived_from(task_ids)
-    await lock_blobs_for_tagging(session, pointers.union(derived))
+    await lock_blobs_for_tagging(
+        session, union(own_blobs, comment_search.blobs_of_tasks(task_ids), derived)
+    )
 
+    blob_task = union_all(
+        select(TaskIndexPointer.blob_id, TaskIndexPointer.org_id, TaskIndexPointer.task_id),
+        select(
+            CommentIndexPointer.blob_id, CommentIndexPointer.org_id, CommentIndexPointer.task_id
+        ).where(CommentIndexPointer.task_id.is_not(None)),
+    ).subquery("blob_task")
     owned_by_task = (
         select(TaskTag.tag_id)
-        .join(TaskIndexPointer, TaskIndexPointer.task_id == TaskTag.task_id)
-        .where(TaskIndexPointer.blob_id == MemoryBlobTag.blob_id)
+        .join(blob_task, blob_task.c.task_id == TaskTag.task_id)
+        .where(blob_task.c.blob_id == MemoryBlobTag.blob_id)
     )
     structural = select(Tag.id).where(Tag.kind.in_(STRUCTURAL_TAG_KINDS))
     await session.execute(
@@ -688,9 +703,9 @@ async def sync_task_blob_tags(
         pg_insert(MemoryBlobTag)
         .from_select(
             ["blob_id", "org_id", "tag_id"],
-            select(TaskIndexPointer.blob_id, TaskIndexPointer.org_id, TaskTag.tag_id)
-            .join(TaskTag, TaskTag.task_id == TaskIndexPointer.task_id)
-            .where(TaskIndexPointer.task_id.in_(task_ids)),
+            select(blob_task.c.blob_id, blob_task.c.org_id, TaskTag.tag_id)
+            .join(TaskTag, TaskTag.task_id == blob_task.c.task_id)
+            .where(blob_task.c.task_id.in_(task_ids)),
         )
         .on_conflict_do_nothing()
     )
@@ -851,6 +866,11 @@ class UnifiedHit:
     # actually destroys. Empty for a task/blob hit and for a note that
     # matched with one part.
     other_part_ids: list[uuid.UUID] = field(default_factory=list)
+    # The comment that won this row, when it was a comment of the task or an
+    # annotation of the note that matched best (docs/adr/0120): the snippet
+    # is then the comment's, and this says which one to open. A comment
+    # never has a row of its own.
+    comment_id: uuid.UUID | None = None
 
 
 def _covers_head_only(blob: MemoryBlob) -> bool:
@@ -1000,28 +1020,43 @@ async def search_unified_with_meta(
         # manual blobs of the project don't leak into the task surface;
         # user-supplied tag_ids are ANDed on top.
         task_project_scoped = task_scope == "project" and project_id is not None
-        task_hits, task_rmeta = await memory_svc.retrieve_with_meta(
-            session,
-            org_id=org_id,
-            actor_id=actor_id,
-            project_id=project_id if task_project_scoped else None,
-            query=query,
-            operation_id=operation_id,
-            limit=max(limit * 2, limit),
-            tag_ids=list(tag_ids),
-            channel_key="task",
-            rerank=rerank,
-            rerank_budget_ms=_rerank_remaining_ms(),
-            include_deleted_sources=include_deleted,
-            exact_only=code_query,
-        )
-        metas.append(task_rmeta)
-        if task_hits:
+        task_hit_scope = "project" if task_project_scoped else "org"
+
+        async def _task_page(
+            depth: int,
+        ) -> tuple[list[UnifiedHit], memory_svc.RetrievalMeta, set[uuid.UUID], int]:
+            """``depth`` task-channel blobs, collapsed to one hit per TASK.
+
+            The channel carries a task's own blob and its comments' blobs
+            (docs/adr/0120). Both resolve to the task, and the best-ranked of
+            them wins the row: a comment hit takes the task's slot, with the
+            comment as the snippet, and never a slot of its own. Returns the
+            rows, the meta, the blobs the collapse removed (owed to the
+            blob-branch dedup) and how many blobs the retrieve produced."""
+            rows: list[UnifiedHit] = []
+            collapsed: set[uuid.UUID] = set()
+            task_hits, task_rmeta = await memory_svc.retrieve_with_meta(
+                session,
+                org_id=org_id,
+                actor_id=actor_id,
+                project_id=project_id if task_project_scoped else None,
+                query=query,
+                operation_id=operation_id,
+                limit=depth,
+                tag_ids=list(tag_ids),
+                channel_key="task",
+                rerank=rerank,
+                rerank_budget_ms=_rerank_remaining_ms(),
+                include_deleted_sources=include_deleted,
+                exact_only=code_query,
+            )
+            if not task_hits:
+                return rows, task_rmeta, collapsed, 0
             blob_ids = [h.blob.id for h in task_hits]
-            id_to_task = await _resolve_task_ids(session, blob_ids)
+            refs = await _resolve_task_refs(session, blob_ids)
             task_meta = await _task_filter_meta(
                 session,
-                task_ids=list(id_to_task.values()),
+                task_ids=list({tid for tid, _cid in refs.values()}),
                 include_archived=include_archived,
                 include_deleted=include_deleted,
                 due_before=due_before,
@@ -1029,20 +1064,27 @@ async def search_unified_with_meta(
                 state_id=task_state_id,
             )
             snippets = await _ts_headlines(session, blob_ids=blob_ids, query=query)
-            task_hit_scope = "project" if task_project_scoped else "org"
+            seen: set[uuid.UUID] = set()
             for h in task_hits:
-                tid = id_to_task.get(h.blob.id)
-                if tid is None:
+                ref = refs.get(h.blob.id)
+                if ref is None:
                     # Stale blob with no live pointer (e.g. orphan from
                     # a race); skip rather than surface a hit that won't
                     # resolve in the SPA.
                     continue
+                tid, comment_id = ref
                 meta = task_meta.get(tid)
                 if meta is None:
                     # Task gone, hidden (archived/deleted), or filtered out
                     # by a due/assignee/state facet.
                     continue
-                hits.append(
+                if tid in seen:
+                    # The same task through another of its blobs, ranked
+                    # lower: no second row.
+                    collapsed.add(h.blob.id)
+                    continue
+                seen.add(tid)
+                rows.append(
                     UnifiedHit(
                         kind="task",
                         blob_id=h.blob.id,
@@ -1054,8 +1096,25 @@ async def search_unified_with_meta(
                         scope=task_hit_scope,
                         model_id=h.blob.model_id,
                         embedding_truncated=_covers_head_only(h.blob),
+                        comment_id=comment_id,
                     )
                 )
+            return rows, task_rmeta, collapsed, len(task_hits)
+
+        # Same headroom and the same one-deeper retry as the note branch
+        # below, for the same reason: the retrieve deals in blobs and this
+        # branch hands back tasks, so a task whose comments all match can eat
+        # the window. The retry runs only when the page came back short AND
+        # the window was full.
+        task_depth = max(limit * 2, limit)
+        task_rows, task_rmeta, task_collapsed, produced = await _task_page(task_depth)
+        if len(task_rows) < limit and produced >= task_depth:
+            deeper = await _task_page(task_depth * 4)
+            if len(deeper[0]) > len(task_rows):
+                task_rows, task_rmeta, task_collapsed, _ = deeper
+        metas.append(task_rmeta)
+        collapsed_note_blobs |= task_collapsed
+        hits.extend(task_rows)
 
     if want_note:
         # Note search mirrors the task branch: the 'note' channel tag
@@ -1104,6 +1163,7 @@ async def search_unified_with_meta(
                 return rows, note_rmeta, collapsed, 0
             blob_ids = [h.blob.id for h in note_hits]
             blob_to_ref = await _resolve_note_refs(session, blob_ids)
+            blob_to_comment = await _comment_ids(session, blob_ids)
             note_meta = await _note_filter_meta(
                 session,
                 note_ids=[nid for nid, _pid in blob_to_ref.values()],
@@ -1152,8 +1212,10 @@ async def search_unified_with_meta(
                 if winner is not None:
                     # Same document, lower-ranked section: no slot, but the
                     # id travels with the winner so a caller can offer the
-                    # other sections without paying for them.
-                    winner.other_part_ids.append(part_id)
+                    # other sections without paying for them. An annotation
+                    # names its part, which may already be on the row.
+                    if part_id != winner.part_id and part_id not in winner.other_part_ids:
+                        winner.other_part_ids.append(part_id)
                     collapsed.add(h.blob.id)
                     continue
                 hit = UnifiedHit(
@@ -1169,6 +1231,7 @@ async def search_unified_with_meta(
                     scope="project" if project_id is not None else "org",
                     model_id=h.blob.model_id,
                     embedding_truncated=_covers_head_only(h.blob),
+                    comment_id=blob_to_comment.get(h.blob.id),
                 )
                 by_note[note_id] = hit
                 rows.append(hit)
@@ -1499,27 +1562,56 @@ async def search_unified(
     return hits
 
 
-async def _resolve_task_ids(
+async def _resolve_task_refs(
     session: AsyncSession, blob_ids: list[uuid.UUID]
-) -> dict[uuid.UUID, uuid.UUID]:
+) -> dict[uuid.UUID, tuple[uuid.UUID, uuid.UUID | None]]:
+    """Map each blob of the task channel to ``(task_id, comment_id)``: a
+    task's own blob through ``task_index_pointer`` (comment None), a comment's
+    through ``comment_index_pointer`` (docs/adr/0120)."""
     if not blob_ids:
         return {}
-    rows = (
+    own = (
         await session.execute(
             select(TaskIndexPointer.blob_id, TaskIndexPointer.task_id).where(
                 TaskIndexPointer.blob_id.in_(blob_ids)
             )
         )
     ).all()
-    return {bid: tid for bid, tid in rows}
+    out: dict[uuid.UUID, tuple[uuid.UUID, uuid.UUID | None]] = {
+        bid: (tid, None) for bid, tid in own
+    }
+    comments = (
+        await session.execute(
+            select(
+                CommentIndexPointer.blob_id,
+                CommentIndexPointer.task_id,
+                CommentIndexPointer.comment_id,
+            ).where(
+                CommentIndexPointer.blob_id.in_(blob_ids),
+                CommentIndexPointer.task_id.is_not(None),
+            )
+        )
+    ).all()
+    for bid, tid, cid in comments:
+        if tid is not None:
+            out[bid] = (tid, cid)
+    return out
+
+
+async def _resolve_task_ids(
+    session: AsyncSession, blob_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, uuid.UUID]:
+    """Each blob that belongs to a task, its own or one of its comments'."""
+    return {bid: tid for bid, (tid, _cid) in (await _resolve_task_refs(session, blob_ids)).items()}
 
 
 async def _resolve_note_refs(
     session: AsyncSession, blob_ids: list[uuid.UUID]
 ) -> dict[uuid.UUID, tuple[uuid.UUID, uuid.UUID]]:
-    """Map each note-part blob id to ``(note_id, part_id)`` via the
-    ``note_part_index_pointer`` (note_id is denormalised on the pointer,
-    so this is a single SELECT with no join to ``note_part``)."""
+    """Map each note blob id to ``(note_id, part_id)``: a part's blobs via
+    ``note_part_index_pointer``, an annotation's via ``comment_index_pointer``
+    (docs/adr/0120). Both carry the note denormalised, so neither joins
+    ``note_part``."""
     if not blob_ids:
         return {}
     rows = (
@@ -1531,7 +1623,39 @@ async def _resolve_note_refs(
             ).where(NotePartIndexPointer.blob_id.in_(blob_ids))
         )
     ).all()
-    return {bid: (nid, pid) for bid, nid, pid in rows}
+    out = {bid: (nid, pid) for bid, nid, pid in rows}
+    comments = (
+        await session.execute(
+            select(
+                CommentIndexPointer.blob_id,
+                CommentIndexPointer.note_id,
+                CommentIndexPointer.part_id,
+            ).where(
+                CommentIndexPointer.blob_id.in_(blob_ids),
+                CommentIndexPointer.note_id.is_not(None),
+            )
+        )
+    ).all()
+    for bid, nid, pid in comments:
+        if nid is not None and pid is not None:
+            out[bid] = (nid, pid)
+    return out
+
+
+async def _comment_ids(
+    session: AsyncSession, blob_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, uuid.UUID]:
+    """Each blob that belongs to a comment, and that comment."""
+    if not blob_ids:
+        return {}
+    rows = (
+        await session.execute(
+            select(CommentIndexPointer.blob_id, CommentIndexPointer.comment_id).where(
+                CommentIndexPointer.blob_id.in_(blob_ids)
+            )
+        )
+    ).all()
+    return {bid: cid for bid, cid in rows}
 
 
 @dataclass(frozen=True)

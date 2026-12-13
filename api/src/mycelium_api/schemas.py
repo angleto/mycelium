@@ -3900,6 +3900,10 @@ class SearchHit(BaseModel):
     # sections that did not get the row; empty for a task or blob hit, and
     # for a note that matched with a single part.
     other_part_ids: list[uuid.UUID] = Field(default_factory=list)
+    # The comment that won the row, when the task or note matched best
+    # through one of its comments (docs/adr/0120): the snippet is that
+    # comment's. A comment never has a row of its own.
+    comment_id: uuid.UUID | None = None
 
 
 class SearchClickIn(BaseModel):

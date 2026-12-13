@@ -565,6 +565,7 @@ async def tenant_session(
     # SQLAlchemy mapper-level event listeners that track task/checklist
     # and note-part mutations into ``session.info``.
     from mycelium_core.services.body_references import flush_body_reference_dirty
+    from mycelium_core.services.comment_search import flush_comment_search_dirty
     from mycelium_core.services.note_search import flush_note_search_dirty
     from mycelium_core.services.task_search import flush_task_search_dirty
 
@@ -633,6 +634,10 @@ async def tenant_session(
             # Same chokepoint for the note index: one blob per note PART,
             # resync'd atomically with the part mutation.
             await flush_note_search_dirty(session)
+            # Comments after both: a comment's blobs inherit its task's or
+            # note's tags, and a note merge marks the annotations it moved
+            # (docs/adr/0120).
+            await flush_comment_search_dirty(session)
             # Written references (ADR-0073): projected after the indexes, in
             # the same transaction, so a backlink exists exactly when the
             # body that holds it has committed.
@@ -853,12 +858,14 @@ async def tenant_checkpoint(session: AsyncSession) -> None:
     (any other transaction-local GUC is silently dropped).
     """
     from mycelium_core.services.body_references import flush_body_reference_dirty
+    from mycelium_core.services.comment_search import flush_comment_search_dirty
     from mycelium_core.services.note_search import flush_note_search_dirty
     from mycelium_core.services.task_search import flush_task_search_dirty
 
     captured = await _capture_gucs(session)
     await flush_task_search_dirty(session)
     await flush_note_search_dirty(session)
+    await flush_comment_search_dirty(session)
     await flush_body_reference_dirty(session)
     await session.commit()
     await _rearm_gucs(session, captured)

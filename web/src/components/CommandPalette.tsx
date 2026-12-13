@@ -2,6 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { openEntity, targetOfPath } from '../lib/open'
+import { SearchSnippet } from './SearchSnippet'
 import { api, logSearchClick, searchTasksByText, workspaceHeader } from '../api/client'
 import { findNotes } from '../api/notes'
 import {
@@ -51,6 +52,9 @@ interface Row {
   code?: string
   matchedLen?: number
   sub?: string
+  // The comment (or annotation) that found the task or note, when one did
+  // (docs/adr/0120).
+  snippet?: string
 }
 
 const GLYPH: Record<'task' | 'note', string> = { task: '✓', note: '◆' }
@@ -110,12 +114,12 @@ export function CommandPalette() {
   const [serverTasks, setServerTasks] = useState<{
     q: string
     total: number
-    hits: { id: string; title: string; rank: number }[]
+    hits: { id: string; title: string; rank: number; snippet?: string }[]
   }>({ q: '', total: 0, hits: [] })
   const [serverNotes, setServerNotes] = useState<{
     q: string
     total: number
-    hits: { id: string; title: string; rank: number }[]
+    hits: { id: string; title: string; rank: number; snippet?: string }[]
   }>({ q: '', total: 0, hits: [] })
   const inputRef = useRef<HTMLInputElement>(null)
 
@@ -214,6 +218,7 @@ export function CommandPalette() {
                 id: h.task_id as string,
                 title: h.title ?? '',
                 rank: h.rank,
+                snippet: h.comment_id && h.snippet ? h.snippet : undefined,
               })),
           })
           setServerNotes({
@@ -225,6 +230,7 @@ export function CommandPalette() {
                 id: h.note_id as string,
                 title: h.title ?? '',
                 rank: h.rank,
+                snippet: h.comment_id && h.snippet ? h.snippet : undefined,
               })),
           })
         })
@@ -297,6 +303,7 @@ export function CommandPalette() {
             section: 'task',
             title: h.title || h.id,
             route: `/tasks/${h.id}`,
+            snippet: h.snippet,
           })
         }
       }
@@ -311,6 +318,7 @@ export function CommandPalette() {
             section: 'note',
             title: h.title || h.id,
             route: `/notes/${h.id}`,
+            snippet: h.snippet,
           })
         }
       }
@@ -460,6 +468,7 @@ export function CommandPalette() {
                     </span>
                   )}
                   {r.sub && <span className="cmdk__sub">{r.sub}</span>}
+                  {r.snippet && <SearchSnippet className="cmdk__snippet" snippet={r.snippet} />}
                 </li>
               </Fragment>
             )

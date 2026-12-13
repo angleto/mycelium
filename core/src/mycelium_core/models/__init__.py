@@ -66,6 +66,7 @@ from mycelium_core.models.classification_personal_prior_snapshot import (
     ClassificationPersonalPriorSnapshot,
 )
 from mycelium_core.models.client_profile import ClientProfile
+from mycelium_core.models.comment_index_pointer import CommentIndexPointer
 from mycelium_core.models.delegated_decision import DelegatedDecision
 from mycelium_core.models.dependency import DependencyType, TaskDependency
 from mycelium_core.models.device_authorization import DeviceAuthorization
@@ -277,6 +278,7 @@ __all__ = [
     "ClassificationPersonalPriorSnapshot",
     "ClientProfile",
     "ClientRegistration",
+    "CommentIndexPointer",
     "ConservationAdhesion",
     "ConservationStatus",
     "ConstraintKind",

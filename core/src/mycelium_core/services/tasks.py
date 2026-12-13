@@ -1027,6 +1027,12 @@ async def update_task(
     # task-search resync would otherwise pick up; mark the task dirty
     # so the pre-commit flush re-indexes the blob.
     _task_search.mark_task_dirty(session, task_id)
+    if "index_scope" in values:
+        # The task's comments are indexed only while the task is, and the
+        # scope lives here, where no comment listener sees it (docs/adr/0120).
+        from mycelium_core.services import comment_search as _comment_search
+
+        await _comment_search.mark_comments_of_task_dirty(session, task_id=task_id)
     await audit.log(
         session,
         org_id=org_id,

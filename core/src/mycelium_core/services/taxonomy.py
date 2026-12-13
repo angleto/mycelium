@@ -25,6 +25,7 @@ from mycelium_core.models.invoice import Invoice
 from mycelium_core.models.membership import Role
 from mycelium_core.models.memory_blob import MemoryBlob, MemoryBlobTag
 from mycelium_core.models.note import Note
+from mycelium_core.models.note_part import NotePart
 from mycelium_core.models.note_tag import NoteTag
 from mycelium_core.models.organization import Organization
 from mycelium_core.models.project_profile import ProjectProfile
@@ -1663,6 +1664,21 @@ async def _purge_project_subgraph(
         .all()
     )
     await _purge_attachment_blobs_for(session, task_ids=task_ids, note_ids=note_ids)
+    # The comments of these tasks and notes go in the cascade below, and a
+    # task comment's blobs carry no project scalar, so the scalar sweep at
+    # the end would not reach them (docs/adr/0120). By provenance, first.
+    from mycelium_core.services import comment_search
+    from mycelium_core.services.memory import erase_blobs_for_sources
+
+    comment_sources = await comment_search.sources_of_tasks(session, task_ids)
+    if note_ids:
+        part_ids = list(
+            (await session.execute(select(NotePart.id).where(NotePart.note_id.in_(note_ids))))
+            .scalars()
+            .all()
+        )
+        comment_sources += await comment_search.sources_of_parts(session, part_ids)
+    await erase_blobs_for_sources(session, sources=comment_sources)
     if task_ids:
         await session.execute(delete(Task).where(Task.id.in_(task_ids)))
     if note_ids:
