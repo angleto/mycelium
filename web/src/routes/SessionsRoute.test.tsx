@@ -3,7 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter } from 'react-router-dom'
 import { SessionsRoute } from './SessionsRoute'
-import { SessionsAttention, SessionsSummary } from '../components/SessionsAttention'
+import { SessionsSummary } from '../components/SessionsSummary'
 import { __resetSessions, refreshSessions } from '../lib/useSessions'
 import { clearSession, setSession } from '../auth/session'
 import type { components } from '../shared'
@@ -62,7 +62,8 @@ function page(rows: Row[]): Page {
   return {
     sessions: rows,
     counts: {
-      needs_you: count('needs_you'),
+      asks_you: count('asks_you'),
+      finished_unseen: count('finished_unseen'),
       working: count('working'),
       seen: count('seen'),
       quiet: count('quiet'),
@@ -78,13 +79,13 @@ const FULL = page([
     attention: 'blocked',
     blocked_on: 'permission',
     attention_since: ago(12 * 60),
-    group: 'needs_you',
+    group: 'asks_you',
   }),
   row('a2', {
     project: 'kiwi',
     attention: 'your_turn',
     attention_since: ago(3 * 3600),
-    group: 'needs_you',
+    group: 'finished_unseen',
     held: [
       {
         task_id: '00000000-0000-4000-8000-00000000f001',
@@ -140,16 +141,17 @@ afterEach(() => {
 })
 
 describe('SessionsRoute', () => {
-  it('puts who waits for the person first, each state in words', async () => {
+  it('puts what asks the person first, then what finished, each state in words', async () => {
     await mount(<SessionsRoute />)
-    expect(text('h2')).toEqual(['Waiting for you · 2', 'Working · 2'])
-    const needsYou = host.querySelector('section[aria-labelledby="sessions-needs-you"]')!
-    expect([...needsYou.querySelectorAll('.sessionrow__name')].map((e) => e.textContent)).toEqual([
+    expect(text('h2')).toEqual(['Asks you something · 1', 'Finished, not seen · 1', 'Working · 2'])
+    const asks = host.querySelector('section[aria-labelledby="sessions-asks-you"]')!
+    expect([...asks.querySelectorAll('.sessionrow__name')].map((e) => e.textContent)).toEqual([
       'symbolum',
-      'kiwi',
     ])
-    expect(needsYou.textContent).toContain('Waiting for a permission · 12 min')
-    expect(needsYou.textContent).toContain('Finished, waiting for your next instruction · 3 h')
+    expect(asks.textContent).toContain('Waiting for a permission · 12 min')
+    const finished = host.querySelector('section[aria-labelledby="sessions-finished"]')!
+    expect(finished.textContent).toContain('kiwi')
+    expect(finished.textContent).toContain('Finished, waiting for your next instruction · 3 h')
     expect(host.textContent).toContain('Working · 40 min')
     expect(host.textContent).toContain('Not reporting (another client)')
   })
@@ -203,8 +205,8 @@ describe('SessionsRoute', () => {
   it('says when a successor of a reset waits for a prompt, and only then', async () => {
     answer = ok(
       page([
-        row('w1', { project: 'cleared', attention: 'your_turn', group: 'needs_you', successor_waiting: true }),
-        row('w2', { project: 'plain', attention: 'your_turn', group: 'needs_you' }),
+        row('w1', { project: 'cleared', attention: 'your_turn', group: 'asks_you', successor_waiting: true }),
+        row('w2', { project: 'plain', attention: 'your_turn', group: 'finished_unseen' }),
       ]),
     )
     await mount(<SessionsRoute />)
@@ -233,22 +235,7 @@ describe('SessionsRoute', () => {
     answer = fail
     await mount(<SessionsRoute />)
     expect(host.querySelector('[role="status"]')?.textContent).toMatch(/Could not read/)
-    expect(host.textContent).not.toContain('Nobody is waiting for you')
-  })
-})
-
-describe('SessionsAttention', () => {
-  it('shows the count, named for assistive technology, and marks a blocked one', async () => {
-    await mount(<SessionsAttention />)
-    const badge = host.querySelector('a[href="/sessions"]')!
-    expect(badge.getAttribute('aria-label')).toBe('2 sessions are waiting for you')
-    expect(badge.className).toContain('sessionsbadge--blocked')
-  })
-
-  it('is absent while nobody waits', async () => {
-    answer = ok(page([row('b1', { project: 'humus' })]))
-    await mount(<SessionsAttention />)
-    expect(host.querySelector('a')).toBeNull()
+    expect(host.textContent).not.toContain('No session asks you anything')
   })
 })
 
@@ -256,7 +243,7 @@ describe('SessionsSummary', () => {
   it('is one line on the board, linking to the page', async () => {
     await mount(<SessionsSummary />)
     const link = host.querySelector('a[href="/sessions"]')!
-    expect(link.textContent).toBe('5 sessions · 2 waiting for you →')
+    expect(link.textContent).toBe('5 sessions · 1 waiting for you →')
   })
 })
 
@@ -275,7 +262,7 @@ describe('writing to a session', () => {
     mine = []
     refuse = false
     const sessions = page([
-      row('c1', { project: 'steer', attention: 'your_turn', group: 'needs_you', can_send: true }),
+      row('c1', { project: 'steer', attention: 'your_turn', group: 'finished_unseen', can_send: true }),
       row('c2', { project: 'other', can_send: false }),
     ])
     fetchMock.mockImplementation((input: unknown, init?: unknown) => {

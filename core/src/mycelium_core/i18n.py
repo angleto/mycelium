@@ -472,6 +472,35 @@ class MessageCode(enum.StrEnum):
     SESSION_WAITING_YOUR_TURN = "notify.session.your_turn"
     SESSION_WAITING_PERMISSION = "notify.session.permission"
     SESSION_WAITING_QUESTION = "notify.session.question"
+    # Oggi (attention.today, task dae41bb8): group titles and row words,
+    # rendered in the person's language by the operation itself.
+    TODAY_GROUP_ASKS_YOU = "today.group.asks_you"
+    TODAY_GROUP_ADDRESSED_TO_YOU = "today.group.addressed_to_you"
+    TODAY_GROUP_FINISHED_UNSEEN = "today.group.finished_unseen"
+    TODAY_GROUP_AGENDA = "today.group.agenda"
+    TODAY_KIND_SESSION_PERMISSION = "today.kind.session_permission"
+    TODAY_KIND_SESSION_QUESTION = "today.kind.session_question"
+    TODAY_KIND_SESSION_SUCCESSOR = "today.kind.session_successor"
+    TODAY_KIND_SESSION_ASKS = "today.kind.session_asks"
+    TODAY_KIND_SESSION_FINISHED = "today.kind.session_finished"
+    TODAY_KIND_SESSIONS_IDLE_ONE = "today.kind.sessions_idle_one"
+    TODAY_KIND_SESSIONS_IDLE_MANY = "today.kind.sessions_idle_many"
+    TODAY_KIND_ESCALATION = "today.kind.escalation"
+    TODAY_KIND_PERSON_ROUND = "today.kind.person_round"
+    TODAY_KIND_CONFIRMATION = "today.kind.confirmation"
+    TODAY_KIND_VERIFY = "today.kind.verify"
+    TODAY_KIND_COMMENT = "today.kind.comment"
+    TODAY_KIND_SUGGESTION = "today.kind.suggestion"
+    TODAY_KIND_HANDOFF = "today.kind.handoff"
+    TODAY_KIND_OFFER = "today.kind.offer"
+    TODAY_KIND_ASSIGNED_TASK = "today.kind.assigned_task"
+    TODAY_KIND_PROPOSAL = "today.kind.proposal"
+    TODAY_KIND_WORK_CLOSED = "today.kind.work_closed"
+    TODAY_KIND_APPOINTMENT = "today.kind.appointment"
+    TODAY_KIND_DEADLINE = "today.kind.deadline"
+    TODAY_MORE = "today.more"
+    TODAY_TIMER = "today.timer"
+    TODAY_EMPTY = "today.empty"
 
 
 # locale -> code -> template. Templates use str.format named params.
@@ -1573,6 +1602,33 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.SESSION_WAITING_QUESTION: (
             "It asks you a question and cannot go on without you. {url}"
         ),
+        MessageCode.TODAY_GROUP_ASKS_YOU: "Asks you something",
+        MessageCode.TODAY_GROUP_ADDRESSED_TO_YOU: "Addressed to you",
+        MessageCode.TODAY_GROUP_FINISHED_UNSEEN: "Finished, not seen",
+        MessageCode.TODAY_GROUP_AGENDA: "Today on the agenda",
+        MessageCode.TODAY_KIND_SESSION_PERMISSION: "waits for a permission",
+        MessageCode.TODAY_KIND_SESSION_QUESTION: "waits for an answer",
+        MessageCode.TODAY_KIND_SESSION_SUCCESSOR: "waits for its first prompt",
+        MessageCode.TODAY_KIND_SESSION_ASKS: "asks you",
+        MessageCode.TODAY_KIND_SESSION_FINISHED: "finished",
+        MessageCode.TODAY_KIND_SESSIONS_IDLE_ONE: "{count} session open, no request",
+        MessageCode.TODAY_KIND_SESSIONS_IDLE_MANY: "{count} sessions open, no request",
+        MessageCode.TODAY_KIND_ESCALATION: "your decision",
+        MessageCode.TODAY_KIND_PERSON_ROUND: "only you close it",
+        MessageCode.TODAY_KIND_CONFIRMATION: "to confirm",
+        MessageCode.TODAY_KIND_VERIFY: "to verify",
+        MessageCode.TODAY_KIND_COMMENT: "comment for you",
+        MessageCode.TODAY_KIND_SUGGESTION: "suggestion for you",
+        MessageCode.TODAY_KIND_HANDOFF: "handed over to you",
+        MessageCode.TODAY_KIND_OFFER: "offered to you",
+        MessageCode.TODAY_KIND_ASSIGNED_TASK: "assigned to you",
+        MessageCode.TODAY_KIND_PROPOSAL: "garden proposal",
+        MessageCode.TODAY_KIND_WORK_CLOSED: "work closed, decide the note",
+        MessageCode.TODAY_KIND_APPOINTMENT: "appointment",
+        MessageCode.TODAY_KIND_DEADLINE: "due today",
+        MessageCode.TODAY_MORE: "{count} more",
+        MessageCode.TODAY_TIMER: "timer running",
+        MessageCode.TODAY_EMPTY: "Nothing waits for you.",
     },
     # Italian. Only the user-facing strings that the backend actually
     # emits to a recipient are translated here (currently the reminder
@@ -1688,6 +1744,33 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "tutti i workspace dell'account: creane una legata a questo workspace, oppure "
             "approva da un altro workspace"
         ),
+        MessageCode.TODAY_GROUP_ASKS_YOU: "Ti chiede qualcosa",
+        MessageCode.TODAY_GROUP_ADDRESSED_TO_YOU: "Indirizzato a te",
+        MessageCode.TODAY_GROUP_FINISHED_UNSEEN: "Finito, non visto",
+        MessageCode.TODAY_GROUP_AGENDA: "Oggi in agenda",
+        MessageCode.TODAY_KIND_SESSION_PERMISSION: "aspetta un permesso",
+        MessageCode.TODAY_KIND_SESSION_QUESTION: "aspetta una risposta",
+        MessageCode.TODAY_KIND_SESSION_SUCCESSOR: "aspetta il primo prompt",
+        MessageCode.TODAY_KIND_SESSION_ASKS: "ti chiede",
+        MessageCode.TODAY_KIND_SESSION_FINISHED: "ha finito",
+        MessageCode.TODAY_KIND_SESSIONS_IDLE_ONE: "{count} sessione aperta, nessuna richiesta",
+        MessageCode.TODAY_KIND_SESSIONS_IDLE_MANY: "{count} sessioni aperte, nessuna richiesta",
+        MessageCode.TODAY_KIND_ESCALATION: "decisione tua",
+        MessageCode.TODAY_KIND_PERSON_ROUND: "lo chiudi solo tu",
+        MessageCode.TODAY_KIND_CONFIRMATION: "da confermare",
+        MessageCode.TODAY_KIND_VERIFY: "da verificare",
+        MessageCode.TODAY_KIND_COMMENT: "commento per te",
+        MessageCode.TODAY_KIND_SUGGESTION: "suggerimento per te",
+        MessageCode.TODAY_KIND_HANDOFF: "passato a te",
+        MessageCode.TODAY_KIND_OFFER: "offerto a te",
+        MessageCode.TODAY_KIND_ASSIGNED_TASK: "assegnato a te",
+        MessageCode.TODAY_KIND_PROPOSAL: "proposta del giardino",
+        MessageCode.TODAY_KIND_WORK_CLOSED: "lavoro chiuso, decidi la nota",
+        MessageCode.TODAY_KIND_APPOINTMENT: "appuntamento",
+        MessageCode.TODAY_KIND_DEADLINE: "scade oggi",
+        MessageCode.TODAY_MORE: "altri {count}",
+        MessageCode.TODAY_TIMER: "timer in corso",
+        MessageCode.TODAY_EMPTY: "Niente ti aspetta.",
     },
 }
 

@@ -9,6 +9,7 @@ import { VerifyEmailRoute } from './routes/VerifyEmailRoute'
 import { ForgotPasswordRoute } from './routes/ForgotPasswordRoute'
 import { ResetPasswordRoute } from './routes/ResetPasswordRoute'
 import { TasksRoute } from './routes/TasksRoute'
+import { TodayRoute } from './routes/TodayRoute'
 import { SessionsRoute } from './routes/SessionsRoute'
 import { AdminUsersRoute } from './routes/AdminUsersRoute'
 import { AuthLayout } from './components/AuthLayout'
@@ -59,7 +60,9 @@ function App() {
         </Route>
         <Route element={<RequireAuth />}>
           <Route element={<AppShell />}>
-            <Route path="/" element={<Navigate to="/notes" replace />} />
+            {/* The home is Oggi: what waits for the person (task dae41bb8). */}
+            <Route path="/" element={<Navigate to="/today" replace />} />
+            <Route path="/today" element={<TodayRoute />} />
             <Route path="/tasks" element={<TasksRoute />} />
             <Route
               path="/tasks/:id"
@@ -148,7 +151,7 @@ function App() {
             <Route path="/oauth/consent" element={<OAuthConsentRoute />} />
           </Route>
         </Route>
-        <Route path="*" element={<Navigate to="/notes" replace />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
       </FocusProvider>
     </BrowserRouter>

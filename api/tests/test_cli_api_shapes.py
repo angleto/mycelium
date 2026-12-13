@@ -48,6 +48,7 @@ PINNED: dict[str, str] = {
     "/time/entries": "array",
     "/time/report": "array",
     "/time/running": "array",
+    "/today": "object",
     "/workflows": "array",
     "/workspaces": "array",
 }

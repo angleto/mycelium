@@ -59,7 +59,7 @@ handles (see the generated `tasks` section below). An agent never needs to
 over-fetch the org table and filter in its head.
 
 <!-- BEGIN GENERATED: mcp tool inventory (scripts/gen_mcp_coverage.py) -->
-**352 tools across 22 domains.** This inventory is generated from the live registry by `scripts/gen_mcp_coverage.py` — do not edit by hand; run `make mcp-coverage` to refresh. The one-line summary is each tool's first docstring line, so it cannot drift from the code.
+**353 tools across 23 domains.** This inventory is generated from the live registry by `scripts/gen_mcp_coverage.py` — do not edit by hand; run `make mcp-coverage` to refresh. The one-line summary is each tool's first docstring line, so it cannot drift from the code.
 
 ### search (3)
 
@@ -230,6 +230,12 @@ over-fetch the org table and filter in its head.
 | `worker_close` | End a working session and GIVE BACK every task it still holds. |
 | `worker_open` | Open a working session and get the id that identifies YOU. |
 | `workers_list` | The working sessions that are open. ``mine_only`` narrows to the |
+
+### attention (1)
+
+| Tool | Summary |
+|---|---|
+| `today` | What waits for the person this credential acts for, in the order they |
 
 ### notifications (4)
 

@@ -9025,3 +9025,100 @@ button.btn--danger:hover {
   padding-left: var(--sp-8);
   color: var(--text);
 }
+
+/* Oggi (task dae41bb8): the home. Groups in the order the person acts,
+   rows drawn like the sessions page's, so a session row placed here by
+   the shared SessionItem reads the same as every other row. */
+.todaypage {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-16);
+}
+.todaypage__head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+}
+.todaypage__timer {
+  margin: 0;
+  color: var(--muted);
+}
+.todaygroup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-8);
+}
+.todaygroup__title {
+  margin: 0;
+  font-family: var(--sans);
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.todaygroup--asks_you .todaygroup__title {
+  color: var(--text);
+}
+.todaygroup__more {
+  margin: 0;
+  font-style: italic;
+}
+.todaylist {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-8);
+}
+.todayrow {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-6);
+  padding: var(--sp-12) var(--sp-16);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--muted);
+  border-radius: var(--radius-8);
+}
+.todaygroup--asks_you .todayrow {
+  border-left-color: var(--info);
+}
+.todayrow--blocked {
+  border-left-color: var(--err);
+  background: color-mix(in srgb, var(--err) 5%, var(--surface));
+}
+.todayrow__line {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-8);
+  flex-wrap: wrap;
+}
+.todayrow__label {
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.todayrow__title {
+  font-weight: 600;
+}
+.todayrow__since {
+  margin-left: auto;
+  font-size: 0.8rem;
+}
+.todayrow__detail {
+  margin: 0;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.todayrow__actions,
+.todayrow__decide {
+  display: flex;
+  gap: var(--sp-8);
+  flex-wrap: wrap;
+  align-items: center;
+}
+.todayrow__decide input {
+  flex: 1 1 16rem;
+  min-width: 0;
+}

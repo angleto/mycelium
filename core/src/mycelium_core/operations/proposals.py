@@ -107,7 +107,7 @@ def _after(op_id: str, cursor: str | None) -> tuple[datetime.datetime, uuid.UUID
         raise paging.invalid(op_id, "cursor: not one this list issued") from exc
 
 
-def _out(p: Any) -> ProposalOut:
+def proposal_out(p: Any) -> ProposalOut:
     return ProposalOut(
         kind=p.kind,
         id=p.id,
@@ -152,7 +152,7 @@ async def proposals_list(ctx: OpCtx, p: ProposalListIn) -> ProposalPage:
         after=_after("garden.proposals.list", p.cursor),
     )
     return ProposalPage(
-        items=[_out(x) for x in items],
+        items=[proposal_out(x) for x in items],
         next_cursor=paging.encode_cursor([nxt[0], nxt[1]]) if nxt else None,
     )
 

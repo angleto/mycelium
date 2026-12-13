@@ -56,7 +56,8 @@ app = typer.Typer(
 _KEYS = "123456789abcdefghijklmnopqrstuvwxyz"
 
 _GROUP_TITLES = {
-    "needs_you": "NEEDS YOU",
+    "asks_you": "ASKS YOU",
+    "finished_unseen": "FINISHED, NOT SEEN",
     "working": "WORKING",
     "seen": "SEEN",
     "quiet": "GONE QUIET",
@@ -230,7 +231,13 @@ def _local_view(
                 "blocked_on": blocked_on,
                 "attention_since": None,
                 "heard_at": dt.datetime.now(dt.UTC).isoformat(),
-                "group": "working" if attention == "working" else "needs_you",
+                # Without the server there is no last answer to read a
+                # question from: a blocked session asks, a finished one is
+                # only finished.
+                "group": {
+                    "blocked": "asks_you",
+                    "your_turn": "finished_unseen",
+                }.get(attention, "working"),
                 "held": [],
             }
         )
@@ -293,7 +300,8 @@ def render(view: View, *, keys: bool) -> RichGroup:
         if not rows:
             continue
         style = {
-            "needs_you": "bold yellow",
+            "asks_you": "bold yellow",
+            "finished_unseen": "bold green",
             "working": "bold",
             "seen": "bold dim",
             "quiet": "bold dim",

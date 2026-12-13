@@ -588,6 +588,9 @@ _DOMAIN_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     # read is registry-bound and declares its domain; the worker tools are
     # hand-written and land here by name instead of in misc.
     ("sessions", ("worker",)),
+    # Oggi (task dae41bb8): registry-bound, domain from its declaration; the
+    # rule only names the bucket.
+    ("attention", ()),
     # Notifications (docs/adr/0082): notify_self is registry-bound and declares
     # its domain; the hand-written preference, dispatch and reminder tools land
     # here by name. Before orchestration, whose "dispatch" would take

@@ -280,6 +280,9 @@ _ACCOUNTED: dict[str, str] = {
     # Tracked as task 0fa73a5c with the hand-written task tools (get_task's
     # full_description, task_pull's brief), which this registry walk cannot see.
     "tasks.work_digest": "open: task 0fa73a5c",
+    # A comment's body is a capped preview; a confirmation's summary and
+    # description are listed to persons only, so never on this surface.
+    "attention.today": "short: COMMENT_PREVIEW; confirmations only to persons",
 }
 
 

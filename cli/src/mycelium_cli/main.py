@@ -106,7 +106,9 @@ app.add_typer(worker_cmd.app, name="worker")
 app.add_typer(session_cmd.app, name="session")
 
 # Top-level single commands
-app.command(name="today", help="Today's running timer + tasks (+ --date / --tz).")(today_cmd.today)
+app.command(name="today", help="What waits for you, in the order you act on it (the web's Oggi).")(
+    today_cmd.today
+)
 app.command(name="week", help="Next 7 days of scheduled work.")(today_cmd.week)
 app.command(name="search", help="Hybrid (keyword + semantic) search.")(search_cmd.search)
 app.command(

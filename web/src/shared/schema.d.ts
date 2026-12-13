@@ -7966,6 +7966,35 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/today": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Today
+         * @description What waits for the person this credential acts for, in the order they
+         *     act on it, in four groups: asks_you (sessions blocked or ending with a
+         *     question, escalations on their tasks, confirmations, tasks only they
+         *     close), addressed_to_you (comments assigned to them, handoffs and offers,
+         *     tasks assigned lately, garden proposals), finished_unseen (sessions that
+         *     finished without asking, open sessions with no turn as one row, notes
+         *     whose work is all closed), agenda (today's appointments and deadlines in
+         *     their timezone). Inside a group: blocked first, then the oldest. Each row
+         *     says what it is in the person's language and what can be done from it.
+         *     asks_you is the count the web's badge shows. Also the running timer.
+         */
+        get: operations["today_today_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/confirmations": {
         parameters: {
             query?: never;
@@ -11016,6 +11045,12 @@ export interface components {
          * @enum {string}
          */
         Attention: "working" | "blocked" | "your_turn";
+        /**
+         * AttentionGroup
+         * @description The four groups, declared in the order they are read.
+         * @enum {string}
+         */
+        AttentionGroup: "asks_you" | "addressed_to_you" | "finished_unseen" | "agenda";
         /** AutonomousBudgetOut */
         AutonomousBudgetOut: {
             /** Enabled */
@@ -12721,6 +12756,24 @@ export interface components {
             /** Resolution */
             resolution: string | null;
         };
+        /**
+         * EscalationReason
+         * @description Why the task came back to a person.
+         *
+         *     ``rounds``: the work was sent back from the checking station as many
+         *     times as the workflow allows (``workflow_defs.escalate_after_failures``)
+         *     since the task last came back.
+         *     ``budget``: what the task's possessions cost reached its budget.
+         *     ``spec``: a checker found the acceptance ambiguous or contradictory
+         *     (a send-back with cause ``spec``).
+         *     ``scope``: an agent would cut, split or drop the task, which is a
+         *     person's decision (``tasks.escalate``).
+         *
+         *     A round only a person may close is not a reason: it is read from the
+         *     moves when asked (``escalations.waiting_for_a_person``).
+         * @enum {string}
+         */
+        EscalationReason: "rounds" | "budget" | "spec" | "scope";
         /** EscalationStateOut */
         EscalationStateOut: {
             /**
@@ -19350,8 +19403,16 @@ export interface components {
         SessionCloseReason: "ended" | "gone" | "idle";
         /** SessionCounts */
         SessionCounts: {
-            /** Needs You */
-            needs_you: number;
+            /**
+             * Asks You
+             * @description Sessions in the first group of the attention order: blocked, or whose turn ended with a question. What the web's badge counts, with the other rows of that group (attention.today).
+             */
+            asks_you: number;
+            /**
+             * Finished Unseen
+             * @description Sessions whose turn ended without a question, not read yet.
+             */
+            finished_unseen: number;
             /** Working */
             working: number;
             /** Seen */
@@ -19805,10 +19866,10 @@ export interface components {
             heard_at: string;
             /**
              * Group
-             * @description needs_you (blocked, or finished and not yet seen by the caller), working, seen (finished, and the caller marked its last turn seen), quiet (said it was working and has not been heard from for quiet_after_seconds).
+             * @description The attention order's groups for a session waiting for the person: asks_you (blocked, a successor no prompt reached, or a turn that ended with a question) and finished_unseen (a turn that ended without one, not yet seen by the caller); then working, seen (finished, and the caller marked its last turn seen), quiet (said it was working and has not been heard from for quiet_after_seconds).
              * @enum {string}
              */
-            group: "needs_you" | "working" | "seen" | "quiet";
+            group: "asks_you" | "finished_unseen" | "working" | "seen" | "quiet";
             /** Held */
             held: components["schemas"]["HeldTaskOut"][];
             /** @description The last exchange: only the last, overwritten at every turn and deleted when the session closes. */
@@ -21064,6 +21125,188 @@ export interface components {
             memo?: string | null;
             /** Worker Id */
             worker_id?: string | null;
+        };
+        /**
+         * TodayComment
+         * @description An annotation assigned to the person, and the document it sits on: a
+         *     task description (``task_id``) or a note part (``note_id``).
+         */
+        TodayComment: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "comment" | "suggestion";
+            /**
+             * Body
+             * @description The comment, cut to a preview; the whole is in the document.
+             */
+            body: string;
+            /** Anchor Quote */
+            anchor_quote?: string | null;
+            /** Original Text */
+            original_text?: string | null;
+            /** Proposed Text */
+            proposed_text?: string | null;
+            /** Version */
+            version: number;
+            /**
+             * Doc Kind
+             * @enum {string}
+             */
+            doc_kind: "task_description" | "note_part";
+            /** Doc Title */
+            doc_title?: string | null;
+        };
+        /** TodayEscalation */
+        TodayEscalation: {
+            reason: components["schemas"]["EscalationReason"];
+            /** Proposal */
+            proposal?: string | null;
+        };
+        /** TodayGroup */
+        TodayGroup: {
+            key: components["schemas"]["AttentionGroup"];
+            /** Title */
+            title: string;
+            /** Items */
+            items: components["schemas"]["TodayItem"][];
+            /**
+             * More
+             * @default []
+             */
+            more?: components["schemas"]["TodayMore"][];
+        };
+        /** TodayItem */
+        TodayItem: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "session" | "sessions_idle" | "escalation" | "person_round" | "confirmation" | "verify" | "comment" | "handoff" | "offer" | "assigned_task" | "proposal" | "work_closed" | "appointment" | "deadline";
+            group: components["schemas"]["AttentionGroup"];
+            /**
+             * Label
+             * @description What the row is, in the person's language.
+             */
+            label: string;
+            /** Title */
+            title: string;
+            /**
+             * Detail
+             * @description The line under the title: the ask, the reason, the quote.
+             */
+            detail?: string | null;
+            /**
+             * Since
+             * @description Since when it waits (the agenda: when it starts or falls due). The order inside a group: blocked first, then the oldest.
+             */
+            since?: string | null;
+            /**
+             * Blocked
+             * @description It cannot go on until the person acts.
+             * @default false
+             */
+            blocked?: boolean;
+            /** Actions */
+            actions: ("open" | "reply" | "mark_seen" | "decide" | "confirm" | "decline" | "resolve" | "claim" | "accept" | "archive")[];
+            /**
+             * Count
+             * @description sessions_idle: how many sessions.
+             */
+            count?: number | null;
+            /**
+             * Version
+             * @description work_closed: the note's version, which its archive checks.
+             */
+            version?: number | null;
+            /** Task Id */
+            task_id?: string | null;
+            /** Note Id */
+            note_id?: string | null;
+            /** Session Id */
+            session_id?: string | null;
+            /** Annotation Id */
+            annotation_id?: string | null;
+            session?: components["schemas"]["SessionRowOut"] | null;
+            confirmation?: components["schemas"]["ConfirmationOut"] | null;
+            proposal?: components["schemas"]["ProposalOut"] | null;
+            comment?: components["schemas"]["TodayComment"] | null;
+            escalation?: components["schemas"]["TodayEscalation"] | null;
+        };
+        /** TodayMore */
+        TodayMore: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "session" | "sessions_idle" | "escalation" | "person_round" | "confirmation" | "verify" | "comment" | "handoff" | "offer" | "assigned_task" | "proposal" | "work_closed" | "appointment" | "deadline";
+            /** Count */
+            count: number;
+            /**
+             * Capped
+             * @description The count stopped at the read cap: at least this many.
+             */
+            capped: boolean;
+            /** Label */
+            label: string;
+        };
+        /** TodayOut */
+        TodayOut: {
+            /**
+             * Groups
+             * @description The four groups of the attention order, always all four and in order: asks_you, addressed_to_you, finished_unseen, agenda. An empty one has no items.
+             */
+            groups: components["schemas"]["TodayGroup"][];
+            /**
+             * Asks You
+             * @description How many rows the first group holds, those beyond the shown ones included: what the web's badge counts.
+             */
+            asks_you: number;
+            /**
+             * Blocked
+             * @description Something in the first group cannot go on at all.
+             */
+            blocked: boolean;
+            timer?: components["schemas"]["TodayTimer"] | null;
+            /**
+             * Language
+             * @description The language the words are in (users.language).
+             */
+            language: string;
+            /**
+             * Empty
+             * @description What to say when every group is empty.
+             */
+            empty: string;
+            /**
+             * Now
+             * Format: date-time
+             * @description The server's clock, to measure every 'since' against.
+             */
+            now: string;
+        };
+        /** TodayTimer */
+        TodayTimer: {
+            /**
+             * Entry Id
+             * Format: uuid
+             */
+            entry_id: string;
+            /**
+             * Task Id
+             * Format: uuid
+             */
+            task_id: string;
+            /** Task Title */
+            task_title?: string | null;
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at: string;
+            /** Label */
+            label: string;
         };
         /**
          * TokenOut
@@ -38638,6 +38881,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SessionResetRedeemOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    today_today_get: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TodayOut"];
                 };
             };
             /** @description Validation Error */

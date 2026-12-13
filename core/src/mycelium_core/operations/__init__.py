@@ -75,6 +75,7 @@ Surface = Literal["rest", "mcp"]
 DOMAINS: frozenset[str] = frozenset(
     {
         "annotations",
+        "attention",
         "billing",
         "confirmations",
         "connections",
@@ -107,6 +108,7 @@ OPERATION_MODULES: tuple[str, ...] = (
     "mycelium_core.operations.suggestions",
     "mycelium_core.operations.tasks",
     "mycelium_core.operations.time_entries",
+    "mycelium_core.operations.today",
     "mycelium_core.operations.verification",
     "mycelium_core.operations.workflows",
 )

@@ -465,7 +465,7 @@ async def test_a_silenced_session_tells_nothing_until_the_silence_is_lifted(
             if x["session_id"] == sid
         )
         # Silenced, and still listed where it belongs.
-        assert (row["muted"], row["group"]) == (True, "needs_you")
+        assert (row["muted"], row["group"]) == (True, "asks_you")
     await _pass_at(monkeypatch, p, dt.timedelta(minutes=10))
     assert await _session_alerts(p) == []
 

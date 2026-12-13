@@ -60,7 +60,7 @@ class ConfirmationOut(BaseModel):
     status: Status
 
 
-async def _out(ctx: OpCtx, row: PersonConfirmation) -> ConfirmationOut:
+async def confirmation_out(ctx: OpCtx, row: PersonConfirmation) -> ConfirmationOut:
     op = get(row.operation)
     return ConfirmationOut(
         id=row.id,
@@ -106,7 +106,7 @@ async def pending(ctx: OpCtx, p: PendingIn) -> PendingOut:
     """The acts proposed to you that wait for your confirmation, each with
     what it does, on what, and who proposed it."""
     rows = await svc.pending(ctx.session, org_id=ctx.org_id, person_id=ctx.actor_id, limit=p.limit)
-    return PendingOut(confirmations=[await _out(ctx, r) for r in rows])
+    return PendingOut(confirmations=[await confirmation_out(ctx, r) for r in rows])
 
 
 @operation(
@@ -125,7 +125,7 @@ async def show(ctx: OpCtx, p: ConfirmationIn) -> ConfirmationOut:
     row = await svc.get(
         ctx.session, org_id=ctx.org_id, person_id=ctx.actor_id, confirmation_id=p.confirmation_id
     )
-    return await _out(ctx, row)
+    return await confirmation_out(ctx, row)
 
 
 class ConfirmIn(BaseModel):
