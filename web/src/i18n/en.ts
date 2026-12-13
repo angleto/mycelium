@@ -59,6 +59,7 @@ export const en = {
     tasks: 'Tasks {{name}} touched in its last turn, and those it holds',
     touched: {
       held: 'held',
+      stale: 'nothing written on it for {{d}}',
       escalated: '{{state}}, waiting for a decision',
       more_one: 'and 1 more',
       more_other: 'and {{count}} more',

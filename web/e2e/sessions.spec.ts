@@ -33,6 +33,9 @@ interface Host {
   carryOutClose: () => Promise<boolean>
   /** What a relay does (docs/adr/0079): take the next message, say it arrived. */
   deliver: () => Promise<string | null>
+  /** What the agent inside the session does: open its worker with the
+   *  session's key, then take a task it creates under that title. */
+  hold: (title: string) => Promise<void>
   close: () => Promise<void>
 }
 
@@ -61,8 +64,25 @@ async function hostSession(project: string, acceptsMessages = false): Promise<Ho
     },
   })
   expect(opened.ok(), await opened.text()).toBeTruthy()
-  const id = ((await opened.json()) as { session: { id: string } }).session.id
+  const openedBody = (await opened.json()) as { session: { id: string }; join_key: string }
+  const id = openedBody.session.id
   return {
+    hold: async (title) => {
+      const worker = await ctx.post('/tasks/workers', {
+        headers: hooks,
+        data: { label: `e2e-${project}`, join_key: openedBody.join_key },
+      })
+      expect(worker.ok(), await worker.text()).toBeTruthy()
+      const workerId = ((await worker.json()) as { id: string }).id
+      const task = await ctx.post('/tasks', { headers, data: { title } })
+      expect(task.ok(), await task.text()).toBeTruthy()
+      const taskId = ((await task.json()) as { id: string }).id
+      const lease = await ctx.post(`/tasks/${taskId}/leases`, {
+        headers: hooks,
+        data: { worker_id: workerId },
+      })
+      expect(lease.ok(), await lease.text()).toBeTruthy()
+    },
     report: async (attention, blockedOn) => {
       const r = await ctx.post('/sessions/report', {
         headers: hooks,
@@ -264,6 +284,34 @@ test('the row shows what the last turn asked and answered, and a close from the 
     await expect(page.getByRole('listitem').filter({ hasText: project })).toHaveCount(0, {
       timeout: 30_000,
     })
+  } finally {
+    await host.close()
+  }
+})
+
+// A held task is on the row, without the stale mark while its holder is
+// within the limit. The stale side (thirty minutes without a write of the
+// holder) is not reached here: the e2e stack has no clock to move, and the
+// mark itself is pinned against Postgres (core/tests/test_agent_sessions.py)
+// and in the row's component test.
+test('the row lists a task its session holds, not marked stale while it is fresh', async ({
+  page,
+}) => {
+  const project = `e2e-hold-${Date.now()}`
+  const title = `Held by ${project}`
+  const host = await hostSession(project)
+  try {
+    await host.report('working')
+    await host.hold(title)
+    await login(page)
+    await page.goto('/sessions')
+
+    const row = page.getByRole('listitem').filter({ hasText: project }).first()
+    const tasks = row.getByRole('list', { name: /(touched in its last turn|toccati da)/ })
+    const item = tasks.getByRole('listitem').filter({ hasText: title })
+    await expect(item).toBeVisible({ timeout: 20_000 })
+    await expect(item).toContainText(/(held|in mano)/)
+    await expect(item).not.toContainText(/(nothing written|niente scritto)/)
   } finally {
     await host.close()
   }

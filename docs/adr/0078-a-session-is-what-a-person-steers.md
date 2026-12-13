@@ -14,7 +14,9 @@ entity above the worker, published by the agent host's hooks, joined to the
 agent's worker by a secret only that session was given), the CLI and web
 surfaces, the phases, the alternatives rejected, and what the design does not
 cover. Its amendment of 2026-12-08 lets the person who opened a session close
-it, and makes the row list the tasks the session touched in its last turn.
+it, and makes the row list the tasks the session touched in its last turn. Its
+amendment of 2026-12-13 marks a held task its holder has not written on for
+thirty minutes.
 
 ## Context
 
@@ -169,7 +171,8 @@ call arrives, and a session opened in between is alive and unlisted. The
 margin is on the server's clock, so a host whose clock is off cannot close
 what it should not.
 
-The server derives nothing else. A `working` session not heard from in 15
+The server derives one more thing about a session, and one about each task
+it holds (amendment of 2026-12-13). A `working` session not heard from in 15
 minutes is shown as gone quiet; a waiting one never is, because its silence
 is the expected kind. The idle sweep closes a session silent for three days
 with no open worker, for the machine that never comes back to reconcile.
@@ -364,3 +367,46 @@ nothing, which was true and useless (measured by Angelo on 2026-12-08).
 - A task touched only by an edit of its text or a comment is not listed
   until the attribution of writes to workers is read here.
 - A worker that joined no session touches nothing on any row.
+
+## Amendment (2026-12-13, task 1d684424): a hold with no write of its holder is shown as stale
+
+A session that reports is not a session that works on what it holds. Gone
+quiet (§3) reads the session's own signals, so a session that keeps
+reporting `working`, or keeps renewing its lease, and writes nothing on the
+task it holds looked busy on the row while it kept that task from every
+other session. Nothing read the writes on the task itself.
+
+**Decision.**
+
+- **A held task is stale when its possession is live and its holder has
+  written nothing on it for more than thirty minutes.** A write is a
+  revision or an activity entry attributed to the holding worker on that
+  task (ADR-0115), a comment included; a write by another worker on the
+  same credential does not count, and neither does renewing the lease. The
+  idle time runs from the holder's last write on the task, or from the
+  taking of the lease when it wrote nothing since.
+- **Derived on read, with no column** (`held_tasks` in
+  `services/agent_sessions.py`, `STALE_HOLD_AFTER`), and returned with each
+  held task (`idle_since`, `stale`) and as the page's
+  `stale_hold_after_seconds`, so every surface reads one rule.
+- **The row says it next to the task**, wherever the task is listed (held
+  or touched this turn): "nothing written on it for 42 min".
+- **Thirty minutes**, the value proposed and accepted on the task: twice
+  the gone-quiet limit, because a write on a task records a step after it
+  ends (a test run, a build), so the margin covers a whole step and not one
+  tool call.
+
+**Consequences.**
+
+- A session that holds a task and does nothing on it is visible as such,
+  whatever it reports.
+- The home page reads the same field rather than a second implementation
+  (task dae41bb8).
+
+**Limits.**
+
+- A holder that works on a task while writing only elsewhere (a note, a
+  commit, memory) reads as stale on that task.
+- The mark is information on the row, not an action: nothing releases or
+  preempts a stale hold.
+

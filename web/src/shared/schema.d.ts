@@ -14537,6 +14537,17 @@ export interface components {
              * Format: date-time
              */
             expires_at: string;
+            /**
+             * Idle Since
+             * Format: date-time
+             * @description Since when the holder has written nothing on the task: its last write there, or the taking of the possession when it wrote nothing since.
+             */
+            idle_since: string;
+            /**
+             * Stale
+             * @description A live possession with no write of its holder on the task for more than stale_hold_after_seconds: the session may be reporting and still not working on it.
+             */
+            stale: boolean;
         };
         /** HolidayIn */
         HolidayIn: {
@@ -19951,6 +19962,8 @@ export interface components {
             counts: components["schemas"]["SessionCounts"];
             /** Quiet After Seconds */
             quiet_after_seconds: number;
+            /** Stale Hold After Seconds */
+            stale_hold_after_seconds: number;
             /**
              * Now
              * Format: date-time

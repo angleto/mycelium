@@ -58,6 +58,7 @@ export const it: Catalog = {
     tasks: 'Task toccati da {{name}} nell’ultimo turno, e quelli che tiene',
     touched: {
       held: 'in mano',
+      stale: 'niente scritto da {{d}}',
       escalated: '{{state}}, aspetta una decisione',
       more_one: 'e un altro',
       more_other: 'e altri {{count}}',

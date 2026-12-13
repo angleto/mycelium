@@ -74,14 +74,29 @@ GROUPS = tuple(_GROUP_TITLES)
 # ---------------------------------------------------------------------------
 
 
-def tasks_words(row: dict[str, Any]) -> str:
+def tasks_words(row: dict[str, Any], now: dt.datetime) -> str:
     """The tasks of a row: what it touched in its last turn, with the state
     each is in now (a task it delivered to verify is no longer held), then
-    what it holds and did not touch."""
+    what it holds and did not touch. A hold the server reads as stale (no
+    write of its holder on the task past the limit, docs/adr/0078,
+    amendment of 2026-12-13) says for how long, wherever the task is."""
+    held = row.get("held") or []
+    stale = {h["task_id"]: h["idle_since"] for h in held if h.get("stale")}
+
+    def mark(task_id: str) -> str:
+        since = stale.get(task_id)
+        if since is None:
+            return ""
+        return f", nothing written {duration((now - _ts(since)).total_seconds())}"
+
     touched = row.get("touched") or []
     seen = {t["task_id"] for t in touched}
-    parts = [f"{t['title']} ({t['state']})" for t in touched]
-    parts += [h["title"] for h in row.get("held") or [] if h["task_id"] not in seen]
+    parts = [f"{t['title']} ({t['state']}{mark(t['task_id'])})" for t in touched]
+    parts += [
+        f"{h['title']} (held{mark(h['task_id'])})" if h["task_id"] in stale else h["title"]
+        for h in held
+        if h["task_id"] not in seen
+    ]
     more = int(row.get("touched_more") or 0)
     if more:
         parts.append(f"+{more}")
@@ -315,7 +330,7 @@ def render(view: View, *, keys: bool) -> RichGroup:
             word_style = {"blocked": "yellow", "your_turn": "green"}.get(attention or "", "")
             if r.get("group") == "quiet":
                 word_style = "dim"
-            held = tasks_words(r)
+            held = tasks_words(r, view.now)
             cells: list[Any] = []
             if keys:
                 cells.append(_KEYS[index] if index < len(_KEYS) else "")

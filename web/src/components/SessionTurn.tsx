@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { api, errMessage, workspaceHeader } from '../api/client'
-import type { SessionRow } from '../lib/sessionView'
+import { waited, type SessionRow } from '../lib/sessionView'
 
 // What a session row says about its last turn (docs/adr/0079, amendment of
 // 2026-12-08): what the person asked, where things stand, and what the
@@ -46,13 +46,25 @@ export function SessionTurn({ row, name }: { row: SessionRow; name: string }) {
 // whether it still holds them or not: a task moved to verify is no longer
 // held, and the row used to say "no task" for a session that had just
 // delivered one. Then what it holds and did not touch this turn.
-export function SessionTasks({ row, name }: { row: SessionRow; name: string }) {
+//
+// A hold the server reads as stale (a live possession with no write of its
+// holder on the task for longer than the page's limit) says so, and since
+// when, wherever the task is listed: a session can report every minute and
+// still do nothing on what it keeps from everyone else.
+export function SessionTasks({ row, name, now }: { row: SessionRow; name: string; now: number }) {
   const { t } = useTranslation()
   const touched = row.touched ?? []
   const touchedIds = new Set(touched.map((x) => x.task_id))
   const held = row.held.filter((h) => !touchedIds.has(h.task_id))
+  const stale = new Map(row.held.filter((h) => h.stale).map((h) => [h.task_id, h.idle_since]))
   if (touched.length === 0 && held.length === 0) {
     return <div className="sessionrow__notask muted">{t('sessions.noTask')}</div>
+  }
+  const staleMark = (taskId: string) => {
+    const since = stale.get(taskId)
+    if (since == null) return null
+    const d = waited((now - new Date(since).getTime()) / 1000, t)
+    return <span className="sessionrow__stale">{t('sessions.touched.stale', { d })}</span>
   }
   return (
     <ul className="sessionrow__tasks" aria-label={t('sessions.tasks', { name })}>
@@ -64,6 +76,7 @@ export function SessionTasks({ row, name }: { row: SessionRow; name: string }) {
           <span className="sessionrow__taskstate">
             {x.escalated ? t('sessions.touched.escalated', { state: x.state }) : x.state}
           </span>
+          {stale.has(x.task_id) && <> {staleMark(x.task_id)}</>}
         </li>
       ))}
       {held.map((h) => (
@@ -72,6 +85,7 @@ export function SessionTasks({ row, name }: { row: SessionRow; name: string }) {
             {h.title}
           </Link>{' '}
           <span className="sessionrow__taskstate">{t('sessions.touched.held')}</span>
+          {stale.has(h.task_id) && <> {staleMark(h.task_id)}</>}
         </li>
       ))}
       {row.touched_more > 0 && (
