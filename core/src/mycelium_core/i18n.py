@@ -353,6 +353,7 @@ class MessageCode(enum.StrEnum):
     SESSION_MESSAGE_NOT_FOUND = "session.message_not_found"
     SESSION_RESET_PROJECT = "session.reset_project"
     SESSION_SUCCESSION_INVALID = "session.succession_invalid"
+    SESSION_RESET_NOT_REDEEMABLE = "session.reset_not_redeemable"
     RECURRENCE_WITH_DEPS = "recurrence.with_dependencies"
     WORKSPACE_NOT_OWNER = "workspace.not_owner"
     WORKSPACE_SOLE = "workspace.sole"
@@ -1319,6 +1320,11 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "This session cannot succeed the one it names: that session was not ended by a "
             "reset of this credential, or another session already succeeds it. Open the "
             "session without succeeds"
+        ),
+        MessageCode.SESSION_RESET_NOT_REDEEMABLE: (
+            "No reset of this session waits to be carried out for this turn with this order: "
+            "none was decided, its order was already redeemed, the session went on, or its "
+            "project is no longer authorized. Type nothing"
         ),
         MessageCode.WORKER_NEEDS_CREDENTIAL: (
             "A worker is bound to the credential that opens it, and this session has none "

@@ -15,6 +15,7 @@ joined, because it joined that row.
 
 from __future__ import annotations
 
+import datetime as dt
 import time
 from collections.abc import Iterable
 from pathlib import Path
@@ -212,22 +213,38 @@ def reconcile(*, force: bool = False, live: Iterable[agent_host.LiveSession] | N
 
 
 def reset_decision(
-    session_id: str, *, prompt_id: str, head_moved: bool, failed: bool
+    session_id: str,
+    *,
+    prompt_id: str,
+    head_moved: bool,
+    failed: bool,
+    turn_started: dt.datetime | None = None,
 ) -> dict[str, Any]:
-    """Ask the server what the end of the turn ``prompt_id`` means for the
-    boundary rule (docs/adr/0119): ``write_handoff``, ``reset`` or
-    ``none``, decided before the turn ends."""
+    """Ask the server what the end of the turn ``prompt_id`` (begun at
+    ``turn_started``) means for the boundary rule (docs/adr/0119):
+    ``write_handoff``, ``reset`` (with the single-use ``order_token`` the
+    launcher redeems) or ``none``, decided before the turn ends."""
+    body: dict[str, Any] = {
+        "session_id": session_id,
+        "prompt_id": prompt_id,
+        "head_moved": head_moved,
+        "failed": failed,
+    }
+    if turn_started is not None:
+        body["turn_started"] = turn_started.isoformat()
     with client(timeout=HOOK_TIMEOUT_S) as c:
-        return dict(
-            get_json(
-                c.post(
-                    "/sessions/reset-decision",
-                    json={
-                        "session_id": session_id,
-                        "prompt_id": prompt_id,
-                        "head_moved": head_moved,
-                        "failed": failed,
-                    },
-                )
+        return dict(get_json(c.post("/sessions/reset-decision", json=body)))
+
+
+def reset_redeem(session_id: str, *, prompt_id: str, token: str) -> tuple[str, float]:
+    """Redeem a decided reset's order, once, right before ``/clear`` is
+    typed: the host's id of the conversation it is for, and when its turn
+    began (wall clock). Raises :class:`CLIError` when the server refuses."""
+    with client(timeout=HOOK_TIMEOUT_S, as_worker=False) as c:
+        got = get_json(
+            c.post(
+                "/sessions/reset-redeem",
+                json={"session_id": session_id, "prompt_id": prompt_id, "token": token},
             )
         )
+    return str(got["host_ref"]), dt.datetime.fromisoformat(str(got["turn_started"])).timestamp()

@@ -22,6 +22,8 @@ reverted.
 
 from __future__ import annotations
 
+import asyncio
+import datetime as dt
 import uuid
 from collections.abc import Iterator
 
@@ -31,7 +33,7 @@ from sqlalchemy import select, update
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.embedder import set_embedder_override
-from mycelium_core.errors import ForbiddenError, UnprocessableError
+from mycelium_core.errors import ForbiddenError, NotFoundError, UnprocessableError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.agent_session import AgentSession, Attention, SessionAgent
 from mycelium_core.models.agent_session_reset import AgentSessionBoundary
@@ -145,6 +147,7 @@ async def _decide(
     prompt: str = PROMPT,
     head_moved: bool = True,
     failed: bool = False,
+    turn_started: dt.datetime | None = None,
 ) -> svc.Decision:
     async with _token(org, user, hooks) as s:
         return await svc.decide(
@@ -155,6 +158,21 @@ async def _decide(
             prompt_id=prompt,
             head_moved=head_moved,
             failed=failed,
+            turn_started=turn_started,
+        )
+
+
+async def _redeem(
+    r: _Ready, token: str | None, *, prompt: str = PROMPT, hooks: str | None = None
+) -> svc.Redeemed:
+    async with _token(r.org, r.user, hooks or r.hooks) as s:
+        return await svc.redeem(
+            s,
+            org_id=r.org,
+            actor_id=r.user,
+            session_id=r.sid,
+            prompt_id=prompt,
+            token=token or "",
         )
 
 
@@ -252,11 +270,11 @@ async def _ready(*, authorize: bool = True, arm: str | None = "B") -> _Ready:
     return r
 
 
-async def _reset(r: _Ready) -> svc.Decision:
+async def _reset(r: _Ready, *, turn_started: dt.datetime | None = None) -> svc.Decision:
     """The boundary, the handoff, and the reset decided at the turn's end."""
     assert (await _decide(r.org, r.user, r.hooks, r.sid)).action == "write_handoff"
     await _write_handoff(r.org, r.user, r.agent, r.worker, r.task)
-    decided = await _decide(r.org, r.user, r.hooks, r.sid)
+    decided = await _decide(r.org, r.user, r.hooks, r.sid, turn_started=turn_started)
     assert decided.action == "reset"
     return decided
 
@@ -756,3 +774,137 @@ async def test_the_successor_of_a_delivered_task_does_not_take_it_back(
     _, _, resume = await _open(org, user, hooks, succeeds=sid)
     assert resume is not None
     assert (resume.task_id, resume.retake) == (task_id, False)
+
+
+# ---------------------------------------------------------------------------
+# The order: redeemed once, by the credential that opened the session
+# ---------------------------------------------------------------------------
+
+
+async def test_a_reset_hands_out_its_order_token_once(_embedder: None) -> None:
+    """The decision carries a single-use token; the same turn asked again
+    answers reset with none, and the server keeps only its hash."""
+    r = await _ready()
+    began = dt.datetime.now(dt.UTC) - dt.timedelta(seconds=30)
+    decided = await _reset(r, turn_started=began)
+    assert decided.order_token
+    again = await _decide(r.org, r.user, r.hooks, r.sid)
+    assert again.action == "reset"
+    assert again.order_token is None
+    async with tenant_session(str(r.org), str(r.user)) as s:
+        row = (
+            await s.execute(
+                select(AgentSessionBoundary).where(AgentSessionBoundary.session_id == r.sid)
+            )
+        ).scalar_one()
+    assert row.order_token_hash is not None
+    assert decided.order_token not in row.order_token_hash
+    assert row.turn_started_at == began
+
+
+async def test_an_order_is_redeemed_once_for_its_turn(_embedder: None) -> None:
+    """The redemption names the conversation and the turn's start as the
+    hook read it, once; the second is refused.
+
+    Mutation: the ``redeemed_at IS NULL`` condition dropped from the
+    update."""
+    r = await _ready()
+    began = dt.datetime.now(dt.UTC) - dt.timedelta(seconds=30)
+    decided = await _reset(r, turn_started=began)
+    done = await _redeem(r, decided.order_token)
+    assert done.turn_started == began
+    async with tenant_session(str(r.org), str(r.user)) as s:
+        host = (
+            await s.execute(select(AgentSession.host_ref).where(AgentSession.id == r.sid))
+        ).scalar_one()
+    assert done.host_ref == host
+    with pytest.raises(UnprocessableError) as e:
+        await _redeem(r, decided.order_token)
+    assert e.value.code is MessageCode.SESSION_RESET_NOT_REDEEMABLE
+
+
+async def test_two_redemptions_at_once_are_one(_embedder: None) -> None:
+    """Two launchers (or one and a replay) redeeming the same order at the
+    same moment: the database lets one through."""
+    r = await _ready()
+    decided = await _reset(r)
+    outcomes = await asyncio.gather(
+        _redeem(r, decided.order_token),
+        _redeem(r, decided.order_token),
+        return_exceptions=True,
+    )
+    assert sum(isinstance(o, svc.Redeemed) for o in outcomes) == 1
+    assert sum(isinstance(o, UnprocessableError) for o in outcomes) == 1
+
+
+@pytest.mark.parametrize("what", ["token", "prompt", "no_reset"])
+async def test_an_order_the_server_did_not_decide_is_not_redeemed(
+    _embedder: None, what: str
+) -> None:
+    """Another token, another turn, or no reset at all: refused, and the
+    real order stays redeemable.
+
+    Mutations: the token not compared; the turn not compared."""
+    r = await _ready()
+    if what == "no_reset":
+        with pytest.raises(UnprocessableError):
+            await _redeem(r, "made-up")
+        return
+    decided = await _reset(r)
+    with pytest.raises(UnprocessableError):
+        if what == "token":
+            await _redeem(r, "made-up")
+        else:
+            await _redeem(r, decided.order_token, prompt=str(uuid.uuid4()))
+    await _redeem(r, decided.order_token)
+
+
+async def test_an_order_is_not_redeemed_once_the_project_is_revoked(_embedder: None) -> None:
+    """Revoking stops a reset decided and not yet carried out.
+
+    Mutation: the authorization not read at the redemption."""
+    r = await _ready()
+    decided = await _reset(r)
+    async with _person(r.org, r.user) as s:
+        await svc.revoke(s, org_id=r.org, actor_id=r.user, project=PROJECT)
+    with pytest.raises(UnprocessableError):
+        await _redeem(r, decided.order_token)
+
+
+async def test_an_order_is_not_redeemed_once_the_session_went_on(_embedder: None) -> None:
+    """A turn begun after the decision: the conversation was not cleared
+    for this reset, and is not cleared now.
+
+    Mutation: ``_went_on`` not read at the redemption."""
+    r = await _ready()
+    decided = await _reset(r)
+    await _prompt(r.org, r.user, r.hooks, r.sid)
+    with pytest.raises(UnprocessableError):
+        await _redeem(r, decided.order_token)
+
+
+async def test_only_the_opening_credential_redeems(_embedder: None) -> None:
+    """The session's agent (its MCP token) holds the shell the socket is
+    reachable from; it cannot redeem with its own credential."""
+    r = await _ready()
+    decided = await _reset(r)
+    with pytest.raises(NotFoundError):
+        await _redeem(r, decided.order_token, hooks=r.agent)
+    await _redeem(r, decided.order_token)
+
+
+async def test_an_expired_lease_is_not_held(_embedder: None) -> None:
+    """A lease past its expiry holds nothing: the session holds no task, and
+    a turn that only moved ``HEAD`` has no task to hand off.
+
+    Mutation: the expiry dropped from the held leases (survived round 2 as
+    C24)."""
+    r = await _ready()
+    async with tenant_session(str(r.org), str(r.user)) as s:
+        await s.execute(
+            update(TaskLease)
+            .where(TaskLease.task_id == r.task)
+            .values(expires_at=dt.datetime.now(dt.UTC) - dt.timedelta(minutes=1))
+        )
+    decided = await _decide(r.org, r.user, r.hooks, r.sid)
+    assert (decided.action, decided.reason) == ("none", "no_task")

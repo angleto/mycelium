@@ -231,8 +231,10 @@ alias claude='mycelium claude'
 
 It types `/clear`, and the prompt after it, only when the turn has ended and
 your input line is empty; while you type, it waits, and a line you submit
-during the turn cancels the order. A clear it could not type within 30 s is
-recorded as missed, with the reason, in the hooks' log and the reset shadow,
+during the turn cancels the order. Before typing `/clear` it checks the
+order with the server, which confirms it once, for the reset it decided at
+that turn: an order any other process sends to the launcher is never typed.
+A clear it could not type within 30 s is recorded as missed, with the reason, in the hooks' log and the reset shadow,
 and is not tried again; a prompt it could not type leaves the successor
 waiting for you, which the sessions page and `reset-shadow summary` show.
 The experiment needs the hooks (`install-hooks --apply`) and a session

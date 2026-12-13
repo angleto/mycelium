@@ -100,6 +100,16 @@ class AgentSessionBoundary(UUIDPKMixin, OrgScopedMixin, Base):
             "(prompt_id IS NOT NULL) = (ended IS NOT DISTINCT FROM 'reset')",
             name="ck_agent_session_boundaries_prompt",
         ),
+        CheckConstraint(
+            # Exactly a reset carries the order's token and its turn's start.
+            "(order_token_hash IS NOT NULL) = (ended IS NOT DISTINCT FROM 'reset') "
+            "AND (turn_started_at IS NOT NULL) = (ended IS NOT DISTINCT FROM 'reset')",
+            name="ck_agent_session_boundaries_order",
+        ),
+        CheckConstraint(
+            "redeemed_at IS NULL OR ended = 'reset'",
+            name="ck_agent_session_boundaries_redeemed",
+        ),
     )
 
     session_id: Mapped[uuid.UUID] = mapped_column(
@@ -121,3 +131,16 @@ class AgentSessionBoundary(UUIDPKMixin, OrgScopedMixin, Base):
     #: (the ``prompt_id`` of its ``Stop``). Set exactly when ``ended`` is
     #: ``reset``.
     prompt_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    #: SHA-256 (hex) of the single-use token the decision handed the
+    #: ``Stop`` hook for the launcher's order. The token itself is never
+    #: stored: whoever holds it got it from the decision.
+    order_token_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    #: When the turn ``prompt_id`` began, as the ``Stop`` hook read it from
+    #: the transcript (the machine's clock): what the launcher compares the
+    #: Enters it saw with, never a time the order's sender gives it.
+    turn_started_at: Mapped[dt.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    #: When the launcher redeemed the order, right before typing ``/clear``.
+    #: Set once: a second redemption finds it set and is refused.
+    redeemed_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

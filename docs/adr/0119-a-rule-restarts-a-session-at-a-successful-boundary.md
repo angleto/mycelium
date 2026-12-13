@@ -7,7 +7,9 @@ accepted. Revised twice the same day: a reset is a `/clear` typed by the
 launcher that owns the session's terminal, no longer a restart of the
 process in tmux; and the order to type it comes from the session's own
 `Stop` hook on the server's synchronous decision, no longer from the relay
-polling the inbox; §5 says why for both). Follows [ADR-0081](0081-a-reset-is-recommended-in-the-shadow-before-it-is-decided.md)
+polling the inbox; §5 says why for both. Revised again on 2026-12-13: the
+launcher types only on an order the server redeems, once, and compares the
+person's keys with the turn's start the server recorded). Follows [ADR-0081](0081-a-reset-is-recommended-in-the-shadow-before-it-is-decided.md)
 and supersedes nothing of it. Extends who may close a session, which
 [ADR-0078](0078-a-session-is-what-a-person-steers.md) and
 [ADR-0079](0079-a-person-writes-to-a-session-through-its-inbox.md) (their
@@ -172,10 +174,14 @@ otherwise answers `none` with why:
   opened. What the session says about its handoff is not read.
 
 A `reset` ends the boundary as `reset` and records on it the `prompt_id` it
-was decided at (`agent_session_boundaries.prompt_id`, set exactly when the
-boundary ended in a reset). That row is the reset: nothing is queued, no
+was decided at, when that turn began (`turn_started_at`, which the hook read
+from the transcript's first record of the turn, on the machine's clock) and
+the SHA-256 of a single-use token, which the answer carries and nothing
+stores in the clear (`order_token_hash`). The three are set exactly when the
+boundary ended in a reset. That row is the reset: nothing is queued, no
 message is written to the inbox, and nothing is closed yet. Asked again for
-the same turn, the server gives the same answer and records nothing more.
+the same turn, the server answers `reset` again with no token and records
+nothing more: the order for that turn was handed out once.
 
 ### 5. The `Stop` hook orders the launcher; the launcher types `/clear`; nothing is killed
 
@@ -190,23 +196,53 @@ and, within a second, `SessionStart` with source `clear` under a new one (the
 person's own shadow log has three such pairs, 2026-12-08 and 2026-12-12; the
 end-to-end runs below have more).
 
-On a `reset` answer the `Stop` hook hands the launcher a one-shot order over
-a socket in a directory only the person can open: this Mycelium session,
-this `prompt_id`, and when the turn began (its first record in the
-transcript). The launcher answers at once whether it took the order, and the
-hook lets the turn end: it does not block. The hook keeps its connection to
-the launcher open until it exits, so the launcher reads the end of that
-connection as the hook's exit, which is when Claude Code can end the turn.
-The launcher then types `/clear` and Enter only when all of these hold, and
-otherwise waits:
+On a `reset` answer the `Stop` hook hands the launcher an order over a
+socket in the launcher's directory (mode 0700, in the user's runtime
+directory): this Mycelium session, this `prompt_id`, and the token. The
+launcher answers at once whether it took the order, and the hook lets the
+turn end: it does not block. The hook keeps its connection to the launcher
+open until it exits, so the launcher reads the end of that connection as the
+hook's exit, which is when Claude Code can end the turn.
 
-- **the turn has ended**: the host's registry (`claude agents --json`, about
-  0.1 seconds a call) lists the process as `idle`, asked only after the hook
+**The socket is not a boundary, and the order is not believed.** The
+directory keeps out other users, not other processes of the person: the
+session's own model runs as the person, its shell inherits
+`MYCELIUM_LAUNCHER`, and it can connect to the socket and send an order of
+its making, with any session, any turn and any time in it. What makes that
+harmless is that the launcher types nothing on an order the server does not
+**redeem** (`POST /sessions/reset-redeem`, operation
+`sessions.reset_redeem`): with the CLI's credential, the launcher presents
+the session, the turn and the token, and the server answers only if it
+decided a reset at exactly that session and turn with that token, the order
+has not been redeemed, the project is still authorized and the session has
+begun no turn since. The redemption is recorded in the statement that checks
+it was not (`UPDATE ... WHERE redeemed_at IS NULL`), so an order is redeemed
+once however many launchers, or replays, ask at the same moment. The answer
+names the conversation the reset is for (the host's session id) and when its
+turn began. The single use is the server's alone: the launcher keeps no
+list of the orders it took, because an order with the right session and
+turn and a wrong token, which the server refuses, would then keep out the
+real one for that turn. A model that
+reads the CLI's credential can call the decision itself; it then gets a
+token only where the server would have decided the reset anyway, after the
+handoff, in arm B of an authorized project.
+
+The launcher then types `/clear` and Enter only when all of these hold, in
+this order, and otherwise waits:
+
+- **the turn has ended**: the host's registry (`claude agents --json`, 0.1 to
+  0.2 seconds a call in the runs below) lists the process as `idle`, asked only after the hook
   exited, never on an answer given before. The hook's exit is not enough on
   its own: another `Stop` hook may keep the turn going, and a line the
-  person queued starts the next turn as this one ends. Measured in the run
+  person queued starts the next turn as this one ends. Measured in the runs
   below, the registry said `busy` in every poll begun while the hook was
   running and `idle` at the launcher's first call after its exit;
+- **the server redeemed the order** (above);
+- **the session is still idle, in the reset's conversation**: a registry
+  question asked after the redemption answers `idle`, naming the
+  conversation the server named. An answer that is not `idle` ends the
+  order: something started a turn in between. `/clear` is typed as soon as
+  that answer arrives;
 - **the person's input line is empty**: every byte the person types passes
   through the launcher, which counts the line empty at the start and after
   an Enter with nothing typed after it, and not empty after any other key,
@@ -217,19 +253,27 @@ otherwise waits:
 - **no line was submitted since the turn began**: a line the person
   submitted after the turn's first record (their own `/clear`, or a prompt
   queued for the next turn) voids the order, because the conversation it
-  names may have gone on. The launcher stamps each Enter when it reads it,
-  before Claude Code does; the turn's record is stamped after, to the
-  millisecond, so the Enter that began the turn is never taken for a later
-  one.
+  names may have gone on. The launcher stamps each Enter itself, when it
+  reads the key, before Claude Code does; what it compares them with is the
+  turn's start the server recorded with the decision and returned on the
+  redemption, never a time in the order. The turn's record is stamped after
+  its Enter, to the millisecond, so the Enter that began the turn is never
+  taken for a later one. The launcher cannot tell that Enter from a later
+  one by the keys alone: the registry says nothing of turns, and an Enter
+  followed by an order looks the same whether it began the turn or was
+  queued during it.
 
 Between `/clear` and its Enter the launcher waits 0.3 seconds, for Claude
-Code's input to take the command whole; keys the person types in that
-window are held, and passed on after the Enter, to the next conversation.
-An order waits at most 30 seconds from its arrival; one not carried out by
-then (the hook never exited, the person was typing, a line was submitted,
-the registry never said idle) is **missed**: the launcher records it with
-the reason in the hooks' log and in the reset shadow (§7), and it is not
-tried again. While an order waits, a second one is refused. A session not
+Code's input to take the command whole, and asks the registry once more:
+a session that is no longer `idle` gets the typed text erased (one
+backspace per character) and no Enter, and the order ends. Keys the person
+types in that window are held, and passed on after the Enter, to the next
+conversation. An order waits at most 30 seconds from its arrival; one not
+carried out by then (the hook never exited, the person was typing, a line
+was submitted, the registry never said idle, the server did not redeem it)
+is **missed**: the launcher records it with the reason in the hooks' log and
+in the reset shadow (§7), and it is not tried again. While an order waits,
+a second one is refused. A session not
 started under the launcher is never asked for a handoff at all (§3):
 nothing could type `/clear` into it.
 
@@ -261,7 +305,13 @@ be made from outside: the turn's own `Stop` is the event that ends it, the
 server can decide while the hook waits, and the hook can tell the launcher
 directly, naming the turn. What is left to observe is only the few hundred
 milliseconds between the hook's exit and Claude Code accepting input, which
-the launcher reads after the exit.
+the launcher reads after the exit. The verification of that version found
+one more distance, between the decision and the order: the launcher typed on
+any well-formed order its socket received, took the turn's start from the
+order, and took the same order twice, so a process of the person could clear
+the conversation past every check the server makes. The order is now a claim
+the launcher checks with the server, once, right before typing, and the
+times it compares with are the server's record and its own.
 
 **Why `/clear` typed by the terminal's owner, and not a restart.** The
 first version of this record ended the process and started a fresh
@@ -369,7 +419,7 @@ not depend on them: it acts in arm `B` of an authorized project whether or
 not the shadow records, and a project whose shadow is off is not measured;
 the hooks' log records a missed order either way.
 
-## The end-to-end runs, 2026-12-12
+## The end-to-end runs, 2026-12-12 and 2026-12-13
 
 All ran on this machine with Claude Code 2.1.346, interactive, against
 the API of this branch on 127.0.0.1 and a disposable database. The CLI's
@@ -403,7 +453,8 @@ seconds after it was released), and one whose successor never started was
 recorded `failed` after 15 seconds, with its lease kept. The verification of
 that version found the races §5 names.
 
-**The launcher, ordered by the `Stop` hook.** `mycelium claude` ran on a
+**The launcher, ordered by the `Stop` hook (superseded by the redeemed
+order below).** `mycelium claude` ran on a
 pseudo-terminal owned by a small driver in a systemd user scope of its own,
 no tmux; the scratch project's hooks were those `install-hooks --apply`
 writes, without the relay, and the server's inbox held no message during
@@ -453,6 +504,46 @@ worker kept its lease (see the limits).
 The person quit with `/exit`; the launcher passed Claude Code's exit status
 through (0) and removed its directory.
 
+**The redeemed order, 2026-12-13.** The same setup on Claude Code 2.1.346,
+with this revision: the order carries the decision's token, the launcher
+redeems it before typing, and the reset shadow was on for the scratch
+project only. Two resets ran in one process, one after the other. The first
+(session `1eb9f58a`: turn begun 08:48:48.664 UTC, boundary 08:49:07.8,
+reset decided 08:49:20.400 and redeemed 08:49:20.820, old session closed
+08:49:22.003) had its successor `5712ad94` opened at 08:49:22.629, which
+took the task back and read the handoff with no human prompt. The second,
+from that successor, has its timings in the shadow's `clear` record:
+
+| time (UTC) | what happened |
+|---|---|
+| 08:51:21.822 | the person's prompt: another commit, keep holding the task |
+| 08:51:27.8 | first `Stop`: boundary opened (`head_moved`, task held); the hook asked for the handoff |
+| 08:51:41.255 | second `Stop`: the server decided the reset, recorded against the turn `159d582d` |
+| 08:51:41.349 | the `Stop` hook exited |
+| 08:51:41.609 | the order redeemed, 0.274 s after the hook's exit |
+| 08:51:42.358 | `/clear` and its Enter, 1.009 s after the hook's exit; the registry was asked three times (before the redemption, after it, before the Enter), all `idle` |
+| 08:51:42.934 | `SessionEnd` (`clear`) closed `5712ad94` |
+| 08:51:43.586 | the successor `0f5929aa` accepted (`succeeds = 5712ad94`) |
+| 08:51:44.414 | "Continue from the handoff." and Enter, 0.717 s after its start hook's exit |
+
+The registry question whose `idle` answer let the Enter go began 0.229 s
+before the Enter (`idle_to_enter_s`); on the successor's prompt it was
+0.203 s. That is the residual window of the limits below, measured.
+
+Then, with the session idle, orders were sent to the launcher's socket by
+hand, as any process of the person can: a made-up session and turn with no
+token (refused by the launcher before asking: the order carries no token);
+a made-up session with a token (the server answered 404); the open session
+`0f5929aa` with a turn the server never decided and a made-up token (422
+`session.reset_not_redeemable`); and the turn of the second reset again, on
+its session already closed, with a made-up token (404). Nothing was typed:
+the terminal's output held as many `/clear` echoes after them as before. An
+order sent while one of those waited was refused (`another clear is
+waiting`), the limit stated below. The person quit with `/exit`, status 0,
+and the launcher removed its directory. The files of the person's own
+Mycelium state changed during the run only for the person's live sessions
+on the machine: none named the scratch project, its sessions or its paths.
+
 ## Consequences
 
 - In an authorized project, half the sessions started under the launcher
@@ -489,7 +580,7 @@ through (0) and removed its directory.
   `Stop` knows.
 - **Typing `/clear` as soon as the `Stop` hook exits, with no registry
   call.** Another `Stop` hook, or a queued line, can keep the session busy
-  past that exit; one call after it costs about 0.1 s (§5).
+  past that exit; one call after it costs 0.1 to 0.2 s (§5).
 - **`tmux send-keys /clear`.** Keystrokes sent from outside the terminal land
   on whatever the person is typing (ADR-0079); the launcher types only what
   it knows lands on an empty line of an idle session.
@@ -530,6 +621,34 @@ through (0) and removed its directory.
 - **A queued line submitted within a millisecond of the turn's first
   record**, which the launcher cannot tell from the Enter that began the
   turn (§5).
+- **A turn that starts without a keystroke just before the Enter.** A
+  message the relay delivers, or a background task that wakes the session,
+  starts a turn the launcher does not see in the keys. The launcher asks the
+  registry after the redemption and again before the Enter, and types
+  nothing on an answer that is not `idle`; what is left is a turn that
+  starts while that last question is being answered, or after, and before
+  the Enter reaches Claude Code. The window runs from the start of that
+  question to the Enter: one registry call and the launcher's next look at
+  its answer (10 milliseconds while it waits for one). Measured in the runs
+  above (2026-12-13): 0.229 s for `/clear`, 0.203 s for the successor's
+  prompt, so the registry call took about 0.2 s there, twice the 0.1 s of
+  the earlier runs. What Claude Code does with a `/clear` line typed into a
+  turn that began in that window is not measured.
+- **The turn's start is the hook's reading.** The server keeps what the
+  `Stop` hook read from the transcript, on the machine's clock, and returns
+  it on the redemption; the launcher compares its own Enters with it. A
+  process holding the CLI's credential could have the server decide a reset
+  with a start of its choosing, but only where the server would decide the
+  reset anyway (the handoff written, arm B, an authorized project), and the
+  worst it can do is the reset itself.
+- **An order nobody decided can keep the real one out while it waits.**
+  While an order waits a second is refused. So a process of the person that
+  sends an order of its making during the turn (the session's own model,
+  through its shell) has the `Stop` hook's real order refused, and that
+  reset is recorded as missed, with the launcher's reason: nothing is
+  typed, the conversation goes on. That gives the model no power it lacks
+  already, since it can decline any reset by not writing the handoff; it
+  can never make the launcher type on an order the server did not decide.
 - **Whether the handoff is a good one.** The server verifies that a write on
   the work note by this session exists after the boundary, not what it says.
 - **`HEAD` in another directory.** A session that commits in a worktree other

@@ -7981,6 +7981,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/sessions/reset-redeem": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Session Reset Redeem
+         * @description Right before the launcher types /clear: carry out a decided reset's
+         *     order, once. Refused unless a reset of this session was decided at this
+         *     turn with this token, its order is not yet redeemed, the project is
+         *     still authorized and the session has not gone on. Only the credential
+         *     that opened the session may redeem.
+         */
+        post: operations["session_reset_redeem_sessions_reset_redeem_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/confirmations": {
         parameters: {
             query?: never;
@@ -19703,6 +19727,11 @@ export interface components {
              * @description A tool result or an API call failed during the turn, read from its transcript.
              */
             failed: boolean;
+            /**
+             * Turn Started
+             * @description When the turn began, read from its transcript on the machine's clock. Kept with a reset for the launcher, which voids the order if the person submitted a line after it. Without it, the server's own record of the turn.
+             */
+            turn_started?: string | null;
         };
         /** SessionResetDecisionOut */
         SessionResetDecisionOut: {
@@ -19729,6 +19758,11 @@ export interface components {
              * @description The task's work note, when it exists.
              */
             note_id: string | null;
+            /**
+             * Order Token
+             * @description With a reset just decided: the single-use token the launcher redeems (sessions.reset_redeem) before typing /clear. Absent when the same turn is asked again.
+             */
+            order_token?: string | null;
         };
         /** SessionResetProjectIn */
         SessionResetProjectIn: {
@@ -19745,6 +19779,38 @@ export interface components {
              * @description The projects where the boundary rule may restart the sessions you open.
              */
             projects: string[];
+        };
+        /** SessionResetRedeemIn */
+        SessionResetRedeemIn: {
+            /**
+             * Session Id
+             * Format: uuid
+             */
+            session_id: string;
+            /**
+             * Prompt Id
+             * @description The turn the reset was decided at.
+             */
+            prompt_id: string;
+            /**
+             * Token
+             * @description The single-use token sessions.reset_decision answered the reset with.
+             */
+            token: string;
+        };
+        /** SessionResetRedeemOut */
+        SessionResetRedeemOut: {
+            /**
+             * Host Ref
+             * @description The host's id of the conversation the reset is for: the launcher types /clear only into that one.
+             */
+            host_ref: string;
+            /**
+             * Turn Started
+             * Format: date-time
+             * @description When the reset's turn began: a line the person submitted after it voids the order.
+             */
+            turn_started: string;
         };
         /** SessionResumeOut */
         SessionResumeOut: {
@@ -38708,6 +38774,45 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SessionResetDecisionOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    session_reset_redeem_sessions_reset_redeem_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionResetRedeemIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionResetRedeemOut"];
                 };
             };
             /** @description Validation Error */

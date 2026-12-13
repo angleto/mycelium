@@ -9,7 +9,9 @@ authorized, as an experiment (docs/adr/0119).
                      whose work note must carry the handoff, whether the
                      session held it, when it opened and how it ended. One
                      that ended in a reset names the turn (``prompt_id``)
-                     at whose end the server decided it. Workspace RLS;
+                     at whose end the server decided it, when that turn
+                     began, the hash of the single-use token its order
+                     carries, and when the launcher redeemed it. Workspace RLS;
                      deleted with the session.
 
 ``agent_sessions.reset_arm``  ``A`` or ``B``, assigned once by the server to a
@@ -125,6 +127,9 @@ def upgrade() -> None:
         sa.Column("ended", sa.String(8), nullable=True),
         sa.Column("ended_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("prompt_id", sa.String(64), nullable=True),
+        sa.Column("order_token_hash", sa.String(64), nullable=True),
+        sa.Column("turn_started_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("redeemed_at", sa.DateTime(timezone=True), nullable=True),
         sa.PrimaryKeyConstraint("id", name="pk_agent_session_boundaries"),
         sa.ForeignKeyConstraint(
             ["org_id"],
@@ -159,6 +164,15 @@ def upgrade() -> None:
         sa.CheckConstraint(
             "(prompt_id IS NOT NULL) = (ended IS NOT DISTINCT FROM 'reset')",
             name=op.f("ck_agent_session_boundaries_ck_agent_session_boundaries_prompt"),
+        ),
+        sa.CheckConstraint(
+            "(order_token_hash IS NOT NULL) = (ended IS NOT DISTINCT FROM 'reset') "
+            "AND (turn_started_at IS NOT NULL) = (ended IS NOT DISTINCT FROM 'reset')",
+            name=op.f("ck_agent_session_boundaries_ck_agent_session_boundaries_order"),
+        ),
+        sa.CheckConstraint(
+            "redeemed_at IS NULL OR ended = 'reset'",
+            name=op.f("ck_agent_session_boundaries_ck_agent_session_boundaries_redeemed"),
         ),
     )
     op.create_index("ix_agent_session_boundaries_org_id", "agent_session_boundaries", ["org_id"])

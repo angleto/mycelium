@@ -18,19 +18,29 @@ and frees the tasks its agents held.
   authorization, the arm, the turn, the task, the handoff. What only the
   machine knows (whether ``HEAD`` moved, whether a tool failed) is the
   hook's word, and the worst a false word can cause is the reset the rule
-  would have caused for a session that has written its handoff.
+  would have caused for a session that has written its handoff. A reset
+  hands the hook a single-use token for the launcher's order.
+- :func:`redeem` is the launcher's, right before it types ``/clear``: it
+  succeeds once, for the session and turn the reset was decided at, with
+  the token the decision handed out, while the project is still authorized
+  and the session has not gone on. The launcher's socket is reachable by
+  every process of the person, the session's own model included; what
+  makes an order sent there harmless is that nothing is typed on one the
+  server does not redeem.
 - :func:`resume_of` is read by the opening of the fresh session.
 """
 
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
+import hmac
 import secrets
 import uuid
 from dataclasses import dataclass
 from typing import Literal
 
-from sqlalchemy import and_, delete, exists, or_, select
+from sqlalchemy import and_, delete, exists, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -125,8 +135,10 @@ async def authorize(
 async def revoke(
     session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, project: str
 ) -> list[str]:
-    """Stop the rule in ``project``. A reset already queued and not yet
-    claimed is refused at its claim (:func:`claimable`)."""
+    """Stop the rule in ``project``. A reset already decided and not yet
+    carried out is refused when its launcher redeems the order
+    (:func:`redeem`) and when its successor asks to be accepted
+    (:func:`open_session`)."""
     await _require_person(session, org_id, actor_id)
     name = _project_name(project)
     await session.execute(
@@ -365,6 +377,14 @@ class Decision:
     held: bool = False
     note_id: uuid.UUID | None = None
     cause: BoundaryCause | None = None
+    #: For a reset just decided: the single-use token the launcher redeems
+    #: before typing ``/clear``. None when the same turn is asked again: the
+    #: token was handed out once, and only its hash is kept.
+    order_token: str | None = None
+
+
+def _token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
 
 
 async def _workers(session: AsyncSession, session_id: uuid.UUID) -> list[uuid.UUID]:
@@ -477,6 +497,7 @@ async def decide(
     prompt_id: str,
     head_moved: bool,
     failed: bool,
+    turn_started: dt.datetime | None = None,
 ) -> Decision:
     """What the end of the turn ``prompt_id`` means for the rule
     (docs/adr/0119 sections 3 to 5). Asked by the ``Stop`` hook with the
@@ -487,9 +508,12 @@ async def decide(
     delivered, and the answer asks for the handoff. With one open, a worker
     of the session having written on that task's work note since the
     boundary opened, the answer is a reset: the boundary ends in it, naming
-    ``prompt_id``, which is what the successor is later accepted against.
-    Asked again for the same turn, the answer is the same and nothing more
-    is recorded. A failure ends the boundary; so does a turn begun after it,
+    ``prompt_id``, which is what the successor is later accepted against,
+    with ``turn_started`` (when the turn began, read by the hook from the
+    transcript; the server's own record of the turn when it names none) and
+    the hash of the single-use token the answer carries for the launcher.
+    Asked again for the same turn, the answer is the same with no token, and
+    nothing more is recorded. A failure ends the boundary; so does a turn begun after it,
     which is the person, or the session, going on."""
     row = await sessions_svc.own_open(
         session, org_id=org_id, actor_id=actor_id, session_id=session_id
@@ -514,8 +538,8 @@ async def decide(
         )
     at = _now()
     boundary = await _open_boundary(session, row.id)
-    turn_started = await _turn_started(session, row.id)
-    if boundary is not None and turn_started is not None and turn_started > boundary.begun_at:
+    turn_started_at = await _turn_started(session, row.id)
+    if boundary is not None and turn_started_at is not None and turn_started_at > boundary.begun_at:
         _end(boundary, BoundaryEnd.LAPSED, at)
         boundary = None
     if failed:
@@ -535,8 +559,11 @@ async def decide(
         if not await handoff_written(session, row=row, boundary=boundary):
             await session.flush()
             return found
+        token = secrets.token_urlsafe(32)
         _end(boundary, BoundaryEnd.RESET, at)
         boundary.prompt_id = prompt_id
+        boundary.order_token_hash = _token_hash(token)
+        boundary.turn_started_at = turn_started or turn_started_at or boundary.begun_at
         await session.flush()
         await audit.log(
             session,
@@ -557,13 +584,14 @@ async def decide(
             task_id=boundary.task_id,
             held=boundary.held,
             cause=BoundaryCause(boundary.cause),
+            order_token=token,
         )
 
-    if turn_started is None:
+    if turn_started_at is None:
         await session.flush()
         return Decision("none", "no_turn")
     workers = await _workers(session, row.id)
-    delivered = await _delivered(session, workers, turn_started)
+    delivered = await _delivered(session, workers, turn_started_at)
     if head_moved:
         cause = BoundaryCause.HEAD_MOVED
     elif delivered is not None:
@@ -599,6 +627,82 @@ async def decide(
         note_id=notes[0] if notes else None,
         cause=cause,
     )
+
+
+@dataclass(frozen=True, slots=True)
+class Redeemed:
+    """What the launcher checks before typing: which conversation the
+    reset is for (the host's session id), and when its turn began."""
+
+    host_ref: str
+    turn_started: dt.datetime
+
+
+async def redeem(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    session_id: uuid.UUID,
+    prompt_id: str,
+    token: str,
+) -> Redeemed:
+    """Carry out a decided reset's order, once (docs/adr/0119 section 5).
+
+    Succeeds only for an open session this credential opened, whose reset
+    was decided at the end of the turn ``prompt_id`` with ``token``, whose
+    order has not been redeemed, whose project its person still authorizes,
+    and which has begun no turn since. The redemption is recorded in the
+    same statement that checks it was not (``redeemed_at``), so two
+    redemptions of one order, however close, are one success and one
+    refusal. Anything else is refused, and the launcher types nothing."""
+    row = await sessions_svc.own_open(
+        session, org_id=org_id, actor_id=actor_id, session_id=session_id
+    )
+    refused = UnprocessableError(MessageCode.SESSION_RESET_NOT_REDEEMABLE)
+    reset = (
+        await session.execute(
+            select(AgentSessionBoundary).where(
+                AgentSessionBoundary.session_id == row.id,
+                AgentSessionBoundary.prompt_id == prompt_id,
+                AgentSessionBoundary.ended == BoundaryEnd.RESET.value,
+            )
+        )
+    ).scalar_one_or_none()
+    if (
+        reset is None
+        or reset.order_token_hash is None
+        or reset.turn_started_at is None
+        or not hmac.compare_digest(reset.order_token_hash, _token_hash(token))
+        or not await _authorized(session, row)
+        or _went_on(await _turn_started(session, row.id), reset)
+    ):
+        raise refused
+    at = _now()
+    taken = (
+        await session.execute(
+            update(AgentSessionBoundary)
+            .where(
+                AgentSessionBoundary.id == reset.id,
+                AgentSessionBoundary.redeemed_at.is_(None),
+            )
+            .values(redeemed_at=at)
+            .returning(AgentSessionBoundary.id)
+            .execution_options(synchronize_session=False)
+        )
+    ).first()
+    if taken is None:
+        raise refused
+    await audit.log(
+        session,
+        org_id=org_id,
+        actor_id=row.opened_by_user_id,
+        entity="agent_session_boundary",
+        entity_id=reset.id,
+        action="redeem_reset",
+        diff={"session_id": str(row.id), "prompt_id": prompt_id},
+    )
+    return Redeemed(host_ref=row.host_ref, turn_started=reset.turn_started_at)
 
 
 async def purge_closed(session: AsyncSession, *, before: dt.datetime) -> None:

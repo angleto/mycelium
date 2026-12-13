@@ -850,6 +850,12 @@ class SessionResetDecisionIn(BaseModel):
     failed: bool = Field(
         description="A tool result or an API call failed during the turn, read from its transcript."
     )
+    turn_started: dt.datetime | None = Field(
+        default=None,
+        description="When the turn began, read from its transcript on the machine's clock. Kept "
+        "with a reset for the launcher, which voids the order if the person submitted a line "
+        "after it. Without it, the server's own record of the turn.",
+    )
 
 
 class SessionResetDecisionOut(BaseModel):
@@ -862,6 +868,11 @@ class SessionResetDecisionOut(BaseModel):
     task_id: uuid.UUID | None
     held: bool = Field(description="The session holds the task: its successor takes it back.")
     note_id: uuid.UUID | None = Field(description="The task's work note, when it exists.")
+    order_token: str | None = Field(
+        default=None,
+        description="With a reset just decided: the single-use token the launcher redeems "
+        "(sessions.reset_redeem) before typing /clear. Absent when the same turn is asked again.",
+    )
 
 
 @operation(
@@ -888,6 +899,7 @@ async def reset_decision(ctx: OpCtx, p: SessionResetDecisionIn) -> SessionResetD
         prompt_id=p.prompt_id,
         head_moved=p.head_moved,
         failed=p.failed,
+        turn_started=p.turn_started,
     )
     return SessionResetDecisionOut(
         action=decision.action,
@@ -895,4 +907,55 @@ async def reset_decision(ctx: OpCtx, p: SessionResetDecisionIn) -> SessionResetD
         task_id=decision.task_id,
         held=decision.held,
         note_id=decision.note_id,
+        order_token=decision.order_token,
     )
+
+
+class SessionResetRedeemIn(BaseModel):
+    session_id: uuid.UUID
+    prompt_id: str = Field(
+        min_length=1, max_length=64, description="The turn the reset was decided at."
+    )
+    token: str = Field(
+        min_length=1,
+        max_length=128,
+        description="The single-use token sessions.reset_decision answered the reset with.",
+    )
+
+
+class SessionResetRedeemOut(BaseModel):
+    host_ref: str = Field(
+        description="The host's id of the conversation the reset is for: the launcher types "
+        "/clear only into that one."
+    )
+    turn_started: dt.datetime = Field(
+        description="When the reset's turn began: a line the person submitted after it voids "
+        "the order."
+    )
+
+
+@operation(
+    "sessions.reset_redeem",
+    domain=SESSIONS,
+    kind=Kind.WRITE,
+    access="tasks:write",
+    params=SessionResetRedeemIn,
+    result=SessionResetRedeemOut,
+    only="rest",
+    why=_HOST_ONLY,
+)
+async def reset_redeem(ctx: OpCtx, p: SessionResetRedeemIn) -> SessionResetRedeemOut:
+    """Right before the launcher types /clear: carry out a decided reset's
+    order, once. Refused unless a reset of this session was decided at this
+    turn with this token, its order is not yet redeemed, the project is
+    still authorized and the session has not gone on. Only the credential
+    that opened the session may redeem."""
+    done = await resets_svc.redeem(
+        ctx.session,
+        org_id=ctx.org_id,
+        actor_id=ctx.actor_id,
+        session_id=p.session_id,
+        prompt_id=p.prompt_id,
+        token=p.token,
+    )
+    return SessionResetRedeemOut(host_ref=done.host_ref, turn_started=done.turn_started)

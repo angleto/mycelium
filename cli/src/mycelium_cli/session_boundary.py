@@ -219,12 +219,27 @@ def handle(payload: dict[str, Any], env: dict[str, str] | None = None) -> dict[s
     if not sync.logged_in():
         return None
     decision = sync.reset_decision(
-        state.session_id, prompt_id=prompt_id, head_moved=moved, failed=failed
+        state.session_id,
+        prompt_id=prompt_id,
+        head_moved=moved,
+        failed=failed,
+        turn_started=started,
     )
     action = str(decision.get("action") or "none")
     reset_shadow.note_boundary(payload, action, decision.get("reason"))
     if action == "reset":
-        _order(payload, state.session_id, prompt_id, started, str(environ[launcher.ENV]), cwd)
+        token = str(decision.get("order_token") or "")
+        if token:
+            _order(payload, state.session_id, prompt_id, token, str(environ[launcher.ENV]), cwd)
+        else:
+            # The same turn asked again: its order was handed out the first
+            # time, and is not handed out twice.
+            from mycelium_cli import session_hook
+
+            session_hook.log(
+                f"Stop: the reset of session {state.session_id} at this turn was already "
+                "decided; no second order"
+            )
         return None
     if action != "write_handoff" or payload.get("stop_hook_active"):
         return None
@@ -242,7 +257,7 @@ def _order(
     payload: dict[str, Any],
     session_id: str,
     prompt_id: str,
-    started: dt.datetime,
+    token: str,
     launcher_dir: str,
     cwd: str,
 ) -> None:
@@ -255,7 +270,7 @@ def _order(
         launcher_dir,
         session_id=session_id,
         prompt_id=prompt_id,
-        turn_started=started.timestamp(),
+        token=token,
         host_ref=str(payload.get("session_id") or ""),
         cwd=cwd,
     )

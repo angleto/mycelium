@@ -32,6 +32,7 @@ _ROUTES: tuple[tuple[str, str, str, str], ...] = (
     ),
     ("POST", "/reset-projects/revoke", "sessions.reset_revoke", "revoke_session_reset_project"),
     ("POST", "/reset-decision", "sessions.reset_decision", "session_reset_decision"),
+    ("POST", "/reset-redeem", "sessions.reset_redeem", "session_reset_redeem"),
 )
 
 for _method, _path, _op_id, _name in _ROUTES:

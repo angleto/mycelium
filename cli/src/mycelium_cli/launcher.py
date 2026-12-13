@@ -9,20 +9,36 @@ in a pipe) it is plain ``claude``: there is nothing to own.
 
 What owning the terminal adds is one act, for the boundary rule: when the
 session's own ``Stop`` hook has been told by the server to reset
-(``session_boundary``), the hook hands the launcher a one-shot order for
-that session and that turn, and the launcher types ``/clear`` and Enter
-into the session once the turn has ended, as the person would, in the same
-process. The hook keeps its connection open until it exits, so the
-launcher sees the hook's exit as the end of the connection. From then on it
-types when the host's registry, asked after that exit, lists the session as
-idle (another ``Stop`` hook may have kept the turn going, and a line the
-person queued may start the next one), and the person's input line is
-empty, which the launcher knows because every byte the person types passes
-through it. A line the person submitted since the turn began voids the
-order. Otherwise it waits, up to the order's bound; a missed order is
-recorded with the reason, and never retried. Keys typed while ``/clear`` is
-being typed are held until its Enter, then passed on to the next
-conversation.
+(``session_boundary``), the hook hands the launcher an order for that
+session and that turn, carrying the single-use token the server answered
+with, and the launcher types ``/clear`` and Enter into the session once the
+turn has ended, as the person would, in the same process.
+
+The socket is reachable by every process of the person, the session's own
+model included (its shell inherits :data:`ENV`), so the launcher takes no
+order on its sender's word: before typing it redeems the order with the
+server, which succeeds once, for a reset it decided at that session and
+turn with that token, while the project is authorized and the session has
+not gone on. That single use is the server's alone: the launcher keeps no
+list of orders it took, since one with a token the server did not redeem
+must not keep out the real order for the same turn. And what it compares
+the person's Enters with is the turn's start as the server recorded it
+with the decision, never a time in the order.
+
+The hook keeps its connection open until it exits, so the launcher sees the
+hook's exit as the end of the connection. From then on: the host's
+registry, asked after that exit, lists the session as idle (another
+``Stop`` hook may have kept the turn going, and a line the person queued
+may start the next one), and the person's input line is empty, which the
+launcher knows because every byte the person types passes through it; then
+the order is redeemed; then the registry, asked again after the
+redemption, must list the session idle and in the conversation the reset is
+for, and ``/clear`` is typed at once; before its Enter the registry is
+asked once more, and a session no longer idle gets the text erased and no
+Enter. A line the person submitted after the turn began voids the order.
+Otherwise it waits, up to the order's bound; a missed order is recorded
+with the reason, and never retried. Keys typed while ``/clear`` is being
+typed are held until its Enter, then passed on to the next conversation.
 
 The new conversation's ``SessionStart`` hook tells the launcher, over the
 same socket, whether the server accepted it as the successor. Once it has,
@@ -129,14 +145,17 @@ class InputLine:
 
 
 class _Query(threading.Thread):
-    """One question to the host's registry: is ``pid`` idle? Asked when a
-    phase needs it and answered once (``answer``); only the phase that asked
-    reads it, so no answer given before a phase began is ever typed on."""
+    """One question to the host's registry: is ``pid`` idle, and in which
+    conversation? Asked when a step needs it and answered once; only the
+    step that asked reads it, so no answer given before a step began is
+    ever typed on."""
 
     def __init__(self, pid: int) -> None:
         super().__init__(daemon=True)
         self.pid = pid
+        self.begun = time.monotonic()
         self.answer: str | None = None
+        self.host_ref = ""
         self.start()
 
     def run(self) -> None:
@@ -144,9 +163,39 @@ class _Query(threading.Thread):
         try:
             live = [x for x in agent_host.live_sessions() if x.pid == self.pid]
             answer = (live[0].status or "unknown") if live else "unlisted"
+            self.host_ref = live[0].host_ref if live else ""
         except agent_host.HostRegistryError as exc:
             answer = f"unreadable ({exc})"
         self.answer = answer
+
+
+class _Redemption(threading.Thread):
+    """The order redeemed with the server (``sessions.reset_redeem``):
+    ``host_ref`` and ``turn_started`` when it succeeded, ``refused`` with
+    the server's words when it did not."""
+
+    def __init__(self, session_id: str, prompt_id: str, token: str) -> None:
+        super().__init__(daemon=True)
+        self.args_ = (session_id, prompt_id, token)
+        self.done = False
+        self.host_ref = ""
+        self.turn_started = 0.0
+        self.refused: str | None = None
+        self.start()
+
+    def run(self) -> None:
+        session_id, prompt_id, token = self.args_
+        try:
+            from mycelium_cli import session_sync as sync
+
+            if not token:
+                raise ValueError("the order carries no token")
+            self.host_ref, self.turn_started = sync.reset_redeem(
+                session_id, prompt_id=prompt_id, token=token
+            )
+        except Exception as exc:  # any failure is a refusal: nothing is typed
+            self.refused = f"{type(exc).__name__}: {exc}"
+        self.done = True
 
 
 class _Order:
@@ -154,10 +203,12 @@ class _Order:
     prompt.
 
     ``phase`` is ``turn_end`` (the ``Stop`` hook that sent the order has not
-    exited), ``clear`` (typing ``/clear``), ``successor`` (waiting for the
-    new conversation's ``SessionStart`` to say what the server answered),
-    ``start`` (accepted; waiting for that hook to exit) or ``prompt``
-    (typing :data:`SUCCESSOR_PROMPT`)."""
+    exited), ``clear`` (waiting for the session idle and the line empty),
+    ``redeem`` (asking the server), ``confirm`` (the registry asked after
+    the redemption), ``successor`` (waiting for the new conversation's
+    ``SessionStart`` to say what the server answered), ``start`` (accepted;
+    waiting for that hook to exit) or ``prompt`` (typing
+    :data:`SUCCESSOR_PROMPT`)."""
 
     def __init__(self, conn: socket.socket, req: dict[str, Any]) -> None:
         #: The hook this order waits on, while it runs: the ``Stop`` hook,
@@ -165,25 +216,36 @@ class _Order:
         self.conn: socket.socket | None = conn
         self.session_id = str(req["session_id"])
         self.prompt_id = str(req["prompt_id"])
+        self.token = str(req.get("token") or "")
         self.host_ref = str(req.get("host_ref") or "")
         self.cwd = str(req.get("cwd") or "")
         #: A line the person submits after this (wall clock) voids the
-        #: order: from the turn's first record on, for the clear; from the
-        #: clear's Enter on, for the prompt.
-        self.since = float(req["turn_started"]) + _STAMP_S
+        #: order: from the turn's start the server recorded on, for the
+        #: clear (known once redeemed); from the clear's Enter on, for the
+        #: prompt.
+        self.since: float | None = None
+        #: The conversation the reset is for, as the server named it.
+        self.expect_host = ""
         self.wait_s = float(req.get("wait_s") or CLEAR_WAIT_S)
         self.phase = "turn_end"
         self.deadline = time.monotonic() + self.wait_s
+        #: While a text is typed: when its Enter is due, and what was typed.
         self.enter_at: float | None = None
+        self.text = ""
         self.query: _Query | None = None
         self.next_query_at = 0.0
+        self.redemption: _Redemption | None = None
         #: For the record: when the hook exited (monotonic), how often the
-        #: registry was asked after it, and what it said first and last.
+        #: registry was asked after it, what it said first and last, when
+        #: the order was redeemed, and how old the registry's idle answer
+        #: was when Enter went (from the start of that question).
         self.hook_exit: float | None = None
         self.hook_exit_at: float | None = None
         self.asked = 0
         self.first_answer: str | None = None
         self.last_answer: str | None = None
+        self.redeemed_after_s: float | None = None
+        self.idle_to_enter_s: float | None = None
         #: The new conversation's host session id, once accepted.
         self.successor_ref = ""
 
@@ -194,12 +256,18 @@ class _Order:
         self.next_query_at = 0.0
         self.asked = 0
         self.first_answer = self.last_answer = None
+        # Each step's record carries its own timings: the prompt is never
+        # redeemed, and must not carry the clear's redemption.
+        self.redeemed_after_s = None
+        self.idle_to_enter_s = None
 
     def timing(self) -> dict[str, Any]:
         after = time.monotonic() - self.hook_exit if self.hook_exit is not None else None
         return {
             "hook_exit_at": self.hook_exit_at,
             "after_hook_exit_s": round(after, 3) if after is not None else None,
+            "redeemed_after_hook_exit_s": self.redeemed_after_s,
+            "idle_to_enter_s": self.idle_to_enter_s,
             "registry_asked": self.asked,
             "registry_first": self.first_answer,
             "registry_last": self.last_answer,
@@ -298,8 +366,11 @@ def _run(real: str, args: list[str], d: Path, listener: socket.socket) -> int:
             fds = [master, stdin, listener.fileno(), *clients]
             if waited >= 0:
                 fds.append(waited)
+            # While the registry or the server is being asked, look again
+            # soon: what the answer allows is done as soon as it arrives.
+            asking = order is not None and (order.query is not None or order.redemption is not None)
             try:
-                readable, _, _ = select.select(fds, [], [], 0.1)
+                readable, _, _ = select.select(fds, [], [], 0.01 if asking else 0.1)
             except InterruptedError:
                 readable = []
             if master in readable:
@@ -370,7 +441,8 @@ def _take(conn: socket.socket, buf: bytes, order: _Order | None) -> _Order | Non
     """What a hook sent: an order to clear, from a ``Stop`` hook, or what
     the server answered a successor, from a ``SessionStart`` hook. The
     connection of the hook the order now waits on is kept; every other one
-    is answered and closed."""
+    is answered and closed. Nothing here is believed: an order is carried
+    out only once the server redeems it."""
     try:
         req = json.loads(buf.split(b"\n", 1)[0] or b"{}")
         if not isinstance(req, dict):
@@ -419,22 +491,31 @@ def _hook_exited(order: _Order) -> None:
         order.begin("prompt", order.wait_s)
 
 
-def _idle(order: _Order, pid: int, now: float) -> bool:
-    """Whether the registry, asked during this phase, has just said the
-    session is idle. One question at a time, every :data:`_IDLE_EVERY_S`."""
+def _ask(order: _Order, pid: int, now: float) -> _Query | None:
+    """The registry's answer to a question asked during this step, once it
+    has one; a question is put when none is pending, every
+    :data:`_IDLE_EVERY_S`. Each answer is read once."""
     q = order.query
     if q is not None and q.answer is not None:
         order.query = None
         order.last_answer = q.answer
         if order.first_answer is None:
             order.first_answer = q.answer
-        if q.answer == "idle":
-            return True
-    if order.query is None and now >= order.next_query_at:
+        return q
+    if q is None and now >= order.next_query_at:
         order.query = _Query(pid)
         order.asked += 1
         order.next_query_at = now + _IDLE_EVERY_S
-    return False
+    return None
+
+
+def _type(order: _Order, master: int, text: str, now: float) -> _Order:
+    os.write(master, text.encode())
+    order.text = text
+    order.enter_at = now + _ENTER_AFTER_S
+    order.query = None
+    order.next_query_at = order.enter_at
+    return order
 
 
 def _advance(order: _Order, line: InputLine, pid: int, master: int, d: Path) -> _Order | None:
@@ -451,40 +532,54 @@ def _advance(order: _Order, line: InputLine, pid: int, master: int, d: Path) -> 
                 "start": "the successor's SessionStart hook did not exit",
             }[order.phase],
         )
-    text = "/clear" if order.phase == "clear" else SUCCESSOR_PROMPT
     if order.enter_at is not None:
-        if now < order.enter_at:
-            return order
-        os.write(master, b"\r")
-        order.enter_at = None
-        if order.phase == "prompt":
-            _note_prompt(order, typed=True, reason=None)
-            return None
-        (d / CLEARED).write_text(
-            json.dumps(
-                {
-                    "session_id": order.session_id,
-                    "prompt_id": order.prompt_id,
-                    "at": dt.datetime.now(dt.UTC).isoformat(),
-                }
-            ),
-            encoding="utf-8",
-        )
-        _note_clear(order, typed=True, reason=None)
-        # From the clear's Enter on, a line the person submits is written to
-        # the next conversation: it is theirs, and is not prompted over.
-        order.since = time.time()
-        order.begin("successor", SUCCESSOR_WAIT_S)
-        return order
-    if line.last_submit is not None and line.last_submit > order.since:
+        return _enter(order, line, pid, master, d, now)
+    if order.phase == "redeem":
+        r = order.redemption
+        if r is None or not r.done:
+            if now < order.deadline:
+                return order
+            return _give_up(order, "the server did not answer the redemption in time")
+        order.redemption = None
+        if r.refused is not None:
+            return _give_up(order, f"the server did not redeem the order ({r.refused})")
+        order.since = r.turn_started + _STAMP_S
+        order.expect_host = r.host_ref
+        if order.hook_exit is not None:
+            order.redeemed_after_s = round(now - order.hook_exit, 3)
+        # The next answer must come from a question asked after this.
+        order.phase = "confirm"
+        order.query = None
+        order.next_query_at = 0.0
+    if order.since is not None and line.last_submit is not None and line.last_submit > order.since:
         return _give_up(
             order,
-            _SUBMITTED if order.phase == "clear" else "the person wrote to the successor first",
+            _SUBMITTED if order.phase != "prompt" else "the person wrote to the successor first",
         )
-    if _idle(order, pid, now) and line.empty:
-        os.write(master, text.encode())
-        order.enter_at = now + _ENTER_AFTER_S
-        return order
+    q = _ask(order, pid, now)
+    if order.phase == "confirm":
+        if q is None:
+            if now < order.deadline:
+                return order
+            return _give_up(order, "the registry did not answer after the redemption")
+        if q.answer != "idle":
+            return _give_up(
+                order,
+                f"the session was not idle right after the server redeemed the order "
+                f"(the host listed it as {q.answer})",
+            )
+        if order.expect_host and q.host_ref != order.expect_host:
+            return _give_up(order, "the session is in another conversation than the reset's")
+        if not line.empty:
+            return _give_up(order, "the person was typing")
+        order.idle_to_enter_s = None
+        return _type(order, master, "/clear", now)
+    if q is not None and q.answer == "idle" and line.empty:
+        if order.phase == "clear":
+            order.phase = "redeem"
+            order.redemption = _Redemption(order.session_id, order.prompt_id, order.token)
+            return order
+        return _type(order, master, SUCCESSOR_PROMPT, now)
     if now >= order.deadline:
         if not line.empty:
             why = "the person was typing"
@@ -496,16 +591,60 @@ def _advance(order: _Order, line: InputLine, pid: int, master: int, d: Path) -> 
     return order
 
 
+def _enter(
+    order: _Order, line: InputLine, pid: int, master: int, d: Path, now: float
+) -> _Order | None:
+    """The text is typed; Enter goes once a registry question asked after
+    it says the session is still idle. One that does not gets the text
+    erased, and no Enter."""
+    if order.enter_at is None or now < order.enter_at:
+        return order
+    q = _ask(order, pid, now)
+    if q is None and now < order.deadline + _ENTER_AFTER_S + 2.0:
+        return order
+    if q is None or q.answer != "idle":
+        q_answer = "unanswered" if q is None else q.answer
+        os.write(master, b"\x7f" * len(order.text))
+        order.enter_at = None
+        return _give_up(
+            order,
+            f"the session stopped being idle while {order.text!r} was typed "
+            f"(the host listed it as {q_answer}); the text was erased",
+        )
+    os.write(master, b"\r")
+    order.idle_to_enter_s = round(time.monotonic() - q.begun, 3)
+    order.enter_at = None
+    if order.phase == "prompt":
+        _note_prompt(order, typed=True, reason=None)
+        return None
+    (d / CLEARED).write_text(
+        json.dumps(
+            {
+                "session_id": order.session_id,
+                "prompt_id": order.prompt_id,
+                "at": dt.datetime.now(dt.UTC).isoformat(),
+            }
+        ),
+        encoding="utf-8",
+    )
+    _note_clear(order, typed=True, reason=None)
+    # From the clear's Enter on, a line the person submits is written to
+    # the next conversation: it is theirs, and is not prompted over.
+    order.since = time.time()
+    order.begin("successor", SUCCESSOR_WAIT_S)
+    return order
+
+
 _SUBMITTED = (
     "the person submitted a line after the turn began, so the conversation the order names "
     "may have gone on"
 )
 
 
-def _give_up(order: _Order, reason: str) -> None:
+def _give_up(order: _Order, reason: str) -> _Order | None:
     """End the order without typing, and record why. Not retried."""
     order.drop()
-    if order.phase in ("turn_end", "clear"):
+    if order.phase in ("turn_end", "clear", "redeem", "confirm"):
         _note_clear(order, typed=False, reason=reason)
     elif order.phase in ("start", "prompt"):
         _note_prompt(order, typed=False, reason=reason)
@@ -613,15 +752,16 @@ def order_clear(
     *,
     session_id: str,
     prompt_id: str,
-    turn_started: float,
+    token: str,
     host_ref: str = "",
     cwd: str = "",
     wait_s: float | None = None,
 ) -> Sent:
     """From a ``Stop`` hook the server told to reset: order the launcher at
     ``launcher_dir`` to type ``/clear`` once this turn (``prompt_id`` of the
-    Mycelium session ``session_id``, begun at ``turn_started``, wall clock)
-    has ended, within ``wait_s``. The answer says whether the order was
+    Mycelium session ``session_id``) has ended, within ``wait_s``, with the
+    single-use ``token`` the server answered the reset with, which the
+    launcher redeems before typing. The answer says whether the order was
     taken; whether it was carried out is recorded by the launcher."""
     return _send(
         launcher_dir,
@@ -629,7 +769,7 @@ def order_clear(
             "clear": {
                 "session_id": session_id,
                 "prompt_id": prompt_id,
-                "turn_started": turn_started,
+                "token": token,
                 "host_ref": host_ref,
                 "cwd": cwd,
                 "wait_s": CLEAR_WAIT_S if wait_s is None else wait_s,

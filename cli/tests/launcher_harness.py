@@ -7,7 +7,12 @@ terminal emulator runs it. ``claude`` is the stand-in, put first on PATH: as
 the session it echoes the lines it reads into a log and exits on ``quit N``;
 as ``claude agents --json`` it prints a registry the test writes
 (``agents.json`` beside it), so the launcher's idle check parses what Claude
-Code prints.
+Code prints. A registry entry whose ``sessionId`` is ``@conversation`` names
+the conversation the session is in now (``conversation`` beside it, which a
+test writes when it sets up a reset), as Claude Code's registry names the
+session's current conversation. ``agents.seq.json``, when a test writes
+one, is a list of registries answered one per call before ``agents.json``
+is again: what the session became between two questions.
 """
 
 from __future__ import annotations
@@ -19,12 +24,24 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 FAKE_CLAUDE = r"""#!{python}
 import json, os, sys
 here = os.path.dirname(os.path.abspath(__file__))
 if sys.argv[1:2] == ["agents"]:
-    sys.stdout.write(open(os.path.join(here, "agents.json")).read())
+    listed = open(os.path.join(here, "agents.json")).read()
+    seq = os.path.join(here, "agents.seq.json")
+    if os.path.exists(seq):
+        # A script of answers, one per call, then agents.json again.
+        answers = json.load(open(seq))
+        if answers:
+            listed = json.dumps(answers.pop(0))
+            json.dump(answers, open(seq, "w"))
+    current = os.path.join(here, "conversation")
+    if os.path.exists(current):
+        listed = listed.replace("@conversation", open(current).read())
+    sys.stdout.write(listed)
     sys.exit(0)
 open(os.path.join(here, "child.pid"), "w").write(str(os.getpid()))
 log = open(os.path.join(here, "child.log"), "a", buffering=1)
@@ -43,6 +60,11 @@ class Terminal:
 
     def __init__(self, world: Path) -> None:
         self.world = world
+        #: When the terminal opened: the default start of the turn a test's
+        #: reset is decided at, before anything the test types.
+        self.started = time.time()
+        #: The resets a test set up, by the label it gave them.
+        self.resets: dict[str, Any] = {}
         self.master, slave = pty.openpty()
         self.proc = subprocess.Popen(  # this interpreter and this module, literal arguments
             [sys.executable, "-m", "mycelium_cli.launcher"],
