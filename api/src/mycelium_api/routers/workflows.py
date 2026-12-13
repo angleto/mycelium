@@ -64,6 +64,8 @@ async def create_workflow(
         description=w.description,
         is_default=w.is_default,
         escalate_after_failures=w.escalate_after_failures,
+        escalation_at_risk_hours=w.escalation_at_risk_hours,
+        escalation_overdue_hours=w.escalation_overdue_hours,
         version=w.version,
     )
 
@@ -78,6 +80,8 @@ def _document(body: WorkflowDocIn) -> wf_io.WorkflowDoc:
         name=body.name,
         description=body.description,
         escalate_after_failures=body.escalate_after_failures,
+        escalation_at_risk_hours=body.escalation_at_risk_hours,
+        escalation_overdue_hours=body.escalation_overdue_hours,
         states=[
             wf_io.DocState(
                 name=s.name,
@@ -125,6 +129,8 @@ async def import_workflow(
         description=w.description,
         is_default=w.is_default,
         escalate_after_failures=w.escalate_after_failures,
+        escalation_at_risk_hours=w.escalation_at_risk_hours,
+        escalation_overdue_hours=w.escalation_overdue_hours,
         version=w.version,
     )
 
@@ -244,6 +250,8 @@ async def list_workflows(
             description=w.description,
             is_default=w.is_default,
             escalate_after_failures=w.escalate_after_failures,
+            escalation_at_risk_hours=w.escalation_at_risk_hours,
+            escalation_overdue_hours=w.escalation_overdue_hours,
             version=w.version,
         )
         for w in rows

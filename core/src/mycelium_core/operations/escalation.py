@@ -359,3 +359,48 @@ async def set_escalation_threshold(ctx: OpCtx, p: ThresholdIn) -> ThresholdOut:
         failures=p.failures,
     )
     return ThresholdOut(workflow_id=p.workflow_id, failures=failures)
+
+
+class DeadlinesIn(BaseModel):
+    workflow_id: uuid.UUID
+    at_risk_hours: int = Field(
+        ge=1,
+        le=svc.MAX_AT_RISK_HOURS,
+        description="Hours an escalation stays open before its owner is told it is at risk.",
+    )
+    overdue_hours: int = Field(
+        ge=2,
+        le=svc.MAX_OVERDUE_HOURS,
+        description="Hours before the owner is told the decision is late; more than at_risk_hours.",
+    )
+
+
+class DeadlinesOut(BaseModel):
+    workflow_id: uuid.UUID
+    at_risk_hours: int
+    overdue_hours: int
+
+
+@operation(
+    "tasks.set_escalation_deadlines",
+    domain=TASKS,
+    kind=Kind.WRITE,
+    access=HUMAN_ONLY,
+    params=DeadlinesIn,
+    result=DeadlinesOut,
+    targets=(Target("workflow_defs", "workflow_id"),),
+)
+async def set_escalation_deadlines(ctx: OpCtx, p: DeadlinesIn) -> DeadlinesOut:
+    """How long an escalation of a workflow's task may stay open before its
+    owner is told it is at risk (24 hours by default) and then late (72).
+    A deadline only notifies; it never resolves the decision. Part of the
+    workflow, so a person's act, by an admin."""
+    at_risk, overdue = await svc.set_deadlines(
+        ctx.session,
+        org_id=ctx.org_id,
+        actor_id=ctx.actor_id,
+        workflow_id=p.workflow_id,
+        at_risk_hours=p.at_risk_hours,
+        overdue_hours=p.overdue_hours,
+    )
+    return DeadlinesOut(workflow_id=p.workflow_id, at_risk_hours=at_risk, overdue_hours=overdue)

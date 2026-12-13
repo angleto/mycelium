@@ -1267,6 +1267,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/tasks/escalation-deadlines": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Set Escalation Deadlines
+         * @description How long an escalation of a workflow's task may stay open before its
+         *     owner is told it is at risk (24 hours by default) and then late (72).
+         *     A deadline only notifies; it never resolves the decision. Part of the
+         *     workflow, so a person's act, by an admin.
+         */
+        post: operations["set_escalation_deadlines_tasks_escalation_deadlines_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/tasks/digest": {
         parameters: {
             query?: never;
@@ -11816,6 +11839,36 @@ export interface components {
              */
             day: string;
         };
+        /** DeadlinesIn */
+        DeadlinesIn: {
+            /**
+             * Workflow Id
+             * Format: uuid
+             */
+            workflow_id: string;
+            /**
+             * At Risk Hours
+             * @description Hours an escalation stays open before its owner is told it is at risk.
+             */
+            at_risk_hours: number;
+            /**
+             * Overdue Hours
+             * @description Hours before the owner is told the decision is late; more than at_risk_hours.
+             */
+            overdue_hours: number;
+        };
+        /** DeadlinesOut */
+        DeadlinesOut: {
+            /**
+             * Workflow Id
+             * Format: uuid
+             */
+            workflow_id: string;
+            /** At Risk Hours */
+            at_risk_hours: number;
+            /** Overdue Hours */
+            overdue_hours: number;
+        };
         /** DecideIn */
         DecideIn: {
             /**
@@ -21428,6 +21481,10 @@ export interface components {
             description?: string | null;
             /** Escalate After Failures */
             escalate_after_failures?: number | null;
+            /** Escalation At Risk Hours */
+            escalation_at_risk_hours?: number | null;
+            /** Escalation Overdue Hours */
+            escalation_overdue_hours?: number | null;
             /** States */
             states?: components["schemas"]["WorkflowDocStateIn"][];
             /** Transitions */
@@ -21498,6 +21555,16 @@ export interface components {
              * @default 3
              */
             escalate_after_failures?: number;
+            /**
+             * Escalation At Risk Hours
+             * @default 24
+             */
+            escalation_at_risk_hours?: number;
+            /**
+             * Escalation Overdue Hours
+             * @default 72
+             */
+            escalation_overdue_hours?: number;
             /** Version */
             version: number;
         };
@@ -24136,6 +24203,45 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ThresholdOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_escalation_deadlines_tasks_escalation_deadlines_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeadlinesIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeadlinesOut"];
                 };
             };
             /** @description Validation Error */

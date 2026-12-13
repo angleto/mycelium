@@ -758,6 +758,9 @@ export const en = {
     budgetHint: 'Empty is no limit. When a possession that ends reaches the budget, the task comes back to a person.',
     threshold: 'Send-backs before a task returns to a person',
     saveThreshold: 'Save the threshold',
+    atRiskHours: 'Hours before an open decision is at risk',
+    overdueHours: 'Hours before it is late',
+    saveDeadlines: 'Save the deadlines',
   },
   decision: {
     title: 'Your decisions',

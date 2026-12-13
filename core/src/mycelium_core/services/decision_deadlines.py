@@ -1,0 +1,234 @@
+"""Decisions that wait for a person past their deadlines, and sessions that
+wait for their person (task 1aa26d26, docs/adr/0104 amendment of 13 December
+2026).
+
+Read by the worker on every workspace, from the rows everyone shares, so any
+replica may run it and two replicas running it together send each message
+once: every message carries a dedupe key per decision and threshold, and
+``person_notify.tell`` queues one row per key and channel.
+
+Nothing here resolves, expires or moves anything. A deadline tells the
+person, and the decision stays theirs: an escalation past both thresholds is
+still open, a confirmation at risk is still pending.
+
+- An escalation open for ``escalation_at_risk_hours`` of its task's workflow
+  tells the task's owner it is at risk; open for
+  ``escalation_overdue_hours``, that it is late. Both go to the same person:
+  Angelo decided on 13 December 2026 that a second recipient is not wanted
+  (escalation 62c01b65 on task 1aa26d26).
+- A confirmation still pending past half its life tells the person it will
+  expire. Its second threshold is its expiry, which it already has.
+- A session that has waited for its person (``your_turn`` or ``blocked``)
+  longer than ``SESSION_WAIT_GRACE`` tells them once per wait. Not at the
+  change itself: a session reports ``your_turn`` at the end of every turn
+  and ``blocked`` at every permission prompt, and the person at the keyboard
+  answers most of them in seconds.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import math
+import uuid
+from dataclasses import dataclass
+
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from mycelium_core.i18n import MessageCode, render
+from mycelium_core.models.agent_session import AgentSession, Attention, BlockedOn
+from mycelium_core.models.escalation import TaskEscalation
+from mycelium_core.models.person_confirmation import PersonConfirmation
+from mycelium_core.models.task import Task
+from mycelium_core.services import person_notify
+from mycelium_core.services import workflow as wf
+from mycelium_core.services.escalations import NOTIFICATION_KIND_ESCALATION
+
+#: How long a session waits for its person before they are told.
+SESSION_WAIT_GRACE = dt.timedelta(minutes=5)
+
+#: A wait older than this is not announced any more: the person has seen the
+#: session since, or the worker was down, and a message about a wait of last
+#: week tells them nothing they can act on.
+SESSION_WAIT_HORIZON = dt.timedelta(days=1)
+
+NOTIFICATION_KIND_DEADLINE = "decision_deadline"
+NOTIFICATION_KIND_SESSION = "session_waiting"
+
+
+@dataclass(frozen=True, slots=True)
+class Told:
+    escalations: int
+    confirmations: int
+    sessions: int
+
+
+async def _now(session: AsyncSession) -> dt.datetime:
+    # The database's clock, the one ``raised_at``, ``created_at`` and
+    # ``attention_since`` were written with.
+    now: dt.datetime = (await session.execute(text("SELECT now()"))).scalar_one()
+    return now
+
+
+async def tell_due_escalations(session: AsyncSession, *, org_id: uuid.UUID) -> int:
+    """Tell the owner of each open escalation past a threshold of its
+    task's workflow; return how many messages were queued now.
+
+    Past both thresholds only the second is sent: a person told at once
+    that a decision is at risk and that it is late reads one message too
+    many (it happens when the worker was down across the first)."""
+    now = await _now(session)
+    rows = (
+        await session.execute(
+            select(TaskEscalation, Task.title, Task.owner_id)
+            .join(Task, Task.id == TaskEscalation.task_id)
+            .where(TaskEscalation.org_id == org_id, TaskEscalation.resolved_at.is_(None))
+            .order_by(TaskEscalation.raised_at, TaskEscalation.id)
+        )
+    ).all()
+    queued = 0
+    for esc, title, owner_id in rows:
+        workflow = await wf.effective_workflow_for_task(session, org_id, esc.task_id)
+        waited = now - esc.raised_at
+        if waited >= dt.timedelta(hours=workflow.escalation_overdue_hours):
+            threshold, hours, code = (
+                "overdue",
+                workflow.escalation_overdue_hours,
+                MessageCode.ESCALATION_OVERDUE_TITLE,
+            )
+        elif waited >= dt.timedelta(hours=workflow.escalation_at_risk_hours):
+            threshold, hours, code = (
+                "at_risk",
+                workflow.escalation_at_risk_hours,
+                MessageCode.ESCALATION_AT_RISK_TITLE,
+            )
+        else:
+            continue
+        lang = await person_notify.language_of(session, owner_id)
+        queued += await person_notify.tell(
+            session,
+            org_id=org_id,
+            person_id=owner_id,
+            kind=NOTIFICATION_KIND_DEADLINE,
+            title=render(code, lang, hours=hours, title=title),
+            body=person_notify.task_url(esc.task_id, org_id),
+            dedupe_key=f"escalation:{esc.id}:{threshold}",
+            task_id=esc.task_id,
+        )
+    return queued
+
+
+async def tell_confirmations_at_risk(session: AsyncSession, *, org_id: uuid.UUID) -> int:
+    """Tell the person of each pending confirmation past half its life that
+    it will expire; return how many messages were queued now."""
+    from mycelium_core.services.person_confirmations import confirm_url, summary_of
+
+    now = await _now(session)
+    rows = (
+        (
+            await session.execute(
+                select(PersonConfirmation)
+                .where(
+                    PersonConfirmation.org_id == org_id,
+                    PersonConfirmation.decided_at.is_(None),
+                    PersonConfirmation.expires_at > now,
+                )
+                .order_by(PersonConfirmation.created_at, PersonConfirmation.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    queued = 0
+    for row in rows:
+        if now < row.created_at + (row.expires_at - row.created_at) / 2:
+            continue
+        lang = await person_notify.language_of(session, row.person_id)
+        minutes = max(1, math.ceil((row.expires_at - now).total_seconds() / 60))
+        queued += await person_notify.tell(
+            session,
+            org_id=org_id,
+            person_id=row.person_id,
+            kind=NOTIFICATION_KIND_DEADLINE,
+            title=render(MessageCode.CONFIRM_AT_RISK_TITLE, lang, summary=summary_of(row)),
+            body=render(
+                MessageCode.CONFIRM_AT_RISK_BODY,
+                lang,
+                minutes=minutes,
+                url=confirm_url(row.id, org_id),
+            ),
+            dedupe_key=f"confirm:{row.id}:at_risk",
+        )
+    return queued
+
+
+_WAITING_TEXT: dict[tuple[str, str | None], MessageCode] = {
+    (Attention.YOUR_TURN.value, None): MessageCode.SESSION_WAITING_YOUR_TURN,
+    (Attention.BLOCKED.value, BlockedOn.PERMISSION.value): MessageCode.SESSION_WAITING_PERMISSION,
+    (Attention.BLOCKED.value, BlockedOn.QUESTION.value): MessageCode.SESSION_WAITING_QUESTION,
+}
+
+
+async def tell_waiting_sessions(session: AsyncSession, *, org_id: uuid.UUID) -> int:
+    """Tell the person of each open session that has waited for them longer
+    than ``SESSION_WAIT_GRACE``, once per wait; return how many messages were
+    queued now. A wait is one ``attention_since``: the session working
+    again and waiting again is a new wait."""
+    now = await _now(session)
+    rows = (
+        (
+            await session.execute(
+                select(AgentSession)
+                .where(
+                    AgentSession.org_id == org_id,
+                    AgentSession.closed_at.is_(None),
+                    AgentSession.attention.in_(
+                        [Attention.YOUR_TURN.value, Attention.BLOCKED.value]
+                    ),
+                    AgentSession.attention_since <= now - SESSION_WAIT_GRACE,
+                    AgentSession.attention_since > now - SESSION_WAIT_HORIZON,
+                )
+                .order_by(AgentSession.attention_since, AgentSession.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    queued = 0
+    for row in rows:
+        code = _WAITING_TEXT.get((row.attention, row.blocked_on))
+        if code is None:
+            continue
+        lang = await person_notify.language_of(session, row.opened_by_user_id)
+        queued += await person_notify.tell(
+            session,
+            org_id=org_id,
+            person_id=row.opened_by_user_id,
+            kind=NOTIFICATION_KIND_SESSION,
+            title=render(MessageCode.SESSION_WAITING_TITLE, lang, title=row.title or row.host_ref),
+            body=render(code, lang, url=person_notify.sessions_url(org_id)),
+            dedupe_key=f"session:{row.id}:{row.attention_since.isoformat()}",
+        )
+    return queued
+
+
+async def run(session: AsyncSession, *, org_id: uuid.UUID) -> Told:
+    """Every pass of this module over one workspace."""
+    return Told(
+        escalations=await tell_due_escalations(session, org_id=org_id),
+        confirmations=await tell_confirmations_at_risk(session, org_id=org_id),
+        sessions=await tell_waiting_sessions(session, org_id=org_id),
+    )
+
+
+__all__ = [
+    "NOTIFICATION_KIND_DEADLINE",
+    "NOTIFICATION_KIND_ESCALATION",
+    "NOTIFICATION_KIND_SESSION",
+    "SESSION_WAIT_GRACE",
+    "Told",
+    "run",
+    "tell_confirmations_at_risk",
+    "tell_due_escalations",
+    "tell_waiting_sessions",
+]

@@ -74,6 +74,10 @@ PROPOSAL_MAX = 8000
 _EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
 
 
+#: The kind of the notification that tells a task's owner it waits for them.
+NOTIFICATION_KIND_ESCALATION = "escalation"
+
+
 def _invalid(reason: str) -> DomainError:
     return DomainError(MessageCode.TASK_ESCALATION_INVALID, reason=reason)
 
@@ -235,7 +239,59 @@ async def _raise(
             action="escalate",
             diff={"escalation_id": str(esc.id), "reason": reason.value, **detail},
         )
+        # The owner is told, unless the owner opened it by their own act.
+        by_the_owner = caller.is_person and actor_id == await _owner(session, task_id)
+        if not by_the_owner:
+            await tell_opened(session, esc)
     return esc
+
+
+_REASON_TEXT: dict[str, MessageCode] = {
+    EscalationReason.rounds.value: MessageCode.ESCALATION_REASON_ROUNDS,
+    EscalationReason.budget.value: MessageCode.ESCALATION_REASON_BUDGET,
+    EscalationReason.spec.value: MessageCode.ESCALATION_REASON_SPEC,
+    EscalationReason.scope.value: MessageCode.ESCALATION_REASON_SCOPE,
+}
+
+#: The proposal is quoted in the message up to this many characters; the
+#: whole of it is on the task.
+_PROPOSAL_IN_MESSAGE = 600
+
+
+async def _owner(session: AsyncSession, task_id: uuid.UUID) -> uuid.UUID:
+    return (await session.execute(select(Task.owner_id).where(Task.id == task_id))).scalar_one()
+
+
+async def tell_opened(session: AsyncSession, esc: TaskEscalation) -> int:
+    """Tell the task's owner that the task waits for their decision: the
+    reason, what the agent proposes, and the link (task 1aa26d26).
+
+    Sent when the escalation opens, except to a person who opened it by
+    their own act: they know. Once per escalation and channel."""
+    from mycelium_core.i18n import render
+    from mycelium_core.services import person_notify
+
+    task = (
+        await session.execute(select(Task.title, Task.owner_id).where(Task.id == esc.task_id))
+    ).one()
+    lang = await person_notify.language_of(session, task.owner_id)
+    lines = [render(_REASON_TEXT[esc.reason], lang)]
+    if esc.proposal:
+        proposal = esc.proposal.strip()
+        if len(proposal) > _PROPOSAL_IN_MESSAGE:
+            proposal = proposal[: _PROPOSAL_IN_MESSAGE - 1].rstrip() + "\u2026"
+        lines.append(proposal)
+    lines.append(person_notify.task_url(esc.task_id, esc.org_id))
+    return await person_notify.tell(
+        session,
+        org_id=esc.org_id,
+        person_id=task.owner_id,
+        kind=NOTIFICATION_KIND_ESCALATION,
+        title=render(MessageCode.ESCALATION_TITLE, lang, title=task.title),
+        body="\n".join(lines),
+        dedupe_key=f"escalation:{esc.id}",
+        task_id=esc.task_id,
+    )
 
 
 async def failures_since_last(session: AsyncSession, *, task_id: uuid.UUID) -> int:
@@ -963,3 +1019,55 @@ async def set_threshold(
         diff={"from": before, "to": failures},
     )
     return failures
+
+
+#: The longest deadlines a workflow may set, in hours: a month before a
+#: decision is at risk, three before it is late. Past them a deadline says
+#: nothing a person would act on.
+MAX_AT_RISK_HOURS = 720
+MAX_OVERDUE_HOURS = 2160
+
+
+async def set_deadlines(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    workflow_id: uuid.UUID,
+    at_risk_hours: int,
+    overdue_hours: int,
+) -> tuple[int, int]:
+    """Set how long an escalation of a workflow's task stays open before its
+    owner is told it is at risk, and then late (task 1aa26d26). Part of the
+    workflow, so a person's act, by an admin, as ``set_threshold``."""
+    from mycelium_core.models.workflow import WorkflowDefinition
+
+    await require_role(session, org_id, actor_id, Role.admin)
+    await _require_person(session)
+    if not 1 <= at_risk_hours <= MAX_AT_RISK_HOURS:
+        raise _invalid("at_risk_hours_out_of_range")
+    if not at_risk_hours < overdue_hours <= MAX_OVERDUE_HOURS:
+        raise _invalid("overdue_hours_out_of_range")
+    definition = (
+        await session.execute(
+            select(WorkflowDefinition).where(
+                WorkflowDefinition.id == workflow_id, WorkflowDefinition.org_id == org_id
+            )
+        )
+    ).scalar_one_or_none()
+    if definition is None:
+        raise NotFoundError(MessageCode.WORKFLOW_NOT_FOUND)
+    before = [definition.escalation_at_risk_hours, definition.escalation_overdue_hours]
+    definition.escalation_at_risk_hours = at_risk_hours
+    definition.escalation_overdue_hours = overdue_hours
+    await session.flush()
+    await audit.log(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        entity="workflow",
+        entity_id=workflow_id,
+        action="set_escalation_deadlines",
+        diff={"from": before, "to": [at_risk_hours, overdue_hours]},
+    )
+    return at_risk_hours, overdue_hours

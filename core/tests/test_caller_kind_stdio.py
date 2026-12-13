@@ -88,6 +88,7 @@ PERSON_ACTS = frozenset(
         "resolve_escalation",
         "set_task_budget",
         "set_escalation_threshold",
+        "set_escalation_deadlines",
         "garden_review_approve",
         "garden_review_reject",
         "garden_review_remove",

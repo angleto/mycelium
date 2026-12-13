@@ -757,6 +757,9 @@ export const it: Catalog = {
     budgetHint: 'Vuoto è nessun limite. Quando un possesso che finisce raggiunge il budget, il task torna a una persona.',
     threshold: 'Rimandi prima che un task torni a una persona',
     saveThreshold: 'Salva la soglia',
+    atRiskHours: 'Ore prima che una decisione aperta sia a rischio',
+    overdueHours: 'Ore prima che sia in ritardo',
+    saveDeadlines: 'Salva le scadenze',
   },
   decision: {
     title: 'Le tue decisioni',

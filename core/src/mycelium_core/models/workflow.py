@@ -44,6 +44,10 @@ class WorkflowDefinition(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMix
     __table_args__ = (
         UniqueConstraint("org_id", "name"),
         CheckConstraint("escalate_after_failures >= 1", name="escalate_after_failures_positive"),
+        CheckConstraint(
+            "escalation_at_risk_hours >= 1 AND escalation_overdue_hours > escalation_at_risk_hours",
+            name="escalation_deadlines_ordered",
+        ),
     )
 
     name: Mapped[str] = mapped_column(String(120), nullable=False)
@@ -58,6 +62,16 @@ class WorkflowDefinition(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMix
     # prompt: the server counts, not the agent.
     escalate_after_failures: Mapped[int] = mapped_column(
         Integer, nullable=False, server_default=text("3")
+    )
+    # How long an escalation of a task of this workflow may stay open before
+    # its person is told it is at risk, and then that it is overdue
+    # (migration 0090, ``decision_deadlines``). A deadline only notifies: it
+    # never resolves the decision.
+    escalation_at_risk_hours: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("24")
+    )
+    escalation_overdue_hours: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("72")
     )
 
 

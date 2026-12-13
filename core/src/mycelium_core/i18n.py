@@ -454,6 +454,23 @@ class MessageCode(enum.StrEnum):
     DURATION_HOURS = "duration.hours"
     DURATION_DAY = "duration.day"
     DURATION_DAYS = "duration.days"
+    # What waits for a person, told on their channels (services.person_notify,
+    # task 1aa26d26), localised per recipient.
+    CONFIRM_TITLE = "notify.confirm.title"
+    CONFIRM_BODY = "notify.confirm.body"
+    CONFIRM_AT_RISK_TITLE = "notify.confirm.at_risk.title"
+    CONFIRM_AT_RISK_BODY = "notify.confirm.at_risk.body"
+    ESCALATION_TITLE = "notify.escalation.title"
+    ESCALATION_AT_RISK_TITLE = "notify.escalation.at_risk.title"
+    ESCALATION_OVERDUE_TITLE = "notify.escalation.overdue.title"
+    ESCALATION_REASON_ROUNDS = "notify.escalation.reason.rounds"
+    ESCALATION_REASON_BUDGET = "notify.escalation.reason.budget"
+    ESCALATION_REASON_SPEC = "notify.escalation.reason.spec"
+    ESCALATION_REASON_SCOPE = "notify.escalation.reason.scope"
+    SESSION_WAITING_TITLE = "notify.session.title"
+    SESSION_WAITING_YOUR_TURN = "notify.session.your_turn"
+    SESSION_WAITING_PERMISSION = "notify.session.permission"
+    SESSION_WAITING_QUESTION = "notify.session.question"
 
 
 # locale -> code -> template. Templates use str.format named params.
@@ -1161,7 +1178,9 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "an agent escalates for scope or spec. not_waiting: the task has no open "
             "escalation. resolution_missing: a resolution says what the person decided. "
             "reason_ambiguous: several reasons are open; name the one decided. "
-            "budget_negative: a budget is zero or more"
+            "budget_negative: a budget is zero or more. at_risk_hours_out_of_range: a "
+            "workflow's first deadline is 1 to 720 hours. overdue_hours_out_of_range: its "
+            "second is longer than the first and at most 2160 hours"
         ),
         MessageCode.PERSON_DECISION_PERSON_ONLY: (
             "Only a person records a decision about tasks, with their own credential: it "
@@ -1520,6 +1539,35 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.DURATION_HOURS: "{n} hours",
         MessageCode.DURATION_DAY: "{n} day",
         MessageCode.DURATION_DAYS: "{n} days",
+        MessageCode.CONFIRM_TITLE: "To confirm: {summary}",
+        MessageCode.CONFIRM_BODY: (
+            "Proposed over MCP; nothing happens unless you confirm it: {url}"
+        ),
+        MessageCode.CONFIRM_AT_RISK_TITLE: "Still to confirm: {summary}",
+        MessageCode.CONFIRM_AT_RISK_BODY: (
+            "It expires in {minutes} min if you do not confirm it: {url}"
+        ),
+        MessageCode.ESCALATION_TITLE: "Your decision is needed: {title}",
+        MessageCode.ESCALATION_AT_RISK_TITLE: "Decision waiting for {hours} hours: {title}",
+        MessageCode.ESCALATION_OVERDUE_TITLE: "Decision late, waiting for {hours} hours: {title}",
+        MessageCode.ESCALATION_REASON_ROUNDS: (
+            "The work was sent back as many times as its workflow allows."
+        ),
+        MessageCode.ESCALATION_REASON_BUDGET: "The task spent its budget.",
+        MessageCode.ESCALATION_REASON_SPEC: (
+            "A check found the acceptance ambiguous or contradictory."
+        ),
+        MessageCode.ESCALATION_REASON_SCOPE: "An agent proposes to cut, split or drop the task.",
+        MessageCode.SESSION_WAITING_TITLE: "A session is waiting for you: {title}",
+        MessageCode.SESSION_WAITING_YOUR_TURN: (
+            "It finished and waits for your next instruction. {url}"
+        ),
+        MessageCode.SESSION_WAITING_PERMISSION: (
+            "It asks for a permission and cannot go on without you. {url}"
+        ),
+        MessageCode.SESSION_WAITING_QUESTION: (
+            "It asks you a question and cannot go on without you. {url}"
+        ),
     },
     # Italian. Only the user-facing strings that the backend actually
     # emits to a recipient are translated here (currently the reminder
@@ -1569,6 +1617,37 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.DURATION_HOURS: "{n} ore",
         MessageCode.DURATION_DAY: "{n} giorno",
         MessageCode.DURATION_DAYS: "{n} giorni",
+        MessageCode.CONFIRM_TITLE: "Da confermare: {summary}",
+        MessageCode.CONFIRM_BODY: (
+            "Proposto via MCP; non succede niente finché non lo confermi: {url}"
+        ),
+        MessageCode.CONFIRM_AT_RISK_TITLE: "Ancora da confermare: {summary}",
+        MessageCode.CONFIRM_AT_RISK_BODY: "Scade tra {minutes} min se non lo confermi: {url}",
+        MessageCode.ESCALATION_TITLE: "Serve una tua decisione: {title}",
+        MessageCode.ESCALATION_AT_RISK_TITLE: "Decisione in attesa da {hours} ore: {title}",
+        MessageCode.ESCALATION_OVERDUE_TITLE: (
+            "Decisione in ritardo, in attesa da {hours} ore: {title}"
+        ),
+        MessageCode.ESCALATION_REASON_ROUNDS: (
+            "Il lavoro è tornato indietro tante volte quante il suo workflow consente."
+        ),
+        MessageCode.ESCALATION_REASON_BUDGET: "Il task ha esaurito il suo budget.",
+        MessageCode.ESCALATION_REASON_SPEC: (
+            "Una verifica ha trovato l'accettazione ambigua o contraddittoria."
+        ),
+        MessageCode.ESCALATION_REASON_SCOPE: (
+            "Un agente propone di tagliare, dividere o abbandonare il task."
+        ),
+        MessageCode.SESSION_WAITING_TITLE: "Una sessione ti aspetta: {title}",
+        MessageCode.SESSION_WAITING_YOUR_TURN: (
+            "Ha finito e aspetta la tua prossima istruzione. {url}"
+        ),
+        MessageCode.SESSION_WAITING_PERMISSION: (
+            "Chiede un permesso e non può andare avanti senza di te. {url}"
+        ),
+        MessageCode.SESSION_WAITING_QUESTION: (
+            "Ti fa una domanda e non può andare avanti senza di te. {url}"
+        ),
         MessageCode.TASK_PARENT_CYCLE: (
             "Un task non può essere sottotask di sé stesso né di uno dei suoi sottotask."
         ),

@@ -28,6 +28,7 @@ _ACTS: tuple[tuple[str, str], ...] = (
     ("resolve_escalation", "tasks.resolve_escalation"),
     ("set_task_budget", "tasks.set_budget"),
     ("set_escalation_threshold", "tasks.set_escalation_threshold"),
+    ("set_escalation_deadlines", "tasks.set_escalation_deadlines"),
     # generated text and facts (ADR-0043, ADR-0071, ADR-0075)
     ("garden_review_approve", "garden.review.approve"),
     ("garden_review_reject", "garden.review.reject"),

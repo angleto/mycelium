@@ -59,7 +59,7 @@ handles (see the generated `tasks` section below). An agent never needs to
 over-fetch the org table and filter in its head.
 
 <!-- BEGIN GENERATED: mcp tool inventory (scripts/gen_mcp_coverage.py) -->
-**349 tools across 22 domains.** This inventory is generated from the live registry by `scripts/gen_mcp_coverage.py` — do not edit by hand; run `make mcp-coverage` to refresh. The one-line summary is each tool's first docstring line, so it cannot drift from the code.
+**350 tools across 22 domains.** This inventory is generated from the live registry by `scripts/gen_mcp_coverage.py` — do not edit by hand; run `make mcp-coverage` to refresh. The one-line summary is each tool's first docstring line, so it cannot drift from the code.
 
 ### search (3)
 
@@ -421,7 +421,7 @@ over-fetch the org table and filter in its head.
 | `update_project` | Edit a project. Only the given fields are changed; a project can |
 | `update_tag` | Rename / recolor / set status of a tag (status: active\|archived). |
 
-### tasks (67)
+### tasks (68)
 
 | Tool | Summary |
 |---|---|
@@ -465,6 +465,7 @@ over-fetch the org table and filter in its head.
 | `restore_comment_revision` | Revert a comment's BODY to a past revision. Only the body is |
 | `restore_task` | Restore a soft-deleted task. |
 | `restore_task_revision` | Revert a task's restorable content fields to a past revision. |
+| `set_escalation_deadlines` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a confirm_url; the person reads the act in the web app and confirms it there, and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with confirmation_status. It expires, is used once, and is refused if the arguments or what it touches change before the person confirms. |
 | `set_escalation_threshold` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a confirm_url; the person reads the act in the web app and confirms it there, and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with confirmation_status. It expires, is used once, and is refused if the arguments or what it touches change before the person confirms. |
 | `set_task_assignee` | Set or clear who should work on the task (docs/adr/0028 D2). |
 | `set_task_budget` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a confirm_url; the person reads the act in the web app and confirms it there, and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with confirmation_status. It expires, is used once, and is refused if the arguments or what it touches change before the person confirms. |
