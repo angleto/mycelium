@@ -33,7 +33,10 @@ import uuid
 from dataclasses import dataclass, replace
 
 from sqlalchemy import ColumnElement, String, and_, cast, or_, select
+from sqlalchemy.orm import aliased
 
+from mycelium_core.models.annotation import Annotation
+from mycelium_core.models.comment_index_pointer import CommentIndexPointer
 from mycelium_core.models.memory_blob import BlobSource, MemoryBlob
 from mycelium_core.models.note import Note
 from mycelium_core.models.note_part import NotePart
@@ -206,8 +209,36 @@ def ineffective_source_blob_exclusion(
             ineffective_note,
         )
     )
+    # A comment's blobs are withheld with the comment, and with the task or
+    # the note it was written on (docs/adr/0120): a comment is seen where its
+    # parent is and no wider. Through the pointer, which names the parent;
+    # the gate of the note always stands, the soft-delete legs only without
+    # ``include_deleted``. The outer joins leave the parent's columns NULL
+    # on the side the comment is not on, so each leg reads only its own.
+    comment_note = aliased(Note, name="comment_note")
+    comment_task = aliased(Task, name="comment_task")
+    ineffective_comment: ColumnElement[bool] = and_(
+        CommentIndexPointer.note_id.is_not(None), review_gated(comment_note)
+    )
+    if not include_deleted:
+        ineffective_comment = or_(
+            ineffective_comment,
+            Annotation.deleted_at.is_not(None),
+            comment_task.deleted_at.is_not(None),
+            comment_note.deleted_at.is_not(None),
+        )
+    ineffective_comment_blobs = (
+        select(CommentIndexPointer.blob_id)
+        .join(Annotation, Annotation.id == CommentIndexPointer.comment_id)
+        .outerjoin(comment_task, comment_task.id == CommentIndexPointer.task_id)
+        .outerjoin(comment_note, comment_note.id == CommentIndexPointer.note_id)
+        .where(CommentIndexPointer.org_id == org_id, ineffective_comment)
+    )
     if include_deleted:
-        return MemoryBlob.id.notin_(ineffective_note_blobs)
+        return and_(
+            MemoryBlob.id.notin_(ineffective_note_blobs),
+            MemoryBlob.id.notin_(ineffective_comment_blobs),
+        )
     deleted_task_blobs = (
         select(TaskIndexPointer.blob_id)
         .join(Task, Task.id == TaskIndexPointer.task_id)
@@ -219,6 +250,7 @@ def ineffective_source_blob_exclusion(
     return and_(
         MemoryBlob.id.notin_(ineffective_note_blobs),
         MemoryBlob.id.notin_(deleted_task_blobs),
+        MemoryBlob.id.notin_(ineffective_comment_blobs),
     )
 
 

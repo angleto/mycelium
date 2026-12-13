@@ -48,7 +48,7 @@ from mycelium_core.models.membership import Role
 from mycelium_core.models.note import Note
 from mycelium_core.models.note_part import NotePart
 from mycelium_core.models.task import Task
-from mycelium_core.services import audit, md_anchor, text_patch
+from mycelium_core.services import audit, comment_search, md_anchor, text_patch
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import entity_revisions as _revisions
 from mycelium_core.services import identities as identities_svc
@@ -214,6 +214,10 @@ async def _log_annotation_revision(
     a card, not keystroke-by-keystroke into an autosave window, so there
     is nothing to coalesce and every edit seals its own row.
     """
+    # Every write to a comment passes here, which makes it the one place the
+    # search index learns of it (docs/adr/0120): ``optimistic_update`` is a
+    # Core UPDATE and fires no mapper event.
+    comment_search.mark_comment_dirty(session, annotation_id)
     # Photographer: record the row whatever state it (or the note it hangs
     # on) is in. A gate here would fail after the write, not at the door.
     fresh = await _get(
@@ -1250,6 +1254,9 @@ async def purge(
     )
     await _guard_instruction(session, ann=ann, action="purge")
     doc_kind = ann.doc_kind
+    # A Core DELETE fires no mapper event: the index is told here, and erases
+    # the blobs by provenance at commit (docs/adr/0120).
+    comment_search.mark_comment_deleted(session, annotation_id)
     await session.execute(delete(Annotation).where(Annotation.id == annotation_id))
     await session.flush()
     await audit.log(

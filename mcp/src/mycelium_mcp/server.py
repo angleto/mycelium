@@ -5882,8 +5882,10 @@ async def search(
     ``note_id`` + ``part_id`` + a title; results carry an ``ts_headline``
     snippet, and a note takes ONE slot however many of its parts matched:
     the best part wins the row and the others are listed in
-    ``other_part_ids`` (task 859ad2d3). Use this over ``memory_search`` for
-    "everything that mentions X".
+    ``other_part_ids`` (task 859ad2d3). A sentence from a task's comment or
+    a note's annotation finds the task or the note: the comment takes its
+    parent's slot, gives the snippet, and is named by ``comment_id``.
+    Use this over ``memory_search`` for "everything that mentions X".
 
     ``rerank=True`` asks for a cross-encoder pass over the leading results,
     for as long as ``rerank_budget_ms`` allows (default: the deployment's,
@@ -5973,6 +5975,11 @@ async def search(
                 # row; read them when one answer spans a document. Omitted
                 # when empty rather than sent as [].
                 "other_part_ids": [str(p) for p in h.other_part_ids] or None,
+                # The comment of the task, or annotation of the note, that
+                # matched best and gave the row its snippet (docs/adr/0120);
+                # get_comment reads it whole. Omitted when the task or note
+                # matched on its own text.
+                **({"comment_id": str(h.comment_id)} if h.comment_id else {}),
                 # Present only when it bites, like the blob payload cap
                 # above: this hit's vector covers the head of its text,
                 # so a query about the rest of the document may have

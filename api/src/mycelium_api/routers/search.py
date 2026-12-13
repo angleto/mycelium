@@ -106,6 +106,7 @@ async def search(
             scope=h.scope,
             model_id=h.model_id,
             other_part_ids=h.other_part_ids,
+            comment_id=h.comment_id,
         )
         for h in hits
     ]

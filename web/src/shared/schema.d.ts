@@ -19056,6 +19056,8 @@ export interface components {
             model_id?: string | null;
             /** Other Part Ids */
             other_part_ids?: string[];
+            /** Comment Id */
+            comment_id?: string | null;
         };
         /**
          * SearchIn

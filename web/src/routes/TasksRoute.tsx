@@ -303,15 +303,20 @@ export function TasksRoute() {
   // /search?kinds=task, which uses the FTS + pgvector RRF pipeline so a
   // matched task whose title doesn't contain the query word (matched
   // via description, checklist text or semantic similarity) shows up.
-  // The result is an id-set ANDed into the client-side predicate, so
+  // The result decides the free text, ANDed with the structured atoms, so
   // ``state:in_progress checklist-only-word`` filters correctly: the
   // server returns tasks matching the word, the client narrows to
-  // state=in_progress without a roundtrip.
+  // state=in_progress without a roundtrip. The client's own substring
+  // match on the free text is kept alongside the server's hits rather
+  // than ANDed with them: ANDed, a task the server found by a comment or
+  // by meaning never showed, because its title does not hold the word
+  // (task 5b1d64f0); kept, a tag name, which the server does not index,
+  // still matches as it always did.
   //
   // ``serverIds === null`` means "no free-text in the query" -> no
   // intersection applied (back-compat: structured-only filters work
   // exactly as before). An empty Set means "free-text present, no
-  // server hits" -> the list is empty until the user refines.
+  // server hits" -> only the client's own substring matches remain.
   const [serverIds, setServerIds] = useState<Set<string> | null>(null)
   const [searching, setSearching] = useState(false)
   useEffect(() => {
@@ -881,13 +886,14 @@ export function TasksRoute() {
           now: new Date(),
         }
         const pred = parseFilter(ql, filterCtx)
-        // Intersect with the server-side free-text hits. ``serverIds``
-        // is null when the query carries no free-text component (only
-        // structured atoms), in which case the predicate alone decides
-        // -- same behaviour as before this hook landed.
-        return tasks.filter(
-          (t) => pred(t) && (serverIds === null || serverIds.has(t.id)),
-        )
+        // ``serverIds`` is null when the query carries no free-text
+        // component (only structured atoms): the predicate alone decides.
+        // Otherwise a task the server found passes on the structured atoms
+        // alone (see the hook above for why the client match is kept
+        // beside it).
+        if (serverIds === null) return tasks.filter(pred)
+        const structured = parseFilter(ql, filterCtx, { freeText: 'ignore' })
+        return tasks.filter((t) => pred(t) || (structured(t) && serverIds.has(t.id)))
       })()
     : tasks
   // Focus (sidebar): client (all its projects) or one project. Only

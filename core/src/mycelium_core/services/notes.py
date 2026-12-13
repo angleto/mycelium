@@ -1280,6 +1280,10 @@ async def update_note(
         from mycelium_core.services import note_search as _note_search
 
         await _note_search.mark_note_parts_dirty(session, note_id=note_id)
+        # Its annotations follow the note's scope too (docs/adr/0120).
+        from mycelium_core.services import comment_search as _comment_search
+
+        await _comment_search.mark_comments_of_note_dirty(session, note_id=note_id)
         if index_scope == IndexScope.none:
             # A transplant is one thing in two rows: the task carries a
             # verbatim copy of this note's body, and its blob is written
@@ -2256,6 +2260,14 @@ async def gdpr_erase_note(
             actor_id=actor_id,
             source_kind="note_part",
             source_id=str(pid),
+        )
+    # The annotations on its parts die with them, and their blobs quote the
+    # note as much as the parts do (docs/adr/0120).
+    from mycelium_core.services import comment_search as _comment_search
+
+    for kind, sid in await _comment_search.sources_of_parts(session, part_ids):
+        blobs_deleted += await memory_svc.gdpr_erase(
+            session, org_id=org_id, actor_id=actor_id, source_kind=kind, source_id=sid
         )
     # Erase any knowledge-graph facts extracted from this note BEFORE the note
     # row goes (the FK is ON DELETE SET NULL, which would otherwise sever the
