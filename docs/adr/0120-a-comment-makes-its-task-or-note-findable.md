@@ -85,14 +85,19 @@ the person uses would ask for it.
    (`state:`, `@tag`, `due:` and the rest). This is what the list's code
    already said it did; the substring match is kept beside the server's hits
    because a tag name is matched there and is not in the index.
+10. **The web shows the comment that found the row.** In the list, on the
+    board and in the palette, a task a comment won carries that comment's
+    snippet under its title, the matched words highlighted; in the palette a
+    note an annotation won carries the annotation's. The snippet is a
+    `ts_headline` of the comment as written, not escaped HTML, so the web
+    splits out the match markers and renders the rest as text, never as
+    markup. A task found by its own text shows nothing extra.
 
 ## Consequences
 
-- The person finds a task or a note from a sentence of its work diary, in the
-  task search box and in the command palette. The palette needed no change;
-  the list needed decision 9. Neither shows which comment matched: the row
-  is the task's, and `comment_id` is there for a surface that wants to open
-  the comment.
+- The person finds a task from a sentence of its work diary, in the task
+  search box and in the command palette, and a note from an annotation in
+  the palette, and sees the sentence under the row (decisions 9 and 10).
 - REST and MCP `search` return the hit under the task or note kind, with
   `comment_id` when a comment won the row.
 - The index grows by one blob set per annotation. On the September and

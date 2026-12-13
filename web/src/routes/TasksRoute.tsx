@@ -9,6 +9,8 @@ import { TagChip } from '../components/TagChip'
 import { PriorityChip } from '../components/PriorityChip'
 import { IdentityBadge } from '../components/IdentityBadge'
 import { TaskKanban } from '../components/TaskKanban'
+import { SearchSnippet } from '../components/SearchSnippet'
+import { commentSnippetsByTask } from '../lib/searchSnippet'
 import { LeaseBadge } from '../components/LeaseBadge'
 import { SessionsSummary } from '../components/SessionsAttention'
 import { RecentTasks } from '../components/RecentTasks'
@@ -318,6 +320,9 @@ export function TasksRoute() {
   // exactly as before). An empty Set means "free-text present, no
   // server hits" -> only the client's own substring matches remain.
   const [serverIds, setServerIds] = useState<Set<string> | null>(null)
+  // The comment that found each task, for the rows a comment won: shown
+  // under the task, in the list and on the board (docs/adr/0120).
+  const [commentSnippets, setCommentSnippets] = useState<Map<string, string>>(new Map())
   const [searching, setSearching] = useState(false)
   useEffect(() => {
     const freeText = getFreeTextTokens(q.trim()).join(' ').trim()
@@ -327,6 +332,7 @@ export function TasksRoute() {
       // for now; disable explicitly so the build is green there.
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setServerIds(null)
+      setCommentSnippets(new Map())
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setSearching(false)
       return
@@ -348,8 +354,12 @@ export function TasksRoute() {
                 .map((h) => h.task_id as string),
             ),
           )
+          setCommentSnippets(commentSnippetsByTask(hits))
         } catch {
-          if (!ac.signal.aborted) setServerIds(new Set())
+          if (!ac.signal.aborted) {
+            setServerIds(new Set())
+            setCommentSnippets(new Map())
+          }
         } finally {
           if (!ac.signal.aborted) setSearching(false)
         }
@@ -1377,6 +1387,7 @@ export function TasksRoute() {
           allowed={allowed}
           onChangeState={changeState}
           possessions={possessions}
+          snippets={commentSnippets}
         />
       ) : listShown.length === 0 ? (
         <p className="hint">{t('tasks.none')}</p>
@@ -1385,7 +1396,10 @@ export function TasksRoute() {
           {listShown.map((tk) => {
             const score = tk.importance * tk.urgency
             return (
-              <li key={tk.id} className="taskrow">
+              <li
+                key={tk.id}
+                className={'taskrow' + (commentSnippets.has(tk.id) ? ' taskrow--snippet' : '')}
+              >
                 {/* The label is the hit area: on a touch screen it is a
                     36px square around a box that stays the size of the
                     other checkboxes, so the row does not move. */}
@@ -1514,6 +1528,12 @@ export function TasksRoute() {
                     <TaskQuickActions id={tk.id} tags={tk.tags} />
                   </span>
                 </span>
+                {commentSnippets.has(tk.id) && (
+                  <SearchSnippet
+                    className="taskrow__snippet"
+                    snippet={commentSnippets.get(tk.id)!}
+                  />
+                )}
               </li>
             )
           })}

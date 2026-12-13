@@ -1,4 +1,5 @@
 import { useState, type DragEvent } from 'react'
+import { SearchSnippet } from './SearchSnippet'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { PriorityChip } from './PriorityChip'
@@ -30,6 +31,7 @@ export function TaskKanban({
   allowed,
   onChangeState,
   possessions,
+  snippets,
 }: {
   tasks: Task[]
   states: State[]
@@ -41,6 +43,9 @@ export function TaskKanban({
   // flight, and it is the honest one -- the alternative is a spinner on
   // every card for a fact that is usually "free".
   possessions?: Map<string, Possession>
+  // The comment that found each card in the current search, by task
+  // (docs/adr/0120). Absent outside a search.
+  snippets?: Map<string, string>
 }) {
   const { t } = useTranslation()
   const [draggingId, setDraggingId] = useState<string | null>(null)
@@ -172,6 +177,9 @@ export function TaskKanban({
                     >
                       {tk.title}
                     </Link>
+                    {snippets?.get(tk.id) && (
+                      <SearchSnippet className="kanban__snippet" snippet={snippets.get(tk.id)!} />
+                    )}
                     <div className="kanban__meta">
                       {/* First in the meta row, i.e. directly under the
                           title and in the same slot the list uses: on a

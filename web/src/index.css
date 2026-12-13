@@ -3374,6 +3374,38 @@ button.btn--danger:hover {
   color: var(--muted);
   font-size: 0.8rem;
 }
+/* The comment that found a task (docs/adr/0120): its own line under the
+   title, indented to the title's start, two lines at most. */
+.cmdk__row:has(> .cmdk__snippet) {
+  flex-wrap: wrap;
+}
+.cmdk__snippet {
+  flex-basis: 100%;
+  padding-left: calc(var(--sp-16) + var(--sp-8));
+}
+.cmdk__snippet,
+.kanban__snippet,
+.taskrow__snippet {
+  color: var(--muted);
+  font-size: 0.8rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.search-snippet__hl {
+  background: none;
+  color: var(--text-h);
+  font-weight: 600;
+}
+.tasklist .taskrow--snippet {
+  flex-wrap: wrap;
+}
+.taskrow__snippet {
+  flex-basis: 100%;
+}
 .cmdk__empty {
   padding: var(--sp-12);
   color: var(--muted);

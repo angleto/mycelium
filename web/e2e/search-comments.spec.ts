@@ -3,14 +3,10 @@ import { E2E_EMAIL as EMAIL, E2E_PASSWORD as PASSWORD } from './global-setup'
 import { authedApi } from './api'
 
 // Task 5b1d64f0, docs/adr/0120: a sentence written in a task's comment finds
-// the task, from the two boxes a person types it in: the task list's search
-// box and the Cmd/Ctrl+K palette. The word is only in the comment, never in
-// the title, so the client-side title filter cannot be what shows the row.
-//
-// Each box is also asserted on the /search response it read: the row must
-// carry the comment's id. Seeing the task is not enough on its own, because
-// a dense embedder returns the nearest task for any query, and the row would
-// then be there with no comment indexed at all.
+// the task, with the comment shown under it as the snippet, from the two
+// boxes a person types it in: the task list's search box and the Cmd/Ctrl+K
+// palette. The word is only in the comment, never in the title, so the
+// client-side title filter cannot be what shows the row.
 
 async function login(page: Page) {
   await page.goto('/login')
@@ -71,6 +67,10 @@ test('a word from a task comment finds the task in the list and the palette', as
   await expectCommentHit(await listed, taskId, commentId)
   // By its title, whichever view (kanban or list) the context last chose.
   await expect(page.getByText(title, { exact: true }).first()).toBeVisible({ timeout: 10_000 })
+  // ...with the comment as its snippet, the matched word highlighted.
+  const listSnippet = page.locator('.kanban__snippet, .taskrow__snippet').filter({ hasText: word })
+  await expect(listSnippet).toBeVisible()
+  await expect(listSnippet.locator('mark.search-snippet__hl')).toHaveText(word)
 
   // The palette, from another page.
   await page.goto('/notes')
@@ -80,5 +80,7 @@ test('a word from a task comment finds the task in the list and the palette', as
   const palette = searchFor(page, word)
   await pal.locator('.cmdk__input').fill(word)
   await expectCommentHit(await palette, taskId, commentId)
-  await expect(pal.locator('.cmdk__row', { hasText: title })).toBeVisible({ timeout: 10_000 })
+  const row = pal.locator('.cmdk__row', { hasText: title })
+  await expect(row).toBeVisible({ timeout: 10_000 })
+  await expect(row.locator('.cmdk__snippet mark.search-snippet__hl')).toHaveText(word)
 })

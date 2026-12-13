@@ -173,8 +173,8 @@ export function errMessage(e: unknown): string {
 
 /** Unified server-side search (tasks + memory blobs). Returns the
  * subset of TASK ids that match the query, hits for ``kind='task'``
- * only (the SPA composes them with its structured client-side filters
- * via id-set intersection). The endpoint itself is wider and returns
+ * only (the SPA composes them with its structured client-side filters,
+ * see TasksRoute). The endpoint itself is wider and returns
  * both kinds + snippets; this helper is the narrow consumer that
  * TasksRoute needs. Lives here (not in api/search.ts) until the schema
  * is regenerated -- the typed client doesn't expose /search yet.
@@ -191,6 +191,9 @@ export type ServerSearchHit = {
   title: string | null
   snippet: string | null
   score: number
+  // Set when a comment of the task (or an annotation of the note) won the
+  // row; the snippet is then that comment's (docs/adr/0120).
+  comment_id?: string | null
 }
 
 /** Fire-and-forget search-click telemetry (ADR-0035 recall_at_k). The
