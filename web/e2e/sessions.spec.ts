@@ -19,7 +19,7 @@ async function login(page: Page) {
   await page.locator('input[type=email]').fill(EMAIL)
   await page.locator('input[type=password]').fill(PASSWORD)
   await page.locator('button[type=submit]').click()
-  await page.waitForURL('**/notes', { timeout: 15_000 })
+  await page.waitForURL('**/today', { timeout: 15_000 })
 }
 
 interface Host {
@@ -150,22 +150,34 @@ test('a session waiting for a permission is found from any page and read in word
     await host.report('blocked', 'permission')
     await login(page)
 
-    // From the notes page: the shell says something is waiting.
-    const badge = page.getByRole('link', { name: /(waiting for you|aspett)/i })
+    // From any page: the shell says something asks the person, and leads
+    // to Oggi, where the session is the first thing that asks.
+    const badge = page.getByRole('link', { name: /(ask you something|asks you something|ti chied)/i })
     await expect(badge).toBeVisible({ timeout: 20_000 })
     await badge.click()
-    await page.waitForURL('**/sessions')
+    await page.waitForURL('**/today')
+    await expect(
+      page
+        .getByRole('region', { name: /^(Asks you something|Ti chiede qualcosa)$/ })
+        .getByRole('listitem')
+        .filter({ hasText: project }),
+    ).toBeVisible({ timeout: 20_000 })
 
-    const waiting = page.getByRole('region', { name: /^(Waiting for you|Aspettano te)/ })
+    await page.goto('/sessions')
+    const waiting = page.getByRole('region', { name: /^(Asks you something|Ti chied)/ })
     const row = waiting.getByRole('listitem').filter({ hasText: project })
     await expect(row).toBeVisible()
     await expect(row).toContainText(/(Waiting for a permission|Aspetta un permesso)/)
     await expect(row).toContainText('e2e-box')
 
-    // The session finishes its turn: still waiting for the person, in other
-    // words. The page reads it again on its own, without a reload.
+    // The session finishes its turn without a question: it no longer asks,
+    // it finished. The page reads it again on its own, without a reload.
     await host.report('your_turn')
-    await expect(row).toContainText(/(Finished, waiting for your next instruction|Ha finito)/, {
+    const finished = page
+      .getByRole('region', { name: /^(Finished, not seen|Finit[oe], non vist)/ })
+      .getByRole('listitem')
+      .filter({ hasText: project })
+    await expect(finished).toContainText(/(Finished, waiting for your next instruction|Ha finito)/, {
       timeout: 30_000,
     })
 

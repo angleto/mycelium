@@ -70,6 +70,7 @@ from mycelium_api.routers import (
     tasks,
     telegram,
     time_tracking,
+    today,
     webhook_endpoints,
     workflows,
     workspace,
@@ -478,6 +479,7 @@ def create_app() -> FastAPI:
     app.include_router(kg.router)
     app.include_router(connections.router)
     app.include_router(sessions.router)
+    app.include_router(today.router)
     app.include_router(confirmations.router)
     app.include_router(attachments.router)
     app.include_router(capabilities.router)

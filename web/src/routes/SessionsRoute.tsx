@@ -1,19 +1,12 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { api, errMessage, workspaceHeader } from '../api/client'
 import { copyToClipboard } from '../lib/clipboard'
 import { relTime } from '../lib/time'
-import {
-  messageState,
-  sessionMeta,
-  sessionName,
-  sessionState,
-  sessionTone,
-  type SessionMessage,
-  type SessionRow,
-} from '../lib/sessionView'
+import { type SessionRow } from '../lib/sessionView'
 import { refreshSessions, serverNowMs, useSessions } from '../lib/useSessions'
-import { SessionActions, SessionTasks, SessionTurn } from '../components/SessionTurn'
+import { SessionList } from '../components/SessionItem'
+import { useInbox, type Inbox } from '../lib/useInbox'
 
 // The sessions a person runs, read top to bottom in the order the
 // questions are asked (docs/adr/0078): which one needs me, what the others
@@ -27,40 +20,14 @@ import { SessionActions, SessionTasks, SessionTurn } from '../components/Session
 
 export const INSTALL_COMMAND = 'mycelium session install-hooks --apply'
 
-// The person's messages to their sessions (docs/adr/0079), keyed by session.
-// Read with every refresh of the sessions, and again after a send: a second
-// clock would only disagree with the first.
-type Inbox = { bySession: Map<string, SessionMessage[]>; reload: () => void }
-
-function useInbox(wanted: boolean, tick: number): Inbox {
-  const [bySession, setBySession] = useState<Map<string, SessionMessage[]>>(new Map())
-  const [nudge, setNudge] = useState(0)
-  useEffect(() => {
-    if (!wanted) return
-    let live = true
-    void api
-      .GET('/sessions/messages', { params: { header: workspaceHeader() } })
-      .then(({ data }) => {
-        if (!live || data === undefined) return
-        const next = new Map<string, SessionMessage[]>()
-        for (const m of data.messages) next.set(m.session_id, [...(next.get(m.session_id) ?? []), m])
-        setBySession(next)
-      })
-    return () => {
-      live = false
-    }
-  }, [wanted, tick, nudge])
-  const reload = useCallback(() => setNudge((n) => n + 1), [])
-  return { bySession, reload }
-}
-
 export function SessionsRoute() {
   const { t, i18n } = useTranslation()
   const s = useSessions()
   const now = serverNowMs(s, s.nowMs)
   const rows = s.page?.sessions ?? []
   const byGroup = (g: SessionRow['group']) => rows.filter((r) => r.group === g)
-  const needsYou = byGroup('needs_you')
+  const asksYou = byGroup('asks_you')
+  const finished = byGroup('finished_unseen')
   const working = byGroup('working')
   const seen = byGroup('seen')
   const quiet = byGroup('quiet')
@@ -89,13 +56,22 @@ export function SessionsRoute() {
       {s.known && rows.length > 0 && (
         <>
           <Group
-            id="needs-you"
-            title={t('sessions.group.needsYou', { count: needsYou.length })}
-            empty={t('sessions.group.needsYouEmpty')}
-            rows={needsYou}
+            id="asks-you"
+            title={t('sessions.group.asksYou', { count: asksYou.length })}
+            empty={t('sessions.group.asksYouEmpty')}
+            rows={asksYou}
             now={now}
             inbox={inbox}
           />
+          {finished.length > 0 && (
+            <Group
+              id="finished"
+              title={t('sessions.group.finishedUnseen', { count: finished.length })}
+              rows={finished}
+              now={now}
+              inbox={inbox}
+            />
+          )}
           {working.length > 0 && (
             <Group
               id="working"
@@ -305,130 +281,6 @@ function Group({
         <SessionList rows={rows} now={now} inbox={inbox} />
       )}
     </section>
-  )
-}
-
-function SessionList({ rows, now, inbox }: { rows: SessionRow[]; now: number; inbox: Inbox }) {
-  return (
-    <ul className="sessionlist">
-      {rows.map((r) => (
-        <SessionItem key={r.session_id ?? r.worker_ids.join(',')} row={r} now={now} inbox={inbox} />
-      ))}
-    </ul>
-  )
-}
-
-function SessionItem({ row, now, inbox }: { row: SessionRow; now: number; inbox: Inbox }) {
-  const { t } = useTranslation()
-  const tone = sessionTone(row)
-  const name = sessionName(row, t)
-  return (
-    <li className={`sessionrow sessionrow--${tone}`}>
-      <span className="sessionrow__mark" aria-hidden="true" />
-      <div className="sessionrow__body">
-        <div className="sessionrow__line">
-          <span className="sessionrow__name">{name}</span>
-          <span className="sessionrow__state">{sessionState(row, now, t)}</span>
-        </div>
-        {row.successor_waiting && <p className="hint">{t('sessions.successorWaiting')}</p>}
-        <SessionTurn row={row} name={name} />
-        <SessionTasks row={row} name={name} now={now} />
-        <div className="sessionrow__meta muted">{sessionMeta(row, now, t).join(' · ')}</div>
-        {row.can_send && row.session_id && (
-          <Composer
-            sessionId={row.session_id}
-            name={name}
-            blocked={row.attention === 'blocked' && row.blocked_on === 'permission'}
-            messages={inbox.bySession.get(row.session_id) ?? []}
-            onSent={inbox.reload}
-          />
-        )}
-        <SessionActions
-          row={row}
-          name={name}
-          onDone={() => {
-            inbox.reload()
-            void refreshSessions()
-          }}
-        />
-      </div>
-    </li>
-  )
-}
-
-// One line to write to the session, and what became of the last few sent.
-// What the session answered is above, in its last turn.
-function Composer({
-  sessionId,
-  name,
-  blocked,
-  messages,
-  onSent,
-}: {
-  sessionId: string
-  name: string
-  blocked: boolean
-  messages: SessionMessage[]
-  onSent: () => void
-}) {
-  const { t, i18n } = useTranslation()
-  const [body, setBody] = useState('')
-  const [sending, setSending] = useState(false)
-  const [err, setErr] = useState<string | null>(null)
-
-  async function send(e: FormEvent) {
-    e.preventDefault()
-    if (!body.trim() || sending) return
-    setSending(true)
-    setErr(null)
-    const { error } = await api.POST('/sessions/send', {
-      params: { header: workspaceHeader() },
-      body: { session_id: sessionId, body },
-    })
-    setSending(false)
-    if (error) {
-      setErr(errMessage(error))
-      return
-    }
-    setBody('')
-    onSent()
-  }
-
-  return (
-    <div className="sessioncompose">
-      <form className="sessioncompose__form" onSubmit={(e) => void send(e)}>
-        <input
-          type="text"
-          className="sessioncompose__input"
-          aria-label={t('sessions.compose.label', { name })}
-          placeholder={t('sessions.compose.placeholder')}
-          value={body}
-          maxLength={8000}
-          onChange={(e) => setBody(e.target.value)}
-        />
-        <button type="submit" className="btn" disabled={sending || !body.trim()}>
-          {sending ? t('sessions.compose.sending') : t('sessions.compose.send')}
-        </button>
-      </form>
-      {blocked && <p className="hint">{t('sessions.compose.blocked')}</p>}
-      {err && (
-        <p className="err" role="alert">
-          {err}
-        </p>
-      )}
-      {messages.length > 0 && (
-        <ul className="sessioncompose__mine" aria-label={t('sessions.compose.mine', { name })}>
-          {messages.map((m) => (
-            <li key={m.id} className={`sessionmsg sessionmsg--${m.status}`}>
-              <span className="sessionmsg__body">
-                {m.kind === 'close' ? t('sessions.close.message') : m.body}
-              </span>
-              <span className="sessionmsg__state">{messageState(m, t, i18n.language)}</span>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
   )
 }
 

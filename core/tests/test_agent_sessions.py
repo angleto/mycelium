@@ -471,11 +471,13 @@ async def test_the_page_puts_who_needs_the_person_first(_embedder: None) -> None
 
     assert [(v.project, v.group) for v in views] == [
         # Blocked cannot go on at all: first, whatever its age.
-        ("symbolum", "needs_you"),
+        ("symbolum", "asks_you"),
         # Then the finished ones, who has waited longest first. Three hours
         # of silence is waiting, not death: a waiting session sends nothing.
-        ("kiwi", "needs_you"),
-        ("cylock", "needs_you"),
+        # They asked nothing (no turn at all), so they are below the first
+        # group of the attention order, not in it.
+        ("kiwi", "finished_unseen"),
+        ("cylock", "finished_unseen"),
         ("humus", "working"),
         (None, "working"),
         ("mycelium", "quiet"),

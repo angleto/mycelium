@@ -46,7 +46,7 @@ function row(over: Partial<SessionRow> = {}): SessionRow {
     attention_since: NOW,
     opened_at: NOW,
     heard_at: NOW,
-    group: 'needs_you',
+    group: 'finished_unseen',
     held: [],
     turn: {
       started_at: NOW,

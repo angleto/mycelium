@@ -391,9 +391,12 @@ class SessionRowOut(BaseModel):
         description="The last time the session or one of its workers was heard from."
     )
     group: Group = Field(
-        description="needs_you (blocked, or finished and not yet seen by the caller), working, "
-        "seen (finished, and the caller marked its last turn seen), quiet (said it was working "
-        "and has not been heard from for quiet_after_seconds)."
+        description="The attention order's groups for a session waiting for the person: "
+        "asks_you (blocked, a successor no prompt reached, or a turn that ended with a "
+        "question) and finished_unseen (a turn that ended without one, not yet seen by the "
+        "caller); then working, seen (finished, and the caller marked its last turn "
+        "seen), quiet (said it was working and has not been heard from for "
+        "quiet_after_seconds)."
     )
     held: list[HeldTaskOut]
     turn: TurnOut | None = Field(
@@ -426,7 +429,14 @@ class SessionRowOut(BaseModel):
 
 
 class SessionCounts(BaseModel):
-    needs_you: int
+    asks_you: int = Field(
+        description="Sessions in the first group of the attention order: blocked, or whose "
+        "turn ended with a question. What the web's badge counts, with the other rows of "
+        "that group (attention.today)."
+    )
+    finished_unseen: int = Field(
+        description="Sessions whose turn ended without a question, not read yet."
+    )
     working: int
     seen: int
     quiet: int
@@ -449,6 +459,62 @@ class SessionsListIn(BaseModel):
     limit: int = Field(default=200, ge=1, le=500)
 
 
+def session_row(v: svc.SessionView, *, is_person: bool) -> SessionRowOut:
+    """One row of the sessions page, the shape every surface that shows a
+    session reads (``sessions.list``, ``attention.today``)."""
+    return SessionRowOut(
+        session_id=v.session_id,
+        worker_ids=v.worker_ids,
+        agent="claude_code" if v.agent == SessionAgent.CLAUDE_CODE.value else "unknown",
+        project=v.project,
+        machine=v.machine,
+        title=v.title,
+        label=v.label,
+        attention=Attention(v.attention) if v.attention else None,
+        blocked_on=BlockedOn(v.blocked_on) if v.blocked_on else None,
+        attention_since=v.attention_since,
+        opened_at=v.opened_at,
+        heard_at=v.heard_at,
+        group=v.group,
+        held=[
+            HeldTaskOut(
+                task_id=t.task_id,
+                title=t.title,
+                expires_at=t.expires_at,
+                idle_since=t.idle_since,
+                stale=t.stale,
+            )
+            for t in v.held
+        ],
+        turn=None
+        if v.turn is None
+        else TurnOut(
+            started_at=v.turn.started_at,
+            prompt=v.turn.prompt,
+            reply=v.turn.reply,
+            reply_at=v.turn.reply_at,
+            status=v.turn.excerpt.status,
+            ask=v.turn.excerpt.ask,
+            asks=v.turn.excerpt.asks,
+        ),
+        touched=[
+            TouchedTaskOut(
+                task_id=t.task_id,
+                title=t.title,
+                state=t.state,
+                escalated=t.escalated,
+                touched_at=t.touched_at,
+            )
+            for t in v.touched
+        ],
+        touched_more=v.touched_more,
+        seen_at=v.seen_at,
+        can_send=is_person and v.opened_by_caller and v.accepts_messages,
+        successor_waiting=v.successor_waiting,
+        muted=v.muted,
+    )
+
+
 @operation(
     "sessions.list",
     domain=SESSIONS,
@@ -467,62 +533,10 @@ async def list_(ctx: OpCtx, p: SessionsListIn) -> SessionsPage:
     views = await svc.overview(
         ctx.session, org_id=ctx.org_id, actor_id=ctx.actor_id, limit=p.limit, now=now
     )
-    rows = [
-        SessionRowOut(
-            session_id=v.session_id,
-            worker_ids=v.worker_ids,
-            agent="claude_code" if v.agent == SessionAgent.CLAUDE_CODE.value else "unknown",
-            project=v.project,
-            machine=v.machine,
-            title=v.title,
-            label=v.label,
-            attention=Attention(v.attention) if v.attention else None,
-            blocked_on=BlockedOn(v.blocked_on) if v.blocked_on else None,
-            attention_since=v.attention_since,
-            opened_at=v.opened_at,
-            heard_at=v.heard_at,
-            group=v.group,
-            held=[
-                HeldTaskOut(
-                    task_id=t.task_id,
-                    title=t.title,
-                    expires_at=t.expires_at,
-                    idle_since=t.idle_since,
-                    stale=t.stale,
-                )
-                for t in v.held
-            ],
-            turn=None
-            if v.turn is None
-            else TurnOut(
-                started_at=v.turn.started_at,
-                prompt=v.turn.prompt,
-                reply=v.turn.reply,
-                reply_at=v.turn.reply_at,
-                status=v.turn.excerpt.status,
-                ask=v.turn.excerpt.ask,
-                asks=v.turn.excerpt.asks,
-            ),
-            touched=[
-                TouchedTaskOut(
-                    task_id=t.task_id,
-                    title=t.title,
-                    state=t.state,
-                    escalated=t.escalated,
-                    touched_at=t.touched_at,
-                )
-                for t in v.touched
-            ],
-            touched_more=v.touched_more,
-            seen_at=v.seen_at,
-            can_send=is_person and v.opened_by_caller and v.accepts_messages,
-            successor_waiting=v.successor_waiting,
-            muted=v.muted,
-        )
-        for v in views
-    ]
+    rows = [session_row(v, is_person=is_person) for v in views]
     counts = SessionCounts(
-        needs_you=sum(1 for r in rows if r.group == "needs_you"),
+        asks_you=sum(1 for r in rows if r.group == "asks_you"),
+        finished_unseen=sum(1 for r in rows if r.group == "finished_unseen"),
         working=sum(1 for r in rows if r.group == "working"),
         seen=sum(1 for r in rows if r.group == "seen"),
         quiet=sum(1 for r in rows if r.group == "quiet"),

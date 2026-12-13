@@ -10455,6 +10455,7 @@ from mycelium_mcp import (  # noqa: E402,F401
     tools_sessions,
     tools_tasks,
     tools_time,
+    tools_today,
 )
 
 # Python callers (tests, eval scenarios) import tools from this module; the

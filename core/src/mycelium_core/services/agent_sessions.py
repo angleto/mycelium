@@ -74,9 +74,11 @@ from mycelium_core.models.verification import Verification
 from mycelium_core.models.workflow import WorkflowState
 from mycelium_core.redact import redact
 from mycelium_core.services import agent_workers as workers_svc
+from mycelium_core.services import attention as attention_svc
 from mycelium_core.services import attribution, audit
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import time_tracking as time_svc
+from mycelium_core.services.attention import AttentionGroup
 from mycelium_core.services.rbac import require_role
 from mycelium_core.session_excerpt import Excerpt, excerpt
 
@@ -1053,10 +1055,13 @@ class SessionView:
     muted: bool = False
 
 
-#: Read top to bottom, as the questions are asked. ``seen``: finished, and
+#: Read top to bottom, as the questions are asked. The first two are the
+#: groups of the attention order a session waiting for the person falls in
+#: (``services.attention``, which decides between them): it asks something,
+#: or it finished and the person has not read it. ``seen``: finished, and
 #: the caller has already read what it said; below the sessions at work,
 #: because nothing in it is new to this person.
-Group = Literal["needs_you", "working", "seen", "quiet"]
+Group = Literal["asks_you", "finished_unseen", "working", "seen", "quiet"]
 GROUPS: tuple[Group, ...] = get_args(Group)
 
 
@@ -1068,24 +1073,36 @@ def _group(
     attention_since: dt.datetime | None = None,
     answered_at: dt.datetime | None = None,
     seen_at: dt.datetime | None = None,
+    asks: bool = False,
+    successor_waiting: bool = False,
 ) -> Group:
-    if attention == Attention.YOUR_TURN.value:
-        # Seen after the turn ended: the person read this turn. The turn
-        # ended at the later of the two: when the session said it was the
-        # person's turn, and when its answer arrived. The answer is needed
-        # too because a repeated state keeps the time it was entered: a
-        # message from the page answered without a tool call goes from
-        # your_turn to your_turn, attention_since does not move, and a mark
-        # older than the new answer would hide it.
-        ended = max((t for t in (attention_since, answered_at) if t is not None), default=None)
-        if seen_at is not None and ended is not None and seen_at >= ended:
+    if attention in (Attention.YOUR_TURN.value, Attention.BLOCKED.value):
+        blocked = attention == Attention.BLOCKED.value
+        if not blocked and _seen_this_turn(attention_since, answered_at, seen_at):
             return "seen"
-        return "needs_you"
-    if attention == Attention.BLOCKED.value:
-        return "needs_you"
+        waiting = attention_svc.session_group(
+            blocked=blocked, successor_waiting=successor_waiting, asks=asks
+        )
+        return "asks_you" if waiting is AttentionGroup.ASKS_YOU else "finished_unseen"
     if at - heard_at > QUIET_AFTER:
         return "quiet"
     return "working"
+
+
+def _seen_this_turn(
+    attention_since: dt.datetime | None,
+    answered_at: dt.datetime | None,
+    seen_at: dt.datetime | None,
+) -> bool:
+    # Seen after the turn ended: the person read this turn. The turn ended
+    # at the later of the two: when the session said it was the person's
+    # turn, and when its answer arrived. The answer is needed too because a
+    # repeated state keeps the time it was entered: a message from the page
+    # answered without a tool call goes from your_turn to your_turn,
+    # attention_since does not move, and a mark older than the new answer
+    # would hide it.
+    ended = max((t for t in (attention_since, answered_at) if t is not None), default=None)
+    return seen_at is not None and ended is not None and seen_at >= ended
 
 
 async def touched_in_turn(
@@ -1256,15 +1273,19 @@ async def held_tasks(
 
 
 def _sort_key(v: SessionView) -> tuple[int, int, float]:
-    # Within "needs you": a blocked session cannot go on at all, a finished
-    # one only waits for more, so blocked first; then whoever has waited
-    # longest. Elsewhere: the sessions that report before a worker that does
-    # not (it says only when it was last seen, which is the least a row can
-    # say), then most recently heard first.
+    # The two groups that wait for the person follow the attention order
+    # (blocked first, then whoever has waited longest: services.attention).
+    # Elsewhere: the sessions that report before a worker that does not (it
+    # says only when it was last seen, which is the least a row can say),
+    # then most recently heard first.
     rank = GROUPS.index(v.group)
-    if v.group == "needs_you":
-        blocked = 0 if v.attention == Attention.BLOCKED.value else 1
-        return (rank, blocked, (v.attention_since or v.heard_at).timestamp())
+    if v.group in ("asks_you", "finished_unseen"):
+        _, blocked, since = attention_svc.order_key(
+            AttentionGroup(v.group),
+            blocked=v.attention == Attention.BLOCKED.value,
+            since=v.attention_since or v.heard_at,
+        )
+        return (rank, blocked, since)
     silent = 1 if v.session_id is None else 0
     return (rank, silent, -v.heard_at.timestamp())
 
@@ -1374,6 +1395,8 @@ async def overview(
         heard = max([s.last_seen_at, *[w.last_seen_at or w.opened_at for w in mine]])
         e = turns.get(s.id)
         did = touched.get(s.id, [])
+        said = excerpt(e.reply) if e is not None else None
+        successor_waiting = s.succeeds_session_id is not None and e is None
         views.append(
             SessionView(
                 session_id=s.id,
@@ -1395,23 +1418,25 @@ async def overview(
                     attention_since=s.attention_since,
                     answered_at=e.reply_at if e is not None else None,
                     seen_at=seen.get(s.id),
+                    asks=said is not None and said.asks,
+                    successor_waiting=successor_waiting,
                 ),
                 held=[t for w in mine for t in held.get(w.id, [])],
                 turn=None
-                if e is None
+                if e is None or said is None
                 else Turn(
                     started_at=e.turn_started_at,
                     prompt=e.prompt,
                     reply=e.reply,
                     reply_at=e.reply_at,
-                    excerpt=excerpt(e.reply),
+                    excerpt=said,
                 ),
                 touched=did[:TOUCHED_SHOWN],
                 touched_more=max(0, len(did) - TOUCHED_SHOWN),
                 seen_at=seen.get(s.id),
                 opened_by_caller=s.opened_by_user_id == actor_id,
                 accepts_messages=s.accepts_messages,
-                successor_waiting=s.succeeds_session_id is not None and e is None,
+                successor_waiting=successor_waiting,
                 muted=s.id in muted,
             )
         )
