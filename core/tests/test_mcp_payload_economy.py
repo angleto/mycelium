@@ -434,6 +434,10 @@ _NOT_AN_ENTITY_ID = {
     "decision_comment_id",
     # The verifier is an identity (migration 0060), like the assignee.
     "verifier_id",
+    # The states a move left and entered (task_moves): workflow states,
+    # which resolve_prefix does not reach.
+    "from_state_id",
+    "into_state_id",
     # An agent session (mute_session): its own kind, which resolve_prefix
     # cannot reach.
     "session_id",

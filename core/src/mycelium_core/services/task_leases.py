@@ -1900,10 +1900,13 @@ async def list_leases(
     task_id: uuid.UUID | None = None,
     worker_id: uuid.UUID | None = None,
     include_released: bool = False,
+    since: dt.datetime | None = None,
     after: tuple[dt.datetime, uuid.UUID] | None = None,
     limit: int = 50,
 ) -> Sequence[TaskLease]:
-    """Who holds what, and since when.
+    """Who holds what, and since when. ``since`` keeps the possessions taken
+    from that instant on, so a reading of the history covers a window
+    rather than the whole retention.
 
     Not optional furniture: a possession nobody can see is an invisible
     lock, which is worse than no lock, because the agent that cannot
@@ -1925,6 +1928,8 @@ async def list_leases(
         stmt = stmt.where(TaskLease.holder_worker_id == worker_id)
     if not include_released:
         stmt = stmt.where(TaskLease.released_at.is_(None))
+    if since is not None:
+        stmt = stmt.where(TaskLease.acquired_at >= since)
     if after is not None:
         at, last_id = after
         stmt = stmt.where(

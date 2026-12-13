@@ -123,6 +123,8 @@ bind_route(router, "POST", "/verifier", "tasks.set_verifier", name="set_task_ver
 # of escaped defects per configuration of the check. MCP: ``task_checks``,
 # ``check_escape_rates``.
 bind_route(router, "GET", "/checks", "tasks.checks", name="task_checks")
+bind_route(router, "GET", "/check-log", "tasks.check_log", name="task_check_log")
+bind_route(router, "GET", "/moves", "tasks.moves", name="task_moves")
 bind_route(router, "GET", "/escape-rates", "tasks.escape_rates", name="check_escape_rates")
 # A task returned to a person as a decision (docs/adr/0104): its state, an
 # agent's escalation, a person's resolution and budget, and a workflow's
@@ -787,6 +789,7 @@ async def list_leases(
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
     worker_id: uuid.UUID | None = None,
     include_released: bool = False,
+    since: datetime.datetime | None = None,
     after_acquired_at: datetime.datetime | None = None,
     after_id: uuid.UUID | None = None,
     limit: int = 50,
@@ -802,12 +805,13 @@ async def list_leases(
     as its two columns rather than as an opaque token because the rows
     already carry both, and a caller here reads the shape it is paging
     through -- the MCP twin, whose caller does not, gets the opaque
-    form."""
+    form. ``since`` keeps the possessions taken from that instant on."""
     rows = await lease_svc.list_leases(
         ctx.session,
         org_id=ctx.org_id,
         worker_id=worker_id,
         include_released=include_released,
+        since=since,
         after=(
             (after_acquired_at, after_id)
             if after_acquired_at is not None and after_id is not None
@@ -869,11 +873,17 @@ async def list_task_leases(
     task_id: uuid.UUID,
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
     include_released: bool = False,
+    since: datetime.datetime | None = None,
 ) -> list[LeaseOut]:
     """Member: this task's possession, and with ``include_released`` its
-    history -- which is what says who handed it off for checking."""
+    history -- which is what says who handed it off for checking.
+    ``since`` keeps the possessions taken from that instant on."""
     rows = await lease_svc.list_leases(
-        ctx.session, org_id=ctx.org_id, task_id=task_id, include_released=include_released
+        ctx.session,
+        org_id=ctx.org_id,
+        task_id=task_id,
+        include_released=include_released,
+        since=since,
     )
     labels = await lease_svc.labels_for(ctx.session, rows)
     return [_lease_out(x, labels[x.id]) for x in rows]

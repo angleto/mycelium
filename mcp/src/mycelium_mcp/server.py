@@ -70,6 +70,7 @@ from mycelium_core.models.workflow import (
     WorkflowState,
     WorkflowTransition,
 )
+from mycelium_core.operations.paging import invalid
 from mycelium_core.services import advisory as advisory_svc
 from mycelium_core.services import agent_runtime as agent_runtime_svc
 from mycelium_core.services import agent_tokens as agent_tokens_svc
@@ -4014,6 +4015,18 @@ def _lease_cursor(cursor: str | None) -> tuple[dt.datetime, uuid.UUID] | None:
     return dt.datetime.fromisoformat(at), uuid.UUID(last_id)
 
 
+def _aware_instant(raw: str, field: str) -> dt.datetime:
+    """An ISO-8601 instant with its UTC offset. A naive one is refused: the
+    server would have to guess whose clock it was read on."""
+    try:
+        value = dt.datetime.fromisoformat(raw)
+    except ValueError as exc:
+        raise invalid("task_leases_list", field) from exc
+    if value.tzinfo is None:
+        raise invalid("task_leases_list", field)
+    return value
+
+
 def _lease(x: TaskLease, holder_label: str | None = None) -> dict[str, Any]:
     return _compact(
         {
@@ -4206,6 +4219,7 @@ async def task_leases_list(
     task_id: str | None = None,
     worker_id: str | None = None,
     include_released: bool = False,
+    since: str | None = None,
     cursor: str | None = None,
     limit: int = 50,
 ) -> dict[str, Any]:
@@ -4218,7 +4232,8 @@ async def task_leases_list(
     like every other paginated list here: pass ``next_cursor`` back as
     ``cursor`` for the next page (keyset, so no page repeats a row and
     none skips one). Live possessions are bounded by the sessions
-    running and fit one page; the history is what grows."""
+    running and fit one page; the history is what grows. ``since`` (ISO-8601
+    with a UTC offset) keeps the possessions taken from that instant on."""
     async with _tenant(token, org_id) as (s, org, _user):
         rows = list(
             await task_leases_svc.list_leases(
@@ -4229,6 +4244,7 @@ async def task_leases_list(
                 # the call this tool exists for.
                 worker_id=(uuid.UUID(worker_id) if worker_id else None),
                 include_released=include_released,
+                since=(_aware_instant(since, "since") if since else None),
                 after=_lease_cursor(cursor),
                 limit=(limit + 1) if limit > 0 else limit,
             )
