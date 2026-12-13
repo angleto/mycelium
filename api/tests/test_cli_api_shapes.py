@@ -43,6 +43,7 @@ PINNED: dict[str, str] = {
     "/tasks/decisions": "object",
     "/tasks/escalations": "object",
     "/tasks/escape-rates": "array",
+    "/tasks/leases": "array",
     "/tasks/waiting-for-person": "object",
     "/tasks/workers": "array",
     "/time/entries": "array",

@@ -1238,6 +1238,138 @@ def waiting(
         info(f"more: mycelium task waiting --cursor {got['next_cursor']}")
 
 
+def _all_pages(c: Any, path: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every row of a keyset-paged read, following next_cursor to the end:
+    a reading is a window (since, until), and the window bounds it."""
+    rows: list[dict[str, Any]] = []
+    cursor: str | None = None
+    seen: set[str] = set()
+    while True:
+        got = get_json(c.get(path, params={**params, **({"cursor": cursor} if cursor else {})}))
+        rows.extend(got["items"])
+        cursor = got.get("next_cursor")
+        if not cursor:
+            return rows
+        # A cursor given twice is a server that pages in a circle: stop, do
+        # not loop and do not return a list with rows counted twice.
+        if cursor in seen:
+            raise CLIError(f"{path} gave the same page cursor twice; the reading is incomplete.")
+        seen.add(cursor)
+
+
+def _window(since: str | None, until: str | None) -> dict[str, str]:
+    return {k: v for k, v in (("since", since), ("until", until)) if v is not None}
+
+
+_SINCE_OPT = typer.Option(None, "--since", help="From this instant on (ISO-8601 with offset).")
+_UNTIL_OPT = typer.Option(None, "--until", help="Before this instant (ISO-8601 with offset).")
+
+
+class _MoveKind(enum.StrEnum):
+    move = "move"
+    take = "take"
+    handoff = "handoff"
+
+
+@app.command()
+def moves(
+    task_id: str | None = typer.Argument(None, autocompletion=complete_task_id),
+    since: str | None = _SINCE_OPT,
+    until: str | None = _UNTIL_OPT,
+    from_state: str | None = typer.Option(None, "--from-state", help="Only moves out of it (id)."),
+    into_state: str | None = typer.Option(None, "--into-state", help="Only moves into it (id)."),
+    kind: _MoveKind | None = typer.Option(None, "--kind", help="move, take or handoff."),
+) -> None:
+    """Who moved which task from where to where, and when, oldest first:
+    every change of state, possession taken and handoff into a checking
+    station. With no task, the whole workspace in the window."""
+    params: dict[str, Any] = _window(since, until)
+    if from_state is not None:
+        params["from_state_id"] = from_state
+    if into_state is not None:
+        params["into_state_id"] = into_state
+    if kind is not None:
+        params["kind"] = kind.value
+    with client() as c:
+        if task_id is not None:
+            params["task_id"] = _resolve_task(c, task_id)
+        rows = _all_pages(c, "/tasks/moves", params)
+    if json_mode():
+        emit_json(rows)
+        return
+    if not rows:
+        info("no moves in this window.")
+        return
+    for r in rows:
+        who = r["mover_class"] + (f" {short_id(r['worker_id'])}" if r.get("worker_id") else "")
+        out().print(
+            f"{r['moved_at'][:16]}  {short_id(r['task_id'])}  {r['kind']:<7} "
+            f"{r.get('from_state') or '-'} → {r.get('into_state') or '-'}  {who}"
+        )
+
+
+@app.command("check-log")
+def check_log(since: str | None = _SINCE_OPT, until: str | None = _UNTIL_OPT) -> None:
+    """The checks of the whole workspace recorded in the window, oldest first:
+    the same rows `task checks` gives for one task."""
+    with client() as c:
+        rows = _all_pages(c, "/tasks/check-log", _window(since, until))
+    if json_mode():
+        emit_json(rows)
+        return
+    if not rows:
+        info("no checks in this window.")
+        return
+    for r in rows:
+        who = r.get("model") or r["checker_class"]
+        out().print(
+            f"{r['recorded_at'][:16]}  {short_id(r['task_id'])}  round {r['work_round']}  "
+            f"{r['outcome']:<10}  {who}"
+        )
+
+
+@app.command()
+def leases(
+    task_id: str | None = typer.Argument(None, autocompletion=complete_task_id),
+    history: bool = typer.Option(False, "--history", help="Released possessions too."),
+    since: str | None = typer.Option(
+        None, "--since", help="Possessions taken from this instant on (ISO-8601 with offset)."
+    ),
+) -> None:
+    """Who holds which task and until when; with --history, who held it.
+    With no task, the whole workspace, newest first."""
+    params: dict[str, Any] = {"include_released": str(history).lower()}
+    if since is not None:
+        params["since"] = since
+    rows: list[dict[str, Any]] = []
+    with client() as c:
+        if task_id is not None:
+            full = _resolve_task(c, task_id)
+            rows = get_json(c.get(f"/tasks/{full}/leases", params=params))
+        else:
+            params["limit"] = 500
+            while True:
+                page = get_json(c.get("/tasks/leases", params=params))
+                rows.extend(page)
+                if len(page) < params["limit"]:
+                    break
+                params["after_acquired_at"] = page[-1]["acquired_at"]
+                params["after_id"] = page[-1]["id"]
+    if json_mode():
+        emit_json(rows)
+        return
+    if not rows:
+        info("no possessions.")
+        return
+    for x in rows:
+        until = x.get("released_at") or x["expires_at"]
+        mark = "released" if x.get("released_at") else "until"
+        out().print(
+            f"{x['acquired_at'][:16]}  {short_id(x['task_id'])}  "
+            f"{x['holder_label']}  {mark} {until[:16]}"
+        )
+
+
 @app.command()
 def decide(
     kind: str = typer.Argument(..., help="wontfix: the tasks are not to be done."),

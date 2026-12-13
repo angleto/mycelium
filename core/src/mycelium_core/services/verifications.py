@@ -334,6 +334,36 @@ async def list_for_task(
     )
 
 
+async def list_recorded(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    since: dt.datetime | None = None,
+    until: dt.datetime | None = None,
+    after: tuple[dt.datetime, uuid.UUID] | None = None,
+    limit: int = 100,
+) -> list[Verification]:
+    """The checks of the whole workspace, oldest first, recorded in a window
+    (``since`` inclusive, ``until`` exclusive). Paged by the keyset
+    ``(recorded_at, id)``: ``after`` is the last row of the previous page.
+    The history grows without bound, so it is never read whole."""
+    await require_role(session, org_id, actor_id, Role.member)
+    stmt = select(Verification).where(Verification.org_id == org_id)
+    if since is not None:
+        stmt = stmt.where(Verification.recorded_at >= since)
+    if until is not None:
+        stmt = stmt.where(Verification.recorded_at < until)
+    if after is not None:
+        at, last_id = after
+        stmt = stmt.where(
+            (Verification.recorded_at > at)
+            | ((Verification.recorded_at == at) & (Verification.id > last_id))
+        )
+    stmt = stmt.order_by(Verification.recorded_at, Verification.id).limit(limit)
+    return list((await session.execute(stmt)).scalars().all())
+
+
 @dataclass(frozen=True, slots=True)
 class EscapeRate:
     """The checks one configuration closed, and how many were reopened.

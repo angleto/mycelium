@@ -96,6 +96,18 @@ REST (`GET /tasks/checks`, `GET /tasks/escape-rates`), MCP (`task_checks`,
 `check_escape_rates`), the CLI (`mycelium task checks`, `mycelium task
 escapes`) and the web app.
 
+**A reading of the record is a script** (task 80a7b696): the checks of the
+whole workspace in a window (`tasks.check_log`: `GET /tasks/check-log`, MCP
+`task_check_log`, `mycelium task check-log`), the moves that say when work
+entered the station and who took it (`tasks.moves` over the rows of
+docs/adr/0102: `GET /tasks/moves`, MCP `task_moves`, `mycelium task moves`)
+and the history of possessions in a window (`since` on `GET /tasks/leases`,
+`GET /tasks/{id}/leases` and `task_leases_list`; `mycelium task leases
+--history`). Each pages by its own keyset. `scripts/verification_wait.py`
+reads them through the CLI's JSON and prints how long work waited in the
+station and where it went, so the next reading re-runs it rather than
+rebuilding a sequence of calls from prose.
+
 ## Consequences
 
 - Every surface that moves a task carries `report` and `cost`

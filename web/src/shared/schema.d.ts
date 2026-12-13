@@ -1051,6 +1051,53 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/tasks/check-log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Task Check Log
+         * @description The checks of the whole workspace recorded in a window, oldest first,
+         *     a page at a time: the same rows task_checks gives for one task, so a
+         *     reading of verification (where work goes out of the checking station,
+         *     and after how long) is a script rather than a call per task.
+         */
+        get: operations["task_check_log_tasks_check_log_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/tasks/moves": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Task Moves
+         * @description Who moved which task from where to where, and when, oldest first, a
+         *     page at a time: every change of state, possession taken and handoff into
+         *     a checking station, with the worker and the class of the mover. Narrow it
+         *     by task, window, the state left or entered, and kind. Entering verify and
+         *     the first move out of it are how long work waited for its check.
+         */
+        get: operations["task_moves_tasks_moves_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/tasks/escape-rates": {
         parameters: {
             query?: never;
@@ -1422,7 +1469,7 @@ export interface paths {
          *     as its two columns rather than as an opaque token because the rows
          *     already carry both, and a caller here reads the shape it is paging
          *     through -- the MCP twin, whose caller does not, gets the opaque
-         *     form.
+         *     form. ``since`` keeps the possessions taken from that instant on.
          */
         get: operations["list_leases_tasks_leases_get"];
         put?: never;
@@ -1495,6 +1542,7 @@ export interface paths {
          * List Task Leases
          * @description Member: this task's possession, and with ``include_released`` its
          *     history -- which is what says who handed it off for checking.
+         *     ``since`` keeps the possessions taken from that instant on.
          */
         get: operations["list_task_leases_tasks__task_id__leases_get"];
         put?: never;
@@ -11293,6 +11341,11 @@ export interface components {
             version: number;
         };
         /**
+         * CallerClass
+         * @enum {string}
+         */
+        CallerClass: "person" | "agent" | "mediated" | "system";
+        /**
          * CapabilityRevokeOut
          * @description ``revoked`` is "did THIS call do it", the same shape ``consume``
          *     reports: false means already revoked, already consumed, expired, or
@@ -11303,6 +11356,18 @@ export interface components {
         CapabilityRevokeOut: {
             /** Revoked */
             revoked: boolean;
+        };
+        /** CheckLogOut */
+        CheckLogOut: {
+            /** Items */
+            items: components["schemas"]["CheckOut"][];
+            /**
+             * Next Cursor
+             * @description Pass it as cursor for the next page; none on the last.
+             */
+            next_cursor?: string | null;
+            /** Truncated */
+            truncated: boolean;
         };
         /** CheckOut */
         CheckOut: {
@@ -16472,6 +16537,58 @@ export interface components {
             backup_codes_remaining: number;
         };
         /**
+         * MoveKind
+         * @description What a row of ``task_moves`` records (the column's three values).
+         * @enum {string}
+         */
+        MoveKind: "move" | "take" | "handoff";
+        /** MoveOut */
+        MoveOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Task Id
+             * Format: uuid
+             */
+            task_id: string;
+            /** Work Round */
+            work_round: number;
+            kind: components["schemas"]["MoveKind"];
+            /** From State Id */
+            from_state_id: string | null;
+            /**
+             * From State
+             * @description The state's name now; null if it was deleted.
+             */
+            from_state: string | null;
+            /** Into State Id */
+            into_state_id: string | null;
+            /**
+             * Into State
+             * @description The state's name now; null if it was deleted.
+             */
+            into_state: string | null;
+            /**
+             * From Station
+             * @description The state it left was a checking station at the move: leaving one is a check's outcome, not work.
+             */
+            from_station: boolean;
+            /** @description person; agent, any credential that is not a person's (the CLI's token included); mediated, a model turning a person's instruction into calls (Telegram); system, the server acting on its own. */
+            mover_class: components["schemas"]["CallerClass"];
+            /** Worker Id */
+            worker_id: string | null;
+            /** Principal Identity Id */
+            principal_identity_id: string | null;
+            /**
+             * Moved At
+             * Format: date-time
+             */
+            moved_at: string;
+        };
+        /**
          * NarratedPlanOut
          * @description what-now envelope: the deterministic ranked plan plus an optional
          *     LLM narration. ``narrated`` is false (and narration null) unless the
@@ -20534,6 +20651,18 @@ export interface components {
              */
             task_id: string;
         };
+        /** TaskMovesOut */
+        TaskMovesOut: {
+            /** Items */
+            items: components["schemas"]["MoveOut"][];
+            /**
+             * Next Cursor
+             * @description Pass it as cursor for the next page; none on the last.
+             */
+            next_cursor?: string | null;
+            /** Truncated */
+            truncated: boolean;
+        };
         /** TaskNoteCreateIn */
         TaskNoteCreateIn: {
             /** Title */
@@ -24193,6 +24322,102 @@ export interface operations {
             };
         };
     };
+    task_check_log_tasks_check_log_get: {
+        parameters: {
+            query?: {
+                /** @description From this instant on, inclusive. ISO-8601 with a UTC offset. */
+                since?: string | null;
+                /** @description Before this instant, exclusive. ISO-8601 with a UTC offset. */
+                until?: string | null;
+                /** @description The next_cursor the previous page gave; none starts at the oldest. */
+                cursor?: string | null;
+                /** @description Rows per page. */
+                limit?: number;
+            };
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CheckLogOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    task_moves_tasks_moves_get: {
+        parameters: {
+            query?: {
+                /** @description Only this task's moves. */
+                task_id?: string | null;
+                /** @description From this instant on, inclusive. ISO-8601 with a UTC offset. */
+                since?: string | null;
+                /** @description Before this instant, exclusive. ISO-8601 with a UTC offset. */
+                until?: string | null;
+                /** @description Only moves out of it. */
+                from_state_id?: string | null;
+                /** @description Only moves into it. */
+                into_state_id?: string | null;
+                /** @description move: a change of state; take: a possession taken; handoff: the holder passing the work into the checking station the move entered. */
+                kind?: components["schemas"]["MoveKind"] | null;
+                /** @description The next_cursor the previous page gave; none starts at the oldest. */
+                cursor?: string | null;
+                /** @description Rows per page. */
+                limit?: number;
+            };
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskMovesOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     check_escape_rates_tasks_escape_rates_get: {
         parameters: {
             query?: {
@@ -24877,6 +25102,7 @@ export interface operations {
             query?: {
                 worker_id?: string | null;
                 include_released?: boolean;
+                since?: string | null;
                 after_acquired_at?: string | null;
                 after_id?: string | null;
                 limit?: number;
@@ -24993,6 +25219,7 @@ export interface operations {
         parameters: {
             query?: {
                 include_released?: boolean;
+                since?: string | null;
             };
             header: {
                 "x-workspace-id": string;

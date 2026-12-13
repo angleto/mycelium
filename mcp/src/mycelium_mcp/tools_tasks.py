@@ -30,6 +30,8 @@ TOOLS: dict[str, Any] = {
     "unpin_task": bind_tool(mcp, op_ctx, "tasks.unpin", name="unpin_task"),
     "set_task_verifier": bind_tool(mcp, op_ctx, "tasks.set_verifier", name="set_task_verifier"),
     "task_checks": bind_tool(mcp, op_ctx, "tasks.checks", name="task_checks"),
+    "task_check_log": bind_tool(mcp, op_ctx, "tasks.check_log", name="task_check_log"),
+    "task_moves": bind_tool(mcp, op_ctx, "tasks.moves", name="task_moves"),
     "check_escape_rates": bind_tool(mcp, op_ctx, "tasks.escape_rates", name="check_escape_rates"),
     "task_escalations": bind_tool(mcp, op_ctx, "tasks.escalations", name="task_escalations"),
     "tasks_waiting_for_person": bind_tool(

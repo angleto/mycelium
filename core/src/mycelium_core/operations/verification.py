@@ -17,8 +17,11 @@ from typing import Any
 from pydantic import AwareDatetime, BaseModel, Field
 
 from mycelium_core.operations import Kind, OpCtx, operation
+from mycelium_core.operations.paging import decode_cursor, invalid, page
 from mycelium_core.services import economics
+from mycelium_core.services import task_moves as moves_svc
 from mycelium_core.services import verifications as svc
+from mycelium_core.services.caller import CallerClass
 from mycelium_core.services.economics import Economic
 
 TASKS = "tasks"
@@ -96,6 +99,167 @@ def _check_out(r: Any, grant: economics.EconomicGrant | None) -> CheckOut:
         **plain,
         cost_tokens=Economic.of(grant, r.cost_tokens),
         cost_credits=Economic.of(grant, r.cost_credits),
+    )
+
+
+def _keyset(operation_name: str, cursor: str | None) -> tuple[dt.datetime, uuid.UUID] | None:
+    if cursor is None:
+        return None
+    try:
+        at, last_id = decode_cursor(cursor)
+        return dt.datetime.fromisoformat(at), uuid.UUID(last_id)
+    except (ValueError, TypeError) as exc:
+        raise invalid(operation_name, "cursor") from exc
+
+
+_SINCE = Field(
+    default=None, description="From this instant on, inclusive. ISO-8601 with a UTC offset."
+)
+_UNTIL = Field(
+    default=None, description="Before this instant, exclusive. ISO-8601 with a UTC offset."
+)
+_CURSOR = Field(
+    default=None, description="The next_cursor the previous page gave; none starts at the oldest."
+)
+_LIMIT = Field(default=100, ge=1, le=500, description="Rows per page.")
+_NEXT = Field(default=None, description="Pass it as cursor for the next page; none on the last.")
+
+
+class CheckLogIn(BaseModel):
+    since: AwareDatetime | None = _SINCE
+    until: AwareDatetime | None = _UNTIL
+    cursor: str | None = _CURSOR
+    limit: int = _LIMIT
+
+
+class CheckLogOut(BaseModel):
+    items: list[CheckOut]
+    next_cursor: str | None = _NEXT
+    truncated: bool
+
+
+@operation(
+    "tasks.check_log",
+    domain=TASKS,
+    kind=Kind.READ,
+    access="tasks:read",
+    params=CheckLogIn,
+    result=CheckLogOut,
+)
+async def check_log(ctx: OpCtx, p: CheckLogIn) -> CheckLogOut:
+    """The checks of the whole workspace recorded in a window, oldest first,
+    a page at a time: the same rows task_checks gives for one task, so a
+    reading of verification (where work goes out of the checking station,
+    and after how long) is a script rather than a call per task."""
+    rows = await svc.list_recorded(
+        ctx.session,
+        org_id=ctx.org_id,
+        actor_id=ctx.actor_id,
+        since=p.since,
+        until=p.until,
+        after=_keyset("tasks.check_log", p.cursor),
+        limit=p.limit + 1,
+    )
+    items, next_cursor, truncated = page(rows, p.limit, lambda r: [r.recorded_at, r.id])
+    grant = await ctx.economic_grant()
+    return CheckLogOut(
+        items=[_check_out(r, grant) for r in items], next_cursor=next_cursor, truncated=truncated
+    )
+
+
+class TaskMovesIn(BaseModel):
+    task_id: uuid.UUID | None = Field(default=None, description="Only this task's moves.")
+    since: AwareDatetime | None = _SINCE
+    until: AwareDatetime | None = _UNTIL
+    from_state_id: uuid.UUID | None = Field(default=None, description="Only moves out of it.")
+    into_state_id: uuid.UUID | None = Field(default=None, description="Only moves into it.")
+    kind: moves_svc.MoveKind | None = Field(
+        default=None,
+        description="move: a change of state; take: a possession taken; handoff: the holder "
+        "passing the work into the checking station the move entered.",
+    )
+    cursor: str | None = _CURSOR
+    limit: int = _LIMIT
+
+
+class MoveOut(BaseModel):
+    id: uuid.UUID
+    task_id: uuid.UUID
+    work_round: int
+    kind: moves_svc.MoveKind
+    from_state_id: uuid.UUID | None
+    from_state: str | None = Field(description="The state's name now; null if it was deleted.")
+    into_state_id: uuid.UUID | None
+    into_state: str | None = Field(description="The state's name now; null if it was deleted.")
+    from_station: bool = Field(
+        description="The state it left was a checking station at the move: leaving one is a "
+        "check's outcome, not work."
+    )
+    mover_class: CallerClass = Field(
+        description="person; agent, any credential that is not a person's (the CLI's "
+        "token included); mediated, a model turning a person's instruction into calls "
+        "(Telegram); system, the server acting on its own."
+    )
+    worker_id: uuid.UUID | None
+    principal_identity_id: uuid.UUID | None
+    moved_at: dt.datetime
+
+
+class TaskMovesOut(BaseModel):
+    items: list[MoveOut]
+    next_cursor: str | None = _NEXT
+    truncated: bool
+
+
+@operation(
+    "tasks.moves",
+    domain=TASKS,
+    kind=Kind.READ,
+    access="tasks:read",
+    params=TaskMovesIn,
+    result=TaskMovesOut,
+)
+async def moves(ctx: OpCtx, p: TaskMovesIn) -> TaskMovesOut:
+    """Who moved which task from where to where, and when, oldest first, a
+    page at a time: every change of state, possession taken and handoff into
+    a checking station, with the worker and the class of the mover. Narrow it
+    by task, window, the state left or entered, and kind. Entering verify and
+    the first move out of it are how long work waited for its check."""
+    rows = await moves_svc.list_moves(
+        ctx.session,
+        org_id=ctx.org_id,
+        actor_id=ctx.actor_id,
+        task_id=p.task_id,
+        since=p.since,
+        until=p.until,
+        from_state_id=p.from_state_id,
+        into_state_id=p.into_state_id,
+        kind=p.kind,
+        after=_keyset("tasks.moves", p.cursor),
+        limit=p.limit + 1,
+    )
+    items, next_cursor, truncated = page(rows, p.limit, lambda r: [r.move.moved_at, r.move.id])
+    return TaskMovesOut(
+        items=[
+            MoveOut(
+                id=r.move.id,
+                task_id=r.move.task_id,
+                work_round=r.move.work_round,
+                kind=moves_svc.MoveKind(r.move.kind),
+                from_state_id=r.move.from_state_id,
+                from_state=r.from_state,
+                into_state_id=r.move.into_state_id,
+                into_state=r.into_state,
+                from_station=r.move.from_station,
+                mover_class=CallerClass(r.move.mover_class),
+                worker_id=r.move.worker_id,
+                principal_identity_id=r.move.principal_identity_id,
+                moved_at=r.move.moved_at,
+            )
+            for r in items
+        ],
+        next_cursor=next_cursor,
+        truncated=truncated,
     )
 
 

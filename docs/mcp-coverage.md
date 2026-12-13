@@ -59,7 +59,7 @@ handles (see the generated `tasks` section below). An agent never needs to
 over-fetch the org table and filter in its head.
 
 <!-- BEGIN GENERATED: mcp tool inventory (scripts/gen_mcp_coverage.py) -->
-**353 tools across 23 domains.** This inventory is generated from the live registry by `scripts/gen_mcp_coverage.py` — do not edit by hand; run `make mcp-coverage` to refresh. The one-line summary is each tool's first docstring line, so it cannot drift from the code.
+**355 tools across 23 domains.** This inventory is generated from the live registry by `scripts/gen_mcp_coverage.py` — do not edit by hand; run `make mcp-coverage` to refresh. The one-line summary is each tool's first docstring line, so it cannot drift from the code.
 
 ### search (3)
 
@@ -429,7 +429,7 @@ over-fetch the org table and filter in its head.
 | `update_project` | Edit a project. Only the given fields are changed; a project can |
 | `update_tag` | Rename / recolor / set status of a tag (status: active\|archived). |
 
-### tasks (68)
+### tasks (70)
 
 | Tool | Summary |
 |---|---|
@@ -479,6 +479,7 @@ over-fetch the org table and filter in its head.
 | `set_task_budget` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a confirm_url; the person reads the act in the web app and confirms it there, and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with confirmation_status. It expires, is used once, and is refused if the arguments or what it touches change before the person confirms. |
 | `set_task_owner` | Reassign accountability for a task (docs/adr/0028 D2). The owner |
 | `set_task_verifier` | Name who checks this task's work when it reaches the checking station |
+| `task_check_log` | The checks of the whole workspace recorded in a window, oldest first, |
 | `task_checks` | The checks of one task, oldest first: who checked it, with which model, |
 | `task_decide` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a confirm_url; the person reads the act in the web app and confirms it there, and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with confirmation_status. It expires, is used once, and is refused if the arguments or what it touches change before the person confirms. |
 | `task_decisions` | The decisions a person recorded about the task, newest first: the |
@@ -489,6 +490,7 @@ over-fetch the org table and filter in its head.
 | `task_lease_release` | Hand a task back without moving it: you are stopping work on |
 | `task_lease_renew` | Push the deadline out on a lease you hold, for work that outlasts |
 | `task_leases_list` | Who holds what, and until when. This is how a session sees its |
+| `task_moves` | Who moved which task from where to where, and when, oldest first, a |
 | `task_pull` | Take the next unheld task in a workflow state, atomically. |
 | `task_revoke_decision` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a confirm_url; the person reads the act in the web app and confirms it there, and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with confirmation_status. It expires, is used once, and is refused if the arguments or what it touches change before the person confirms. |
 | `tasks_waiting_for_person` | Every task of the workspace that waits for a person: those with an |
