@@ -1,6 +1,6 @@
 # ADR-0099: An entity opens as a window over the page, the windows arrange themselves, and both have an address
 
-Status: Proposed (2026-12-06, rewritten 2026-12-13; project mycelium, branch 2.6).
+Status: Accepted (2026-12-13; proposed 2026-12-06, rewritten 2026-12-13; project mycelium, branch 2.6).
 Revises: [ADR-0038](0038-uuid-prefix-resolver.md) where it names `/tasks/{uuid}`
 and `/notes/{uuid}` as the canonical page of an entity: those addresses stay
 valid, and what they open is the window described here.
