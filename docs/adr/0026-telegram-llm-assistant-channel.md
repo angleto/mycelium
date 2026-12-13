@@ -41,7 +41,7 @@ ai_providers.py, dispatch_loop.py, rbac.py, billing.py, i18n.py):
 
 ### D1. In-process conversational assistant inside Mycelium
 
-*Amendment proposed 2026-12-13 by [ADR-0121](0121-a-run-executes-in-a-client-of-the-hub.md):
+*Amended 2026-12-13 by [ADR-0121](0121-a-run-executes-in-a-client-of-the-hub.md):
 once an executor can hold a delegation from the person and call the model
 through the hub, the assistant becomes such an executor (Alternative C below)
 and leaves the server. Until then D1 stands.*

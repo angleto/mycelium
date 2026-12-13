@@ -97,7 +97,7 @@ a shell carried none.
    change of project named no worker while its move named the call's
    (third verification of 06283377, 2026-12-11).
 
-5. *(Amendment proposed 2026-12-13 by [ADR-0121](0121-a-run-executes-in-a-client-of-the-hub.md):
+5. *(Amended 2026-12-13 by [ADR-0121](0121-a-run-executes-in-a-client-of-the-hub.md):
    this holds while the server hosts executions. When the in-process runtime
    retires, a hosted executor opens its own worker with its delegated
    credential, like any client, and once the Telegram assistant becomes an

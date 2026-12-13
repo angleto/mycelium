@@ -49,7 +49,7 @@ Consequences of drawing the line here:
   lands, it lands as a first-class durable entity with provenance and
   RLS — not as server-side session state.
 
-*Update proposed 2026-12-13 by [ADR-0121](0121-a-run-executes-in-a-client-of-the-hub.md):
+*Updated 2026-12-13 by [ADR-0121](0121-a-run-executes-in-a-client-of-the-hub.md):
 the boundary holds. A hosted executor we deploy runs the long autonomous loop
 that this record judged not the system's profile, but it is a separate
 service and a client of the hub, so its working memory stays with it; what

@@ -45,7 +45,7 @@ Locked with the product owner (2026-05-19):
    we use a deterministic priority-rule heuristic (serial/parallel
    schedule-generation scheme), consistent with the "deterministic
    schedule" contract — no opaque solver.
-   *Amendment proposed 2026-12-13 by [ADR-0121](0121-a-run-executes-in-a-client-of-the-hub.md):
+   *Amended 2026-12-13 by [ADR-0121](0121-a-run-executes-in-a-client-of-the-hub.md):
    the runtime leaves the hub's processes. A run executes in an executor that is a
    client of the hub; the hub keeps scheduling, admission and dispatch, and
    adds the primitives an executor needs.*
@@ -92,7 +92,7 @@ Locked with the product owner (2026-05-19):
   shows a feasible plan + projected makespan/cost + critical chain.
 - **P2**: Executor registry + admission-control dispatch (assignable
   plan respecting per-agent WIP/budget/capability; no execution yet).
-- **P3**: *(amendment proposed by ADR-0121: delivered in `mycelium_worker` and
+- **P3**: *(amended by ADR-0121: delivered in `mycelium_worker` and
   the API, never used, and retired once a hosted executor passes the executor conformance
   suite.)* Agent execution runtime over MCP in `mycelium_worker` (one LLM
   task end-to-end: spawn → work → artifact → complete; metered,

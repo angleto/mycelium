@@ -1,7 +1,7 @@
 # ADR-0121: A run executes in a client of the hub, and the in-process runtime retires
 
-Status: Proposed (2026-12-13; task 87721310, project mycelium, branch
-execution-plane-adr). Amends [ADR-0025](0025-work-orchestration-resource-scheduling.md)
+Status: Accepted (2026-12-13, by Angelo in session; proposed the same day;
+task 87721310, project mycelium, branch execution-plane-adr). Amends [ADR-0025](0025-work-orchestration-resource-scheduling.md)
 (scope point 3 and phase P3: a process of the hub as host of agent runs),
 [ADR-0063](0063-possession-is-not-state.md) (possession binds moves only;
 optimistic concurrency arbitrates field writes),
