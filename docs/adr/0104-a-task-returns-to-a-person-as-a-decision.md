@@ -472,3 +472,45 @@ task, from the web app or an unlocked terminal, with no second step
   model records stay open: they add evidence or bookkeeping and do not
   change what the task asks.
 - The rule is as good as the caller's class, as above.
+
+## Amendment (2026-12-14, task bbc79ac7, round 2): a model neither splits a waiting task nor reschedules it
+
+Decided by Angelo on 14 December 2026 (escalation a097b446 on the task,
+"scelgo la 1, fai un secondo round"). Migration 0095.
+
+**Context.** The verification of the amendment above found four writes a
+model still made on a task with an open escalation, each admitted on 2.6
+at d37414b1: it created a child under the task, moved another task under
+it, made it recurring and pinned a participant on it. A child is how a task
+is split here, so a model could still ask the person whether to split the
+task and split it in the meantime.
+
+**Decision.** The content of a waiting task also holds
+
+- **its children**: a model's write is refused when it changes which live
+  tasks (`deleted_at` NULL) have the waiting task as their parent. That is
+  a child created under it, a task moved in or out, a child put in the bin,
+  restored or deleted. The trigger on `tasks` now also fires on INSERT.
+  Work on a child itself stays open: the child is a task of its own, and
+  only its membership is what the person decides on;
+- **the rule of its recurrence**: inserting or deleting it, and changing
+  its frequency, interval, end or task, or reactivating it;
+- **its participants**, as its collaborators.
+
+**Alternatives rejected.**
+
+- *Holding the recurrence row whole*, as the task's row is held. A spawn
+  advances the template's `next_run`, stamps `last_spawned_at` and ends the
+  recurrence past its `until`. A model's spawn of every due recurrence
+  would then fail on one waiting template, or skip it and spawn its
+  occurrence again at every sweep. So the schedule a spawn moves stays
+  open, and `next_run` only moves forward.
+- *Not spawning the occurrences of a waiting template.* An occurrence is a
+  new task, not a child and not a run of the waiting one, and the person
+  asked about one task, not about the series. Stopping the series is the
+  person's act (`active`), which a model cannot undo while the task waits.
+
+**Limits.** A model may still postpone the next occurrence of a waiting
+recurring task, by moving `next_run` forward without a spawn: the database
+cannot tell that write from a spawn's. An occurrence copies the waiting
+task's content as it stands.
