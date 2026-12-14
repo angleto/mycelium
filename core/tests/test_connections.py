@@ -182,7 +182,7 @@ async def test_a_mention_is_a_connection_from_both_ends() -> None:
     org, user = await _org()
     async with tenant_session(str(org), str(user)) as s:
         target = await _note(s, org, user, "target")
-        source = await _note(s, org, user, "source", text=f"see [[{target.id}]]")
+        source = await _note(s, org, user, "source", text=f"see @{target.id}")
     async with tenant_session(str(org), str(user)) as s:
         out = await conn.list_connections(s, org_id=org, item=source)
         back = await conn.list_connections(s, org_id=org, item=target)
