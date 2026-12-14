@@ -14526,7 +14526,7 @@ export interface components {
              * Syntax
              * @enum {string}
              */
-            syntax: "at" | "mention" | "chip" | "bare";
+            syntax: "at" | "mention";
             /**
              * Source Kind
              * @enum {string}

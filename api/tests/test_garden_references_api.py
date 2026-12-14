@@ -62,7 +62,7 @@ async def test_backlinks_over_http() -> None:
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         h = await _signup(c)
         target = await _note(c, h, "the cited note")
-        citing = await _note(c, h, f"We rely on `{target[:8]}` here. Done.")
+        citing = await _note(c, h, f"We rely on @{target[:8]} here. Done.")
         r = await c.get(
             "/garden/references/backlinks",
             headers=h,
@@ -72,10 +72,10 @@ async def test_backlinks_over_http() -> None:
         (row,) = r.json()["backlinks"]
         assert row["note_id"] == citing
         assert row["status"] == "resolved"
-        assert row["syntax"] == "chip"
+        assert row["syntax"] == "at"
         assert (row["quote_prefix"], row["quote_exact"], row["quote_suffix"]) == (
             "We rely on ",
-            target[:8],
+            f"@{target[:8]}",
             " here.",
         )
         assert row["also_typed"] is False

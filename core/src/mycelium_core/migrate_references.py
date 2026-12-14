@@ -604,7 +604,16 @@ async def _write_in(
         return Outcome(source, doc_id, "unchanged")
     if plan.lost:
         raise Refused("the rewrite would name less: " + ", ".join(sorted(map(str, plan.lost))))
-    before = await _resolved_targets(session, source, doc_id) if _is_document(source) else set()
+    # What the document names before: its projection, which reads only
+    # ``@`` and mentions, together with what the retired forms named
+    # (``plan.named_before``). The projection after the write must name all
+    # of it, so a chip rewritten as ``@`` is checked as a row, not only as
+    # text.
+    before = (
+        (await _resolved_targets(session, source, doc_id)) | plan.named_before
+        if _is_document(source)
+        else set()
+    )
     revision = await _store(
         session,
         org_id=org_id,
