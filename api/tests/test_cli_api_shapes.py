@@ -27,6 +27,7 @@ CLI_SRC = pathlib.Path(__file__).resolve().parents[2] / "cli" / "src" / "myceliu
 PINNED: dict[str, str] = {
     "/annotations": "array",
     "/auth/me": "object",
+    "/billing/model-configuration": "object",
     "/buildinfo": "object",
     "/clients": "array",
     "/dependencies": "array",

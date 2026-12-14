@@ -29,6 +29,7 @@ from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.models.membership import Membership, Role
 from mycelium_core.models.organization import Organization
 from mycelium_core.services import email_responder as responder_svc
+from mycelium_core.services.workspace_configuration import EMAIL_DRAFTING
 
 _log = logging.getLogger("mycelium.worker.email_responder")
 
@@ -71,7 +72,7 @@ async def _owner_of(org_id: uuid.UUID) -> uuid.UUID | None:
 async def run_once() -> int:
     """One sweep: claim + draft per workspace. Returns the number of jobs
     drafted (for logging / tests). Per-workspace exceptions are isolated."""
-    if not get_settings().email_responder_enabled:
+    if not EMAIL_DRAFTING.on(get_settings()):
         return 0
     drafted = 0
     try:
@@ -106,7 +107,7 @@ async def run_forever() -> None:
     the responder is disabled, like the Telegram assistant; never exits on a
     per-sweep error."""
     settings = get_settings()
-    if not settings.email_responder_enabled:
+    if not EMAIL_DRAFTING.on(settings):
         _log.info("email responder worker disabled (MYCELIUM_EMAIL_RESPONDER_ENABLED=false)")
         return
     interval = max(15, settings.email_responder_loop_interval_seconds)

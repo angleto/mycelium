@@ -4734,6 +4734,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/billing/model-configuration": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Billing Model Configuration
+         * @description Which LLM and embedder this workspace's calls reach and who pays for
+         *     them, and the work the server starts on its own with a model: what wakes
+         *     each, whether it is on, and whether it spends tokens. Read it before an
+         *     act that changes many bodies or asks many questions, to know what it
+         *     will spend. Carries no key and no URL.
+         */
+        get: operations["billing_model_configuration_billing_model_configuration_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/llm-provider": {
         parameters: {
             query?: never;
@@ -11124,6 +11148,18 @@ export interface components {
          * @enum {string}
          */
         AutonomousDispatch: "off" | "approval_required" | "auto";
+        /** AutonomousModelWorkOut */
+        AutonomousModelWorkOut: {
+            /** Job */
+            job: string;
+            uses: components["schemas"]["ModelUse"];
+            /** Wakes On */
+            wakes_on: string;
+            /** On */
+            on: boolean;
+            /** Spends Tokens */
+            spends_tokens: boolean;
+        };
         /** BalanceOut */
         BalanceOut: {
             /** Balance */
@@ -12694,6 +12730,22 @@ export interface components {
             tag_ids?: string[];
             /** Assignee Ids */
             assignee_ids?: string[];
+        };
+        /** EmbedderConfigurationOut */
+        EmbedderConfigurationOut: {
+            /** Local Model */
+            local_model: string;
+            /** Hosted Provider */
+            hosted_provider: string | null;
+            /** Hosted Model */
+            hosted_model: string | null;
+            hosted_basis: components["schemas"]["CostBasis"] | null;
+            /** Configured */
+            configured: string;
+            /** Is Active */
+            is_active: boolean;
+            /** Has Own Key */
+            has_own_key: boolean;
         };
         /**
          * EmbedderProviderOut
@@ -15908,6 +15960,20 @@ export interface components {
              */
             truncated?: boolean;
         };
+        /** LLMConfigurationOut */
+        LLMConfigurationOut: {
+            /** Configured */
+            configured: string;
+            /** Provider */
+            provider: string;
+            /** Model */
+            model: string | null;
+            basis: components["schemas"]["CostBasis"];
+            /** Is Active */
+            is_active: boolean;
+            /** Has Own Key */
+            has_own_key: boolean;
+        };
         /**
          * LLMProviderOut
          * @description The org's LLM provider selection. The BYOK key is NEVER returned;
@@ -16538,6 +16604,19 @@ export interface components {
             /** Backup Codes Remaining */
             backup_codes_remaining: number;
         };
+        /** ModelConfigurationOut */
+        ModelConfigurationOut: {
+            llm: components["schemas"]["LLMConfigurationOut"];
+            embedder: components["schemas"]["EmbedderConfigurationOut"];
+            /** Autonomous */
+            autonomous: components["schemas"]["AutonomousModelWorkOut"][];
+        };
+        /**
+         * ModelUse
+         * @description What a piece of autonomous work spends.
+         * @enum {string}
+         */
+        ModelUse: "llm" | "embedder";
         /**
          * MoveKind
          * @description What a row of ``task_moves`` records (the column's three values).
@@ -32791,6 +32870,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AutonomousBudgetOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    billing_model_configuration_billing_model_configuration_get: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelConfigurationOut"];
                 };
             };
             /** @description Validation Error */

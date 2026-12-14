@@ -18,6 +18,8 @@ that can't, so a bad config is never stored active.
 from __future__ import annotations
 
 import uuid
+from dataclasses import dataclass
+from typing import cast
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -67,28 +69,57 @@ def _build_scaleway_embedder(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class EffectiveHostedEmbedder:
+    """The hosted embedding tier a workspace's writes and reads reach, and
+    who pays for it: the one decision the resolver and the configuration
+    read (``services.workspace_configuration``) share. The local tier
+    (bge-m3) always runs besides it, at no token cost."""
+
+    provider: str
+    model: str
+    basis: CostBasis
+
+
+def effective_hosted_embedder(
+    cfg: OrgEmbedderProvider | None, *, own_key: bool
+) -> EffectiveHostedEmbedder | None:
+    """The hosted tier, or None when the workspace has none (off, local, or
+    no key anywhere). ``own_key``: the workspace stored a key of its own."""
+    if get_hosted_embedder_override() is not None:
+        return EffectiveHostedEmbedder("override", "override", CostBasis.our_key)
+    if cfg is None or not cfg.is_active or cfg.provider != EmbedderProviderKind.scaleway:
+        return None
+    if not own_key and not get_settings().scaleway_api_key:
+        return None
+    return EffectiveHostedEmbedder(
+        cfg.provider,
+        cfg.model or _DEFAULT_SCALEWAY_EMBED_MODEL,
+        CostBasis.byok if own_key else CostBasis.our_key,
+    )
+
+
 async def resolve_hosted_embedder(
     session: AsyncSession, org_id: uuid.UUID
 ) -> tuple[Embedder, CostBasis] | None:
     """The org's hosted embedder + the basis to meter it on, or ``None``
-    when the org has no hosted tier (writes/reads stay local-only)."""
+    when the org has no hosted tier (writes/reads stay local-only);
+    ``effective_hosted_embedder`` decides, this builds the client."""
     override = get_hosted_embedder_override()
     if override is not None:
         return override(), CostBasis.our_key
-
     cfg = await get_org_embedder_provider(session, org_id)
-    if cfg is None or not cfg.is_active or cfg.provider == EmbedderProviderKind.local:
+    own_key = (
+        decrypt_secret(cfg.api_key_ciphertext)
+        if cfg is not None and cfg.api_key_ciphertext
+        else None
+    )
+    choice = effective_hosted_embedder(cfg, own_key=bool(own_key))
+    if choice is None or cfg is None:
         return None
-
-    settings = get_settings()
-    own_key = decrypt_secret(cfg.api_key_ciphertext) if cfg.api_key_ciphertext else None
-    if cfg.provider == EmbedderProviderKind.scaleway:
-        key = own_key or settings.scaleway_api_key
-        if not key:
-            return None
-        embedder = _build_scaleway_embedder(key=key, model=cfg.model, base_url=cfg.base_url)
-        return embedder, (CostBasis.byok if own_key else CostBasis.our_key)
-    return None
+    key = cast(str, own_key or get_settings().scaleway_api_key)
+    embedder = _build_scaleway_embedder(key=key, model=choice.model, base_url=cfg.base_url)
+    return embedder, choice.basis
 
 
 async def _probe_embedder_key(

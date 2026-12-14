@@ -56,6 +56,17 @@ with no credits the system must stop metered work.
   audited.
 - A payment gateway (real money -> credits) is **out of v1**; v1 =
   manual admin credit grants.
+- **Reading what will be billed** (task 968ae858, 2026-12-14): the
+  workspace's model configuration is a member's read on every surface
+  (`billing.model_configuration`: REST `GET /billing/model-configuration`,
+  MCP `billing_model_configuration`, CLI `mycelium workspace models`).
+  It says which LLM and embedder the calls reach, on which cost basis,
+  and which work the server starts on its own with a model, with no key
+  and no URL. Choosing the provider stays an admin's act. The basis it
+  reports is decided by the same functions the resolvers build their
+  clients from (`effective_llm`, `effective_hosted_embedder`), and the
+  worker gates its model work on the predicates the read evaluates, so
+  the read cannot say one thing while a call does another.
 
 ## Consequences
 
