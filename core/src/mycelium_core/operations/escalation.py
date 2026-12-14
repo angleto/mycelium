@@ -69,7 +69,9 @@ class TaskBudgetOut(BaseModel):
 
 class EscalationStateOut(BaseModel):
     task_id: uuid.UUID
-    waiting: bool = Field(description="An escalation is open: no agent moves or takes the task.")
+    waiting: bool = Field(
+        description="An escalation is open: no agent moves, takes or edits the task; it comments."
+    )
     round_is_a_persons: bool = Field(
         description="The task is in a round only a person may close, in a state that does "
         "not close the work: an agent whose principal nobody named worked in it. Agents may "
@@ -230,7 +232,8 @@ async def escalate(ctx: OpCtx, p: EscalateIn) -> EscalationOut:
     """Send a task back to a person as a decision, with your proposal. Use it
     instead of cutting, splitting or dropping a task yourself (scope), or
     when its acceptance is ambiguous or contradictory (spec). Your hold on
-    it ends; no agent moves or takes it until a person resolves it. Sending
+    it ends; until a person resolves it no agent moves, takes or edits it,
+    and what you have to add goes in a comment on the task. Sending
     work back too many times and running out of budget escalate on their
     own."""
     esc = await svc.escalate(

@@ -1196,9 +1196,9 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "person's decision, and no agent makes it: escalate the task with your proposal"
         ),
         MessageCode.TASK_ESCALATED: (
-            "This task is waiting for a person's decision ({reason}), and no agent moves "
-            "it or takes it until a person resolves it. Read its escalation "
-            "(task_escalations) and leave it"
+            "This task is waiting for a person's decision ({reason}), and until a "
+            "person resolves it no agent moves it, takes it or edits it. Read its "
+            "escalation (task_escalations); a comment on the task is how you add to it"
         ),
         MessageCode.TASK_ESCALATION_INVALID: (
             "This escalation cannot be written as asked ({reason}). proposal_missing: an "

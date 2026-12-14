@@ -411,3 +411,64 @@ nothing else was.
 Not here: when the person saw the message (`seen_at`) and a decision
 "ignored" are task f180a4bb; a possession that writes nothing is task
 1d684424.
+
+## Amendment (2026-12-14, task bbc79ac7): while a task waits, a model writes nothing on it but comments
+
+Decided by Angelo on 12 December 2026, in session, after the adversarial
+attack on option 1 of F2 of task 6568cd4d. Migration 0093.
+
+**Context.** The rule above holds the acts that take a waiting task out of
+the person's hands, and nothing of its content. Measured on 2.6, round 6 of
+task 6568cd4d: an agent escalated with reason `scope`, proposal "drop it",
+then PATCHed the description of the waiting task and was answered 200. With
+reasons `scope` and `spec`, the question the person is asked is about the
+description and the acceptance, so the agent could ask whether to cut the
+task and cut it in the meantime.
+
+**Decision.** While an escalation of the task is open, a model's write on
+its content is refused with `task.escalated` (409), and its comment is not:
+the comment is how the agent answers the person. The content is
+
+- the row of `tasks`, compared whole but for `version`, `updated_at` and
+  `actual_start` (the marker a time entry stamps), so a column added later
+  is held without anyone listing it;
+- its checklist, every tag (no longer only the project), its
+  collaborators;
+- its dependencies with the task at either end, a cascade from a model's
+  hard delete of the other end included.
+
+The rule is in the database, as the rest of this record's (triggers of
+migration 0093). The services do not ask first: the trigger's refusal is
+mapped to the same `task.escalated` for every caller
+(`db._refusal_from_trigger`), so a check in each service would be a second
+copy of the rule giving the same answer. A person and the system are not
+judged: a scope or spec escalation is resolved by the person editing the
+task, from the web app or an unlocked terminal, with no second step
+(ADR-0112). theory/Escalate.sym, `CONTENT_HELD_WHILE_WAITING`.
+
+**Alternatives rejected.**
+
+- *Listing the columns a model may not write* (the shape of the task's
+  first specification). A column added later would be open until someone
+  listed it, which is the door-by-door failure every verification of task
+  f17b0650 found. The agent frameworks this was compared with hold a paused
+  run's whole state until the pause is answered; this holds the whole row in
+  the store, where it binds every writer and not only the run that paused.
+- *A check in each service door in front of the trigger.* Measured: with the
+  trigger's refusal mapped, the readable answer is the same with and without
+  it; removing the mapping turns the REST test red, removing a service check
+  would turn nothing red.
+- *Confirming the person's edits with a step-up*, as the task's
+  specification asked. The passkey was withdrawn on 12 December 2026
+  (ADR-0112): the person's session is the person.
+
+**Consequences and limits.**
+
+- A model may no longer clean up a waiting task's tags, checklist or
+  dependencies; it comments and the person decides.
+- A model deleting a tag, or a task related to a waiting one, is refused
+  through the cascade, though it did not aim at the waiting task.
+- Attachments, links to notes and between tasks, reminders and the time a
+  model records stay open: they add evidence or bookkeeping and do not
+  change what the task asks.
+- The rule is as good as the caller's class, as above.

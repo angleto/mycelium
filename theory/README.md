@@ -484,6 +484,31 @@ whoever runs SQL as the application, who can arm a person's settings
 deleted an escalation by SQL from a model's session; each is now refused
 with permission denied, from a person's settings too.
 
+A fourth claim is about the task's content while it waits (task
+bbc79ac7): from a waiting task, no run of steps models take, however long,
+changes what the person was asked to decide about, and the task still waits
+at the end (`CONTENT_HELD_WHILE_WAITING`, over `CRUN` and `CMODELS`, from
+`CONTENT_STEP_HELD`). The wait does not silence the model, whose comment
+lands (`COMMENT_WHILE_WAITING`), and holds nothing once no escalation is
+open (`EDIT_AFTER_RESOLUTION`). Before migration 0093 the triggers of 0062
+held only the acts that take the task out of the person's hands, and an
+agent that escalated with reason `scope` rewrote the description of the
+waiting task with a 200 (round 6 of task 6568cd4d).
+
+| operation | code (2.6, task bbc79ac7) | the claim | test |
+|---|---|---|---|
+| a model's write on the task's columns, checklist, tags, collaborators, or an edge with the task at either end | triggers `tasks_waiting_guard`, `task_tags_waiting_guard`, `task_checklist_items_waiting_guard`, `task_collaborators_waiting_guard`, `task_dependencies_waiting_guard` (migration 0093) | `CONTENT_HELD_WHILE_WAITING` | `test_escalation.py::test_a_model_writes_only_comments_on_a_waiting_task`, `test_escalation_content.py::test_an_agent_comments_on_a_waiting_task_and_edits_nothing_else` |
+| a model's comment | `services/tasks.py`, `add_comment` | `COMMENT_WHILE_WAITING` | the same two |
+
+The content `x` is the row of `tasks` minus `version`, `updated_at` and
+`actual_start` (the marker a time entry stamps), compared whole, so a column added later is held without anyone listing it.
+Letting a model's edit through while the task waits (dropping `w ==> y = x`
+from `CMEDIT`) stops `CONTENT_STEP_HELD` and with it
+`CONTENT_HELD_WHILE_WAITING`. What the model leaves out: the attachments,
+the links to notes and between tasks, the reminders and the time a model
+records, which stay open to it while the task waits (ADR-0104, amendment of
+2026-12-14).
+
 ## Slice 6: possession (`Lease.sym`, task df71c84f)
 
 The lease rows of one task, numbered in the order they were inserted (no

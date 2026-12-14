@@ -1332,3 +1332,162 @@ proof
   have hd : ~d2 by auto from h
   by lra from hd, hc, hp
 qed
+
+
+-- The content while a task waits (task bbc79ac7). A scope or spec
+-- escalation asks the person about the task's description and acceptance,
+-- and the rules above held only the acts that take the task out of the
+-- person's hands: a model could ask whether to cut the task and cut it
+-- meanwhile by rewriting it (measured on 2.6: 200 to a PATCH of the
+-- description of a task waiting on scope).
+--
+-- The task: w, an escalation is open (as w above); x, its content (the
+-- columns of tasks but those a write may move without changing what the
+-- task asks, its checklist, its tags, its collaborators and its
+-- dependencies at either end); k, the comments on it.
+--
+-- What changes it:
+--   CMEDIT y   a model writes content y. The triggers of migration 0093
+--              refuse it while an escalation is open unless it leaves the
+--              content as it was (a write that moves only the version)
+--   CMNOTE     a model comments: never refused for the wait, the comment
+--              is how it answers the person
+--   CMRAISE    a model raises a reason (escalations._raise)
+--   CPEDIT y   a person writes content: editing is how a scope or spec
+--              escalation is resolved (ADR-0112: the person's session is
+--              the person, with no second step)
+--   CPNOTE     a person comments
+--   CPRES v    a person resolves one reason; v: another is still open
+datatype cop = CMEDIT num | CMNOTE | CMRAISE | CPEDIT num | CPNOTE | CPRES bool
+
+datatype cops = CNIL | CCONS cop cops
+
+define CMODEL : cop -> bool
+  CMODEL (CMEDIT y) = T
+  CMODEL CMNOTE = T
+  CMODEL CMRAISE = T
+  CMODEL (CPEDIT y) = F
+  CMODEL CPNOTE = F
+  CMODEL (CPRES v) = F
+end
+
+define CSTEP : cop -> bool -> num -> num -> bool -> num -> num -> bool
+  CSTEP (CMEDIT y) w x k w2 x2 k2 = ((w ==> y = x) /\ w2 = w /\ x2 = y /\ k2 = k)
+  CSTEP CMNOTE w x k w2 x2 k2 = (w2 = w /\ x2 = x /\ k2 = SUC k)
+  CSTEP CMRAISE w x k w2 x2 k2 = (w2 /\ x2 = x /\ k2 = k)
+  CSTEP (CPEDIT y) w x k w2 x2 k2 = (w2 = w /\ x2 = y /\ k2 = k)
+  CSTEP CPNOTE w x k w2 x2 k2 = (w2 = w /\ x2 = x /\ k2 = SUC k)
+  CSTEP (CPRES v) w x k w2 x2 k2 = (w2 = v /\ x2 = x /\ k2 = k)
+end
+
+define CRUN : cops -> bool -> num -> num -> bool -> num -> num -> bool
+  CRUN CNIL w x k w2 x2 k2 = (w2 = w /\ x2 = x /\ k2 = k)
+  CRUN (CCONS c cs) w x k w2 x2 k2 = (?wm:bool. ?xm:num. ?km:num. CSTEP c w x k wm xm km /\ CRUN cs wm xm km w2 x2 k2)
+end
+
+define CMODELS : cops -> bool
+  CMODELS CNIL = T
+  CMODELS (CCONS c cs) = (CMODEL c /\ CMODELS cs)
+end
+
+-- One step a model takes on a waiting task leaves it waiting, with the
+-- content it had.
+theorem CONTENT_STEP_HELD : !c w x k w2 x2 k2. CSTEP c w x k w2 x2 k2 ==> CMODEL c ==> w ==> (w2 /\ x2 = x)
+proof
+  fix c
+  induction c using COP_INDUCT
+  case 1 y:
+    fix w x k w2 x2 k2
+    rewrite CSTEP, CMODEL
+    assume h hm hw
+    have hy : y = x by auto from h, hw
+    have hx : x2 = y by auto from h
+    have hww : w2 = w by auto from h
+    have hx2 : x2 = x by arith from hx, hy
+    by lra from hww, hw, hx2
+  case 2:
+    fix w x k w2 x2 k2
+    rewrite CSTEP, CMODEL
+    assume h hm hw
+    have hww : w2 = w by auto from h
+    have hx2 : x2 = x by auto from h
+    by lra from hww, hw, hx2
+  case 3:
+    fix w x k w2 x2 k2
+    rewrite CSTEP, CMODEL
+    assume h hm hw
+    by auto from h
+  case 4 y:
+    fix w x k w2 x2 k2
+    rewrite CSTEP, CMODEL
+    assume h hm
+    by lra from hm
+  case 5:
+    fix w x k w2 x2 k2
+    rewrite CSTEP, CMODEL
+    assume h hm
+    by lra from hm
+  case 6 v:
+    fix w x k w2 x2 k2
+    rewrite CSTEP, CMODEL
+    assume h hm
+    by lra from hm
+  end
+qed
+
+-- The claim: from a waiting task, no run of steps models take, however
+-- long, changes what the person was asked to decide about.
+theorem CONTENT_HELD_WHILE_WAITING : !cs. CMODELS cs ==> (!w x k w2 x2 k2. CRUN cs w x k w2 x2 k2 ==> w ==> (w2 /\ x2 = x))
+proof
+  fix cs
+  induction cs using COPS_INDUCT
+  case 1:
+    assume _
+    fix w x k w2 x2 k2
+    rewrite CRUN
+    assume h hw
+    have hww : w2 = w by auto from h
+    have hx2 : x2 = x by auto from h
+    by lra from hww, hw, hx2
+  case 2 c cs ih:
+    rewrite CMODELS
+    assume hms
+    fix w x k w2 x2 k2
+    rewrite CRUN
+    assume h hw
+    obtain wm h1 from h
+    obtain xm h2 from h1
+    obtain km h3 from h2
+    have hc : CMODEL c by lra from hms
+    have hcs : CMODELS cs by lra from hms
+    have hstep : CSTEP c w x k wm xm km by lra from h3
+    have hrest : CRUN cs wm xm km w2 x2 k2 by lra from h3
+    have hone : CSTEP c w x k wm xm km ==> CMODEL c ==> w ==> (wm /\ xm = x) by apply CONTENT_STEP_HELD
+    have hm : wm /\ xm = x by auto from hone, hstep, hc, hw
+    have hall : !w x k w2 x2 k2. CRUN cs w x k w2 x2 k2 ==> w ==> (w2 /\ x2 = x) by lra from ih, hcs
+    have hfin : CRUN cs wm xm km w2 x2 k2 ==> wm ==> (w2 /\ x2 = xm) by apply hall
+    have hend : w2 /\ x2 = xm by auto from hfin, hrest, hm
+    have hxm : xm = x by lra from hm
+    have hxe : x2 = xm by lra from hend
+    have hw2 : w2 by lra from hend
+    have hx2 : x2 = x by arith from hxe, hxm
+    by lra from hw2, hx2
+  end
+qed
+
+-- The wait does not silence the model: its comment lands on a waiting task.
+theorem COMMENT_WHILE_WAITING : !x k. CSTEP CMNOTE T x k T x (SUC k)
+proof
+  fix x k
+  rewrite CSTEP
+  by simp
+qed
+
+-- Once no escalation is open, a model's edit is admitted again: the rule is
+-- the wait, not a freeze of the task.
+theorem EDIT_AFTER_RESOLUTION : !x k y. CSTEP (CMEDIT y) F x k F y k
+proof
+  fix x k y
+  rewrite CSTEP
+  by simp
+qed
