@@ -1136,6 +1136,11 @@ class AnnotationOut(BaseModel):
     # Caller-scoped card collapse state (annotation_ui_state, migration
     # 0084; mirrors ``NotePartOut.ui_collapsed``). Default false = expanded.
     ui_collapsed: bool = False
+    # Whether the caller may edit or delete it, by the rule the edit and the
+    # deletion enforce (``annotations.ChangeRights``): the author, an admin,
+    # never a model on an instruction. A surface offers Edit and Delete only
+    # where this is true, so it never offers an act the server refuses.
+    can_change: bool
 
 
 class AnnotationUIStateIn(BaseModel):

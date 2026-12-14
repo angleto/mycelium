@@ -10895,6 +10895,8 @@ export interface components {
              * @default false
              */
             ui_collapsed?: boolean;
+            /** Can Change */
+            can_change: boolean;
         };
         /**
          * AnnotationReplaceIn

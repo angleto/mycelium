@@ -27,6 +27,7 @@ import enum
 import re
 import uuid
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any, cast
 
 from sqlalchemy import ColumnElement, Select, and_, delete, func, or_, select
@@ -53,7 +54,13 @@ from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import entity_revisions as _revisions
 from mycelium_core.services import identities as identities_svc
 from mycelium_core.services.note_effective import effective_note_clause
-from mycelium_core.services.rbac import ensure_role, get_role, require_role
+from mycelium_core.services.rbac import (
+    acting_role,
+    ensure_role,
+    get_role,
+    require_role,
+    role_at_least,
+)
 
 
 # --------------------------------------------------------------------------
@@ -244,6 +251,72 @@ async def _log_annotation_revision(
     return appended.revision_id
 
 
+@dataclass(frozen=True, slots=True)
+class ChangeRights:
+    """Who the caller is for the change of a comment: the one rule that both
+    refuses an edit or a deletion (``_require_author_or_admin``) and tells a
+    reader which comments it may change (``AnnotationOut.can_change``), so a
+    surface never offers an act the server refuses.
+
+    The author may change their comment; an admin (the role the request acts
+    as, sudo-clamped) may change any; no model may change an instruction, the
+    yardstick its work is checked against (``_guard_instruction``)."""
+
+    identity_id: uuid.UUID | None
+    role: Role
+    is_model: bool
+
+    def allows(self, ann: Annotation, *, is_instruction: bool) -> bool:
+        if is_instruction and self.is_model:
+            return False
+        if ann.author_identity_id is not None and ann.author_identity_id == self.identity_id:
+            return True
+        return role_at_least(self.role, Role.admin)
+
+
+async def change_rights(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    actor_identity_id: uuid.UUID | None,
+) -> ChangeRights:
+    """The caller's rights over comments. ``actor_identity_id`` is the
+    explicit identity (an agent's ai_assistant one) or None for the actor's
+    user identity."""
+    ident = actor_identity_id or await _user_identity_id(session, org_id=org_id, actor_id=actor_id)
+    return ChangeRights(
+        identity_id=ident,
+        role=await acting_role(session, org_id, actor_id),
+        is_model=(await caller_svc.current(session)).is_model,
+    )
+
+
+async def instructions_among(session: AsyncSession, rows: list[Annotation]) -> set[uuid.UUID]:
+    """The ids of the instructions among ``rows`` (see ``_is_instruction``),
+    read in one query."""
+    candidates = [
+        a
+        for a in rows
+        if a.kind == "comment"
+        and a.assigned_to_identity_id is not None
+        and a.author_identity_id is not None
+    ]
+    if not candidates:
+        return set()
+    ids = {a.author_identity_id for a in candidates} | {
+        a.assigned_to_identity_id for a in candidates
+    }
+    rows_k = await session.execute(select(Identity.id, Identity.kind).where(Identity.id.in_(ids)))
+    kinds: dict[uuid.UUID, IdentityKind] = {iid: kind for iid, kind in rows_k.all()}
+    return {
+        a.id
+        for a in candidates
+        if kinds.get(cast(uuid.UUID, a.author_identity_id)) == IdentityKind.user
+        and kinds.get(cast(uuid.UUID, a.assigned_to_identity_id)) == IdentityKind.ai_assistant
+    }
+
+
 async def _require_author_or_admin(
     session: AsyncSession,
     *,
@@ -252,17 +325,18 @@ async def _require_author_or_admin(
     actor_identity_id: uuid.UUID | None,
     ann: Annotation,
 ) -> None:
-    """Edit/delete is the author's right; an admin can override. The
-    actor's identity is the explicit one (an agent's ai_assistant
-    identity, passed by the MCP layer) or the actor's user identity."""
+    """Edit/delete is the author's right; an admin can override
+    (``ChangeRights``). Each refusal keeps its own code: an instruction a
+    model may not change, then the role."""
     # Before the author check, not after it: the actor's identity is whatever
     # the caller passed, and a route that forgot to pass the assistant's would
     # make an agent token look like the person who wrote the instruction.
     await _guard_instruction(session, ann=ann, action="change")
-    ident = actor_identity_id or await _user_identity_id(session, org_id=org_id, actor_id=actor_id)
-    if ann.author_identity_id is not None and ann.author_identity_id == ident:
-        return
-    await require_role(session, org_id, actor_id, Role.admin)
+    rights = await change_rights(
+        session, org_id=org_id, actor_id=actor_id, actor_identity_id=actor_identity_id
+    )
+    if not rights.allows(ann, is_instruction=False):
+        ensure_role(rights.role, Role.admin)
 
 
 def _splice(
@@ -351,20 +425,7 @@ async def _is_instruction(session: AsyncSession, ann: Annotation) -> bool:
     There is no instruction kind. Assigning a comment already says that
     someone has to act on it and who, which a kind would say less well, so
     the instruction is read off the two identities instead of stored."""
-    if ann.kind != "comment" or ann.assigned_to_identity_id is None:
-        return False
-    if ann.author_identity_id is None:
-        return False
-    rows = await session.execute(
-        select(Identity.id, Identity.kind).where(
-            Identity.id.in_((ann.author_identity_id, ann.assigned_to_identity_id))
-        )
-    )
-    kinds: dict[uuid.UUID, IdentityKind] = {iid: kind for iid, kind in rows.all()}
-    return (
-        kinds.get(ann.author_identity_id) == IdentityKind.user
-        and kinds.get(ann.assigned_to_identity_id) == IdentityKind.ai_assistant
-    )
+    return ann.id in await instructions_among(session, [ann])
 
 
 async def _guard_instruction(session: AsyncSession, *, ann: Annotation, action: str) -> None:
