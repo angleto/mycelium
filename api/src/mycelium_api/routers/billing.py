@@ -200,3 +200,14 @@ bind_route(
     "billing.autonomous_budget",
     name="billing_autonomous_budget",
 )
+
+
+# The workspace's model configuration (task 968ae858): a member's read, so
+# an agent knows what an act will spend before it acts.
+bind_route(
+    router,
+    "GET",
+    "/model-configuration",
+    "billing.model_configuration",
+    name="billing_model_configuration",
+)

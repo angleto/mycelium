@@ -45,6 +45,7 @@ from mycelium_core.services import (
     note_links,
 )
 from mycelium_core.services.economics import system_grant
+from mycelium_core.services.workspace_configuration import KG_EXTRACTION
 
 _log = logging.getLogger("mycelium.worker.garden")
 
@@ -327,7 +328,7 @@ async def run_once() -> int:
             # other step, because it is the one that spends on a model: a
             # pass that runs out of credits must not cost the maturity sweep
             # or the snapshots above. Sub-flagged, off by default.
-            if get_settings().kg_autonomous_extract_enabled:
+            if KG_EXTRACTION.on(get_settings()):
                 try:
                     await _kg_extraction_pass(org_id, owner)
                 except Exception:
