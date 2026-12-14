@@ -161,3 +161,13 @@ and their remedy is the OS's.
   and is off on the machines measured.
 - **Windows**, where the CLI finds no controlling terminal and is always the
   agent.
+
+## Amendment (2026-12-14, task bbc79ac7): the content of a waiting task
+
+ADR-0104's amendment of this date holds a waiting task's content against a
+model's writes (migration 0093). The person resolves a `scope` or `spec`
+escalation by editing the task, and this record's decision applies to it
+unchanged: from the web app or an unlocked terminal the person's edit
+passes with no second step. Task bbc79ac7 was specified on 12 December,
+before the passkey was withdrawn, and asked for a step-up on that edit;
+the withdrawal above is why there is none.

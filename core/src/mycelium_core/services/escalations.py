@@ -149,7 +149,12 @@ async def assert_not_waiting(session: AsyncSession, *, task_id: uuid.UUID) -> No
     whose refusal is mapped to this same one (``db._refusal_from_trigger``).
     This is the readable early answer, and the one a take needs before it
     writes its lease. A person and the system are not stopped: the person is
-    who it waits for (theory/Escalate.sym, MHIDE, MHOME and MPURGE)."""
+    who it waits for (theory/Escalate.sym, MHIDE, MHOME and MPURGE).
+
+    The task's content while it waits (its columns, checklist, tags,
+    collaborators and dependencies) is held by the triggers of migration
+    0093 alone, and nothing here asks first: their refusal is this same one,
+    so a second check would be a second copy of the rule."""
     if not (await caller_svc.current(session)).is_model:
         return
     esc = await open_for(session, task_id=task_id)

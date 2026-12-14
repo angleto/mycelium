@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import uuid
 from decimal import Decimal
+from typing import Any
 
 import pytest
 from sqlalchemy import select
@@ -761,9 +762,11 @@ async def test_the_database_refuses_a_model_what_a_waiting_task_forbids(
     """The rule is a trigger on ``tasks`` and ``task_tags`` (migration 0062),
     so a write that skips every service is refused all the same: a model
     does not move the state of a waiting task, archive it, soft-delete it,
-    delete it or change its project, and is told ``task.escalated``. It
-    still edits the rest of the task; a person and the system do all of it
-    (third verification of f17b0650).
+    delete it or change its project, and is told ``task.escalated``; a
+    person and the system do all of it (third verification of f17b0650).
+    Since migration 0093 the model does not rename it either: its content is
+    held too, and ``test_a_model_writes_only_comments_on_a_waiting_task``
+    covers the rest of it (task bbc79ac7).
 
     theory/Escalate.sym, ``MSTEP_IDLE``, ``WAITING_STOPS_AGENTS`` and Escalate.sym
     ``ESC_STEP_KEEPS``, the triggers' half: observed failing on 2026-12-08 with the three
@@ -795,14 +798,13 @@ async def test_the_database_refuses_a_model_what_a_waiting_task_forbids(
         "project": TaskTag.__table__.insert().values(
             task_id=task_id, tag_id=project.id, org_id=o.org
         ),
+        "title": update(Task).where(Task.id == task_id).values(title="renamed"),
     }
     for name, stmt in writes.items():
         with pytest.raises(ConflictError) as exc:
             async with o.session(AGENT, agent_worker) as s:  # type: ignore[attr-defined]
                 await s.execute(stmt)
         assert exc.value.code == MessageCode.TASK_ESCALATED, name
-    async with o.session(AGENT, agent_worker) as s:  # type: ignore[attr-defined]
-        await s.execute(update(Task).where(Task.id == task_id).values(title="renamed"))
     from mycelium_core.services import tasks as tasks_svc
 
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
@@ -818,3 +820,122 @@ async def test_the_database_refuses_a_model_what_a_waiting_task_forbids(
         await s.execute(writes["archive"])
     async with o.session({"actor_kind": "system"}) as s:  # type: ignore[attr-defined]
         await s.execute(update(Task).where(Task.id == task_id).values(is_archived=False))
+
+
+async def test_a_model_writes_only_comments_on_a_waiting_task(_embedder: None) -> None:
+    """Migration 0093: with an escalation open, a model's raw write on the
+    task's content is refused by the database, whatever door it took: a
+    column of the task, its checklist, a generic tag, a collaborator, and a
+    dependency with the waiting task at either end. A write that moves only
+    the version passes, and so does the model's comment. A person does all
+    of it, and once the escalation is resolved the model does too.
+
+    theory/Escalate.sym, ``CONTENT_STEP_HELD`` (each write a step),
+    ``CONTENT_HELD_WHILE_WAITING``, ``COMMENT_WHILE_WAITING`` and ``EDIT_AFTER_RESOLUTION``.
+    Observed failing on 2026-12-14 at 656e93d7, before migration 0093: the
+    description, checklist, tag, collaborator and dependency writes were
+    admitted.
+    """
+    import sqlalchemy as sa
+
+    from mycelium_core.models.annotation import Annotation
+    from mycelium_core.models.dependency import TaskDependency
+    from mycelium_core.models.tag import TagKind
+    from mycelium_core.models.task import Task
+    from mycelium_core.models.task_checklist_item import TaskChecklistItem
+    from mycelium_core.models.task_collaborator import TaskCollaborator
+    from mycelium_core.models.task_tag import TaskTag
+    from mycelium_core.services import tasks as tasks_svc
+    from mycelium_core.services import taxonomy as taxonomy_svc
+
+    o = await _org()
+    task_id, _, _ = await _waiting(o)
+    other = await o.task()
+    agent_worker = await o.worker("raw")
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        tag = await taxonomy_svc.create_tag(
+            s, org_id=o.org, actor_id=o.user, name=uuid.uuid4().hex[:8], kind=TagKind.generic
+        )
+        item_id = uuid.uuid4()
+        await s.execute(
+            sa.insert(TaskChecklistItem).values(
+                id=item_id, org_id=o.org, task_id=task_id, text="export", position=1
+            )
+        )
+    writes: dict[str, Any] = {
+        "description": sa.update(Task).where(Task.id == task_id).values(description="cut"),
+        "checklist edit": sa.update(TaskChecklistItem)
+        .where(TaskChecklistItem.id == item_id)
+        .values(text="nothing"),
+        "checklist add": sa.insert(TaskChecklistItem).values(
+            org_id=o.org, task_id=task_id, text="more", position=2
+        ),
+        "checklist delete": sa.delete(TaskChecklistItem).where(TaskChecklistItem.id == item_id),
+        "generic tag": sa.insert(TaskTag).values(task_id=task_id, tag_id=tag.id, org_id=o.org),
+        "collaborator": sa.insert(TaskCollaborator).values(
+            task_id=task_id, user_id=o.user, org_id=o.org
+        ),
+        "edge in": sa.insert(TaskDependency).values(
+            org_id=o.org, predecessor_id=other, successor_id=task_id, type="FS"
+        ),
+        "edge out": sa.insert(TaskDependency).values(
+            org_id=o.org, predecessor_id=task_id, successor_id=other, type="FS"
+        ),
+    }
+    for name, stmt in writes.items():
+        with pytest.raises(ConflictError) as exc:
+            async with o.session(AGENT, agent_worker) as s:  # type: ignore[attr-defined]
+                await s.execute(stmt)
+        assert exc.value.code == MessageCode.TASK_ESCALATED, name
+
+    async with o.session(AGENT, agent_worker) as s:  # type: ignore[attr-defined]
+        await s.execute(sa.update(Task).where(Task.id == task_id).values(version=Task.version + 1))
+        await tasks_svc.add_comment(
+            s, org_id=o.org, actor_id=o.user, task_id=task_id, body="the proposal, again"
+        )
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        comments = (
+            await s.execute(
+                sa.select(sa.func.count())
+                .select_from(Annotation)
+                .where(Annotation.task_id == task_id)
+            )
+        ).scalar_one()
+        assert comments >= 1
+        await s.execute(writes["description"])
+        await s.execute(writes["generic tag"])
+
+    await _resolve(o, task_id)
+    async with o.session(AGENT, agent_worker) as s:  # type: ignore[attr-defined]
+        await s.execute(writes["checklist edit"])
+        await s.execute(writes["edge in"])
+
+
+async def test_a_model_records_time_on_a_waiting_task(_embedder: None) -> None:
+    """The time a model records is bookkeeping, not what the person decides
+    on, and stays open while the task waits (ADR-0104, amendment of
+    2026-12-14): a finished entry dated before any start stamps the task's
+    ``actual_start``, a marker derived from the entries, and is admitted.
+    Found by the author's own attack on 2026-12-14, before delivery: with
+    only ``version`` and ``updated_at`` free, migration 0093 refused it with
+    ``task.escalated``.
+    """
+    import datetime as dt
+
+    from mycelium_core.services import time_tracking as time_svc
+
+    o = await _org()
+    task_id, _, _ = await _waiting(o)
+    agent_worker = await o.worker("timer")
+    worked = dt.datetime(2026, 1, 5, 9, tzinfo=dt.UTC)
+    async with o.session(AGENT, agent_worker) as s:  # type: ignore[attr-defined]
+        await time_svc.add_manual_entry(
+            s,
+            org_id=o.org,
+            actor_id=o.user,
+            task_id=task_id,
+            started_at=worked,
+            duration_seconds=1800,
+            memo="the person's morning, logged for them",
+        )
+    assert await _open(o, task_id) is not None

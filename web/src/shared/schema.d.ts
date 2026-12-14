@@ -1236,7 +1236,8 @@ export interface paths {
          * @description Send a task back to a person as a decision, with your proposal. Use it
          *     instead of cutting, splitting or dropping a task yourself (scope), or
          *     when its acceptance is ambiguous or contradictory (spec). Your hold on
-         *     it ends; no agent moves or takes it until a person resolves it. Sending
+         *     it ends; until a person resolves it no agent moves, takes or edits it,
+         *     and what you have to add goes in a comment on the task. Sending
          *     work back too many times and running out of budget escalate on their
          *     own.
          */
@@ -12902,7 +12903,7 @@ export interface components {
             task_id: string;
             /**
              * Waiting
-             * @description An escalation is open: no agent moves or takes the task.
+             * @description An escalation is open: no agent moves, takes or edits the task; it comments.
              */
             waiting: boolean;
             /**
