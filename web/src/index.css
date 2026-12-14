@@ -3143,27 +3143,6 @@ button.btn--danger:hover {
   font-style: italic;
   color: var(--muted);
 }
-/* Prefix mention chip (task b9924a0d): backticked UUID-prefix in note
-   markdown resolves to a clickable chip with a kind glyph and the
-   entity title. Pending state keeps a code-like look so the layout
-   doesn't reflow when the lookup resolves; unresolved (no entity in
-   the workspace) stays as a muted code so the reader still sees the
-   prefix instead of empty space. */
-.md-prefix {
-  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-  font-size: 0.92em;
-  background: var(--surface-2);
-  padding: var(--sp-2) var(--sp-6);
-  border-radius: var(--radius-4);
-}
-.md-prefix--pending {
-  color: var(--muted);
-}
-.md-prefix--unresolved {
-  color: var(--muted);
-  text-decoration: line-through dotted;
-  text-decoration-color: var(--muted);
-}
 /* A reference written with `@` (ADR-0096) before it resolves, and when it
    names nothing: the text as written, never code. */
 .md-ref--pending {
@@ -3174,6 +3153,7 @@ button.btn--danger:hover {
   text-decoration: underline wavy;
   text-decoration-color: var(--muted);
 }
+/* The chip of a resolved reference (EntityRef): kind glyph and title. */
 .md-prefix-chip .chip__glyph {
   font-size: 0.85em;
   margin-right: var(--sp-4);

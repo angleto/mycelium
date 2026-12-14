@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 
 from mycelium_core.models.proposal_check import CheckVerdict, ClaimStatus
 from mycelium_core.services.garden_delegation import DecisionKind, TargetKind, Verdict
-from mycelium_core.services.reference_extract import Syntax
+from mycelium_core.services.reference_extract import ProjectedSyntax
 
 # --- Garden graph (note↔note weighted + PageRank centrality) -------
 # Tasks 4467acb4 (note_edge_strength v1) + 8c0a8f08 (PageRank Phase 1).
@@ -761,7 +761,7 @@ class GardenWrittenBacklink(BaseModel):
 
     reference_id: uuid.UUID
     status: Literal["resolved", "ambiguous"]
-    syntax: Syntax
+    syntax: ProjectedSyntax
     source_kind: Literal["note_part", "task"]
     note_id: uuid.UUID | None = None
     part_id: uuid.UUID | None = None

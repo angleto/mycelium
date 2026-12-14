@@ -1,10 +1,11 @@
 {
-  "description": "Shared corpus for ADR-0073 decision 2 and ADR-0096. Each case lists the references a body carries, as [syntax, token, ordinal] plus the mention kind for mentions. The Python extractor must produce exactly this list. The web suite checks the at, chip and mention entries against the editor's recognisers; bare codes are not recognised by the editor and are checked by Python only. A typed at reference carries its type in the token (task:91cf6aaa).",
+  "description": "Shared corpus for ADR-0073 decision 2 and ADR-0096. Each case lists the references a body carries, as [syntax, token, ordinal] plus the mention kind for mentions. 'expected' is what the projection reads (reference_extract.extract_references: at and mention) and what the editor recognises. 'legacy', where present, is what the reference migration of task 17013870 reads (extract_legacy_references): the same plus the retired chip and bare forms, which are text everywhere else. A typed at reference carries its type in the token (task:91cf6aaa).",
   "cases": [
     {
       "name": "chip in prose",
       "body": "See `91cf6aaa` here.",
-      "expected": [
+      "expected": [],
+      "legacy": [
         [
           "chip",
           "91cf6aaa",
@@ -15,7 +16,8 @@
     {
       "name": "chip full uuid",
       "body": "Ref `9cf6bc7f-1111-2222-3333-444455556666`.",
-      "expected": [
+      "expected": [],
+      "legacy": [
         [
           "chip",
           "9cf6bc7f-1111-2222-3333-444455556666",
@@ -26,7 +28,8 @@
     {
       "name": "chip short prefix",
       "body": "Short `abcd` code.",
-      "expected": [
+      "expected": [],
+      "legacy": [
         [
           "chip",
           "abcd",
@@ -37,7 +40,8 @@
     {
       "name": "chip uppercase is lowercased",
       "body": "Ref `91CF6AAA`.",
-      "expected": [
+      "expected": [],
+      "legacy": [
         [
           "chip",
           "91cf6aaa",
@@ -63,7 +67,8 @@
     {
       "name": "repeated chips count ordinals",
       "body": "`91cf6aaa` then `abcd1234` then `91cf6aaa`.",
-      "expected": [
+      "expected": [],
+      "legacy": [
         [
           "chip",
           "91cf6aaa",
@@ -84,7 +89,8 @@
     {
       "name": "double backtick span",
       "body": "Ref ``91cf6aaa`` here.",
-      "expected": [
+      "expected": [],
+      "legacy": [
         [
           "chip",
           "91cf6aaa",
@@ -95,7 +101,8 @@
     {
       "name": "padded code span",
       "body": "Ref ` 91cf6aaa ` here.",
-      "expected": [
+      "expected": [],
+      "legacy": [
         [
           "chip",
           "91cf6aaa",
@@ -106,7 +113,8 @@
     {
       "name": "chip in heading list quote",
       "body": "# Head `11112222`\n\n- item `33334444`\n\n> quote `55556666`",
-      "expected": [
+      "expected": [],
+      "legacy": [
         [
           "chip",
           "11112222",
@@ -127,7 +135,8 @@
     {
       "name": "chip in table cell",
       "body": "| a | b |\n|---|---|\n| `91cf6aaa` | x |",
-      "expected": [
+      "expected": [],
+      "legacy": [
         [
           "chip",
           "91cf6aaa",
@@ -138,7 +147,8 @@
     {
       "name": "chip in bold",
       "body": "Is **`91cf6aaa`** bold.",
-      "expected": [
+      "expected": [],
+      "legacy": [
         [
           "chip",
           "91cf6aaa",
@@ -232,6 +242,14 @@
           "9cf6bc7f-1111-2222-3333-444455556666",
           0,
           "note"
+        ]
+      ],
+      "legacy": [
+        [
+          "mention",
+          "9cf6bc7f-1111-2222-3333-444455556666",
+          0,
+          "note"
         ],
         [
           "chip",
@@ -258,7 +276,8 @@
     {
       "name": "bare code in prose",
       "body": "done: 91cf6aaa, c8651969",
-      "expected": [
+      "expected": [],
+      "legacy": [
         [
           "bare",
           "91cf6aaa",
@@ -274,7 +293,8 @@
     {
       "name": "bare full uuid",
       "body": "id 9cf6bc7f-1111-2222-3333-444455556666 here",
-      "expected": [
+      "expected": [],
+      "legacy": [
         [
           "bare",
           "9cf6bc7f-1111-2222-3333-444455556666",
@@ -300,7 +320,8 @@
     {
       "name": "bare in bold",
       "body": "**91cf6aaa** done",
-      "expected": [
+      "expected": [],
+      "legacy": [
         [
           "bare",
           "91cf6aaa",
@@ -311,7 +332,8 @@
     {
       "name": "crlf body",
       "body": "line one\r\nline `91cf6aaa` two\r\n91cf6aaa",
-      "expected": [
+      "expected": [],
+      "legacy": [
         [
           "chip",
           "91cf6aaa",
@@ -523,6 +545,13 @@
       "name": "at is not also a bare code",
       "body": "done @91cf6aaa and 91cf6aaa",
       "expected": [
+        [
+          "at",
+          "91cf6aaa",
+          0
+        ]
+      ],
+      "legacy": [
         [
           "at",
           "91cf6aaa",

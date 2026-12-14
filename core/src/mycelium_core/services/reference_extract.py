@@ -5,9 +5,14 @@ every reference a person wrote in it, with where it sits. Resolving a
 reference to an entity is :mod:`mycelium_core.services.body_references`'s
 job; this module only reads text.
 
-Four syntaxes are recognised. ``at`` is the one a person and an agent write
-(ADR-0096); the other three are what bodies carried before it, read until
-the migration of task 17013870 rewrites them, and then retired:
+Two syntaxes are references: ``at``, the one a person and an agent write
+(ADR-0096), and ``mention``. Two more, ``chip`` and ``bare``, are what bodies
+carried before ``at``. The migration of task 17013870 rewrote them in
+production on 2026-12-14 (2,822 bodies, none naming less), and since then
+they are no longer references: :func:`extract_references` does not read
+them, so a commit hash in backticks or in prose is text. Only the migration
+reads them, through :func:`extract_legacy_references`, to plan a rewrite or
+check an undo:
 
 ``at``
     ``@`` followed by an entity code: eight hex digits, optionally followed
@@ -77,6 +82,9 @@ from mycelium_core.services.md_anchor import (
 )
 
 Syntax = Literal["at", "mention", "chip", "bare"]
+#: What the projection records and a backlink carries: the retired forms are
+#: read by the migration only, so no row is ever ``chip`` or ``bare``.
+ProjectedSyntax = Literal["at", "mention"]
 MentionKind = Literal["task", "note", "tag"]
 
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
@@ -162,7 +170,9 @@ def _text_offsets(content: str, cursor: int, text: str) -> tuple[list[int], int]
     return out, c
 
 
-def _bare_in_text(text: str, offsets: list[int], src: SourceMap) -> Iterator[_Found]:
+def _bare_in_text(
+    text: str, offsets: list[int], src: SourceMap, *, legacy: bool
+) -> Iterator[_Found]:
     masked = _URL_RE.sub(lambda m: "\x00" * len(m.group(0)), text)
     for m in _AT_RE.finditer(masked):
         # The written form includes the ``@``.
@@ -175,6 +185,8 @@ def _bare_in_text(text: str, offsets: list[int], src: SourceMap) -> Iterator[_Fo
         # ``@task:x`` is a different occurrence and is resolved again.
         token = f"{kind}:{code}" if kind else code
         yield _Found("at", token, kind, start, end)  # type: ignore[arg-type]
+    if not legacy:
+        return
     # A code written after ``@`` or ``@word:`` is never also a bare code: it
     # is either the ``at`` reference just read, or text with an ``@`` the
     # writer put there (an unknown type, an address).
@@ -186,7 +198,9 @@ def _bare_in_text(text: str, offsets: list[int], src: SourceMap) -> Iterator[_Fo
         yield _Found("bare", m.group(1).lower(), None, start, end)
 
 
-def _scan_inline(content: str, children: list[Token], src: SourceMap) -> Iterator[_Found]:
+def _scan_inline(
+    content: str, children: list[Token], src: SourceMap, *, legacy: bool
+) -> Iterator[_Found]:
     """Walk one block's inline children with a cursor into its content,
     yielding the references it carries at their offsets in the body
     (``src``). The cursor discipline is ``md_anchor._render_inline``'s."""
@@ -200,7 +214,7 @@ def _scan_inline(content: str, children: list[Token], src: SourceMap) -> Iterato
         if t == "text":
             offsets, c_after = _text_offsets(content, c, child.content)
             if link_depth == 0:
-                yield from _bare_in_text(child.content, offsets, src)
+                yield from _bare_in_text(child.content, offsets, src, legacy=legacy)
             c = c_after
         elif t == "code_inline":
             mk = child.markup or "`"
@@ -213,7 +227,7 @@ def _scan_inline(content: str, children: list[Token], src: SourceMap) -> Iterato
             code = child.content
             # A chip inside a link label is still a chip: both web
             # recognisers decorate inline code wherever it sits.
-            if _CHIP_RE.match(code):
+            if legacy and _CHIP_RE.match(code):
                 yield _Found("chip", code.lower(), None, src.at(o_start), src.end(end))
             c = end
         elif t == "link_open":
@@ -293,11 +307,23 @@ def _anchor(rendered: str, spans: list[tuple[int, int]], start: int, end: int) -
 
 
 def extract_references(body: str) -> list[Reference]:
-    """Every reference written in ``body``, in reading order.
+    """Every reference written in ``body`` (``at`` and ``mention``), in
+    reading order.
 
     Idempotent and pure: the same body always yields the same list, and a
     body with no reference yields an empty one. Fenced and indented code
     blocks contribute nothing."""
+    return _extract(body, legacy=False)
+
+
+def extract_legacy_references(body: str) -> list[Reference]:
+    """What :func:`extract_references` reads, plus the retired ``chip`` and
+    ``bare`` forms: the reading of the reference migration (task 17013870)
+    and of nothing else."""
+    return _extract(body, legacy=True)
+
+
+def _extract(body: str, *, legacy: bool) -> list[Reference]:
     norm = normalise_line_endings(body or "")
     if not norm:
         return []
@@ -306,7 +332,7 @@ def extract_references(body: str) -> list[Reference]:
     found: list[_Found] = []
     for i, src in maps.items():
         tok = tokens[i]
-        found.extend(_scan_inline(tok.content, tok.children or [], src))
+        found.extend(_scan_inline(tok.content, tok.children or [], src, legacy=legacy))
     if not found:
         return []
     # Reading order by where the written form starts: a mention whose label

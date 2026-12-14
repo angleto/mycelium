@@ -195,7 +195,7 @@ describe('switching modes is not an edit', () => {
   })
 
   it('keeps the entity chips: they are outside the compartment too', async () => {
-    const src = 'vedi `91cf6aaa` per il resto\n'
+    const src = 'vedi @91cf6aaa per il resto\n'
     const { view } = open(src, 'visual')
     await vi.waitFor(() =>
       expect(view.contentDOM.querySelectorAll('[data-entity-prefix]').length).toBe(1),
