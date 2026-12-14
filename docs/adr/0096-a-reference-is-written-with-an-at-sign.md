@@ -81,7 +81,7 @@ The backticked chip and the bare code were projected (ADR-0073) until task
 17013870 rewrote the stored bodies to `@` (production, 2026-12-14: 2,822
 bodies, none naming less). Since then they are not references anywhere: the
 projection, the editor and the reading view treat them as code and text,
-migration 0093 removed the rows recorded under the old rule and narrowed the
+migration 0094 removed the rows recorded under the old rule and narrowed the
 CHECK to `at` and `mention`, and only the migration's own reader
 (`extract_legacy_references`) still recognises them, for its undo.
 
