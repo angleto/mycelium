@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
-from typing import cast
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -117,7 +116,7 @@ async def resolve_hosted_embedder(
     choice = effective_hosted_embedder(cfg, own_key=bool(own_key))
     if choice is None or cfg is None:
         return None
-    key = cast(str, own_key or get_settings().scaleway_api_key)
+    key = own_key or get_settings().scaleway_api_key
     embedder = _build_scaleway_embedder(key=key, model=choice.model, base_url=cfg.base_url)
     return embedder, choice.basis
 

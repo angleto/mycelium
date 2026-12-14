@@ -761,12 +761,12 @@ export function AnnotationsPanel({
                   setEditBody(a.body ?? '')
                 }}
               >
-                {t('common.edit', { defaultValue: 'Edit' })}
+                {t('common.edit')}
               </button>
               <button
                 type="button"
                 className="btn--sm btn--danger"
-                aria-label={t('common.delete', { defaultValue: 'Delete' })}
+                aria-label={t('common.delete')}
                 onClick={() => void remove(a)}
               >
                 ×

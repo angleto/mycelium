@@ -351,6 +351,7 @@ export const it: Catalog = {
     dismiss: 'Ignora',
     save: 'Salva',
     edit: 'Modifica',
+    delete: 'Elimina',
     archived: 'in archivio',
     copyManual: 'Gli appunti non sono disponibili qui — copia a mano questo testo:',
     copyFailed: 'Copia non riuscita',

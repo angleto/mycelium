@@ -92,3 +92,17 @@ regexes = [
   '''^eyJhbGciOiJIUzI1NiJ9\.eyJzdWIiOiIxMjM0NTY3ODkwIn0\.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U$''',
   '''^abc123def456$''',
 ]
+
+[[allowlists]]
+# Inspected on 2026-12-14 (task 968ae858): two made-up keys of the model
+# configuration test, which stores them as a workspace's own keys to prove
+# no surface returns them. They authenticate nothing anywhere. Committed in
+# 4eed7e1b, already pushed, so only an allowlist clears the history scan.
+description = "Made-up provider keys of the model configuration test"
+condition = "AND"
+paths = ['''^api/tests/test_model_configuration\.py$''']
+regexTarget = "secret"
+regexes = [
+  '''^sk-llm-secret-968ae858$''',
+  '''^sk-emb-secret-968ae858$''',
+]

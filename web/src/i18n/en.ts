@@ -352,6 +352,7 @@ export const en = {
     dismiss: 'Dismiss',
     save: 'Save',
     edit: 'Edit',
+    delete: 'Delete',
     archived: 'archived',
     copyManual: 'The clipboard is not available here — copy this by hand:',
     copyFailed: 'Copy failed',
