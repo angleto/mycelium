@@ -939,3 +939,131 @@ async def test_a_model_records_time_on_a_waiting_task(_embedder: None) -> None:
             memo="the person's morning, logged for them",
         )
     assert await _open(o, task_id) is not None
+
+
+async def test_a_model_neither_splits_nor_reschedules_a_waiting_task(_embedder: None) -> None:
+    """Round 2 of task bbc79ac7, migration 0095. While an escalation is open
+    a model does not change which live tasks have the waiting task as their
+    parent (it creates no child under it, moves no task in or out, deletes
+    or restores none of its children), does not change the rule of its
+    recurrence, and does not pin or unpin its participants. Spawning the
+    recurrence stays open, and so does a model's work on a child itself. A
+    person does all of it, and once the escalation is resolved a model does
+    too.
+
+    theory/Escalate.sym, ``CONTENT_HELD_WHILE_WAITING``: the children, the
+    recurrence rule and the participants are content of the task.
+    Observed failing on 2026-12-14 at d37414b1, before migration 0095: the
+    child created, the task moved in and the recurrence and participant
+    written were all admitted (verification of round 1, comment bc8fc0b7).
+    """
+    import datetime as dt
+
+    import sqlalchemy as sa
+
+    from mycelium_core.models.notification import RecurrenceFreq, TaskRecurrence
+    from mycelium_core.models.task import Task
+    from mycelium_core.services import notifications as notif_svc
+    from mycelium_core.services import tasks as tasks_svc
+
+    o = await _org()
+    task_id, _, _ = await _waiting(o)
+    other = await o.task()
+    agent_worker = await o.worker("splitter")
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        child = (
+            await tasks_svc.create_task(
+                s, org_id=o.org, actor_id=o.user, title="a part", parent_task_id=task_id
+            )
+        ).id
+        gone = (
+            await tasks_svc.create_task(
+                s, org_id=o.org, actor_id=o.user, title="a dropped part", parent_task_id=task_id
+            )
+        ).id
+        await s.execute(sa.update(Task).where(Task.id == gone).values(deleted_at=sa.func.now()))
+        await s.execute(
+            sa.insert(TaskRecurrence).values(
+                task_id=task_id,
+                org_id=o.org,
+                freq=RecurrenceFreq.weekly,
+                next_run=dt.datetime(2026, 1, 5, 9, tzinfo=dt.UTC),
+            )
+        )
+        identity = (
+            await s.execute(
+                sa.text("SELECT id FROM identities WHERE org_id = :o ORDER BY created_at LIMIT 1"),
+                {"o": o.org},
+            )
+        ).scalar_one()
+
+    async def create_child(s: Any) -> None:
+        await tasks_svc.create_task(
+            s, org_id=o.org, actor_id=o.user, title="split off", parent_task_id=task_id
+        )
+
+    def raw(stmt: Any) -> Any:
+        async def run(s: Any) -> None:
+            await s.execute(stmt)
+
+        return run
+
+    def at(when: dt.datetime) -> Any:
+        return (
+            sa.update(TaskRecurrence).where(TaskRecurrence.task_id == task_id).values(next_run=when)
+        )
+
+    participant = sa.text(
+        "INSERT INTO task_participants (task_id, identity_id, org_id, start_at, duration_minutes)"
+        " VALUES (:t, :i, :o, now(), 30)"
+    ).bindparams(t=task_id, i=identity, o=o.org)
+    writes: dict[str, Any] = {
+        "create a child": create_child,
+        "move a task in": raw(
+            sa.update(Task).where(Task.id == other).values(parent_task_id=task_id)
+        ),
+        "move a child out": raw(
+            sa.update(Task).where(Task.id == child).values(parent_task_id=None)
+        ),
+        "delete a child": raw(
+            sa.update(Task).where(Task.id == child).values(deleted_at=sa.func.now())
+        ),
+        "restore a child": raw(sa.update(Task).where(Task.id == gone).values(deleted_at=None)),
+        "hard-delete a child": raw(sa.delete(Task).where(Task.id == child)),
+        "recurrence rule": raw(
+            sa.update(TaskRecurrence)
+            .where(TaskRecurrence.task_id == task_id)
+            .values(freq=RecurrenceFreq.daily)
+        ),
+        "recurrence held back": raw(at(dt.datetime(2025, 1, 5, 9, tzinfo=dt.UTC))),
+        "recurrence deleted": raw(
+            sa.delete(TaskRecurrence).where(TaskRecurrence.task_id == task_id)
+        ),
+        "participant": raw(participant),
+    }
+    admitted = []
+    for name, write in writes.items():
+        try:
+            async with o.session(AGENT, agent_worker) as s:  # type: ignore[attr-defined]
+                await write(s)
+        except ConflictError as exc:
+            assert exc.code == MessageCode.TASK_ESCALATED, name
+        else:
+            admitted.append(name)
+    assert admitted == []
+
+    # Open to a model while the task waits: its work on a child, and the
+    # recurrence's own schedule, which a spawn moves forward.
+    async with o.session(AGENT, agent_worker) as s:  # type: ignore[attr-defined]
+        await s.execute(sa.update(Task).where(Task.id == child).values(title="a part, done"))
+        spawned = await notif_svc.spawn_due(s, org_id=o.org, actor_id=o.user)
+    assert spawned >= 1
+    assert await _open(o, task_id) is not None
+
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        await create_child(s)
+        await s.execute(participant)
+    await _resolve(o, task_id)
+    async with o.session(AGENT, agent_worker) as s:  # type: ignore[attr-defined]
+        await create_child(s)
+        await writes["move a task in"](s)

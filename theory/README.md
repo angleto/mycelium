@@ -498,6 +498,7 @@ waiting task with a 200 (round 6 of task 6568cd4d).
 | operation | code (2.6, task bbc79ac7) | the claim | test |
 |---|---|---|---|
 | a model's write on the task's columns, checklist, tags, collaborators, or an edge with the task at either end | triggers `tasks_waiting_guard`, `task_tags_waiting_guard`, `task_checklist_items_waiting_guard`, `task_collaborators_waiting_guard`, `task_dependencies_waiting_guard` (migration 0093) | `CONTENT_HELD_WHILE_WAITING` | `test_escalation.py::test_a_model_writes_only_comments_on_a_waiting_task`, `test_escalation_content.py::test_an_agent_comments_on_a_waiting_task_and_edits_nothing_else` |
+| a model's write on the task's live children (created, moved in or out, binned, restored, deleted), the rule of its recurrence, or its participants | triggers `tasks_waiting_guard` (now also on INSERT), `task_recurrences_waiting_guard`, `task_participants_waiting_guard` (migration 0095) | `CONTENT_HELD_WHILE_WAITING` | `test_escalation.py::test_a_model_neither_splits_nor_reschedules_a_waiting_task` |
 | a model's comment | `services/tasks.py`, `add_comment` | `COMMENT_WHILE_WAITING` | the same two |
 
 The content `x` is the row of `tasks` minus `version`, `updated_at` and
