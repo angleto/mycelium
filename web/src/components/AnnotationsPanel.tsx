@@ -109,7 +109,12 @@ export function AnnotationsPanel({
   onJumpToAnchor,
 }: Props) {
   const { t } = useTranslation()
-  const [err, setErr] = useState('')
+  // A refusal is shown where the act was asked: on the card it concerns
+  // (``on``), or at the top for acts on the whole panel (``on`` null). At the
+  // top only, a refused save on a card far down a long thread was off screen,
+  // and the button seemed to do nothing (task 6e359650).
+  const [err, setErrState] = useState<{ msg: string; on: string | null }>({ msg: '', on: null })
+  const setErr = (msg: string, on: string | null = null) => setErrState({ msg, on })
   // Resolved comments and accepted/rejected suggestions are hidden by
   // default: on a heavily-annotated doc the open ones are what needs
   // attention, and the toggle brings the rest back when wanted.
@@ -161,9 +166,12 @@ export function AnnotationsPanel({
     if (uiBusy === a.id || uiBusy === ALL_CARDS) return
     setUiBusy(a.id)
     try {
-      const { ok } = await send(`/annotations/${a.id}/ui-state`, 'PUT', {
-        collapsed: !displayed,
-      })
+      const { ok } = await send(
+        `/annotations/${a.id}/ui-state`,
+        'PUT',
+        { collapsed: !displayed },
+        a.id,
+      )
       if (ok) await reload()
     } finally {
       setUiBusy((cur) => (cur === a.id ? null : cur))
@@ -217,13 +225,14 @@ export function AnnotationsPanel({
   // since this card was read). Reload so the card shows the current version,
   // then explain. Safe to reload here: no editor is open hiding the change,
   // and these actions do not blind-overwrite the body (task 515e13fb).
-  const onStaleConflict = async () => {
+  const onStaleConflict = async (a: Annotation) => {
     await reload()
     setErr(
       t('annotations.staleConflict', {
         defaultValue:
           'This comment changed since you opened it (someone else saved). The card now shows the current version — review it and try again if needed.',
       }),
+      a.id,
     )
   }
 
@@ -243,6 +252,7 @@ export function AnnotationsPanel({
         defaultValue:
           'Someone else saved this comment since you opened it. The card now shows their version; your unsaved draft was kept — click “Re-apply my draft” to merge it on top, then save.',
       }),
+      a.id,
     )
   }
 
@@ -275,6 +285,7 @@ export function AnnotationsPanel({
       path: string,
       method: 'POST' | 'PUT' | 'PATCH' | 'DELETE',
       payload?: Record<string, unknown>,
+      on: string | null = null,
     ): Promise<{ ok: boolean; code: string | null }> => {
       const res = await authFetch(path, {
         method,
@@ -283,10 +294,10 @@ export function AnnotationsPanel({
       })
       if (!res.ok) {
         const errBody = await res.json().catch(() => ({}))
-        setErr(errMessage(errBody))
+        setErrState({ msg: errMessage(errBody), on })
         return { ok: false, code: (errBody as { code?: string }).code ?? null }
       }
-      setErr('')
+      setErrState({ msg: '', on: null })
       return { ok: true, code: null }
     },
     [],
@@ -342,6 +353,7 @@ export function AnnotationsPanel({
       handle
         ? { expected_version: a.version, assignee_handle: handle }
         : { expected_version: a.version, clear: true },
+      a.id,
     )
     if (ok) await reload()
   }
@@ -350,9 +362,12 @@ export function AnnotationsPanel({
     if (pending) return
     setPending(`${a.id}:${verb}`)
     try {
-      const { ok, code } = await send(`/annotations/${a.id}/${verb}`, 'POST', {
-        expected_version: a.version,
-      })
+      const { ok, code } = await send(
+        `/annotations/${a.id}/${verb}`,
+        'POST',
+        { expected_version: a.version },
+        a.id,
+      )
       if (ok) {
         // A later successful action clears any prior stale flag on the card.
         setStaleIds((s) => {
@@ -372,7 +387,7 @@ export function AnnotationsPanel({
         // attributable, not just a generic line at the panel top.
         setStaleIds((s) => new Set(s).add(a.id))
       } else if (code === 'concurrency.stale_version') {
-        await onStaleConflict()
+        await onStaleConflict(a)
       }
     } finally {
       setPending(null)
@@ -406,7 +421,7 @@ export function AnnotationsPanel({
       doc_id: docId,
       body: replyBody,
       parent_id: parent.id,
-    })
+    }, parent.id)
     if (ok) {
       setReplyTo(null)
       setReplyBody('')
@@ -416,10 +431,12 @@ export function AnnotationsPanel({
 
   const saveEdit = async (a: Annotation) => {
     if (!editBody.trim()) return
-    const { ok, code } = await send(`/annotations/${a.id}`, 'PATCH', {
-      body: editBody,
-      expected_version: a.version,
-    })
+    const { ok, code } = await send(
+      `/annotations/${a.id}`,
+      'PATCH',
+      { body: editBody, expected_version: a.version },
+      a.id,
+    )
     if (ok) {
       setEditId(null)
       setEditBody('')
@@ -440,9 +457,11 @@ export function AnnotationsPanel({
     const { ok, code } = await send(
       `/annotations/${a.id}?expected_version=${a.version}`,
       'DELETE',
+      undefined,
+      a.id,
     )
     if (ok) await reload()
-    else if (code === 'concurrency.stale_version') await onStaleConflict()
+    else if (code === 'concurrency.stale_version') await onStaleConflict(a)
   }
 
   // The thread follows its root (see visibleRoots): a resolved root hides
@@ -730,24 +749,41 @@ export function AnnotationsPanel({
               {t('annotations.reply', { defaultValue: 'Reply' })}
             </button>
           )}
-          <button
-            type="button"
-            className="btn--sm btn--ghost"
-            onClick={() => {
-              setEditId(a.id)
-              setEditBody(a.body ?? '')
-            }}
-          >
-            {t('common.edit', { defaultValue: 'Edit' })}
-          </button>
-          <button
-            type="button"
-            className="btn--sm btn--danger"
-            onClick={() => void remove(a)}
-          >
-            ×
-          </button>
+          {/* Only where the server would accept it (``can_change``): the
+              author, an admin, never a model on an instruction. */}
+          {a.can_change && (
+            <>
+              <button
+                type="button"
+                className="btn--sm btn--ghost"
+                onClick={() => {
+                  setEditId(a.id)
+                  setEditBody(a.body ?? '')
+                }}
+              >
+                {t('common.edit', { defaultValue: 'Edit' })}
+              </button>
+              <button
+                type="button"
+                className="btn--sm btn--danger"
+                aria-label={t('common.delete', { defaultValue: 'Delete' })}
+                onClick={() => void remove(a)}
+              >
+                ×
+              </button>
+            </>
+          )}
         </div>
+        )}
+
+        {err.on === a.id && err.msg && (
+          <p
+            className="error anno__error"
+            role="alert"
+            ref={(el) => el?.scrollIntoView({ block: 'nearest' })}
+          >
+            {err.msg}
+          </p>
         )}
 
         {/* NOT gated on ``collapsed``: Reply sits on the always-visible
@@ -810,7 +846,11 @@ export function AnnotationsPanel({
         </label>
       </header>
 
-      {(err || loadError) && <p className="error">{err || loadError}</p>}
+      {((err.msg && err.on === null) || loadError) && (
+        <p className="error" role="alert">
+          {(err.on === null && err.msg) || loadError}
+        </p>
+      )}
       {roots.length === 0 && (
         <p className="hint">
           {t('annotations.empty', { defaultValue: 'No comments yet.' })}

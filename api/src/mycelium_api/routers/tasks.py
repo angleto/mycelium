@@ -1502,6 +1502,7 @@ async def add_comment(
     task_id: uuid.UUID,
     body: CommentCreateIn,
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
+    claims: Annotated[dict[str, Any], Depends(current_claims)],
 ) -> AnnotationOut:
     c = await svc.add_comment(
         ctx.session,
@@ -1510,15 +1511,17 @@ async def add_comment(
         task_id=task_id,
         body=body.body,
     )
-    return await annotation_out_one(ctx.session, ctx.org_id, c)
+    return await annotation_out_one(ctx, claims, c)
 
 
 @router.get("/{task_id}/comments", response_model=list[AnnotationOut])
 async def list_comments(
-    task_id: uuid.UUID, ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")]
+    task_id: uuid.UUID,
+    ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
+    claims: Annotated[dict[str, Any], Depends(current_claims)],
 ) -> list[AnnotationOut]:
     rows = await svc.list_comments(ctx.session, org_id=ctx.org_id, task_id=task_id)
-    return await annotations_out(ctx.session, ctx.org_id, rows)
+    return await annotations_out(ctx, claims, rows)
 
 
 # Participants on appointment-tasks (migration 0095/0096, ADR-0008
