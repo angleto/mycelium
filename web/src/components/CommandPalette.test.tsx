@@ -15,7 +15,7 @@ const taskId = (i: number) => `00000000-0000-4000-8000-${String(i).padStart(12, 
 
 type Hit = { kind: string; task_id?: string; note_id?: string; title: string }
 let serverHits: Hit[] = []
-const searchMock = vi.fn(async (..._a: unknown[]) => serverHits)
+const searchMock = vi.fn<(...a: unknown[]) => Promise<Hit[]>>(async () => serverHits)
 
 vi.mock('../api/client', () => ({
   api: {
