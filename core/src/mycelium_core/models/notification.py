@@ -127,6 +127,13 @@ class Notification(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Ba
         DateTime(timezone=True), nullable=True
     )
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # When a dispatcher claimed this pending row to send it outside any
+    # transaction (migration 0096). Claimed less than the lease ago: the
+    # row is in flight and every other dispatcher skips it. NULL once the
+    # outcome is recorded.
+    claimed_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
 
 class NotificationPref(TimestampMixin, VersionMixin, Base):

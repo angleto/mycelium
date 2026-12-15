@@ -68,6 +68,7 @@ class SmtpMailer:
         password: str,
         sender: str,
         starttls: bool,
+        timeout_seconds: float,
     ) -> None:
         self._host = host
         self._port = port
@@ -75,6 +76,7 @@ class SmtpMailer:
         self._password = password
         self._sender = sender
         self._starttls = starttls
+        self._timeout = timeout_seconds
 
     def _build(self, message: OutboundEmail) -> EmailMessage:
         mime = EmailMessage()
@@ -86,7 +88,7 @@ class SmtpMailer:
 
     def _send_sync(self, message: OutboundEmail) -> None:  # pragma: no cover - network
         mime = self._build(message)
-        with smtplib.SMTP(self._host, self._port) as smtp:
+        with smtplib.SMTP(self._host, self._port, timeout=self._timeout) as smtp:
             if self._starttls:
                 smtp.starttls()
             if self._username:
@@ -110,6 +112,7 @@ def build_system_mailer(settings: Settings) -> SystemMailer:
             password=settings.smtp_password,
             sender=settings.smtp_from,
             starttls=settings.smtp_starttls,
+            timeout_seconds=settings.smtp_timeout_seconds,
         )
     return LogMailer()
 
