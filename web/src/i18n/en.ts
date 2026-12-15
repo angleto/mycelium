@@ -183,6 +183,7 @@ export const en = {
       task: 'task',
       note: 'note',
     },
+    more: 'Load more',
     section: {
       recent: 'Recent',
       task: 'Tasks',

@@ -3837,6 +3837,13 @@ class SearchIn(BaseModel):
     tag_ids: list[uuid.UUID] = Field(default_factory=list)
     channel_keys: list[str] = Field(default_factory=list)
     limit: int = Field(default=20, gt=0, le=100)
+    # Pages the ranked list: the page after the first ``offset`` hits of the
+    # same order (task cf2e1540). Bounded because each page re-retrieves
+    # ``offset + limit`` deep, so a page costs more the deeper it is: the
+    # deepest (400 + 100) retrieves five times what the first 100-row page
+    # does. Not measured against how far people scroll; a caller that needs
+    # more than 500 rows of one ranking needs a filter, not a page.
+    offset: int = Field(default=0, ge=0, le=400)
     include_archived: bool = False
     include_deleted: bool = False
     rerank: bool = False

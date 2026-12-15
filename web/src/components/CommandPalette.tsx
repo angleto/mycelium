@@ -3,7 +3,14 @@ import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { openEntity, targetOfPath } from '../lib/open'
 import { SearchSnippet } from './SearchSnippet'
-import { api, logSearchClick, searchTasksByText, workspaceHeader } from '../api/client'
+import {
+  api,
+  logSearchClick,
+  SEARCH_PAGE,
+  searchTasksByText,
+  workspaceHeader,
+  type ServerSearchHit,
+} from '../api/client'
 import { findNotes } from '../api/notes'
 import {
   isPrefixCandidate,
@@ -41,6 +48,23 @@ import {
 // canonical /tasks/:id /notes/:id routes for the rest.
 
 const GLYPH: Record<PaletteKind, string> = { task: '✓', note: '◆' }
+
+/** A /search page as palette hits; ``offset`` keeps the ranks continuous. */
+function toServerHits(hits: ServerSearchHit[], offset: number): ServerHit[] {
+  const out: ServerHit[] = []
+  hits.forEach((h, i) => {
+    const id = h.kind === 'task' ? h.task_id : h.kind === 'note' ? h.note_id : null
+    if (!id || (h.kind !== 'task' && h.kind !== 'note')) return
+    out.push({
+      kind: h.kind,
+      id,
+      title: h.title ?? '',
+      rank: offset + i + 1,
+      snippet: h.comment_id && h.snippet ? h.snippet : undefined,
+    })
+  })
+  return out
+}
 const TEXT_MIN = 2
 
 // Split a title into nodes with the matched substring wrapped in
@@ -87,15 +111,16 @@ export function CommandPalette() {
     matches: LookupMatch[]
   }>({ prefix: '', matches: [] })
   // Server-side task and note hits in the server's order, keyed by the
-  // query they resolved for (same staleness guard as idLookup). ``rank`` is
-  // the hit's 1-based position in the ranked /search list and ``total`` its
-  // length: the click telemetry (ADR-0035 recall_at_k) reports the
-  // retrieval rank, which is the engine's to answer for.
-  const [server, setServer] = useState<{ q: string; total: number; hits: ServerHit[] }>({
-    q: '',
-    total: 0,
-    hits: [],
-  })
+  // query they resolved for (same staleness guard as idLookup). ``total``
+  // counts the raw hits fetched so far, which is the next page's offset;
+  // ``more`` says the last page came back full, so the ranking may go on.
+  const [server, setServer] = useState<{
+    q: string
+    total: number
+    hits: ServerHit[]
+    more: boolean
+  }>({ q: '', total: 0, hits: [], more: false })
+  const [loadingMore, setLoadingMore] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
 
   // Global hotkey: Cmd/Ctrl+K toggles, Escape closes. setState happens
@@ -126,7 +151,7 @@ export function CommandPalette() {
     setQ('')
     setSel(0)
     setIdLookup({ prefix: '', matches: [] })
-    setServer({ q: '', total: 0, hits: [] })
+    setServer({ q: '', total: 0, hits: [], more: false })
   }
 
   // Load the title-search corpus once per open (async setState in the
@@ -179,20 +204,12 @@ export function CommandPalette() {
       void searchTasksByText(needle, ac.signal, ['task', 'note'])
         .then((hits) => {
           if (ac.signal.aborted) return
-          const key = needle.toLowerCase()
-          const ranked: ServerHit[] = []
-          hits.forEach((h, i) => {
-            const id = h.kind === 'task' ? h.task_id : h.kind === 'note' ? h.note_id : null
-            if (!id || (h.kind !== 'task' && h.kind !== 'note')) return
-            ranked.push({
-              kind: h.kind,
-              id,
-              title: h.title ?? '',
-              rank: i + 1,
-              snippet: h.comment_id && h.snippet ? h.snippet : undefined,
-            })
+          setServer({
+            q: needle.toLowerCase(),
+            total: hits.length,
+            hits: toServerHits(hits, 0),
+            more: hits.length === SEARCH_PAGE,
           })
-          setServer({ q: key, total: hits.length, hits: ranked })
         })
         .catch(() => {
           /* non-2xx / abort: client-side filter still applies */
@@ -203,6 +220,27 @@ export function CommandPalette() {
       window.clearTimeout(handle)
     }
   }, [q])
+
+  // The next page of the same ranking, appended below what is shown.
+  const loadMore = () => {
+    const needle = q.trim()
+    if (loadingMore || server.q !== needle.toLowerCase()) return
+    setLoadingMore(true)
+    void searchTasksByText(needle, undefined, ['task', 'note'], server.total)
+      .then((hits) => {
+        setServer((cur) =>
+          cur.q !== needle.toLowerCase()
+            ? cur
+            : {
+                q: cur.q,
+                total: cur.total + hits.length,
+                hits: [...cur.hits, ...toServerHits(hits, cur.total)],
+                more: hits.length === SEARCH_PAGE,
+              },
+        )
+      })
+      .finally(() => setLoadingMore(false))
+  }
 
   const rows = useMemo<PaletteRow[]>(() => {
     const needle = q.trim().toLowerCase()
@@ -252,17 +290,18 @@ export function CommandPalette() {
   const active = rows.length ? Math.min(sel, rows.length - 1) : 0
   const needle = q.trim()
 
-  const go = (r: PaletteRow) => {
-    // Click telemetry (ADR-0035 recall_at_k): only server rows carry a
-    // retrieval rank, so only those are logged. The id branch and the
-    // instant title filter are navigation aids, not ranked retrieval.
+  const go = (r: PaletteRow, position: number) => {
+    // Click telemetry (ADR-0035 recall_at_k): a row the server ranked is
+    // logged at the position the person saw it in, which in one list is the
+    // rank that mattered to them; the instant title filter alone is a
+    // navigation aid, not ranked retrieval, and is not logged.
     if (r.serverRank !== undefined && server.q === q.trim().toLowerCase()) {
       logSearchClick({
         q: q.trim(),
         hitKind: r.kind,
         hitId: r.id,
-        rank: r.serverRank,
-        resultCount: server.total,
+        rank: position + 1,
+        resultCount: rows.length,
       })
     }
     setOpen(false)
@@ -284,7 +323,7 @@ export function CommandPalette() {
     } else if (e.key === 'Enter') {
       e.preventDefault()
       const r = rows[active]
-      if (r) go(r)
+      if (r) go(r, active)
     }
   }
 
@@ -330,7 +369,7 @@ export function CommandPalette() {
               onMouseEnter={() => setSel(i)}
               onMouseDown={(e) => {
                 e.preventDefault()
-                go(r)
+                go(r, i)
               }}
             >
               <span className="cmdk__glyph" aria-hidden="true">
@@ -347,6 +386,13 @@ export function CommandPalette() {
               {r.snippet && <SearchSnippet className="cmdk__snippet" snippet={r.snippet} />}
             </li>
           ))}
+          {server.more && server.q === needle.toLowerCase() && rows.length > 0 && (
+            <li className="cmdk__more" role="presentation">
+              <button type="button" disabled={loadingMore} onClick={loadMore}>
+                {t('cmdk.more')}
+              </button>
+            </li>
+          )}
           {rows.length === 0 && (
             <li className="cmdk__empty">
               {q.trim() ? t('cmdk.noResults') : t('cmdk.hint')}

@@ -19511,6 +19511,11 @@ export interface components {
              */
             limit?: number;
             /**
+             * Offset
+             * @default 0
+             */
+            offset?: number;
+            /**
              * Include Archived
              * @default false
              */

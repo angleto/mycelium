@@ -15,6 +15,7 @@ const taskId = (i: number) => `00000000-0000-4000-8000-${String(i).padStart(12, 
 
 type Hit = { kind: string; task_id?: string; note_id?: string; title: string }
 let serverHits: Hit[] = []
+const searchMock = vi.fn(async (..._a: unknown[]) => serverHits)
 
 vi.mock('../api/client', () => ({
   api: {
@@ -23,7 +24,8 @@ vi.mock('../api/client', () => ({
     })),
   },
   logSearchClick: vi.fn(),
-  searchTasksByText: vi.fn(async () => serverHits),
+  SEARCH_PAGE: 100,
+  searchTasksByText: (...a: unknown[]) => searchMock(...a),
   workspaceHeader: () => ({}),
 }))
 vi.mock('../api/notes', () => ({ findNotes: vi.fn(async () => []) }))
@@ -109,5 +111,26 @@ describe('CommandPalette order', () => {
     ]
     await typeQuery('alpha')
     expect(rowTitles().slice(0, 3)).toEqual(['alpha note', 'alpha task', 'alpha second note'])
+  })
+
+  it('loads the next page of the same ranking instead of stopping', async () => {
+    const page = (from: number) =>
+      Array.from({ length: 100 }, (_, i) => ({
+        kind: 'task',
+        task_id: taskId(from + i),
+        title: `deep ${from + i}`,
+      }))
+    searchMock.mockImplementation(async (...a: unknown[]) => page((a[3] as number | undefined) ?? 0))
+    await typeQuery('deep')
+    expect(rowTitles().length).toBe(100)
+    const more = document.querySelector<HTMLButtonElement>('.cmdk__more button')
+    expect(more).not.toBeNull()
+    await act(async () => {
+      more?.click()
+    })
+    expect(searchMock.mock.calls.at(-1)?.[3]).toBe(100)
+    expect(rowTitles().length).toBe(200)
+    expect(rowTitles()[100]).toBe('deep 100')
+    searchMock.mockImplementation(async () => serverHits)
   })
 })

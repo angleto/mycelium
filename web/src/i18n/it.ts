@@ -182,6 +182,7 @@ export const it: Catalog = {
       task: 'task',
       note: 'nota',
     },
+    more: 'Carica altri',
     section: {
       recent: 'Recenti',
       task: 'Task',

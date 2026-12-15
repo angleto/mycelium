@@ -68,6 +68,7 @@ async def search(
         due_before=body.due_before,
         assignee_handles=body.assignee_handles,
         task_state_id=body.task_state_id,
+        offset=body.offset,
     )
 
     # Two batched reads for the whole page rather than one per row. The

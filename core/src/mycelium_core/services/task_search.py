@@ -934,8 +934,15 @@ async def search_unified_with_meta(
     due_before: dt.datetime | None = None,
     assignee_handles: list[str] | None = None,
     task_state_id: uuid.UUID | None = None,
+    offset: int = 0,
 ) -> tuple[list[UnifiedHit], RetrievalMeta]:
     """Unified search across tasks, notes and memory blobs.
+
+    ``offset`` pages the ranked list: the branches retrieve ``offset +
+    limit`` deep and the page is the slice after ``offset``, so page two is
+    the continuation of page one's order rather than a second search with
+    its own cut (task cf2e1540: the quick switcher loads more instead of
+    stopping at its first page).
 
     Project scoping is split per kind and each hit carries a ``scope``
     ('org' | 'project') saying which boundary it was retrieved under, so a
@@ -977,6 +984,7 @@ async def search_unified_with_meta(
     # resolution is added on top, because that is the half no text retrieval
     # can produce (a note does not contain its own id).
     code_query = lookup_svc.looks_like_entity_code(query)
+    window = offset + limit
 
     # One rerank budget for the whole search, not one per branch: the
     # branches below run one after another, so granting each the full budget
@@ -1106,9 +1114,9 @@ async def search_unified_with_meta(
         # branch hands back tasks, so a task whose comments all match can eat
         # the window. The retry runs only when the page came back short AND
         # the window was full.
-        task_depth = max(limit * 2, limit)
+        task_depth = max(window * 2, window)
         task_rows, task_rmeta, task_collapsed, produced = await _task_page(task_depth)
-        if len(task_rows) < limit and produced >= task_depth:
+        if len(task_rows) < window and produced >= task_depth:
             deeper = await _task_page(task_depth * 4)
             if len(deeper[0]) > len(task_rows):
                 task_rows, task_rmeta, task_collapsed, _ = deeper
@@ -1249,9 +1257,9 @@ async def search_unified_with_meta(
         # notes than asked for, AND a window the retrieve filled, which means
         # there was more to see. On a corpus with nothing more it never runs,
         # and with no repeats it never runs either.
-        depth = max(limit * 2, limit)
+        depth = max(window * 2, window)
         note_rows, note_rmeta, collapsed, produced = await _note_page(depth)
-        if len(note_rows) < limit and produced >= depth:
+        if len(note_rows) < window and produced >= depth:
             deeper_rows, deeper_meta, deeper_collapsed, _ = await _note_page(depth * 4)
             if len(deeper_rows) > len(note_rows):
                 note_rows, note_rmeta, collapsed = deeper_rows, deeper_meta, deeper_collapsed
@@ -1279,7 +1287,7 @@ async def search_unified_with_meta(
             project_id=blob_scope,
             query=query,
             operation_id=operation_id,
-            limit=max(limit * 2, limit),
+            limit=max(window * 2, window),
             tag_ids=tag_ids,
             channel_key=single_channel,
             rerank=rerank,
@@ -1353,7 +1361,7 @@ async def search_unified_with_meta(
             hits = resolved + [h for h in hits if (h.kind, h.task_id, h.note_id) not in named]
 
     hits = _fuse_branches(hits) if not code_query else hits
-    final = hits[:limit]
+    final = hits[offset:window]
     return final, _aggregate(final)
 
 
@@ -1534,6 +1542,7 @@ async def search_unified(
     due_before: dt.datetime | None = None,
     assignee_handles: list[str] | None = None,
     task_state_id: uuid.UUID | None = None,
+    offset: int = 0,
 ) -> list[UnifiedHit]:
     """Unified search -> the ranked hits. Thin wrapper over
     :func:`search_unified_with_meta` for callers that don't need the recall
@@ -1558,6 +1567,7 @@ async def search_unified(
         due_before=due_before,
         assignee_handles=assignee_handles,
         task_state_id=task_state_id,
+        offset=offset,
     )
     return hits
 
