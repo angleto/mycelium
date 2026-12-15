@@ -112,7 +112,8 @@ async def enforce_route_scope(
         # ``assistant_scope`` is absent, so ``require_agent_scope`` returns
         # at its first line and every per-route check passes. The grant was
         # decided once, at mint, and frozen -- which is the ambient
-        # authority SEC-09 forbids, not a narrow delegation.
+        # authority that authorization re-evaluated on every request exists to
+        # rule out, not a narrow delegation.
         #
         # So the gate resolves the credential that MINTED it and applies
         # that credential's scope to this route. The capability becomes a

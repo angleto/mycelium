@@ -524,7 +524,8 @@ _RESPONSE_ONLY_KEYS = {"src_note_id", "dst_note_id"}
 
 
 def test_the_classification_lists_nothing_that_left_the_surface() -> None:
-    """The other direction, which is DOC-05 for a table: a name that was
+    """The other direction: a reference to something that no longer exists is
+    removed together with it, and in a table that is a name that was
     renamed or removed leaves a dead entry behind, and a dead entry in
     ``_PREFIX_ARGS`` is an expansion that silently stopped happening.
 
