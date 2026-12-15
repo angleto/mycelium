@@ -11,7 +11,12 @@ in the configured transport at startup via ``build_system_mailer`` +
 ``set_mailer`` (see ``mycelium_api.app`` lifespan and ``mycelium_worker.main``).
 The SMTP transport is stdlib-only (``smtplib`` + ``email.message``),
 run off the event loop with ``asyncio.to_thread`` because ``smtplib``
-is blocking. Production uses Scaleway TEM over STARTTLS on port 587.
+is blocking. Production uses Scaleway TEM over STARTTLS on port 2587: the
+cluster drops outbound 25, 465 and 587 (measured 15 December 2026, task
+ee2e7db3), and the relay listens on 2587 for that reason.
+
+A failure of the transport as a whole is raised as ``MailTransportError``;
+a refusal of the message or its recipient keeps smtplib's own exception.
 """
 
 from __future__ import annotations
@@ -27,6 +32,12 @@ if TYPE_CHECKING:
     from mycelium_core.config import Settings
 
 logger = logging.getLogger("mycelium.mailer")
+
+
+class MailTransportError(Exception):
+    """The relay could not be used at all: no connection, no TLS, refused
+    login, refused sender, dropped session. Every message fails the same way
+    until the deploy is fixed, so it says nothing about the recipient."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,14 +97,23 @@ class SmtpMailer:
         mime.set_content(message.body)
         return mime
 
-    def _send_sync(self, message: OutboundEmail) -> None:  # pragma: no cover - network
+    def _send_sync(self, message: OutboundEmail) -> None:
         mime = self._build(message)
-        with smtplib.SMTP(self._host, self._port, timeout=self._timeout) as smtp:
-            if self._starttls:
-                smtp.starttls()
-            if self._username:
-                smtp.login(self._username, self._password)
-            smtp.send_message(mime)
+        try:
+            with smtplib.SMTP(self._host, self._port, timeout=self._timeout) as smtp:
+                if self._starttls:
+                    smtp.starttls()
+                if self._username:
+                    smtp.login(self._username, self._password)
+                smtp.send_message(mime)
+        except (smtplib.SMTPRecipientsRefused, smtplib.SMTPDataError):
+            # The relay is up and refused this recipient or this message.
+            raise
+        except (smtplib.SMTPException, OSError) as exc:
+            # OSError covers the socket layer (Errno 101, refused, timeout)
+            # and TLS; SMTPException what is left: login, sender, a dropped
+            # session, a server without STARTTLS.
+            raise MailTransportError(f"{type(exc).__name__}: {exc}") from exc
 
     async def send(self, message: OutboundEmail) -> None:
         await asyncio.to_thread(self._send_sync, message)

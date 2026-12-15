@@ -3483,6 +3483,9 @@ class NotificationOut(BaseModel):
     status: NotificationStatus
     created_at: datetime.datetime
     sent_at: datetime.datetime | None = None
+    # Why the last attempt failed, as the channel reported it; None unless
+    # ``status`` is failed (task ee2e7db3).
+    last_error: str | None = None
 
 
 class DispatchOut(BaseModel):

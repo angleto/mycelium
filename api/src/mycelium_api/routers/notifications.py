@@ -24,7 +24,12 @@ from mycelium_api.schemas import (
     VapidPublicKeyOut,
 )
 from mycelium_core.config import get_settings
-from mycelium_core.models.notification import Notification, NotificationPref, TaskRecurrence
+from mycelium_core.models.notification import (
+    Notification,
+    NotificationPref,
+    NotificationStatus,
+    TaskRecurrence,
+)
 from mycelium_core.services import notifications as svc
 from mycelium_core.services import push_subscriptions as push_svc
 
@@ -48,6 +53,7 @@ def _n_out(n: Notification) -> NotificationOut:
         status=n.status,
         created_at=n.created_at,
         sent_at=n.sent_at,
+        last_error=n.last_error if n.status is NotificationStatus.failed else None,
     )
 
 

@@ -265,6 +265,11 @@ class MessageCode(enum.StrEnum):
     NOTIFICATION_NOT_FOUND = "notification.not_found"
     NOTIFICATION_CHANNEL_NOT_LINKED = "notification.channel_not_linked"
     NOTIFICATION_NO_REACHABLE_CHANNEL = "notification.no_reachable_channel"
+    # Worker-generated warning, sent on a person's other channels when one
+    # channel failed as a whole (services.notifications._warn_unavailable).
+    # ``{channel}`` is the channel value, ``{error}`` the transport's error.
+    NOTIFICATION_CHANNEL_UNAVAILABLE_TITLE = "notification.channel_unavailable.title"
+    NOTIFICATION_CHANNEL_UNAVAILABLE_BODY = "notification.channel_unavailable.body"
     NOTIFICATION_SELF_QUOTA = "notification.self_quota"
     USER_TIMEZONE_INVALID = "user.timezone_invalid"
     USER_DAY_START_INVALID = "user.day_start_invalid"
@@ -1063,6 +1068,15 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.NOTIFICATION_SELF_QUOTA: (
             "Too many messages to yourself: at most {limit} per channel per hour"
         ),
+        MessageCode.NOTIFICATION_CHANNEL_UNAVAILABLE_TITLE: (
+            "Your {channel} notifications are not arriving"
+        ),
+        MessageCode.NOTIFICATION_CHANNEL_UNAVAILABLE_BODY: (
+            "Mycelium could not send you a notification by {channel}: the channel "
+            "itself failed, not your address, so every {channel} notification fails "
+            "until whoever runs this Mycelium fixes it. You will get this warning "
+            "once a day while it lasts.\n\nError: {error}"
+        ),
         MessageCode.NOTIFICATION_CHANNEL_NOT_LINKED: (
             "The {channel} channel cannot be enabled before it is linked: "
             "link it first, and its destination will come from the link"
@@ -1814,6 +1828,15 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.REMINDER_TITLE: "Attività in scadenza: {title}",
         MessageCode.REMINDER_DUE: "In scadenza {when}",
         MessageCode.REMINDER_DUE_BEFORE: "In scadenza {when} ({offset} prima)",
+        MessageCode.NOTIFICATION_CHANNEL_UNAVAILABLE_TITLE: (
+            "Le tue notifiche via {channel} non arrivano"
+        ),
+        MessageCode.NOTIFICATION_CHANNEL_UNAVAILABLE_BODY: (
+            "Mycelium non ha potuto inviarti una notifica via {channel}: si è rotto "
+            "il canale, non il tuo indirizzo, quindi ogni notifica via {channel} "
+            "fallisce finché chi gestisce questo Mycelium non lo ripara. Riceverai "
+            "questo avviso una volta al giorno finché dura.\n\nErrore: {error}"
+        ),
         MessageCode.DURATION_MIN: "{n} min",
         MessageCode.DURATION_HOUR: "{n} ora",
         MessageCode.DURATION_HOURS: "{n} ore",

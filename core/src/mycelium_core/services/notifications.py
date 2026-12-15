@@ -44,7 +44,7 @@ from mycelium_core.models.task_collaborator import TaskCollaborator
 from mycelium_core.models.telegram import TelegramLink
 from mycelium_core.models.user import User
 from mycelium_core.models.workflow import WorkflowState
-from mycelium_core.notification_channel import NotificationSender, get_sender
+from mycelium_core.notification_channel import ChannelUnavailable, NotificationSender, get_sender
 from mycelium_core.services import audit, economics
 from mycelium_core.services import recurrence as recurrence_svc
 from mycelium_core.services import tasks as tasks_svc
@@ -415,6 +415,7 @@ class _Target:
 @dataclass(frozen=True, slots=True)
 class _Claimed:
     id: uuid.UUID
+    user_id: uuid.UUID
     channel: NotificationChannelKind
     title: str
     body: str
@@ -428,6 +429,9 @@ class _Outcome:
     gone: list[uuid.UUID] = field(default_factory=list)
     # The budget ran out before this row's first send: nothing was tried.
     released: bool = False
+    # Why the channel as a whole could not carry it (``ChannelUnavailable``);
+    # empty when the failure, if any, was this row's own.
+    unavailable: str = ""
 
 
 def _fail(n: Notification, error: str) -> None:
@@ -554,7 +558,7 @@ async def _claim(
             refused += 1
             continue
         n.claimed_at = now
-        claimed.append(_Claimed(n.id, n.channel, n.title, n.body, targets))
+        claimed.append(_Claimed(n.id, n.user_id, n.channel, n.title, n.body, targets))
     await session.flush()
     return claimed, refused, suppressed
 
@@ -588,6 +592,8 @@ async def _send(
                     out.gone.append(target.subscription_id)
             except TimeoutError:
                 out.error = f"send timed out after {timeout:.0f} s"
+            except ChannelUnavailable as exc:
+                out.error = out.unavailable = exc.reason
             except Exception as exc:  # channel boundary: isolate per item
                 out.error = str(exc)
     return outcomes
@@ -644,6 +650,83 @@ async def _record(
     return sent, failed
 
 
+#: The kind of the notification that tells a person one of their channels is
+#: not reaching them.
+CHANNEL_UNAVAILABLE_KIND = "channel_unavailable"
+
+
+async def _warn_unavailable(
+    session: AsyncSession,
+    claimed: Sequence[_Claimed],
+    outcomes: dict[uuid.UUID, _Outcome],
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+) -> None:
+    """Tell each person whose notification a channel could not carry, on
+    their OTHER reachable channels, and log the channel for whoever runs the
+    deploy.
+
+    The report never goes through the channel it reports on: on 15 December
+    2026 production email had been failing for at least 14 days while every
+    Telegram copy arrived, and the only record was ``failed`` on each email
+    row (task ee2e7db3). One warning per (person, broken channel, channel it
+    goes to, UTC day): a person is told again each day the channel stays
+    down, not on every pass. The log line is per pass.
+
+    Not covered: a person whose only channel is the broken one (the log line
+    and the row's ``last_error`` in the web list are all that is left), and
+    failures a sender does not classify as ``ChannelUnavailable`` (today only
+    email does). A failure here is logged and never undoes the outcomes the
+    pass recorded."""
+    down: dict[tuple[uuid.UUID, NotificationChannelKind], str] = {}
+    for c in claimed:
+        out = outcomes[c.id]
+        if out.unavailable and out.delivered == 0 and not out.released:
+            down[(c.user_id, c.channel)] = out.unavailable
+    if not down:
+        return
+    for channel, reason in {ch: r for (_, ch), r in down.items()}.items():
+        logger.warning(
+            "notification channel %s unavailable (org=%s): %s", channel.value, org_id, reason
+        )
+    day = dt.datetime.now(tz=dt.UTC).date().isoformat()
+    try:
+        async with session.begin_nested():
+            for (user_id, channel), reason in down.items():
+                language = (
+                    await session.execute(select(User.language).where(User.id == user_id))
+                ).scalar_one_or_none() or DEFAULT_LOCALE
+                for other in await reachable_channels(session, org_id=org_id, user_id=user_id):
+                    if other is channel:
+                        continue
+                    await enqueue(
+                        session,
+                        org_id=org_id,
+                        actor_id=actor_id,
+                        user_id=user_id,
+                        channel=other,
+                        kind=CHANNEL_UNAVAILABLE_KIND,
+                        title=render(
+                            MessageCode.NOTIFICATION_CHANNEL_UNAVAILABLE_TITLE,
+                            language,
+                            channel=channel.value,
+                        ),
+                        body=render(
+                            MessageCode.NOTIFICATION_CHANNEL_UNAVAILABLE_BODY,
+                            language,
+                            channel=channel.value,
+                            error=reason,
+                        ),
+                        dedupe_key=(
+                            f"{CHANNEL_UNAVAILABLE_KIND}:{user_id}:{channel.value}:"
+                            f"{other.value}:{day}"
+                        ),
+                    )
+    except Exception:  # an observer of the pass must not undo the pass
+        logger.exception("could not queue the channel-unavailable warning (org=%s)", org_id)
+
+
 async def dispatch_pending(
     session: AsyncSession,
     *,
@@ -678,6 +761,7 @@ async def dispatch_pending(
     outcomes = await _send(snd, claimed, budget=DISPATCH_BUDGET)
     sent, failed = await _record(session, claimed, outcomes, org_id=org_id, claimed_at=claimed_at)
     failed += refused
+    await _warn_unavailable(session, claimed, outcomes, org_id=org_id, actor_id=actor_id)
     await audit.log(
         session,
         org_id=org_id,
