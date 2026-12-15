@@ -487,6 +487,12 @@ class Settings(BaseSettings):
     smtp_password: str = ""
     smtp_from: str = ""
     smtp_starttls: bool = True
+    # Socket timeout of every SMTP operation (connect, STARTTLS, login, send).
+    # Without one smtplib waits on the kernel: on 15 December 2026 a connect
+    # from the production worker to a relay port dropped on egress took 136 s
+    # to fail, inside a database transaction (task ed06b8ef). A reachable
+    # relay answered the connect in under 0.1 s.
+    smtp_timeout_seconds: float = 20.0
 
     # Auth hardening (W1b, ported from bitvision_phoenix; ADR-0024).
     require_email_verification: bool = False
@@ -975,6 +981,9 @@ class Settings(BaseSettings):
     vapid_public_key: str = ""
     vapid_private_key: str = ""
     vapid_subject: str = ""
+    # Timeout of one push-service request; ``pywebpush`` sets none by default,
+    # and the send runs in a thread the dispatcher cannot cancel (task ed06b8ef).
+    webpush_timeout_seconds: float = 10.0
 
     # Conversational assistant (ADR-0026). When enabled, a free-text
     # Telegram message is handled by an in-process LLM agent that uses

@@ -64,6 +64,7 @@ class WebPushNotificationSender:
                 data=payload,
                 vapid_private_key=settings.vapid_private_key,
                 vapid_claims={"sub": settings.vapid_subject},
+                timeout=settings.webpush_timeout_seconds,
             )
         except WebPushException as exc:
             status = getattr(getattr(exc, "response", None), "status_code", None)
