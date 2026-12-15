@@ -285,7 +285,9 @@ editing it while another held it.
 1. *A lease lives as long as its worker.* Every call that names the worker,
    and every report of the host session the worker joined, pushes the
    deadline of the leases it holds to the TTL that was granted, counted from
-   now (`task_leases_keep_alive`). The push is a renewal the holder did not
+   now (`task_leases_keep_alive`), once that gains a minute: a write of the
+   lease per call would buy seconds. A lease already past its deadline is
+   not brought back. The push is a renewal the holder did not
    have to ask for: never past what the task's budget in seconds leaves
    (the grant records the other possessions' spend), never on a task waiting
    for a person. The deadline stays, as the detection of a worker that died.

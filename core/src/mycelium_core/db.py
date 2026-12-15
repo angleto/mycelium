@@ -431,8 +431,8 @@ async def _stamp_seen(conn: AsyncConnection, seen: dict[uuid.UUID, uuid.UUID]) -
     48356406395; reproduced with a pool of one).
 
     The same sign of life pushes the deadlines of the leases the worker
-    holds (:func:`keep_leases_alive`, migration 0098), in a second short
-    transaction: a lease lives as long as its worker.
+    holds (:func:`keep_leases_alive`, migration 0098), in a savepoint of the
+    same transaction: a lease lives as long as its worker.
 
     It never waits on a row: one another transaction holds (a live call of
     the same worker, a close) is skipped. Any failure, a lock it waited on
@@ -461,23 +461,19 @@ async def _stamp_seen(conn: AsyncConnection, seen: dict[uuid.UUID, uuid.UUID]) -
                     ),
                     {"w": worker_id},
                 )
+                # A savepoint, so a failure here costs the push and not the
+                # stamp; dropped and logged like it, for the same reason: the
+                # call has committed, and the next call pushes again. Not a
+                # transaction of its own: a second BEGIN, set_config and
+                # COMMIT per call is three more round trips on the
+                # connection the call holds, which test_worker_hold bounds.
+                try:
+                    async with conn.begin_nested():
+                        await keep_leases_alive(conn, [worker_id])
+                except (SQLAlchemyError, OSError) as exc:
+                    _log.warning("worker %s: leases not kept alive (%r)", worker_id, exc)
         except (SQLAlchemyError, OSError) as exc:
             _log.warning("worker %s: last_seen_at not stamped (%r)", worker_id, exc)
-        # Its own transaction, so a failure here costs the push and not the
-        # stamp; dropped and logged like it, for the same reason: the call
-        # has committed, and the next call pushes again.
-        try:
-            async with conn.begin():
-                await conn.execute(
-                    text(
-                        "SELECT set_config('app.current_org', :org, true),"
-                        "       set_config('lock_timeout', :lt, true)"
-                    ),
-                    {"org": str(org_id), "lt": f"{STAMP_LOCK_TIMEOUT_MS}ms"},
-                )
-                await keep_leases_alive(conn, [worker_id])
-        except (SQLAlchemyError, OSError) as exc:
-            _log.warning("worker %s: leases not kept alive (%r)", worker_id, exc)
 
 
 async def keep_leases_alive(

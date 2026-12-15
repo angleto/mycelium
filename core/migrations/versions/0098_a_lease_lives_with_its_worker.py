@@ -31,10 +31,15 @@ the database read ``task_leases`` on a write of content.
     has not written since the take.
 
 ``task_leases_keep_alive(workers, default_ttl)``
-    Pushes the deadline of every unreleased lease the open ``workers`` hold
-    to ``now() + ttl``, never past what the task's budget in seconds leaves
-    (``acquired_at + budget_seconds - budget_spent_before``, the bound
-    ``_admit`` grants a take), never earlier than it already was, and not on
+    Pushes the deadline of every live lease the open ``workers`` hold (not
+    released, deadline not yet passed: one past it is dead, reclaimable by
+    anybody, and is not brought back) to ``now() + ttl``, once that gains at
+    least a minute (half the TTL under two minutes) or reaches the budget's
+    bound: a worker calls many times a minute, and a write of the lease per
+    call would buy seconds nobody needs, so after a call the deadline is at
+    most a minute short of the TTL. Never past what the task's budget in
+    seconds leaves (``acquired_at + budget_seconds - budget_spent_before``,
+    the bound ``_admit`` grants a take), never earlier than it already was, and not on
     a task waiting for a person (a model neither takes nor extends one,
     theory/Escalate.sym, MRENEW). It is the step ``LEXTEND`` of
     theory/Lease.sym with the grant capped inside the budget, so the
@@ -115,24 +120,29 @@ CREATE FUNCTION task_leases_keep_alive(workers uuid[], default_ttl integer) RETU
 LANGUAGE sql VOLATILE SET search_path = public, pg_temp AS $fn$
     WITH mine AS (
         SELECT l.id,
-               least(now() + make_interval(secs => coalesce(l.ttl_seconds, default_ttl)),
-                     CASE WHEN l.budget_spent_before IS NULL OR t.budget_seconds IS NULL
-                          THEN 'infinity'::timestamptz
-                          ELSE l.acquired_at
-                               + make_interval(secs => t.budget_seconds - l.budget_spent_before)
-                     END) AS until
+               coalesce(l.ttl_seconds, default_ttl) AS ttl,
+               now() + make_interval(secs => coalesce(l.ttl_seconds, default_ttl)) AS want,
+               CASE WHEN l.budget_spent_before IS NULL OR t.budget_seconds IS NULL
+                    THEN 'infinity'::timestamptz
+                    ELSE l.acquired_at
+                         + make_interval(secs => t.budget_seconds - l.budget_spent_before)
+               END AS cap
           FROM task_leases l
           JOIN agent_workers w ON w.id = l.holder_worker_id AND w.closed_at IS NULL
           JOIN tasks t ON t.id = l.task_id
          WHERE l.holder_worker_id = ANY (workers)
            AND l.released_at IS NULL
+           AND l.expires_at > now()
            AND task_waiting_reason(l.task_id) IS NULL
            FOR NO KEY UPDATE OF l SKIP LOCKED
     ), pushed AS (
         UPDATE task_leases l
-           SET expires_at = m.until, version = l.version + 1
+           SET expires_at = least(m.want, m.cap), version = l.version + 1
           FROM mine m
-         WHERE l.id = m.id AND l.released_at IS NULL AND m.until > l.expires_at
+         WHERE l.id = m.id AND l.released_at IS NULL
+           AND least(m.want, m.cap) > l.expires_at
+           AND (least(m.want, m.cap) = m.cap
+                OR m.want >= l.expires_at + make_interval(secs => least(60, m.ttl / 2)))
         RETURNING l.id
     )
     SELECT count(*)::integer FROM pushed

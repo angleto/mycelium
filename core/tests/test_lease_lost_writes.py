@@ -402,6 +402,18 @@ async def _deadline_in(o: _Org, task_id: uuid.UUID, seconds: int) -> None:
         )
 
 
+async def _time_passes(o: _Org, tasks: tuple[uuid.UUID, ...], *, seconds: int) -> None:
+    """Every deadline on ``tasks`` comes ``seconds`` closer, as the clock
+    moving on would bring it: what was pushed stays ahead, what was not
+    passes."""
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        await s.execute(
+            update(TaskLease)
+            .where(TaskLease.task_id.in_(tasks), TaskLease.released_at.is_(None))
+            .values(expires_at=TaskLease.expires_at - dt.timedelta(seconds=seconds))
+        )
+
+
 async def _db_now() -> dt.datetime:
     async with admin_session() as s:
         return (await s.execute(select(func.now()))).scalar_one()
@@ -501,12 +513,13 @@ async def test_a_worker_quiet_past_its_ttl_keeps_the_lease_while_its_session_rep
     await o.take(mine, a)
     await o.take(theirs, b)
     for task_id in (mine, theirs):
-        await _deadline_in(o, task_id, -1)
+        await _deadline_in(o, task_id, 5)
 
     async with o.session(AGENT) as s:  # type: ignore[attr-defined]
         await sessions_svc.report(
             s, org_id=o.org, actor_id=o.user, session_id=sid, attention=Attention.WORKING
         )
+    await _time_passes(o, (mine, theirs), seconds=10)
     async with tenant_session(str(o.org), str(o.user), actor_kind="system") as s:
         swept = await leases_svc.sweep_expired(s)
 
