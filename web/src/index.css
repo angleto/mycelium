@@ -8614,6 +8614,9 @@ button.btn--danger:hover {
   border-style: dashed;
   border-color: var(--border);
 }
+.leasebadge--idle {
+  border-style: dashed;
+}
 
 /* The sessions page (docs/adr/0078). A row leads with the name and the
    state in words; the colour is a mark at the start of the row, never the

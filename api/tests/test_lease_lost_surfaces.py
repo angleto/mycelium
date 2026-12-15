@@ -3,36 +3,45 @@
 
 The rule is a trigger, so every door that reaches the database meets it;
 what is asserted here is that each door turns the refusal into the same
-answer: ``task.lease.fence_stale`` (409) naming who holds the task now. The
-CLI writes through these REST routes with ``X-Mycelium-Worker``
-(``test_worker_header.py`` asserts that it sends it), so the REST answer is
-the CLI's. ``X-Mycelium-Lease-Fence`` is the REST form of a fence presented
-with a write; MCP has no argument for it (the reason is in the module
-docstring of migration 0098's task, recorded on task 648296e7).
+answer: ``task.lease.fence_stale`` (409) naming who holds the task now, and
+that the CLI, which writes through the REST routes naming its worker, shows
+it and fails. ``X-Mycelium-Lease-Fence`` is the REST form of a fence presented
+with a write; MCP has no argument for it (docs/adr/0063, amendment of
+2026-12-15).
 
-Observed failing on 2026-12-15 with the refusal removed from
-``task_write_lease_lost`` (the mutant of ``test_lease_lost_writes.py``):
-both surfaces answered 200 to the comment of the worker that lost the task.
+Observed failing on 2026-12-15, each mutant applied to the function of
+migration 0098 in the test database and then restored: with the condition
+on the last release replaced by ``true`` in ``task_write_lease_lost``, the
+REST and MCP test and the CLI test failed (the fence test does not read that
+branch); with the stamp of ``touched_at`` removed, the idle test failed.
 """
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import datetime as dt
 import uuid
+from collections.abc import Iterator
 from typing import Any
 
+import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import func, update
 from test_verification_record_surfaces import (  # type: ignore[import-not-found]
+    _Bridge,
     _call,
+    _cli_token,
     _station_workflow,
     _task,
     _to,
 )
 from tests_helpers import as_agent
+from typer.testing import CliRunner
 
 from mycelium_api.main import app
-from mycelium_cli.http import WORKER_HEADER
+from mycelium_cli.cmds import tasks as tasks_cmd
+from mycelium_cli.http import WORKER_HEADER, Client
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.models.task_lease import TaskLease
 from mycelium_core.services import agent_tokens as tokens_svc
@@ -153,3 +162,68 @@ async def test_rest_refuses_a_write_presenting_the_fence_of_an_ended_possession(
             json={"body": "current"},
         )
         assert r.status_code == 200, r.text
+
+
+async def test_the_cli_shows_the_refusal_and_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Acceptance f, the CLI: ``tasks comment add`` as the worker that lost
+    the task exits non-zero with the refusal naming the holder."""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        owner, _raw, tid, user = await _setup(c)
+        org = owner["X-Workspace-Id"]
+        cli = await _cli_token(c, owner)
+        a, b = await _worker(c, cli, "A"), await _worker(c, cli, "B")
+        await _take(c, cli, tid, a)
+        await _lose(org, user, tid)
+        await _take(c, cli, tid, b)
+        loop = asyncio.get_running_loop()
+
+        @contextlib.contextmanager
+        def _client(*_a: Any, **_k: Any) -> Iterator[Client]:
+            with Client(transport=_Bridge(loop, c), base_url="http://t", headers=cli) as sc:
+                sc.worker = a
+                yield sc
+
+        monkeypatch.setattr(tasks_cmd, "client", _client)
+        run = CliRunner().invoke
+        lost = await asyncio.to_thread(run, tasks_cmd.app, ["comment", "add", tid, "-m", "late"])
+        assert lost.exit_code != 0
+        assert "Held now by: B." in str(lost.exception) + lost.output
+
+        r = await c.get(f"/tasks/{tid}/comments", headers=owner)
+        assert r.status_code == 200, r.text
+        assert not [x for x in r.json() if x.get("body") == "late"]
+
+
+async def test_every_surface_lists_a_live_holder_that_stopped_writing_as_idle() -> None:
+    """Scope 1, last clause: the lease of a live worker that has not written
+    on its task for longer than the idle threshold is listed with
+    ``idle_since`` over REST and MCP; a write by the holder clears it."""
+    from mycelium_mcp.server import task_leases_list
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        owner, raw, tid, user = await _setup(c)
+        org = owner["X-Workspace-Id"]
+        agent = {"Authorization": f"Bearer {raw}", "X-Workspace-Id": org}
+        a = await _worker(c, agent, "A")
+        await _take(c, agent, tid, a)
+        async with tenant_session(org, user) as s:
+            await s.execute(
+                update(TaskLease)
+                .where(TaskLease.task_id == uuid.UUID(tid), TaskLease.released_at.is_(None))
+                .values(touched_at=func.now() - dt.timedelta(hours=2))
+            )
+
+        r = await c.get("/tasks/leases", headers=owner)
+        assert r.status_code == 200, r.text
+        (row,) = [x for x in r.json() if x["task_id"] == tid]
+        assert row["idle_since"] is not None and row["idle_since"] == row["touched_at"]
+        async with as_agent(raw):
+            (mcp_row,) = (await task_leases_list(token="", org_id="", task_id=tid))["items"]
+        assert mcp_row["idle_since"] == mcp_row["touched_at"]
+
+        as_a = {**agent, WORKER_HEADER: a}
+        r = await c.post(f"/tasks/{tid}/comments", headers=as_a, json={"body": "back on it"})
+        assert r.status_code == 200, r.text
+        r = await c.get(f"/tasks/{tid}/leases", headers=owner)
+        (row,) = r.json()
+        assert row["idle_since"] is None and row["touched_at"] is not None

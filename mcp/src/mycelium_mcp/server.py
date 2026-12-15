@@ -4050,6 +4050,11 @@ def _lease(x: TaskLease, holder_label: str | None = None) -> dict[str, Any]:
             # holder that was reclaimed and came back is refused instead
             # of extending somebody else's possession.
             "fence": int(x.fence),
+            "touched_at": x.touched_at.isoformat() if x.touched_at else None,
+            # Set once the holder has not written on the task for longer than
+            # the idle threshold: the lease lives as long as its worker, so
+            # this is the sign of a worker alive and no longer on the task.
+            "idle_since": (idle.isoformat() if (idle := task_leases_svc.idle_since(x)) else None),
         }
     )
 

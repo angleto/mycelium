@@ -1426,9 +1426,12 @@ def leases(
     for x in rows:
         until = x.get("released_at") or x["expires_at"]
         mark = "released" if x.get("released_at") else "until"
+        # A lease lives as long as its worker (migration 0098): a worker alive
+        # and no longer writing on the task is said, not hidden.
+        idle = f"  idle since {x['idle_since'][:16]}" if x.get("idle_since") else ""
         out().print(
             f"{x['acquired_at'][:16]}  {short_id(x['task_id'])}  "
-            f"{x['holder_label']}  {mark} {until[:16]}"
+            f"{x['holder_label']}  {mark} {until[:16]}{idle}"
         )
 
 

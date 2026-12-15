@@ -21,6 +21,15 @@ the database read ``task_leases`` on a write of content.
     revision, which is pushed by the configured default; NULL spend is a
     grant no budget bounded.
 
+``task_leases.touched_at``
+    When the holder last wrote on the task, stamped by
+    ``task_write_lease_lost`` on each write it lets through for the live
+    holder. A lease no longer lapses while its worker lives, so a worker that
+    is alive and has stopped working on the task keeps it: this is what lets
+    the person see that (``TaskLease.idle_since``), and take it back if they
+    want, rather than a deadline taking it for them. NULL is a holder that
+    has not written since the take.
+
 ``task_leases_keep_alive(workers, default_ttl)``
     Pushes the deadline of every unreleased lease the open ``workers`` hold
     to ``now() + ttl``, never past what the task's budget in seconds leaves
@@ -97,6 +106,9 @@ depends_on: str | Sequence[str] | None = None
 
 #: Columns of ``task_leases`` the application now inserts and updates.
 LEASE_COLUMNS_ADDED = ("ttl_seconds", "budget_spent_before")
+#: Written only by ``task_write_lease_lost``, as the caller: an update, never
+#: part of the insert of a take.
+LEASE_COLUMNS_UPDATED = ("touched_at",)
 
 _KEEP_ALIVE = """
 CREATE FUNCTION task_leases_keep_alive(workers uuid[], default_ttl integer) RETURNS integer
@@ -170,6 +182,8 @@ BEGIN
       FROM task_leases l
      WHERE l.task_id = task AND l.released_at IS NULL;
     IF live_worker = me AND (fence IS NULL OR fence = live_fence::text) THEN
+        UPDATE task_leases SET touched_at = now()
+         WHERE id = live_id AND touched_at IS DISTINCT FROM now();
         RETURN NULL;
     END IF;
     IF fence IS NULL AND live_worker IS DISTINCT FROM me THEN
@@ -284,7 +298,11 @@ def upgrade() -> None:
         " CONSTRAINT ck_task_leases_spent_not_negative CHECK (budget_spent_before >= 0)"
     )
     cols = ", ".join(LEASE_COLUMNS_ADDED)
+    op.execute("ALTER TABLE task_leases ADD COLUMN touched_at timestamptz")
     op.execute(f"GRANT INSERT ({cols}), UPDATE ({cols}) ON TABLE task_leases TO mycelium_app")
+    op.execute(
+        f"GRANT UPDATE ({', '.join(LEASE_COLUMNS_UPDATED)}) ON TABLE task_leases TO mycelium_app"
+    )
     op.execute(_KEEP_ALIVE)
     op.execute(_HOLDER_NAME)
     op.execute(_LEASE_LOST)
@@ -321,5 +339,6 @@ def downgrade() -> None:
     op.execute("DROP FUNCTION tasks_lease_lost()")
     for name, args in reversed(_FUNCTIONS):
         op.execute(f"DROP FUNCTION {name}({args})")
+    op.execute("ALTER TABLE task_leases DROP COLUMN touched_at")
     op.execute("ALTER TABLE task_leases DROP COLUMN budget_spent_before")
     op.execute("ALTER TABLE task_leases DROP COLUMN ttl_seconds")

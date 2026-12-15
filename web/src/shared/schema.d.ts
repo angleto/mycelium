@@ -15999,6 +15999,10 @@ export interface components {
             fence: number;
             /** Version */
             version: number;
+            /** Touched At */
+            touched_at?: string | null;
+            /** Idle Since */
+            idle_since?: string | null;
         };
         /** LeasePullIn */
         LeasePullIn: {
@@ -23118,6 +23122,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -23516,6 +23521,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -23551,6 +23557,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -23590,6 +23597,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -23625,6 +23633,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -23664,6 +23673,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 user_id: string;
@@ -23699,6 +23709,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 user_id: string;
@@ -23740,6 +23751,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -23779,6 +23791,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -23968,6 +23981,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -24003,6 +24017,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -24042,6 +24057,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 tag_id: string;
@@ -24086,6 +24102,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -24121,6 +24138,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -24166,6 +24184,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -24201,6 +24220,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -24240,6 +24260,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 tag_id: string;
@@ -24275,6 +24296,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 tag_id: string;
@@ -24314,6 +24336,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 tag_id: string;
@@ -24349,6 +24372,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 tag_id: string;
@@ -24388,6 +24412,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 tag_id: string;
@@ -24429,6 +24454,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -24468,6 +24494,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -24507,6 +24534,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -24549,6 +24577,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -24593,6 +24622,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -24645,6 +24675,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -24683,6 +24714,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -24720,6 +24752,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -24759,6 +24792,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -24796,6 +24830,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -24831,6 +24866,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -24870,6 +24906,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -24909,6 +24946,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -24948,6 +24986,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -24987,6 +25026,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -25026,6 +25066,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -25074,6 +25115,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -25130,6 +25172,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -25166,6 +25209,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -25209,6 +25253,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -25244,6 +25289,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -25283,6 +25329,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 worker_id: string;
@@ -25327,6 +25374,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -25364,6 +25412,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -25399,6 +25448,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -25441,6 +25491,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -25478,6 +25529,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -25519,6 +25571,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -25556,6 +25609,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -25597,6 +25651,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -25638,6 +25693,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -25676,6 +25732,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -25717,6 +25774,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -25754,6 +25812,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -25795,6 +25854,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -25836,6 +25896,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -25995,6 +26056,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -26036,6 +26098,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -26077,6 +26140,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -26118,6 +26182,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -26159,6 +26224,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -26200,6 +26266,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -26237,6 +26304,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -26278,6 +26346,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -26314,6 +26383,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -26353,6 +26423,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -26389,6 +26460,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -26428,6 +26500,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -26464,6 +26537,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -26501,6 +26575,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -26542,6 +26617,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -26579,6 +26655,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -26620,6 +26697,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -26656,6 +26734,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -26734,6 +26813,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -26771,6 +26851,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -26812,6 +26893,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -26849,6 +26931,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -26893,6 +26976,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -26928,6 +27012,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -26965,6 +27050,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -27002,6 +27088,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -27039,6 +27126,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -27076,6 +27164,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -27113,6 +27202,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -27154,6 +27244,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -27190,6 +27281,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -27232,6 +27324,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -27269,6 +27362,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -27313,6 +27407,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -27350,6 +27445,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -27388,6 +27484,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -27430,6 +27527,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -27472,6 +27570,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -27516,6 +27615,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -27556,6 +27656,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -27591,6 +27692,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -27630,6 +27732,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 annotation_id: string;
@@ -27671,6 +27774,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -27718,6 +27822,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -27753,6 +27858,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -27800,6 +27906,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -27838,6 +27945,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -27875,6 +27983,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 annotation_id: string;
@@ -27914,6 +28023,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 annotation_id: string;
@@ -27951,6 +28061,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 annotation_id: string;
@@ -28108,6 +28219,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 annotation_id: string;
@@ -28149,6 +28261,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 annotation_id: string;
@@ -28190,6 +28303,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 annotation_id: string;
@@ -28231,6 +28345,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 annotation_id: string;
@@ -28274,6 +28389,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 annotation_id: string;
@@ -28311,6 +28427,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 annotation_id: string;
@@ -28349,6 +28466,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 annotation_id: string;
@@ -28391,6 +28509,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 annotation_id: string;
@@ -28433,6 +28552,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 annotation_id: string;
@@ -28468,6 +28588,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 annotation_id: string;
@@ -28509,6 +28630,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 annotation_id: string;
@@ -28550,6 +28672,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 annotation_id: string;
@@ -28591,6 +28714,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 annotation_id: string;
@@ -28632,6 +28756,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 annotation_id: string;
@@ -28673,6 +28798,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -28708,6 +28834,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -28749,6 +28876,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -28788,6 +28916,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 workflow_id: string;
@@ -28827,6 +28956,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 workflow_id: string;
@@ -28864,6 +28994,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 workflow_id: string;
@@ -28899,6 +29030,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 workflow_id: string;
@@ -28938,6 +29070,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 workflow_id: string;
@@ -28973,6 +29106,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 workflow_id: string;
@@ -29010,6 +29144,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 workflow_id: string;
@@ -29047,6 +29182,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 project_tag_id: string;
@@ -29090,6 +29226,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -29125,6 +29262,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -29164,6 +29302,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 dependency_id: string;
@@ -29201,6 +29340,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -29238,6 +29378,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -29273,6 +29414,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -29312,6 +29454,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 relation_id: string;
@@ -29347,6 +29490,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -29382,6 +29526,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -29421,6 +29566,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 calendar_id: string;
@@ -29458,6 +29604,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 calendar_id: string;
@@ -29497,6 +29644,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 calendar_id: string;
@@ -29533,6 +29681,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 user_id: string;
@@ -29572,6 +29721,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -29613,6 +29763,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -29648,6 +29799,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -29685,6 +29837,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -29726,6 +29879,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -29761,6 +29915,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -29800,6 +29955,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 executor_id: string;
@@ -29835,6 +29991,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 executor_id: string;
@@ -29876,6 +30033,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 task_id: string;
@@ -29915,6 +30073,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -29950,6 +30109,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 run_id: string;
@@ -29987,6 +30147,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 run_id: string;
@@ -30044,6 +30205,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -30079,6 +30241,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -30114,6 +30277,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -30153,6 +30317,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 token_id: string;
@@ -30188,6 +30353,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -30223,6 +30389,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -30258,6 +30425,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -30293,6 +30461,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -30332,6 +30501,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 assistant_id: string;
@@ -30369,6 +30539,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 assistant_id: string;
@@ -30404,6 +30575,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 assistant_id: string;
@@ -30445,6 +30617,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 assistant_id: string;
@@ -30486,6 +30659,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -30552,6 +30726,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -30624,6 +30799,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -30659,6 +30835,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -30698,6 +30875,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 client_id: string;
@@ -30735,6 +30913,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 client_id: string;
@@ -30770,6 +30949,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -30805,6 +30985,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 request_id: string;
@@ -30846,6 +31027,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 request_id: string;
@@ -30887,6 +31069,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -30926,6 +31109,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -30965,6 +31149,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -31004,6 +31189,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -31043,6 +31229,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -31082,6 +31269,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -31127,6 +31315,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -31162,6 +31351,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -31201,6 +31391,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 entry_id: string;
@@ -31238,6 +31429,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 entry_id: string;
@@ -31273,6 +31465,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 entry_id: string;
@@ -31323,6 +31516,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -31368,6 +31562,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -31413,6 +31608,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -31457,6 +31653,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -31501,6 +31698,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -31544,6 +31742,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -31579,6 +31778,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -31614,6 +31814,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -31653,6 +31854,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 budget_id: string;
@@ -31690,6 +31892,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 budget_id: string;
@@ -31725,6 +31928,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 budget_id: string;
@@ -31766,6 +31970,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 budget_id: string;
@@ -31803,6 +32008,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -31842,6 +32048,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -31881,6 +32088,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 budget_id: string;
@@ -31918,6 +32126,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -31953,6 +32162,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -31992,6 +32202,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 account_id: string;
@@ -32029,6 +32240,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 account_id: string;
@@ -32064,6 +32276,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 account_id: string;
@@ -32105,6 +32318,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 account_id: string;
@@ -32146,6 +32360,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 account_id: string;
@@ -32189,6 +32404,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 account_id: string;
@@ -32229,6 +32445,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -32264,6 +32481,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 message_id: string;
@@ -32301,6 +32519,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 thread_id: string;
@@ -32338,6 +32557,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 message_id: string;
@@ -32379,6 +32599,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 message_id: string;
@@ -32420,6 +32641,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 account_id: string;
@@ -32461,6 +32683,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 message_id: string;
@@ -32502,6 +32725,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 message_id: string;
@@ -32539,6 +32763,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -32574,6 +32799,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 job_id: string;
@@ -32615,6 +32841,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 job_id: string;
@@ -32650,6 +32877,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -32685,6 +32913,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -32724,6 +32953,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -32766,6 +32996,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -32803,6 +33034,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -32838,6 +33070,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -32873,6 +33106,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -32912,6 +33146,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -32951,6 +33186,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -32990,6 +33226,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -33025,6 +33262,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -33060,6 +33298,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -33095,6 +33334,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -33134,6 +33374,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -33169,6 +33410,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -33204,6 +33446,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -33243,6 +33486,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -33278,6 +33522,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -33317,6 +33562,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -33356,6 +33602,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -33391,6 +33638,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -33432,6 +33680,7 @@ export interface operations {
                 "x-project-id"?: string | null;
                 "x-workspace-role"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -33471,6 +33720,7 @@ export interface operations {
                 "x-project-id"?: string | null;
                 "x-workspace-role"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -33508,6 +33758,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 blob_id: string;
@@ -33545,6 +33796,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 blob_id: string;
@@ -33580,6 +33832,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -33619,6 +33872,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -33658,6 +33912,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 blob_id: string;
@@ -33697,6 +33952,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 blob_id: string;
@@ -33733,6 +33989,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -33768,6 +34025,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -33803,6 +34061,7 @@ export interface operations {
                 "x-project-id"?: string | null;
                 "x-workspace-role"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -33842,6 +34101,7 @@ export interface operations {
                 "x-project-id"?: string | null;
                 "x-workspace-role"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 channel_id: string;
@@ -33877,6 +34137,7 @@ export interface operations {
                 "x-project-id"?: string | null;
                 "x-workspace-role"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 channel_id: string;
@@ -33918,6 +34179,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -33957,6 +34219,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -33994,6 +34257,7 @@ export interface operations {
                 "x-project-id"?: string | null;
                 "x-workspace-role"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -34039,6 +34303,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 prefix: string;
@@ -34114,6 +34379,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -34150,6 +34416,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -34189,6 +34456,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -34224,6 +34492,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -34263,6 +34532,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -34307,6 +34577,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -34345,6 +34616,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -34386,6 +34658,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -34423,6 +34696,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -34460,6 +34734,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -34501,6 +34776,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -34537,6 +34813,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -34579,6 +34856,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -34616,6 +34894,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -34657,6 +34936,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -34696,6 +34976,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -34732,6 +35013,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -34813,6 +35095,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -34850,6 +35133,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -34895,6 +35179,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -34933,6 +35218,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -34976,6 +35262,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -35019,6 +35306,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -35061,6 +35349,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -35098,6 +35387,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -35263,6 +35553,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -35299,6 +35590,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -35337,6 +35629,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -35374,6 +35667,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -35415,6 +35709,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -35456,6 +35751,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -35500,6 +35796,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -35539,6 +35836,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -35580,6 +35878,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -35621,6 +35920,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -35662,6 +35962,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -35703,6 +36004,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -35744,6 +36046,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -35785,6 +36088,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -35826,6 +36130,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -35867,6 +36172,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -35906,6 +36212,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -35947,6 +36254,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -35984,6 +36292,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -36023,6 +36332,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -36062,6 +36372,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -36135,6 +36446,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -36176,6 +36488,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -36217,6 +36530,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -36258,6 +36572,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -36295,6 +36610,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -36340,6 +36656,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -36375,6 +36692,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -36419,6 +36737,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -36457,6 +36776,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -36494,6 +36814,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -36532,6 +36853,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -36574,6 +36896,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -36616,6 +36939,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -36657,6 +36981,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -36695,6 +37020,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -36733,6 +37059,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -36774,6 +37101,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -36809,6 +37137,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -36844,6 +37173,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -36888,6 +37218,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -36925,6 +37256,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -36966,6 +37298,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -37001,6 +37334,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -37044,6 +37378,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -37079,6 +37414,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -37118,6 +37454,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -37157,6 +37494,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -37196,6 +37534,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -37235,6 +37574,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -37275,6 +37615,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 node_id: string;
@@ -37312,6 +37653,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -37354,6 +37696,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -37391,6 +37734,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -37428,6 +37772,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -37463,6 +37808,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -37502,6 +37848,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -37541,6 +37888,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -37580,6 +37928,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -37619,6 +37968,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -37658,6 +38008,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -37698,6 +38049,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -37733,6 +38085,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -37772,6 +38125,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -37814,6 +38168,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -37851,6 +38206,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -37890,6 +38246,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -37929,6 +38286,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -37964,6 +38322,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -38005,6 +38364,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -38040,6 +38400,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -38079,6 +38440,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -38116,6 +38478,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -38156,6 +38519,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 /** @description The proposal. */
@@ -38196,6 +38560,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 note_id: string;
@@ -38233,6 +38598,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -38272,6 +38638,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -38311,6 +38678,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -38350,6 +38718,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -38389,6 +38758,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -38432,6 +38802,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -38471,6 +38842,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -38506,6 +38878,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -38545,6 +38918,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -38587,6 +38961,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -38622,6 +38997,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -38661,6 +39037,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -38702,6 +39079,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -38737,6 +39115,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -38776,6 +39155,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -38815,6 +39195,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -38854,6 +39235,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -38893,6 +39275,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -38932,6 +39315,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -38967,6 +39351,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -39006,6 +39391,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -39045,6 +39431,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -39084,6 +39471,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -39123,6 +39511,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -39162,6 +39551,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -39201,6 +39591,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -39236,6 +39627,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -39275,6 +39667,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -39314,6 +39707,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -39353,6 +39747,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -39392,6 +39787,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -39429,6 +39825,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -39464,6 +39861,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 decision_id: string;
@@ -39501,6 +39899,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -39579,6 +39978,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -39618,6 +40018,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -39694,6 +40095,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 attachment_id: string;
@@ -39729,6 +40131,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -39768,6 +40171,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 token_id: string;
@@ -39805,6 +40209,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -39840,6 +40245,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -39879,6 +40285,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 profile_id: string;
@@ -39916,6 +40323,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 profile_id: string;
@@ -39951,6 +40359,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 profile_id: string;
@@ -39992,6 +40401,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 profile_id: string;
@@ -40029,6 +40439,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 profile_id: string;
@@ -40070,6 +40481,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 profile_id: string;
@@ -40107,6 +40519,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 profile_id: string;
@@ -40148,6 +40561,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 profile_id: string;
@@ -40185,6 +40599,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 profile_id: string;
@@ -40222,6 +40637,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 profile_id: string;
@@ -40265,6 +40681,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 profile_id: string;
@@ -40302,6 +40719,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 profile_id: string;
@@ -40343,6 +40761,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 profile_id: string;
@@ -40380,6 +40799,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 profile_id: string;
@@ -40421,6 +40841,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -40456,6 +40877,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -40495,6 +40917,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 invoice_id: string;
@@ -40534,6 +40957,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 invoice_id: string;
@@ -40569,6 +40993,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 invoice_id: string;
@@ -40610,6 +41035,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 invoice_id: string;
@@ -40647,6 +41073,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 invoice_id: string;
@@ -40688,6 +41115,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 invoice_id: string;
@@ -40732,6 +41160,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 invoice_id: string;
@@ -40770,6 +41199,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 invoice_id: string;
@@ -40810,6 +41240,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 invoice_id: string;
@@ -40852,6 +41283,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 invoice_id: string;
@@ -40889,6 +41321,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 invoice_id: string;
@@ -40927,6 +41360,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -40962,6 +41396,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 invoice_id: string;
@@ -41003,6 +41438,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 invoice_id: string;
@@ -41040,6 +41476,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 invoice_id: string;
@@ -41077,6 +41514,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 invoice_id: string;
@@ -41114,6 +41552,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -41155,6 +41594,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 invoice_id: string;
@@ -41194,6 +41634,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 invoice_id: string;
@@ -41231,6 +41672,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -41272,6 +41714,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 invoice_id: string;
@@ -41311,6 +41754,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 invoice_id: string;
@@ -41350,6 +41794,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 invoice_id: string;
@@ -41389,6 +41834,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 invoice_id: string;
@@ -41461,6 +41907,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -41496,6 +41943,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -41535,6 +41983,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -41574,6 +42023,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 connector_id: string;
@@ -41611,6 +42061,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -41646,6 +42097,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 connector_id: string;
@@ -41681,6 +42133,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 connector_id: string;
@@ -41724,6 +42177,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 connector_id: string;
@@ -41761,6 +42215,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 connector_id: string;
@@ -41798,6 +42253,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 connector_id: string;
@@ -41835,6 +42291,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 connector_id: string;
@@ -41873,6 +42330,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -41908,6 +42366,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -41947,6 +42406,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 connection_id: string;
@@ -41984,6 +42444,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 connection_id: string;
@@ -42019,6 +42480,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 connection_id: string;
@@ -42056,6 +42518,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 connection_id: string;
@@ -42093,6 +42556,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 issuer_profile_id: string;
@@ -42130,6 +42594,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 issuer_profile_id: string;
@@ -42173,6 +42638,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 issuer_profile_id: string;
@@ -42211,6 +42677,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 issuer_profile_id: string;
@@ -42255,6 +42722,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 issuer_profile_id: string;
@@ -42291,6 +42759,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 issuer_profile_id: string;
@@ -42328,6 +42797,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 issuer_profile_id: string;
@@ -42371,6 +42841,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 issuer_profile_id: string;
@@ -42407,6 +42878,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 issuer_profile_id: string;
@@ -42451,6 +42923,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 issuer_profile_id: string;
@@ -42491,6 +42964,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 issuer_profile_id: string;
@@ -42529,6 +43003,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -42564,6 +43039,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -42599,6 +43075,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -42640,6 +43117,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 endpoint_id: string;
@@ -42675,6 +43153,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 endpoint_id: string;
@@ -42718,6 +43197,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 endpoint_id: string;
@@ -42757,6 +43237,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 endpoint_id: string;
@@ -42794,6 +43275,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -42829,6 +43311,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 issuer_profile_id: string;
@@ -42866,6 +43349,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 issuer_profile_id: string;
@@ -42909,6 +43393,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 issuer_profile_id: string;
@@ -42945,6 +43430,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 issuer_profile_id: string;
@@ -42987,6 +43473,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 issuer_profile_id: string;
@@ -43029,6 +43516,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 issuer_profile_id: string;
@@ -43067,6 +43555,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 issuer_profile_id: string;
@@ -43108,6 +43597,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 issuer_profile_id: string;
@@ -43150,6 +43640,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 issuer_profile_id: string;
@@ -43188,6 +43679,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 issuer_profile_id: string;
@@ -43230,6 +43722,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 issuer_profile_id: string;
@@ -43268,6 +43761,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 issuer_profile_id: string;
@@ -43307,6 +43801,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 issuer_profile_id: string;
@@ -43346,6 +43841,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 issuer_profile_id: string;
@@ -43385,6 +43881,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 issuer_profile_id: string;
@@ -43424,6 +43921,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 issuer_profile_id: string;
@@ -43463,6 +43961,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 issuer_profile_id: string;
@@ -43914,6 +44413,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 received_invoice_id: string;
@@ -43955,6 +44455,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -43990,6 +44491,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -44029,6 +44531,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -44064,6 +44567,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -44101,6 +44605,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -44138,6 +44643,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -44173,6 +44679,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path: {
                 notification_id: string;
@@ -44208,6 +44715,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -44243,6 +44751,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -44282,6 +44791,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -44319,6 +44829,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -44354,6 +44865,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -44395,6 +44907,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -44462,6 +44975,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -44497,6 +45011,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -44532,6 +45047,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;
@@ -44585,6 +45101,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;

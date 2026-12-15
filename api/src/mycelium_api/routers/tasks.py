@@ -698,6 +698,8 @@ def _lease_out(x: TaskLease, holder_label: str) -> LeaseOut:
         release_reason=x.release_reason,
         fence=x.fence,
         version=x.version,
+        touched_at=x.touched_at,
+        idle_since=lease_svc.idle_since(x),
     )
 
 

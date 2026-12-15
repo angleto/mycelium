@@ -20,7 +20,8 @@ b, the five writes of c, the take back by the owner, d with the lock and e;
 with the row lock removed, d went red; with the push removed from
 ``agent_sessions.report``, e went red; with it removed from
 ``db._stamp_seen``, the call that keeps the lease alive and the budget cap
-went red.
+went red; with the stamp of ``touched_at`` removed from
+``task_write_lease_lost``, the idle test went red.
 """
 
 from __future__ import annotations
@@ -422,6 +423,52 @@ async def test_a_call_of_the_worker_keeps_its_lease_alive(_embedder: None) -> No
     async with o.session(AGENT, a) as s:  # type: ignore[attr-defined]
         await tasks_svc.get_task(s, org_id=o.org, task_id=task_id)
     assert await _expires_at(o, task_id) > await _db_now() + dt.timedelta(minutes=30)
+
+
+async def test_a_live_holder_that_stopped_writing_is_shown_idle_and_keeps_the_task(
+    _embedder: None,
+) -> None:
+    """Scope 1, last clause: a lease held by a live worker that has not
+    touched the task for long is shown to the person, not taken away. Its
+    calls keep it alive; only a write on the task resets the idle clock."""
+    o = await _org()
+    task_id = await _working(o)
+    a = await o.worker("A")
+    await o.take(task_id, a)
+    lease = await _live(o, task_id)
+    assert lease is not None and lease.touched_at is None
+    assert leases_svc.idle_since(lease) is None
+
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        await s.execute(
+            update(TaskLease)
+            .where(TaskLease.id == lease.id)
+            .values(touched_at=func.now() - dt.timedelta(hours=2))
+        )
+    async with o.session(AGENT, a) as s:  # type: ignore[attr-defined]
+        await tasks_svc.get_task(s, org_id=o.org, task_id=task_id)
+    idle = await _live(o, task_id)
+    assert idle is not None and idle.id == lease.id
+    assert idle.expires_at > await _db_now() + dt.timedelta(minutes=30)
+    since = leases_svc.idle_since(idle)
+    assert since is not None and since == idle.touched_at
+
+    await _write(o, a, task_id, _comment)
+    touched = await _live(o, task_id)
+    assert touched is not None and touched.touched_at is not None
+    assert touched.touched_at > await _db_now() - dt.timedelta(minutes=1)
+    assert leases_svc.idle_since(touched) is None
+
+    # A person's write is not the holder's work on the task.
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        await s.execute(
+            update(TaskLease)
+            .where(TaskLease.id == lease.id)
+            .values(touched_at=func.now() - dt.timedelta(hours=2))
+        )
+    await _write(o, None, task_id, _comment)
+    still = await _live(o, task_id)
+    assert still is not None and leases_svc.idle_since(still) is not None
 
 
 async def _joined_worker(o: _Org, label: str) -> tuple[uuid.UUID, uuid.UUID]:

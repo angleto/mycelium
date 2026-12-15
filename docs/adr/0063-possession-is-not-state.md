@@ -305,9 +305,13 @@ editing it while another held it.
    same worker.
 
 **Consequences.** A session that is alive keeps what it holds while it lives,
-including a task it no longer works on; the sessions page already shows a
-lease held by a worker that has not touched the task for a while, and a move
-or a release gives it back. A person, a model with no worker, a worker that
+including a task it no longer works on. That is shown, not undone: each
+write the holder makes on the task stamps the lease (`touched_at`), and a
+lease whose holder has not written on its task for longer than
+`task_lease_idle_seconds` (the TTL by default, so the sign appears when the
+lease would have lapsed before) is listed with `idle_since` on REST and MCP,
+marked on the board and the task page, and flagged by the CLI. Taking it
+back stays the person's act. A person, a model with no worker, a worker that
 never held the task and one that gave it back itself are not judged. MCP
 carries no fence: the argument would be published on every write tool, the
 cost measured for `worker_id` in the registry's input schemas, for a case

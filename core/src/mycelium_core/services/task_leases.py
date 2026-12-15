@@ -1834,6 +1834,19 @@ async def release_on_transition(
     return reason, lease
 
 
+def idle_since(lease: TaskLease) -> dt.datetime | None:
+    """``TaskLease.idle_since`` with the configured threshold, for the
+    projections every surface lists a lease through.
+
+    Read on this process's clock, not the database's: the projections are
+    synchronous, and a sign measured in an hour does not move with the skew
+    between the two. The deadlines that decide anything are read on the
+    database's clock (``_now``).
+    """
+    after = dt.timedelta(seconds=get_settings().task_lease_idle_seconds)
+    return lease.idle_since(dt.datetime.now(dt.UTC), after)
+
+
 async def labels_for(session: AsyncSession, leases: Sequence[TaskLease]) -> dict[uuid.UUID, str]:
     """Holder names for a page of leases, in two queries whatever the page.
 
