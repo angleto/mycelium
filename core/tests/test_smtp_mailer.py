@@ -79,9 +79,10 @@ class _FakeSMTP:
 
     last: _FakeSMTP | None = None
 
-    def __init__(self, host: str, port: int) -> None:
+    def __init__(self, host: str, port: int, timeout: float | None = None) -> None:
         self.host = host
         self.port = port
+        self.timeout = timeout
         self.starttls_called = False
         self.login_args: tuple[str, str] | None = None
         self.sent: EmailMessage | None = None
@@ -114,6 +115,7 @@ async def test_smtp_send_uses_starttls_login_and_sendmessage(
         password="tem-pass",
         sender="Mycelium <no-reply@mycelium.xeno.garden>",
         starttls=True,
+        timeout_seconds=20.0,
     )
 
     # Goes through asyncio.to_thread (no network: SMTP is the fake).
@@ -124,6 +126,9 @@ async def test_smtp_send_uses_starttls_login_and_sendmessage(
     fake = _FakeSMTP.last
     assert fake is not None
     assert (fake.host, fake.port) == ("smtp.tem.scw.cloud", 587)
+    # Every socket operation carries the timeout: without it a dropped port
+    # held the dispatcher's wait for the kernel's 136 s (task ed06b8ef).
+    assert fake.timeout == 20.0
     assert fake.starttls_called is True
     assert fake.login_args == ("tem-user", "tem-pass")
     assert fake.sent is not None
@@ -144,6 +149,7 @@ async def test_smtp_send_skips_login_without_username_and_starttls_off(
         password="",
         sender="ops@mycelium.xeno.garden",
         starttls=False,  # plain relay, no STARTTLS
+        timeout_seconds=20.0,
     )
 
     await mailer.send(OutboundEmail(to="a@b.test", subject="S", body="B"))

@@ -10,18 +10,20 @@ idempotent via a stable dedupe key.
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import json
 import logging
 import uuid
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.config import get_settings
+from mycelium_core.db import tenant_checkpoint
 from mycelium_core.errors import DomainError, QuotaExceededError, UnprocessableError
 from mycelium_core.i18n import DEFAULT_LOCALE, MessageCode, render
 from mycelium_core.models.dependency import TaskDependency
@@ -373,36 +375,90 @@ async def enqueue(
     return n
 
 
-async def _dispatch_webpush(
-    session: AsyncSession,
-    sender: NotificationSender,
-    n: Notification,
-    *,
-    org_id: uuid.UUID,
-    now: dt.datetime,
-) -> bool:
-    """Fan a webpush notification out to all of the user's subscriptions.
+#: The longest one send may take before the dispatcher records it failed. A
+#: send waits on another process (an SMTP relay, the Bot API, a push
+#: service). Measured on 15 December 2026 from the production worker: a TCP
+#: connect to a reachable relay took under 0.1 s, and one to a relay whose
+#: port is dropped on egress took 136 s, the kernel's SYN timeout. 30 s
+#: leaves a slow live relay room and caps a dead one. A send that runs in a
+#: thread outlives the cancellation of its awaiter, so the transports carry
+#: socket timeouts of their own (``SmtpMailer``, ``WebPushNotificationSender``,
+#: the Telegram client); this deadline bounds what the dispatcher waits.
+SEND_DEADLINE = dt.timedelta(seconds=30)
 
-    Unlike email/telegram the pref carries no ``target`` (the targets are
-    the device subscriptions): the pref is just the on/off switch. Succeeds
-    if at least one device accepts; an endpoint the push service reports
-    gone (404/410) is pruned. Mutates ``n`` in place; returns whether it
-    counts as sent."""
+#: How long one dispatch pass may spend sending. Stated in time because the
+#: cost of a row is not uniform: email and Telegram are one send, Web Push is
+#: one per device. Each send gets the smaller of ``SEND_DEADLINE`` and what
+#: is left of the budget; a claimed row the budget did not reach is released
+#: unsent and goes to the next pass.
+DISPATCH_BUDGET = dt.timedelta(minutes=5)
+
+#: How long a claim reserves a row. Longer than a whole pass, budget plus
+#: the transaction that records it, so a live dispatcher never loses a row it
+#: is sending. A claim older than this belongs to a dispatcher that died
+#: between the claim and the record, and the row is due again.
+CLAIM_LEASE = DISPATCH_BUDGET + dt.timedelta(minutes=1)
+
+#: Rows one pass claims. The budget, not this, bounds the time; this bounds
+#: the rows held claimed, and what a pass does not reach it releases.
+CLAIM_LIMIT = 100
+
+
+@dataclass(frozen=True, slots=True)
+class _Target:
+    value: str
+    # The device a Web Push target belongs to, pruned when the push service
+    # reports it gone. None on every other channel.
+    subscription_id: uuid.UUID | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _Claimed:
+    id: uuid.UUID
+    channel: NotificationChannelKind
+    title: str
+    body: str
+    targets: tuple[_Target, ...]
+
+
+@dataclass(slots=True)
+class _Outcome:
+    delivered: int = 0
+    error: str = ""
+    gone: list[uuid.UUID] = field(default_factory=list)
+    # The budget ran out before this row's first send: nothing was tried.
+    released: bool = False
+
+
+def _fail(n: Notification, error: str) -> None:
+    n.status = NotificationStatus.failed
+    n.last_error = error
+    n.attempts += 1
+    n.claimed_at = None
+
+
+async def _targets(
+    session: AsyncSession, n: Notification, *, org_id: uuid.UUID
+) -> tuple[_Target, ...] | str:
+    """Where ``n`` goes, or why it goes nowhere. Web Push fans out to every
+    device of the person (its pref is only the switch); the other channels
+    go to the pref's proved destination."""
     pref = (
         await session.execute(
             select(NotificationPref).where(
                 NotificationPref.org_id == org_id,
                 NotificationPref.user_id == n.user_id,
-                NotificationPref.channel == NotificationChannelKind.webpush,
+                NotificationPref.channel == n.channel,
             )
         )
     ).scalar_one_or_none()
+    if n.channel is not NotificationChannelKind.webpush:
+        if pref is None or not pref.enabled or not pref.target:
+            return "no enabled channel pref"
+        return (_Target(pref.target),)
     if pref is None or not pref.enabled:
-        n.status = NotificationStatus.failed
-        n.last_error = "no enabled channel pref"
-        n.attempts += 1
-        return False
-    subs = list(
+        return "no enabled channel pref"
+    subs = (
         (
             await session.execute(
                 select(PushSubscription).where(
@@ -415,66 +471,38 @@ async def _dispatch_webpush(
         .all()
     )
     if not subs:
-        n.status = NotificationStatus.failed
-        n.last_error = "no webpush subscriptions"
-        n.attempts += 1
-        return False
-    delivered = 0
-    last_error = ""
-    for sub in subs:
-        target = json.dumps(
-            {"endpoint": sub.endpoint, "keys": {"p256dh": sub.p256dh, "auth": sub.auth}}
+        return "no webpush subscriptions"
+    return tuple(
+        _Target(
+            json.dumps({"endpoint": s.endpoint, "keys": {"p256dh": s.p256dh, "auth": s.auth}}),
+            subscription_id=s.id,
         )
-        try:
-            await sender.send(
-                channel=NotificationChannelKind.webpush,
-                target=target,
-                title=n.title,
-                body=n.body,
-            )
-            delivered += 1
-        except WebPushGone:
-            await session.delete(sub)  # endpoint permanently gone -> prune
-        except Exception as exc:  # transient: keep the row, record + retry later
-            last_error = str(exc)
-    if delivered > 0:
-        n.status = NotificationStatus.sent
-        n.sent_at = now
-        return True
-    n.status = NotificationStatus.failed
-    n.attempts += 1
-    n.last_error = last_error or "no live webpush subscriptions"
-    return False
+        for s in subs
+    )
 
 
-async def dispatch_pending(
-    session: AsyncSession,
-    *,
-    org_id: uuid.UUID,
-    actor_id: uuid.UUID,
-    sender: NotificationSender | None = None,
-) -> DispatchResult:
-    """Send DUE pending notifications honouring per-user channel prefs;
-    one failure never aborts the rest (per-item fault isolation).
-
-    The dispatch gate is ``fire_at IS NULL OR fire_at <= now``: a reminder
-    enqueued ahead of time stays pending until its firing moment arrives
-    (``fire_at``), and notifications with no firing moment (``NULL``) send
-    immediately. A transient send failure bumps ``attempts`` and marks the
-    row ``failed``; a later scan revives it for retry under the cap."""
-    snd = sender or get_sender()
-    now = dt.datetime.now(tz=dt.UTC)
+async def _claim(
+    session: AsyncSession, *, org_id: uuid.UUID, now: dt.datetime
+) -> tuple[list[_Claimed], int, int]:
+    """Claim the due rows no live dispatcher holds; return them with where
+    each goes, and how many were refused (no destination, recorded failed
+    here) and suppressed (task no longer eligible, deleted here)."""
     rows = list(
         (
             await session.execute(
-                select(Notification).where(
+                select(Notification)
+                .where(
                     Notification.org_id == org_id,
                     Notification.status == NotificationStatus.pending,
+                    or_(Notification.fire_at.is_(None), Notification.fire_at <= now),
                     or_(
-                        Notification.fire_at.is_(None),
-                        Notification.fire_at <= now,
+                        Notification.claimed_at.is_(None),
+                        Notification.claimed_at < now - CLAIM_LEASE,
                     ),
                 )
+                .order_by(Notification.created_at, Notification.id)
+                .limit(CLAIM_LIMIT)
+                .with_for_update(skip_locked=True)
             )
         )
         .scalars()
@@ -509,7 +537,8 @@ async def dispatch_pending(
             .scalars()
             .all()
         )
-    sent = failed = suppressed = 0
+    claimed: list[_Claimed] = []
+    refused = suppressed = 0
     for n in rows:
         if n.task_id is not None and n.task_id in ineligible_task_ids:
             # Task no longer eligible: drop the queued notification instead
@@ -519,39 +548,136 @@ async def dispatch_pending(
             await session.delete(n)
             suppressed += 1
             continue
-        # webpush has no single per-pref target: fan out to every device.
-        if n.channel == NotificationChannelKind.webpush:
-            if await _dispatch_webpush(session, snd, n, org_id=org_id, now=now):
-                sent += 1
-            else:
-                failed += 1
+        targets = await _targets(session, n, org_id=org_id)
+        if isinstance(targets, str):
+            _fail(n, targets)
+            refused += 1
             continue
-        pref = (
-            await session.execute(
-                select(NotificationPref).where(
-                    NotificationPref.org_id == org_id,
-                    NotificationPref.user_id == n.user_id,
-                    NotificationPref.channel == n.channel,
+        n.claimed_at = now
+        claimed.append(_Claimed(n.id, n.channel, n.title, n.body, targets))
+    await session.flush()
+    return claimed, refused, suppressed
+
+
+async def _send(
+    sender: NotificationSender, claimed: Sequence[_Claimed], *, budget: dt.timedelta
+) -> dict[uuid.UUID, _Outcome]:
+    """Send every claimed row with no transaction holding a lock, each send
+    under its deadline and the pass under ``budget``. Never raises: a failed
+    send is an outcome."""
+    loop = asyncio.get_running_loop()
+    ends = loop.time() + budget.total_seconds()
+    outcomes: dict[uuid.UUID, _Outcome] = {}
+    for c in claimed:
+        out = outcomes[c.id] = _Outcome()
+        for i, target in enumerate(c.targets):
+            left = ends - loop.time()
+            if left <= 0:
+                out.released = i == 0
+                out.error = out.error or "dispatch budget spent"
+                break
+            timeout = min(SEND_DEADLINE.total_seconds(), left)
+            try:
+                await asyncio.wait_for(
+                    sender.send(channel=c.channel, target=target.value, title=c.title, body=c.body),
+                    timeout=timeout,
                 )
+                out.delivered += 1
+            except WebPushGone:
+                if target.subscription_id is not None:
+                    out.gone.append(target.subscription_id)
+            except TimeoutError:
+                out.error = f"send timed out after {timeout:.0f} s"
+            except Exception as exc:  # channel boundary: isolate per item
+                out.error = str(exc)
+    return outcomes
+
+
+async def _record(
+    session: AsyncSession,
+    claimed: Sequence[_Claimed],
+    outcomes: dict[uuid.UUID, _Outcome],
+    *,
+    org_id: uuid.UUID,
+    claimed_at: dt.datetime,
+) -> tuple[int, int]:
+    """Write each outcome on the row this pass still holds, prune the
+    devices the push service reported gone; return ``(sent, failed)``. A
+    row whose claim is no longer this pass's (its lease ran out and another
+    dispatcher took it) is left to that dispatcher."""
+    gone = [sid for o in outcomes.values() for sid in o.gone]
+    if gone:
+        await session.execute(
+            delete(PushSubscription).where(
+                PushSubscription.org_id == org_id, PushSubscription.id.in_(gone)
             )
-        ).scalar_one_or_none()
-        if pref is None or not pref.enabled or not pref.target:
-            n.status = NotificationStatus.failed
-            n.last_error = "no enabled channel pref"
-            n.attempts += 1
-            failed += 1
-            continue
-        try:
-            await snd.send(channel=n.channel, target=pref.target, title=n.title, body=n.body)
+        )
+    rows = (
+        (
+            await session.execute(
+                select(Notification)
+                .where(
+                    Notification.id.in_([c.id for c in claimed]),
+                    Notification.claimed_at == claimed_at,
+                )
+                .with_for_update()
+            )
+        )
+        .scalars()
+        .all()
+    )
+    sent = failed = 0
+    now = dt.datetime.now(tz=dt.UTC)
+    for n in rows:
+        out = outcomes[n.id]
+        if out.released:
+            n.claimed_at = None
+        elif out.delivered > 0:
             n.status = NotificationStatus.sent
             n.sent_at = now
+            n.claimed_at = None
             sent += 1
-        except Exception as exc:  # channel boundary: isolate per-item
-            n.status = NotificationStatus.failed
-            n.last_error = str(exc)
-            n.attempts += 1
+        else:
+            _fail(n, out.error or "no live webpush subscriptions")
             failed += 1
     await session.flush()
+    return sent, failed
+
+
+async def dispatch_pending(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    sender: NotificationSender | None = None,
+) -> DispatchResult:
+    """Send DUE pending notifications honouring per-user channel prefs;
+    one failure never aborts the rest (per-item fault isolation).
+
+    The dispatch gate is ``fire_at IS NULL OR fire_at <= now``: a reminder
+    enqueued ahead of time stays pending until its firing moment arrives
+    (``fire_at``), and notifications with no firing moment (``NULL``) send
+    immediately. A transient send failure bumps ``attempts`` and marks the
+    row ``failed``; a later scan revives it for retry under the cap.
+
+    No send runs inside a transaction that holds a lock (task ed06b8ef,
+    migration 0096). The pass claims the due rows, then commits with
+    :func:`tenant_checkpoint`: the claims become visible to every other
+    dispatcher, and the caller's transaction ends with them, so whatever
+    the caller did before this call is committed here. The sends run in
+    the fresh transaction the checkpoint opens, which has only set the
+    tenant settings and holds no lock on any table; the outcomes are
+    written in it, and the caller commits them. A dispatcher that dies
+    mid-pass leaves its rows claimed until :data:`CLAIM_LEASE` runs out;
+    they are sent again then, so a notification is sent at least once and
+    may be sent twice, never lost."""
+    snd = sender or get_sender()
+    claimed_at = dt.datetime.now(tz=dt.UTC)
+    claimed, refused, suppressed = await _claim(session, org_id=org_id, now=claimed_at)
+    await tenant_checkpoint(session)
+    outcomes = await _send(snd, claimed, budget=DISPATCH_BUDGET)
+    sent, failed = await _record(session, claimed, outcomes, org_id=org_id, claimed_at=claimed_at)
+    failed += refused
     await audit.log(
         session,
         org_id=org_id,
