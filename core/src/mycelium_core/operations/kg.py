@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field
 
 from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_core.models.kg import KgEdge
-from mycelium_core.operations import Kind, OpCtx, Target, operation, paging
+from mycelium_core.operations import Kind, NullMeans, OpCtx, Target, null, operation, paging
 from mycelium_core.services import kg as kg_svc
 
 KG = "kg"
@@ -78,6 +78,7 @@ class KgReviewActionIn(BaseModel):
             "The version read from the pending listing; the action fails with "
             "stale_version if the fact changed since."
         ),
+        json_schema_extra=null(NullMeans.keeps),
     )
 
 

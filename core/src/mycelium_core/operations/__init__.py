@@ -35,6 +35,7 @@ from dataclasses import dataclass
 from typing import Any, Literal, get_args
 
 from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic.fields import FieldInfo
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -257,6 +258,35 @@ def _models_in(annotation: Any) -> list[type[BaseModel]]:
     return [m for a in get_args(annotation) for m in _models_in(a)]
 
 
+class NullMeans(enum.Enum):
+    """What an act does with an argument left null. A person reads the act
+    before it runs: a null that removes a value must be shown as removing
+    it, and a null that leaves the value as it is must not be shown at all
+    (``person_acts.describe``). The two exist side by side:
+    ``tasks.set_budget(seconds=None)`` removes the limit, while
+    ``time.entry.update(memo=None)`` keeps the memo."""
+
+    clears = "clears"
+    keeps = "keeps"
+
+
+def null(means: NullMeans) -> dict[str, Any]:
+    """``json_schema_extra`` of an optional argument of a person's act."""
+    return {"null": means.value}
+
+
+def null_means(field: FieldInfo) -> NullMeans | None:
+    """What a null does to this argument, as it declares; None when it says
+    nothing (the registry refuses that for a person's act)."""
+    extra = field.json_schema_extra
+    raw = extra.get("null") if isinstance(extra, dict) else None
+    return None if raw is None else NullMeans(raw)
+
+
+def _admits_null(field: FieldInfo) -> bool:
+    return type(None) in get_args(field.annotation)
+
+
 def object_paths(model: type[BaseModel], prefix: str = "") -> list[str]:
     """Every place in ``model``'s arguments that holds an object's id, as a
     path: ``task_id``, or ``states.id`` for the ``id`` of each item of
@@ -302,7 +332,8 @@ def operation(
     """Declare an operation. Refused at import, not at call time: an
     unknown domain or scope key, a duplicate id, a one-surface operation
     with no reason, a non-async function, a person's act that does not say
-    which objects it touches, or targets on an operation that is not one.
+    which objects it touches or what a null does to each optional argument,
+    or targets on an operation that is not one.
 
     An act reserved to a person (``access=HUMAN_ONLY``) is bound on MCP as
     a request the person answers in the app (``decision_requests.propose_act``):
@@ -352,6 +383,18 @@ def operation(
                     f"operation {op_id}: the ids {unnamed} name objects the act reaches and "
                     "are not targets: the person would read a bare id, and a change to the "
                     "object would not refuse the confirmation"
+                )
+            silent = sorted(
+                n
+                for n, f in params.model_fields.items()
+                if _admits_null(f) and null_means(f) is None
+            )
+            if silent:
+                raise ValueError(
+                    f"operation {op_id}: the arguments {silent} may be null and do not say "
+                    "whether a null removes the value or keeps it "
+                    "(json_schema_extra=null(NullMeans...)): the person would read the act "
+                    "without knowing"
                 )
         if not inspect.iscoroutinefunction(fn):
             raise ValueError(f"operation {op_id}: must be an async function")
@@ -416,6 +459,7 @@ __all__ = [
     "Access",
     "Gate",
     "Kind",
+    "NullMeans",
     "OpCtx",
     "Operation",
     "Surface",
@@ -423,5 +467,7 @@ __all__ = [
     "executor_identity",
     "get",
     "load_all",
+    "null",
+    "null_means",
     "operation",
 ]

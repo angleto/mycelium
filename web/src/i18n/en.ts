@@ -544,6 +544,7 @@ export const en = {
     intro:
       'Questions an agent or the system asked you, and acts a model proposed over MCP. Nothing runs until you answer here; an act you pick runs as yours.',
     none: 'Nothing waits for your decision.',
+    unset: 'removed (the label says what that means)',
     back: '← Decisions',
     missing: 'This request does not exist here, or it is not addressed to you.',
     notYours: 'This question is addressed to someone else: only they answer it.',

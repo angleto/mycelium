@@ -47,7 +47,10 @@ class ObjectOut(BaseModel):
 class FieldOut(BaseModel):
     name: str
     label: str
-    value: str | None = Field(description="The value as text; null for a field naming objects.")
+    value: str | None = Field(
+        description="The value as text; null for a field naming objects, or removed."
+    )
+    unset: bool = Field(description="The act removes this value; the label says what that means.")
     objects: list[ObjectOut] = Field(description="The objects this field names.")
     editable: bool = Field(description="Whether the person may change it when answering.")
 
@@ -126,6 +129,7 @@ async def _act(ctx: OpCtx, option: dict[str, Any]) -> ActOut:
                 value=f.value,
                 objects=[ObjectOut(id=uuid.UUID(i), label=label) for i, label in f.objects],
                 editable=f.name in editable,
+                unset=f.unset,
             )
             for f in await person_acts.describe(ctx.session, op.id, option["params"])
         ],

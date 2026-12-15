@@ -13108,9 +13108,14 @@ export interface components {
             label: string;
             /**
              * Value
-             * @description The value as text; null for a field naming objects.
+             * @description The value as text; null for a field naming objects, or removed.
              */
             value: string | null;
+            /**
+             * Unset
+             * @description The act removes this value; the label says what that means.
+             */
+            unset: boolean;
             /**
              * Objects
              * @description The objects this field names.

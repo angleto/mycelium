@@ -51,7 +51,7 @@ from collections.abc import Iterator
 
 import pytest
 from _fake_embedder import FakeEmbedder
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import text
 from tests_helpers import live_api, stdio_agent, stdio_params
 
@@ -370,6 +370,51 @@ def test_the_registry_refuses_a_persons_act_with_an_id_that_is_not_a_target() ->
                 targets=declared,
             )(fn)
     assert "tasks._probe_person_act" not in ops.REGISTRY
+
+
+def test_the_registry_refuses_a_persons_act_with_a_null_it_does_not_explain() -> None:
+    """A person reads an act before it runs. A null that removes a value
+    and one that leaves it as it is look the same in the arguments, and
+    the page shows only the first (``person_acts.describe``): an optional
+    argument that does not say which it is would be shown wrong one way or
+    the other. Declared, the act registers."""
+
+    class _In(BaseModel):
+        task_id: uuid.UUID
+        memo: str | None = None
+        limit: int | None = Field(None, json_schema_extra=ops.null(ops.NullMeans.clears))
+
+    async def fn(_ctx: ops.OpCtx, _p: _In) -> None:
+        return None
+
+    with pytest.raises(ValueError, match=r"\['memo'\] may be null"):
+        ops.operation(
+            "tasks._probe_person_act",
+            domain="tasks",
+            kind=ops.Kind.WRITE,
+            access=HUMAN_ONLY,
+            params=_In,
+            result=None,
+            targets=(ops.Target("tasks", "task_id"),),
+        )(fn)
+    assert "tasks._probe_person_act" not in ops.REGISTRY
+
+    class _Declared(_In):
+        memo: str | None = Field(None, json_schema_extra=ops.null(ops.NullMeans.keeps))
+
+    try:
+        ops.operation(
+            "tasks._probe_person_act",
+            domain="tasks",
+            kind=ops.Kind.WRITE,
+            access=HUMAN_ONLY,
+            params=_Declared,
+            result=None,
+            targets=(ops.Target("tasks", "task_id"),),
+        )(fn)
+        assert ops.REGISTRY["tasks._probe_person_act"].params is _Declared
+    finally:
+        ops.REGISTRY.pop("tasks._probe_person_act", None)
 
 
 # ----- what the stdio process lists ----------------------------------------

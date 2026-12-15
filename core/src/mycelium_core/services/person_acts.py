@@ -218,6 +218,9 @@ class Field:
     label: str
     value: str | None
     objects: list[tuple[str, str | None]]
+    #: The act removes this value: the argument is null and the operation
+    #: declares that a null clears it (``tasks.set_budget``: no limit).
+    unset: bool = False
 
 
 # ----- what the person reads ------------------------------------------------
@@ -297,6 +300,28 @@ async def describe(session: AsyncSession, operation: str, params: dict[str, Any]
     out: list[Field] = []
     for name, fi in op.params.model_fields.items():
         value = params.get(name)
+        # A null is shown when it removes a value and left out when it keeps
+        # one, as the operation declares (``operations.NullMeans``, required
+        # of every optional argument of a person's act), an id included.
+        # Skipping every null hid the removal of a limit:
+        # ``set_task_budget(tokens=1000)`` on a task with a limit of seconds
+        # clears that limit, and the page showed the tokens alone (measured
+        # on 2026-12-15, task 564847f4). Showing every null instead lists
+        # "memo: removed" for an entry update that keeps the memo. False, 0
+        # and "" are values the act runs with, always shown
+        # (``update_time_entry``).
+        if value is None:
+            if ops.null_means(fi) is ops.NullMeans.clears:
+                out.append(
+                    Field(
+                        name=name,
+                        label=fi.description or _humanize(name),
+                        value=None,
+                        objects=[],
+                        unset=True,
+                    )
+                )
+            continue
         target = by_field.get(name)
         if target is not None:
             ids = _ids(params, name)
@@ -309,12 +334,6 @@ async def describe(session: AsyncSession, operation: str, params: dict[str, Any]
                     objects=[(i, labels.get(i)) for i in ids],
                 )
             )
-            continue
-        # None is an argument not given: the act leaves that field alone. Any
-        # other value, False, 0 and "" included, is one the act runs with,
-        # so it is shown: a False skipped here was a change confirmed unseen
-        # (``update_time_entry(billable=False)`` showed only its memo).
-        if value is None:
             continue
         out.append(
             Field(

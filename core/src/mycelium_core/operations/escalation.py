@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_core.models.decision_request import DecisionRequest
 from mycelium_core.models.escalation import EscalationReason, TaskEscalation
-from mycelium_core.operations import Kind, OpCtx, Target, operation
+from mycelium_core.operations import Kind, NullMeans, OpCtx, Target, null, operation
 from mycelium_core.operations.paging import decode_cursor, invalid, page
 from mycelium_core.services import decision_requests as requests_svc
 from mycelium_core.services import economics
@@ -322,11 +322,26 @@ async def escalate(ctx: OpCtx, p: EscalateIn) -> EscalationOut:
 
 class SetBudgetIn(BaseModel):
     task_id: uuid.UUID
-    tokens: int | None = Field(default=None, ge=0, description="Model tokens; null: no limit.")
-    credits: Decimal | None = Field(
-        default=None, ge=0, max_digits=14, decimal_places=4, description="Credits; null: no limit."
+    tokens: int | None = Field(
+        default=None,
+        ge=0,
+        description="Model tokens; null: no limit.",
+        json_schema_extra=null(NullMeans.clears),
     )
-    seconds: int | None = Field(default=None, ge=0, description="Seconds held; null: no limit.")
+    credits: Decimal | None = Field(
+        default=None,
+        ge=0,
+        max_digits=14,
+        decimal_places=4,
+        description="Credits; null: no limit.",
+        json_schema_extra=null(NullMeans.clears),
+    )
+    seconds: int | None = Field(
+        default=None,
+        ge=0,
+        description="Seconds held; null: no limit.",
+        json_schema_extra=null(NullMeans.clears),
+    )
 
 
 async def _admit_set_budget(ctx: OpCtx, p: SetBudgetIn) -> None:

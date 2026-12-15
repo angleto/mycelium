@@ -227,7 +227,7 @@ async def _described(operation: str, params: dict[str, Any]) -> dict[str, dict[s
         p = await _signup(c)
     async with tenant_session(p["workspace_id"], p["user_id"], actor_kind="human_api") as s:
         fields = await person_acts.describe(s, operation, params)
-    return {f.name: {"value": f.value, "objects": f.objects} for f in fields}
+    return {f.name: {"value": f.value, "objects": f.objects, "unset": f.unset} for f in fields}
 
 
 async def test_a_zero_is_shown() -> None:
@@ -285,6 +285,38 @@ async def test_nested_falsy_values_are_shown() -> None:
     value = shown["states"]["value"] or ""
     for part in ("ord: 0", "is_terminal: no", "is_hidden: no", "closes_work: no"):
         assert part in value, value
+
+
+async def test_a_null_that_removes_a_limit_is_shown_and_one_that_keeps_a_value_is_not() -> None:
+    """``tasks.set_budget`` replaces the budget whole: a null removes that
+    limit, and the person reads it removed. ``time.entry.update`` patches:
+    a null leaves the field as it is, and a line for it would read as a
+    change. Observed failing on bcce4223 (2026-12-15): the page showed the
+    tokens alone, and the limits of seconds and credits went unseen."""
+    budget = await _described(
+        "tasks.set_budget",
+        {"task_id": str(uuid.uuid4()), "tokens": 1000, "credits": None, "seconds": None},
+    )
+    assert budget["tokens"]["value"] == "1000", budget
+    for removed in ("credits", "seconds"):
+        assert removed in budget and budget[removed]["unset"], budget
+    entry = await _described(
+        "time.entry.update",
+        {
+            "entry_id": str(uuid.uuid4()),
+            "expected_version": 1,
+            "memo": "new memo",
+            "billable": None,
+            "task_id": None,
+            "note_id": None,
+            "clear_note_id": False,
+            "started_at": None,
+            "ended_at": None,
+        },
+    )
+    assert entry["memo"]["value"] == "new memo", entry
+    for kept in ("billable", "task_id", "note_id", "started_at", "ended_at"):
+        assert kept not in entry, sorted(entry)
 
 
 # ----- c3. the registry refuses an id that is not a target ------------------

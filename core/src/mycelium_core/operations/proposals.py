@@ -15,7 +15,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from mycelium_core.mcp_scopes import HUMAN_ONLY
-from mycelium_core.operations import Kind, OpCtx, Target, operation, paging
+from mycelium_core.operations import Kind, NullMeans, OpCtx, Target, null, operation, paging
 from mycelium_core.services import decomposition as decomposition_svc
 from mycelium_core.services import note_history as history_svc
 from mycelium_core.services import proposals as proposals_svc
@@ -82,8 +82,8 @@ class ProposalDecideIn(BaseModel):
     kind: ProposalKind
     id: uuid.UUID
     verdict: Verdict
-    expected_version: int | None = None
-    link_kind: str | None = Field(None, max_length=20)
+    expected_version: int | None = Field(None, json_schema_extra=null(NullMeans.keeps))
+    link_kind: str | None = Field(None, max_length=20, json_schema_extra=null(NullMeans.keeps))
 
 
 class ProposalRefIn(BaseModel):

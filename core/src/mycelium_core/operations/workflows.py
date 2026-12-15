@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_core.models.workflow import CloseEvidence
-from mycelium_core.operations import Kind, OpCtx, Target, operation
+from mycelium_core.operations import Kind, NullMeans, OpCtx, Target, null, operation
 from mycelium_core.services import workflow as svc
 
 WORKFLOWS = "workflows"
@@ -72,7 +72,11 @@ class WorkflowCreateIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     states: list[StateIn] = Field(min_length=1, description="Exactly one is_initial.")
     transitions: list[tuple[str, str]] = Field(description="(from, to) state names.")
-    description: str | None = Field(None, description="What the workflow is for.")
+    # A workflow being created has no description to remove: a null leaves
+    # it without one, and the page has nothing to show.
+    description: str | None = Field(
+        None, description="What the workflow is for.", json_schema_extra=null(NullMeans.keeps)
+    )
 
 
 def _spec(st: StateIn) -> svc.StateSpec:
@@ -129,7 +133,9 @@ class WorkflowUpdateIn(BaseModel):
         ),
     )
     transitions: list[tuple[str, str]]
-    description: str | None = Field(None, description="What the workflow is for.")
+    description: str | None = Field(
+        None, description="What the workflow is for.", json_schema_extra=null(NullMeans.clears)
+    )
 
 
 class WorkflowRefOut(BaseModel):
@@ -221,7 +227,9 @@ class ProjectWorkflowIn(BaseModel):
     project_tag_id: uuid.UUID
     expected_version: int = Field(description="The project tag's version you read.")
     workflow_id: uuid.UUID | None = Field(
-        None, description="The override; omitted, cleared, and the default applies."
+        None,
+        description="The override; omitted, cleared, and the default applies.",
+        json_schema_extra=null(NullMeans.clears),
     )
 
 

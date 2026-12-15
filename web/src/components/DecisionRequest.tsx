@@ -141,6 +141,7 @@ function useWhen() {
 
 function FieldValue({ f }: { f: Field }) {
   const { t } = useTranslation()
+  if (f.unset) return <em>{t('decisionRequest.unset')}</em>
   if (f.objects.length === 0) return <>{f.value}</>
   return (
     <ul>
