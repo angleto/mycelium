@@ -177,6 +177,12 @@ export const en = {
     placeholder: 'Search by title or paste a code (e.g. 66c5d15d)…',
     noResults: 'No results',
     hint: 'Type to search, or paste a task / note code',
+    count_one: '{{count}} result',
+    count_other: '{{count}} results',
+    kind: {
+      task: 'task',
+      note: 'note',
+    },
     section: {
       recent: 'Recent',
       task: 'Tasks',

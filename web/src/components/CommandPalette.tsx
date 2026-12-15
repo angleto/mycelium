@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { openEntity, targetOfPath } from '../lib/open'
@@ -12,6 +12,12 @@ import {
   type LookupMatch,
 } from '../lib/prefixLookup'
 import { getRecents, pushRecent } from '../lib/recents'
+import {
+  rankPaletteRows,
+  type PaletteKind,
+  type PaletteRow,
+  type ServerHit,
+} from '../lib/paletteRows'
 
 // Global Cmd/Ctrl+K palette: "go to / search". It closes the
 // discoverability gap ADR-0038 deferred (analysis item D) — the whole
@@ -20,45 +26,21 @@ import { getRecents, pushRecent } from '../lib/recents'
 // /tasks and /notes free-text search boxes never did (they match
 // title/body text, never the id column).
 //
-// Result sources, merged and de-duped by route, grouped into sections:
-//   * id branch — when the query looks like a hex prefix, the
-//     deterministic /lookup resolver returns the matching task/note(s),
-//     shown first with the matched prefix highlighted in the code badge.
-//   * server branch (tasks + notes) — POST /search (FTS + pgvector RRF)
-//     so a task or note matched only by body / checklist text /
-//     semantics surfaces, not just by title. ``kind='note'`` hits carry
-//     a ``note_id`` (resolved server-side via note_part_index_pointer),
-//     so they route to /notes/:id. Debounced + abortable.
-//   * client branch — instant substring match over the task / note
-//     titles already loaded, so the palette feels live before the
-//     server responds (and covers title-only matches without a round
-//     trip). Server + client note rows dedupe by route via add().
+// Result sources, merged into ONE list ordered by how likely each row is
+// the one sought (``lib/paletteRows``, task cf2e1540): the entity whose code
+// the query is, then exact titles, then the server's ranked hits (tasks and
+// notes interleaved by rank), then the instant title filter. The kind is a
+// label on each row, not a section; the list scrolls and is never cut.
+//   * id branch — the deterministic /lookup resolver, for a hex prefix.
+//   * server branch — POST /search (FTS + pgvector RRF), debounced and
+//     abortable; ``kind='note'`` hits carry a ``note_id``.
+//   * client branch — instant substring match over the loaded titles.
 //   * recent — when the box is empty, the recently-visited entities.
 //
 // Navigation uses the server-supplied route_url for id matches and the
 // canonical /tasks/:id /notes/:id routes for the rest.
 
-type Section = 'recent' | 'task' | 'note'
-
-interface Row {
-  key: string
-  kind: 'task' | 'note'
-  id: string
-  section: Section
-  title: string
-  route: string
-  // For id-branch rows: the entity's 8-char code and how many leading
-  // chars the typed prefix matched (highlighted).
-  code?: string
-  matchedLen?: number
-  sub?: string
-  // The comment (or annotation) that found the task or note, when one did
-  // (docs/adr/0120).
-  snippet?: string
-}
-
-const GLYPH: Record<'task' | 'note', string> = { task: '✓', note: '◆' }
-const SECTION_ORDER: Section[] = ['recent', 'task', 'note']
+const GLYPH: Record<PaletteKind, string> = { task: '✓', note: '◆' }
 const TEXT_MIN = 2
 
 // Split a title into nodes with the matched substring wrapped in
@@ -104,23 +86,16 @@ export function CommandPalette() {
     prefix: string
     matches: LookupMatch[]
   }>({ prefix: '', matches: [] })
-  // Server-side TASK + NOTE hits, keyed by the query string they
-  // resolved for (same staleness guard as idLookup). One /search call
-  // returns both kinds; we split by kind into these two buckets.
-  // ``rank`` is the hit's 1-based position in the ORIGINAL ranked
-  // /search list (across kinds) and ``total`` its length: the click
-  // telemetry (ADR-0035 recall_at_k) needs the retrieval rank, not the
-  // visual row index after sectioning/merging.
-  const [serverTasks, setServerTasks] = useState<{
-    q: string
-    total: number
-    hits: { id: string; title: string; rank: number; snippet?: string }[]
-  }>({ q: '', total: 0, hits: [] })
-  const [serverNotes, setServerNotes] = useState<{
-    q: string
-    total: number
-    hits: { id: string; title: string; rank: number; snippet?: string }[]
-  }>({ q: '', total: 0, hits: [] })
+  // Server-side task and note hits in the server's order, keyed by the
+  // query they resolved for (same staleness guard as idLookup). ``rank`` is
+  // the hit's 1-based position in the ranked /search list and ``total`` its
+  // length: the click telemetry (ADR-0035 recall_at_k) reports the
+  // retrieval rank, which is the engine's to answer for.
+  const [server, setServer] = useState<{ q: string; total: number; hits: ServerHit[] }>({
+    q: '',
+    total: 0,
+    hits: [],
+  })
   const inputRef = useRef<HTMLInputElement>(null)
 
   // Global hotkey: Cmd/Ctrl+K toggles, Escape closes. setState happens
@@ -151,8 +126,7 @@ export function CommandPalette() {
     setQ('')
     setSel(0)
     setIdLookup({ prefix: '', matches: [] })
-    setServerTasks({ q: '', total: 0, hits: [] })
-    setServerNotes({ q: '', total: 0, hits: [] })
+    setServer({ q: '', total: 0, hits: [] })
   }
 
   // Load the title-search corpus once per open (async setState in the
@@ -206,33 +180,19 @@ export function CommandPalette() {
         .then((hits) => {
           if (ac.signal.aborted) return
           const key = needle.toLowerCase()
-          // Carry the original 1-based rank through the kind split so
-          // the click telemetry reports the retrieval rank.
-          const ranked = hits.map((h, i) => ({ ...h, rank: i + 1 }))
-          setServerTasks({
-            q: key,
-            total: hits.length,
-            hits: ranked
-              .filter((h) => h.kind === 'task' && h.task_id)
-              .map((h) => ({
-                id: h.task_id as string,
-                title: h.title ?? '',
-                rank: h.rank,
-                snippet: h.comment_id && h.snippet ? h.snippet : undefined,
-              })),
+          const ranked: ServerHit[] = []
+          hits.forEach((h, i) => {
+            const id = h.kind === 'task' ? h.task_id : h.kind === 'note' ? h.note_id : null
+            if (!id || (h.kind !== 'task' && h.kind !== 'note')) return
+            ranked.push({
+              kind: h.kind,
+              id,
+              title: h.title ?? '',
+              rank: i + 1,
+              snippet: h.comment_id && h.snippet ? h.snippet : undefined,
+            })
           })
-          setServerNotes({
-            q: key,
-            total: hits.length,
-            hits: ranked
-              .filter((h) => h.kind === 'note' && h.note_id)
-              .map((h) => ({
-                id: h.note_id as string,
-                title: h.title ?? '',
-                rank: h.rank,
-                snippet: h.comment_id && h.snippet ? h.snippet : undefined,
-              })),
-          })
+          setServer({ q: key, total: hits.length, hits: ranked })
         })
         .catch(() => {
           /* non-2xx / abort: client-side filter still applies */
@@ -244,117 +204,46 @@ export function CommandPalette() {
     }
   }, [q])
 
-  const rows = useMemo<Row[]>(() => {
+  const rows = useMemo<PaletteRow[]>(() => {
     const needle = q.trim().toLowerCase()
-    const collected: Row[] = []
-    const seen = new Set<string>()
-    const add = (r: Row) => {
-      if (seen.has(r.route)) return
-      seen.add(r.route)
-      collected.push(r)
-    }
-
     if (!needle) {
-      for (const r of getRecents()) {
-        add({
-          key: `recent-${r.route}`,
-          kind: r.kind,
-          id: r.id,
-          section: 'recent',
-          title: r.title,
-          route: r.route,
-        })
-      }
-    } else {
-      // id branch first (deterministic resolve of a pasted code).
-      if (idLookup.prefix === needle) {
-        const bare = needle.replace(/-/g, '')
-        for (const m of idLookup.matches) {
-          add({
-            key: `id-${m.kind}-${m.id}`,
-            kind: m.kind,
-            id: m.id,
-            section: m.kind,
-            title: m.title?.trim() || m.id,
-            route: m.route_url,
-            code: m.id.replace(/-/g, '').slice(0, 8),
-            matchedLen: Math.min(bare.length, 8),
-            // The id branch resolves the archive shelf too (RESOLVE_ID):
-            // pasting a code must find the entity whether or not it is
-            // shelved, and the subtitle is where that is said.
-            // A garden proposal says so: it opens on the review reading
-            // view, where it is read and decided, not as a note.
-            sub:
-              (m.kind === 'task'
-                ? (m.state_name ?? 'task')
-                : m.review_state === 'proposed' || m.review_state === 'declined'
-                  ? t(`gardenProposal.state.${m.review_state}`)
-                  : 'note') + (m.is_archived ? ` · ${t('common.archived')}` : ''),
-          })
-        }
-      }
-      // Server-side task hits, only while fresh for this query.
-      if (serverTasks.q === needle) {
-        for (const h of serverTasks.hits) {
-          add({
-            key: `s-${h.id}`,
-            kind: 'task',
-            id: h.id,
-            section: 'task',
-            title: h.title || h.id,
-            route: `/tasks/${h.id}`,
-            snippet: h.snippet,
-          })
-        }
-      }
-      // Server-side note hits (semantic / body matches the instant
-      // title filter below can't see). Deduped by route via add().
-      if (serverNotes.q === needle) {
-        for (const h of serverNotes.hits) {
-          add({
-            key: `sn-${h.id}`,
-            kind: 'note',
-            id: h.id,
-            section: 'note',
-            title: h.title || h.id,
-            route: `/notes/${h.id}`,
-            snippet: h.snippet,
-          })
-        }
-      }
-      // Instant client-side title filters (tasks + notes).
-      for (const tk of tasks) {
-        if (tk.title.toLowerCase().includes(needle)) {
-          add({
-            key: `t-${tk.id}`,
-            kind: 'task',
-            id: tk.id,
-            section: 'task',
-            title: tk.title,
-            route: `/tasks/${tk.id}`,
-          })
-        }
-      }
-      for (const n of notes) {
-        if (n.title.toLowerCase().includes(needle)) {
-          add({
-            key: `n-${n.id}`,
-            kind: 'note',
-            id: n.id,
-            section: 'note',
-            title: n.title,
-            route: `/notes/${n.id}`,
-          })
-        }
-      }
+      return getRecents().map((r) => ({
+        key: `recent-${r.route}`,
+        kind: r.kind,
+        id: r.id,
+        title: r.title,
+        route: r.route,
+        recent: true,
+      }))
     }
-
-    // Group by section (stable within each), cap the total.
-    const ordered = SECTION_ORDER.flatMap((s) =>
-      collected.filter((r) => r.section === s),
-    )
-    return ordered.slice(0, 20)
-  }, [q, idLookup, serverTasks, serverNotes, tasks, notes, t])
+    return rankPaletteRows({
+      needle,
+      // The id branch resolves the archive shelf too (RESOLVE_ID): pasting
+      // a code must find the entity whether or not it is shelved, and the
+      // subtitle is where that is said. A garden proposal says so: it opens
+      // on the review reading view, where it is read and decided.
+      idMatches:
+        idLookup.prefix === needle
+          ? idLookup.matches.map((m) => ({
+              kind: m.kind,
+              id: m.id,
+              title: m.title?.trim() || m.id,
+              route: m.route_url,
+              sub:
+                (m.kind === 'task'
+                  ? (m.state_name ?? t('cmdk.kind.task'))
+                  : m.review_state === 'proposed' || m.review_state === 'declined'
+                    ? t(`gardenProposal.state.${m.review_state}`)
+                    : t('cmdk.kind.note')) + (m.is_archived ? ` · ${t('common.archived')}` : ''),
+            }))
+          : [],
+      serverHits: server.q === needle ? server.hits : [],
+      titles: [
+        ...tasks.map((x) => ({ kind: 'task' as const, id: x.id, title: x.title })),
+        ...notes.map((x) => ({ kind: 'note' as const, id: x.id, title: x.title })),
+      ],
+    })
+  }, [q, idLookup, server, tasks, notes, t])
 
   if (!open) return null
 
@@ -363,26 +252,18 @@ export function CommandPalette() {
   const active = rows.length ? Math.min(sel, rows.length - 1) : 0
   const needle = q.trim()
 
-  const go = (r: Row) => {
-    // Click telemetry (ADR-0035 recall_at_k): only server-branch rows
-    // carry a retrieval rank, so only those are logged. The id branch
-    // (code lookup) and the instant client-side title filter are
-    // navigation aids, not ranked retrieval — logging them would skew
-    // the sensor. Row origin is encoded in the key prefix by rows().
-    const isServerRow = r.key.startsWith('s-') || r.key.startsWith('sn-')
-    const lowered = q.trim().toLowerCase()
-    if (isServerRow && lowered) {
-      const bucket = r.kind === 'task' ? serverTasks : serverNotes
-      const hit = bucket.q === lowered ? bucket.hits.find((h) => h.id === r.id) : undefined
-      if (hit) {
-        logSearchClick({
-          q: q.trim(),
-          hitKind: r.kind,
-          hitId: r.id,
-          rank: hit.rank,
-          resultCount: bucket.total,
-        })
-      }
+  const go = (r: PaletteRow) => {
+    // Click telemetry (ADR-0035 recall_at_k): only server rows carry a
+    // retrieval rank, so only those are logged. The id branch and the
+    // instant title filter are navigation aids, not ranked retrieval.
+    if (r.serverRank !== undefined && server.q === q.trim().toLowerCase()) {
+      logSearchClick({
+        q: q.trim(),
+        hitKind: r.kind,
+        hitId: r.id,
+        rank: r.serverRank,
+        resultCount: server.total,
+      })
     }
     setOpen(false)
     pushRecent({ kind: r.kind, id: r.id, title: r.title, route: r.route })
@@ -432,47 +313,40 @@ export function CommandPalette() {
           aria-activedescendant={rows[active] ? `cmdk-opt-${active}` : undefined}
         />
         <ul className="cmdk__list" role="listbox">
-          {rows.map((r, i) => {
-            // First row of each section gets a header. Pure: derived
-            // from the previous row, no mutable render-time variable.
-            const header =
-              i === 0 || rows[i - 1].section !== r.section ? r.section : null
-            return (
-              <Fragment key={r.key}>
-                {header && (
-                  <li className="cmdk__section" role="presentation">
-                    {t(`cmdk.section.${header}`)}
-                  </li>
-                )}
-                <li
-                  id={`cmdk-opt-${i}`}
-                  role="option"
-                  aria-selected={i === active}
-                  className={'cmdk__row' + (i === active ? ' cmdk__row--sel' : '')}
-                  onMouseEnter={() => setSel(i)}
-                  onMouseDown={(e) => {
-                    e.preventDefault()
-                    go(r)
-                  }}
-                >
-                  <span className="cmdk__glyph" aria-hidden="true">
-                    {GLYPH[r.kind]}
-                  </span>
-                  <span className="cmdk__title">{highlight(r.title, needle)}</span>
-                  {r.code && (
-                    <span className="cmdk__code" aria-label="matched code">
-                      <mark className="cmdk__hl">
-                        {r.code.slice(0, r.matchedLen ?? 0)}
-                      </mark>
-                      {r.code.slice(r.matchedLen ?? 0)}
-                    </span>
-                  )}
-                  {r.sub && <span className="cmdk__sub">{r.sub}</span>}
-                  {r.snippet && <SearchSnippet className="cmdk__snippet" snippet={r.snippet} />}
-                </li>
-              </Fragment>
-            )
-          })}
+          {rows.length > 0 && (
+            <li className="cmdk__section" role="presentation">
+              {rows[0].recent
+                ? t('cmdk.section.recent')
+                : t('cmdk.count', { count: rows.length })}
+            </li>
+          )}
+          {rows.map((r, i) => (
+            <li
+              key={r.key}
+              id={`cmdk-opt-${i}`}
+              role="option"
+              aria-selected={i === active}
+              className={'cmdk__row' + (i === active ? ' cmdk__row--sel' : '')}
+              onMouseEnter={() => setSel(i)}
+              onMouseDown={(e) => {
+                e.preventDefault()
+                go(r)
+              }}
+            >
+              <span className="cmdk__glyph" aria-hidden="true">
+                {GLYPH[r.kind]}
+              </span>
+              <span className="cmdk__title">{highlight(r.title, needle)}</span>
+              {r.code && (
+                <span className="cmdk__code" aria-label="matched code">
+                  <mark className="cmdk__hl">{r.code.slice(0, r.matchedLen ?? 0)}</mark>
+                  {r.code.slice(r.matchedLen ?? 0)}
+                </span>
+              )}
+              <span className="cmdk__sub">{r.sub ?? t(`cmdk.kind.${r.kind}`)}</span>
+              {r.snippet && <SearchSnippet className="cmdk__snippet" snippet={r.snippet} />}
+            </li>
+          ))}
           {rows.length === 0 && (
             <li className="cmdk__empty">
               {q.trim() ? t('cmdk.noResults') : t('cmdk.hint')}

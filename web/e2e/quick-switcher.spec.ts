@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test'
+import { authedApi } from './api'
 import { E2E_EMAIL as EMAIL, E2E_PASSWORD as PASSWORD } from './global-setup'
 
 // ADR-0038 layer D (task ec8e141a): the global Cmd/Ctrl+K quick-switcher.
@@ -99,4 +100,32 @@ test('Cmd+K quick-switcher: open/close, title filter, id branch, Recent', async 
   })
   await page.keyboard.press('Escape')
   await expect(pal).toBeHidden()
+})
+
+// Task cf2e1540: a note's code comes first even when tasks cite it. The
+// palette used to list tasks before notes and cut the list at 20, so a
+// note cited by many tasks was buried or absent.
+test('Cmd+K: the code of a note cited by tasks opens the note', async ({ page }) => {
+  const { ctx, headers } = await authedApi()
+  const stamp = Date.now()
+  const noteTitle = `QS note ${stamp}`
+  const note = await (
+    await ctx.post('/notes', { headers, data: { kind: 'text', title: noteTitle } })
+  ).json()
+  const code = (note.id as string).replace(/-/g, '').slice(0, 8)
+  for (let i = 0; i < 3; i++) {
+    await ctx.post('/tasks', { headers, data: { title: `QS cites ${code} ${stamp} ${i}` } })
+  }
+  await ctx.dispose()
+
+  await login(page)
+  const pal = page.locator('.cmdk')
+  await page.keyboard.press('ControlOrMeta+k')
+  await expect(pal).toBeVisible()
+  await pal.locator('.cmdk__input').fill(code)
+  await expect(pal.locator('.cmdk__row').first()).toContainText(noteTitle, { timeout: 10_000 })
+  await page.keyboard.press('Enter')
+  await page.waitForURL(new RegExp(`(open=note%3A${note.id}|/notes/${note.id})`), {
+    timeout: 10_000,
+  })
 })
