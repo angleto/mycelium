@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
-import { DecisionRoute } from './DecisionsRoute'
+import { ConfirmationLink, DecisionRoute } from './DecisionsRoute'
 import { clearSession, getSession, setSession } from '../auth/session'
 import i18n from '../i18n'
 
@@ -157,12 +157,13 @@ async function settle(): Promise<void> {
   })
 }
 
-async function mount(workspace = WS): Promise<void> {
+async function mount(workspace = WS, at = 'decisions'): Promise<void> {
   await act(async () => {
     root.render(
-      <MemoryRouter initialEntries={[`/decisions/${DID}?workspace=${workspace}`]}>
+      <MemoryRouter initialEntries={[`/${at}/${DID}?workspace=${workspace}`]}>
         <Routes>
           <Route path="/decisions/:id" element={<DecisionRoute />} />
+          <Route path="/confirmations/:id" element={<ConfirmationLink />} />
         </Routes>
       </MemoryRouter>,
     )
@@ -334,6 +335,12 @@ describe('DecisionRoute', () => {
 
   it('switches to the workspace the link names before reading anything', async () => {
     await mount(OTHER_WS)
+    expect(getSession()?.workspaceId).toBe(OTHER_WS)
+    expect(reads.filter((r) => r.workspace === WS)).toEqual([])
+  })
+
+  it('opens a confirmation link sent before the migration as its request, in its workspace', async () => {
+    await mount(OTHER_WS, 'confirmations')
     expect(getSession()?.workspaceId).toBe(OTHER_WS)
     expect(reads.filter((r) => r.workspace === WS)).toEqual([])
   })

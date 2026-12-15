@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Link, useParams, useSearchParams } from 'react-router-dom'
+import { Link, Navigate, useLocation, useParams, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 
 import { api, errMessage, workspaceHeader } from '../api/client'
@@ -45,6 +45,15 @@ export function DecisionsRoute() {
       </ul>
     </section>
   )
+}
+
+/** A confirmation link sent before migration 0097 (``/confirmations/<id>``):
+ * the confirmation became a request under the same id, so the link opens it,
+ * its workspace kept. Those links sit in notifications already delivered. */
+export function ConfirmationLink() {
+  const { id = '' } = useParams<{ id: string }>()
+  const { search } = useLocation()
+  return <Navigate to={{ pathname: `/decisions/${id}`, search }} replace />
 }
 
 export function DecisionRoute() {

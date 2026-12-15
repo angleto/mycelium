@@ -35,7 +35,7 @@ import { GardenProposalRoute } from './routes/GardenProposalRoute'
 import { GardenReviewRoute } from './routes/GardenReviewRoute'
 import { InvoicesRoute } from './routes/InvoicesRoute'
 import { NotificationsRoute } from './routes/NotificationsRoute'
-import { DecisionRoute, DecisionsRoute } from './routes/DecisionsRoute'
+import { ConfirmationLink, DecisionRoute, DecisionsRoute } from './routes/DecisionsRoute'
 import { TagManagerRoute } from './routes/TagManagerRoute'
 import { SettingsLayout } from './routes/SettingsLayout'
 import { SettingsAccountRoute } from './routes/SettingsAccountRoute'
@@ -120,6 +120,8 @@ function App() {
             <Route path="/notifications" element={<NotificationsRoute />} />
             <Route path="/decisions" element={<DecisionsRoute />} />
             <Route path="/decisions/:id" element={<DecisionRoute />} />
+            <Route path="/confirmations" element={<Navigate to="/decisions" replace />} />
+            <Route path="/confirmations/:id" element={<ConfirmationLink />} />
             <Route path="/tags" element={<TagManagerRoute />} />
             {/* Settings is a section, not a page: account / workspace /
                 platform are three different SCOPES and the tab you are on
