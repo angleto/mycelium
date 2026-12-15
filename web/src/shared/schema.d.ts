@@ -17493,6 +17493,8 @@ export interface components {
             created_at: string;
             /** Sent At */
             sent_at?: string | null;
+            /** Last Error */
+            last_error?: string | null;
         };
         /**
          * NotificationPrefIn
