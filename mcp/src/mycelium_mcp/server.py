@@ -222,11 +222,11 @@ _INSTRUCTION_PARTS: tuple[_Part, ...] = (
     ),
     _Part(
         (
-            "DURABLE memory lives here: facts, decisions and an index with memory_write on "
-            "channel 'agent', procedures as protected notes. EPHEMERAL working memory stays "
-            "with you (ADR-0049). "
+            "DURABLE memory: memory_write on channel 'agent' with a reach, 'project' or "
+            "'workspace' (widen with memory_reach_set, never copy); procedures as protected "
+            "notes. EPHEMERAL memory stays with you (ADR-0049). "
         ),
-        frozenset({"memory_write"}),
+        frozenset({"memory_write", "memory_reach_set"}),
     ),
     _Part(
         (
@@ -700,7 +700,7 @@ async def whoami(token: str = "", org_id: str = "") -> dict[str, Any]:
     credential); your OPEN assigned tasks; and a recall
     of your durable memory lane (channel 'agent'), so you resume from Mycelium
     instead of a machine-local file. Durable/shareable memory lives here (write it
-    with ``memory_write`` on channel 'agent'; durable procedures as protected
+    with ``memory_write`` on channel 'agent', stating its ``reach``; durable procedures as protected
     notes); ephemeral working memory stays with you, the caller (ADR-0049). The
     ``search_tools`` tool finds tools; the ``help`` tool, argument ``topic``, serves
     the platform documentation."""
@@ -881,7 +881,9 @@ async def whoami(token: str = "", org_id: str = "") -> dict[str, Any]:
                 # convention rather than columns, because nothing would read
                 # the columns (note 6aa8090c section 8, task 9f4a2fd9).
                 "write_hint": (
-                    "memory_write(text, operation_id, channel_key='agent', "
+                    "memory_write(text, operation_id, channel_key='agent', reach=<'project' "
+                    "for a fact of this project's state, 'workspace' for a lesson, a decision "
+                    "of method or a design every project should recall>, "
                     "tag_ids=[<your 'agent/<handle>' tag>], namespace='agent'). "
                     "The text is either a FACT stating where and when it was verified, "
                     "or a LESSON written as 'cue: <the shape of situation it applies to> / "

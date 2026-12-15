@@ -603,8 +603,21 @@ async def _refuse_lost_task_sources(
 AGENT_CHANNEL_KEY = "agent"
 
 #: Cosine similarity (bge-m3, normalised vectors) at or above which a write
-#: is the same memory as an existing one. MEASURED_THRESHOLD_PLACEHOLDER
-DEDUP_MIN_SIMILARITY = 0.0
+#: is the same memory as an existing one. Measured on 2026-12-15 on 122
+#: memories read from production (24 on the agent channel, 97 note blobs,
+#: every project, 7 381 pairs): the five pairs at or above 0.99 were the same
+#: text, edited by a sentence at most, among them the twin decision of
+#: symbolum and collatz (0.9923) this exists for. Below them: a paragraph
+#: rewritten in other words (0.9741), then a paragraph against the section
+#: that contains it (0.9549) and two revisions of one section that changed
+#: different things (0.9491, 0.9434): none of those is one memory, and a merge
+#: replaces the older text. 0.98 sits between the lowest twin and the
+#: rewording, on the side that keeps a doubtful pair as two rows, because a
+#: wrong merge loses a text while a missed one leaves a copy the write still
+#: reports. Not covered: the agent channel gave one twin pair, so the margin
+#: above it is read mostly from note blobs, and a model other than bge-m3
+#: has its own band (the hosted tier is not compared).
+DEDUP_MIN_SIMILARITY = 0.98
 
 #: How many nearest neighbours a write compares itself with. The first is
 #: almost always the one; the rest exist so that a neighbour this write may

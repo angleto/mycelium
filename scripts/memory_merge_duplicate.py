@@ -56,28 +56,29 @@ async def main(argv: list[str]) -> int:
     if text_body == "":
         print("refused: --text is empty", file=sys.stderr)
         return 2
+    # memory_blobs is read under row-level security, so the workspace is found
+    # the way scripts/set_semantic_floor.py finds it: each workspace's owner
+    # (who also names the merge in the audit) looks for the survivor in turn.
     async with admin_session() as s:
-        org_id = (
-            await s.execute(select(MemoryBlob.org_id).where(MemoryBlob.id == a.survivor))
-        ).scalar_one_or_none()
-        if org_id is None:
-            print(f"refused: no memory {a.survivor}", file=sys.stderr)
-            return 2
-        dup_org = (
-            await s.execute(select(MemoryBlob.org_id).where(MemoryBlob.id == a.duplicate))
-        ).scalar_one_or_none()
-        if dup_org != org_id:
-            print(f"refused: {a.duplicate} is not a memory of the same workspace", file=sys.stderr)
-            return 2
-        # The owner acts: the audit row names a person of the workspace.
-        actor_id = (
+        owners = (
             await s.execute(
-                select(Membership.user_id)
-                .where(Membership.org_id == org_id, Membership.role == Role.owner)
-                .order_by(Membership.user_id)
-                .limit(1)
+                select(Membership.org_id, Membership.user_id)
+                .where(Membership.role == Role.owner)
+                .order_by(Membership.org_id, Membership.user_id)
             )
-        ).scalar_one()
+        ).all()
+    org_id = actor_id = None
+    for cand_org, cand_user in owners:
+        async with tenant_session(str(cand_org), str(cand_user)) as s:
+            found = (
+                await s.execute(select(MemoryBlob.id).where(MemoryBlob.id == a.survivor))
+            ).scalar_one_or_none()
+        if found is not None:
+            org_id, actor_id = cand_org, cand_user
+            break
+    if org_id is None or actor_id is None:
+        print(f"refused: no memory {a.survivor}", file=sys.stderr)
+        return 2
     async with tenant_session(str(org_id), str(actor_id)) as s:
         rows = {
             b.id: b
@@ -89,6 +90,12 @@ async def main(argv: list[str]) -> int:
             .scalars()
             .all()
         }
+        if a.duplicate not in rows:
+            print(
+                f"refused: no memory {a.duplicate} in that workspace (already merged?)",
+                file=sys.stderr,
+            )
+            return 2
         _show("survivor ", rows[a.survivor])
         _show("duplicate", rows[a.duplicate])
         if a.dry_run:

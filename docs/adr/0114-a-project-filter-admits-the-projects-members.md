@@ -10,7 +10,10 @@ the filter's cost is measured. Amended 2026-12-11 by the correction of the
 same task after the second verification: the rule of decision 3 holds for an
 UPDATE of any column of `memory_blob_tags`, not only of the tag. Amended
 2026-12-12 after the third verification: the checks read under the row's own
-workspace, not under the one the caller's session names at commit. Amends
+workspace, not under the one the caller's session names at commit. Amended
+2026-12-15 by [ADR-0123](0123-a-memory-has-an-origin-and-a-reach.md): the
+project is a memory's origin, and the filter also admits every memory whose
+reach is the workspace. Amends
 [ADR-0050](0050-structural-tag-cardinality.md) (a blob's perimeter) and
 [ADR-0056](0056-index-scope-opt-out-from-automatic-indexing.md) (task blobs at
 the NULL perimeter). Relates to: [ADR-0101](0101-personal-data-lives-in-a-personal-workspace.md)
