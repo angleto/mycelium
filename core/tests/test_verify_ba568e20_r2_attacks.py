@@ -22,6 +22,7 @@ import sqlalchemy as sa
 from _fake_embedder import FakeEmbedder
 from sqlalchemy import text
 from test_verify_ba568e20_attacks import (  # type: ignore[import-not-found]
+    _blocked_by,
     _org,
     _project,
     _project_tags_of,
@@ -31,7 +32,7 @@ from test_verify_ba568e20_attacks import (  # type: ignore[import-not-found]
 )
 
 from mycelium_core.config import get_settings
-from mycelium_core.db import admin_session, tenant_session
+from mycelium_core.db import tenant_session
 from mycelium_core.embedder import set_embedder_override
 from mycelium_core.models.tag import TagKind
 from mycelium_core.services import taxonomy
@@ -154,22 +155,10 @@ async def _two_overlapping(
                 await b.execute(text(second_sql), params)
 
         task = asyncio.create_task(second())
-        async with admin_session() as probe:
-            for _ in range(200):
-                if task.done():
-                    break
-                blocked = (
-                    await probe.execute(
-                        text(
-                            "SELECT count(*) FROM pg_stat_activity "
-                            "WHERE :pid = ANY(pg_blocking_pids(pid))"
-                        ),
-                        {"pid": a_pid},
-                    )
-                ).scalar_one()
-                if blocked:
-                    break
-                await asyncio.sleep(0.05)
+        for _ in range(200):
+            if task.done() or await _blocked_by(a_pid):
+                break
+            await asyncio.sleep(0.05)
     try:
         await task
     except Exception as exc:

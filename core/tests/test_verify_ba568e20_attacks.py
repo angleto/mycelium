@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import os
+import time
 import uuid
 from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
@@ -30,7 +32,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.config import get_settings
-from mycelium_core.db import admin_session, tenant_session
+from mycelium_core.db import admin_session, get_engine, tenant_session
 from mycelium_core.embedder import set_embedder_override
 from mycelium_core.errors import DomainError, UnprocessableError
 from mycelium_core.i18n import MessageCode
@@ -262,6 +264,71 @@ async def test_a_guest_reads_no_memory_with_or_without_a_project_filter(
 # ----------------------------------------------------------------- c. refusal
 
 
+async def _blocked_by(pid: int) -> bool:
+    """Whether a backend waits on a lock ``pid`` holds, read in a
+    transaction of its own.
+
+    Not one probe transaction for the whole wait: ``pg_stat_activity`` is
+    read once per transaction and cached until it ends
+    (``stats_fetch_consistency = cache``, the default). Measured on the test
+    database: a backend opened after the first read is not in the second
+    read of the same transaction, and is after ``pg_stat_clear_snapshot()``.
+    A probe opened before the second request reached its lock never saw it
+    wait, and the overlap failed after 10 s with the second request queued
+    on the first (task d146a677: 4 of 30 CI attempts on 15 December 2026,
+    with and without the change first suspected). Delaying the second
+    request 0.5 s fails the old probe and passes this one.
+    """
+    async with admin_session() as probe:
+        n = (
+            await probe.execute(
+                text(
+                    "SELECT count(*) FROM pg_stat_activity WHERE :pid = ANY(pg_blocking_pids(pid))"
+                ),
+                {"pid": pid},
+            )
+        ).scalar_one()
+    return bool(n)
+
+
+async def _what_waits(
+    probe: AsyncSession, a_pid: int, started: float, second: asyncio.Task[None]
+) -> str:
+    """What every other backend of this database is doing, for the message
+    of a failed overlap: a verdict on time alone says nothing of whether the
+    second request was slow, queued on the pool, or waiting on a lock the
+    first does not hold."""
+    rows = (
+        await probe.execute(
+            text(
+                "SELECT pid, state, wait_event_type, wait_event,"
+                "       round(extract(epoch FROM clock_timestamp() - query_start)::numeric, 2),"
+                "       pg_blocking_pids(pid), left(query, 100)"
+                " FROM pg_stat_activity"
+                " WHERE datname = current_database() AND pid <> pg_backend_pid()"
+            )
+        )
+    ).all()
+    load = os.getloadavg()
+    # ``Task.print_stack`` gives one frame for a suspended coroutine; the
+    # chain of awaits below it is where the second request actually waits.
+    where, coro = [], second.get_coro()
+    while coro is not None:
+        frame = getattr(coro, "cr_frame", None) or getattr(coro, "gi_frame", None)
+        if frame is None:
+            where.append(repr(coro)[:80])
+            break
+        where.append(
+            f"{Path(frame.f_code.co_filename).name}:{frame.f_lineno} {frame.f_code.co_name}"
+        )
+        coro = getattr(coro, "cr_await", None) or getattr(coro, "gi_yieldfrom", None)
+    return (
+        f"after {time.monotonic() - started:.1f} s, first is pid {a_pid}, "
+        f"load {load[0]:.1f}, pool {get_engine().pool.status()}, "
+        f"backends: {[tuple(r) for r in rows]}, second awaits at: {' > '.join(where)}"
+    )
+
+
 async def _overlap(
     first: Callable[[AsyncSession], Awaitable[None]],
     second: Callable[[], Awaitable[None]],
@@ -289,25 +356,18 @@ async def _overlap(
     async with tenant_session(str(org), str(user)) as a:
         await first(a)
         a_pid = (await a.execute(select(func.pg_backend_pid()))).scalar_one()
+        started = time.monotonic()
         b = asyncio.create_task(second())
-        async with admin_session() as probe:
-            for _ in range(200):
-                if b.done():
-                    break
-                blocked = (
-                    await probe.execute(
-                        text(
-                            "SELECT count(*) FROM pg_stat_activity "
-                            "WHERE :pid = ANY(pg_blocking_pids(pid))"
-                        ),
-                        {"pid": a_pid},
-                    )
-                ).scalar_one()
-                if blocked:
-                    break
-                await asyncio.sleep(0.05)
-            else:
-                raise AssertionError("the second request neither finished nor waited on the first")
+        for _ in range(200):
+            if b.done() or await _blocked_by(a_pid):
+                break
+            await asyncio.sleep(0.05)
+        else:
+            async with admin_session() as probe:
+                raise AssertionError(
+                    "the second request neither finished nor waited on the first; "
+                    + await _what_waits(probe, a_pid, started, b)
+                )
     try:
         await b
     except Exception as exc:  # what the second request did is the result
