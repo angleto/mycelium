@@ -574,6 +574,39 @@ reads a fence; a move or a release by the holder presents none, and is
 checked by the holder alone (`Holder.holds`, which is Close.sym's
 `UNDER_OWN_ONLY`).
 
+A write on the task (claim 2b, task 648296e7, migration 0098). `WRITES` says
+when the rows admit a write that names the task as its context (its row,
+tags, checklist, collaborators, dependencies, a comment, a note link, a
+memory with the task as its source); a write is not a step, since it leaves
+the rows as they are. The worker whose last row on the task ended lost
+(`expired` or `preempted`) and that has not taken the task again writes
+nothing on it, whoever holds it now (`LOST_WRITE_REFUSED`); a write
+presenting the fence of any possession before the one the task is in is
+refused, the case of a write from a first possession arriving in a second
+of the same worker (`STALE_FENCE_WRITE_REFUSED`); the holder of the
+unreleased row writes, with its fence or none, which is also the worker
+that lost the task and took it again (`HOLDER_WRITES`); a worker that never
+held the task writes as anyone does (`NEVER_HELD_WRITES`). The code is one
+function, `task_write_lease_lost`, called by the triggers of 0098 and by
+`memory.write_blob`; it locks the task's row before it reads the lease,
+because a child insert takes that lock only in its foreign-key check, after
+the trigger: with the lock taken out,
+`test_lease_lost_writes.py::test_a_take_during_the_write_lets_the_write_commit_before_it_or_refuses_it`
+goes red (measured on 2026-12-15).
+
+| claim | code (2.6) | test |
+|---|---|---|
+| `LOST_WRITE_REFUSED` | migration 0098, `task_write_lease_lost`, `trg_*_lease_lost`; `services/memory.py`, `_refuse_lost_task_sources` | `test_lease_lost_writes.py::test_a_worker_that_lost_the_task_to_another_writes_nothing_on_it`, `test_lease_lost_writes.py::test_a_worker_that_lost_a_task_nobody_took_writes_again_once_it_takes_it`, `test_lease_lost_writes.py::test_every_write_naming_the_task_is_refused_to_the_worker_that_lost_it` |
+| `STALE_FENCE_WRITE_REFUSED` | the same function, reading `app.lease_fence` (`db.arm_lease_fence`, the REST header `X-Mycelium-Lease-Fence`) | `test_lease_lost_writes.py::test_a_write_from_an_earlier_possession_is_refused_in_a_later_one`, `test_lease_lost_surfaces.py::test_rest_refuses_a_write_presenting_the_fence_of_an_ended_possession` |
+| `HOLDER_WRITES` | the same function | `test_lease_lost_writes.py::test_a_worker_that_lost_a_task_nobody_took_writes_again_once_it_takes_it` |
+| `NEVER_HELD_WRITES` | the same function | `test_lease_lost_writes.py::test_who_never_held_the_task_or_gave_it_back_writes_as_before` |
+
+The push of a deadline by the worker's activity (a call naming the worker,
+`db._stamp_seen`, or a report of the session it joined,
+`agent_sessions.report`) is the step `LEXTEND` with its grant capped inside
+the budget (`task_leases_keep_alive`), so `EXTEND_WITHIN_BUDGET` covers it:
+`test_lease_lost_writes.py::test_the_activity_does_not_push_a_lease_past_the_task_budget`.
+
 Two pulls (`PULLS_DIFFER`): after a pull, no pull of the same task is
 enabled before the deadline the first one recorded. That is the pulls one
 after the other, which the row lock makes them. Without it two pulls read

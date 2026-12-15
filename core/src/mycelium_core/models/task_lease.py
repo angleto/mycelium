@@ -156,6 +156,16 @@ class TaskLease(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base)
     cost_tokens: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     cost_credits: Mapped[Decimal | None] = mapped_column(Numeric(14, 4), nullable=True)
 
+    # What the take or the last renewal granted, so the worker's activity
+    # can push the deadline again without asking (migration 0098,
+    # ``task_leases_keep_alive``): the TTL asked for, clamped to its bounds;
+    # and for a model on a task with a budget in seconds, the whole seconds
+    # the task's other possessions had spent, from which the database caps
+    # the push at what the budget leaves. NULL ttl: taken before 0098, pushed
+    # by the configured default. NULL spend: no budget bounded the grant.
+    ttl_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    budget_spent_before: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
     def is_live(self, now: dt.datetime) -> bool:
         """Live to a CALLER: unreleased and not past its deadline.
 

@@ -4154,8 +4154,9 @@ async def task_lease_renew(
     ttl_seconds: int | None = None,
     fence: int | None = None,
 ) -> dict[str, Any]:
-    """Push the deadline out on a lease you hold, for work that outlasts
-    it. Pass the ``fence`` you were given and a holder that was reclaimed
+    """Push the deadline out on a lease you hold. Rarely needed: every call
+    naming your worker, and every report of the session it joined, already
+    pushes it. Pass the ``fence`` you were given and a holder that was reclaimed
     meanwhile gets ``task.lease.fence_stale`` rather than silently
     extending what is now somebody else's. A renewal that would hold the
     task past its budget in seconds is refused with

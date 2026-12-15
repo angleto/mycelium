@@ -1,6 +1,7 @@
 # ADR-0063: Possession of a task is an object, not a column
 
-Status: Accepted (2026-09-16)
+Status: Accepted (2026-09-16); amended 2026-12-15 (task 648296e7: the lease lives with its
+worker, and a worker that lost it writes nothing on the task)
 Relates to: ADR-0049 (working memory delegated to the caller — this is the
 "shareable working-set object" it left open), ADR-0025 (work orchestration:
 the contract-net `offer`/`claim` this does not replace), ADR-0036 (the agent
@@ -262,3 +263,64 @@ it is — visible, pullable, honest.
   says who holds the work, not who holds the file. Two agents editing the same
   tree is a client-side problem with a client-side answer (per-agent working
   trees), and nothing here should be read as covering it.
+
+## Amendment (2026-12-15, task 648296e7): a lease lives as long as its worker, and a worker that lost one writes nothing on the task
+
+Scope decided by Angelo on 15 December 2026 (revision 3 of the task); the two
+points it left open were decided on the task the same day, by the attack
+recorded there. Migration 0098; theory/Lease.sym, claim 2b. It carries out
+the first primitive of ADR-0121.
+
+**Context.** A lease lasted the hour it was granted whatever its worker did:
+a call to the hub stamped the worker as seen, and only an explicit renewal
+moved the deadline. Measured on 15 December over 200 leases taken since 12
+December: 25 ended by expiry, and the worker of 21 of them was still alive;
+in 9 the worker came back 3 to 20 minutes after the deadline, having worked
+without calling the hub. And the deadline bound nothing: only a move checked
+possession, so a worker that had lost the task went on commenting on it and
+editing it while another held it.
+
+**Decision.**
+
+1. *A lease lives as long as its worker.* Every call that names the worker,
+   and every report of the host session the worker joined, pushes the
+   deadline of the leases it holds to the TTL that was granted, counted from
+   now (`task_leases_keep_alive`). The push is a renewal the holder did not
+   have to ask for: never past what the task's budget in seconds leaves
+   (the grant records the other possessions' spend), never on a task waiting
+   for a person. The deadline stays, as the detection of a worker that died.
+2. *A worker that lost a task writes nothing on it until it takes it again.*
+   Lost is a last lease on the task ended `expired` or `preempted`. Every
+   write that names the task as its context is judged in the database,
+   whatever door it came through: the task, its tags, checklist,
+   collaborators and dependencies, its comments, the links from notes, a
+   memory written with the task as its source. The refusal is
+   `task.lease.fence_stale` (409) naming who holds the task now, and it
+   closes the executor's run, which does not retry it (ADR-0121). The task's
+   row is locked before the lease is read, so a take in flight is seen.
+3. *A presented fence is compared.* A write may present the fence of the
+   possession it was made under (`X-Mycelium-Lease-Fence` on REST); it is
+   refused unless the worker holds the live lease with that fence, which
+   catches a write from an earlier possession arriving in a later one of the
+   same worker.
+
+**Consequences.** A session that is alive keeps what it holds while it lives,
+including a task it no longer works on; the sessions page already shows a
+lease held by a worker that has not touched the task for a while, and a move
+or a release gives it back. A person, a model with no worker, a worker that
+never held the task and one that gave it back itself are not judged. MCP
+carries no fence: the argument would be published on every write tool, the
+cost measured for `worker_id` in the registry's input schemas, for a case
+(a retried call spanning two possessions of one worker) that an agent on MCP
+does not produce; it is the gap REST closes and MCP does not.
+
+**Alternatives rejected.** A heartbeat per task, as durable engines ask of an
+activity: an agent writing code for an hour does not beat, which is the
+defect measured. Every call alone, without the session: it saves 14 of the
+25 leases and not the long work without calls. Liveness derived at read
+time (a lease is held while its worker was seen within its TTL): every
+reader of the deadline (the sweep, a reclaim, a pull, the close and move
+guards) would have to apply it, where the push keeps one writer. Refusing
+writes on every object linked to the task, notes included: a note is shared
+and may be linked to several tasks, and holding it would stop legitimate
+work on something that is not the task's.

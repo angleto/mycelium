@@ -615,6 +615,28 @@ async def seconds_left(session: AsyncSession, *, task_id: uuid.UUID) -> int | No
     return max(0, int(budget) - (await spent(session, task_id=task_id)).seconds)
 
 
+async def spent_by_others(
+    session: AsyncSession, *, task_id: uuid.UUID, lease_id: uuid.UUID | None
+) -> int | None:
+    """The whole seconds the task's possessions other than ``lease_id`` have
+    held, rounded up as :func:`spent` rounds; None when the task has no
+    budget in seconds. Recorded on the lease a model is granted
+    (``task_leases._admit``), from which the database caps the push of its
+    deadline by the worker's activity at what the budget leaves (migration
+    0098, ``task_leases_keep_alive``): the other possessions are released
+    while this one is live, so the number does not move under it."""
+    budget = (
+        await session.execute(select(Task.budget_seconds).where(Task.id == task_id))
+    ).scalar_one()
+    if budget is None:
+        return None
+    others = TaskLease.task_id == task_id
+    if lease_id is not None:
+        others = and_(others, TaskLease.id != lease_id)
+    held = (await session.execute(select(_held_seconds()).where(others))).scalar_one()
+    return _whole_seconds_up(held)
+
+
 async def refuse_renewal(
     session: AsyncSession,
     *,

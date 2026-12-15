@@ -74,6 +74,9 @@ def _one(engine: sa.Engine, sql: str, params: dict[str, Any]) -> Any:
 #: Columns 0063 grants that a later migration dropped, and with them their
 #: grant: an escalation's proposal became its request (migration 0097).
 _DROPPED_SINCE_0063 = {"task_escalations": {"proposal"}}
+#: Columns a later migration added and grants: what a take granted, kept on
+#: the lease so the worker's activity can push it (migration 0098).
+_ADDED_SINCE_0063 = {"task_leases": {"ttl_seconds", "budget_spent_before"}}
 
 
 async def test_the_application_inserts_only_what_the_code_writes(owner: sa.Engine) -> None:
@@ -91,7 +94,8 @@ async def test_the_application_inserts_only_what_the_code_writes(owner: sa.Engin
                     {"t": table},
                 ).scalars()
             )
-            assert granted == set(columns) - _DROPPED_SINCE_0063.get(table, set()), table
+            expected = set(columns) - _DROPPED_SINCE_0063.get(table, set())
+            assert granted == expected | _ADDED_SINCE_0063.get(table, set()), table
 
 
 @WHO

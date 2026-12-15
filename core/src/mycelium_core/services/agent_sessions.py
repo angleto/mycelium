@@ -42,6 +42,7 @@ from sqlalchemy import and_, delete, func, literal, select, true, union_all, upd
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mycelium_core import db
 from mycelium_core.errors import ForbiddenError, NotFoundError, UnprocessableError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.agent_session import (
@@ -315,6 +316,10 @@ async def report(
     if person_idle and attention is Attention.WORKING:
         raise UnprocessableError(MessageCode.SESSION_IDLE_WHILE_WORKING)
     row = await own_open(session, org_id=org_id, actor_id=actor_id, session_id=session_id)
+    # A report is the session's sign of life, and so of the workers it opened:
+    # the leases they hold live on (migration 0098). A worker with no session
+    # lives only on its own calls (``db._stamp_seen``).
+    await db.keep_leases_alive(session, await _workers_of(session, [row.id]))
     at = _now()
     key = _clip(turn, MAX_TURN_KEY_CHARS)
     if attention is Attention.YOUR_TURN and prompt is None:

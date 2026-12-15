@@ -19,6 +19,10 @@ Caller GUCs, read by the audit writers and the database's guards:
   while ``task_lease_required_for_agents`` is on (one with a credential of
   its own, a dispatched run, a Telegram turn: :func:`_needs_worker`): its
   writes on a task are refused (``task.write.needs_worker``)
+- ``app.lease_fence`` the fence of the possession a write is made under,
+  when the caller presents one (:func:`arm_lease_fence`): the database
+  refuses the write unless the worker holds the task's lease with that
+  fence (migration 0098)
 """
 
 from __future__ import annotations
@@ -297,6 +301,12 @@ _DECISION_ROUND_SQLSTATE = "MW002"
 # What the triggers on ``tasks`` and ``comments`` raise when a model with a
 # credential of its own writes on a task naming no worker (migration 0079).
 _NEEDS_WORKER_SQLSTATE = "MW005"
+# What the triggers of migration 0098 raise when a model's worker writes on a
+# task whose lease it lost (expired or taken back) and has not taken again,
+# or presents the fence of a possession that has ended:
+# ``task_lease_lost:<holder now>``.
+_LEASE_LOST_SQLSTATE = "MW007"
+_LEASE_LOST_PREFIX = "task_lease_lost:"
 # What the triggers on ``memory_blob_tags`` and ``memory_blobs`` raise when a
 # blob would name two projects, or a project tag against its scalar
 # (migration 0081): ``memory_project_tag_mismatch:<scalar|none>:<tags>``.
@@ -325,8 +335,10 @@ def _refusal_from_trigger(context: Any) -> None:
     refusal of a blob in two projects, by trigger or by the unique index,
     becomes ``memory.project_tag_mismatch`` (422), and its refusal of a
     model starting a held-back task becomes ``task.held_back`` (409,
-    migration 0088). Raising from this hook replaces the driver error; any
-    other error is left as it was."""
+    migration 0088), and its refusal of a write by a worker that lost the
+    task becomes ``task.lease.fence_stale`` (409, migration 0098). Raising
+    from this hook replaces the driver error; any other error is left as it
+    was."""
     seen: BaseException | None = context.original_exception
     while seen is not None:
         if getattr(seen, "sqlstate", None) == _PROJECT_TAG_SQLSTATE:
@@ -352,6 +364,16 @@ def _refusal_from_trigger(context: Any) -> None:
             )
         if getattr(seen, "sqlstate", None) == _NEEDS_WORKER_SQLSTATE:
             raise ForbiddenError(MessageCode.TASK_WRITE_NEEDS_WORKER)
+        if getattr(seen, "sqlstate", None) == _LEASE_LOST_SQLSTATE:
+            # The holder's name runs to the end of the message's first line:
+            # a worker's label may hold spaces.
+            text_ = str(seen)
+            holder = (
+                text_.split(_LEASE_LOST_PREFIX, 1)[1].splitlines()[0].strip()
+                if _LEASE_LOST_PREFIX in text_
+                else "unknown"
+            )
+            raise ConflictError(MessageCode.LEASE_FENCE_STALE, holder=holder)
         if getattr(seen, "sqlstate", None) == _DECISION_ROUND_SQLSTATE:
             raise ConflictError(MessageCode.PERSON_DECISION_ROUND_CHANGED)
         if getattr(seen, "sqlstate", None) == _HELD_BACK_SQLSTATE and (
@@ -408,6 +430,10 @@ async def _stamp_seen(conn: AsyncConnection, seen: dict[uuid.UUID, uuid.UUID]) -
     exactly under load (``test_escalation_sequences`` in CI, run
     48356406395; reproduced with a pool of one).
 
+    The same sign of life pushes the deadlines of the leases the worker
+    holds (:func:`keep_leases_alive`, migration 0098), in a second short
+    transaction: a lease lives as long as its worker.
+
     It never waits on a row: one another transaction holds (a live call of
     the same worker, a close) is skipped. Any failure, a lock it waited on
     for :data:`STAMP_LOCK_TIMEOUT_MS` included, is logged and dropped: the
@@ -437,6 +463,38 @@ async def _stamp_seen(conn: AsyncConnection, seen: dict[uuid.UUID, uuid.UUID]) -
                 )
         except (SQLAlchemyError, OSError) as exc:
             _log.warning("worker %s: last_seen_at not stamped (%r)", worker_id, exc)
+        # Its own transaction, so a failure here costs the push and not the
+        # stamp; dropped and logged like it, for the same reason: the call
+        # has committed, and the next call pushes again.
+        try:
+            async with conn.begin():
+                await conn.execute(
+                    text(
+                        "SELECT set_config('app.current_org', :org, true),"
+                        "       set_config('lock_timeout', :lt, true)"
+                    ),
+                    {"org": str(org_id), "lt": f"{STAMP_LOCK_TIMEOUT_MS}ms"},
+                )
+                await keep_leases_alive(conn, [worker_id])
+        except (SQLAlchemyError, OSError) as exc:
+            _log.warning("worker %s: leases not kept alive (%r)", worker_id, exc)
+
+
+async def keep_leases_alive(
+    conn: AsyncConnection | AsyncSession, worker_ids: list[uuid.UUID]
+) -> None:
+    """Push the deadline of every lease ``worker_ids`` hold: a sign of life
+    of the worker is a sign of life of its possessions (migration 0098,
+    ``task_leases_keep_alive``, which says how far and where not). Called
+    by the stamp of a worker's call (:func:`_stamp_seen`) and by a session's
+    hook (``agent_sessions.report``). Rows another transaction holds are
+    skipped, never waited on."""
+    if not worker_ids:
+        return
+    await conn.execute(
+        text("SELECT task_leases_keep_alive(CAST(:ws AS uuid[]), :ttl)"),
+        {"ws": [str(w) for w in worker_ids], "ttl": get_settings().task_lease_ttl_seconds},
+    )
 
 
 @asynccontextmanager
@@ -591,6 +649,7 @@ async def tenant_session(
                 "",
                 worker,
                 needs_worker,
+                "",
             )
             await session.execute(
                 text(
@@ -600,7 +659,8 @@ async def tenant_session(
                     "       set_config('app.current_actor_kind', :ak, true),"
                     "       set_config('app.current_actor_subject', :asubj, true),"
                     "       set_config('app.current_worker', :wrk, true),"
-                    "       set_config('app.task_write_needs_worker', :nw, true)"
+                    "       set_config('app.task_write_needs_worker', :nw, true),"
+                    "       set_config('app.lease_fence', '', true)"
                 ),
                 {
                     "org": org_id,
@@ -743,7 +803,7 @@ async def arm_worker(session: AsyncSession, worker_id: uuid.UUID) -> None:
     )
     stashed = session.info.get("tenant_gucs")
     if stashed is not None:
-        session.info["tenant_gucs"] = (*stashed[:6], str(worker_id), "")
+        session.info["tenant_gucs"] = (*stashed[:6], str(worker_id), "", *stashed[8:])
 
 
 async def disarm_needs_worker(session: AsyncSession) -> None:
@@ -754,7 +814,22 @@ async def disarm_needs_worker(session: AsyncSession) -> None:
     await session.execute(text("SELECT set_config('app.task_write_needs_worker', '', true)"))
     stashed = session.info.get("tenant_gucs")
     if stashed is not None:
-        session.info["tenant_gucs"] = (*stashed[:7], "")
+        session.info["tenant_gucs"] = (*stashed[:7], "", *stashed[8:])
+
+
+async def arm_lease_fence(session: AsyncSession, fence: int) -> None:
+    """Make ``fence`` the fence every write of this transaction is made
+    under: the database refuses a write on a task unless the caller's worker
+    holds the task's lease with this fence (migration 0098,
+    ``task_write_lease_lost``). Optional: the rule is on the worker's
+    identity, and a fence only adds the case of a write from an earlier
+    possession arriving in a later one of the same worker."""
+    await session.execute(
+        text("SELECT set_config('app.lease_fence', :fence, true)"), {"fence": str(int(fence))}
+    )
+    stashed = session.info.get("tenant_gucs")
+    if stashed is not None:
+        session.info["tenant_gucs"] = (*stashed[:8], str(int(fence)))
 
 
 async def _admit_credential(
@@ -806,7 +881,8 @@ async def _capture_gucs(session: AsyncSession) -> tuple[str, ...]:
                 "       current_setting('app.current_actor_subject', true),"
                 "       current_setting('app.current_role', true),"
                 "       current_setting('app.current_worker', true),"
-                "       current_setting('app.task_write_needs_worker', true)"
+                "       current_setting('app.task_write_needs_worker', true),"
+                "       current_setting('app.lease_fence', true)"
             )
         )
     ).one()
@@ -821,7 +897,8 @@ _REARM_GUCS = text(
     "       set_config('app.current_actor_subject', :asubj, true),"
     "       set_config('app.current_role', :role, true),"
     "       set_config('app.current_worker', :wrk, true),"
-    "       set_config('app.task_write_needs_worker', :nw, true)"
+    "       set_config('app.task_write_needs_worker', :nw, true),"
+    "       set_config('app.lease_fence', :fence, true)"
 )
 
 #: ``session.info`` key of the tenant settings to re-arm when the session's
@@ -848,6 +925,7 @@ def _rearm_at_begin(session: Session, transaction: object, connection: Connectio
             "role": captured[5],
             "wrk": captured[6],
             "nw": captured[7],
+            "fence": captured[8] if len(captured) > 8 else "",
         },
     )
 
@@ -1007,7 +1085,8 @@ async def with_actor(
                 "SELECT current_setting('app.current_actor_kind', true),"
                 "       current_setting('app.current_actor_subject', true),"
                 "       current_setting('app.current_worker', true),"
-                "       current_setting('app.task_write_needs_worker', true)"
+                "       current_setting('app.task_write_needs_worker', true),"
+                "       current_setting('app.lease_fence', true)"
             )
         )
     ).one()
@@ -1019,7 +1098,8 @@ async def with_actor(
             "SELECT set_config('app.current_actor_kind', :ak, true),"
             "       set_config('app.current_actor_subject', :asubj, true),"
             "       set_config('app.current_worker', :wrk, true),"
-            "       set_config('app.task_write_needs_worker', :nw, true)"
+            "       set_config('app.task_write_needs_worker', :nw, true),"
+            "       set_config('app.lease_fence', '', true)"
         ),
         {"ak": actor_kind, "asubj": actor_subject_id or "", "wrk": worker, "nw": needs_worker},
     )
@@ -1031,9 +1111,16 @@ async def with_actor(
                 "SELECT set_config('app.current_actor_kind', :ak, true),"
                 "       set_config('app.current_actor_subject', :asubj, true),"
                 "       set_config('app.current_worker', :wrk, true),"
-                "       set_config('app.task_write_needs_worker', :nw, true)"
+                "       set_config('app.task_write_needs_worker', :nw, true),"
+                "       set_config('app.lease_fence', :fence, true)"
             ),
-            {"ak": saved_kind, "asubj": saved_subj, "wrk": saved[2] or "", "nw": saved[3] or ""},
+            {
+                "ak": saved_kind,
+                "asubj": saved_subj,
+                "wrk": saved[2] or "",
+                "nw": saved[3] or "",
+                "fence": saved[4] or "",
+            },
         )
 
 

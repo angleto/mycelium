@@ -262,11 +262,11 @@ async def _ends_work(session: AsyncSession, state_id: uuid.UUID) -> bool:
     return row is not None and bool(row[0] or row[1])
 
 
-def _deadline(now: dt.datetime, ttl_seconds: int | None) -> dt.datetime:
+def _ttl(ttl_seconds: int | None) -> int:
+    """The TTL a caller asked for, or the default, clamped to its bounds."""
     s = get_settings()
     ttl = ttl_seconds if ttl_seconds is not None else s.task_lease_ttl_seconds
-    ttl = max(s.task_lease_min_ttl_seconds, min(int(ttl), s.task_lease_max_ttl_seconds))
-    return now + dt.timedelta(seconds=ttl)
+    return max(s.task_lease_min_ttl_seconds, min(int(ttl), s.task_lease_max_ttl_seconds))
 
 
 async def held_by(session: AsyncSession, lease: TaskLease) -> str:
@@ -282,20 +282,16 @@ async def held_by(session: AsyncSession, lease: TaskLease) -> str:
     the user's handle for a lease nobody took under a worker. Never
     nothing: "held by another worker" with no name is the message this
     exists to replace.
+
+    The name is the database's (``task_lease_holder_name``, migration
+    0098), which the refusal of a write by a worker that lost the task gives
+    too, from inside a trigger: one definition for both.
     """
-    if lease.holder_worker_id is not None:
-        label = (
-            await session.execute(
-                select(AgentWorker.label).where(AgentWorker.id == lease.holder_worker_id)
-            )
-        ).scalar_one_or_none()
-        return label or str(lease.holder_worker_id)
-    if lease.holder_user_id is None:
-        return _HOLDER_GONE
-    handle = (
-        await session.execute(select(User.handle).where(User.id == lease.holder_user_id))
+    await session.flush()
+    name = (
+        await session.execute(select(func.task_lease_holder_name(lease.id)))
     ).scalar_one_or_none()
-    return handle or str(lease.holder_user_id)
+    return name or str(lease.id)
 
 
 async def live_lease(session: AsyncSession, *, task_id: uuid.UUID) -> TaskLease | None:
@@ -423,11 +419,22 @@ class _Admission:
     f17b0650: renewing and taking again what one holds extended the lease
     without asking, for a model with no worker and on a waiting task)."""
 
-    __slots__ = ("expires_at", "task_id")
+    __slots__ = ("budget_spent_before", "expires_at", "task_id", "ttl_seconds")
 
-    def __init__(self, *, task_id: uuid.UUID, expires_at: dt.datetime) -> None:
+    def __init__(
+        self,
+        *,
+        task_id: uuid.UUID,
+        expires_at: dt.datetime,
+        ttl_seconds: int,
+        budget_spent_before: int | None,
+    ) -> None:
         self.task_id = task_id
         self.expires_at = expires_at
+        # Kept on the row, so the worker's activity can push the deadline
+        # again within the same grant (migration 0098).
+        self.ttl_seconds = ttl_seconds
+        self.budget_spent_before = budget_spent_before
 
 
 async def _extend(
@@ -453,6 +460,8 @@ async def _extend(
             .values(
                 expires_at=admission.expires_at,
                 renewed_at=now,
+                ttl_seconds=admission.ttl_seconds,
+                budget_spent_before=admission.budget_spent_before,
                 version=TaskLease.version + 1,
             )
             .returning(TaskLease.id)
@@ -521,6 +530,8 @@ async def _insert_lease(
         # computed from the same transaction's time, so it is the TTL
         # granted counted from the start recorded.
         expires_at=admission.expires_at,
+        ttl_seconds=admission.ttl_seconds,
+        budget_spent_before=admission.budget_spent_before,
         # Monotone per task and never reset (``_next_fence``).
         fence=await _next_fence(session, task_id),
     )
@@ -571,8 +582,13 @@ async def _admit(
             session, org_id=org_id, actor_id=actor_id, task_id=task_id
         )
     await escalations_svc.assert_not_waiting(session, task_id=task_id)
-    expires_at = _deadline(now, ttl_seconds)
+    ttl = _ttl(ttl_seconds)
+    expires_at = now + dt.timedelta(seconds=ttl)
+    spent_before: int | None = None
     if holder.caller.is_model:
+        spent_before = await escalations_svc.spent_by_others(
+            session, task_id=task_id, lease_id=extending.id if extending is not None else None
+        )
         if extending is None:
             left = await escalations_svc.seconds_left(session, task_id=task_id)
             if left is not None:
@@ -585,7 +601,12 @@ async def _admit(
                 await escalations_svc.refuse_renewal(
                     session, org_id=org_id, actor_id=actor_id, lease=extending, detail=over
                 )
-    return _Admission(task_id=task_id, expires_at=expires_at)
+    return _Admission(
+        task_id=task_id,
+        expires_at=expires_at,
+        ttl_seconds=ttl,
+        budget_spent_before=spent_before,
+    )
 
 
 async def _take(
@@ -1022,7 +1043,7 @@ async def renew(
     if lease is None or not holder.holds(lease):
         raise ConflictError(MessageCode.LEASE_NOT_HELD)
     if fence is not None and int(fence) != int(lease.fence):
-        raise ConflictError(MessageCode.LEASE_FENCE_STALE)
+        raise ConflictError(MessageCode.LEASE_FENCE_STALE, holder=await held_by(session, lease))
     # Admitted as taking again what one holds is (``acquire``): a model
     # under its worker, not on a task waiting for a person, not past the
     # budget.

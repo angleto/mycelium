@@ -562,6 +562,28 @@ async def tags_by_blob(
     return out
 
 
+async def _refuse_lost_task_sources(
+    session: AsyncSession, sources: Sequence[tuple[str, str]]
+) -> None:
+    """Refuse a memory that names as its source a task the caller's worker
+    lost and has not taken again (migration 0098): it is written for that
+    task, and could mislead whoever holds it now. Judged by the database's
+    own rule (``task_write_refuse_lost``), called here rather than by a
+    trigger on ``blob_sources``, which the search index also writes for
+    tasks other than the one a caller writes on. A source id that is not a
+    task's id names no task, and is not judged."""
+    tasks: list[uuid.UUID] = []
+    for kind, sid in sources:
+        if kind != "task":
+            continue
+        try:
+            tasks.append(uuid.UUID(str(sid)))
+        except ValueError:
+            continue
+    for task_id in tasks:
+        await session.execute(select(func.task_write_refuse_lost(cast(task_id, PG_UUID))))
+
+
 async def write_blob(
     session: AsyncSession,
     *,
@@ -605,6 +627,7 @@ async def write_blob(
     )
 
     await require_role(session, org_id, actor_id, Role.member)
+    await _refuse_lost_task_sources(session, sources)
     # Default the authoring identity to the actor's USER identity (migration
     # 0085). The MCP server overrides this with the ai_assistant identity when
     # the write came in through an agent token, so a blob's ``created_by`` is
