@@ -1,7 +1,8 @@
 # ADR-0122: A question to a person is a record, answered from any interface, the session first
 
-Status: Proposed (2026-12-15; task 4fd0eee5, project mycelium, branch
-decision-requests-adr; design note 7c5de1c9). Amends
+Status: Accepted (2026-12-15, by Angelo in session; proposed the same day;
+task 4fd0eee5, project mycelium, branch decision-requests-adr; design note
+7c5de1c9). Amends
 [ADR-0104](0104-a-task-returns-to-a-person-as-a-decision.md) (the proposal
 and the resolution of an escalation stop being free text) and
 [ADR-0079](0079-a-person-writes-to-a-session-through-its-inbox.md) (a message
