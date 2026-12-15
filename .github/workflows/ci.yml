@@ -107,6 +107,10 @@ jobs:
       # ability to move a task.
       - name: No optional argument is parsed as a required one
         run: uv run python scripts/lint_optional_uuid.py
+      # The same refusal the commit hook makes, here because a hook can be bypassed and this run
+      # cannot. FR and UTC are the prefixes that resolve for a reader of this repository.
+      - name: No citation of an identifier this repository cannot resolve
+        run: python3 scripts/foreign_identifiers.py --allow FR --allow UTC --tree .
       - name: Validate compose
         run: docker compose -f deploy/local/docker-compose.yml config -q
 

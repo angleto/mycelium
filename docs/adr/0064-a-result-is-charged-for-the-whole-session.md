@@ -120,7 +120,8 @@ any one decision.
 The registry surface (stdio, and most of the test suite) keeps full uuids. It
 has no expansion, so it must not hand out a form it cannot take back. The two
 surfaces therefore disagree about how an id is spelled, and that is the
-intended reading of ARC-01: shape is the domain's, spelling is the adapter's.
+intended reading of a domain that lives in one place with every surface an
+adapter over it: shape is the domain's, spelling is the adapter's.
 
 The bytes/token constant used by the `mcp_io` fee was 4, in three files.
 Measured here it is 2.87, so the fee was under-counting by 28%; it is now one

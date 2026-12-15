@@ -84,8 +84,8 @@ from mycelium_core.services import person_decisions as decisions_svc
 from mycelium_core.services.rbac import require_role
 
 # How many times ``pull`` re-picks after losing a candidate. It is small
-# and it is stated because SCL-07 asks a bound to say what happens when
-# it is reached: on exhaustion the queue reports empty, which is the
+# and it is stated because a bound that does not say what happens when
+# it is reached is not a behaviour: on exhaustion the queue reports empty, which is the
 # truthful answer -- every candidate it could see was taken by somebody
 # while it looked. The row lock makes losing rare; the bound exists for
 # the case where it is not.

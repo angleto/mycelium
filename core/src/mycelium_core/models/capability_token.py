@@ -85,7 +85,7 @@ class CapabilityToken(UUIDPKMixin, OrgScopedMixin, TimestampMixin, Base):
     # With it the capability is a DELEGATION of a live authority: the gate
     # resolves this token and applies ITS scope to the route, so revoking
     # the agent token revokes every capability it minted and narrowing an
-    # assistant's scope narrows them too. That is what SEC-09 asks for --
+    # assistant's scope narrows them too. That is the point --
     # authorization re-evaluated per request, never frozen into a grant.
     minted_by_agent_token_id: Mapped[uuid.UUID | None] = mapped_column(
         PG_UUID(as_uuid=True),
