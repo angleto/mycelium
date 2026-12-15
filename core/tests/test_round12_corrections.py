@@ -71,6 +71,11 @@ def _one(engine: sa.Engine, sql: str, params: dict[str, Any]) -> Any:
 # ----- what the application may name in an insert ------------------------------
 
 
+#: Columns 0063 grants that a later migration dropped, and with them their
+#: grant: an escalation's proposal became its request (migration 0097).
+_DROPPED_SINCE_0063 = {"task_escalations": {"proposal"}}
+
+
 async def test_the_application_inserts_only_what_the_code_writes(owner: sa.Engine) -> None:
     written = _migration().INSERT_COLUMNS_WRITTEN
     with owner.connect() as c:
@@ -86,7 +91,7 @@ async def test_the_application_inserts_only_what_the_code_writes(owner: sa.Engin
                     {"t": table},
                 ).scalars()
             )
-            assert granted == set(columns), table
+            assert granted == set(columns) - _DROPPED_SINCE_0063.get(table, set()), table
 
 
 @WHO
@@ -94,8 +99,7 @@ async def test_the_application_inserts_only_what_the_code_writes(owner: sa.Engin
     "sql",
     [
         "INSERT INTO task_escalations (id, org_id, task_id, reason, detail, work_round,"
-        " resolved_at, resolution) VALUES (gen_random_uuid(), :o, :t, 'spec', '{}', 0,"
-        " '2100-01-01', 'ok')",
+        " resolved_at) VALUES (gen_random_uuid(), :o, :t, 'spec', '{}', 0, '2100-01-01')",
         "INSERT INTO task_escalations (id, org_id, task_id, reason, detail, work_round,"
         " raised_at) VALUES (gen_random_uuid(), :o, :t, 'spec', '{}', 0, '2100-01-01')",
         "INSERT INTO person_decisions (id, org_id, kind, reason, created_at)"
@@ -226,9 +230,11 @@ async def test_the_owner_s_insert_is_born_open_too(
     sql = {
         "task_escalations": (
             "INSERT INTO task_escalations (id, org_id, task_id, reason, detail, work_round,"
-            " raised_at, resolved_at, resolution) VALUES (gen_random_uuid(), :o, :t, 'spec',"
-            " '{}', 0, '2100-01-01', '2100-01-01', 'ok')"
-            " RETURNING raised_at <= now(), resolved_at IS NULL AND resolution IS NULL"
+            " raised_at, resolved_at, resolved_by_identity_id) SELECT gen_random_uuid(), :o,"
+            " :t, 'spec', '{}', 0, '2100-01-01', '2100-01-01', i.id FROM identities i"
+            " WHERE i.org_id = :o AND i.user_id = :u AND i.kind = 'user'"
+            " RETURNING raised_at <= now(), resolved_at IS NULL"
+            " AND resolved_by_identity_id IS NULL"
         ),
         "person_decisions": (
             "INSERT INTO person_decisions (id, org_id, decided_by_identity_id, kind, reason,"
@@ -249,7 +255,9 @@ async def test_the_owner_s_insert_is_born_open_too(
             " 'person', true, '2100-01-01', 'move') RETURNING moved_at <= now(), true"
         ),
     }[table]
-    with owner.begin() as c:
+    # Rolled back: what the row is born as is in RETURNING, and an escalation
+    # with no request is refused at commit (migration 0097).
+    with owner.connect() as c, c.begin() as tx:
         # The owner, armed as the person, as the trigger on a decider asks.
         c.execute(
             text(
@@ -261,6 +269,7 @@ async def test_the_owner_s_insert_is_born_open_too(
             {"u": str(o.user), "o": str(o.org)},
         )
         got = tuple(c.execute(text(sql), {"o": o.org, "t": task_id, "u": o.user}).one())
+        tx.rollback()
     assert got == (True, True)
 
 

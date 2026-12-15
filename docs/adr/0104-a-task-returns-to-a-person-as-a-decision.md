@@ -514,3 +514,27 @@ task and split it in the meantime.
 recurring task, by moving `next_run` forward without a spawn: the database
 cannot tell that write from a spawn's. An occurrence copies the waiting
 task's content as it stands.
+
+## Amendment (2026-12-15, task 564847f4): the proposal and the resolution are a decision request
+
+[ADR-0122](0122-a-question-to-a-person-is-a-record-answered-from-any-interface.md)
+and its second amendment replace the free text of an escalation:
+
+- `report.proposal`, the `proposal` column and `escalate_task(proposal)`
+  become a decision request (`report.request`, `escalate_task(request)`).
+  The request holds the context, the question, the options with their
+  consequences, and the recommendation.
+- When the server raises the escalation itself (a spent budget, send-backs
+  past the threshold on a person's move or a realignment), it writes the
+  request from its catalogue. A request is never missing.
+- The `resolution` column and `tasks.resolve_escalation` are removed, and
+  with them the binding by task and reason. The person answers the request
+  (`decisions.answer`). The answer closes the escalation through a trigger,
+  and nothing else does.
+- A person's move into a state that ends the work still decides. It is
+  recorded as the answer of every open request, `answered_via` `move`,
+  naming the state. It is no longer recorded as the text "moved to ...".
+- The CLI's `tasks resolve` is removed; the terminal answers through the
+  `decision` commands of task 62cd3c0e. `tasks escalate` and `tasks to`
+  take the request's parts (`--context`, `--question`, `--option`,
+  `--recommend`, `--why`).

@@ -262,7 +262,20 @@ async def test_a_send_back_by_a_state_move_names_the_worker_of_the_call(
                 "expected_version": await _version(org, user, task_id),
                 "state_id": str(a_states["working"]),
                 "worker_id": str(checker),
-                "report": {"cause": "implementation", "proposal": "decide"},
+                "report": {
+                    "cause": "implementation",
+                    "request": {
+                        "context": "The check failed twice on the same output.",
+                        "question": "Does the task go on as written?",
+                        "options": [
+                            {"label": "Go on", "consequence": "Another round."},
+                            {"label": "Stop", "consequence": "The task is not done."},
+                        ],
+                        "recommended": "Go on",
+                        "recommendation": "The failure is in the code, not the spec.",
+                        "admits_other": True,
+                    },
+                },
             },
         )
     checks = await _rows(

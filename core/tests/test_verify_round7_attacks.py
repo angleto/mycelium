@@ -12,6 +12,7 @@ import uuid
 
 import pytest
 from sqlalchemy import select, text
+from test_escalation import asking, resolve  # type: ignore[import-not-found]
 from test_task_close_check import (  # type: ignore[import-not-found]
     PERSON,
     _assistant_session,
@@ -46,8 +47,8 @@ async def test_a_round_only_a_person_closes_stays_in_front_of_the_person(
     """A run nobody can name moves the task into the station: the escalation
     is ``unattributed``. A checker then finds the acceptance ambiguous and
     escalates ``spec``, which takes the open escalation's place and keeps
-    ``unattributed`` only in its detail. The person answers the spec question
-    and resolves it. The task is still in the station, its round still needs
+    ``unattributed`` only in its detail. The person answers the spec question,
+    which resolves it. The task is still in the station, its round still needs
     a person (no model closes it, ``pull`` skips it), and nothing open tells
     the person: the sixth verification's failure ("fail-closed must not mean
     lost") is back. Either something is still open for the person, or a
@@ -70,18 +71,12 @@ async def test_a_round_only_a_person_closes_stays_in_front_of_the_person(
             actor_id=o.user,
             task_id=task_id,
             reason=EscalationReason.spec,
-            proposal="the acceptance names two outputs that contradict each other",
+            request=asking("the acceptance names two outputs that contradict each other"),
             worker_id=checker,
         )
     assert replaced.reason == EscalationReason.spec.value
-    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
-        await escalations_svc.resolve(
-            s,
-            org_id=o.org,
-            actor_id=o.user,
-            task_id=task_id,
-            resolution="the first output is the one meant",
-        )
+    # The person answers the spec question; the database closes the escalation.
+    await resolve(o, task_id, who=PERSON)
 
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
         needs_person = (

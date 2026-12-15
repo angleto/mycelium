@@ -14,6 +14,7 @@ import uuid
 import pytest
 from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
+from test_escalation import asking  # type: ignore[import-not-found]
 from test_task_close_check import (  # type: ignore[import-not-found]
     AGENT,
     PERSON,
@@ -228,7 +229,7 @@ async def test_the_view_pages_oldest_first_with_its_total(_embedder: None) -> No
                 actor_id=o.user,
                 task_id=t,
                 reason=EscalationReason.scope,
-                proposal="split it",
+                request=asking("split it"),
             )
         escalated.append(t)
 

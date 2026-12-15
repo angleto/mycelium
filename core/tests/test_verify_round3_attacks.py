@@ -14,7 +14,7 @@ import uuid
 
 import pytest
 from sqlalchemy import select
-from test_escalation import _open, _resolve, _waiting  # type: ignore[import-not-found]
+from test_escalation import _open, _waiting, resolve  # type: ignore[import-not-found]
 from test_task_close_check import (  # type: ignore[import-not-found]
     AGENT,
     PERSON,
@@ -217,7 +217,7 @@ async def _spent_and_resolved(o: object) -> tuple[uuid.UUID, uuid.UUID]:
             seconds=60,
         )
     assert await _open(o, task_id) is not None  # type: ignore[arg-type]
-    await _resolve(o, task_id)  # type: ignore[arg-type]
+    await resolve(o, task_id)  # type: ignore[arg-type]
     assert await _open(o, task_id) is None  # type: ignore[arg-type]
     return task_id, w
 

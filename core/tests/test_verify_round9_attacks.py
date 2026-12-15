@@ -15,6 +15,7 @@ import uuid
 import pytest
 from sqlalchemy import select, text, update
 from sqlalchemy.exc import DBAPIError
+from test_escalation import asking  # type: ignore[import-not-found]
 from test_task_close_check import (  # type: ignore[import-not-found]
     AGENT,
     PERSON,
@@ -232,7 +233,7 @@ async def test_the_view_lists_every_task_waiting_for_the_person(_embedder: None)
                 actor_id=o.user,
                 task_id=t,
                 reason=EscalationReason.scope,
-                proposal="split it",
+                request=asking("split it"),
             )
     from mycelium_core.operations.escalation import WaitingIn
 

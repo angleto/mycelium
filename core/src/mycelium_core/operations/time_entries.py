@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 
 from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_core.models.time_entry import TimeEntry
-from mycelium_core.operations import Kind, OpCtx, Target, operation
+from mycelium_core.operations import Kind, NullMeans, OpCtx, Target, null, operation
 from mycelium_core.services import time_tracking as svc
 
 TIME = "time"
@@ -110,18 +110,24 @@ async def resume_timer(ctx: OpCtx, p: TimerIn) -> TimeEntryOut:
 class EntryUpdateIn(BaseModel):
     entry_id: uuid.UUID
     expected_version: int = Field(description="The entry's version you read.")
-    memo: str | None = None
-    billable: bool | None = None
+    memo: str | None = Field(None, json_schema_extra=null(NullMeans.keeps))
+    billable: bool | None = Field(None, json_schema_extra=null(NullMeans.keeps))
     task_id: uuid.UUID | None = Field(
-        None, description="Reassign to this task (project and client follow)."
+        None,
+        description="Reassign to this task (project and client follow).",
+        json_schema_extra=null(NullMeans.keeps),
     )
     note_id: uuid.UUID | None = Field(
-        None, description="Link this work note; it must share the entry's task."
+        None,
+        description="Link this work note; it must share the entry's task.",
+        json_schema_extra=null(NullMeans.keeps),
     )
     clear_note_id: bool = Field(False, description="Unlink the work note.")
-    started_at: dt.datetime | None = None
+    started_at: dt.datetime | None = Field(None, json_schema_extra=null(NullMeans.keeps))
     ended_at: dt.datetime | None = Field(
-        None, description="Omitted, kept; given, set (duration recomputed)."
+        None,
+        description="Omitted, kept; given, set (duration recomputed).",
+        json_schema_extra=null(NullMeans.keeps),
     )
 
 

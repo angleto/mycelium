@@ -27,9 +27,9 @@ from test_escalation import (  # type: ignore[import-not-found]
     _back,
     _budget_seconds,
     _open,
-    _resolve,
     _state,
     _threshold,
+    resolve,
 )
 from test_task_close_check import as_owner  # type: ignore[import-not-found]
 from test_verification_record import (  # type: ignore[import-not-found]
@@ -242,8 +242,8 @@ async def test_any_sequence_keeps_a_task_that_does_not_wait_below_the_highest_th
             try:
                 await o.move(AGENT, task_id, "working", checker, report=SENT_BACK)
             except DomainError as exc:
-                # The send-back that returns the task asks for a proposal.
-                assert exc.params == {"reason": "proposal_missing"}
+                # The send-back that returns the task asks for a request.
+                assert exc.params == {"reason": "request_missing"}
                 await o.move(AGENT, task_id, "working", checker, report=_back("split it"))
         elif op == "person":
             await o.move(PERSON, task_id, "checking")
@@ -253,7 +253,7 @@ async def test_any_sequence_keeps_a_task_that_does_not_wait_below_the_highest_th
             n = max(n, t)
             await _threshold(o, t)
         elif op == "resolve" and waits:
-            await _resolve(o, task_id)
+            await resolve(o, task_id)
         await _inv(o, task_id, n)
 
 
@@ -390,8 +390,8 @@ async def test_agents_alone_send_a_task_back_no_more_than_the_highest_threshold_
         try:
             await _to(o, task_id, "working", AGENT, checker, report=SENT_BACK)
         except DomainError as exc:
-            # The send-back that returns the task asks for a proposal.
-            assert exc.params == {"reason": "proposal_missing"}
+            # The send-back that returns the task asks for a request.
+            assert exc.params == {"reason": "request_missing"}
             await _to(o, task_id, "working", AGENT, checker, report=_back("split it"))
         m.back()
         await m.check()
@@ -447,7 +447,7 @@ async def test_agents_alone_send_a_task_back_no_more_than_the_highest_threshold_
             await _set_threshold(o, projects[x], failures)
             th[x] = failures
         else:
-            await _resolve(o, task_id)
+            await resolve(o, task_id)
             m.resolve()
             await m.check()
             await person_back_home()
@@ -459,7 +459,7 @@ async def test_agents_alone_send_a_task_back_no_more_than_the_highest_threshold_
         with pytest.raises(ConflictError) as refused:
             await o.take(task_id, author)
         assert refused.value.code is MessageCode.TASK_ESCALATED
-        await _resolve(o, task_id)
+        await resolve(o, task_id)
         m.resolve()
         await person_back_home()
     if m.where != "hi":

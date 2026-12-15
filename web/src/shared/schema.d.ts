@@ -1233,7 +1233,7 @@ export interface paths {
         put?: never;
         /**
          * Escalate Task
-         * @description Send a task back to a person as a decision, with your proposal. Use it
+         * @description Send a task back to a person as a decision, with the question they decide. Use it
          *     instead of cutting, splitting or dropping a task yourself (scope), or
          *     when its acceptance is ambiguous or contradictory (spec). Your hold on
          *     it ends; until a person resolves it no agent moves, takes or edits it,
@@ -1242,28 +1242,6 @@ export interface paths {
          *     own.
          */
         post: operations["escalate_task_tasks_escalate_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/tasks/escalation/resolve": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Resolve Escalation
-         * @description A person's decision on one reason a task waits for; once none is
-         *     open, agents may take it again. A person's act: no agent credential
-         *     reaches it.
-         */
-        post: operations["resolve_escalation_tasks_escalation_resolve_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -8068,7 +8046,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/confirmations": {
+    "/decisions": {
         parameters: {
             query?: never;
             header?: never;
@@ -8076,11 +8054,11 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * List Pending Confirmations
-         * @description The acts proposed to you that wait for your confirmation, each with
-         *     what it does, on what, and who proposed it.
+         * List Pending Decisions
+         * @description What waits for your decision: each question with its options and
+         *     what follows from each, and each act proposed to you.
          */
-        get: operations["list_pending_confirmations_confirmations_get"];
+        get: operations["list_pending_decisions_decisions_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -8089,7 +8067,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/confirmations/{confirmation_id}": {
+    "/decisions/{decision_id}": {
         parameters: {
             query?: never;
             header?: never;
@@ -8097,11 +8075,11 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Show Confirmation
-         * @description One act proposed to you: what it does, on which objects, with which
-         *     arguments, who proposed it, and until when it can be confirmed.
+         * Show Decision
+         * @description One request that asks you: the context, the question, the options and
+         *     their consequences, the recommendation, and its answer once given.
          */
-        get: operations["show_confirmation_confirmations__confirmation_id__get"];
+        get: operations["show_decision_decisions__decision_id__get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -8110,7 +8088,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/confirmations/confirm": {
+    "/decisions/answer": {
         parameters: {
             query?: never;
             header?: never;
@@ -8120,33 +8098,14 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Confirm Confirmation
-         * @description Confirm an act proposed to you: it runs now, as yours, recorded with
-         *     who proposed it. Refused if it expired or was decided, if the arguments
-         *     are not the ones you read, or if what it touches changed since.
+         * Answer Decision
+         * @description Answer a request that asks you: one option, by its key or label, or
+         *     your own words where admitted. An option that runs an act runs it now,
+         *     as yours. Refused if the text you read was revised (the current one
+         *     comes back), if it was answered already (the answer that won comes
+         *     back), or if it expired.
          */
-        post: operations["confirm_confirmation_confirmations_confirm_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/confirmations/decline": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Decline Confirmation
-         * @description Decline an act proposed to you: nothing runs, and the proposal cannot
-         *     be confirmed afterwards.
-         */
-        post: operations["decline_confirmation_confirmations_decline_post"];
+        post: operations["answer_decision_decisions_answer_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -10467,6 +10426,50 @@ export interface components {
             exit_code: number;
         };
         /**
+         * ActIn
+         * @description An act the option runs when the person picks it: an operation
+         *     reserved to a person, its arguments, and the ones the person may change.
+         */
+        ActIn: {
+            /**
+             * Operation
+             * @description The operation's id.
+             */
+            operation: string;
+            /**
+             * Params
+             * @description Its arguments, as the operation takes them.
+             */
+            params: {
+                [key: string]: unknown;
+            };
+            /**
+             * Editable
+             * @description Arguments the person may change when answering; never one naming an object the act touches.
+             */
+            editable?: string[];
+        };
+        /** ActOut */
+        ActOut: {
+            /** Operation */
+            operation: string;
+            /**
+             * Summary
+             * @description What the act does, in one line.
+             */
+            summary: string;
+            /**
+             * Description
+             * @description What the act does, whole.
+             */
+            description: string;
+            /**
+             * Fields
+             * @description Its arguments, in the person's words.
+             */
+            fields: components["schemas"]["FieldOut"][];
+        };
+        /**
          * ActorOut
          * @description One row of the directory. The kind discriminator lets the
          *     picker render a kind-aware glyph (user / assistant) and the SPA
@@ -10974,6 +10977,66 @@ export interface components {
         AnnotationUIStateIn: {
             /** Collapsed */
             collapsed: boolean;
+        };
+        /** AnswerIn */
+        AnswerIn: {
+            /**
+             * Decision Id
+             * Format: uuid
+             */
+            decision_id: string;
+            /**
+             * Digest
+             * @description The digest of the text you read.
+             */
+            digest: string;
+            /**
+             * Key
+             * @description The option's key.
+             */
+            key?: string | null;
+            /**
+             * Label
+             * @description Its label.
+             */
+            label?: string | null;
+            /**
+             * Other
+             * @description Your own words, where the request admits them.
+             */
+            other?: string | null;
+            /**
+             * Params
+             * @description The editable arguments of the act you pick, as you set them.
+             */
+            params?: {
+                [key: string]: unknown;
+            } | null;
+        };
+        /** AnswerOut */
+        AnswerOut: {
+            /**
+             * Via
+             * @enum {string}
+             */
+            via: "option" | "other" | "move";
+            /**
+             * Label
+             * @description The option picked, the person's own words, or the state moved into.
+             */
+            label: string | null;
+            /** Channel */
+            channel: string;
+            /**
+             * Answered At
+             * Format: date-time
+             */
+            answered_at: string;
+            /**
+             * Result
+             * @description What the act answered, when the answer ran one.
+             */
+            result?: unknown;
         };
         /** AppendMessageIn */
         AppendMessageIn: {
@@ -11500,11 +11563,8 @@ export interface components {
             commands?: components["schemas"]["AcceptanceCommand"][];
             /** @description Why the check failed, sending the work back: spec (the acceptance is ambiguous or contradictory), implementation, gate (tests, types, lint), or tool (the check could not run). Required of an agent that sends work back; refused on a close. */
             cause?: components["schemas"]["FailureCause"] | null;
-            /**
-             * Proposal
-             * @description What the checker proposes a person decide, when this send-back returns the task to a person: the one that reaches the workflow's threshold of send-backs, or one with cause spec. Required of an agent then; refused on any other move.
-             */
-            proposal?: string | null;
+            /** @description The question a person decides, when this send-back returns the task to a person: the one that reaches the workflow's threshold of send-backs, or one with cause spec. Context, question, options each with its consequence, the recommended option and why. Required of an agent then; refused on any other move. */
+            request?: components["schemas"]["RequestIn"] | null;
         };
         /**
          * CheckVerdict
@@ -11734,77 +11794,6 @@ export interface components {
         CommentCreateIn: {
             /** Body */
             body: string;
-        };
-        /** ConfirmIn */
-        ConfirmIn: {
-            /**
-             * Confirmation Id
-             * Format: uuid
-             */
-            confirmation_id: string;
-            /**
-             * Params Digest
-             * @description The digest of the arguments you read; anything else is refused.
-             */
-            params_digest: string;
-        };
-        /** ConfirmationIn */
-        ConfirmationIn: {
-            /**
-             * Confirmation Id
-             * Format: uuid
-             */
-            confirmation_id: string;
-        };
-        /** ConfirmationOut */
-        ConfirmationOut: {
-            /**
-             * Id
-             * Format: uuid
-             */
-            id: string;
-            /** Operation */
-            operation: string;
-            /**
-             * Summary
-             * @description What the act does, in one line.
-             */
-            summary: string;
-            /**
-             * Description
-             * @description What the act does, whole.
-             */
-            description: string;
-            /**
-             * Fields
-             * @description Its arguments, in the person's words.
-             */
-            fields: components["schemas"]["FieldOut"][];
-            /**
-             * Params Digest
-             * @description Send it back to confirm exactly these arguments.
-             */
-            params_digest: string;
-            /**
-             * Proposed By
-             * @description Who proposed it.
-             */
-            proposed_by: string;
-            /**
-             * Created At
-             * Format: date-time
-             */
-            created_at: string;
-            /**
-             * Expires At
-             * Format: date-time
-             */
-            expires_at: string;
-            /**
-             * Status
-             * @enum {string}
-             */
-            status: "pending" | "expired" | "confirmed" | "declined";
         };
         /**
          * ConnectIn
@@ -12069,70 +12058,18 @@ export interface components {
              */
             reason: string;
         };
-        /** DecidedOut */
-        DecidedOut: {
-            /**
-             * Id
-             * Format: uuid
-             */
-            id: string;
-            /** Operation */
-            operation: string;
-            /**
-             * Status
-             * @enum {string}
-             */
-            status: "pending" | "expired" | "confirmed" | "declined";
-            /**
-             * Result
-             * @description What the act answered, when confirmed.
-             */
-            result?: unknown;
-        };
         /**
          * DecisionKind
          * @enum {string}
          */
         DecisionKind: "synthesis_decline" | "synthesis_approve_checked" | "link_proposal_accept" | "link_proposal_reject" | "fact_approve";
-        /** DecisionOut */
-        DecisionOut: {
-            /**
-             * Id
-             * Format: uuid
-             */
-            id: string;
-            /**
-             * Kind
-             * @description wontfix: the tasks are not to be done.
-             */
-            kind: string;
-            /**
-             * Reason
-             * @description Why, in the person's words.
-             */
-            reason: string;
-            /** Decided By Identity Id */
-            decided_by_identity_id: string | null;
-            /**
-             * Created At
-             * Format: date-time
-             */
-            created_at: string;
-            /**
-             * Revoked At
-             * @description When a person revoked it: from then on it closes nothing.
-             */
-            revoked_at?: string | null;
-            /** Task Ids */
-            task_ids: string[];
-        };
         /** DecisionsOut */
         DecisionsOut: {
             /**
              * Decisions
              * @description Newest first.
              */
-            decisions: components["schemas"]["DecisionOut"][];
+            decisions: components["schemas"]["mycelium_core__operations__person_decisions__DecisionOut"][];
         };
         /** DependencyCreateIn */
         DependencyCreateIn: {
@@ -12818,11 +12755,8 @@ export interface components {
              * @enum {string}
              */
             reason: "scope" | "spec";
-            /**
-             * Proposal
-             * @description What you propose the person decide, worked out: the cut, the split, the reading of the acceptance.
-             */
-            proposal: string;
+            /** @description The question the person decides, worked out: the context, the question, options each with its consequence (the cut, the split, the readings of the acceptance), the one you recommend and why. Labels say what an option is, never a number or a letter. */
+            request: components["schemas"]["RequestIn"];
             /**
              * Worker Id
              * @description Your worker (worker_open); its hold on the task ends.
@@ -12847,11 +12781,6 @@ export interface components {
              */
             reason: string;
             /**
-             * Proposal
-             * @description What the agent proposes the person decide.
-             */
-            proposal: string | null;
-            /**
              * Detail
              * @description What the server measured: send-backs and threshold, or spend and budget.
              */
@@ -12873,8 +12802,8 @@ export interface components {
             resolved_at: string | null;
             /** Resolved By Identity Id */
             resolved_by_identity_id: string | null;
-            /** Resolution */
-            resolution: string | null;
+            /** @description What the person is asked, and their answer. */
+            question: components["schemas"]["QuestionOut"];
         };
         /**
          * EscalationReason
@@ -13179,14 +13108,24 @@ export interface components {
             label: string;
             /**
              * Value
-             * @description The value as text; null for a field naming objects.
+             * @description The value as text; null for a field naming objects, or removed.
              */
             value: string | null;
+            /**
+             * Unset
+             * @description The act removes this value; the label says what that means.
+             */
+            unset: boolean;
             /**
              * Objects
              * @description The objects this field names.
              */
             objects: components["schemas"]["ObjectOut"][];
+            /**
+             * Editable
+             * @description Whether the person may change it when answering.
+             */
+            editable: boolean;
         };
         /**
          * GardenAcceptRatioOut
@@ -17757,6 +17696,43 @@ export interface components {
              */
             label: string | null;
         };
+        /** OptionIn */
+        OptionIn: {
+            /**
+             * Label
+             * @description What the option is, as a button reads: not a number or a letter.
+             */
+            label: string;
+            /**
+             * Consequence
+             * @description What follows if the person picks it.
+             */
+            consequence: string;
+            /** @description An act reserved to a person that runs, as theirs, when they pick it. */
+            act?: components["schemas"]["ActIn"] | null;
+        };
+        /** OptionOut */
+        OptionOut: {
+            /**
+             * Key
+             * @description The option's key, as the server assigned it.
+             */
+            key: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "answer" | "act";
+            /** Label */
+            label: string;
+            /**
+             * Consequence
+             * @description What follows if the person picks it.
+             */
+            consequence: string;
+            /** @description The act that runs, as the person's, when they pick it. */
+            act?: components["schemas"]["ActOut"] | null;
+        };
         /**
          * ParticipantIn
          * @description Body of POST /tasks/{id}/participants. Pass either
@@ -18264,10 +18240,10 @@ export interface components {
         /** PendingOut */
         PendingOut: {
             /**
-             * Confirmations
+             * Decisions
              * @description Newest first.
              */
-            confirmations: components["schemas"]["ConfirmationOut"][];
+            decisions: components["schemas"]["mycelium_core__operations__decisions__DecisionOut"][];
         };
         /**
          * PossessionCost
@@ -18699,6 +18675,68 @@ export interface components {
             /** Endpoint */
             endpoint: string;
         };
+        /** QuestionOptionOut */
+        QuestionOptionOut: {
+            /** Key */
+            key: string;
+            /**
+             * Kind
+             * @description answer: recorded and carried on. act: runs as the person's when picked.
+             * @enum {string}
+             */
+            kind: "answer" | "act";
+            /** Label */
+            label: string;
+            /** Consequence */
+            consequence: string;
+        };
+        /**
+         * QuestionOut
+         * @description The escalation's question as whoever reads the task reads it: the
+         *     arguments of an act are left to the person it asks (decisions.show),
+         *     since a budget's tokens and credits are the owner's (docs/adr/0109).
+         */
+        QuestionOut: {
+            /**
+             * Decision Id
+             * Format: uuid
+             */
+            decision_id: string;
+            /** Context */
+            context: string;
+            /** Question */
+            question: string;
+            /** Options */
+            options: components["schemas"]["QuestionOptionOut"][];
+            /**
+             * Recommended
+             * @description The label of the recommended option.
+             */
+            recommended: string;
+            /** Recommendation */
+            recommendation: string;
+            /** Admits Other */
+            admits_other: boolean;
+            /** Digest */
+            digest: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "open" | "answered" | "withdrawn" | "expired";
+            /**
+             * Answer
+             * @description The option the person picked, their own words, or the state they moved the task into.
+             */
+            answer: string | null;
+            /** Answered Via */
+            answered_via: ("option" | "other" | "move") | null;
+            /**
+             * Url
+             * @description Where the person reads and answers it.
+             */
+            url: string;
+        };
         /**
          * QuickCreateIn
          * @description Body for the Apple Shortcut / iOS Dictation flow. ``project``
@@ -18978,6 +19016,44 @@ export interface components {
             currency: string;
         };
         /**
+         * RequestIn
+         * @description What the person reads. ``recommended`` is the label of the
+         *     recommended option; ``recommendation`` says why.
+         */
+        RequestIn: {
+            /**
+             * Context
+             * @description What the person needs to know to decide, in prose.
+             */
+            context: string;
+            /**
+             * Question
+             * @description The question, in one sentence.
+             */
+            question: string;
+            /**
+             * Options
+             * @description Each with its label and its consequence.
+             */
+            options: components["schemas"]["OptionIn"][];
+            /**
+             * Recommended
+             * @description The label of the option you recommend.
+             */
+            recommended: string;
+            /**
+             * Recommendation
+             * @description Why you recommend it.
+             */
+            recommendation: string;
+            /**
+             * Admits Other
+             * @description Whether the person may answer in their own words.
+             * @default false
+             */
+            admits_other?: boolean;
+        };
+        /**
          * ResetArm
          * @description The arm of the restart experiment a session was assigned to
          *     (docs/adr/0119 section 2). A session outside it has none.
@@ -18990,24 +19066,6 @@ export interface components {
             token: string;
             /** New Password */
             new_password: string;
-        };
-        /** ResolveIn */
-        ResolveIn: {
-            /**
-             * Task Id
-             * Format: uuid
-             */
-            task_id: string;
-            /**
-             * Resolution
-             * @description What the person decided.
-             */
-            resolution: string;
-            /**
-             * Reason
-             * @description The reason decided; may be left out when only one is open. The others stay open.
-             */
-            reason?: ("rounds" | "budget" | "spec" | "scope") | null;
         };
         /**
          * RevisionOut
@@ -21385,8 +21443,17 @@ export interface components {
         /** TodayEscalation */
         TodayEscalation: {
             reason: components["schemas"]["EscalationReason"];
-            /** Proposal */
-            proposal?: string | null;
+            /**
+             * Question
+             * @description What the person is asked.
+             */
+            question: string;
+            /**
+             * Decision Id
+             * Format: uuid
+             * @description The request that asks it (decisions.show).
+             */
+            decision_id: string;
         };
         /** TodayGroup */
         TodayGroup: {
@@ -21453,7 +21520,8 @@ export interface components {
             /** Annotation Id */
             annotation_id?: string | null;
             session?: components["schemas"]["SessionRowOut"] | null;
-            confirmation?: components["schemas"]["ConfirmationOut"] | null;
+            /** @description confirmation: the act proposed, as a decision request. */
+            decision?: components["schemas"]["mycelium_core__operations__decisions__DecisionOut"] | null;
             proposal?: components["schemas"]["ProposalOut"] | null;
             comment?: components["schemas"]["TodayComment"] | null;
             escalation?: components["schemas"]["TodayEscalation"] | null;
@@ -22382,6 +22450,109 @@ export interface components {
             event_types?: string[];
             /** Project Tag Ids */
             project_tag_ids?: string[];
+        };
+        /** DecisionOut */
+        mycelium_core__operations__decisions__DecisionOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Subject
+             * @enum {string}
+             */
+            subject: "escalation" | "session" | "act";
+            /** Escalation Id */
+            escalation_id: string | null;
+            /** Session Id */
+            session_id: string | null;
+            /** Context */
+            context: string;
+            /** Question */
+            question: string;
+            /** Options */
+            options: components["schemas"]["OptionOut"][];
+            /**
+             * Recommended
+             * @description The label of the recommended option.
+             */
+            recommended: string;
+            /**
+             * Recommendation
+             * @description Why it is recommended.
+             */
+            recommendation: string;
+            /**
+             * Admits Other
+             * @description Whether an answer in the person's words is admitted.
+             */
+            admits_other: boolean;
+            /**
+             * Digest
+             * @description Send it back with the answer: it names the text you read.
+             */
+            digest: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "open" | "answered" | "withdrawn" | "expired";
+            answer: components["schemas"]["AnswerOut"] | null;
+            /**
+             * Asked By
+             * @description Who asked.
+             */
+            asked_by: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Revised At */
+            revised_at: string | null;
+            /**
+             * Expires At
+             * @description Only a request about an act expires.
+             */
+            expires_at: string | null;
+            /**
+             * Url
+             * @description Where the person reads and answers it.
+             */
+            url: string;
+        };
+        /** DecisionOut */
+        mycelium_core__operations__person_decisions__DecisionOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Kind
+             * @description wontfix: the tasks are not to be done.
+             */
+            kind: string;
+            /**
+             * Reason
+             * @description Why, in the person's words.
+             */
+            reason: string;
+            /** Decided By Identity Id */
+            decided_by_identity_id: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Revoked At
+             * @description When a person revoked it: from then on it closes nothing.
+             */
+            revoked_at?: string | null;
+            /** Task Ids */
+            task_ids: string[];
         };
         /**
          * Verdict
@@ -24676,7 +24847,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["DecisionOut"];
+                    "application/json": components["schemas"]["mycelium_core__operations__person_decisions__DecisionOut"];
                 };
             };
             /** @description Validation Error */
@@ -24715,7 +24886,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["DecisionOut"];
+                    "application/json": components["schemas"]["mycelium_core__operations__person_decisions__DecisionOut"];
                 };
             };
             /** @description Validation Error */
@@ -24745,45 +24916,6 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["EscalateIn"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["EscalationOut"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    resolve_escalation_tasks_escalation_resolve_post: {
-        parameters: {
-            query?: never;
-            header: {
-                "x-workspace-id": string;
-                "x-project-id"?: string | null;
-                "x-workspace-role"?: string | null;
-                "x-admin-mode"?: string | null;
-                "x-mycelium-worker"?: string | null;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ResolveIn"];
             };
         };
         responses: {
@@ -39286,7 +39418,7 @@ export interface operations {
             };
         };
     };
-    list_pending_confirmations_confirmations_get: {
+    list_pending_decisions_decisions_get: {
         parameters: {
             query?: {
                 limit?: number;
@@ -39323,7 +39455,7 @@ export interface operations {
             };
         };
     };
-    show_confirmation_confirmations__confirmation_id__get: {
+    show_decision_decisions__decision_id__get: {
         parameters: {
             query?: never;
             header: {
@@ -39334,7 +39466,7 @@ export interface operations {
                 "x-mycelium-worker"?: string | null;
             };
             path: {
-                confirmation_id: string;
+                decision_id: string;
             };
             cookie?: never;
         };
@@ -39346,7 +39478,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ConfirmationOut"];
+                    "application/json": components["schemas"]["mycelium_core__operations__decisions__DecisionOut"];
                 };
             };
             /** @description Validation Error */
@@ -39360,7 +39492,7 @@ export interface operations {
             };
         };
     };
-    confirm_confirmation_confirmations_confirm_post: {
+    answer_decision_decisions_answer_post: {
         parameters: {
             query?: never;
             header: {
@@ -39375,7 +39507,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["ConfirmIn"];
+                "application/json": components["schemas"]["AnswerIn"];
             };
         };
         responses: {
@@ -39385,46 +39517,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["DecidedOut"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    decline_confirmation_confirmations_decline_post: {
-        parameters: {
-            query?: never;
-            header: {
-                "x-workspace-id": string;
-                "x-project-id"?: string | null;
-                "x-workspace-role"?: string | null;
-                "x-admin-mode"?: string | null;
-                "x-mycelium-worker"?: string | null;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ConfirmationIn"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DecidedOut"];
+                    "application/json": components["schemas"]["mycelium_core__operations__decisions__DecisionOut"];
                 };
             };
             /** @description Validation Error */

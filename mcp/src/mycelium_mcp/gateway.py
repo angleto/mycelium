@@ -566,10 +566,11 @@ _DOMAIN_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     # from the declaration; the rule orders the bucket next to navigation,
     # which holds the per-mechanism link tools.
     ("connections", ("connection", "connect_items")),
-    # A person's acts that MCP proposes (task 6568cd4d): the registry-bound
-    # suggestion, workflow and confirmation tools declare these domains; the
-    # first two rules only name the bucket and take no hand-written tool.
-    ("confirmations", ("confirmation",)),
+    # A person's acts that MCP proposes (task 6568cd4d) and the questions put
+    # to a person (docs/adr/0122): the registry-bound suggestion, workflow and
+    # decision tools declare these domains; the last two rules only name the
+    # bucket and take no hand-written tool.
+    ("decisions", ("decision_",)),
     ("annotations", ()),
     ("workflows", ()),
     # Navigation/relations must come next: link/relation/resolve tools

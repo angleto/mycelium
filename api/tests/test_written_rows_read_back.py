@@ -19,6 +19,7 @@ import uuid
 from typing import Any
 
 from httpx import ASGITransport, AsyncClient
+from test_escalation_surfaces import ASKED  # type: ignore[import-not-found]
 from test_verification_record_surfaces import (  # type: ignore[import-not-found]
     _cli_token,
     _task,
@@ -193,21 +194,32 @@ async def test_an_escalation_and_a_decision_are_answered_as_recorded() -> None:
             ).json()
             return {d["id"]: d for d in got["decisions"]}
 
-        # REST: raised by a model, resolved by a person; decided, revoked.
+        # REST: raised by a model, its request answered by a person (which
+        # resolves it, migration 0097); decided, revoked.
         tid = await _task(c, owner)
         r = await c.post(
             "/tasks/escalate",
             headers=agent,
-            json={"task_id": tid, "reason": "spec", "proposal": "read it as A"},
+            json={"task_id": tid, "reason": "spec", "request": ASKED},
         )
         assert r.status_code == 200, r.text
         assert r.json() == (await escalations(tid))[r.json()["id"]]
+        esc_id, question = r.json()["id"], r.json()["question"]
         r = await c.post(
-            "/tasks/escalation/resolve", headers=owner, json={"task_id": tid, "resolution": "A"}
+            "/decisions/answer",
+            headers=owner,
+            json={
+                "decision_id": question["decision_id"],
+                "digest": question["digest"],
+                "other": "A",
+            },
         )
         assert r.status_code == 200, r.text
-        assert r.json()["resolved_at"] is not None
-        assert r.json() == (await escalations(tid))[r.json()["id"]]
+        assert r.json()["answer"]["answered_at"] is not None
+        assert r.json() == (await c.get(f"/decisions/{r.json()['id']}", headers=owner)).json()
+        resolved = (await escalations(tid))[esc_id]
+        assert resolved["resolved_at"] is not None
+        assert resolved["question"]["status"] == "answered"
         r = await c.post(
             "/tasks/decisions",
             headers=owner,
@@ -229,7 +241,7 @@ async def test_an_escalation_and_a_decision_are_answered_as_recorded() -> None:
         tid = await _task(c, owner)
         async with as_agent(raw):
             raised = await tools_tasks.TOOLS["escalate_task"](
-                token="", org_id="", task_id=tid, reason="scope", proposal="split it"
+                token="", org_id="", task_id=tid, reason="scope", request=ASKED
             )
         raised = raised.model_dump(mode="json") if hasattr(raised, "model_dump") else raised
         assert raised == (await escalations(tid))[raised["id"]]

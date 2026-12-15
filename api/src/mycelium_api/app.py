@@ -33,9 +33,9 @@ from mycelium_api.routers import (
     buildinfo,
     calendars,
     capabilities,
-    confirmations,
     connections,
     connector_webhooks,
+    decisions,
     dependencies,
     device,
     dispatch,
@@ -480,7 +480,7 @@ def create_app() -> FastAPI:
     app.include_router(connections.router)
     app.include_router(sessions.router)
     app.include_router(today.router)
-    app.include_router(confirmations.router)
+    app.include_router(decisions.router)
     app.include_router(attachments.router)
     app.include_router(capabilities.router)
     app.include_router(invoices.router)

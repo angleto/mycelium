@@ -1751,7 +1751,7 @@ async def set_state(
             actor_id=actor_id,
             task_id=task_id,
             verification=verification,
-            proposal=checked.proposal if checked is not None else None,
+            request=checked.request if checked is not None else None,
         )
         if verification is not None
         else None
@@ -1957,7 +1957,7 @@ async def realign_state(
             actor_id=actor_id,
             task_id=task_id,
             verification=sent_back,
-            proposal=None,
+            request=None,
             workflow_id=old.workflow_id,
         )
     # A reopen is recorded whoever caused it: the work a check closed came

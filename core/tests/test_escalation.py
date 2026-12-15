@@ -25,13 +25,16 @@ from test_verification_record import (  # type: ignore[import-not-found]
 
 from mycelium_core.errors import ConflictError, DomainError, ForbiddenError, NotFoundError
 from mycelium_core.i18n import MessageCode
+from mycelium_core.models.decision_request import DecisionRequest
 from mycelium_core.models.escalation import EscalationReason, TaskEscalation
 from mycelium_core.models.task_lease import LeaseRelease, TaskLease
 from mycelium_core.models.verification import FailureCause
 from mycelium_core.models.workflow import WorkflowState
+from mycelium_core.services import decision_requests as requests_svc
 from mycelium_core.services import escalations as esc_svc
 from mycelium_core.services import task_leases as leases_svc
 from mycelium_core.services import workflow_io as wf_io
+from mycelium_core.services.decision_requests import OptionIn, RequestIn
 from mycelium_core.services.verifications import CheckReport, PossessionCost
 
 __all__ = ["_embedder"]
@@ -39,10 +42,25 @@ __all__ = ["_embedder"]
 SENT_BACK = CheckReport(cause=FailureCause.implementation)
 
 
+def asking(context: str) -> RequestIn:
+    """A request a person can decide, about ``context``."""
+    return RequestIn(
+        context=context,
+        question="Is this what the task should do?",
+        options=[
+            OptionIn(label="Do it this way", consequence="The agents carry on as proposed."),
+            OptionIn(label="Keep the task as written", consequence="Nothing changes."),
+        ],
+        recommended="Do it this way",
+        recommendation="It is the smaller change.",
+        admits_other=True,
+    )
+
+
 def _back(
-    proposal: str | None = None, cause: FailureCause = FailureCause.implementation
+    context: str | None = None, cause: FailureCause = FailureCause.implementation
 ) -> CheckReport:
-    return CheckReport(cause=cause, proposal=proposal)
+    return CheckReport(cause=cause, request=asking(context) if context else None)
 
 
 async def _workflow(o: _Org) -> uuid.UUID:
@@ -70,11 +88,27 @@ async def _open(o: _Org, task_id: uuid.UUID) -> TaskEscalation | None:
     return next((e for e in (await _state(o, task_id)).escalations if e.resolved_at is None), None)
 
 
-async def _resolve(o: _Org, task_id: uuid.UUID, who: dict[str, str] = PERSON) -> None:
+async def resolve(o: _Org, task_id: uuid.UUID, who: dict[str, str] = PERSON) -> None:
+    """``who`` answers the question of every escalation open on the task."""
+    st = await _state(o, task_id)
     async with o.session(who) as s:  # type: ignore[attr-defined]
-        await esc_svc.resolve(
-            s, org_id=o.org, actor_id=o.user, task_id=task_id, resolution="carry on"
+        rows = await requests_svc.of_escalations(
+            s, [e.id for e in st.escalations if e.resolved_at is None]
         )
+        for row in rows.values():
+            await requests_svc.answer(
+                s,
+                org_id=o.org,
+                actor_id=o.user,
+                request_id=row.id,
+                digest=row.digest,
+                other="carry on",
+            )
+
+
+async def _asked(o: _Org, esc: TaskEscalation) -> DecisionRequest:
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        return await requests_svc.of_escalation(s, esc.id)
 
 
 async def _round(
@@ -104,7 +138,7 @@ async def _waiting(o: _Org, threshold: int = 2) -> tuple[uuid.UUID, uuid.UUID, u
 
 async def test_the_send_back_that_reaches_the_threshold_returns_the_task(_embedder: None) -> None:
     """With the workflow's threshold at 2, the first send-back is ordinary
-    and refuses a proposal; the second asks the agent for one, and with it
+    and refuses a request; the second asks the agent for one, and with it
     the task waits for a person, the count and the threshold recorded.
 
     theory/Escalate.sym, ``BACK_KEEPS``: observed failing on 2026-12-08 with after_check
@@ -117,7 +151,7 @@ async def test_the_send_back_that_reaches_the_threshold_returns_the_task(_embedd
     await o.move(PERSON, task_id, "working")
     with pytest.raises(DomainError) as exc:
         await _round(o, task_id, author, checker, report=_back("too early"))
-    assert exc.value.params == {"reason": "proposal_not_asked"}
+    assert exc.value.params == {"reason": "request_not_asked"}
     await o.move(AGENT, task_id, "working", checker, report=SENT_BACK)
     assert await _open(o, task_id) is None
 
@@ -126,12 +160,12 @@ async def test_the_send_back_that_reaches_the_threshold_returns_the_task(_embedd
     await o.take(task_id, checker)
     with pytest.raises(DomainError) as exc:
         await o.move(AGENT, task_id, "working", checker, report=SENT_BACK)
-    assert exc.value.params == {"reason": "proposal_missing"}
+    assert exc.value.params == {"reason": "request_missing"}
     await o.move(AGENT, task_id, "working", checker, report=_back("split it in two"))
     esc = await _open(o, task_id)
     assert esc is not None
     assert esc.reason == EscalationReason.rounds
-    assert esc.proposal == "split it in two"
+    assert (await _asked(o, esc)).context == "split it in two"
     assert (esc.detail["failures"], esc.detail["threshold"]) == (2, 2)
 
 
@@ -156,7 +190,7 @@ async def test_the_count_starts_again_after_the_task_came_back(_embedder: None) 
     st = await _state(o, task_id)
     assert (st.failures, st.threshold) == (1, 2)
     assert await _open(o, task_id) is not None
-    await _resolve(o, task_id)
+    await resolve(o, task_id)
     assert (await _state(o, task_id)).failures == 0
     await _round(o, task_id, author, checker, report=SENT_BACK)
     st = await _state(o, task_id)
@@ -301,7 +335,7 @@ async def test_a_check_that_blames_the_specification_returns_the_task(_embedder:
     await o.take(task_id, checker)
     with pytest.raises(DomainError) as exc:
         await o.move(AGENT, task_id, "working", checker, report=_back(cause=FailureCause.spec))
-    assert exc.value.params == {"reason": "proposal_missing"}
+    assert exc.value.params == {"reason": "request_missing"}
     await o.move(
         AGENT,
         task_id,
@@ -316,8 +350,8 @@ async def test_a_check_that_blames_the_specification_returns_the_task(_embedder:
 # ----- (d) an agent would cut, split or drop the task ----------------------
 
 
-async def test_an_agent_escalates_scope_with_a_proposal_and_lets_go(_embedder: None) -> None:
-    """The agent does not drop the task: it sends it back with a proposal,
+async def test_an_agent_escalates_scope_with_a_request_and_lets_go(_embedder: None) -> None:
+    """The agent does not drop the task: it sends it back with a question for the person,
     and its hold ends. Only scope and spec are an agent's to raise.
 
     theory/Escalate.sym, ``WAIT_KEEPS``: observed failing on 2026-12-08 with escalate raising
@@ -336,7 +370,7 @@ async def test_an_agent_escalates_scope_with_a_proposal_and_lets_go(_embedder: N
                 actor_id=o.user,
                 task_id=task_id,
                 reason=EscalationReason.rounds,
-                proposal="x",
+                request=asking("x"),
                 worker_id=worker,
             )
         assert exc.value.params == {"reason": "reason_is_the_servers"}
@@ -347,7 +381,7 @@ async def test_an_agent_escalates_scope_with_a_proposal_and_lets_go(_embedder: N
             actor_id=o.user,
             task_id=task_id,
             reason=EscalationReason.scope,
-            proposal="drop the export half; nobody uses it",
+            request=asking("drop the export half; nobody uses it"),
             worker_id=worker,
         )
     esc = await _open(o, task_id)
@@ -403,7 +437,7 @@ async def test_no_agent_moves_takes_or_is_handed_a_waiting_task(_embedder: None)
                 worker_id=other,
                 exclude_own_handoffs=False,
             )
-    await _resolve(o, unheld)
+    await resolve(o, unheld)
     async with o.session(AGENT) as s:  # type: ignore[attr-defined]
         pulled, _ = await leases_svc.pull(
             s,
@@ -415,7 +449,7 @@ async def test_no_agent_moves_takes_or_is_handed_a_waiting_task(_embedder: None)
         )
     assert pulled.id == unheld
     with pytest.raises(ForbiddenError):
-        await _resolve(o, task_id, who=AGENT)
+        await resolve(o, task_id, who=AGENT)
 
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
         await esc_svc.set_budget(
@@ -427,7 +461,7 @@ async def test_no_agent_moves_takes_or_is_handed_a_waiting_task(_embedder: None)
             credits=None,
             seconds=None,
         )
-    await _resolve(o, task_id)
+    await resolve(o, task_id)
     await o.move(AGENT, task_id, "checking", worker)
 
 
@@ -440,7 +474,8 @@ async def test_a_person_closing_a_waiting_task_has_decided(_embedder: None) -> N
     assert await _open(o, task_id) is not None
     await o.move(PERSON, task_id, "closed")
     st = await _state(o, task_id)
-    assert st.escalations[0].resolution == "moved to closed"
+    asked = await _asked(o, st.escalations[0])
+    assert (asked.answered_via, asked.answer_text) == ("move", "closed")
 
 
 async def test_a_person_closing_a_task_decides_every_reason_open(_embedder: None) -> None:
@@ -457,7 +492,9 @@ async def test_a_person_closing_a_task_decides_every_reason_open(_embedder: None
     await o.move(PERSON, task_id, "checking")
     await o.move(PERSON, task_id, "closed")
     st = await _state(o, task_id)
-    assert all(e.resolution == "moved to closed" for e in st.escalations)
+    for e in st.escalations:
+        asked = await _asked(o, e)
+        assert (asked.answered_via, asked.answer_text) == ("move", "closed")
 
 
 async def test_no_model_deletes_archives_or_rehomes_a_waiting_task(_embedder: None) -> None:
@@ -703,7 +740,7 @@ async def test_a_waiting_task_is_not_extended_by_the_model_that_holds_it(
             actor_id=o.user,
             task_id=task_id,
             reason=EscalationReason.scope,
-            proposal="split it",
+            request=asking("split it"),
             worker_id=other,
         )
     await _budget_seconds(o, task_id, 60)
@@ -905,7 +942,7 @@ async def test_a_model_writes_only_comments_on_a_waiting_task(_embedder: None) -
         await s.execute(writes["description"])
         await s.execute(writes["generic tag"])
 
-    await _resolve(o, task_id)
+    await resolve(o, task_id)
     async with o.session(AGENT, agent_worker) as s:  # type: ignore[attr-defined]
         await s.execute(writes["checklist edit"])
         await s.execute(writes["edge in"])
@@ -1063,7 +1100,7 @@ async def test_a_model_neither_splits_nor_reschedules_a_waiting_task(_embedder: 
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
         await create_child(s)
         await s.execute(participant)
-    await _resolve(o, task_id)
+    await resolve(o, task_id)
     async with o.session(AGENT, agent_worker) as s:  # type: ignore[attr-defined]
         await create_child(s)
         await writes["move a task in"](s)

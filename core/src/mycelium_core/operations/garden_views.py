@@ -16,6 +16,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from mycelium_core.models.proposal_check import CheckVerdict, ClaimStatus
+from mycelium_core.operations import NullMeans, null
 from mycelium_core.services.garden_delegation import DecisionKind, TargetKind, Verdict
 from mycelium_core.services.reference_extract import ProjectedSyntax
 
@@ -335,8 +336,8 @@ class GardenReviewActionIn(BaseModel):
     the node changed in between (TOCTOU guard, task 2e36e732)."""
 
     note_id: uuid.UUID
-    reason: str | None = None
-    expected_version: int | None = None
+    reason: str | None = Field(None, json_schema_extra=null(NullMeans.keeps))
+    expected_version: int | None = Field(None, json_schema_extra=null(NullMeans.keeps))
 
 
 class GardenReviewActionOut(BaseModel):

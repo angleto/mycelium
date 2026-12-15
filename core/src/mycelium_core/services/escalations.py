@@ -18,12 +18,14 @@ and resolving one leaves the others open: a person answering one question
 does not answer another (seventh verification of task f17b0650).
 
 While an escalation is open no model moves the task, takes it, or is
-handed it by the queue (:func:`assert_not_waiting`, :func:`waiting`), and
-only a person resolves it (:func:`resolve`), with what they decided; a
-person moving the task into a state that ends the work resolves every open
-one, the move being the decision. An agent that escalates writes a
-proposal: the decision comes back to the person with the option already
-worked out.
+handed it by the queue (:func:`assert_not_waiting`, :func:`waiting`). Its
+question is a decision request (``decision_requests``, docs/adr/0122): the
+agent that escalates writes it, with options and a recommendation, and where
+no agent does (a spent budget, a send-back by a person or by a change of
+workflow) the server writes its own (:func:`_servers_request`). Only a
+person answers it, and the answer closes the escalation in the same
+transaction (migration 0097); a person moving the task into a state that
+ends the work answers every open one, the move being the decision.
 
 A round only a person may close (``task_leases.round_needs_person``) is not
 an escalation: it is read from the moves every time it is asked
@@ -57,20 +59,22 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from mycelium_core.errors import ConflictError, DomainError, ForbiddenError, NotFoundError
-from mycelium_core.i18n import MessageCode
+from mycelium_core.i18n import MessageCode, render
+from mycelium_core.models.decision_request import DecisionSubject
 from mycelium_core.models.escalation import EscalationReason, TaskEscalation
 from mycelium_core.models.membership import Role
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_lease import TaskLease
 from mycelium_core.models.verification import FailureCause, Verification, VerificationOutcome
 from mycelium_core.services import agent_workers as workers_svc
-from mycelium_core.services import audit, economics
+from mycelium_core.services import audit, economics, person_notify
 from mycelium_core.services import caller as caller_svc
+from mycelium_core.services import decision_requests as requests_svc
 from mycelium_core.services import workflow as wf
+from mycelium_core.services.decision_requests import OptionIn, RequestIn
 from mycelium_core.services.economics import EconomicGrant
 from mycelium_core.services.rbac import require_role
 
-PROPOSAL_MAX = 8000
 _EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
 
 
@@ -80,15 +84,6 @@ NOTIFICATION_KIND_ESCALATION = "escalation"
 
 def _invalid(reason: str) -> DomainError:
     return DomainError(MessageCode.TASK_ESCALATION_INVALID, reason=reason)
-
-
-def _proposal(text: str | None) -> str | None:
-    if text is None:
-        return None
-    text = text.strip()
-    if len(text) > PROPOSAL_MAX:
-        raise _invalid("proposal_too_long")
-    return text or None
 
 
 def waiting() -> ColumnElement[bool]:
@@ -169,9 +164,10 @@ async def _raise(
     actor_id: uuid.UUID | None,
     task_id: uuid.UUID,
     reason: EscalationReason,
-    proposal: str | None,
+    request: RequestIn | None,
     detail: dict[str, Any],
     on_behalf_of: uuid.UUID | None = None,
+    realigned: bool = False,
 ) -> TaskEscalation:
     """Open an escalation of this reason, or return the one of this reason
     already open. Another reason open meanwhile is left as it is: each
@@ -218,7 +214,6 @@ async def _raise(
                 org_id=org_id,
                 task_id=task_id,
                 reason=reason.value,
-                proposal=proposal,
                 detail=detail,
                 work_round=work_round,
                 raised_by_identity_id=raised_by,
@@ -235,6 +230,38 @@ async def _raise(
     if esc is None:  # pragma: no cover - the conflict is an open row of this reason
         raise ConflictError(MessageCode.TASK_ESCALATED, reason=reason.value)
     if inserted is not None:
+        owner = await _owner(session, task_id)
+        # The question the person answers: the agent's, or the server's own
+        # where no agent wrote one (a spent budget, a send-back by a person
+        # or by a change of workflow).
+        if request is not None:
+            await requests_svc.create(
+                session,
+                org_id=org_id,
+                actor_id=actor_id,
+                person_id=owner,
+                subject=DecisionSubject.escalation,
+                request=request,
+                escalation_id=esc.id,
+            )
+        else:
+            await requests_svc.create(
+                session,
+                org_id=org_id,
+                actor_id=actor_id,
+                person_id=owner,
+                subject=DecisionSubject.escalation,
+                request=await _servers_request(
+                    session,
+                    task_id=task_id,
+                    owner=owner,
+                    reason=reason,
+                    detail=detail,
+                    realigned=realigned,
+                ),
+                escalation_id=esc.id,
+                check_state=False,
+            )
         await audit.log(
             session,
             org_id=org_id,
@@ -245,10 +272,103 @@ async def _raise(
             diff={"escalation_id": str(esc.id), "reason": reason.value, **detail},
         )
         # The owner is told, unless the owner opened it by their own act.
-        by_the_owner = caller.is_person and actor_id == await _owner(session, task_id)
+        by_the_owner = caller.is_person and actor_id == owner
         if not by_the_owner:
             await tell_opened(session, esc)
     return esc
+
+
+_QUESTION_TEXT: dict[EscalationReason, MessageCode] = {
+    EscalationReason.rounds: MessageCode.DECISION_Q_ROUNDS,
+    EscalationReason.budget: MessageCode.DECISION_Q_BUDGET,
+    EscalationReason.spec: MessageCode.DECISION_Q_SPEC,
+    EscalationReason.scope: MessageCode.DECISION_Q_SCOPE,
+}
+
+
+async def _servers_request(
+    session: AsyncSession,
+    *,
+    task_id: uuid.UUID,
+    owner: uuid.UUID,
+    reason: EscalationReason,
+    detail: dict[str, Any],
+    realigned: bool,
+) -> RequestIn:
+    """The question the server asks when no agent wrote one, in the owner's
+    language. Its options are what the person can decide from there: a
+    budget spent asks for a new one (going on without it brings the task
+    straight back, since the next take finds it spent), any other reason for
+    another round; both offer to record that the task will not be done, and
+    admit the person's own words. The context says what the server
+    measured, except the tokens and credits of a budget, which are the
+    owner's to read on the task (docs/adr/0109) while the request is read by
+    whoever reads the escalation."""
+    lang = await person_notify.language_of(session, owner)
+    question = render(_QUESTION_TEXT[reason], lang)
+    if realigned:
+        context = render(MessageCode.DECISION_CTX_REALIGNED, lang)
+    elif reason is EscalationReason.rounds:
+        context = render(
+            MessageCode.DECISION_CTX_ROUNDS,
+            lang,
+            failures=detail.get("failures"),
+            threshold=detail.get("threshold"),
+        )
+    else:
+        context = render(_REASON_TEXT[reason.value], lang)
+    wontfix = OptionIn(
+        label=render(MessageCode.DECISION_OPT_WONTFIX, lang),
+        consequence=render(MessageCode.DECISION_OPT_WONTFIX_THEN, lang),
+        act=requests_svc.ActIn(
+            operation="tasks.decide",
+            params={
+                "kind": "wontfix",
+                "task_ids": [str(task_id)],
+                "reason": render(MessageCode.DECISION_WONTFIX_REASON, lang, question=question),
+            },
+            editable=["reason"],
+        ),
+    )
+    if reason is EscalationReason.budget:
+        task = (
+            await session.execute(
+                select(Task.budget_tokens, Task.budget_credits, Task.budget_seconds).where(
+                    Task.id == task_id
+                )
+            )
+        ).one()
+        first = OptionIn(
+            label=render(MessageCode.DECISION_OPT_SET_BUDGET, lang),
+            consequence=render(MessageCode.DECISION_OPT_SET_BUDGET_THEN, lang),
+            act=requests_svc.ActIn(
+                operation="tasks.set_budget",
+                params={
+                    "task_id": str(task_id),
+                    "tokens": task.budget_tokens,
+                    "credits": (
+                        str(task.budget_credits) if task.budget_credits is not None else None
+                    ),
+                    "seconds": task.budget_seconds,
+                },
+                editable=["tokens", "credits", "seconds"],
+            ),
+        )
+        why = render(MessageCode.DECISION_REC_BUDGET, lang)
+    else:
+        first = OptionIn(
+            label=render(MessageCode.DECISION_OPT_ANOTHER_ROUND, lang),
+            consequence=render(MessageCode.DECISION_OPT_ANOTHER_ROUND_THEN, lang),
+        )
+        why = render(MessageCode.DECISION_REC_ROUNDS, lang)
+    return RequestIn(
+        context=context,
+        question=question,
+        options=[first, wontfix],
+        recommended=first.label,
+        recommendation=why,
+        admits_other=True,
+    )
 
 
 _REASON_TEXT: dict[str, MessageCode] = {
@@ -258,10 +378,6 @@ _REASON_TEXT: dict[str, MessageCode] = {
     EscalationReason.scope.value: MessageCode.ESCALATION_REASON_SCOPE,
 }
 
-#: The proposal is quoted in the message up to this many characters; the
-#: whole of it is on the task.
-_PROPOSAL_IN_MESSAGE = 600
-
 
 async def _owner(session: AsyncSession, task_id: uuid.UUID) -> uuid.UUID:
     return (await session.execute(select(Task.owner_id).where(Task.id == task_id))).scalar_one()
@@ -269,24 +385,17 @@ async def _owner(session: AsyncSession, task_id: uuid.UUID) -> uuid.UUID:
 
 async def tell_opened(session: AsyncSession, esc: TaskEscalation) -> int:
     """Tell the task's owner that the task waits for their decision: the
-    reason, what the agent proposes, and the link (task 1aa26d26).
+    reason and the whole of its request, with the link to answer it (task
+    1aa26d26; docs/adr/0122, decision 3).
 
     Sent when the escalation opens, except to a person who opened it by
     their own act: they know. Once per escalation and channel."""
-    from mycelium_core.i18n import render
-    from mycelium_core.services import person_notify
-
     task = (
         await session.execute(select(Task.title, Task.owner_id).where(Task.id == esc.task_id))
     ).one()
     lang = await person_notify.language_of(session, task.owner_id)
-    lines = [render(_REASON_TEXT[esc.reason], lang)]
-    if esc.proposal:
-        proposal = esc.proposal.strip()
-        if len(proposal) > _PROPOSAL_IN_MESSAGE:
-            proposal = proposal[: _PROPOSAL_IN_MESSAGE - 1].rstrip() + "\u2026"
-        lines.append(proposal)
-    lines.append(person_notify.task_url(esc.task_id, esc.org_id))
+    request = await requests_svc.of_escalation(session, esc.id)
+    lines = [render(_REASON_TEXT[esc.reason], lang), *requests_svc.as_message(request, lang)]
     return await person_notify.tell(
         session,
         org_id=esc.org_id,
@@ -335,22 +444,22 @@ async def after_check(
     actor_id: uuid.UUID,
     task_id: uuid.UUID,
     verification: Verification,
-    proposal: str | None,
+    request: RequestIn | None,
     workflow_id: uuid.UUID | None = None,
 ) -> TaskEscalation | None:
     """Escalate on the check just recorded, when it is the send-back that
     reaches the workflow's threshold or one that blames the specification.
-    An agent sending the work back that far writes the proposal the person
-    decides on; without one the move is refused (``proposal_missing``).
+    An agent sending the work back that far writes the request the person
+    decides on; without one the move is refused (``request_missing``). A
+    person or the server sending it back leaves the question to the server.
 
     The threshold is the task's workflow's, or ``workflow_id``'s: the one
     whose station the work left, when a change of workflow took it out
     (``tasks.realign_state``), so moving the task to a workflow that allows
     more send-backs does not raise the bar it is measured against."""
-    proposal = _proposal(proposal)
     if verification.outcome != VerificationOutcome.todo.value:
-        if proposal is not None:
-            raise _invalid("proposal_not_asked")
+        if request is not None:
+            raise _invalid("request_not_asked")
         return None
     threshold = (
         await wf.get_workflow(session, workflow_id)
@@ -364,29 +473,27 @@ async def after_check(
     elif failures >= threshold:
         reason = EscalationReason.rounds
     if reason is None:
-        if proposal is not None:
-            raise _invalid("proposal_not_asked")
+        if request is not None:
+            raise _invalid("request_not_asked")
         return None
     # A send-back the server records for a change of workflow has no
-    # checker to write a proposal (``FailureCause.realigned``).
-    if (
-        proposal is None
-        and verification.cause != FailureCause.realigned.value
-        and (await caller_svc.current(session)).is_model
-    ):
-        raise _invalid("proposal_missing")
+    # checker to write a request (``FailureCause.realigned``).
+    realigned = verification.cause == FailureCause.realigned.value
+    if request is None and not realigned and (await caller_svc.current(session)).is_model:
+        raise _invalid("request_missing")
     return await _raise(
         session,
         org_id=org_id,
         actor_id=actor_id,
         task_id=task_id,
         reason=reason,
-        proposal=proposal,
+        request=request,
         detail={
             "failures": failures,
             "threshold": threshold,
             "verification_id": str(verification.id),
         },
+        realigned=realigned,
     )
 
 
@@ -550,7 +657,7 @@ async def refuse_renewal(
         actor_id=actor_id,
         task_id=lease.task_id,
         reason=EscalationReason.budget,
-        proposal=None,
+        request=None,
         detail=detail,
         on_behalf_of=holder_worker_id,
     )
@@ -577,7 +684,6 @@ async def after_spend(
     actor_id: uuid.UUID | None,
     task_id: uuid.UUID,
     on_behalf_of: uuid.UUID | None = None,
-    proposal: str | None = None,
     ends_work: bool = False,
 ) -> TaskEscalation | None:
     """Escalate when the task's spend has reached its budget, after a move
@@ -598,7 +704,7 @@ async def after_spend(
         actor_id=actor_id,
         task_id=task_id,
         reason=EscalationReason.budget,
-        proposal=_proposal(proposal),
+        request=None,
         detail={"over": over},
         on_behalf_of=on_behalf_of,
     )
@@ -742,11 +848,11 @@ async def escalate(
     actor_id: uuid.UUID,
     task_id: uuid.UUID,
     reason: EscalationReason,
-    proposal: str,
+    request: RequestIn,
     worker_id: uuid.UUID | None = None,
 ) -> TaskEscalation:
-    """Send the task back to a person, with a proposal: the agent would cut,
-    split or drop it (``scope``), or finds its acceptance ambiguous or
+    """Send the task back to a person, with the question it decides: the
+    agent would cut, split or drop it (``scope``), or finds its acceptance ambiguous or
     contradictory (``spec``). Ends the caller's own possession of it, since
     nothing more is to be done until the person decides. The thresholds
     (``rounds``, ``budget``) are the server's to raise, not a caller's."""
@@ -761,9 +867,6 @@ async def escalate(
     )
     if reason not in (EscalationReason.scope, EscalationReason.spec):
         raise _invalid("reason_is_the_servers")
-    text = _proposal(proposal)
-    if text is None:
-        raise _invalid("proposal_missing")
     task = await leases_svc._lock_task(session, task_id)
     if task is None or task.org_id != org_id or task.deleted_at is not None:
         raise NotFoundError(MessageCode.TASK_NOT_FOUND)
@@ -790,7 +893,7 @@ async def escalate(
         actor_id=actor_id,
         task_id=task_id,
         reason=reason,
-        proposal=text,
+        request=request,
         detail={},
     )
 
@@ -802,70 +905,6 @@ async def _require_person(session: AsyncSession) -> caller_svc.Caller:
     return caller
 
 
-async def resolve(
-    session: AsyncSession,
-    *,
-    org_id: uuid.UUID,
-    actor_id: uuid.UUID,
-    task_id: uuid.UUID,
-    resolution: str,
-    reason: EscalationReason | None = None,
-) -> TaskEscalation:
-    """A person's decision on one reason the task waits for: ``reason``, or
-    the only one open. Only a person: the escalation exists because the
-    agents may not decide this. The other reasons stay open, each its own
-    question; with several open and none named the decision is refused
-    (``reason_ambiguous``) rather than given to one the person did not mean."""
-    await require_role(session, org_id, actor_id, Role.member)
-    caller = await _require_person(session)
-    text = resolution.strip()
-    if not text:
-        raise _invalid("resolution_missing")
-    found = [
-        e
-        for e in await open_all(session, task_id=task_id)
-        if reason is None or e.reason == reason.value
-    ]
-    if not found:
-        raise _invalid("not_waiting")
-    if len(found) > 1:
-        raise _invalid("reason_ambiguous")
-    esc = found[0]
-    return await _close(
-        session, org_id=org_id, actor_id=actor_id, esc=esc, resolution=text, caller=caller
-    )
-
-
-async def _close(
-    session: AsyncSession,
-    *,
-    org_id: uuid.UUID,
-    actor_id: uuid.UUID,
-    esc: TaskEscalation,
-    resolution: str,
-    caller: caller_svc.Caller,
-) -> TaskEscalation:
-    # Dated by the database (``task_escalations_resolved_once``), and read
-    # back as it dated it for whoever returns the row.
-    esc.resolved_at = func.now()
-    esc.resolved_by_identity_id = await workers_svc.caller_identity(
-        session, org_id=org_id, actor_id=actor_id, token_id=caller.token_id
-    )
-    esc.resolution = resolution
-    await session.flush()
-    await session.refresh(esc)
-    await audit.log(
-        session,
-        org_id=org_id,
-        actor_id=actor_id,
-        entity="task",
-        entity_id=esc.task_id,
-        action="resolve_escalation",
-        diff={"escalation_id": str(esc.id), "reason": esc.reason},
-    )
-    return esc
-
-
 async def resolve_by_move(
     session: AsyncSession,
     *,
@@ -875,22 +914,26 @@ async def resolve_by_move(
     into_state: str,
 ) -> TaskEscalation | None:
     """A person moving a waiting task into a state that ends the work has
-    decided every question open on it: the move is the resolution of each.
-    Any other move by a person leaves the task waiting, and a model's is
-    refused before it gets here. Returns the last one closed."""
+    decided every question open on it: the move is the answer to each
+    request, and the database closes each escalation with its answer
+    (migration 0097). Any other move by a person leaves the task waiting,
+    and a model's is refused before it gets here. Returns the last one
+    closed."""
     caller = await caller_svc.current(session)
     if not caller.is_person:
         return None
     closed = None
     for esc in await open_all(session, task_id=task_id):
-        closed = await _close(
+        answered = await requests_svc.answer_by_move(
             session,
             org_id=org_id,
             actor_id=actor_id,
-            esc=esc,
-            resolution=f"moved to {into_state}",
-            caller=caller,
+            row=await requests_svc.of_escalation(session, esc.id),
+            state_name=into_state,
         )
+        if answered:
+            await session.refresh(esc)
+            closed = esc
     return closed
 
 

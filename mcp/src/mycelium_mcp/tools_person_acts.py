@@ -4,10 +4,11 @@
 An MCP caller may be a person asking through a model or an agent on its
 own, and the server cannot tell which. Each tool here keeps the name and the
 arguments of the act, and ``bind_tool`` binds it as a proposal: the call
-writes the act down for the person (``person_confirmations``) and answers
-``pending`` with the link where the person confirms it in the web app; it
-runs then, as the person's. ``confirmation_status`` reads where a proposal
-stands.
+writes the act down for the person as a decision request
+(``decision_requests.propose_act``) and answers ``pending`` with the link
+where the person confirms it in their own session; it runs then, as the
+person's. ``decision_status`` reads where a request stands, and
+``decision_revise`` rewrites one the caller asked.
 
 Imported at the end of ``server.py``, like the other generated tools.
 """
@@ -25,7 +26,6 @@ _ACTS: tuple[tuple[str, str], ...] = (
     # tasks (docs/adr/0102, docs/adr/0104)
     ("task_decide", "tasks.decide"),
     ("task_revoke_decision", "tasks.revoke_decision"),
-    ("resolve_escalation", "tasks.resolve_escalation"),
     ("set_task_budget", "tasks.set_budget"),
     ("set_escalation_threshold", "tasks.set_escalation_threshold"),
     ("set_escalation_deadlines", "tasks.set_escalation_deadlines"),
@@ -61,6 +61,5 @@ _ACTS: tuple[tuple[str, str], ...] = (
 )
 
 TOOLS: dict[str, Any] = {name: bind_tool(mcp, op_ctx, op_id, name=name) for name, op_id in _ACTS}
-TOOLS["confirmation_status"] = bind_tool(
-    mcp, op_ctx, "confirmations.status", name="confirmation_status"
-)
+TOOLS["decision_status"] = bind_tool(mcp, op_ctx, "decisions.status", name="decision_status")
+TOOLS["decision_revise"] = bind_tool(mcp, op_ctx, "decisions.revise", name="decision_revise")

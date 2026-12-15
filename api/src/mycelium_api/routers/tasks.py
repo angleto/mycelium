@@ -144,9 +144,6 @@ bind_route(
     router, "POST", "/decisions/revoke", "tasks.revoke_decision", name="task_revoke_decision"
 )
 bind_route(router, "POST", "/escalate", "tasks.escalate", name="escalate_task")
-bind_route(
-    router, "POST", "/escalation/resolve", "tasks.resolve_escalation", name="resolve_escalation"
-)
 bind_route(router, "POST", "/budget", "tasks.set_budget", name="set_task_budget")
 bind_route(
     router,

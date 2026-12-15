@@ -1,5 +1,7 @@
 """Adversarial verification of task 6568cd4d (person confirmations, stdio
-as a model), written by a verifier that did not author the work.
+as a model), written by a verifier that did not author the work; ported to
+decision requests about an act (task 564847f4, migration 0097,
+docs/adr/0122), each claim kept.
 
 Each test states the claim it attacks. A test that fails here is a claim the
 delivery makes and the code does not keep; a test that passes is a claim that
@@ -25,9 +27,8 @@ from tests_helpers import live_api, stdio_agent, stdio_params
 from mycelium_api.main import app
 from mycelium_core.db import tenant_session
 from mycelium_core.embedder import set_embedder_override
-from mycelium_core.models.person_confirmation import PersonConfirmation
-from mycelium_core.services import person_confirmations as svc
-from mycelium_core.services import person_notify
+from mycelium_core.services import decision_requests as svc
+from mycelium_core.services import person_acts, person_notify
 from mycelium_mcp.tools_person_acts import TOOLS
 
 
@@ -63,15 +64,15 @@ def _h(p: dict[str, Any]) -> dict[str, str]:
 
 
 async def test_a_model_on_stdio_does_not_confirm_its_own_proposal() -> None:
-    """Claim (ADR-0066 amendment): "The channel the model cannot reach is the
-    person's web session: no MCP tool confirms, and the confirmation routes
-    are HUMAN_ONLY."
+    """Claim (ADR-0066 amendment, docs/adr/0122 as amended): "The channel the
+    model cannot reach is the person's own session: no MCP tool answers, and
+    the decision routes are HUMAN_ONLY."
 
-    On stdio the person's session token is an argument the model passes on
-    every call: the model holds it. The digest is sha256 of the arguments the
-    model itself sent, so it needs nothing from the page. A script the model
-    runs (curl, httpx) presents that token to POST /confirmations/confirm,
-    which classifies it ``human_api`` with no subject: a person."""
+    The model on stdio holds an agent token. It is given here the most it
+    could learn, the digest of the very text the person reads, and presents
+    its token to POST /decisions/answer, as the owner it works for (without
+    the role the refusal would be the economics one, which says nothing
+    about the model)."""
     async with _client() as c:
         p = await _signup(c)
         r = await c.post("/tasks", headers=_h(p), json={"title": "budgeted"})
@@ -83,25 +84,19 @@ async def test_a_model_on_stdio_does_not_confirm_its_own_proposal() -> None:
             token=p["token"], org_id=p["workspace_id"], task_id=task_id, tokens=999
         )
         assert prop["status"] == "pending"
-        # The model computes the digest of what it sent; it reads no page.
-        own_digest = svc.digest(
-            {"task_id": task_id, "tokens": 999, "credits": None, "seconds": None}
-        )
-        # The same model, from a shell, with the same token, as the owner it
-        # works for (without the role the refusal would be the economics
-        # one, which says nothing about the model).
+        shown = (await c.get(f"/decisions/{prop['decision_id']}", headers=_h(p))).json()
+        act = next(o for o in shown["options"] if o["kind"] == "act")
         r = await c.post(
-            "/confirmations/confirm",
+            "/decisions/answer",
             headers={
                 "Authorization": f"Bearer {model_token}",
                 "X-Workspace-Id": p["workspace_id"],
                 "X-Workspace-Role": "owner",
             },
-            json={"confirmation_id": prop["confirmation_id"], "params_digest": own_digest},
+            json={"decision_id": prop["decision_id"], "digest": shown["digest"], "key": act["key"]},
         )
     assert r.status_code == 403, (
-        "a model holding the stdio session token confirmed its own proposal: "
-        f"{r.status_code} {r.text}"
+        f"a model holding the stdio agent token answered its own proposal: {r.status_code} {r.text}"
     )
     assert r.json()["code"] == "agent.person_only", r.text
 
@@ -112,17 +107,8 @@ async def test_a_model_on_stdio_does_not_confirm_its_own_proposal() -> None:
 async def _described(operation: str, params: dict[str, Any]) -> dict[str, dict[str, Any]]:
     async with _client() as c:
         p = await _signup(c)
-    row = PersonConfirmation(
-        org_id=uuid.UUID(p["workspace_id"]),
-        person_id=uuid.UUID(p["user_id"]),
-        operation=operation,
-        params=params,
-        params_digest=svc.digest(params),
-        targets=[],
-        proposed_by_kind="human_stdio",
-    )
     async with tenant_session(p["workspace_id"], p["user_id"], actor_kind="human_api") as s:
-        fields = await svc.describe(s, row)
+        fields = await person_acts.describe(s, operation, params)
     return {f.name: {"value": f.value, "objects": f.objects} for f in fields}
 
 
@@ -190,12 +176,24 @@ async def test_every_object_an_act_names_is_shown_by_its_title(
 
 # ----- d. the database ------------------------------------------------------
 
+#: The fewest columns a request about an act is inserted with; the database
+#: writes the rest (``decision_requests_stamp``, migration 0097).
+_INSERT_ACT = (
+    "INSERT INTO decision_requests (id, org_id, person_id, subject, context, question, "
+    "options, recommended_key, recommendation, admits_other, digest, state, "
+    "created_by_kind{extra}) "
+    "VALUES (gen_random_uuid(), :o, :u, 'act', 'c', 'q', "
+    '\'[{{"key": "k", "kind": "answer", "label": "L", "consequence": "C"}}]\', '
+    "'k', 'r', false, 'x', 'open', 'x'{values}) "
+)
+
 
 async def test_the_database_writes_every_proposer_column() -> None:
-    """Claim (0077): "the proposer is the inserting session, never a value
-    the caller sends". ``proposed_by_identity_id``, which the page renders
-    as "assistant @handle", is not stamped: an agent session writes any
-    identity of the workspace there, the person's own included."""
+    """Claim (0077, kept by 0097): "the proposer is the inserting session,
+    never a value the caller sends". ``created_by_identity_id``, which the
+    page renders as "assistant @handle", must be stamped: otherwise an agent
+    session writes any identity of the workspace there, the person's own
+    included."""
     async with _client() as c:
         p = await _signup(c)
         r = await c.post(
@@ -216,55 +214,81 @@ async def test_the_database_writes_every_proposer_column() -> None:
         row = (
             await s.execute(
                 text(
-                    "INSERT INTO person_confirmations (id, org_id, person_id, operation, params, "
-                    "params_digest, targets, proposed_by_kind, proposed_by_identity_id, "
-                    "expires_at) VALUES (gen_random_uuid(), :o, :u, 'tasks.set_budget', '{}', "
-                    "'x', '[]', 'x', :i, now()) RETURNING proposed_by_kind, "
-                    "proposed_by_identity_id"
+                    _INSERT_ACT.format(extra=", created_by_identity_id", values=", :i")
+                    + "RETURNING created_by_kind, created_by_identity_id"
                 ),
                 {"o": uuid.UUID(p["workspace_id"]), "u": uuid.UUID(p["user_id"]), "i": ident},
             )
         ).one()
     assert row[0] == "mcp_token"
-    assert row[1] is None, "proposed_by_identity_id kept the value the inserting session sent"
+    assert row[1] is None, "created_by_identity_id kept the value the inserting session sent"
 
 
-async def test_the_database_alone_holds_without_session_settings() -> None:
-    """A session of the application role with no ``app.*`` settings at all:
-    no decision, no change to the arguments, no delete."""
+async def _proposed_without_session(p: dict[str, Any]) -> uuid.UUID:
     async with _client() as c:
-        p = await _signup(c)
         r = await c.post("/tasks", headers=_h(p), json={"title": "t"})
         await stdio_agent(p["token"], p["workspace_id"])
         prop = await TOOLS["set_task_budget"](
             token=p["token"], org_id=p["workspace_id"], task_id=r.json()["id"], tokens=1
         )
-    cid = uuid.UUID(prop["confirmation_id"])
+    return uuid.UUID(prop["decision_id"])
+
+
+def _run_without_session_settings(org: str, did: uuid.UUID, stmts: tuple[str, ...]) -> None:
+    """Each statement in a session of the application role carrying only
+    ``app.current_org``: refused, or touching no row."""
     from mycelium_core.config import get_settings
 
     url = get_settings().database_url.replace("+asyncpg", "+psycopg")
     engine = sa.create_engine(url)
     try:
-        for stmt in (
-            "UPDATE person_confirmations SET outcome = 'confirmed' WHERE id = :i",
-            "UPDATE person_confirmations SET params = '{}' WHERE id = :i",
-            "UPDATE person_confirmations SET expires_at = now() + interval '1 year' WHERE id = :i",
-            "DELETE FROM person_confirmations WHERE id = :i",
-        ):
+        for stmt in stmts:
             with engine.begin() as conn:
                 # Without app.current_org RLS hides the row: set the org only,
                 # as the most a session of the role can claim without a caller.
-                conn.execute(
-                    text("SELECT set_config('app.current_org', :o, true)"),
-                    {"o": p["workspace_id"]},
-                )
+                conn.execute(text("SELECT set_config('app.current_org', :o, true)"), {"o": org})
                 try:
-                    res = conn.execute(text(stmt), {"i": cid})
+                    res = conn.execute(text(stmt), {"i": did})
                 except DBAPIError:
                     continue
                 assert res.rowcount == 0, stmt
     finally:
         engine.dispose()
+
+
+async def test_the_database_alone_holds_without_session_settings() -> None:
+    """A session of the application role with no ``app.*`` settings but
+    its workspace: no answer, no change to the clock, no delete."""
+    async with _client() as c:
+        p = await _signup(c)
+    did = await _proposed_without_session(p)
+    _run_without_session_settings(
+        p["workspace_id"],
+        did,
+        (
+            "UPDATE decision_requests SET state = 'answered', answered_via = 'option', "
+            "answer_key = options->0->>'key', channel = 'person_session' WHERE id = :i",
+            "UPDATE decision_requests SET expires_at = now() + interval '1 year' WHERE id = :i",
+            "DELETE FROM decision_requests WHERE id = :i",
+        ),
+    )
+
+
+async def test_the_database_alone_keeps_the_arguments_without_session_settings() -> None:
+    """The same session, rewriting the arguments of the act: the claim of
+    0077 was that no session of the role changes them."""
+    async with _client() as c:
+        p = await _signup(c)
+    did = await _proposed_without_session(p)
+    _run_without_session_settings(
+        p["workspace_id"],
+        did,
+        (
+            "UPDATE decision_requests SET options = (SELECT jsonb_agg(CASE "
+            "WHEN o->>'kind' = 'act' THEN jsonb_set(o, '{params}', '{}'::jsonb) ELSE o END) "
+            "FROM jsonb_array_elements(options) o) WHERE id = :i",
+        ),
+    )
 
 
 # ----- f. notifications -----------------------------------------------------
@@ -294,7 +318,7 @@ async def test_the_cap_holds_when_proposals_arrive_together() -> None:
                 await s.execute(
                     sa.select(Notification.channel).where(
                         Notification.user_id == uuid.UUID(p["user_id"]),
-                        Notification.kind == svc.NOTIFICATION_KIND,
+                        Notification.kind == svc.NOTIFICATION_KIND_ACT,
                     )
                 )
             )

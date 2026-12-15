@@ -400,10 +400,62 @@ _CAUSE_OPTION = typer.Option(
 )
 _TOKENS_OPTION = typer.Option(None, "--tokens", min=0, help="Tokens this possession cost.")
 _CREDITS_OPTION = typer.Option(None, "--credits", min=0.0, help="Credits it cost.")
+# The question a task returned to a person carries (docs/adr/0122): written
+# by the agent that returns it, answered by the person.
+_CONTEXT_OPTION = typer.Option(None, "--context", help="What the person needs to know.")
+_QUESTION_OPTION = typer.Option(None, "--question", help="The question they decide.")
+_ASK_OPTION = typer.Option(
+    None,
+    "--option",
+    help="An option, as 'label::consequence'; repeat it, one per option. The label says "
+    "what the option is, never a number or a letter.",
+)
+_RECOMMEND_OPTION = typer.Option(None, "--recommend", help="The label you recommend.")
+_WHY_OPTION = typer.Option(None, "--why", help="Why you recommend it.")
+_NO_OTHER_OPTION = typer.Option(
+    False, "--no-other", help="The person may only pick an option, not answer in words."
+)
+
+
+def _request(
+    context: str | None,
+    question: str | None,
+    options: list[str] | None,
+    recommend: str | None,
+    why: str | None,
+    no_other: bool,
+) -> dict[str, Any] | None:
+    """The question for the person from the options, or None when none was
+    given. Whether it is readable is the server's to check."""
+    given = (context, question, options, recommend, why)
+    if all(v is None for v in given):
+        return None
+    if any(v is None for v in given):
+        raise CLIError(
+            "A question for the person takes --context, --question, at least one --option, "
+            "--recommend and --why."
+        )
+    parsed: list[dict[str, str]] = []
+    for raw in options or []:
+        label, sep, consequence = raw.partition("::")
+        if not sep:
+            raise CLIError(f"--option takes 'label::consequence'; got {raw!r}.")
+        parsed.append({"label": label.strip(), "consequence": consequence.strip()})
+    return {
+        "context": context,
+        "question": question,
+        "options": parsed,
+        "recommended": recommend,
+        "recommendation": why,
+        "admits_other": not no_other,
+    }
 
 
 def _check_report(
-    sha: str | None, ran: list[str] | None, cause: str | None, proposal: str | None = None
+    sha: str | None,
+    ran: list[str] | None,
+    cause: str | None,
+    request: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """The report of a check from the options, or None when none was given.
     The shape is the server's to check; only EXIT:COMMAND is parsed here."""
@@ -418,7 +470,7 @@ def _check_report(
             raise CLIError(f"--ran takes EXIT:COMMAND, as 0:make test; got {item!r}.")
         commands.append({"command": command.strip(), "exit_code": exit_code})
     report: dict[str, Any] = {
-        k: v for k, v in (("sha", sha), ("cause", cause), ("proposal", proposal)) if v is not None
+        k: v for k, v in (("sha", sha), ("cause", cause), ("request", request)) if v is not None
     }
     if commands:
         report["commands"] = commands
@@ -487,12 +539,12 @@ def to(
     sha: str | None = _SHA_OPTION,
     ran: list[str] | None = _RAN_OPTION,
     cause: str | None = _CAUSE_OPTION,
-    proposal: str | None = typer.Option(
-        None,
-        "--proposal",
-        help="What you propose a person decide, when this send-back returns the task to a "
-        "person: the one that reaches the workflow's threshold, or one with cause spec.",
-    ),
+    context: str | None = _CONTEXT_OPTION,
+    question: str | None = _QUESTION_OPTION,
+    option: list[str] | None = _ASK_OPTION,
+    recommend: str | None = _RECOMMEND_OPTION,
+    why: str | None = _WHY_OPTION,
+    no_other: bool = _NO_OTHER_OPTION,
     tokens: int | None = _TOKENS_OPTION,
     credits: float | None = _CREDITS_OPTION,
 ) -> None:
@@ -504,7 +556,10 @@ def to(
 
     Leaving the checking station ends a check, which is recorded: ``--sha``
     the commit checked, ``--ran`` each acceptance command with its exit
-    code, and, sending the work back, ``--cause``. ``--tokens`` and
+    code, and, sending the work back, ``--cause``. A send-back that returns
+    the task to a person (the one that reaches the workflow's threshold, or
+    one with cause spec) carries the question they decide: ``--context``,
+    ``--question``, each ``--option``, ``--recommend`` and ``--why``. ``--tokens`` and
     ``--credits`` are what holding the task cost."""
     _transition(
         task_id,
@@ -512,7 +567,9 @@ def to(
         worker=worker,
         duplicate_of=duplicate_of,
         decision=decision,
-        report=_check_report(sha, ran, cause, proposal),
+        report=_check_report(
+            sha, ran, cause, _request(context, question, option, recommend, why, no_other)
+        ),
         cost=_cost(tokens, credits),
     )
 
@@ -1180,7 +1237,7 @@ def _truncate(s: str, n: int) -> str:
 @app.command()
 def escalation(task_id: str = typer.Argument(..., autocompletion=complete_task_id)) -> None:
     """Whether the task waits for a person's decision, and why: its
-    escalations with the proposal and the resolution, the send-backs counted
+    escalations with the question each asks and its answer, the send-backs counted
     against the workflow's threshold, and the budget against what it spent."""
     with client() as c:
         full = _resolve_task(c, task_id)
@@ -1199,10 +1256,15 @@ def escalation(task_id: str = typer.Argument(..., autocompletion=complete_task_i
         if budget.get(key) is not None:
             out().print(f"  {key}: {spent.get(key)} of {budget[key]}")
     for e in st["escalations"]:
-        state = f"resolved: {e['resolution']}" if e.get("resolved_at") else "open"
+        q = e["question"]
+        state = f"answered: {q['answer']}" if q.get("answer") else q["status"]
         out().print(f"{e['raised_at'][:16]}  {e['reason']:<7} {state}")
-        if e.get("proposal"):
-            out().print(f"    proposal: {e['proposal']}")
+        out().print(f"    {q['question']}")
+        for o in q["options"]:
+            mark = " (recommended)" if o["label"] == q["recommended"] else ""
+            out().print(f"    - {o['label']}{mark}: {o['consequence']}")
+        if q["status"] == "open":
+            out().print(f"    {q['url']}")
 
 
 @app.command()
@@ -1427,46 +1489,35 @@ def revoke_decision(decision_id: str = typer.Argument(..., help="The decision's 
 def escalate(
     task_id: str = typer.Argument(..., autocompletion=complete_task_id),
     reason: str = typer.Argument(..., help="scope (cut, split or drop it) or spec."),
-    proposal: str = typer.Option(..., "--proposal", help="What you propose the person decide."),
+    context: str | None = _CONTEXT_OPTION,
+    question: str | None = _QUESTION_OPTION,
+    option: list[str] | None = _ASK_OPTION,
+    recommend: str | None = _RECOMMEND_OPTION,
+    why: str | None = _WHY_OPTION,
+    no_other: bool = _NO_OTHER_OPTION,
     worker: str | None = _WORKER_OPTION,
 ) -> None:
-    """Send a task back to a person as a decision, with a proposal, instead
-    of cutting, splitting or dropping it yourself, or when its acceptance is
-    ambiguous. Your hold on it ends; no agent takes it until a person
-    resolves it."""
+    """Send a task back to a person as a decision, with the question they
+    decide, instead of cutting, splitting or dropping it yourself, or when
+    its acceptance is ambiguous. Your hold on it ends; no agent takes it
+    until the person answers."""
     raw_worker = worker_cmd.current_worker(worker)
     worker_id = worker_cmd.parse_worker(raw_worker) if raw_worker is not None else None
+    request = _request(context, question, option, recommend, why, no_other)
+    if request is None:
+        raise CLIError(
+            "Escalating takes the question for the person: --context, --question, at least "
+            "one --option, --recommend and --why."
+        )
     with client() as c:
         if worker_id is not None:
             c.worker = worker_id
         full = _resolve_task(c, task_id)
-        body: dict[str, Any] = {"task_id": full, "reason": reason, "proposal": proposal}
+        body: dict[str, Any] = {"task_id": full, "reason": reason, "request": request}
         if worker_id is not None:
             body["worker_id"] = worker_id
         get_json(c.post("/tasks/escalate", json=body))
     success(f"{short_id(full)} waits for a person's decision.")
-
-
-@app.command()
-def resolve(
-    task_id: str = typer.Argument(..., autocompletion=complete_task_id),
-    resolution: str = typer.Argument(..., help="What you decided."),
-    reason: str | None = typer.Option(
-        None,
-        "--reason",
-        help="The reason decided (rounds, budget, spec, scope); needed when several are open.",
-    ),
-) -> None:
-    """Decide on one reason a task waits for a person; the others stay open.
-    A person's act: from an unlocked terminal (mycelium auth unlock), not
-    with an agent token."""
-    with client() as c:
-        full = _resolve_task(c, task_id)
-        body: dict[str, Any] = {"task_id": full, "resolution": resolution}
-        if reason is not None:
-            body["reason"] = reason
-        get_json(c.post("/tasks/escalation/resolve", json=body))
-    success(f"{short_id(full)} resolved.")
 
 
 @app.command()

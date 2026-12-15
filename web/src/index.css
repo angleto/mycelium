@@ -9108,3 +9108,66 @@ button.btn--danger:hover {
   flex: 1 1 16rem;
   min-width: 0;
 }
+
+/* A decision request (docs/adr/0122): the decisions page, a row of Oggi
+   and an open escalation draw the same component. Each option is a block
+   with the button that answers with it; the recommended one is marked by
+   a border in the accent and a label, never by its place in the list. */
+.decisionrequest {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-8);
+}
+.decisionrequest__question {
+  margin: 0;
+}
+.decisionrequest__context {
+  margin: 0;
+  white-space: pre-wrap;
+}
+.decisionrequest__options {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-8);
+}
+.decisionrequest__option {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-8);
+  padding: var(--sp-8) var(--sp-12);
+  background: var(--surface);
+}
+.decisionrequest__option--recommended {
+  border-color: var(--accent);
+}
+.decisionrequest__recommended {
+  margin-left: var(--sp-8);
+  padding: var(--sp-2) var(--sp-8);
+  border-radius: var(--radius-pill);
+  background: var(--accent-weak);
+  color: var(--accent);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+.decisionrequest__consequence {
+  margin: var(--sp-4) 0 0;
+}
+.decisionrequest__fields {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: var(--sp-4) var(--sp-12);
+  margin: var(--sp-8) 0 0;
+}
+.decisionrequest__field {
+  display: contents;
+}
+.decisionrequest__field dd {
+  margin: 0;
+}
+.decisionrequest__other {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-6);
+}

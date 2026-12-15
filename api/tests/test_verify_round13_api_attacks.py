@@ -22,6 +22,7 @@ from typing import Any
 import httpx
 import pytest
 from httpx import ASGITransport, AsyncClient
+from test_escalation_surfaces import ASKED  # type: ignore[import-not-found]
 from test_verification_record_surfaces import (  # type: ignore[import-not-found]
     _Bridge,
     _owner,
@@ -97,7 +98,7 @@ async def test_evidence_emptied_by_real_deletes_reads_on_every_surface(
         r = await c.post(
             "/tasks/escalate",
             headers=agent,
-            json={"task_id": tid, "reason": "spec", "proposal": "ask", "worker_id": checker},
+            json={"task_id": tid, "reason": "spec", "request": ASKED, "worker_id": checker},
         )
         assert r.status_code in (200, 201), r.text
 
@@ -123,6 +124,8 @@ async def test_evidence_emptied_by_real_deletes_reads_on_every_surface(
             "checks": ("/tasks/checks", {"task_id": tid}),
             "escalations": ("/tasks/escalations", {"task_id": tid}),
             "waiting": ("/tasks/waiting-for-person", {}),
+            # The escalation's request names the deleted assistant as its asker.
+            "decisions": ("/decisions", {}),
         }
         failed = {}
         for name, (path, params) in reads.items():
@@ -146,10 +149,22 @@ async def test_evidence_emptied_by_real_deletes_reads_on_every_surface(
             assert "None" not in shown.stdout, (args, shown.stdout)
 
         # The person keeps working the task after the deletes.
-        r = await c.post(
-            "/tasks/escalation/resolve", headers=owner, json={"task_id": tid, "resolution": "go"}
-        )
-        assert r.status_code == 200, r.text
+        # Answering the escalation's request resolves it (migration 0097).
+        st = (await c.get("/tasks/escalations", headers=owner, params={"task_id": tid})).json()
+        assert st["escalations"], st
+        for esc in st["escalations"]:
+            r = await c.post(
+                "/decisions/answer",
+                headers=owner,
+                json={
+                    "decision_id": esc["question"]["decision_id"],
+                    "digest": esc["question"]["digest"],
+                    "other": "go",
+                },
+            )
+            assert r.status_code == 200, r.text
+        st = (await c.get("/tasks/escalations", headers=owner, params={"task_id": tid})).json()
+        assert all(e["resolved_at"] is not None for e in st["escalations"]), st
         assert (await _to(c, owner, tid, states["in_progress"]["id"])).status_code == 200
         r = await _to(c, owner, tid, states["done"]["id"])
         assert r.status_code == 200, r.text

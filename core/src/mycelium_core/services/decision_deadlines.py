@@ -16,7 +16,7 @@ still open, a confirmation at risk is still pending.
   ``escalation_overdue_hours``, that it is late. Both go to the same person:
   Angelo decided on 13 December 2026 that a second recipient is not wanted
   (escalation 62c01b65 on task 1aa26d26).
-- A confirmation still pending past half its life tells the person it will
+- A request about an act (a confirmation) still open past half its life tells the person it will
   expire. Its second threshold is its expiry, which it already has.
 - A session that waits for its person (``your_turn`` or ``blocked``) tells
   them once per wait, when they are away, as Angelo chose on 13 December
@@ -50,6 +50,7 @@ from dataclasses import dataclass
 from sqlalchemy import and_, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mycelium_core import operations as ops
 from mycelium_core.i18n import MessageCode, render
 from mycelium_core.models.agent_session import AgentSession, Attention, BlockedOn
 from mycelium_core.models.agent_session_exchange import (
@@ -58,10 +59,10 @@ from mycelium_core.models.agent_session_exchange import (
     SessionAlertLevel,
     SessionAlertPref,
 )
+from mycelium_core.models.decision_request import DecisionRequest, DecisionState, OptionKind
 from mycelium_core.models.escalation import TaskEscalation
-from mycelium_core.models.person_confirmation import PersonConfirmation
 from mycelium_core.models.task import Task
-from mycelium_core.services import person_notify
+from mycelium_core.services import decision_requests, person_notify
 from mycelium_core.services import workflow as wf
 from mycelium_core.services.escalations import NOTIFICATION_KIND_ESCALATION
 
@@ -145,21 +146,20 @@ async def tell_due_escalations(session: AsyncSession, *, org_id: uuid.UUID) -> i
 
 
 async def tell_confirmations_at_risk(session: AsyncSession, *, org_id: uuid.UUID) -> int:
-    """Tell the person of each pending confirmation past half its life that
-    it will expire; return how many messages were queued now."""
-    from mycelium_core.services.person_confirmations import confirm_url, summary_of
-
+    """Tell the person of each request about an act, still open past half
+    its life, that it will expire; return how many messages were queued
+    now. Only a request about an act expires (migration 0097)."""
     now = await _now(session)
     rows = (
         (
             await session.execute(
-                select(PersonConfirmation)
+                select(DecisionRequest)
                 .where(
-                    PersonConfirmation.org_id == org_id,
-                    PersonConfirmation.decided_at.is_(None),
-                    PersonConfirmation.expires_at > now,
+                    DecisionRequest.org_id == org_id,
+                    DecisionRequest.state == DecisionState.open.value,
+                    DecisionRequest.expires_at > now,
                 )
-                .order_by(PersonConfirmation.created_at, PersonConfirmation.id)
+                .order_by(DecisionRequest.created_at, DecisionRequest.id)
             )
         )
         .scalars()
@@ -167,8 +167,9 @@ async def tell_confirmations_at_risk(session: AsyncSession, *, org_id: uuid.UUID
     )
     queued = 0
     for row in rows:
-        if now < row.created_at + (row.expires_at - row.created_at) / 2:
+        if row.expires_at is None or now < row.created_at + (row.expires_at - row.created_at) / 2:
             continue
+        act = next(o for o in row.options if o["kind"] == OptionKind.act.value)
         lang = await person_notify.language_of(session, row.person_id)
         minutes = max(1, math.ceil((row.expires_at - now).total_seconds() / 60))
         queued += await person_notify.tell(
@@ -176,12 +177,14 @@ async def tell_confirmations_at_risk(session: AsyncSession, *, org_id: uuid.UUID
             org_id=org_id,
             person_id=row.person_id,
             kind=NOTIFICATION_KIND_DEADLINE,
-            title=render(MessageCode.CONFIRM_AT_RISK_TITLE, lang, summary=summary_of(row)),
+            title=render(
+                MessageCode.CONFIRM_AT_RISK_TITLE, lang, summary=ops.get(act["operation"]).summary
+            ),
             body=render(
                 MessageCode.CONFIRM_AT_RISK_BODY,
                 lang,
                 minutes=minutes,
-                url=confirm_url(row.id, org_id),
+                url=decision_requests.url(row.id, org_id),
             ),
             dedupe_key=f"confirm:{row.id}:at_risk",
         )

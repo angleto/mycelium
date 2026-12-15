@@ -1,25 +1,45 @@
 // A task that returned to a person (docs/adr/0104). Pinned: a waiting task
-// shows why it came back and the agent's proposal, and the decision goes to
-// the resolve endpoint with what the person wrote; the count against the
-// threshold and the spend against the budget are shown; an empty budget
-// field is sent as no limit; the workflow's threshold is saved through its
-// own endpoint. A round only the person may close shows as such, with no
-// decision to take on it. A person's decision that a task is not to be done
-// goes to its own endpoint (docs/adr/0102), and a live one may be revoked
-// there; the list of tasks waiting for the person shows both kinds, oldest
-// first, a page at a time with the total. The budget form is the owner's
-// (docs/adr/0109): anyone else is offered none and sends nothing.
+// shows why it came back and the question it asks (docs/adr/0122). The
+// question is addressed to one person, and the server reads the whole
+// request only to them (anyone else gets 404): the person it asks answers it
+// here, by the option's key with the digest shown; anyone else reads it as
+// it stands and is offered nothing to send. A past escalation shows the
+// answer it got. The count against the threshold and the spend against the
+// budget are shown; an empty budget field is sent as no limit; the
+// workflow's threshold is saved through its own endpoint. A round only the
+// person may close shows as such, with no decision to take on it. A
+// person's decision that a task is not to be done goes to its own endpoint
+// (docs/adr/0102), and a live one may be revoked there; the list of tasks
+// waiting for the person shows both kinds, oldest first, a page at a time
+// with the total. The budget form is the owner's (docs/adr/0109): anyone
+// else is offered none and sends nothing.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import i18n from '../i18n'
 
+const question = {
+  decision_id: 'd-open',
+  context: 'The agent would split the importer from the exporter.',
+  question: 'Split the task in two?',
+  options: [
+    { key: 'k-split', kind: 'answer', label: 'Split it', consequence: 'Two tasks, one per side.' },
+    { key: 'k-keep', kind: 'answer', label: 'Keep it whole', consequence: 'The agent carries on as is.' },
+  ],
+  recommended: 'Split it',
+  recommendation: 'The two sides share no code.',
+  admits_other: true,
+  digest: 'd'.repeat(64),
+  status: 'open',
+  answer: null,
+  answered_via: null,
+  url: 'http://app/decisions/d-open',
+}
 const open = {
   id: 'e-1',
   task_id: 't-1',
   reason: 'scope',
-  proposal: 'Split the importer from the exporter.',
   detail: {},
   work_round: 0,
   raised_by_identity_id: 'i-1',
@@ -27,23 +47,57 @@ const open = {
   raised_at: '2026-12-07T10:00:00Z',
   resolved_at: null,
   resolved_by_identity_id: null,
-  resolution: null,
+  question,
 }
 const resolved = {
   ...open,
   id: 'e-0',
   reason: 'rounds',
-  proposal: 'Narrow the acceptance.',
   resolved_at: '2026-12-06T10:00:00Z',
-  resolution: 'Keep the acceptance, fix the parser.',
+  question: {
+    ...question,
+    decision_id: 'd-past',
+    status: 'answered',
+    answer: 'Keep the acceptance, fix the parser.',
+    answered_via: 'other',
+  },
 }
+// The whole request, as decisions.show answers the person it asks.
+const asked = {
+  id: 'd-open',
+  subject: 'escalation',
+  escalation_id: 'e-1',
+  session_id: null,
+  context: question.context,
+  question: question.question,
+  options: question.options.map((o) => ({ ...o, act: null })),
+  recommended: question.recommended,
+  recommendation: question.recommendation,
+  admits_other: true,
+  digest: question.digest,
+  status: 'open',
+  answer: null,
+  asked_by: 'the system',
+  created_at: '2026-12-07T10:00:00Z',
+  revised_at: null,
+  expires_at: null,
+  url: question.url,
+}
+// Whether the viewer is the person the question asks.
+const viewer = { asked: true }
 let state: Record<string, unknown> = {}
 let decisions: Record<string, unknown> = { decisions: [] }
 const nothingWaits = { tasks: [], total: 0, next_cursor: null, truncated: false }
 let waiting: Record<string, unknown> = nothingWaits
 let waitingNext: Record<string, unknown> = nothingWaits
 const GET = vi.fn((path: string, opts?: { params?: { query?: { cursor?: string } } }) =>
-  Promise.resolve({
+  path === '/decisions/{decision_id}'
+    ? Promise.resolve(
+        viewer.asked
+          ? { data: asked, response: { status: 200 } }
+          : { error: { code: 'decision.not_found', detail: 'Not found.' }, response: { status: 404 } },
+      )
+    : Promise.resolve({
     data:
       path === '/tasks/decisions'
         ? decisions
@@ -54,7 +108,14 @@ const GET = vi.fn((path: string, opts?: { params?: { query?: { cursor?: string }
           : state,
   }),
 )
-const POST = vi.fn((path: string, opts: unknown) => Promise.resolve({ data: { path, opts } }))
+const POST = vi.fn((path: string, opts: unknown) =>
+  Promise.resolve({
+    data:
+      path === '/decisions/answer'
+        ? { ...asked, status: 'answered', answer: { via: 'option', label: 'Split it', channel: 'person_session', answered_at: '2026-12-07T11:00:00Z' } }
+        : { path, opts },
+  }),
+)
 
 vi.mock('../api/client', async (orig) => {
   const real = await orig<typeof import('../api/client')>()
@@ -85,6 +146,7 @@ beforeEach(async () => {
   GET.mockClear()
   POST.mockClear()
   reads.economics = true
+  viewer.asked = true
 })
 
 afterEach(() => {
@@ -108,7 +170,7 @@ function type(el: HTMLInputElement | HTMLTextAreaElement, value: string) {
 }
 
 describe('TaskEscalation', () => {
-  it('shows why a waiting task came back and sends the decision', async () => {
+  it('shows why a waiting task came back, and the person it asks answers there', async () => {
     state = {
       task_id: 't-1',
       waiting: true,
@@ -121,33 +183,69 @@ describe('TaskEscalation', () => {
     const changed = vi.fn()
     act(() => root.render(<TaskEscalation taskId="t-1" version={2} onChanged={changed} />))
     await flush()
-    const card = host.querySelector('[data-testid="escalation-open"]')
-    expect(card?.textContent).toContain('cutting, splitting or dropping')
-    expect(host.querySelector('[data-testid="escalation-proposal"]')?.textContent).toBe(
-      'Split the importer from the exporter.',
-    )
+    await flush()
+    const card = host.querySelector('[data-testid="escalation-open"]')!
+    expect(card.textContent).toContain('cutting, splitting or dropping')
+    expect(card.textContent).toContain('Split the task in two?')
+    expect(card.textContent).toContain('The agent would split the importer from the exporter.')
+    expect(card.textContent).toContain('The two sides share no code.')
+    expect(GET).toHaveBeenCalledWith('/decisions/{decision_id}', {
+      params: { header: { 'X-Workspace-Id': 'ws-1' }, path: { decision_id: 'd-open' } },
+    })
+    expect(Array.from(card.querySelectorAll('button')).map((b) => b.textContent)).toEqual([
+      'Split it',
+      'Keep it whole',
+      i18n.t('decisionRequest.otherSubmit'),
+    ])
     expect(host.querySelector('[data-testid="escalation-count"]')?.textContent).toContain(
       'Sent back 1 times',
     )
     const spend = host.querySelector('[data-testid="escalation-spend"]')?.textContent ?? ''
     expect(spend).toContain('1200 tokens · 10 min')
     expect(spend).toContain('Budget: 5000 tokens')
-    expect(host.querySelectorAll('[data-testid="escalation-past"]')).toHaveLength(1)
+    const past = host.querySelectorAll('[data-testid="escalation-past"]')
+    expect(past).toHaveLength(1)
+    expect(past[0].textContent).toContain('Keep the acceptance, fix the parser.')
 
-    type(card!.querySelector('textarea')!, ' Split it. ')
     await act(async () => {
-      card!.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true }))
+      Array.from(card.querySelectorAll('button'))
+        .find((b) => b.textContent === 'Split it')!
+        .click()
     })
     await flush()
-    expect(POST).toHaveBeenCalledWith('/tasks/escalation/resolve', {
+    expect(POST).toHaveBeenCalledWith('/decisions/answer', {
       params: { header: { 'X-Workspace-Id': 'ws-1' } },
-      body: { task_id: 't-1', resolution: 'Split it.', reason: 'scope' },
+      body: { decision_id: 'd-open', digest: 'd'.repeat(64), key: 'k-split', params: null },
     })
+    expect(POST.mock.calls.map((c) => c[0])).not.toContain('/tasks/escalation/resolve')
     expect(changed).toHaveBeenCalled()
   })
 
+  it('shows the question read-only to anyone it does not ask', async () => {
+    viewer.asked = false
+    state = {
+      task_id: 't-1',
+      waiting: true,
+      escalations: [open],
+      failures: 0,
+      threshold: 3,
+      budget: { tokens: null, credits: null, seconds: null },
+      spent: { tokens: null, credits: null, seconds: null },
+    }
+    act(() => root.render(<TaskEscalation taskId="t-1" version={1} onChanged={() => {}} />))
+    await flush()
+    await flush()
+    const card = host.querySelector('[data-testid="escalation-open"]')!
+    const shown = card.querySelector('[data-testid="escalation-question"]')
+    expect(shown?.textContent).toContain('Split the task in two?')
+    expect(shown?.textContent).toContain('Split it')
+    expect(shown?.textContent).toContain('Two tasks, one per side.')
+    expect(shown?.textContent).toContain(i18n.t('decisionRequest.notYours'))
+    expect(card.querySelectorAll('button, textarea, input')).toHaveLength(0)
+  })
+
   it('shows each open reason on its own, and a round that is the person\'s apart', async () => {
-    const budget = { ...open, id: 'e-2', reason: 'budget', proposal: null, worker_id: null }
+    const budget = { ...open, id: 'e-2', reason: 'budget', worker_id: null }
     state = {
       task_id: 't-1',
       waiting: true,
@@ -165,15 +263,6 @@ describe('TaskEscalation', () => {
     const round = host.querySelector('[data-testid="escalation-round"]')
     expect(round?.textContent).toContain('no agent can close, reopen, delete or archive it')
     expect(round?.querySelector('form')).toBeNull()
-    type(cards[0].querySelector('textarea')!, 'Split it.')
-    await act(async () => {
-      cards[0].querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true }))
-    })
-    await flush()
-    expect(POST).toHaveBeenCalledWith('/tasks/escalation/resolve', {
-      params: { header: { 'X-Workspace-Id': 'ws-1' } },
-      body: { task_id: 't-1', resolution: 'Split it.', reason: 'scope' },
-    })
   })
 
   it('shows no round card when the round is not the person\'s', async () => {

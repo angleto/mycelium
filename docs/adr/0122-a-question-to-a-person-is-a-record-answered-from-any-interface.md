@@ -4,13 +4,15 @@ Status: Accepted (2026-12-15, by Angelo in session; proposed the same day;
 task 4fd0eee5, project mycelium, branch decision-requests-adr; design note
 7c5de1c9). Amended 2026-12-15 (below): the person answers only through a
 channel the model cannot reach, one gesture per interface; decisions 2, 6
-and 7 are replaced and 5 is amended. Amends
+and 7 are replaced and 5 is amended. Amended again 2026-12-15 (task
+564847f4, below): questions and confirmations are one record, an option may
+be an act, and decision 9 is replaced. Amends
 [ADR-0104](0104-a-task-returns-to-a-person-as-a-decision.md) (the proposal
 and the resolution of an escalation stop being free text) and
 [ADR-0079](0079-a-person-writes-to-a-session-through-its-inbox.md) (a message
 from the sessions page is not how a person answers a question). Relates to:
 [ADR-0066](0066-a-person-decides-an-agent-carries-it-out.md) (a confirmation
-of a reserved act, which stays separate),
+of a reserved act, which the second amendment makes a request),
 [ADR-0112](0112-a-terminal-unlocked-by-a-person-stays-the-persons.md) (the
 machine is the boundary).
 
@@ -259,7 +261,7 @@ person in the session, but its execution stays with the server.
 | A stateful MCP transport, to send the form as a server request during the call | It reopens the session that the stateless transport removed. The stateless form does the same job (measured). |
 | Free text reduced to an option by a model | An error in the reduction decides in the person's place. |
 | A client's channel feature | Its events are not the person's words, and it exists in one client. |
-| One record for questions and confirmations | A confirmation is an act that the server executes, and a question's answer is not. |
+| One record for questions and confirmations | Rejected at first because a confirmation is an act the server executes; adopted by the second amendment, which found that a question's answer is often an act too. |
 
 ## Limits
 
@@ -391,3 +393,114 @@ the person's on any harness, because the model controls that channel. The
 nearest equivalent is the unlocked pane beside the session: one key, no web,
 no phone.
 
+
+## Amendment (2026-12-15, task 564847f4): one record for questions and confirmations; an option may be an act
+
+Decided by Angelo in session the same day, on design note 9283e3a4 (rev. 3).
+It replaces decision 9 and the rejected alternative "one record for
+questions and confirmations", and amends decisions 1 and 8.
+
+### Why decision 9 was wrong
+
+Decision 9 kept a confirmation (ADR-0066) apart because its answer is an act
+the server executes. Writing the requests of the escalations the server
+raises on its own showed that a question's answer is often an act too:
+
+- When the budget is spent, the useful answers are "set a new budget" and
+  "do not do it". "Carry on" without a new budget was measured to bring the
+  task straight back: the next take calls `after_spend` again
+  (`services/task_leases.py`, the three call sites) and raises the same
+  escalation.
+- Both useful answers are acts reserved to a person (`tasks.set_budget`,
+  `tasks.decide`). With two records, the person would answer the question
+  and then confirm a second record, and the act would need a second
+  executor next to the confirmations' own.
+
+One record with options that may be acts removes both the second gesture
+and the second executor.
+
+### What replaces it
+
+**Options have a kind.** An option is either:
+
+- an `answer`, which is recorded and returned to the agent; or
+- an `act`, which names an operation reserved to a person, its arguments,
+  and the arguments the person may change.
+
+Picking an act option runs the operation as the person's act, through the
+one executor (`services/person_acts.run`). The executor checks the
+following before running:
+
+- the digest of the arguments shown;
+- that only the arguments the option lets the person change were changed;
+- that the objects the act touches are in the state they were in when the
+  request was written.
+
+An editable argument may never name one of those objects.
+
+**A confirmation is a request about an act.** A model's call to an operation
+reserved to a person (ADR-0066) writes a request with:
+
+- subject `act`;
+- the context and question taken from the operation's description, with its
+  arguments named in words;
+- two options: Confirm (the act) and Decline (an answer).
+
+It expires 30 minutes after it is written, as before. The table
+`person_confirmations` is migrated into `decision_requests` and dropped
+(migration 0097); its endpoints become `decisions.pending`,
+`decisions.show` and `decisions.answer`. The page is `/decisions/<id>`.
+
+**The server writes the request of an escalation it raises.** The text
+comes from the catalogue, in the owner's language:
+
+- Budget spent. The options are a new budget (an act of `tasks.set_budget`
+  whose limits the person may change; recommended), not doing the task (an
+  act of `tasks.decide`), and an answer in the person's own words.
+- Send-backs past the workflow's threshold, raised by a person's move or a
+  realignment. The options are another round (an answer; recommended), not
+  doing the task, and the person's own words.
+
+An agent that escalates, or whose send-back escalates, writes the request in
+place of the old free-text proposal. That proposal and the resolution are
+gone (amending decision 8).
+
+**The answer closes the escalation, and only the answer does.**
+
+- `tasks.resolve_escalation` and its binding by task and reason are removed.
+  An answer to the first question of a reason could land on the second
+  question of the same reason; now an answer names the request's id and the
+  digest of the text it was given.
+- A trigger closes the escalation when its request is answered.
+- A deferred constraint refuses an escalation without a request.
+- The resolution trigger refuses to close an escalation whose request is
+  still open.
+- A person's move into a state that ends the work answers every open request
+  of the task as `move`, naming the state. The request whose act is making
+  that move is excepted.
+
+**The record.** These columns are added to those of decision 1:
+
+- `subject`: escalation, session or act;
+- `answer_params`: the arguments the person changed;
+- `answered_via`: option, other or move;
+- `result`: what an act returned;
+- `revised_at`, `withdrawn_at`, `expires_at`.
+
+The following are refused by the database, not only by the service:
+
+- an answer from anyone but the person;
+- an answer to an expired request;
+- a change to the text once answered.
+
+The agent that wrote a request may revise it while it is open (`decisions.revise`),
+and the digest changes with it.
+
+### Limits
+
+- The channel is recorded as `person_session` for every answer: the web and
+  an unlocked terminal are not told apart yet. Telegram, push and the
+  terminal's own channel come with tasks fd36c6d5, 53f5955a and 62cd3c0e.
+- The backfill gives the escalations raised before migration 0097 the frozen
+  English text of their proposal, with two options (accept, reject). A
+  confirmation pending at the migration keeps its act and its expiry.

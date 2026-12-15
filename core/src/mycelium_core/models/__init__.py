@@ -67,6 +67,7 @@ from mycelium_core.models.classification_personal_prior_snapshot import (
 )
 from mycelium_core.models.client_profile import ClientProfile
 from mycelium_core.models.comment_index_pointer import CommentIndexPointer
+from mycelium_core.models.decision_request import DecisionRequest
 from mycelium_core.models.delegated_decision import DelegatedDecision
 from mycelium_core.models.dependency import DependencyType, TaskDependency
 from mycelium_core.models.device_authorization import DeviceAuthorization
@@ -174,7 +175,6 @@ from mycelium_core.models.payment_connector import (
     PaymentWebhookDelivery,
 )
 from mycelium_core.models.payment_connector_refusal import PaymentConnectorRefusalBucket
-from mycelium_core.models.person_confirmation import PersonConfirmation
 from mycelium_core.models.person_decision import (
     DecisionKind,
     PersonDecision,
@@ -285,6 +285,7 @@ __all__ = [
     "CostBasis",
     "CreditLedger",
     "DecisionKind",
+    "DecisionRequest",
     "DefaultRateCard",
     "DelegatedDecision",
     "DependencyType",
@@ -379,7 +380,6 @@ __all__ = [
     "PaymentObjectLink",
     "PaymentStatus",
     "PaymentWebhookDelivery",
-    "PersonConfirmation",
     "PersonDecision",
     "PersonDecisionTask",
     "PrecomputedSuggestion",

@@ -416,8 +416,10 @@ def _uuid_parsed_arguments() -> dict[str, set[str]]:
 #: ``resolve_prefix`` turn eight hex digits back into this?", and today it
 #: resolves tasks and notes and nothing else.
 _NOT_AN_ENTITY_ID = {
-    # A decision an assistant took (ADR-0076 phase B): its own kind, which
-    # resolve_prefix cannot reach.
+    # A decision an assistant took (ADR-0076 phase B), or a question to a
+    # person and a person's act proposed over MCP (docs/adr/0122, a row of
+    # decision_requests): kinds of their own, which resolve_prefix cannot
+    # reach.
     "decision_id",
     "account_id",
     "annotation_id",
@@ -454,9 +456,6 @@ _NOT_AN_ENTITY_ID = {
     # generic to expand, and this surface never shortens it in a result
     # outside ``_ENTITY_ROW_TOOLS``, so the caller holds the full one.
     "id",
-    # A person's act proposed over MCP (task 6568cd4d): a row of
-    # person_confirmations, which resolve_prefix does not reach.
-    "confirmation_id",
     "reference_id",
     "entity",
     "entry_id",

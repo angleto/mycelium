@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 from httpx import ASGITransport, AsyncClient
+from test_escalation_surfaces import ASKED  # type: ignore[import-not-found]
 from test_verification_record_surfaces import (  # type: ignore[import-not-found]
     _cli_token,
     _owner,
@@ -55,7 +56,7 @@ async def test_an_agent_comments_on_a_waiting_task_and_edits_nothing_else() -> N
             json={
                 "task_id": tid,
                 "reason": "scope",
-                "proposal": "drop the export half",
+                "request": ASKED,
                 "worker_id": worker,
             },
         )
@@ -95,8 +96,14 @@ async def test_an_agent_comments_on_a_waiting_task_and_edits_nothing_else() -> N
         )
         assert r.status_code == 200, r.text
 
-        resolve = {"task_id": tid, "resolution": "keep the import half"}
-        r = await c.post("/tasks/escalation/resolve", headers=owner, json=resolve)
+        st = (await c.get("/tasks/escalations", headers=owner, params={"task_id": tid})).json()
+        question = st["escalations"][0]["question"]
+        answer = {
+            "decision_id": question["decision_id"],
+            "digest": question["digest"],
+            "other": "keep the import half",
+        }
+        r = await c.post("/decisions/answer", headers=owner, json=answer)
         assert r.status_code == 200, r.text
         r = await c.patch(
             f"/tasks/{tid}",
