@@ -214,9 +214,9 @@ _INSTRUCTION_PARTS: tuple[_Part, ...] = (
             "(set_task_verifier, at their request), leave the close to them. A task goes back "
             "to a PERSON as a "
             "decision, untouched by agents until resolved, when its returns are spent, a check "
-            "blames the spec (proposal in report), its budget is spent, or you would cut, split "
-            "or drop it, which you never do: escalate_task with a proposal. task_escalations "
-            "says why a task waits. "
+            "blames the spec (report.request), its budget is spent, or you would cut, split "
+            "or drop it, which you never do: escalate_task with a request, the question the "
+            "person decides. task_escalations says why a task waits. "
         ),
         frozenset({"set_task_verifier", "escalate_task", "task_escalations"}),
     ),
@@ -263,12 +263,13 @@ _INSTRUCTION_PARTS: tuple[_Part, ...] = (
         (
             "Every call here counts as a model's, whatever credential carries it, even at a "
             "person's request: acts reserved to a person (deciding tasks will not be done, "
-            "resolving an escalation, approving or rejecting generated text, editing a "
-            "workflow, correcting time, erasing a note) are PROPOSED. The call answers pending "
-            "with a confirm_url, the person confirms in the web app and the act runs as "
-            "theirs; 'confirmation_status' says where it stands."
+            "approving or rejecting generated text, editing a workflow, correcting time, "
+            "erasing a note) are PROPOSED. The call answers pending with a decision_url, the "
+            "person confirms in their own session and the act runs as theirs; "
+            "'decision_status' says where it stands. An escalation is answered the same way, "
+            "by the person only."
         ),
-        frozenset({"confirmation_status"}),
+        frozenset({"decision_status"}),
     ),
 )
 
@@ -2202,8 +2203,9 @@ async def set_task_state(
 
     A send-back that returns the task to a person (the one that reaches its
     workflow's threshold of send-backs, or one with cause spec) carries
-    ``report.proposal``: what you propose the person decide. A task waiting
-    for a person (task_escalations) is not moved by an agent.
+    ``report.request``: the question the person decides, with context,
+    options each with its consequence, the recommended option and why. A
+    task waiting for a person (task_escalations) is not moved by an agent.
     """
     async with _tenant(token, org_id) as (s, org, user):
         version = await tasks.set_state(

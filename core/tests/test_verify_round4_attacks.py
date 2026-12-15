@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 from sqlalchemy import text
-from test_escalation import _open  # type: ignore[import-not-found]
+from test_escalation import _open, asking  # type: ignore[import-not-found]
 from test_task_close_check import (  # type: ignore[import-not-found]
     AGENT,
     PERSON,
@@ -155,7 +155,7 @@ async def test_a_model_does_not_renew_a_task_waiting_for_a_person(_embedder: Non
             actor_id=o.user,
             task_id=task_id,
             reason=EscalationReason.scope,
-            proposal="split it",
+            request=asking("split it"),
             worker_id=other,
         )
     assert await _open(o, task_id) is not None

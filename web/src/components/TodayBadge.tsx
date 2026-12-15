@@ -4,8 +4,8 @@ import { useToday } from '../lib/useToday'
 
 // The one thing worth interrupting a person for, on every page: how many
 // things ask them something (Oggi's first group: a blocked or asking
-// session, an escalation, a task they verify, an act waiting for their
-// confirmation). A session that finished without a question does not count:
+// session, an escalation, a task they verify, an act a model proposed that
+// waits for their answer). A session that finished without a question does not count:
 // it waits for nobody. Nothing at all when the count is zero, so the top bar
 // does not carry a zero that has to be read to be dismissed. Marked blocked
 // when something cannot go on without an answer, the case where waiting

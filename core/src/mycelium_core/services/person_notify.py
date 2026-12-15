@@ -7,7 +7,7 @@ person in the workspace (docs/adr/0082: only destinations they proved), at
 most ``NOTIFY_PER_HOUR`` of one kind per person and channel in any hour, and
 once per ``dedupe_key`` and channel however often the caller asks. The cap
 and the dedupe were written for confirmations first
-(``person_confirmations``); every kind now shares them rather than copying
+(``decision_requests.propose_act``); every kind now shares them rather than copying
 them.
 
 The message is text the person reads in a notification, built here in their

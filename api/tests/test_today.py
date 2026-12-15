@@ -29,6 +29,7 @@ import pytest
 from _fake_embedder import FakeEmbedder  # type: ignore[import-not-found]
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
+from test_escalation_surfaces import ASKED  # type: ignore[import-not-found]
 from tests_helpers import as_agent, stdio_agent
 
 from mycelium_api.main import app
@@ -274,7 +275,7 @@ async def test_every_kind_lands_in_its_group_in_the_attention_order() -> None:
         r = await c.post(
             "/tasks/escalate",
             headers=agent,
-            json={"task_id": str(escalated), "reason": "scope", "proposal": "Split it in two."},
+            json={"task_id": str(escalated), "reason": "scope", "request": ASKED},
         )
         assert r.status_code == 200, r.text
 
@@ -412,7 +413,9 @@ async def test_every_kind_lands_in_its_group_in_the_attention_order() -> None:
     assert comment["annotation_id"]
     escal = page["groups"][0]["items"]
     e = next(i for i in escal if i["kind"] == "escalation")
-    assert e["escalation"] == {"reason": "scope", "proposal": "Split it in two."}
+    assert e["escalation"]["reason"] == "scope"
+    assert e["escalation"]["question"] == ASKED["question"]
+    assert e["escalation"]["decision_id"]
     # A person's own read: every act is offered.
     assert "decide" in e["actions"]
 
@@ -437,7 +440,7 @@ async def test_a_confirmation_is_listed_to_the_person_and_counted_in_the_badge()
 
     (row,) = [i for i in mine["groups"][0]["items"] if i["kind"] == "confirmation"]
     assert row["actions"] == ["open", "confirm", "decline"]
-    assert row["confirmation"]["id"] == out["confirmation_id"]
+    assert row["decision"]["id"] == out["decision_id"]
     assert mine["asks_you"] == 1
     # A model reading for the person does not see what only the person does.
     assert not [i for g in theirs["groups"] for i in g["items"] if i["kind"] == "confirmation"]

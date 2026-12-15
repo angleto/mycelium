@@ -354,3 +354,29 @@ is the amendment as it stands.
 - The page names the proposer by the credential: an assistant's handle, or
   an agent token's name. It cannot say which model, or whether the person
   asked.
+
+## Amendment (2026-12-15, task 564847f4): a confirmation is a decision request about an act
+
+[ADR-0122](0122-a-question-to-a-person-is-a-record-answered-from-any-interface.md),
+second amendment, makes the act a model proposes over MCP a decision request.
+
+What is kept:
+
+- The property this record's earlier amendment decided: no MCP caller is the
+  person, and the act runs as the person's, from their own session.
+- The checks before the act runs: the digest of the arguments shown, the
+  state of the objects it touches, and the 30 minutes.
+
+What changes:
+
+- `person_confirmations` is migrated into `decision_requests` (subject
+  `act`) and dropped (migration 0097).
+- The request's options are Confirm, an act option, and Decline.
+- The executor is `services/person_acts.run`, shared with every act option
+  of any request.
+- The call over MCP answers `decision_id` and `decision_url` in place of
+  `confirmation_id` and `confirm_url`.
+- `confirmation_status` becomes `decision_status`.
+- The REST routes `/confirmations/...` become `/decisions`,
+  `/decisions/{id}` and `/decisions/answer`.
+- The page is `/decisions/<id>`.

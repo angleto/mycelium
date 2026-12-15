@@ -17,14 +17,47 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from mycelium_core.mcp_scopes import HUMAN_ONLY
+from mycelium_core.models.decision_request import DecisionRequest
 from mycelium_core.models.escalation import EscalationReason, TaskEscalation
 from mycelium_core.operations import Kind, OpCtx, Target, operation
 from mycelium_core.operations.paging import decode_cursor, invalid, page
+from mycelium_core.services import decision_requests as requests_svc
 from mycelium_core.services import economics
 from mycelium_core.services import escalations as svc
 from mycelium_core.services.economics import Economic
 
 TASKS = "tasks"
+
+
+class QuestionOptionOut(BaseModel):
+    key: str
+    kind: Literal["answer", "act"] = Field(
+        description="answer: recorded and carried on. act: runs as the person's when picked."
+    )
+    label: str
+    consequence: str
+
+
+class QuestionOut(BaseModel):
+    """The escalation's question as whoever reads the task reads it: the
+    arguments of an act are left to the person it asks (decisions.show),
+    since a budget's tokens and credits are the owner's (docs/adr/0109)."""
+
+    decision_id: uuid.UUID
+    context: str
+    question: str
+    options: list[QuestionOptionOut]
+    recommended: str = Field(description="The label of the recommended option.")
+    recommendation: str
+    admits_other: bool
+    digest: str
+    status: Literal["open", "answered", "withdrawn", "expired"]
+    answer: str | None = Field(
+        description="The option the person picked, their own words, or the state they moved "
+        "the task into."
+    )
+    answered_via: Literal["option", "other", "move"] | None
+    url: str = Field(description="Where the person reads and answers it.")
 
 
 class EscalationOut(BaseModel):
@@ -36,7 +69,6 @@ class EscalationOut(BaseModel):
             "be open together, and a person resolves each."
         )
     )
-    proposal: str | None = Field(description="What the agent proposes the person decide.")
     detail: dict[str, Any] = Field(
         description="What the server measured: send-backs and threshold, or spend and budget."
     )
@@ -46,12 +78,52 @@ class EscalationOut(BaseModel):
     raised_at: dt.datetime
     resolved_at: dt.datetime | None
     resolved_by_identity_id: uuid.UUID | None
-    resolution: str | None
+    question: QuestionOut = Field(description="What the person is asked, and their answer.")
 
 
-def _out(e: TaskEscalation, grant: economics.EconomicGrant | None) -> EscalationOut:
-    out = EscalationOut.model_validate(e, from_attributes=True)
-    out.detail = svc.visible_detail(out.detail, grant)
+async def _question(ctx: OpCtx, row: DecisionRequest) -> QuestionOut:
+    return QuestionOut(
+        decision_id=row.id,
+        context=row.context,
+        question=row.question,
+        options=[
+            QuestionOptionOut(
+                key=o["key"], kind=o["kind"], label=o["label"], consequence=o["consequence"]
+            )
+            for o in row.options
+        ],
+        recommended=(requests_svc.option(row, row.recommended_key) or {}).get("label", ""),
+        recommendation=row.recommendation,
+        admits_other=row.admits_other,
+        digest=requests_svc.text_digest(row),
+        status=await requests_svc.status(ctx.session, row),
+        answer=requests_svc.answer_label(row),
+        answered_via=row.answered_via,
+        url=requests_svc.url(row.id, row.org_id),
+    )
+
+
+async def _outs(
+    ctx: OpCtx, escalations: list[TaskEscalation], grant: economics.EconomicGrant | None
+) -> list[EscalationOut]:
+    questions = await requests_svc.of_escalations(ctx.session, [e.id for e in escalations])
+    out: list[EscalationOut] = []
+    for e in escalations:
+        out.append(
+            EscalationOut(
+                id=e.id,
+                task_id=e.task_id,
+                reason=e.reason,
+                detail=svc.visible_detail(e.detail, grant),
+                work_round=e.work_round,
+                raised_by_identity_id=e.raised_by_identity_id,
+                worker_id=e.worker_id,
+                raised_at=e.raised_at,
+                resolved_at=e.resolved_at,
+                resolved_by_identity_id=e.resolved_by_identity_id,
+                question=await _question(ctx, questions[e.id]),
+            )
+        )
     return out
 
 
@@ -106,7 +178,7 @@ async def escalations(ctx: OpCtx, p: TaskEscalationsIn) -> EscalationStateOut:
         task_id=p.task_id,
         waiting=any(e.resolved_at is None for e in st.escalations),
         round_is_a_persons=await svc.round_is_a_persons(ctx.session, task_id=p.task_id),
-        escalations=[_out(e, grant) for e in st.escalations],
+        escalations=await _outs(ctx, list(st.escalations), grant),
         failures=st.failures,
         threshold=st.threshold,
         budget=TaskBudgetOut(
@@ -209,11 +281,11 @@ class EscalateIn(BaseModel):
         description="scope: the task would be cut, split or dropped, which is a person's "
         "decision. spec: its acceptance is ambiguous or contradictory."
     )
-    proposal: str = Field(
-        min_length=1,
-        max_length=svc.PROPOSAL_MAX,
-        description="What you propose the person decide, worked out: the cut, the split, the "
-        "reading of the acceptance.",
+    request: requests_svc.RequestIn = Field(
+        description="The question the person decides, worked out: the context, the question, "
+        "options each with its consequence (the cut, the split, the readings of the "
+        "acceptance), the one you recommend and why. Labels say what an option is, never a "
+        "number or a letter."
     )
     worker_id: uuid.UUID | None = Field(
         default=None, description="Your worker (worker_open); its hold on the task ends."
@@ -229,7 +301,7 @@ class EscalateIn(BaseModel):
     result=EscalationOut,
 )
 async def escalate(ctx: OpCtx, p: EscalateIn) -> EscalationOut:
-    """Send a task back to a person as a decision, with your proposal. Use it
+    """Send a task back to a person as a decision, with the question they decide. Use it
     instead of cutting, splitting or dropping a task yourself (scope), or
     when its acceptance is ambiguous or contradictory (spec). Your hold on
     it ends; until a person resolves it no agent moves, takes or edits it,
@@ -242,46 +314,10 @@ async def escalate(ctx: OpCtx, p: EscalateIn) -> EscalationOut:
         actor_id=ctx.actor_id,
         task_id=p.task_id,
         reason=EscalationReason(p.reason),
-        proposal=p.proposal,
+        request=p.request,
         worker_id=p.worker_id,
     )
-    return _out(esc, await ctx.economic_grant())
-
-
-class ResolveIn(BaseModel):
-    task_id: uuid.UUID
-    resolution: str = Field(
-        min_length=1, max_length=svc.PROPOSAL_MAX, description="What the person decided."
-    )
-    reason: Literal["rounds", "budget", "spec", "scope"] | None = Field(
-        default=None,
-        description="The reason decided; may be left out when only one is open. The "
-        "others stay open.",
-    )
-
-
-@operation(
-    "tasks.resolve_escalation",
-    domain=TASKS,
-    kind=Kind.WRITE,
-    access=HUMAN_ONLY,
-    params=ResolveIn,
-    result=EscalationOut,
-    targets=(Target("tasks", "task_id"),),
-)
-async def resolve_escalation(ctx: OpCtx, p: ResolveIn) -> EscalationOut:
-    """A person's decision on one reason a task waits for; once none is
-    open, agents may take it again. A person's act: no agent credential
-    reaches it."""
-    esc = await svc.resolve(
-        ctx.session,
-        org_id=ctx.org_id,
-        actor_id=ctx.actor_id,
-        task_id=p.task_id,
-        resolution=p.resolution,
-        reason=EscalationReason(p.reason) if p.reason is not None else None,
-    )
-    return _out(esc, await ctx.economic_grant())
+    return (await _outs(ctx, [esc], await ctx.economic_grant()))[0]
 
 
 class SetBudgetIn(BaseModel):

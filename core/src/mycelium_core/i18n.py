@@ -312,17 +312,36 @@ class MessageCode(enum.StrEnum):
     TASK_HOLD_RELEASE = "task.hold.release"
     TASK_ESCALATION_INVALID = "task.escalation_invalid"
     TASK_ESCALATION_PERSON_ONLY = "task.escalation_person_only"
+    DECISION_NOT_FOUND = "decision.not_found"
+    DECISION_PERSON_ONLY = "decision.person_only"
+    DECISION_NOT_YOURS_TO_REVISE = "decision.not_yours_to_revise"
+    DECISION_CLOSED = "decision.closed"
+    DECISION_ALREADY_ANSWERED = "decision.already_answered"
+    DECISION_EXPIRED = "decision.expired"
+    DECISION_DIGEST_MISMATCH = "decision.digest_mismatch"
+    DECISION_ANSWER_ONE = "decision.answer_one"
+    DECISION_LABEL_UNKNOWN = "decision.label_unknown"
+    DECISION_OTHER_NOT_ADMITTED = "decision.other_not_admitted"
+    DECISION_OTHER_INVALID = "decision.other_invalid"
+    DECISION_PARAMS_NOT_ASKED = "decision.params_not_asked"
+    DECISION_ARGUMENTS_CHANGED = "decision.arguments_changed"
+    DECISION_TARGET_CHANGED = "decision.target_changed"
+    DECISION_ACT_INVALID = "decision.act_invalid"
+    # A request a person could not decide without asking back (docs/adr/0122).
+    DECISION_CONTEXT_MISSING = "decision.unreadable.context_missing"
+    DECISION_QUESTION_MISSING = "decision.unreadable.question_missing"
+    DECISION_OPTIONS_MISSING = "decision.unreadable.options_missing"
+    DECISION_TOO_MANY_OPTIONS = "decision.unreadable.too_many_options"
+    DECISION_LABEL_INVALID = "decision.unreadable.label_invalid"
+    DECISION_LABEL_NUMBERED = "decision.unreadable.label_numbered"
+    DECISION_LABEL_REPEATED = "decision.unreadable.label_repeated"
+    DECISION_CONSEQUENCE_MISSING = "decision.unreadable.consequence_missing"
+    DECISION_RECOMMENDATION_MISSING = "decision.unreadable.recommendation_missing"
+    DECISION_TEXT_TOO_LONG = "decision.unreadable.text_too_long"
     PERSON_DECISION_PERSON_ONLY = "task.decision_person_only"
     PERSON_DECISION_INVALID = "task.decision_invalid"
     PERSON_DECISION_ROUND_CHANGED = "task.decision_round_changed"
     WORKFLOW_PERSON_ONLY = "workflow.person_only"
-    CONFIRMATION_NOT_FOUND = "confirmation.not_found"
-    CONFIRMATION_PERSON_ONLY = "confirmation.person_only"
-    CONFIRMATION_NOT_YOURS = "confirmation.not_yours"
-    CONFIRMATION_DECIDED = "confirmation.decided"
-    CONFIRMATION_EXPIRED = "confirmation.expired"
-    CONFIRMATION_ARGUMENTS_CHANGED = "confirmation.arguments_changed"
-    CONFIRMATION_TARGET_CHANGED = "confirmation.target_changed"
     WORKER_NOT_FOUND = "worker.not_found"
     WORKER_NEEDS_CREDENTIAL = "worker.needs_credential"
     WORKER_MISMATCH = "worker.mismatch"
@@ -468,6 +487,31 @@ class MessageCode(enum.StrEnum):
     ESCALATION_REASON_BUDGET = "notify.escalation.reason.budget"
     ESCALATION_REASON_SPEC = "notify.escalation.reason.spec"
     ESCALATION_REASON_SCOPE = "notify.escalation.reason.scope"
+    # The question the server asks for an escalation no agent wrote one for,
+    # and the act an agent proposes over MCP (docs/adr/0122).
+    DECISION_Q_ROUNDS = "decision.text.question.rounds"
+    DECISION_Q_BUDGET = "decision.text.question.budget"
+    DECISION_Q_SPEC = "decision.text.question.spec"
+    DECISION_Q_SCOPE = "decision.text.question.scope"
+    DECISION_CTX_ROUNDS = "decision.text.context.rounds"
+    DECISION_CTX_REALIGNED = "decision.text.context.realigned"
+    DECISION_OPT_ANOTHER_ROUND = "decision.text.option.another_round"
+    DECISION_OPT_ANOTHER_ROUND_THEN = "decision.text.option.another_round.then"
+    DECISION_OPT_SET_BUDGET = "decision.text.option.set_budget"
+    DECISION_OPT_SET_BUDGET_THEN = "decision.text.option.set_budget.then"
+    DECISION_OPT_WONTFIX = "decision.text.option.wontfix"
+    DECISION_OPT_WONTFIX_THEN = "decision.text.option.wontfix.then"
+    DECISION_WONTFIX_REASON = "decision.text.wontfix_reason"
+    DECISION_REC_ROUNDS = "decision.text.recommendation.rounds"
+    DECISION_RECOMMENDED = "decision.text.recommended"
+    DECISION_REC_BUDGET = "decision.text.recommendation.budget"
+    DECISION_ACT_CONTEXT = "decision.text.act.context"
+    DECISION_ACT_QUESTION = "decision.text.act.question"
+    DECISION_OPT_CONFIRM = "decision.text.option.confirm"
+    DECISION_OPT_CONFIRM_THEN = "decision.text.option.confirm.then"
+    DECISION_OPT_DECLINE = "decision.text.option.decline"
+    DECISION_OPT_DECLINE_THEN = "decision.text.option.decline.then"
+    DECISION_REC_ACT = "decision.text.recommendation.act"
     SESSION_WAITING_TITLE = "notify.session.title"
     SESSION_WAITING_YOUR_TURN = "notify.session.your_turn"
     SESSION_WAITING_PERMISSION = "notify.session.permission"
@@ -1116,30 +1160,79 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         # Says what is missing (``missing``: lease | handoff) and the way
         # through, because the caller meeting it is usually an agent that
         # finished the work and is about to report it done.
-        MessageCode.CONFIRMATION_NOT_FOUND: "No such confirmation in this workspace.",
-        MessageCode.CONFIRMATION_PERSON_ONLY: (
-            "A confirmation is a person's act, made in their own session in the web app; "
-            "no agent credential and no MCP session confirms one."
+        MessageCode.DECISION_NOT_FOUND: "No such decision request in this workspace.",
+        MessageCode.DECISION_PERSON_ONLY: (
+            "A decision request is answered by the person it asks, in their own session (the "
+            "web app, the phone, or a terminal they unlocked); no agent credential and no MCP "
+            "session answers one."
         ),
-        MessageCode.CONFIRMATION_NOT_YOURS: (
-            "This confirmation asks another person: only the person it was proposed to "
-            "confirms or declines it."
+        MessageCode.DECISION_NOT_YOURS_TO_REVISE: (
+            "Only the credential that asked this question revises it."
         ),
-        MessageCode.CONFIRMATION_DECIDED: (
-            "This confirmation was already decided; a decided one is not used again. Ask "
-            "for a new proposal."
+        MessageCode.DECISION_CLOSED: "This decision request is {state}; it takes no answer.",
+        MessageCode.DECISION_ALREADY_ANSWERED: (
+            "This decision request was already answered: {answer} (via {via}, through "
+            "{channel}). The first answer recorded stands."
         ),
-        MessageCode.CONFIRMATION_EXPIRED: (
-            "This confirmation expired before it was confirmed. Ask for a new proposal."
+        MessageCode.DECISION_EXPIRED: (
+            "This decision request expired before it was answered. Ask for a new one."
         ),
-        MessageCode.CONFIRMATION_ARGUMENTS_CHANGED: (
-            "What you confirmed is not what was proposed: the arguments differ. Reload "
-            "the confirmation and read it again."
+        MessageCode.DECISION_DIGEST_MISMATCH: (
+            "The text you answered is not the request's current text: it was revised. Read "
+            "the current text (returned as 'current') and answer that."
         ),
-        MessageCode.CONFIRMATION_TARGET_CHANGED: (
-            "Something this act touches changed after it was proposed ({table} {id}), so "
-            "it is not the act you were shown. Ask for a new proposal."
+        MessageCode.DECISION_ANSWER_ONE: (
+            "Answer with exactly one of: an option's key, an option's label, or your own words."
         ),
+        MessageCode.DECISION_LABEL_UNKNOWN: "No option has that label. The options: {labels}.",
+        MessageCode.DECISION_OTHER_NOT_ADMITTED: (
+            "This request admits only its options, not an answer in your own words."
+        ),
+        MessageCode.DECISION_OTHER_INVALID: (
+            "An answer in your own words is text, up to {limit} characters."
+        ),
+        MessageCode.DECISION_PARAMS_NOT_ASKED: (
+            "Arguments go only with an option that runs an act."
+        ),
+        MessageCode.DECISION_ARGUMENTS_CHANGED: (
+            "What you answered is not the act that was proposed: the arguments differ, or "
+            "you changed one the option does not let you change. Read the request again."
+        ),
+        MessageCode.DECISION_TARGET_CHANGED: (
+            "Something this act touches changed after it was proposed ({table} {id}), so it "
+            "is not the act you were shown. Ask for a new request."
+        ),
+        MessageCode.DECISION_ACT_INVALID: (
+            "This act cannot be offered to a person ({reason}): it must be an operation "
+            "reserved to a person, and its editable arguments must be its own and name no "
+            "object it touches."
+        ),
+        MessageCode.DECISION_CONTEXT_MISSING: (
+            "A decision request says what the person needs to know to decide: the context "
+            "is missing."
+        ),
+        MessageCode.DECISION_QUESTION_MISSING: "A decision request asks a question: it is missing.",
+        MessageCode.DECISION_OPTIONS_MISSING: (
+            "A decision request offers at least one option, each with its consequence."
+        ),
+        MessageCode.DECISION_TOO_MANY_OPTIONS: (
+            "At most {limit} options: a person decides, not browses."
+        ),
+        MessageCode.DECISION_LABEL_INVALID: (
+            "An option's label is text a person reads on a button, 1 to {limit} characters."
+        ),
+        MessageCode.DECISION_LABEL_NUMBERED: (
+            "An option's label says what it is, not where it is: '{label}' reads as a "
+            "position in a list."
+        ),
+        MessageCode.DECISION_LABEL_REPEATED: "Two options share the label '{label}'.",
+        MessageCode.DECISION_CONSEQUENCE_MISSING: (
+            "The option '{label}' does not say what follows if the person picks it."
+        ),
+        MessageCode.DECISION_RECOMMENDATION_MISSING: (
+            "A decision request names the option it recommends, by its label, and says why."
+        ),
+        MessageCode.DECISION_TEXT_TOO_LONG: "Text longer than {limit} characters.",
         MessageCode.WORKFLOW_PERSON_ONLY: (
             "Workflows are edited by a person, from the web app: they decide "
             "where an agent's work needs another worker's check. Propose the change "
@@ -1592,6 +1685,54 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "A check found the acceptance ambiguous or contradictory."
         ),
         MessageCode.ESCALATION_REASON_SCOPE: "An agent proposes to cut, split or drop the task.",
+        MessageCode.DECISION_Q_ROUNDS: "How does the work on this task go on?",
+        MessageCode.DECISION_Q_BUDGET: "The task spent its budget. How does it go on?",
+        MessageCode.DECISION_Q_SPEC: "How should the acceptance be read?",
+        MessageCode.DECISION_Q_SCOPE: "Is the task cut, split or dropped?",
+        MessageCode.DECISION_CTX_ROUNDS: (
+            "The work was sent back {failures} times from a checking station; its workflow "
+            "brings a task back to you after {threshold}."
+        ),
+        MessageCode.DECISION_CTX_REALIGNED: (
+            "A change of project or workflow took the task out of a checking station, which "
+            "counts as a send-back."
+        ),
+        MessageCode.DECISION_OPT_ANOTHER_ROUND: "Another round",
+        MessageCode.DECISION_OPT_ANOTHER_ROUND_THEN: (
+            "The agents take the task again from where the last check left it."
+        ),
+        MessageCode.DECISION_OPT_SET_BUDGET: "Set a new budget",
+        MessageCode.DECISION_OPT_SET_BUDGET_THEN: (
+            "The budget becomes the one you write, and the agents take the task again within it."
+        ),
+        MessageCode.DECISION_OPT_WONTFIX: "Will not be done",
+        MessageCode.DECISION_OPT_WONTFIX_THEN: (
+            "You record that the task will not be done; an agent checking it may close it as "
+            "wontfix."
+        ),
+        MessageCode.DECISION_WONTFIX_REASON: "Decided on the question: {question}",
+        MessageCode.DECISION_REC_ROUNDS: (
+            "No agent proposed anything else; another round is how the work goes on."
+        ),
+        MessageCode.DECISION_RECOMMENDED: "Recommended: {label}. {why}",
+        MessageCode.DECISION_REC_BUDGET: (
+            "Going on without a new budget brings the task straight back: the next take "
+            "finds it spent."
+        ),
+        MessageCode.DECISION_ACT_CONTEXT: (
+            "An agent proposed this act over MCP; nothing happens unless you confirm it. "
+            "{description}"
+        ),
+        MessageCode.DECISION_ACT_QUESTION: "Run this act: {summary}?",
+        MessageCode.DECISION_OPT_CONFIRM: "Confirm",
+        MessageCode.DECISION_OPT_CONFIRM_THEN: (
+            "It runs now, as yours, recorded with who proposed it."
+        ),
+        MessageCode.DECISION_OPT_DECLINE: "Decline",
+        MessageCode.DECISION_OPT_DECLINE_THEN: (
+            "Nothing runs, and the proposal cannot be confirmed afterwards."
+        ),
+        MessageCode.DECISION_REC_ACT: "The agent that proposed it recommends it.",
         MessageCode.SESSION_WAITING_TITLE: "A session is waiting for you: {title}",
         MessageCode.SESSION_WAITING_YOUR_TURN: (
             "It finished and waits for your next instruction. {url}"
@@ -1699,6 +1840,54 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.ESCALATION_REASON_SCOPE: (
             "Un agente propone di tagliare, dividere o abbandonare il task."
         ),
+        MessageCode.DECISION_Q_ROUNDS: "Come prosegue il lavoro su questo task?",
+        MessageCode.DECISION_Q_BUDGET: "Il task ha esaurito il budget. Come prosegue?",
+        MessageCode.DECISION_Q_SPEC: "Come va letta l'accettazione?",
+        MessageCode.DECISION_Q_SCOPE: "Il task va ridotto, diviso o lasciato cadere?",
+        MessageCode.DECISION_CTX_ROUNDS: (
+            "Il lavoro è stato rimandato indietro {failures} volte da una stazione di "
+            "controllo; il suo workflow riporta un task a te dopo {threshold}."
+        ),
+        MessageCode.DECISION_CTX_REALIGNED: (
+            "Un cambio di progetto o di workflow ha tolto il task da una stazione di "
+            "controllo, e conta come un rinvio."
+        ),
+        MessageCode.DECISION_OPT_ANOTHER_ROUND: "Un altro giro",
+        MessageCode.DECISION_OPT_ANOTHER_ROUND_THEN: (
+            "Gli agenti riprendono il task dal punto in cui l'ha lasciato l'ultimo controllo."
+        ),
+        MessageCode.DECISION_OPT_SET_BUDGET: "Fissa un nuovo budget",
+        MessageCode.DECISION_OPT_SET_BUDGET_THEN: (
+            "Il budget diventa quello che scrivi, e gli agenti riprendono il task entro quello."
+        ),
+        MessageCode.DECISION_OPT_WONTFIX: "Non si farà",
+        MessageCode.DECISION_OPT_WONTFIX_THEN: (
+            "Registri che il task non si farà; un agente che lo controlla può chiuderlo come "
+            "wontfix."
+        ),
+        MessageCode.DECISION_WONTFIX_REASON: "Deciso sulla domanda: {question}",
+        MessageCode.DECISION_REC_ROUNDS: (
+            "Nessun agente ha proposto altro; un altro giro è il modo in cui il lavoro prosegue."
+        ),
+        MessageCode.DECISION_RECOMMENDED: "Consigliata: {label}. {why}",
+        MessageCode.DECISION_REC_BUDGET: (
+            "Proseguire senza un nuovo budget riporta subito il task qui: la presa successiva "
+            "lo trova esaurito."
+        ),
+        MessageCode.DECISION_ACT_CONTEXT: (
+            "Un agente ha proposto questo atto via MCP; non succede niente se non lo "
+            "confermi. {description}"
+        ),
+        MessageCode.DECISION_ACT_QUESTION: "Eseguire questo atto: {summary}?",
+        MessageCode.DECISION_OPT_CONFIRM: "Conferma",
+        MessageCode.DECISION_OPT_CONFIRM_THEN: (
+            "Viene eseguito ora, come atto tuo, registrando chi l'ha proposto."
+        ),
+        MessageCode.DECISION_OPT_DECLINE: "Rifiuta",
+        MessageCode.DECISION_OPT_DECLINE_THEN: (
+            "Non viene eseguito niente, e la proposta non si può più confermare."
+        ),
+        MessageCode.DECISION_REC_ACT: "Lo raccomanda l'agente che l'ha proposto.",
         MessageCode.SESSION_WAITING_TITLE: "Una sessione ti aspetta: {title}",
         MessageCode.SESSION_WAITING_YOUR_TURN: (
             "Ha finito e aspetta la tua prossima istruzione. {url}"

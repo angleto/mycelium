@@ -17,7 +17,8 @@ decides it:
   (``caller_is_model()``) and to the services, so a close and a decision are
   refused to it;
 * every act reserved to a person is, on MCP, a tool that proposes it for the
-  person to confirm (``test_person_confirmations`` covers the confirmation),
+  person to confirm as a decision request (``test_decision_requests`` and the
+  API's confirmation tests cover the answer),
   and the registry refuses one that does not say what it touches;
 * the stdio process lists every tool, the person's acts as proposals and the
   worker verbs included, measured on ``python -m mycelium_mcp.main``.
@@ -39,7 +40,7 @@ import check of ``operations.operation`` turned off and the target of
 ``test_every_object_an_act_names_is_shown_by_its_title`` fails; with the
 target removed and the check on, the registry refuses to import.
 
-The mutants of the proposal path are recorded in ``test_person_confirmations``.
+The mutants of the proposal path are recorded in the API's confirmation tests.
 """
 
 from __future__ import annotations
@@ -85,7 +86,6 @@ PERSON_ACTS = frozenset(
         "gdpr_erase_note",
         "task_decide",
         "task_revoke_decision",
-        "resolve_escalation",
         "set_task_budget",
         "set_escalation_threshold",
         "set_escalation_deadlines",
@@ -304,7 +304,7 @@ def test_every_operation_reserved_to_a_person_is_proposed_by_one_tool() -> None:
     assert human_only == {TOOL_OPERATIONS[n] for n in PERSON_ACTS}
     assert human_only <= bound
     assert not [n for n, k in TOOL_SCOPES.items() if k is HUMAN_ONLY]
-    for op_id in ("confirmations.confirm", "confirmations.decline", "confirmations.show"):
+    for op_id in ("decisions.answer", "decisions.show", "decisions.pending"):
         assert ops.get(op_id).only == "rest", op_id
         assert op_id not in bound, op_id
 
@@ -401,7 +401,7 @@ async def test_the_stdio_process_proposes_a_persons_act_and_lists_the_worker_too
         opened = await session.call_tool("worker_open", {})
     assert "create_task" in listed and "add_time_entry" in listed
     assert PERSON_ACTS <= listed, sorted(PERSON_ACTS - listed)
-    assert "confirmation_status" in listed
+    assert "decision_status" in listed
     worker_tools = {"worker_open", "task_pull", "task_lease_acquire", "start_timer"}
     assert worker_tools <= listed, sorted(worker_tools - listed)
     assert not opened.isError, opened.content

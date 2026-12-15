@@ -2440,8 +2440,8 @@ async def test_the_worker_a_move_names_is_the_callers_whatever_the_setting(
 
 
 async def test_each_reason_waits_on_its_own(_embedder: None) -> None:
-    """An escalation is one reason. A person resolves one reason at a time,
-    and naming none with several open is refused. A round only a person may
+    """An escalation is one reason, with its own question. A person answers
+    one question at a time and the others stay open. A round only a person may
     close is no escalation: it shows beside them, read from the moves, and
     stays until the round ends (seventh and eighth verifications of task
     f17b0650).
@@ -2449,11 +2449,12 @@ async def test_each_reason_waits_on_its_own(_embedder: None) -> None:
     theory/Escalate.sym, ``RES_LEAVES_THE_OTHERS``: observed failing on 2026-12-08 with resolve
     closing every open reason.
     """
-    from mycelium_core.errors import DomainError
     from mycelium_core.models.escalation import EscalationReason
     from mycelium_core.operations import OpCtx
     from mycelium_core.operations import escalation as escalation_ops
+    from mycelium_core.services import decision_requests as requests_svc
     from mycelium_core.services import escalations as escalations_svc
+    from mycelium_core.services.decision_requests import OptionIn, RequestIn
 
     def reasons(rows: list[Any]) -> set[str]:
         return {r.reason for r in rows}
@@ -2471,7 +2472,17 @@ async def test_each_reason_waits_on_its_own(_embedder: None) -> None:
             actor_id=o.user,
             task_id=task_id,
             reason=EscalationReason.scope,
-            proposal="Split it in two.",
+            request=RequestIn(
+                context="The task holds two features.",
+                question="Is it split in two?",
+                options=[
+                    OptionIn(label="Split it", consequence="Two tasks, one per feature."),
+                    OptionIn(label="Keep it whole", consequence="Nothing changes."),
+                ],
+                recommended="Split it",
+                recommendation="Each half ships on its own.",
+                admits_other=True,
+            ),
             worker_id=checker,
         )
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
@@ -2487,15 +2498,27 @@ async def test_each_reason_waits_on_its_own(_embedder: None) -> None:
         await o.take(AGENT, task_id, checker)
     assert exc.value.code == MessageCode.TASK_ESCALATED
 
-    async def resolve(reason: EscalationReason | None) -> None:
+    answered: list[Any] = []
+
+    async def resolve(reason: EscalationReason) -> None:
         async with o.session(PERSON) as s:  # type: ignore[attr-defined]
-            await escalations_svc.resolve(
-                s, org_id=o.org, actor_id=o.user, task_id=task_id, resolution="ok", reason=reason
+            esc = next(
+                e
+                for e in await escalations_svc.open_all(s, task_id=task_id)
+                if e.reason == reason.value
+            )
+            row = await requests_svc.of_escalation(s, esc.id)
+            answered.append(
+                await requests_svc.answer(
+                    s,
+                    org_id=o.org,
+                    actor_id=o.user,
+                    request_id=row.id,
+                    digest=row.digest,
+                    other="ok",
+                )
             )
 
-    with pytest.raises(DomainError) as refused:
-        await resolve(None)
-    assert refused.value.params["reason"] == "reason_ambiguous"
     await resolve(EscalationReason.scope)
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
         assert reasons(await escalations_svc.open_all(s, task_id=task_id)) == {"budget"}
@@ -2508,7 +2531,7 @@ async def test_each_reason_waits_on_its_own(_embedder: None) -> None:
             credits=None,
             seconds=None,
         )
-    await resolve(None)
+    await resolve(EscalationReason.budget)
 
     async def shown() -> escalation_ops.EscalationStateOut:
         async with o.session(PERSON) as s:  # type: ignore[attr-defined]
@@ -2521,9 +2544,17 @@ async def test_each_reason_waits_on_its_own(_embedder: None) -> None:
     now = await shown()
     assert now.waiting is False and now.round_is_a_persons is True
     assert [e for e in now.escalations if e.resolved_at is None] == []
-    with pytest.raises(DomainError) as refused:
-        await resolve(None)
-    assert refused.value.params["reason"] == "not_waiting"
+    with pytest.raises(ConflictError) as refused:
+        async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+            await requests_svc.answer(
+                s,
+                org_id=o.org,
+                actor_id=o.user,
+                request_id=answered[-1].id,
+                digest=answered[-1].digest,
+                other="again",
+            )
+    assert refused.value.code == MessageCode.DECISION_ALREADY_ANSWERED
     # It stops no check: the checker takes the task again.
     await o.take(AGENT, task_id, checker)
     await o.release(AGENT, task_id, checker)

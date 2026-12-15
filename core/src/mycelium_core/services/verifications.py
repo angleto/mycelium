@@ -50,6 +50,7 @@ from mycelium_core.models.verification import (
 from mycelium_core.models.workflow import CloseEvidence
 from mycelium_core.services import agent_workers as workers_svc
 from mycelium_core.services.caller import Caller, CallerClass
+from mycelium_core.services.decision_requests import RequestIn
 from mycelium_core.services.rbac import require_role
 
 # A commit id, abbreviated or whole, SHA-1 or SHA-256.
@@ -82,12 +83,12 @@ class CheckReport(BaseModel):
         "check could not run). Required of an agent that sends work back; refused on a close.",
     )
 
-    proposal: str | None = Field(
+    request: RequestIn | None = Field(
         default=None,
-        max_length=8000,
-        description="What the checker proposes a person decide, when this send-back returns "
-        "the task to a person: the one that reaches the workflow's threshold of send-backs, "
-        "or one with cause spec. Required of an agent then; refused on any other move.",
+        description="The question a person decides, when this send-back returns the task to a "
+        "person: the one that reaches the workflow's threshold of send-backs, or one with cause "
+        "spec. Context, question, options each with its consequence, the recommended option and "
+        "why. Required of an agent then; refused on any other move.",
     )
 
     @field_validator("sha")

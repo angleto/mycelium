@@ -34,6 +34,35 @@ const TASK = '00000000-0000-4000-8000-00000000a001'
 const NOTE = '00000000-0000-4000-8000-00000000b001'
 const ANN = '00000000-0000-4000-8000-00000000c001'
 const CONF = '00000000-0000-4000-8000-00000000d001'
+const ASKED = '00000000-0000-4000-8000-00000000d002'
+
+type Decision = components['schemas']['mycelium_core__operations__decisions__DecisionOut']
+
+function decision(id: string, question: string): Decision {
+  return {
+    id,
+    subject: id === CONF ? 'act' : 'escalation',
+    escalation_id: null,
+    session_id: null,
+    context: 'The task spent its budget.',
+    question,
+    options: [
+      { key: 'k-run', kind: 'act', label: 'Set it', consequence: 'The budget is set now, as yours.', act: null },
+      { key: 'k-no', kind: 'answer', label: 'Leave it', consequence: 'Nothing runs.', act: null },
+    ],
+    recommended: 'Set it',
+    recommendation: 'It is what the agent needs.',
+    admits_other: false,
+    digest: 'abc',
+    status: 'open',
+    answer: null,
+    asked_by: 'agent',
+    created_at: ago(600),
+    revised_at: null,
+    expires_at: ago(-3600),
+    url: '',
+  }
+}
 
 function item(over: Partial<Item> & Pick<Item, 'kind' | 'group'>): Item {
   return { label: over.kind, title: '', actions: ['open'], ...over }
@@ -53,18 +82,7 @@ function page(over: Partial<Page> = {}): Page {
             title: 'Set the budget of Fix it',
             since: ago(600),
             actions: ['open', 'confirm', 'decline'],
-            confirmation: {
-              id: CONF,
-              operation: 'tasks.set_budget',
-              summary: 'Set the budget of Fix it',
-              description: '',
-              fields: [],
-              params_digest: 'abc',
-              proposed_by: 'agent',
-              created_at: ago(600),
-              expires_at: ago(-3600),
-              status: 'pending',
-            },
+            decision: decision(CONF, 'Set the budget of Fix it'),
           }),
           item({
             kind: 'verify',
@@ -133,6 +151,7 @@ const json = (body: unknown, status = 200) =>
   )
 
 let current: Page
+let asked: boolean
 let posted: { path: string; body: unknown }[]
 let host: HTMLDivElement
 let root: Root
@@ -179,11 +198,15 @@ beforeEach(async () => {
   setSession({ token: 't', workspaceId: '00000000-0000-4000-8000-000000000001' })
   __resetToday()
   current = page()
+  asked = true
   posted = []
   fetchMock.mockImplementation((input: unknown, init?: unknown) => {
     const req = input instanceof Request ? input : new Request(String(input), init as RequestInit)
     const path = new URL(req.url).pathname
     if (path.endsWith('/today')) return json(current)
+    if (req.method === 'GET' && path === `/api/decisions/${ASKED}`) {
+      return asked ? json(decision(ASKED, 'Raise the budget?')) : json({ code: 'decision.not_found' }, 404)
+    }
     return req.text().then((b) => {
       posted.push({ path, body: b ? JSON.parse(b) : null })
       return json({})
@@ -212,19 +235,50 @@ describe('TodayRoute', () => {
     expect(host.textContent).toContain('4 more')
   })
 
-  it('confirms an act from its row and reads again', async () => {
+  it('answers a proposed act from its row, by key with the digest, and reads again', async () => {
     await mount(<TodayRoute />)
     const reads = fetchMock.mock.calls.length
     current = page({ groups: page().groups.map((g) => (g.key === 'asks_you' ? { ...g, items: g.items.slice(1) } : g)) })
+    const link = [...host.querySelectorAll('a.todayrow__title')].find(
+      (a) => a.textContent === 'Set the budget of Fix it',
+    )
+    expect(link?.getAttribute('href')).toBe(`/decisions/${CONF}`)
     await act(async () => {
-      button('Confirm').click()
+      button('Set it').click()
     })
     await settle()
     expect(posted).toEqual([
-      { path: '/api/confirmations/confirm', body: { confirmation_id: CONF, params_digest: 'abc' } },
+      { path: '/api/decisions/answer', body: { decision_id: CONF, digest: 'abc', key: 'k-run', params: null } },
     ])
     expect(fetchMock.mock.calls.length).toBeGreaterThan(reads + 1)
     expect(host.textContent).not.toContain('Set the budget of Fix it')
+  })
+
+  it("answers an escalation's question on its row only for the person it asks", async () => {
+    const escalation = item({
+      kind: 'escalation',
+      group: 'asks_you',
+      label: 'Escalation',
+      title: 'Fix it',
+      actions: ['open', 'decide'],
+      task_id: TASK,
+      escalation: { reason: 'budget', question: 'Raise the budget?', decision_id: ASKED },
+    })
+    current = page({
+      groups: page().groups.map((g) => (g.key === 'asks_you' ? { ...g, items: [escalation] } : g)),
+    })
+    await mount(<TodayRoute />)
+    await settle()
+    const row = host.querySelector('li[data-kind="escalation"]')!
+    expect([...row.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Set it', 'Leave it'])
+
+    act(() => root.unmount())
+    root = createRoot(host)
+    asked = false
+    __resetToday()
+    await mount(<TodayRoute />)
+    await settle()
+    expect(host.querySelector('li[data-kind="escalation"]')!.querySelectorAll('button')).toHaveLength(0)
   })
 
   it('resolves a comment and archives a closed note with the versions they were read at', async () => {

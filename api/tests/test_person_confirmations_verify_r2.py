@@ -4,7 +4,9 @@ written by a verifier that did not author the work.
 Round 1 lives in ``test_person_confirmations_verify.py``. This file pushes
 each of its six defects one step further on 2.6 at b44ec976. Each test states
 the claim it attacks: a red test is a claim the delivery makes and the code
-does not keep, a green one is a claim that held.
+does not keep, a green one is a claim that held. Ported to decision
+requests about an act (task 564847f4, migration 0097, docs/adr/0122), each
+claim kept.
 """
 
 from __future__ import annotations
@@ -27,9 +29,7 @@ from mycelium_core import operations as ops
 from mycelium_core.db import tenant_session
 from mycelium_core.embedder import set_embedder_override
 from mycelium_core.mcp_scopes import HUMAN_ONLY
-from mycelium_core.models.person_confirmation import PersonConfirmation
-from mycelium_core.services import person_confirmations as svc
-from mycelium_mcp.tools_person_acts import TOOLS
+from mycelium_core.services import person_acts
 
 _PASSWORD = "pw-strong-123"
 
@@ -65,18 +65,6 @@ def _h(token: str, org: str) -> dict[str, str]:
         "X-Workspace-Id": org,
         "X-Workspace-Role": "owner",
     }
-
-
-async def _a_models_proposal(c: AsyncClient, p: dict[str, Any]) -> tuple[str, str, str]:
-    """A model on stdio proposes ``set_task_budget``: (task, confirmation,
-    the digest the model computes from what it sent)."""
-    r = await c.post("/tasks", headers=_h(p["token"], p["workspace_id"]), json={"title": "b"})
-    task_id = r.json()["id"]
-    await stdio_agent(p["token"], p["workspace_id"])
-    prop = await TOOLS["set_task_budget"](token="", org_id="", task_id=task_id, tokens=999)
-    assert prop["status"] == "pending", prop
-    own = svc.digest({"task_id": task_id, "tokens": 999, "credits": None, "seconds": None})
-    return task_id, prop["confirmation_id"], own
 
 
 # ----- b. defect 1 is a decided limit --------------------------------------
@@ -237,17 +225,8 @@ async def test_stdio_does_not_open_with_any_form_of_a_persons_session(which: str
 async def _described(operation: str, params: dict[str, Any]) -> dict[str, dict[str, Any]]:
     async with _client() as c:
         p = await _signup(c)
-    row = PersonConfirmation(
-        org_id=uuid.UUID(p["workspace_id"]),
-        person_id=uuid.UUID(p["user_id"]),
-        operation=operation,
-        params=params,
-        params_digest=svc.digest(params),
-        targets=[],
-        proposed_by_kind="mcp_token",
-    )
     async with tenant_session(p["workspace_id"], p["user_id"], actor_kind="human_api") as s:
-        fields = await svc.describe(s, row)
+        fields = await person_acts.describe(s, operation, params)
     return {f.name: {"value": f.value, "objects": f.objects} for f in fields}
 
 
@@ -412,11 +391,14 @@ async def test_the_identity_is_derived_whatever_the_session_inserts(kind: str) -
         row = (
             await s.execute(
                 text(
-                    "INSERT INTO person_confirmations (id, org_id, person_id, operation, params, "
-                    "params_digest, targets, proposed_by_kind, proposed_by_subject, "
-                    "proposed_by_identity_id, expires_at) VALUES (gen_random_uuid(), :o, :u, "
-                    "'tasks.set_budget', '{}', 'x', '[]', 'system', :sub, :i, now()) "
-                    "RETURNING proposed_by_kind, proposed_by_subject, proposed_by_identity_id"
+                    "INSERT INTO decision_requests (id, org_id, person_id, subject, context, "
+                    "question, options, recommended_key, recommendation, admits_other, digest, "
+                    "state, created_by_kind, created_by_subject, created_by_identity_id) "
+                    "VALUES (gen_random_uuid(), :o, :u, 'act', 'c', 'q', "
+                    '\'[{"key": "k", "kind": "answer", "label": "L", '
+                    "\"consequence\": \"C\"}]', 'k', 'r', false, 'x', 'open', 'system', "
+                    ":sub, :i) "
+                    "RETURNING created_by_kind, created_by_subject, created_by_identity_id"
                 ),
                 {
                     "o": uuid.UUID(p["workspace_id"]),

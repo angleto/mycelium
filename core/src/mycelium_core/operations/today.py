@@ -18,7 +18,7 @@ What the answer leaves out, and why:
   ``time:read`` no timer (``OpCtx.may``);
 - the acts reserved to a person when the caller is not one: confirmations
   are listed to a person only, because only a person confirms
-  (``confirmations.pending`` is a person's read), and a row offers an action
+  (``decisions.pending`` is a person's read), and a row offers an action
   only when this caller can carry it out;
 - the weekly review: nothing in the code says when one is due yet; task
   9f4d8d88 decides it, and its row lands in the agenda group then.
@@ -33,18 +33,19 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from mycelium_core.i18n import MessageCode, render
+from mycelium_core.models.decision_request import DecisionSubject
 from mycelium_core.models.escalation import EscalationReason
 from mycelium_core.models.membership import Role
 from mycelium_core.operations import Kind, OpCtx, operation
-from mycelium_core.operations.confirmations import ConfirmationOut, confirmation_out
+from mycelium_core.operations.decisions import DecisionOut, decision_out
 from mycelium_core.operations.proposals import ProposalOut, proposal_out
 from mycelium_core.operations.sessions import SessionRowOut, session_row
 from mycelium_core.services import agent_sessions as sessions_svc
 from mycelium_core.services import annotations as annotations_svc
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import coordination as coordination_svc
+from mycelium_core.services import decision_requests as requests_svc
 from mycelium_core.services import escalations as escalations_svc
-from mycelium_core.services import person_confirmations as confirmations_svc
 from mycelium_core.services import proposals as proposals_svc
 from mycelium_core.services import time_tracking as time_svc
 from mycelium_core.services import today as svc
@@ -96,8 +97,8 @@ TodayKind = Literal[
 #: What a row lets the caller do where it stands. ``open`` opens the entity
 #: (a task or a note over the page, or the session); the others resolve the
 #: row without leaving Oggi, each through the operation that already does it
-#: (sessions.send / sessions.mark_seen, tasks.resolve_escalation,
-#: confirmations.confirm / decline, the annotation's resolve, a task's claim
+#: (sessions.send / sessions.mark_seen, decisions.answer for an escalation
+#: and a confirmation, the annotation's resolve, a task's claim
 #: and decline, garden.proposals.decide, a note's archive).
 TodayAction = Literal[
     "open",
@@ -115,7 +116,8 @@ TodayAction = Literal[
 
 class TodayEscalation(BaseModel):
     reason: EscalationReason
-    proposal: str | None = None
+    question: str = Field(description="What the person is asked.")
+    decision_id: uuid.UUID = Field(description="The request that asks it (decisions.show).")
 
 
 class TodayComment(BaseModel):
@@ -160,7 +162,9 @@ class TodayItem(BaseModel):
     session_id: uuid.UUID | None = None
     annotation_id: uuid.UUID | None = None
     session: SessionRowOut | None = None
-    confirmation: ConfirmationOut | None = None
+    decision: DecisionOut | None = Field(
+        default=None, description="confirmation: the act proposed, as a decision request."
+    )
     proposal: ProposalOut | None = None
     comment: TodayComment | None = None
     escalation: TodayEscalation | None = None
@@ -327,18 +331,21 @@ async def _waiting_tasks(ctx: OpCtx, rows: _Rows, *, is_person: bool) -> None:
         if reasons:
             open_ = await escalations_svc.open_all(ctx.session, task_id=task.id)
             newest = max(open_, key=lambda e: e.raised_at)
+            asked = await requests_svc.of_escalation(ctx.session, newest.id)
             escalated.append(
                 TodayItem(
                     kind="escalation",
                     group=AttentionGroup.ASKS_YOU,
                     label=rows.word(MessageCode.TODAY_KIND_ESCALATION),
                     title=task.title,
-                    detail=newest.proposal,
+                    detail=asked.question,
                     since=min(e.raised_at for e in open_),
                     actions=["open", "decide"] if is_person else ["open"],
                     task_id=task.id,
                     escalation=TodayEscalation(
-                        reason=EscalationReason(newest.reason), proposal=newest.proposal
+                        reason=EscalationReason(newest.reason),
+                        question=asked.question,
+                        decision_id=asked.id,
                     ),
                 )
             )
@@ -359,21 +366,25 @@ async def _waiting_tasks(ctx: OpCtx, rows: _Rows, *, is_person: bool) -> None:
 
 
 async def _confirmations(ctx: OpCtx, rows: _Rows) -> None:
-    pending = await confirmations_svc.pending(
-        ctx.session, org_id=ctx.org_id, person_id=ctx.actor_id, limit=READ_CAP
-    )
+    pending = [
+        r
+        for r in await requests_svc.open_for(
+            ctx.session, org_id=ctx.org_id, person_id=ctx.actor_id, limit=READ_CAP
+        )
+        if r.subject == DecisionSubject.act.value
+    ]
     items: list[TodayItem] = []
     for c in sorted(pending, key=lambda r: r.created_at):
-        out = await confirmation_out(ctx, c)
+        out = await decision_out(ctx, c)
         items.append(
             TodayItem(
                 kind="confirmation",
                 group=AttentionGroup.ASKS_YOU,
                 label=rows.word(MessageCode.TODAY_KIND_CONFIRMATION),
-                title=out.summary,
+                title=out.question,
                 since=c.created_at,
                 actions=["open", "confirm", "decline"],
-                confirmation=out,
+                decision=out,
             )
         )
     rows.add(items)

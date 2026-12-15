@@ -79,15 +79,15 @@ over-fetch the org table and filter in its head.
 
 | Tool | Summary |
 |---|---|
-| `accept_link_proposal` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a confirm_url; the person reads the act in the web app and confirms it there, and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with confirmation_status. It expires, is used once, and is refused if the arguments or what it touches change before the person confirms. |
-| `choose_reference_target` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a confirm_url; the person reads the act in the web app and confirms it there, and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with confirmation_status. It expires, is used once, and is refused if the arguments or what it touches change before the person confirms. |
+| `accept_link_proposal` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
+| `choose_reference_target` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
 | `extract_cluster_pattern` | Synthesise a ``pattern`` over a set of ARCHIVED notes: the |
 | `garden_apply` | Apply or decline one garden_classify suggestion (ADR-0032, ADR-0037). |
 | `garden_classify` | The proposal engine (ADR-0032, ADR-0042): tags, links, maturity and |
 | `garden_clusters` | Leiden communities over the weighted note graph: the community index |
 | `garden_delegated_decide` | Take a decision the person handed over to assistants (ADR-0076): |
 | `garden_delegated_decisions` | What assistants decided on the person's behalf, most recent first, |
-| `garden_delegated_revert` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a confirm_url; the person reads the act in the web app and confirms it there, and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with confirmation_status. It expires, is used once, and is refused if the arguments or what it touches change before the person confirms. |
+| `garden_delegated_revert` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
 | `garden_delegation_policy` | Which decisions the person handed over to assistants in this |
 | `garden_delegation_stats` | Per kind of decision: how many assistants took, how many the person |
 | `garden_health` | The garden's structural sensors (ADR-0035): the current readings and |
@@ -96,21 +96,21 @@ over-fetch the org table and filter in its head.
 | `garden_learning_rollback` | Rewind the caller's learned priors to their state at ``to`` (ADR-0037): |
 | `garden_learning_telemetry` | What the classifier learned from the caller (ADR-0037): the |
 | `garden_link_proposer_precision` | Per proposer: proposals accepted, rejected, expired and open, how |
-| `garden_proposal_decide` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a confirm_url; the person reads the act in the web app and confirms it there, and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with confirmation_status. It expires, is used once, and is refused if the arguments or what it touches change before the person confirms. |
-| `garden_proposal_reopen` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a confirm_url; the person reads the act in the web app and confirms it there, and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with confirmation_status. It expires, is used once, and is refused if the arguments or what it touches change before the person confirms. |
+| `garden_proposal_decide` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
+| `garden_proposal_reopen` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
 | `garden_proposals` | Everything the garden proposes, of every kind, in one list: what |
 | `garden_review_accept_ratio` | How often a person approved, rather than rejected, each model's |
-| `garden_review_approve` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a confirm_url; the person reads the act in the web app and confirms it there, and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with confirmation_status. It expires, is used once, and is refused if the arguments or what it touches change before the person confirms. |
+| `garden_review_approve` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
 | `garden_review_approve_on_decision` | Approve a generated note that a PERSON has decided to approve, on |
 | `garden_review_check` | Check a generated note against its sources and attach the report to |
 | `garden_review_for_source` | The notes generated from this note (distillations, patterns, |
 | `garden_review_pending` | The review inbox (ADR-0043): generated notes awaiting a person's |
 | `garden_review_read` | Read a generated note in full, pending, declined or approved, with |
 | `garden_review_read_source` | Read the rest of a text garden_review_read cut, a window of up to |
-| `garden_review_reject` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a confirm_url; the person reads the act in the web app and confirms it there, and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with confirmation_status. It expires, is used once, and is refused if the arguments or what it touches change before the person confirms. |
+| `garden_review_reject` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
 | `garden_review_reject_on_decision` | Reject a generated note that a PERSON has decided to reject, on |
 | `garden_review_rejected` | The proposals a person declined (ADR-0075), most recently declined |
-| `garden_review_remove` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a confirm_url; the person reads the act in the web app and confirms it there, and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with confirmation_status. It expires, is used once, and is refused if the arguments or what it touches change before the person confirms. |
+| `garden_review_remove` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
 | `garden_review_reopen` | Take a decline back: the declined note is pending again, back in |
 | `garden_review_revise` | Replace a pending or declined generated note with a better version you |
 | `graph_walk` | Traverse the note graph from ``seed`` and return the walked notes as a |
@@ -121,8 +121,8 @@ over-fetch the org table and filter in its head.
 | `note_history` | What happened to a note, newest first: maturity moves by a person or |
 | `note_restore_source` | Restore the original under a humus atom: un-archive the atom's |
 | `propose_note_link` | Propose a note-to-note link nobody wrote. It is born proposed and |
-| `record_link_proposals_shown` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a confirm_url; the person reads the act in the web app and confirms it there, and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with confirmation_status. It expires, is used once, and is refused if the arguments or what it touches change before the person confirms. |
-| `reject_link_proposal` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a confirm_url; the person reads the act in the web app and confirms it there, and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with confirmation_status. It expires, is used once, and is refused if the arguments or what it touches change before the person confirms. |
+| `record_link_proposals_shown` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
+| `reject_link_proposal` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
 | `suggest_note_links` | The top ``k`` notes to link from ``note_id``: Adamic-Adar over shared |
 | `synthesize_season` | Synthesise a ``season`` for one quarter, "what I cultivated this |
 
@@ -133,9 +133,9 @@ over-fetch the org table and filter in its head.
 | `kg_entities` | Look up knowledge-graph entities whose name matches ``query`` (ADR-0044). |
 | `kg_extract` | Extract a TEMPORAL KNOWLEDGE GRAPH (typed entities + relation facts) |
 | `kg_neighbors` | Effective knowledge-graph facts around an entity id (ADR-0044). |
-| `kg_review_approve` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a confirm_url; the person reads the act in the web app and confirms it there, and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with confirmation_status. It expires, is used once, and is refused if the arguments or what it touches change before the person confirms. |
+| `kg_review_approve` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
 | `kg_review_pending` | The knowledge-graph review inbox (ADR-0071): facts a model extracted |
-| `kg_review_reject` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a confirm_url; the person reads the act in the web app and confirms it there, and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with confirmation_status. It expires, is used once, and is refused if the arguments or what it touches change before the person confirms. |
+| `kg_review_reject` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
 
 ### connections (3)
 
@@ -145,28 +145,29 @@ over-fetch the org table and filter in its head.
 | `disconnect_items` | Remove a connection by the ``handle`` connections.list gave. A |
 | `list_connections` | Every connection of a note or a task, from every mechanism (typed |
 
-### confirmations (1)
+### decisions (2)
 
 | Tool | Summary |
 |---|---|
-| `confirmation_status` | Where an act you proposed stands: pending, expired, confirmed or |
+| `decision_revise` | Rewrite the text of a request you asked, still open: after the |
+| `decision_status` | Where a request asking your person stands: open, answered (with the |
 
 ### annotations (2)
 
 | Tool | Summary |
 |---|---|
-| `accept_suggestion` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a confirm_url; the person reads the act in the web app and confirms it there, and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with confirmation_status. It expires, is used once, and is refused if the arguments or what it touches change before the person confirms. |
-| `reject_suggestion` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a confirm_url; the person reads the act in the web app and confirms it there, and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with confirmation_status. It expires, is used once, and is refused if the arguments or what it touches change before the person confirms. |
+| `accept_suggestion` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
+| `reject_suggestion` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
 
 ### workflows (5)
 
 | Tool | Summary |
 |---|---|
-| `create_workflow` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a confirm_url; the person reads the act in the web app and confirms it there, and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with confirmation_status. It expires, is used once, and is refused if the arguments or what it touches change before the person confirms. |
-| `delete_workflow` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a confirm_url; the person reads the act in the web app and confirms it there, and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with confirmation_status. It expires, is used once, and is refused if the arguments or what it touches change before the person confirms. |
-| `set_default_workflow` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a confirm_url; the person reads the act in the web app and confirms it there, and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with confirmation_status. It expires, is used once, and is refused if the arguments or what it touches change before the person confirms. |
-| `set_project_workflow` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a confirm_url; the person reads the act in the web app and confirms it there, and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with confirmation_status. It expires, is used once, and is refused if the arguments or what it touches change before the person confirms. |
-| `update_workflow` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a confirm_url; the person reads the act in the web app and confirms it there, and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with confirmation_status. It expires, is used once, and is refused if the arguments or what it touches change before the person confirms. |
+| `create_workflow` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
+| `delete_workflow` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
+| `set_default_workflow` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
+| `set_project_workflow` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
+| `update_workflow` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
 
 ### navigation (16)
 
@@ -194,7 +195,7 @@ over-fetch the org table and filter in its head.
 | Tool | Summary |
 |---|---|
 | `add_time_entry` | Add a manual time entry (provide ended_at or duration_seconds). |
-| `delete_time_entry` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a confirm_url; the person reads the act in the web app and confirms it there, and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with confirmation_status. It expires, is used once, and is refused if the arguments or what it touches change before the person confirms. |
+| `delete_time_entry` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
 | `get_time_entry` | Read one time entry. |
 | `list_running_timers` | A person's own live timers (the serial one plus any parallel), not |
 | `pause_timer` | Pause a running timer: the person's own, or an agent's worker's. |
@@ -203,7 +204,7 @@ over-fetch the org table and filter in its head.
 | `stop_timer` | Stop a running timer and compute its duration. An agent passes its |
 | `time_report` | Aggregated time report grouped by project\|client\|generic\|user\|task. |
 | `time_report_by_task` | Per-task time aggregate for the caller: total/billable seconds |
-| `update_time_entry` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a confirm_url; the person reads the act in the web app and confirms it there, and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with confirmation_status. It expires, is used once, and is refused if the arguments or what it touches change before the person confirms. |
+| `update_time_entry` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
 
 ### calendar (10)
 
@@ -224,9 +225,9 @@ over-fetch the org table and filter in its head.
 
 | Tool | Summary |
 |---|---|
-| `mute_session` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a confirm_url; the person reads the act in the web app and confirms it there, and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with confirmation_status. It expires, is used once, and is refused if the arguments or what it touches change before the person confirms. |
+| `mute_session` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
 | `sessions_list` | The sessions open in this workspace, who needs the person first: each |
-| `set_session_alerts` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a confirm_url; the person reads the act in the web app and confirms it there, and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with confirmation_status. It expires, is used once, and is refused if the arguments or what it touches change before the person confirms. |
+| `set_session_alerts` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
 | `worker_close` | End a working session and GIVE BACK every task it still holds. |
 | `worker_open` | Open a working session and get the id that identifies YOU. |
 | `workers_list` | The working sessions that are open. ``mine_only`` narrows to the |
@@ -317,7 +318,7 @@ over-fetch the org table and filter in its head.
 | `derive_task_from_note` | Create a task as a fruit of this note. The note stays alive |
 | `distill_note` | Fungal decomposition (ADR-0034): distil a note's body into a |
 | `email_to_note` | Create a note from a message (WS-3), with a back-link. The account's |
-| `gdpr_erase_note` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a confirm_url; the person reads the act in the web app and confirms it there, and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with confirmation_status. It expires, is used once, and is refused if the arguments or what it touches change before the person confirms. |
+| `gdpr_erase_note` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
 | `get_note` | Read one note with its ordered ``parts`` (markdown blocks). Each part |
 | `get_note_part` | Read a single note part by id: random access into a long note's |
 | `get_note_part_body_capability` | Mint a single-use ``note_part_body:read`` capability and return a |
@@ -430,7 +431,7 @@ over-fetch the org table and filter in its head.
 | `update_project` | Edit a project. Only the given fields are changed; a project can |
 | `update_tag` | Rename / recolor / set status of a tag (status: active\|archived). |
 
-### tasks (70)
+### tasks (69)
 
 | Tool | Summary |
 |---|---|
@@ -449,7 +450,7 @@ over-fetch the org table and filter in its head.
 | `delete_comment` | Soft-delete a comment -- the inverse of ``add_comment`` (author or |
 | `delete_task` | Soft-delete a task (recoverable via restore_task). |
 | `download_attachment_capability` | Mint ONE short-TTL capability token that downloads EVERY attachment |
-| `escalate_task` | Send a task back to a person as a decision, with your proposal. Use it |
+| `escalate_task` | Send a task back to a person as a decision, with the question they decide. Use it |
 | `get_comment` | Read ONE comment by id: random access into a long work diary |
 | `get_comment_revision` | Single comment-revision lookup; 404 if the id does not belong to |
 | `get_task` | Read one task with its full attribute set (for editing). Includes |
@@ -469,20 +470,19 @@ over-fetch the org table and filter in its head.
 | `remove_item` | Remove an item from the task's checklist. |
 | `replace_in_comment` | Anchored edit inside ONE comment: replace occurrences of the |
 | `replace_in_task_description` | Anchored edit inside ``task.description``: replace occurrences of |
-| `resolve_escalation` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a confirm_url; the person reads the act in the web app and confirms it there, and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with confirmation_status. It expires, is used once, and is refused if the arguments or what it touches change before the person confirms. |
 | `restore_comment` | Undo a ``delete_comment``: the comment (or withdrawn suggestion) |
 | `restore_comment_revision` | Revert a comment's BODY to a past revision. Only the body is |
 | `restore_task` | Restore a soft-deleted task. |
 | `restore_task_revision` | Revert a task's restorable content fields to a past revision. |
-| `set_escalation_deadlines` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a confirm_url; the person reads the act in the web app and confirms it there, and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with confirmation_status. It expires, is used once, and is refused if the arguments or what it touches change before the person confirms. |
-| `set_escalation_threshold` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a confirm_url; the person reads the act in the web app and confirms it there, and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with confirmation_status. It expires, is used once, and is refused if the arguments or what it touches change before the person confirms. |
+| `set_escalation_deadlines` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
+| `set_escalation_threshold` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
 | `set_task_assignee` | Set or clear who should work on the task (docs/adr/0028 D2). |
-| `set_task_budget` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a confirm_url; the person reads the act in the web app and confirms it there, and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with confirmation_status. It expires, is used once, and is refused if the arguments or what it touches change before the person confirms. |
+| `set_task_budget` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
 | `set_task_owner` | Reassign accountability for a task (docs/adr/0028 D2). The owner |
 | `set_task_verifier` | Name who checks this task's work when it reaches the checking station |
 | `task_check_log` | The checks of the whole workspace recorded in a window, oldest first, |
 | `task_checks` | The checks of one task, oldest first: who checked it, with which model, |
-| `task_decide` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a confirm_url; the person reads the act in the web app and confirms it there, and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with confirmation_status. It expires, is used once, and is refused if the arguments or what it touches change before the person confirms. |
+| `task_decide` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
 | `task_decisions` | The decisions a person recorded about the task, newest first: the |
 | `task_decline` | Member: decline an offered task (lightweight: notify the offerer |
 | `task_escalations` | Whether the task is waiting for a person's decision, and why: its |
@@ -493,7 +493,7 @@ over-fetch the org table and filter in its head.
 | `task_leases_list` | Who holds what, and until when. This is how a session sees its |
 | `task_moves` | Who moved which task from where to where, and when, oldest first, a |
 | `task_pull` | Take the next unheld task in a workflow state, atomically. |
-| `task_revoke_decision` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a confirm_url; the person reads the act in the web app and confirms it there, and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with confirmation_status. It expires, is used once, and is refused if the arguments or what it touches change before the person confirms. |
+| `task_revoke_decision` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
 | `tasks_waiting_for_person` | Every task of the workspace that waits for a person: those with an |
 | `unassign_task` | Unassign a user from a task. |
 | `uncheck_item` | Un-tick a checklist item (clears ``done_at`` / ``done_by``). |

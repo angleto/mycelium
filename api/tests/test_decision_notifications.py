@@ -2,11 +2,11 @@
 
 Against real Postgres, through the surfaces that raise each thing:
 - an escalation an agent opens tells the task's owner once, with the reason,
-  the proposal and the link;
+  the question of its request (docs/adr/0122) and the link;
 - an escalation past its workflow's deadlines tells the owner it is at risk,
   then late, once each, and stays open;
-- a confirmation past half its life tells the person it will expire, and
-  stays pending;
+- a request about an act (a confirmation) past half its life tells the
+  person it will expire, and stays open;
 - a session that waits for its person tells them once per wait when they
   are away (the host's idle signal, a minute blocked, five minutes with no
   signal), and not when they saw it, silenced it or chose not to hear it;
@@ -37,10 +37,10 @@ from mycelium_api.main import app
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.embedder import set_embedder_override
 from mycelium_core.errors import ConflictError
+from mycelium_core.models.decision_request import DecisionRequest
 from mycelium_core.models.escalation import TaskEscalation
 from mycelium_core.models.notification import Notification
 from mycelium_core.services import decision_deadlines, escalations
-from mycelium_core.services import person_confirmations as confirmations
 
 pytestmark = pytest.mark.asyncio
 
@@ -92,6 +92,21 @@ async def _task(c: AsyncClient, p: dict[str, Any], title: str = "the task") -> s
     return str(r.json()["id"])
 
 
+def _asked(context: str = "split it in two") -> dict[str, Any]:
+    """A question an agent can put to a person (docs/adr/0122): ``context``
+    is what the agent proposes, as the escalation's proposal was."""
+    return {
+        "context": context,
+        "question": "Is the task split in two?",
+        "options": [
+            {"label": "Split it", "consequence": "Two tasks, one per half."},
+            {"label": "Keep it whole", "consequence": "Nothing changes."},
+        ],
+        "recommended": "Split it",
+        "recommendation": "Each half ships on its own.",
+    }
+
+
 async def _escalate(
     raw: str, task_id: str, proposal: str = "split it in two", worker_id: str | None = None
 ) -> str:
@@ -100,7 +115,7 @@ async def _escalate(
     extra = {"worker_id": worker_id} if worker_id else {}
     async with as_agent(raw):
         raised = await tools_tasks.TOOLS["escalate_task"](
-            token="", org_id="", task_id=task_id, reason="scope", proposal=proposal, **extra
+            token="", org_id="", task_id=task_id, reason="scope", request=_asked(proposal), **extra
         )
     data = raised.model_dump(mode="json") if hasattr(raised, "model_dump") else raised
     return str(data["id"])
@@ -161,8 +176,8 @@ async def test_an_escalation_an_agent_opens_tells_the_owner_once() -> None:
     (note,) = await _notes(p, escalations.NOTIFICATION_KIND_ESCALATION)
     assert note.title == "Your decision is needed: Ship the importer"
     assert "An agent proposes to cut, split or drop the task." in note.body
-    assert "Split it: parser first, then the UI." in note.body
-    assert f"/tasks/{tid}?workspace={p['workspace_id']}" in note.body
+    assert "Is the task split in two?" in note.body
+    assert "/decisions/" in note.body and f"?workspace={p['workspace_id']}" in note.body
     # Linked to the task, so a closed task's message is dropped unsent.
     assert str(note.task_id) == tid
 
@@ -170,6 +185,21 @@ async def test_an_escalation_an_agent_opens_tells_the_owner_once() -> None:
     with pytest.raises(ConflictError):
         await _escalate(raw, tid, proposal="Split it: parser first, then the UI.")
     assert len(await _notes(p, escalations.NOTIFICATION_KIND_ESCALATION)) == 1
+
+
+async def test_the_message_carries_what_the_agent_proposes() -> None:
+    """The owner reads, in the message, what the agent proposes and what
+    they can answer: the request's context and each option."""
+    async with _client() as c:
+        p = await _signup(c)
+        raw = await _agent_token(c, p)
+        tid = await _task(c, p, "Ship the importer")
+    await _escalate(raw, tid, proposal="Split it: parser first, then the UI.")
+    (note,) = await _notes(p, escalations.NOTIFICATION_KIND_ESCALATION)
+    assert "Split it: parser first, then the UI." in note.body
+    for label in ("Split it", "Keep it whole"):
+        assert label in note.body, note.body
+    assert "/decisions/" in note.body, note.body
 
 
 async def test_the_message_is_in_the_owners_language() -> None:
@@ -325,15 +355,15 @@ async def test_a_confirmation_past_half_its_life_is_told_and_stays_pending(
     assert told.confirmations >= 1
     (note,) = await _notes(p, kind)
     assert note.title.startswith("Still to confirm: ")
-    assert f"/confirmations/{prop['confirmation_id']}" in note.body
+    assert f"/decisions/{prop['decision_id']}" in note.body
     assert "It expires in 14 min" in note.body or "It expires in 15 min" in note.body
 
-    # Expired: nothing more is said about it, and it was never decided.
+    # Expired: nothing more is said about it, and it was never answered.
     await _pass_at(monkeypatch, p, dt.timedelta(minutes=31))
     assert len(await _notes(p, kind)) == 1
     async with tenant_session(p["workspace_id"], p["user_id"], actor_kind="human_api") as s:
-        row = await s.get(confirmations.PersonConfirmation, uuid.UUID(prop["confirmation_id"]))
-        assert row is not None and row.decided_at is None
+        row = await s.get(DecisionRequest, uuid.UUID(prop["decision_id"]))
+        assert row is not None and row.state == "open" and row.answered_at is None
 
 
 # ----- a session waiting for its person -------------------------------------

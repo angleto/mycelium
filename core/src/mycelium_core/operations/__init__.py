@@ -77,8 +77,8 @@ DOMAINS: frozenset[str] = frozenset(
         "annotations",
         "attention",
         "billing",
-        "confirmations",
         "connections",
+        "decisions",
         "garden",
         "kg",
         "notes",
@@ -95,8 +95,8 @@ DOMAINS: frozenset[str] = frozenset(
 #: check needs before it can say what is unbound.
 OPERATION_MODULES: tuple[str, ...] = (
     "mycelium_core.operations.billing",
-    "mycelium_core.operations.confirmations",
     "mycelium_core.operations.connections",
+    "mycelium_core.operations.decisions",
     "mycelium_core.operations.escalation",
     "mycelium_core.operations.person_decisions",
     "mycelium_core.operations.garden",
@@ -227,7 +227,7 @@ class Target:
 
     When a model proposes the act, the state of each target is recorded;
     when the person confirms it, the state is read again, and a change in
-    between refuses the confirmation (``person_confirmations``): the person
+    between refuses the answer that runs it (``person_acts.run``): the person
     confirms an act on the object they were shown, not on what it became.
 
     ``table`` is the table the argument's ids live in, or, when the argument
@@ -305,10 +305,10 @@ def operation(
     which objects it touches, or targets on an operation that is not one.
 
     An act reserved to a person (``access=HUMAN_ONLY``) is bound on MCP as
-    a proposal the person confirms in the app (``person_confirmations``):
+    a request the person answers in the app (``decision_requests.propose_act``):
     no MCP caller is known to be the person. It declares ``targets``, the
     empty tuple for an act that creates its object, unless it declares
-    itself REST-only, as the confirmation itself does."""
+    itself REST-only, as the answer itself does."""
 
     def register(
         fn: Callable[[OpCtx, Any], Awaitable[Any]],
@@ -342,7 +342,7 @@ def operation(
                 raise ValueError(f"operation {op_id}: target {t.field!r} is not an argument")
             if t.field.count(".") > 1:
                 # The page shows an id inside an argument's items by its
-                # title one level down only (``person_confirmations._render``).
+                # title one level down only (``person_acts._render``).
                 raise ValueError(f"operation {op_id}: target {t.field!r} is nested too deep")
         if proposable:
             declared = {t.field for t in targets or ()}

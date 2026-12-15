@@ -1,7 +1,8 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, useLocation } from 'react-router-dom'
 import { api, errMessage, workspaceHeader } from '../api/client'
+import { DecisionById, DecisionRequest } from '../components/DecisionRequest'
 import { SessionItem } from '../components/SessionItem'
 import { useInbox } from '../lib/useInbox'
 import { act } from '../lib/annotationsApi'
@@ -14,8 +15,8 @@ import { refreshToday, useToday, type TodayItem } from '../lib/useToday'
 // Oggi (task dae41bb8): the home, what waits for the person in the order
 // they act on it. The server reads every source, groups, orders and words
 // the rows (``attention.today``); this page draws them and lets each row be
-// resolved where it is: a session answered or marked seen, an escalation
-// decided, an act confirmed, a comment resolved, an offer claimed, a
+// resolved where it is: a session answered or marked seen, an escalation's
+// question or a proposed act answered, a comment resolved, an offer claimed, a
 // proposal accepted, a closed note archived. What needs more than a button
 // opens as a dialog over the page (ADR-0099), and the page reads again when
 // the dialog closes, so a task moved out of verify leaves the list.
@@ -107,7 +108,7 @@ export function TodayRoute() {
 }
 
 function rowKey(i: TodayItem): string {
-  return [i.kind, i.task_id, i.note_id, i.annotation_id, i.confirmation?.id, i.proposal?.id]
+  return [i.kind, i.task_id, i.note_id, i.annotation_id, i.decision?.id, i.proposal?.id]
     .filter(Boolean)
     .join(':')
 }
@@ -142,8 +143,8 @@ function Row({ item: i, now, search }: { item: TodayItem; now: number; search: s
       <Link to="/sessions" className="todayrow__title">
         {title}
       </Link>
-    ) : i.kind === 'confirmation' && i.confirmation ? (
-      <Link to={`/confirmations/${i.confirmation.id}`} className="todayrow__title">
+    ) : i.kind === 'confirmation' && i.decision ? (
+      <Link to={`/decisions/${i.decision.id}`} className="todayrow__title">
         {title}
       </Link>
     ) : i.kind === 'proposal' ? (
@@ -202,35 +203,6 @@ function Actions({
   const has = (a: TodayItem['actions'][number]) => i.actions.includes(a)
   const header = { header: workspaceHeader() }
   const buttons: { key: string; label: string; primary?: boolean; act: Act }[] = []
-
-  if (i.kind === 'confirmation' && i.confirmation && has('confirm')) {
-    const c = i.confirmation
-    buttons.push(
-      {
-        key: 'confirm',
-        label: t('today.act.confirm'),
-        primary: true,
-        act: async () =>
-          failure(
-            (
-              await api.POST('/confirmations/confirm', {
-                params: header,
-                body: { confirmation_id: c.id, params_digest: c.params_digest },
-              })
-            ).error,
-          ),
-      },
-      {
-        key: 'decline',
-        label: t('today.act.decline'),
-        act: async () =>
-          failure(
-            (await api.POST('/confirmations/decline', { params: header, body: { confirmation_id: c.id } }))
-              .error,
-          ),
-      },
-    )
-  }
 
   if (i.kind === 'comment' && i.comment && i.annotation_id) {
     const id = i.annotation_id
@@ -304,8 +276,15 @@ function Actions({
 
   return (
     <>
-      {i.kind === 'escalation' && i.task_id && i.escalation && has('decide') && (
-        <Decide taskId={i.task_id} reason={i.escalation.reason} busy={busy} run={run} />
+      {/* An act proposed to the person, and an escalation's question, are
+          decision requests (docs/adr/0122), answered here as anywhere else.
+          An escalation's question is addressed to one person: to anyone
+          else the request reads as absent, and the row offers no answer. */}
+      {i.kind === 'confirmation' && i.decision && has('confirm') && (
+        <DecisionRequest decision={i.decision} onAnswered={() => void refreshToday()} />
+      )}
+      {i.kind === 'escalation' && i.escalation && has('decide') && (
+        <DecisionById id={i.escalation.decision_id} onAnswered={() => void refreshToday()} />
       )}
       {buttons.length > 0 && (
         <div className="todayrow__actions" role="group" aria-label={t('today.actions', { title: i.title })}>
@@ -323,52 +302,5 @@ function Actions({
         </div>
       )}
     </>
-  )
-}
-
-// An escalation is decided by writing the resolution, as on the task: the
-// server records it and the task goes back to work.
-function Decide({
-  taskId,
-  reason,
-  busy,
-  run,
-}: {
-  taskId: string
-  reason: NonNullable<TodayItem['escalation']>['reason']
-  busy: boolean
-  run: (a: Act) => void
-}) {
-  const { t } = useTranslation()
-  const [resolution, setResolution] = useState('')
-  function submit(e: FormEvent) {
-    e.preventDefault()
-    const text = resolution.trim()
-    if (!text) return
-    run(async () =>
-      failure(
-        (
-          await api.POST('/tasks/escalation/resolve', {
-            params: { header: workspaceHeader() },
-            body: { task_id: taskId, resolution: text, reason },
-          })
-        ).error,
-      ),
-    )
-  }
-  return (
-    <form className="todayrow__decide" onSubmit={submit}>
-      <input
-        type="text"
-        aria-label={t('today.act.resolutionLabel')}
-        placeholder={t('today.act.resolutionPlaceholder')}
-        value={resolution}
-        maxLength={4000}
-        onChange={(e) => setResolution(e.target.value)}
-      />
-      <button type="submit" className="btn btn--primary btn--sm" disabled={busy || !resolution.trim()}>
-        {t('today.act.decide')}
-      </button>
-    </form>
   )
 }

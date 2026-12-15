@@ -1,69 +1,46 @@
 """An act reserved to a person, proposed over MCP and confirmed by the
-person (task 6568cd4d, migration 0077), against the real app.
+person (task 6568cd4d, migration 0077; a decision request about an act since
+task 564847f4, migration 0097, docs/adr/0122), against the real app.
 
 An MCP caller may be the person asking through a model or an agent on its
-own. The act's tool writes it down and answers ``pending`` with a link; the
-person reads it on ``GET /confirmations/{id}`` and confirms it on ``POST
-/confirmations/confirm`` in their own session; it runs then, as theirs, and
-the row keeps who proposed it. Each attack the design has to stop is a test
-here, measured at the door a caller would use:
+own. The act's tool writes it down as a decision request with two options,
+an ``act`` option that runs it and an ``answer`` option that declines it, and
+answers ``pending`` with the request's link; the person reads it on ``GET
+/decisions/{id}`` and answers it on ``POST /decisions/answer`` in their own
+session; the act runs then, as theirs, and the row keeps who proposed it.
+Each attack the design has to stop is a test here, measured at the door a
+caller would use:
 
-* confirming with an agent token, or from an MCP session: refused;
-* confirming a request twice, or past its time: refused;
-* confirming with arguments other than the ones shown: refused;
-* confirming after what the act touches changed: refused;
+* answering with an agent token, or from an MCP session: refused;
+* answering a request twice, or past its time: refused;
+* answering a text other than the one shown, or with arguments other than
+  the ones shown: refused;
+* answering after what the act touches changed: refused;
 * another person, another workspace, a person who left the workspace:
   refused;
-* the database alone refuses a decision from a model's session, a second
-  decision, and any change to the arguments.
+* the database alone refuses an answer from a model's session, a second
+  answer, and a deletion.
 
-Mutants, each run against these tests and ``test_caller_kind_stdio`` on
-2026-12-08 and reverted; each fails exactly the test named:
+Mutants of the removed ``person_confirmations`` service and its triggers,
+each run against these tests and ``test_caller_kind_stdio`` on 2026-12-08
+and reverted; each failed exactly the test named. They name code that no
+longer exists and have not been run again against ``decision_requests``,
+``person_acts`` and migration 0097 (the port of task 564847f4 changed no
+production code, so it could not plant them):
 
 * the person check of ``_for_decision`` removed:
-  ``test_an_mcp_session_does_not_confirm`` (the trigger still refuses, with
-  a database error instead of the code); removed together with the
-  trigger's person check, the same test, and the stdio session confirms;
+  ``test_an_mcp_session_does_not_confirm``;
 * ``person_id != actor_id`` removed: ``test_another_person_does_not_confirm``;
-* the expiry check of ``_for_decision`` removed:
-  ``test_an_expired_confirmation_is_refused``;
+* the expiry check removed: ``test_an_expired_confirmation_is_refused``;
 * the digest comparison removed: ``test_other_arguments_are_refused``;
 * the state comparison removed: ``test_a_changed_object_is_refused``;
-* the trigger's "decided once" removed: ``test_a_confirmation_is_used_once``
-  (the second decision of the database test goes through).
+* the trigger's "decided once" removed: ``test_a_confirmation_is_used_once``.
 
-One survives: the membership check of ``_for_decision`` removed, every test
-passes, because the REST door refuses a person who left the workspace
-before the service runs. It stays as the service's own guard.
-
-The verification of 2026-12-09 (``test_person_confirmations_verify``) found
-four more, corrected the same day; each mutant was run against that file,
-this one and ``test_caller_kind_stdio`` and reverted, and each fails exactly
-the test named:
-
-* the advisory lock of ``_tell_the_person`` removed:
-  ``test_the_cap_holds_when_proposals_arrive_together`` (20 at once);
-* the trigger's ``proposed_by_identity_id`` assignment removed:
-  ``test_the_database_writes_every_proposer_column``;
-* ``describe`` skipping ``False`` again:
-  ``test_every_argument_the_act_runs_with_is_shown``;
-* the stdio registry given the HTTP instructions again:
-  ``test_the_stdio_instructions_name_only_tools_stdio_lists``.
-
-The second verification (``test_person_confirmations_verify_r2``) found that
-an id inside an argument's items escaped the registry's check; each mutant
-was run against that file and this one on 2026-12-11 and reverted:
-
-* ``describe`` not naming the objects inside ``states``:
-  ``test_a_workflows_states_are_named_and_compared_one_by_one`` and the
-  verification's ``test_a_workflows_states_are_shown_by_name_not_bare_id``;
-* ``state`` skipping a target inside an argument's items: the first, on the
-  409.
-
-``test_a_model_on_stdio_does_not_confirm_its_own_proposal`` passes and
-proves nothing: its 403 is ``economics.owner_only`` (no owner role header),
-not a refusal of the model. With the owner header the same confirmation
-answers 200; that is the open limit of docs/adr/0066's amendment.
+The verification of 2026-12-09 (``test_person_confirmations_verify``) and
+the second verification (``test_person_confirmations_verify_r2``, 2026-12-11)
+recorded their mutants the same way; ``describe`` not naming the objects
+inside ``states``, and ``state`` skipping a target inside an argument's
+items, each failed ``test_a_workflows_states_are_named_and_compared_one_by_one``.
 """
 
 from __future__ import annotations
@@ -75,7 +52,7 @@ from typing import Any
 import pytest
 import sqlalchemy as sa
 from _fake_embedder import FakeEmbedder  # type: ignore[import-not-found]
-from httpx import ASGITransport, AsyncClient
+from httpx import ASGITransport, AsyncClient, Response
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from tests_helpers import as_agent, stdio_agent
@@ -86,9 +63,9 @@ from mycelium_core.db import tenant_session
 from mycelium_core.embedder import set_embedder_override
 from mycelium_core.errors import ForbiddenError
 from mycelium_core.i18n import MessageCode
+from mycelium_core.services import decision_requests as svc
 from mycelium_core.services import memberships as members_svc
-from mycelium_core.services import person_confirmations as svc
-from mycelium_core.services import person_notify
+from mycelium_core.services import person_acts, person_notify
 from mycelium_mcp import server
 from mycelium_mcp.tools_person_acts import TOOLS
 
@@ -158,22 +135,45 @@ async def _propose_budget(p: _Person, task_id: str, org: str | None = None) -> d
     return out
 
 
-async def _show(p: _Person, cid: str, org: str | None = None) -> Any:
-    return await p.c.get(f"/confirmations/{cid}", headers=p.h(org))
+async def _show(p: _Person, did: str, org: str | None = None) -> Response:
+    return await p.c.get(f"/decisions/{did}", headers=p.h(org))
 
 
-async def _confirm(p: _Person, cid: str, digest: str, org: str | None = None) -> Any:
+def _option(shown: dict[str, Any], kind: str) -> dict[str, Any]:
+    """The request's ``act`` option (Confirm) or its ``answer`` one (Decline)."""
+    found: dict[str, Any] = next(o for o in shown["options"] if o["kind"] == kind)
+    return found
+
+
+def _fields(shown: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {f["name"]: f for f in _option(shown, "act")["act"]["fields"]}
+
+
+async def _answer(
+    p: _Person,
+    did: str,
+    digest: str,
+    key: str,
+    org: str | None = None,
+    **extra: Any,
+) -> Response:
     # The acts proposed here set a budget, whose tokens and credits are the
-    # owner's to write (docs/adr/0109): the person confirms acting as owner.
+    # owner's to write (docs/adr/0109): the person answers acting as owner.
     # The web app sends member until an owner switches up, as for every
     # owner's act, and the refusal says the role the request acted as. A
     # request asks for at most its membership, so this changes nothing for a
     # person who is not the owner.
     return await p.c.post(
-        "/confirmations/confirm",
+        "/decisions/answer",
         headers=p.h(org, role="owner"),
-        json={"confirmation_id": cid, "params_digest": digest},
+        json={"decision_id": did, "digest": digest, "key": key, **extra},
     )
+
+
+async def _confirm(p: _Person, did: str, org: str | None = None) -> Response:
+    """Read the request as the person does, then pick its act."""
+    shown = (await _show(p, did, org)).json()
+    return await _answer(p, did, shown["digest"], _option(shown, "act")["key"], org)
 
 
 def _as_superuser(stmt: str, params: dict[str, Any]) -> None:
@@ -200,49 +200,50 @@ async def test_a_model_proposes_and_the_person_confirms() -> None:
         p = await _signup(c)
         task = await _task(p)
         prop = await _propose_budget(p, task["id"])
-        assert prop["confirm_url"].endswith(
-            f"/confirmations/{prop['confirmation_id']}?workspace={p.org}"
-        )
-        # Nothing happened yet.
-        r = await c.get("/tasks/escalations", headers=p.h(), params={"task_id": task["id"]})
-        shown = (await _show(p, prop["confirmation_id"])).json()
-        assert shown["status"] == "pending"
-        assert shown["operation"] == "tasks.set_budget"
-        assert shown["proposed_by"].startswith("agent token 'stdio-")
-        by_name = {f["name"]: f for f in shown["fields"]}
+        assert prop["operation"] == "tasks.set_budget"
+        assert prop["decision_url"].endswith(f"/decisions/{prop['decision_id']}?workspace={p.org}")
+        assert prop["expires_at"]
+        shown = (await _show(p, prop["decision_id"])).json()
+        assert shown["status"] == "open"
+        assert shown["subject"] == "act"
+        assert shown["asked_by"].startswith("agent token 'stdio-")
+        act = _option(shown, "act")
+        assert act["act"]["operation"] == "tasks.set_budget"
+        by_name = _fields(shown)
         assert by_name["task_id"]["objects"] == [{"id": task["id"], "label": "the budgeted one"}]
         assert by_name["tokens"]["value"] == "1000"
-        listed = (await c.get("/confirmations", headers=p.h())).json()
-        assert prop["confirmation_id"] in {x["id"] for x in listed["confirmations"]}
+        listed = (await c.get("/decisions", headers=p.h())).json()
+        assert prop["decision_id"] in {x["id"] for x in listed["decisions"]}
 
-        r = await _confirm(p, prop["confirmation_id"], shown["params_digest"])
+        r = await _answer(p, prop["decision_id"], shown["digest"], act["key"])
         assert r.status_code == 200, r.text
-        assert r.json()["status"] == "confirmed"
-        assert r.json()["result"]["tokens"] == 1000
-        st = await _model(p, "confirmation_status", p.org, confirmation_id=prop["confirmation_id"])
-        assert st["status"] == "confirmed"
+        assert r.json()["status"] == "answered"
+        assert r.json()["answer"]["label"] == act["label"]
+        assert r.json()["answer"]["result"]["tokens"] == 1000
+        st = await _model(p, "decision_status", p.org, decision_id=prop["decision_id"])
+        assert st["status"] == "answered"
     async with tenant_session(p.org, str(p.user_id), actor_kind="human_api") as s:
         row = await svc.get(
             s,
             org_id=uuid.UUID(p.org),
             person_id=p.user_id,
-            confirmation_id=uuid.UUID(prop["confirmation_id"]),
+            request_id=uuid.UUID(prop["decision_id"]),
         )
-        assert row.proposed_by_kind == "mcp_token"
+        assert row.created_by_kind == "mcp_token"
         logged = (
             (
                 await s.execute(
                     text(
-                        "SELECT action FROM activity_log WHERE entity = 'person_confirmation' "
+                        "SELECT action FROM activity_log WHERE entity = :e "
                         "AND entity_id = :i ORDER BY ts"
                     ),
-                    {"i": row.id},
+                    {"e": svc.ENTITY, "i": row.id},
                 )
             )
             .scalars()
             .all()
         )
-    assert list(logged) == ["proposed", "confirmed"]
+    assert list(logged) == ["asked", "answered"]
 
 
 async def test_the_erasure_waits_for_the_person() -> None:
@@ -255,8 +256,7 @@ async def test_the_erasure_waits_for_the_person() -> None:
         prop = await _model(p, "gdpr_erase_note", p.org, note_id=note["id"])
         assert prop["status"] == "pending"
         assert (await c.get(f"/notes/{note['id']}", headers=p.h())).status_code == 200
-        shown = (await _show(p, prop["confirmation_id"])).json()
-        r = await _confirm(p, prop["confirmation_id"], shown["params_digest"])
+        r = await _confirm(p, prop["decision_id"])
         assert r.status_code == 200, r.text
         assert (await c.get(f"/notes/{note['id']}", headers=p.h())).status_code == 404
 
@@ -266,15 +266,15 @@ async def test_a_declined_proposal_does_nothing_and_is_spent() -> None:
         p = await _signup(c)
         note = (await c.post("/notes", headers=p.h(), json={"kind": "text", "text": "x"})).json()
         prop = await _model(p, "gdpr_erase_note", p.org, note_id=note["id"])
-        r = await c.post(
-            "/confirmations/decline",
-            headers=p.h(),
-            json={"confirmation_id": prop["confirmation_id"]},
-        )
-        assert r.status_code == 200 and r.json()["status"] == "declined", r.text
-        shown = (await _show(p, prop["confirmation_id"])).json()
-        r = await _confirm(p, prop["confirmation_id"], shown["params_digest"])
-        assert r.status_code == 409 and r.json()["code"] == MessageCode.CONFIRMATION_DECIDED
+        shown = (await _show(p, prop["decision_id"])).json()
+        decline = _option(shown, "answer")
+        r = await _answer(p, prop["decision_id"], shown["digest"], decline["key"])
+        assert r.status_code == 200, r.text
+        assert r.json()["status"] == "answered"
+        assert r.json()["answer"]["label"] == decline["label"]
+        assert r.json()["answer"]["result"] is None
+        r = await _answer(p, prop["decision_id"], shown["digest"], _option(shown, "act")["key"])
+        assert r.status_code == 409 and r.json()["code"] == MessageCode.DECISION_ALREADY_ANSWERED
         assert (await c.get(f"/notes/{note['id']}", headers=p.h())).status_code == 200
 
 
@@ -295,15 +295,7 @@ async def test_a_workflow_with_nothing_to_touch_is_proposed_and_created() -> Non
         )
         names = {w["name"] for w in (await c.get("/workflows", headers=p.h())).json()}
         assert "proposed" not in names
-        shown = (await _show(p, prop["confirmation_id"])).json()
-        r = await p.c.post(
-            "/confirmations/confirm",
-            headers=p.h(role="owner"),
-            json={
-                "confirmation_id": prop["confirmation_id"],
-                "params_digest": shown["params_digest"],
-            },
-        )
+        r = await _confirm(p, prop["decision_id"])
         assert r.status_code == 200, r.text
         names = {w["name"] for w in (await c.get("/workflows", headers=p.h())).json()}
         assert "proposed" in names
@@ -347,8 +339,8 @@ async def test_a_workflows_states_are_named_and_compared_one_by_one() -> None:
             ],
             transitions=[("last", "first")],
         )
-        shown = (await _show(p, prop["confirmation_id"])).json()
-        value = next(f["value"] for f in shown["fields"] if f["name"] == "states")
+        shown = (await _show(p, prop["decision_id"])).json()
+        value = _fields(shown)["states"]["value"]
         assert ids["first"] not in value and ids["last"] not in value, value
         items = value.split("; ")
         assert any("id: first," in i and "name: last" in i for i in items), value
@@ -360,9 +352,9 @@ async def test_a_workflows_states_are_named_and_compared_one_by_one() -> None:
             "WHERE id = :i",
             {"i": uuid.UUID(ids["last"])},
         )
-        r = await _confirm(p, prop["confirmation_id"], shown["params_digest"])
+        r = await _answer(p, prop["decision_id"], shown["digest"], _option(shown, "act")["key"])
         assert r.status_code == 409, r.text
-        assert r.json()["code"] == MessageCode.CONFIRMATION_TARGET_CHANGED
+        assert r.json()["code"] == MessageCode.DECISION_TARGET_CHANGED
         assert r.json()["params"]["table"] == "workflow_states", r.json()
 
 
@@ -371,7 +363,7 @@ async def test_a_workflows_states_are_named_and_compared_one_by_one() -> None:
 
 async def test_an_agent_token_does_not_confirm() -> None:
     """It may propose, over HTTP MCP, and the proposal is the person's to
-    confirm; the confirmation routes refuse it."""
+    answer; the decision routes refuse it, whichever option it picks."""
     async with _client() as c:
         p = await _signup(c)
         r = await c.post(
@@ -383,47 +375,57 @@ async def test_an_agent_token_does_not_confirm() -> None:
         async with as_agent(raw):
             prop = await TOOLS["set_task_budget"](token="", org_id="", task_id=task["id"], tokens=5)
         assert prop["status"] == "pending"
-        shown = (await _show(p, prop["confirmation_id"])).json()
-        assert "agent token 'cli'" in shown["proposed_by"]
-        for path, body in (
-            (
-                "/confirmations/confirm",
-                {
-                    "confirmation_id": prop["confirmation_id"],
-                    "params_digest": shown["params_digest"],
+        shown = (await _show(p, prop["decision_id"])).json()
+        assert "agent token 'cli'" in shown["asked_by"]
+        for kind in ("act", "answer"):
+            r = await c.post(
+                "/decisions/answer",
+                headers=agent,
+                json={
+                    "decision_id": prop["decision_id"],
+                    "digest": shown["digest"],
+                    "key": _option(shown, kind)["key"],
                 },
-            ),
-            ("/confirmations/decline", {"confirmation_id": prop["confirmation_id"]}),
-        ):
-            r = await c.post(path, headers=agent, json=body)
+            )
             assert r.status_code == 403, r.text
-        r = await c.get(f"/confirmations/{prop['confirmation_id']}", headers=agent)
+        r = await c.get(f"/decisions/{prop['decision_id']}", headers=agent)
         assert r.status_code == 403, r.text
-        assert (await _show(p, prop["confirmation_id"])).json()["status"] == "pending"
+        r = await c.get("/decisions", headers=agent)
+        assert r.status_code == 403, r.text
+        assert (await _show(p, prop["decision_id"])).json()["status"] == "open"
 
 
 async def test_an_mcp_session_does_not_confirm() -> None:
-    """No MCP tool confirms (``test_caller_kind_stdio``); and the service,
+    """No MCP tool answers (``test_caller_kind_stdio``); and the service,
     reached from a stdio session, refuses it, as does the database."""
     async with _client() as c:
         p = await _signup(c)
         task = await _task(p)
         prop = await _propose_budget(p, task["id"])
-        digest = (await _show(p, prop["confirmation_id"])).json()["params_digest"]
-    cid = uuid.UUID(prop["confirmation_id"])
+        shown = (await _show(p, prop["decision_id"])).json()
+    did = uuid.UUID(prop["decision_id"])
+    key = _option(shown, "act")["key"]
     with pytest.raises(ForbiddenError) as refused:
         async with as_agent(await p.model_token(p.org)), server._tenant() as (s, o, u):
-            await svc.confirm(s, org_id=o, actor_id=u, confirmation_id=cid, params_digest=digest)
-    assert refused.value.code == MessageCode.CONFIRMATION_PERSON_ONLY
-    with pytest.raises(DBAPIError, match="decided by a person"):
+            await svc.answer(
+                s, org_id=o, actor_id=u, request_id=did, digest=shown["digest"], key=key
+            )
+    assert refused.value.code == MessageCode.DECISION_PERSON_ONLY
+    with pytest.raises(DBAPIError, match="answered by a person, in their own session"):
         async with as_agent(await p.model_token(p.org)), server._tenant() as (s, _o, _u):
             await s.execute(
-                text("UPDATE person_confirmations SET outcome = 'confirmed' WHERE id = :i"),
-                {"i": cid},
+                text(
+                    "UPDATE decision_requests SET state = 'answered', answered_via = 'option', "
+                    "answer_key = :k, channel = 'person_session' WHERE id = :i"
+                ),
+                {"i": did, "k": key},
             )
 
 
 async def test_another_person_does_not_confirm() -> None:
+    """Another member of the workspace, its owner even, with the request's
+    id and digest: someone else's request reads as absent (404, not 403,
+    since migration 0097: who it asks is not theirs to learn)."""
     async with _client() as c:
         p = await _signup(c)
         other = await _signup(c)
@@ -433,16 +435,18 @@ async def test_another_person_does_not_confirm() -> None:
             )
         task = await _task(p)
         prop = await _propose_budget(p, task["id"])
-        digest = (await _show(p, prop["confirmation_id"])).json()["params_digest"]
+        shown = (await _show(p, prop["decision_id"])).json()
         # Not even shown to them.
-        assert (await _show(other, prop["confirmation_id"], p.org)).status_code == 404
-        r = await _confirm(other, prop["confirmation_id"], digest, p.org)
-        assert r.status_code == 403 and r.json()["code"] == MessageCode.CONFIRMATION_NOT_YOURS
-        assert (await _show(p, prop["confirmation_id"])).json()["status"] == "pending"
+        assert (await _show(other, prop["decision_id"], p.org)).status_code == 404
+        r = await _answer(
+            other, prop["decision_id"], shown["digest"], _option(shown, "act")["key"], p.org
+        )
+        assert r.status_code == 404 and r.json()["code"] == MessageCode.DECISION_NOT_FOUND
+        assert (await _show(p, prop["decision_id"])).json()["status"] == "open"
 
 
 async def test_another_workspace_does_not_confirm() -> None:
-    """The same person, with the proposal's id, from another workspace of
+    """The same person, with the request's id, from another workspace of
     theirs: the row is not there."""
     async with _client() as c:
         p = await _signup(c)
@@ -453,15 +457,17 @@ async def test_another_workspace_does_not_confirm() -> None:
             )
         task = await _task(p)
         prop = await _propose_budget(p, task["id"])
-        digest = (await _show(p, prop["confirmation_id"])).json()["params_digest"]
-        r = await _confirm(p, prop["confirmation_id"], digest, other.org)
-        assert r.status_code == 404 and r.json()["code"] == MessageCode.CONFIRMATION_NOT_FOUND
-        assert (await _show(p, prop["confirmation_id"])).json()["status"] == "pending"
+        shown = (await _show(p, prop["decision_id"])).json()
+        r = await _answer(
+            p, prop["decision_id"], shown["digest"], _option(shown, "act")["key"], other.org
+        )
+        assert r.status_code == 404 and r.json()["code"] == MessageCode.DECISION_NOT_FOUND
+        assert (await _show(p, prop["decision_id"])).json()["status"] == "open"
 
 
 async def test_a_person_who_left_the_workspace_does_not_confirm() -> None:
-    """Proposed while a member; the person is removed; the confirmation does
-    not run, and the act is not done."""
+    """Proposed while a member; the person is removed; the answer does not
+    run, and the act is not done."""
     async with _client() as c:
         owner = await _signup(c)
         p = await _signup(c)
@@ -473,19 +479,21 @@ async def test_a_person_who_left_the_workspace_does_not_confirm() -> None:
             await c.post("/notes", headers=p.h(owner.org), json={"kind": "text", "text": "x"})
         ).json()
         prop = await _model(p, "gdpr_erase_note", owner.org, note_id=note["id"])
-        digest = (await _show(p, prop["confirmation_id"], owner.org)).json()["params_digest"]
+        shown = (await _show(p, prop["decision_id"], owner.org)).json()
         async with tenant_session(owner.org, str(owner.user_id), actor_kind="human_api") as s:
             await members_svc.remove_member(
                 s, org_id=uuid.UUID(owner.org), actor_id=owner.user_id, target_user_id=p.user_id
             )
-        r = await _confirm(p, prop["confirmation_id"], digest, owner.org)
+        r = await _answer(
+            p, prop["decision_id"], shown["digest"], _option(shown, "act")["key"], owner.org
+        )
         assert r.status_code in (401, 403, 404), r.text
         assert (await c.get(f"/notes/{note['id']}", headers=owner.h())).status_code == 200
 
 
 async def test_a_proposal_its_person_could_not_confirm_is_not_made() -> None:
     """A member proposing a budget: the act is the owner's (docs/adr/0109), so
-    no confirmation of this person could ever run it. The proposal is refused
+    no answer of this person could ever run it. The proposal is refused
     with the act's own refusal and nothing is written for the person to read.
     Observed failing on the integration of 2.6 at 324e11ad (CI 48176471724):
     the proposal answered pending, and the sweep of economic writes counted
@@ -501,8 +509,8 @@ async def test_a_proposal_its_person_could_not_confirm_is_not_made() -> None:
         with pytest.raises(ForbiddenError) as refused:
             await _model(p, "set_task_budget", owner.org, task_id=task["id"], tokens=1000)
         assert refused.value.code == MessageCode.ECONOMICS_OWNER_ONLY
-        listed = (await c.get("/confirmations", headers=p.h(owner.org))).json()
-        assert listed["confirmations"] == []
+        listed = (await c.get("/decisions", headers=p.h(owner.org))).json()
+        assert listed["decisions"] == []
 
 
 # ----- what is confirmed -----------------------------------------------------
@@ -513,15 +521,17 @@ async def test_a_confirmation_is_used_once() -> None:
         p = await _signup(c)
         task = await _task(p)
         prop = await _propose_budget(p, task["id"])
-        digest = (await _show(p, prop["confirmation_id"])).json()["params_digest"]
-        assert (await _confirm(p, prop["confirmation_id"], digest)).status_code == 200
-        r = await _confirm(p, prop["confirmation_id"], digest)
-        assert r.status_code == 409 and r.json()["code"] == MessageCode.CONFIRMATION_DECIDED
-    with pytest.raises(DBAPIError, match="decided once"):
+        shown = (await _show(p, prop["decision_id"])).json()
+        key = _option(shown, "act")["key"]
+        assert (await _answer(p, prop["decision_id"], shown["digest"], key)).status_code == 200
+        r = await _answer(p, prop["decision_id"], shown["digest"], key)
+        assert r.status_code == 409 and r.json()["code"] == MessageCode.DECISION_ALREADY_ANSWERED
+        assert r.json()["params"]["answer"] == _option(shown, "act")["label"], r.json()
+    with pytest.raises(DBAPIError, match="answered once"):
         async with tenant_session(p.org, str(p.user_id), actor_kind="human_api") as s:
             await s.execute(
-                text("UPDATE person_confirmations SET outcome = 'declined' WHERE id = :i"),
-                {"i": uuid.UUID(prop["confirmation_id"])},
+                text("UPDATE decision_requests SET answer_key = :k WHERE id = :i"),
+                {"i": uuid.UUID(prop["decision_id"]), "k": _option(shown, "answer")["key"]},
             )
 
 
@@ -530,46 +540,86 @@ async def test_an_expired_confirmation_is_refused() -> None:
         p = await _signup(c)
         task = await _task(p)
         prop = await _propose_budget(p, task["id"])
-        digest = (await _show(p, prop["confirmation_id"])).json()["params_digest"]
+        shown = (await _show(p, prop["decision_id"])).json()
         _as_superuser(
-            "UPDATE person_confirmations SET expires_at = now() - interval '1 second' "
-            "WHERE id = :i",
-            {"i": prop["confirmation_id"]},
+            "UPDATE decision_requests SET expires_at = now() - interval '1 second' WHERE id = :i",
+            {"i": prop["decision_id"]},
         )
-        assert (await _show(p, prop["confirmation_id"])).json()["status"] == "expired"
-        r = await _confirm(p, prop["confirmation_id"], digest)
-        assert r.status_code == 409 and r.json()["code"] == MessageCode.CONFIRMATION_EXPIRED
-        listed = (await c.get("/confirmations", headers=p.h())).json()
-        assert prop["confirmation_id"] not in {x["id"] for x in listed["confirmations"]}
+        assert (await _show(p, prop["decision_id"])).json()["status"] == "expired"
+        r = await _answer(p, prop["decision_id"], shown["digest"], _option(shown, "act")["key"])
+        assert r.status_code == 409 and r.json()["code"] == MessageCode.DECISION_EXPIRED
+        listed = (await c.get("/decisions", headers=p.h())).json()
+        assert prop["decision_id"] not in {x["id"] for x in listed["decisions"]}
+    # The database refuses it too, whoever asks it to.
+    with pytest.raises(DBAPIError, match="past its time"):
+        async with tenant_session(p.org, str(p.user_id), actor_kind="human_api") as s:
+            await s.execute(
+                text(
+                    "UPDATE decision_requests SET state = 'answered', answered_via = 'option', "
+                    "answer_key = :k, channel = 'person_session' WHERE id = :i"
+                ),
+                {"i": uuid.UUID(prop["decision_id"]), "k": _option(shown, "act")["key"]},
+            )
 
 
 async def test_other_arguments_are_refused() -> None:
-    """The person confirms the arguments they were shown, by their digest;
-    a digest of any other arguments is refused. And the arguments of a
-    proposal cannot be changed once made: the application role has no
-    privilege on them."""
+    """The person answers the text they were shown, by its digest; a digest
+    of any other text is refused with the current one. Arguments other than
+    the ones shown are refused too: the act declares no argument the person
+    may change. And a request cannot be deleted: the application role has
+    no privilege to."""
     async with _client() as c:
         p = await _signup(c)
         task = await _task(p)
         prop = await _propose_budget(p, task["id"])
-        other = svc.digest(
-            {"task_id": task["id"], "tokens": 999999, "credits": None, "seconds": None}
-        )
-        r = await _confirm(p, prop["confirmation_id"], other)
+        shown = (await _show(p, prop["decision_id"])).json()
+        key = _option(shown, "act")["key"]
+        r = await _answer(p, prop["decision_id"], "0" * 64, key)
         assert r.status_code == 409, r.text
-        assert r.json()["code"] == MessageCode.CONFIRMATION_ARGUMENTS_CHANGED
-        assert (await _show(p, prop["confirmation_id"])).json()["status"] == "pending"
+        assert r.json()["code"] == MessageCode.DECISION_DIGEST_MISMATCH
+        assert r.json()["params"]["current"]["digest"] == shown["digest"], r.json()
+        r = await _answer(p, prop["decision_id"], shown["digest"], key, params={"tokens": 999999})
+        assert r.status_code == 409, r.text
+        assert r.json()["code"] == MessageCode.DECISION_ARGUMENTS_CHANGED
+        assert (await _show(p, prop["decision_id"])).json()["status"] == "open"
     with pytest.raises(DBAPIError, match="permission denied"):
         async with tenant_session(p.org, str(p.user_id), actor_kind="human_api") as s:
             await s.execute(
-                text("UPDATE person_confirmations SET params = '{}'::jsonb WHERE id = :i"),
-                {"i": uuid.UUID(prop["confirmation_id"])},
+                text("DELETE FROM decision_requests WHERE id = :i"),
+                {"i": uuid.UUID(prop["decision_id"])},
             )
-    with pytest.raises(DBAPIError, match="permission denied"):
+
+
+async def test_the_arguments_of_a_proposal_cannot_be_changed_under_its_digest() -> None:
+    """The database alone keeps the arguments the person reads: an open
+    request's text changes only by a revision, which changes its digest, so
+    an answer to the text the person read never runs other arguments. Here
+    an application session rewrites the act's tokens, and its own digest,
+    and leaves the request's digest as it was."""
+    async with _client() as c:
+        p = await _signup(c)
+        task = await _task(p)
+        prop = await _propose_budget(p, task["id"])
+    with pytest.raises(DBAPIError):
         async with tenant_session(p.org, str(p.user_id), actor_kind="human_api") as s:
             await s.execute(
-                text("DELETE FROM person_confirmations WHERE id = :i"),
-                {"i": uuid.UUID(prop["confirmation_id"])},
+                text(
+                    "UPDATE decision_requests SET options = (SELECT jsonb_agg(CASE "
+                    "WHEN o->>'kind' = 'act' THEN jsonb_set(jsonb_set(o, '{params,tokens}', "
+                    "'999999'), '{params_digest}', to_jsonb(CAST(:d AS text))) ELSE o END) "
+                    "FROM jsonb_array_elements(options) o) WHERE id = :i"
+                ),
+                {
+                    "i": uuid.UUID(prop["decision_id"]),
+                    "d": person_acts.digest(
+                        {
+                            "task_id": task["id"],
+                            "tokens": 999999,
+                            "credits": None,
+                            "seconds": None,
+                        }
+                    ),
+                },
             )
 
 
@@ -580,34 +630,37 @@ async def test_a_changed_object_is_refused() -> None:
         p = await _signup(c)
         task = await _task(p)
         prop = await _propose_budget(p, task["id"])
-        digest = (await _show(p, prop["confirmation_id"])).json()["params_digest"]
+        shown = (await _show(p, prop["decision_id"])).json()
         r = await c.patch(
             f"/tasks/{task['id']}",
             headers=p.h(),
             json={"expected_version": task["version"], "title": "another one"},
         )
         assert r.status_code == 200, r.text
-        r = await _confirm(p, prop["confirmation_id"], digest)
+        r = await _answer(p, prop["decision_id"], shown["digest"], _option(shown, "act")["key"])
         assert r.status_code == 409, r.text
-        body = r.json()
-        assert body["code"] == MessageCode.CONFIRMATION_TARGET_CHANGED
-        assert (await _show(p, prop["confirmation_id"])).json()["status"] == "pending"
+        assert r.json()["code"] == MessageCode.DECISION_TARGET_CHANGED
+        assert (await _show(p, prop["decision_id"])).json()["status"] == "open"
 
 
 async def test_the_proposer_is_the_session_never_an_argument() -> None:
-    """The proposer columns are written by the database from the inserting
-    session: a value the application sends is overwritten."""
+    """The proposer columns, the clock and the state are written by the
+    database from the inserting session: a value the application sends is
+    overwritten."""
     async with _client() as c:
         p = await _signup(c)
     async with tenant_session(p.org, str(p.user_id), actor_kind="human_stdio") as s:
-        cid = (
+        did = (
             await s.execute(
                 text(
-                    "INSERT INTO person_confirmations (id, org_id, person_id, operation, params, "
-                    "params_digest, targets, proposed_by_kind, expires_at, outcome, decided_at) "
-                    "VALUES (gen_random_uuid(), :o, :u, 'tasks.set_budget', '{}', 'x', '[]', "
-                    "'human_api', now() + interval '10 years', 'confirmed', now()) "
-                    "RETURNING id"
+                    "INSERT INTO decision_requests (id, org_id, person_id, subject, context, "
+                    "question, options, recommended_key, recommendation, admits_other, digest, "
+                    "state, answer_key, answered_via, channel, answered_at, created_by_kind, "
+                    "expires_at) VALUES (gen_random_uuid(), :o, :u, 'act', 'c', 'q', "
+                    '\'[{"key": "k", "kind": "answer", "label": "L", '
+                    "\"consequence\": \"C\"}]', 'k', 'r', false, 'x', 'answered', 'k', "
+                    "'option', 'person_session', now(), 'human_api', "
+                    "now() + interval '10 years') RETURNING id"
                 ),
                 {"o": uuid.UUID(p.org), "u": p.user_id},
             )
@@ -615,15 +668,16 @@ async def test_the_proposer_is_the_session_never_an_argument() -> None:
         row = (
             await s.execute(
                 text(
-                    "SELECT proposed_by_kind, expires_at - created_at, outcome "
-                    "FROM person_confirmations WHERE id = :i"
+                    "SELECT created_by_kind, expires_at - created_at, state, answered_at "
+                    "FROM decision_requests WHERE id = :i"
                 ),
-                {"i": cid},
+                {"i": did},
             )
         ).one()
     assert row[0] == "human_stdio"
     assert row[1].total_seconds() == 30 * 60
-    assert row[2] is None
+    assert row[2] == "open"
+    assert row[3] is None
 
 
 # ----- the person hears of it ------------------------------------------------
@@ -655,15 +709,15 @@ async def test_the_person_is_told_with_the_link_and_not_flooded() -> None:
         props = [
             await _propose_budget(p, task["id"]) for _ in range(person_notify.NOTIFY_PER_HOUR + 2)
         ]
-        listed = (await c.get("/confirmations", headers=p.h())).json()["confirmations"]
-        assert {x["confirmation_id"] for x in props} <= {x["id"] for x in listed}
+        listed = (await c.get("/decisions", headers=p.h())).json()["decisions"]
+        assert {x["decision_id"] for x in props} <= {x["id"] for x in listed}
     async with tenant_session(p.org, str(p.user_id), actor_kind="human_api") as s:
         sent = (
             (
                 await s.execute(
                     sa.select(Notification).where(
                         Notification.user_id == p.user_id,
-                        Notification.kind == svc.NOTIFICATION_KIND,
+                        Notification.kind == svc.NOTIFICATION_KIND_ACT,
                     )
                 )
             )
@@ -676,4 +730,4 @@ async def test_the_person_is_told_with_the_link_and_not_flooded() -> None:
         per_channel[n.channel] = per_channel.get(n.channel, 0) + 1
     assert per_channel[NotificationChannelKind.telegram] == person_notify.NOTIFY_PER_HOUR
     assert set(per_channel.values()) == {person_notify.NOTIFY_PER_HOUR}, per_channel
-    assert any(props[0]["confirm_url"] in n.body for n in sent)
+    assert any(props[0]["decision_url"] in n.body for n in sent)

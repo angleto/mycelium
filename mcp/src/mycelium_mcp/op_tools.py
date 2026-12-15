@@ -25,7 +25,7 @@ from pydantic import Field
 
 from mycelium_core import operations as ops
 from mycelium_core.mcp_scopes import HUMAN_ONLY
-from mycelium_core.services import person_confirmations as confirmations_svc
+from mycelium_core.services import decision_requests as decisions_svc
 from mycelium_mcp import tool_scopes
 
 #: tool name -> operation id, for every bound tool.
@@ -45,12 +45,12 @@ PROPOSE_SCOPE = "person:propose"
 #: surface proposes instead of doing (task 6568cd4d).
 PROPOSE_NOTE = (
     "PROPOSES, for the person to confirm: an act reserved to a person. Calling "
-    "this does not do it. It answers status 'pending' with a confirm_url; the "
-    "person reads the act in the web app and confirms it there, and it runs then "
-    "as theirs, recording you as the proposer. Give the person the link, and read "
-    "where it stands with confirmation_status. It expires, is used once, and is "
-    "refused if the arguments or what it touches change before the person "
-    "confirms.\n\nThe act:"
+    "this does not do it. It answers status 'pending' with a decision_url; the "
+    "person reads the act and confirms it in their own session (the web app, the "
+    "phone, a terminal they unlocked), and it runs then as theirs, recording you as "
+    "the proposer. Give the person the link, and read where it stands with "
+    "decision_status. It expires, is answered once, and is refused if the arguments "
+    "or what it touches change before the person confirms.\n\nThe act:"
 )
 
 
@@ -60,19 +60,20 @@ async def _propose(
     async with open_ctx(token, org_id) as ctx:
         if op.admit is not None:
             await op.admit(ctx, arguments)
-        row = await confirmations_svc.propose(
+        row = await decisions_svc.propose_act(
             ctx.session,
             org_id=ctx.org_id,
             actor_id=ctx.actor_id,
-            op=op,
+            operation=op.id,
             params=arguments,
         )
         return {
             "status": "pending",
-            "confirmation_id": str(row.id),
+            "decision_id": str(row.id),
             "operation": op.id,
-            "confirm_url": confirmations_svc.confirm_url(row.id, row.org_id),
-            "expires_at": row.expires_at.isoformat(),
+            "decision_url": decisions_svc.url(row.id, row.org_id),
+            # Set by the database on every request about an act (0097).
+            "expires_at": row.expires_at.isoformat() if row.expires_at else None,
         }
 
 
