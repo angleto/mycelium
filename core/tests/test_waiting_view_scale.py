@@ -221,7 +221,6 @@ def _plant(
                         "r": round_,
                         "at": base + dt.timedelta(minutes=j, seconds=rng.randint(0, 59)),
                         "res_at": base if resolved else None,
-                        "res": "ok" if resolved else None,
                     }
                 )
     with owner.begin() as c:
@@ -246,8 +245,7 @@ def _plant(
             c.execute(
                 text(
                     "INSERT INTO task_escalations (id, org_id, task_id, reason, work_round,"
-                    " raised_at, resolved_at, resolution)"
-                    " VALUES (:id, :o, :t, :reason, :r, :at, :res_at, :res)"
+                    " raised_at, resolved_at) VALUES (:id, :o, :t, :reason, :r, :at, :res_at)"
                 ),
                 escalations,
             )

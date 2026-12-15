@@ -215,8 +215,8 @@ _INSTRUCTION_PARTS: tuple[_Part, ...] = (
             "to a PERSON as a "
             "decision, untouched by agents until resolved, when its returns are spent, a check "
             "blames the spec (report.request), its budget is spent, or you would cut, split "
-            "or drop it, which you never do: escalate_task with a request, the question the "
-            "person decides. task_escalations says why a task waits. "
+            "or drop it, which you never do: escalate_task with a request. task_escalations "
+            "says why a task waits. "
         ),
         frozenset({"set_task_verifier", "escalate_task", "task_escalations"}),
     ),
@@ -266,8 +266,7 @@ _INSTRUCTION_PARTS: tuple[_Part, ...] = (
             "approving or rejecting generated text, editing a workflow, correcting time, "
             "erasing a note) are PROPOSED. The call answers pending with a decision_url, the "
             "person confirms in their own session and the act runs as theirs; "
-            "'decision_status' says where it stands. An escalation is answered the same way, "
-            "by the person only."
+            "'decision_status' says where it stands. So is an escalation answered."
         ),
         frozenset({"decision_status"}),
     ),
