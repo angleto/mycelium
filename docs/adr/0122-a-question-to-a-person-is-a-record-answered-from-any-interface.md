@@ -2,7 +2,9 @@
 
 Status: Accepted (2026-12-15, by Angelo in session; proposed the same day;
 task 4fd0eee5, project mycelium, branch decision-requests-adr; design note
-7c5de1c9). Amends
+7c5de1c9). Amended 2026-12-15 (below): the person answers only through a
+channel the model cannot reach, one gesture per interface; decisions 2, 6
+and 7 are replaced and 5 is amended. Amends
 [ADR-0104](0104-a-task-returns-to-a-person-as-a-decision.md) (the proposal
 and the resolution of an escalation stop being free text) and
 [ADR-0079](0079-a-person-writes-to-a-session-through-its-inbox.md) (a message
@@ -91,6 +93,9 @@ receives the label of the chosen option, never an index.
 
 ### 2. The session is the first interface, through one Mycelium tool
 
+*Replaced by the amendment of 2026-12-15 below: an answer that reaches
+the server through the session is not the person's act.*
+
 **The tool.** An agent asks through the MCP tool `ask_person`, which creates
 the record.
 
@@ -157,6 +162,9 @@ received the web answer.
 
 ### 5. A question can wait
 
+*Amended on 2026-12-15 below: there is no form to dismiss; the request
+waits from its creation.*
+
 When the person dismisses the form, or the client cannot show one, the
 request stays open. The tool returns "waiting as decision `<id>`, answer
 from any interface", and the agent ends its turn.
@@ -169,6 +177,9 @@ record resolved by a person, and acted on it.
 A deadline never decides (ADR-0104, amendment of 2026-12-13).
 
 ### 6. A client without stateless elicitation is a declared gap
+
+*Replaced by the amendment of 2026-12-15 below: an answer that reaches
+the server through the session is not the person's act.*
 
 **Codex CLI.** At commit c618b10 of its source, Codex implements the
 stateless elicitation behind the feature `mcp_2026_07_28`, which is under
@@ -184,6 +195,9 @@ from the model's own words.
 acceptance suite runs on every client listed as supported.
 
 ### 7. An answer given in the session is the person's act
+
+*Replaced by the amendment of 2026-12-15 below: an answer that reaches
+the server through the session is not the person's act.*
 
 **Why.** The client captures the answer and the model cannot write it, so an
 answer from the session's form resolves an escalation like an answer on the
@@ -260,3 +274,120 @@ person in the session, but its execution stays with the server.
   - macOS.
 - **What the digest proves.** It proves which text the person was shown, not
   that the text is true.
+
+## Amendment (2026-12-15, task 4fd0eee5): the person answers through a channel the model cannot reach, one gesture per interface
+
+Decided by Angelo in session the same day, after an adversarial review
+against the reference projects and an inventory of agent harnesses. The
+design note 7c5de1c9 (rev. 5 and later) holds the evidence.
+
+### Why decisions 2, 6 and 7 were wrong
+
+**The session's answer is not the person's.** Decision 7 held that a model
+cannot write an answer given in the session's form. That is true of the
+model's tool call, not of its shell:
+
+- the form's answer reaches the server as `input_responses` on a call
+  authenticated by an agent token, the only kind the MCP transports accept
+  (`mcp/src/mycelium_mcp/main.py`, `authenticate`);
+- the token the CLI stores is an agent token too
+  (`cli/src/mycelium_cli/terminal.py`), and the model's shell uses it;
+- a model can therefore repeat the `ask_person` call with an answer of its
+  own, and the server cannot tell it from the client's.
+
+The amendment of 2026-12-08 to
+[ADR-0066](0066-a-person-decides-an-agent-carries-it-out.md) already stated
+that no MCP caller is known to be the person; decision 7 contradicted it.
+
+**It was not harness-independent.** Read from each harness's source on
+2026-12-15:
+
+- form elicitation exists in about half of the harnesses surveyed, and is
+  missing in several that drive any model;
+- the stateless form of revision 2026-07-28 is on by default in fewer still;
+- one web client gives the person about 90 seconds to answer a form.
+
+A design that needs the form fails the requirement that it work whatever the
+model and the harness.
+
+### What replaces them
+
+**1. Authority comes only from a channel the model cannot reach.** An answer
+is the person's act only when it arrives on one of these channels:
+
+- **Mycelium on the web and the phone**, under a person's session:
+  - every page shows the open decisions in its bar, with one button per
+    option;
+  - `/decisions/<id>` shows the full text;
+  - a push notification carries one action button per option.
+- **Telegram**:
+  - one button per option, through a callback that the server handles with
+    no model in the path;
+  - the sender must be the Telegram account linked to the person;
+  - the callback data carries the request's digest, so a button for a
+    revised request is refused.
+- **An unlocked terminal**
+  ([ADR-0112](0112-a-terminal-unlocked-by-a-person-stays-the-persons.md)):
+  - `mycelium decision watch`, in a shell that is not the harness's child
+    (for example the pane beside the session), shows each open decision and
+    answers with one key;
+  - `mycelium decision answer <id> <label>` answers in a single command.
+
+Each channel answers with one gesture.
+
+**2. The session is where the person reads and discusses.** The agent asks
+through `ask_person`, which:
+
+- creates the record;
+- returns at once with the full text and the link to `/decisions/<id>`;
+- leaves the request waiting from its creation.
+
+The agent shows the question and the link, discusses it in the chat, and
+receives the answer when it is recorded. If its tool call is still open, the
+call returns the answer; otherwise the doorbell of decision 5 wakes the
+session.
+
+No form is involved, so the server stays stateless and nothing depends on
+what the harness supports.
+
+**3. Nothing typed in the session counts as an answer.** Not text in the
+chat, and not a code. Two codes were weighed and rejected:
+
+- **A time-based one-time code typed with the option.** It proves the person
+  only where the model cannot see it, which is the form, so it fails in
+  every harness without one. Typed in the chat, the model forwards it and
+  can pair it with another option inside the code's validity.
+- **A code bound to each option,** sent on Telegram or shown in Mycelium.
+  It is secure, but dominated: reading it requires being on a channel of the
+  person, where one click on the option is already the answer with the same
+  proof, and copying, switching back and pasting add steps without adding
+  security.
+
+**4. Readability.** A request without a recommendation is refused, alongside
+the refusals of decision 1.
+
+**5. Every host has its own doorbell, declared.**
+
+- The doorbell of decision 5 goes through the host's own adapter: the inbox
+  relay of [ADR-0079](0079-a-person-writes-to-a-session-through-its-inbox.md)
+  for Claude Code.
+- A host without one is recorded as a gap, and its session learns the answer
+  on its next call to Mycelium.
+- The answer never travels in the doorbell.
+
+**6. Executors write the same record.**
+
+- An interrupt in an executor of
+  [ADR-0121](0121-a-run-executes-in-a-client-of-the-hub.md) is a decision
+  request, and the run resumes on its answer.
+- ADR-0121 calls that interrupt "a confirmation with a deadline". Read
+  together with this record, the deadline may end the run's wait, but it
+  never decides in the person's place.
+
+### What the person gives up
+
+An approval typed inside the session's own input box cannot be proved to be
+the person's on any harness, because the model controls that channel. The
+nearest equivalent is the unlocked pane beside the session: one key, no web,
+no phone.
+
