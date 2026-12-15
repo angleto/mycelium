@@ -18962,7 +18962,7 @@ export interface components {
         RateUnit: "token" | "audio_min" | "tts_char" | "gb_month";
         /**
          * Reach
-         * @description How far a memory is recalled from (docs/adr/0123, migration 0098).
+         * @description How far a memory is recalled from (docs/adr/0123, migration 0099).
          *
          *     ``project``: from its origin project only. ``workspace``: from every
          *     project of the workspace, labelled with its origin. The origin itself is
@@ -34167,6 +34167,7 @@ export interface operations {
                 "x-workspace-role"?: string | null;
                 "x-admin-mode"?: string | null;
                 "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
             };
             path?: never;
             cookie?: never;

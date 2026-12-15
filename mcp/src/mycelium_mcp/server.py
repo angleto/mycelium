@@ -222,8 +222,8 @@ _INSTRUCTION_PARTS: tuple[_Part, ...] = (
     ),
     _Part(
         (
-            "DURABLE memory: memory_write on channel 'agent' with a reach, 'project' or "
-            "'workspace' (widen with memory_reach_set, never copy); procedures as protected "
+            "DURABLE memory: memory_write on channel 'agent' with a reach, project or "
+            "workspace (widen with memory_reach_set, never copy); procedures as protected "
             "notes. EPHEMERAL memory stays with you (ADR-0049). "
         ),
         frozenset({"memory_write", "memory_reach_set"}),
