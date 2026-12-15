@@ -1130,8 +1130,10 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "releases your lease, and work after that point needs a new one"
         ),
         MessageCode.LEASE_FENCE_STALE: (
-            "Your lease on this task was reclaimed and the task has since been taken by "
-            "someone else; re-read the task before acting on it"
+            "You lost this task: your lease on it expired or its owner took it back, or "
+            "the fence you presented is of a possession that has ended. Held now by: "
+            "{holder}. Nothing you write on it is accepted until you acquire it again; "
+            "stop the work you were doing on it and re-read the task before acting"
         ),
         MessageCode.LEASE_BUDGET_SPENT: (
             "Not renewed: holding this task that long would take it past its budget in "

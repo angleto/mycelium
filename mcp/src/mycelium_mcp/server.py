@@ -4050,6 +4050,11 @@ def _lease(x: TaskLease, holder_label: str | None = None) -> dict[str, Any]:
             # holder that was reclaimed and came back is refused instead
             # of extending somebody else's possession.
             "fence": int(x.fence),
+            "touched_at": x.touched_at.isoformat() if x.touched_at else None,
+            # Set once the holder has not written on the task for longer than
+            # the idle threshold: the lease lives as long as its worker, so
+            # this is the sign of a worker alive and no longer on the task.
+            "idle_since": (idle.isoformat() if (idle := task_leases_svc.idle_since(x)) else None),
         }
     )
 
@@ -4154,8 +4159,9 @@ async def task_lease_renew(
     ttl_seconds: int | None = None,
     fence: int | None = None,
 ) -> dict[str, Any]:
-    """Push the deadline out on a lease you hold, for work that outlasts
-    it. Pass the ``fence`` you were given and a holder that was reclaimed
+    """Push the deadline out on a lease you hold. Rarely needed: every call
+    naming your worker, and every report of the session it joined, already
+    pushes it. Pass the ``fence`` you were given and a holder that was reclaimed
     meanwhile gets ``task.lease.fence_stale`` rather than silently
     extending what is now somebody else's. A renewal that would hold the
     task past its budget in seconds is refused with

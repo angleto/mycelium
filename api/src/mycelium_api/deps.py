@@ -21,8 +21,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_api import route_scopes
 from mycelium_core.config import get_settings
-from mycelium_core.db import admin_session, tenant_session
-from mycelium_core.errors import AuthError, ForbiddenError, NotFoundError
+from mycelium_core.db import admin_session, arm_lease_fence, tenant_session
+from mycelium_core.errors import AuthError, ConflictError, ForbiddenError, NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.agent_token import WorkspaceBinding
 from mycelium_core.models.attachment import Attachment
@@ -425,6 +425,7 @@ async def _tenant_scope(
     x_workspace_role: str | None,
     x_admin_mode: str | None,
     x_mycelium_worker: str | None = None,
+    x_mycelium_lease_fence: str | None = None,
     actor_subject_id: str | None = None,
     scope: list[str] | None = None,
 ) -> AsyncIterator[TenantCtx]:
@@ -445,7 +446,13 @@ async def _tenant_scope(
 
     ``X-Mycelium-Worker`` is the working session the caller writes as, the
     REST form of the MCP ``worker_id`` argument (docs/adr/0115): accepted
-    here, once, for every route, and validated by ``tenant_session``."""
+    here, once, for every route, and validated by ``tenant_session``.
+
+    ``X-Mycelium-Lease-Fence`` is the fence of the possession the caller
+    writes under, when it presents one: a write on a task is then refused
+    unless its worker holds the task's lease with that fence (migration
+    0098), which catches a write from an earlier possession arriving in a
+    later one. Optional, since the rule is on the worker's identity."""
     async with tenant_session(
         str(org_id),
         str(user.id),
@@ -454,6 +461,9 @@ async def _tenant_scope(
         actor_subject_id=actor_subject_id,
         worker_id=worker_header(x_mycelium_worker),
     ) as session:
+        fence = lease_fence_header(x_mycelium_lease_fence)
+        if fence is not None:
+            await arm_lease_fence(session, fence)
         try:
             membership: Role | None = await get_role(session, org_id, user.id)
         except NotFoundError:
@@ -487,6 +497,18 @@ async def _tenant_scope(
             agent_token_id=uuid.UUID(actor_subject_id) if actor_subject_id else None,
             scope=frozenset(scope) if scope is not None else None,
         )
+
+
+def lease_fence_header(raw: str | None) -> int | None:
+    """The ``X-Mycelium-Lease-Fence`` header as a fence. A value that is not
+    a positive integer is no fence any lease carries, and gets the answer a
+    stale one gets."""
+    if raw is None or not raw.strip():
+        return None
+    value = raw.strip()
+    if not value.isdigit() or int(value) < 1:
+        raise ConflictError(MessageCode.LEASE_FENCE_STALE, holder="unknown")
+    return int(value)
 
 
 def worker_header(raw: str | None) -> uuid.UUID | None:
@@ -571,6 +593,7 @@ async def tenant_ctx(
     x_workspace_role: Annotated[str | None, Header()] = None,
     x_admin_mode: Annotated[str | None, Header()] = None,
     x_mycelium_worker: Annotated[str | None, Header()] = None,
+    x_mycelium_lease_fence: Annotated[str | None, Header()] = None,
 ) -> AsyncIterator[TenantCtx]:
     # Header is X-Workspace-Id (user-facing). Internally the tenant is
     # still org_id (RLS unchanged, ADR-0015); the rename lives here in
@@ -585,6 +608,7 @@ async def tenant_ctx(
         x_workspace_role=x_workspace_role,
         x_admin_mode=x_admin_mode,
         x_mycelium_worker=x_mycelium_worker,
+        x_mycelium_lease_fence=x_mycelium_lease_fence,
         actor_subject_id=_agent_token_id(claims),
         scope=claims.get("assistant_scope"),
     ) as ctx:

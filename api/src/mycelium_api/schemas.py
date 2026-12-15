@@ -1679,6 +1679,12 @@ class LeaseOut(BaseModel):
     release_reason: str | None
     fence: int
     version: int
+    # When the holder last wrote on the task (None: not since the take), and
+    # since when it has not, once that exceeds ``task_lease_idle_seconds``:
+    # a lease lives as long as its worker (migration 0098), so this is how a
+    # person sees a worker alive and no longer working on the task.
+    touched_at: datetime.datetime | None = None
+    idle_since: datetime.datetime | None = None
 
 
 class LeasePullOut(BaseModel):

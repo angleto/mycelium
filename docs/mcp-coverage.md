@@ -489,7 +489,7 @@ over-fetch the org table and filter in its head.
 | `task_lease_acquire` | Take possession of one named task. |
 | `task_lease_preempt` | Owner: take a held task back, freeing it for anybody to pick up. |
 | `task_lease_release` | Hand a task back without moving it: you are stopping work on |
-| `task_lease_renew` | Push the deadline out on a lease you hold, for work that outlasts |
+| `task_lease_renew` | Push the deadline out on a lease you hold. Rarely needed: every call |
 | `task_leases_list` | Who holds what, and until when. This is how a session sees its |
 | `task_moves` | Who moved which task from where to where, and when, oldest first, a |
 | `task_pull` | Take the next unheld task in a workflow state, atomically. |

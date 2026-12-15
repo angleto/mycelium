@@ -68,6 +68,17 @@ describe('LeaseBadge', () => {
     expect(badge()?.classList.contains('leasebadge--stale')).toBe(true)
   })
 
+  it('says a live hold its session no longer works on, and keeps it a hold', () => {
+    const idle = lease({ idle_since: '2026-09-17T08:30:00+00:00' })
+    act(() => root.render(<LeaseBadge possession={possessionOf(idle, NOW)} />))
+    const el = badge()
+    expect(el?.classList.contains('leasebadge--idle')).toBe(true)
+    expect(el?.classList.contains('leasebadge--stale')).toBe(false)
+    expect(el?.getAttribute('title')).toContain('has written nothing on this task since')
+    act(() => root.render(<LeaseBadge possession={possessionOf(lease(), NOW)} />))
+    expect(badge()?.classList.contains('leasebadge--idle')).toBe(false)
+  })
+
   it('renders nothing at all for a task nobody holds', () => {
     act(() => root.render(<LeaseBadge possession={undefined} />))
     expect(badge()).toBeNull()

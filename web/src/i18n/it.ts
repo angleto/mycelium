@@ -1737,6 +1737,8 @@ export const it: Catalog = {
     properties: 'Proprietà',
     conflict: 'Il task e cambiato nel frattempo; ricaricata la versione corrente.',
     heldBy: 'Tenuto da {{holder}} fino alle {{until}}',
+    heldIdle:
+      'Tenuto da {{holder}}, che non scrive niente su questo task dalle {{since}}. Il possesso dura quanto la sua sessione, quindi non scade da solo: riprendilo se il lavoro si e fermato.',
     heldConflict:
       'Questo task e tenuto da {{holder}} fino alle {{until}}, quindi non si puo spostare. Ricaricare non serve: aspetta che il possesso scada, oppure riprendilo.',
     heldConflictNoDetail:

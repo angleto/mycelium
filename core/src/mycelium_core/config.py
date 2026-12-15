@@ -206,6 +206,12 @@ class Settings(BaseSettings):
     # rollback that does not need a release.
     task_lease_required_for_agents: bool = True
     task_lease_ttl_seconds: int = 3600
+    # How long a live holder may go without writing on its task before the
+    # lease is shown as idle (``TaskLease.idle_since``). Since migration 0098
+    # a lease lives as long as its worker, so this replaces what the deadline
+    # used to say about a worker that stopped working; it equals the TTL so
+    # the sign appears when the lease would have lapsed before 0098.
+    task_lease_idle_seconds: int = 3600
     # The clamp exists so a caller cannot ask for a lease that outlives
     # the sweep's usefulness, in either direction: one second would make
     # every acquire a race, and a week would make the backstop a

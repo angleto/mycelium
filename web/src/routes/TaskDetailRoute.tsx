@@ -995,10 +995,15 @@ export function TaskDetailRoute({
         {possession?.kind === 'held' && (
           <div className="taskdetail__held" role="status">
             <span>
-              {t('tasks.heldBy', {
-                holder: possession.lease.holder_label,
-                until: fmtDateTime(possession.lease.expires_at),
-              })}
+              {possession.lease.idle_since
+                ? t('tasks.heldIdle', {
+                    holder: possession.lease.holder_label,
+                    since: fmtDateTime(possession.lease.idle_since),
+                  })
+                : t('tasks.heldBy', {
+                    holder: possession.lease.holder_label,
+                    until: fmtDateTime(possession.lease.expires_at),
+                  })}
             </span>
             <button type="button" className="btn--sm" onClick={() => void onTakeBack()}>
               {t('tasks.heldTakeBack')}

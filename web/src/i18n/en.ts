@@ -1740,6 +1740,8 @@ export const en = {
     properties: 'Properties',
     conflict: 'The task changed meanwhile; reloaded the current version.',
     heldBy: 'Held by {{holder}} until {{until}}',
+    heldIdle:
+      'Held by {{holder}}, which has written nothing on this task since {{since}}. The hold lasts as long as its session, so it will not lapse on its own: take it back if the work stopped.',
     heldConflict:
       'This task is held by {{holder}} until {{until}}, so it cannot be moved. Reloading will not help: wait for the hold to lapse, or take it back.',
     heldConflictNoDetail:
