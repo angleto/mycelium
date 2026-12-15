@@ -152,6 +152,10 @@ class MessageCode(enum.StrEnum):
     MEMORY_DIM_MISMATCH = "memory.dim_mismatch"
     MEMORY_PROJECT_TAG_MISMATCH = "memory.project_tag_mismatch"
     MEMORY_CROSS_SUBJECT = "memory.cross_subject"
+    MEMORY_REACH_REQUIRED = "memory.reach_required"
+    MEMORY_REACH_INVALID = "memory.reach_invalid"
+    MEMORY_REACH_CHANGED = "memory.reach_changed"
+    MEMORY_PERIMETER_AMBIGUOUS = "memory.perimeter_ambiguous"
     NOTE_NOT_FOUND = "note.not_found"
     REFERENCE_NOT_FOUND = "reference.not_found"
     REFERENCE_NOT_AMBIGUOUS = "reference.not_ambiguous"
@@ -797,6 +801,21 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         ),
         MessageCode.MEMORY_CROSS_SUBJECT: (
             "Consolidation cannot cross org/project (hard isolation)"
+        ),
+        MessageCode.MEMORY_REACH_REQUIRED: (
+            "A memory on the {channel} channel states its reach: 'project' for a fact about"
+            " this project's state, 'workspace' for a lesson, a decision of method or a"
+            " design meant to be recalled from every project"
+        ),
+        MessageCode.MEMORY_REACH_INVALID: (
+            "Unknown reach '{reach}': a memory's reach is one of {allowed}"
+        ),
+        MessageCode.MEMORY_REACH_CHANGED: (
+            "The memory's reach is now '{current}', not '{expected}': read it again before"
+            " changing it"
+        ),
+        MessageCode.MEMORY_PERIMETER_AMBIGUOUS: (
+            "Name a project or ask for the memories in no project, not both"
         ),
         MessageCode.NOTE_NOT_FOUND: "Note not found",
         MessageCode.REFERENCE_NOT_FOUND: "Written reference not found",

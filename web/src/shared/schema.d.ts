@@ -5055,6 +5055,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/memory/reach": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Memory Reach Set
+         * @description Change how far one memory is recalled from, in place (ADR-0123):
+         *     widen a lesson found in one project to ``workspace`` so every project
+         *     recalls it, or keep a fact to its origin with ``project``. Never copy a
+         *     memory into another project: widen it. ``expected_reach`` is the reach
+         *     you read (``blob.reach`` on a hit); a memory whose reach changed since is
+         *     refused with the current one (memory.reach_changed). Member-level.
+         */
+        post: operations["memory_reach_set_memory_reach_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/memory/channels": {
         parameters: {
             query?: never;
@@ -16344,6 +16369,8 @@ export interface components {
             created_by?: string | null;
             /** Origin Model Id */
             origin_model_id?: string | null;
+            /** @default project */
+            reach?: components["schemas"]["Reach"];
             /** Tags */
             tags?: components["schemas"]["TagBrief"][];
         };
@@ -16402,6 +16429,8 @@ export interface components {
         /** MemoryHitOut */
         MemoryHitOut: {
             blob: components["schemas"]["MemoryBlobOut"];
+            /** Origin Project */
+            origin_project?: string | null;
             /** Rrf */
             rrf: number;
             /**
@@ -16414,10 +16443,54 @@ export interface components {
             /** Provenance */
             provenance?: string | null;
         };
+        /**
+         * MemoryNearOut
+         * @description A memory a write resembled (docs/adr/0123).
+         */
+        MemoryNearOut: {
+            /**
+             * Blob Id
+             * Format: uuid
+             */
+            blob_id: string;
+            /** Origin Project Id */
+            origin_project_id: string | null;
+            reach: components["schemas"]["Reach"];
+            /** Similarity */
+            similarity: number;
+        };
+        /** MemoryReachIn */
+        MemoryReachIn: {
+            /**
+             * Blob Id
+             * Format: uuid
+             */
+            blob_id: string;
+            /** @description 'workspace': recalled from every project, labelled with its origin; 'project': recalled from its origin project only. */
+            reach: components["schemas"]["Reach"];
+            /** @description The reach you read on the memory. If it changed since, nothing changes and the refusal names the current one. */
+            expected_reach: components["schemas"]["Reach"];
+        };
+        /** MemoryReachOut */
+        MemoryReachOut: {
+            /**
+             * Blob Id
+             * Format: uuid
+             */
+            blob_id: string;
+            /** Origin Project Id */
+            origin_project_id: string | null;
+            reach: components["schemas"]["Reach"];
+        };
         /** MemorySearchIn */
         MemorySearchIn: {
             /** Project Id */
             project_id?: string | null;
+            /**
+             * No Project
+             * @default false
+             */
+            no_project?: boolean;
             /** Query */
             query: string;
             /** Operation Id */
@@ -16472,6 +16545,56 @@ export interface components {
             channel_tag_id?: string | null;
             /** Channel Key */
             channel_key?: string | null;
+            reach?: components["schemas"]["Reach"] | null;
+        };
+        /**
+         * MemoryWriteOut
+         * @description The memory a write left: a new one, or the existing one it updated
+         *     (``deduplicated``). ``similar_elsewhere``: near-duplicates in other
+         *     projects that stayed separate because both are project facts.
+         */
+        MemoryWriteOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Project Id */
+            project_id: string | null;
+            /** Namespace */
+            namespace: string;
+            /** Tier */
+            tier: string;
+            /** Text */
+            text: string | null;
+            /**
+             * Text Truncated
+             * @default false
+             */
+            text_truncated?: boolean;
+            /** Text Chars */
+            text_chars?: number | null;
+            /** Summary */
+            summary: string | null;
+            /** Model Id */
+            model_id: string | null;
+            /** Dim */
+            dim: number;
+            /** Access Count */
+            access_count: number;
+            /** Cluster Id */
+            cluster_id: string | null;
+            /** Created By */
+            created_by?: string | null;
+            /** Origin Model Id */
+            origin_model_id?: string | null;
+            /** @default project */
+            reach?: components["schemas"]["Reach"];
+            /** Tags */
+            tags?: components["schemas"]["TagBrief"][];
+            deduplicated?: components["schemas"]["MemoryNearOut"] | null;
+            /** Similar Elsewhere */
+            similar_elsewhere?: components["schemas"]["MemoryNearOut"][];
         };
         /**
          * MessageKind
@@ -18837,6 +18960,16 @@ export interface components {
          * @enum {string}
          */
         RateUnit: "token" | "audio_min" | "tts_char" | "gb_month";
+        /**
+         * Reach
+         * @description How far a memory is recalled from (docs/adr/0123, migration 0098).
+         *
+         *     ``project``: from its origin project only. ``workspace``: from every
+         *     project of the workspace, labelled with its origin. The origin itself is
+         *     ``project_id`` and does not move with the reach (ADR-0114).
+         * @enum {string}
+         */
+        Reach: "project" | "workspace";
         /** ReceiptIn */
         ReceiptIn: {
             /** Identificativo Sdi */
@@ -33548,7 +33681,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["MemoryBlobOut"];
+                    "application/json": components["schemas"]["MemoryWriteOut"];
                 };
             };
             /** @description Validation Error */
@@ -34012,6 +34145,45 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TierCountsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    memory_reach_set_memory_reach_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MemoryReachIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryReachOut"];
                 };
             };
             /** @description Validation Error */

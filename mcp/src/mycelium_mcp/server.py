@@ -829,9 +829,7 @@ async def whoami(token: str = "", org_id: str = "") -> dict[str, Any]:
                     channel_key="agent",
                 )
                 tagmap = await memory_svc.tags_by_blob(s, blob_ids=[h.blob.id for h in hits])
-                project_names = await _project_names(
-                    s, {h.blob.project_id for h in hits if h.blob.project_id is not None}
-                )
+                origins = await memory_svc.origin_project_names(s, [h.blob for h in hits])
                 # No ``rrf``: the recall arrives ordered, so the float says
                 # nothing the position does not, and a bootstrap payload is the
                 # one a caller cannot ask for less of -- whoami takes no
@@ -841,8 +839,8 @@ async def whoami(token: str = "", org_id: str = "") -> dict[str, Any]:
                         "blob": _blob(
                             h.blob, tagmap.get(h.blob.id), snippet_chars=_WHOAMI_SNIPPET_CHARS
                         ),
-                        "from_projects": _recall_projects(
-                            h.blob, tagmap.get(h.blob.id), project_names
+                        "from_projects": (
+                            [origins[h.blob.id]] if origins.get(h.blob.id) is not None else []
                         ),
                         "written_on": h.blob.created_at.date().isoformat(),
                     }
@@ -5499,37 +5497,6 @@ _RECALL_SNIPPET_CHARS = 500
 _WHOAMI_SNIPPET_CHARS = 200
 
 
-async def _project_names(s: AsyncSession, ids: set[uuid.UUID]) -> dict[uuid.UUID, str]:
-    """Batched project id -> name for the whoami recall (a project id IS its
-    project tag's id)."""
-    if not ids:
-        return {}
-    rows = await s.execute(
-        select(Tag.id, Tag.name).where(Tag.id.in_(list(ids)), Tag.kind == TagKind.project)
-    )
-    return {tid: name for tid, name in rows.all()}
-
-
-def _recall_projects(
-    b: MemoryBlob, tags: list[Tag] | None, names: dict[uuid.UUID, str]
-) -> list[str]:
-    """The projects a recalled entry belongs to: its perimeter when it has
-    one, else every project tag it carries. Both exist by design -- task blobs
-    keep a NULL perimeter and ride their project TAG (task_search) -- so
-    reading only the perimeter would label such an entry as belonging to no
-    project, which is the mislabelling this field exists to prevent.
-
-    A list, not the first match: nothing caps a blob at one project tag, and
-    picking one would label an entry from two projects as coming from one of
-    them, arbitrarily. A perimeter whose project tag is gone is named by its
-    id rather than dropped, because an empty list means "no project" and that
-    entry has one. Empty means neither."""
-    if b.project_id is not None:
-        name = names.get(b.project_id)
-        return [name if name is not None else f"unknown project {str(b.project_id)[:8]}"]
-    return sorted({g.name for g in tags or [] if g.kind == TagKind.project})
-
-
 def _blob(
     b: MemoryBlob,
     tags: list[Tag] | None = None,
@@ -5558,6 +5525,9 @@ def _blob(
         # a human author) -- so recall shows WHO wrote a memory, not just what.
         "created_by": str(b.created_by) if b.created_by else None,
         "origin_model_id": b.origin_model_id,
+        # How far it is recalled from (docs/adr/0123); ``project_id`` is its
+        # origin either way.
+        "reach": b.reach,
         "tags": [
             {"id": str(g.id), "kind": g.kind.value, "name": g.name, "color": g.color}
             for g in (tags or [])
@@ -5594,6 +5564,15 @@ def _retrieval_meta(m: memory_svc.RetrievalMeta) -> dict[str, Any]:
     }
 
 
+def _near(n: memory_svc.NearDuplicate) -> dict[str, Any]:
+    return {
+        "blob_id": str(n.blob_id),
+        "origin_project_id": str(n.origin_project_id) if n.origin_project_id else None,
+        "reach": n.reach.value,
+        "similarity": n.similarity,
+    }
+
+
 @mcp.tool()
 async def memory_write(
     token: str,
@@ -5608,6 +5587,7 @@ async def memory_write(
     channel_tag_id: str | None = None,
     channel_key: str | None = None,
     origin_model_id: str | None = None,
+    reach: str | None = None,
     idempotency_key: str | None = None,
 ) -> dict[str, Any]:
     """Write a memory blob (embedding metered when produced; degrades
@@ -5615,10 +5595,26 @@ async def memory_write(
     Optional source provenance for GDPR erasure. Tags = ``tag_ids`` + memory
     channel + tags inherited from tagged sources. Channel by id
     (``channel_tag_id``) or stable slug (``channel_key``); if both
-    given they must agree. A blob belongs to at most one project: pass it as
-    ``project_id`` or as its tag in ``tag_ids``, and a project tag that names
-    another project than ``project_id`` is refused (memory.project_tag_mismatch).
-    A project is a retrieval perimeter, not a reading boundary (ADR-0101).
+    given they must agree. A blob belongs to at most one project, its ORIGIN:
+    pass it as ``project_id`` or as its tag in ``tag_ids``, and a project tag
+    that names another project than ``project_id`` is refused
+    (memory.project_tag_mismatch).
+
+    ``reach`` is how far the memory is recalled from (ADR-0123):
+    ``project`` (only from its origin project: a fact about that project's
+    state) or ``workspace`` (from every project, labelled with its origin: a
+    lesson, a decision of method, a design to reuse, a preference). REQUIRED
+    on the ``agent`` channel (memory.reach_required); elsewhere it defaults
+    to ``project``.
+
+    A write that is a near-duplicate of a memory anywhere in the workspace
+    updates that memory instead of adding a second one, when both come from
+    the same project or either reaches the workspace: the reply then carries
+    ``deduplicated`` (the memory updated and the similarity) and ``blob`` is
+    that memory, with your text and the wider of the two reaches.
+    ``similar_elsewhere`` lists near-duplicates in OTHER projects that stayed
+    separate because both are project facts: if they are the same lesson,
+    widen one with ``memory_reach_set`` instead of keeping two.
 
     Authorship is recorded automatically: the blob's ``created_by`` is YOUR
     ai_assistant identity when you call over an agent token (the real author,
@@ -5636,7 +5632,7 @@ async def memory_write(
         sources = (
             [(source_kind, source_id)] if source_kind is not None and source_id is not None else []
         )
-        blob = await memory_svc.write_blob(
+        outcome = await memory_svc.write_memory(
             s,
             org_id=org,
             actor_id=user,
@@ -5650,10 +5646,18 @@ async def memory_write(
             channel_key=channel_key,
             created_by_identity_id=author_identity_id,
             origin_model_id=origin_model_id,
+            reach=memory_svc.parse_reach(reach),
+            dedupe=True,
             idempotency_key=idempotency_key,
         )
+        blob = outcome.blob
         tagmap = await memory_svc.tags_by_blob(s, blob_ids=[blob.id])
-        return _blob(blob, tagmap.get(blob.id))
+        out = _blob(blob, tagmap.get(blob.id))
+        if outcome.merged_into is not None:
+            out["deduplicated"] = _near(outcome.merged_into)
+        if outcome.similar_elsewhere:
+            out["similar_elsewhere"] = [_near(n) for n in outcome.similar_elsewhere]
+        return out
 
 
 @mcp.tool()
@@ -5663,6 +5667,7 @@ async def memory_search(
     query: str,
     operation_id: str,
     project_id: str | None = None,
+    no_project: bool = False,
     limit: int = 10,
     offset: int = 0,
     tag_ids: list[str] | None = None,
@@ -5672,12 +5677,16 @@ async def memory_search(
     snippet_chars: int | None = _RECALL_SNIPPET_CHARS,
     explain: bool = False,
 ) -> dict[str, Any]:
-    """Hybrid RRF retrieval within one perimeter of the workspace.
-    ``project_id`` names a project: the perimeter is its members, the blobs
-    written in it and the task, email and other blobs that carry its tag
-    (ADR-0114). Omitted, the perimeter is the blobs written in no project:
-    every task, but no note of a project, so a note is found by naming its
-    project. Degrades to keyword-only without embedder. ``tag_ids``,
+    """Hybrid RRF retrieval over the workspace's memory.
+    ``project_id`` names a project: the perimeter is its members (the blobs
+    written in it and the task, email and other blobs that carry its tag,
+    ADR-0114) plus every memory of ANY project whose reach is ``workspace``
+    (ADR-0123). Omitted, every project is searched, as ``search`` does.
+    ``no_project=true`` narrows to the blobs written in no project (every
+    task, no note of a project); it cannot be combined with ``project_id``.
+    Each hit's ``origin_project`` names the project it comes from, so a
+    lesson recalled from elsewhere reads as such; ``blob.reach`` says how
+    far it travels. Degrades to keyword-only without embedder. ``tag_ids``,
     ``channel_tag_id`` and ``channel_key`` narrow within the perimeter
     (facets, never widen it). ``created_by`` is a provenance filter: pass an
     identity id to recall ONLY what that author (a user or ai_assistant, e.g.
@@ -5708,7 +5717,9 @@ async def memory_search(
             s,
             org_id=org,
             actor_id=user,
-            project_id=uuid.UUID(project_id) if project_id else None,
+            project_id=memory_svc.search_perimeter(
+                uuid.UUID(project_id) if project_id else None, no_project=no_project
+            ),
             query=query,
             operation_id=operation_id,
             limit=limit + max(0, offset),
@@ -5719,11 +5730,13 @@ async def memory_search(
         )
         page = hits[offset : offset + limit] if offset > 0 else hits[:limit]
         tagmap = await memory_svc.tags_by_blob(s, blob_ids=[h.blob.id for h in page])
+        origins = await memory_svc.origin_project_names(s, [h.blob for h in page])
         return {
             "hits": [
                 _compact(
                     {
                         "blob": _blob(h.blob, tagmap.get(h.blob.id), snippet_chars=snippet_chars),
+                        "origin_project": origins.get(h.blob.id),
                         "chunk_index": h.chunk_index,
                         "chunk_snippet": _plain_snippet(h.chunk_snippet),
                         "provenance": h.provenance,
@@ -10499,6 +10512,7 @@ from mycelium_mcp import (  # noqa: E402,F401
     tools_billing,
     tools_garden,
     tools_kg,
+    tools_memory,
     tools_notes,
     tools_notifications,
     tools_person_acts,

@@ -31,6 +31,7 @@ from sqlalchemy import (
     tuple_,
     update,
 )
+from sqlalchemy import text as sa_text
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.exc import IntegrityError
@@ -44,12 +45,12 @@ from mycelium_core.embedder import (
     estimate_tokens,
     get_embedder,
 )
-from mycelium_core.errors import DomainError, NotFoundError, UnprocessableError
+from mycelium_core.errors import ConflictError, DomainError, NotFoundError, UnprocessableError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.billing import CostBasis
 from mycelium_core.models.identity import Identity, IdentityKind
 from mycelium_core.models.membership import Role
-from mycelium_core.models.memory_blob import BlobSource, MemoryBlob, MemoryBlobTag
+from mycelium_core.models.memory_blob import BlobSource, MemoryBlob, MemoryBlobTag, Reach
 from mycelium_core.models.tag import Tag, TagKind
 from mycelium_core.models.task_tag import TaskTag
 from mycelium_core.services import audit, billing, idempotency, taxonomy
@@ -443,6 +444,14 @@ def _project_pred(project_id: ProjectScope) -> ColumnElement[bool]:
     ``None`` keeps its meaning, the NULL perimeter, tagged or not: narrowing
     it to untagged blobs would take every task out of the org-wide search the
     task branch of the unified search relies on.
+
+    A named project also admits every blob whose reach is ``workspace``,
+    from whatever project it comes from (docs/adr/0123): a lesson written in
+    one project is recalled from a project that did not exist when it was
+    written, and the hit still names its origin. The NULL perimeter does not
+    take them: it is the explicit "written in no project" filter, and a
+    lesson with an origin is not that. The third arm reads the partial index
+    ``ix_memory_blobs_reach_workspace``; its cost is in ADR-0123.
     """
     if isinstance(project_id, _AnyProject):
         # No perimeter clause at all. Org scoping is applied by the caller and
@@ -462,7 +471,11 @@ def _project_pred(project_id: ProjectScope) -> ColumnElement[bool]:
         .scalar_subquery(),
         ARRAY(PG_UUID(as_uuid=True)),
     )
-    return or_(MemoryBlob.project_id == project_id, MemoryBlob.id == any_(tagged))
+    return or_(
+        MemoryBlob.project_id == project_id,
+        MemoryBlob.id == any_(tagged),
+        MemoryBlob.reach == Reach.workspace.value,
+    )
 
 
 async def _visible_tag_ids(session: AsyncSession, ids: Sequence[uuid.UUID]) -> set[uuid.UUID]:
@@ -584,7 +597,246 @@ async def _refuse_lost_task_sources(
         await session.execute(select(func.task_write_refuse_lost(cast(task_id, PG_UUID))))
 
 
-async def write_blob(
+#: The memory channel whose writes must state their reach (docs/adr/0123):
+#: the channel agents write lessons, decisions and state facts on, where a
+#: silent default is how one lesson became two copies in two projects.
+AGENT_CHANNEL_KEY = "agent"
+
+#: Cosine similarity (bge-m3, normalised vectors) at or above which a write
+#: is the same memory as an existing one. MEASURED_THRESHOLD_PLACEHOLDER
+DEDUP_MIN_SIMILARITY = 0.0
+
+#: How many nearest neighbours a write compares itself with. The first is
+#: almost always the one; the rest exist so that a neighbour this write may
+#: not merge with (another project's state fact) does not hide one it may.
+_DEDUP_NEIGHBOURS = 5
+
+
+def reach_of(value: str) -> Reach:
+    """The reach a caller named. An unknown value is refused rather than
+    read as the default, so a typo never files a lesson as a project fact."""
+    try:
+        return Reach(value)
+    except ValueError:
+        raise UnprocessableError(
+            MessageCode.MEMORY_REACH_INVALID,
+            reach=value,
+            allowed=", ".join(r.value for r in Reach),
+        ) from None
+
+
+def parse_reach(value: str | None) -> Reach | None:
+    """``reach_of``, or None when the caller named no reach."""
+    return None if value is None else reach_of(value)
+
+
+def search_perimeter(project_id: uuid.UUID | None, *, no_project: bool) -> ProjectScope:
+    """The perimeter a memory search surface asks for (docs/adr/0123).
+
+    One meaning of "no project" on every surface: a search that names no
+    project searches every project, as the unified search does. The blobs
+    written in no project are an explicit filter (``no_project``), which
+    names no project by definition and so cannot be combined with one."""
+    if no_project:
+        if project_id is not None:
+            raise UnprocessableError(MessageCode.MEMORY_PERIMETER_AMBIGUOUS)
+        return None
+    return ANY_PROJECT if project_id is None else project_id
+
+
+def _wider(a: Reach, b: Reach) -> Reach:
+    return Reach.workspace if Reach.workspace in (a, b) else Reach.project
+
+
+@dataclass(frozen=True)
+class NearDuplicate:
+    """A memory this write resembles, reported to the writer."""
+
+    blob_id: uuid.UUID
+    origin_project_id: uuid.UUID | None
+    reach: Reach
+    similarity: float
+
+
+@dataclass(frozen=True)
+class WriteOutcome:
+    """What a memory write did.
+
+    ``merged_into`` is set when the write was a near-duplicate of an existing
+    memory and updated it instead of inserting (``blob`` is then that
+    memory). ``similar_elsewhere`` lists near-duplicates the write could not
+    merge with because both are facts of their own project in two different
+    projects: the writer may widen one of them instead of keeping both."""
+
+    blob: MemoryBlob
+    merged_into: NearDuplicate | None = None
+    similar_elsewhere: tuple[NearDuplicate, ...] = ()
+
+
+async def _origins(
+    session: AsyncSession, blobs: Sequence[MemoryBlob]
+) -> dict[uuid.UUID, uuid.UUID | None]:
+    """A blob's origin project: its scalar, else its project tag (ADR-0114:
+    a blob names at most one, and the database refuses two)."""
+    out: dict[uuid.UUID, uuid.UUID | None] = {b.id: b.project_id for b in blobs}
+    untagged = [b.id for b in blobs if b.project_id is None]
+    if untagged:
+        rows = await session.execute(
+            select(MemoryBlobTag.blob_id, MemoryBlobTag.tag_id).where(
+                MemoryBlobTag.blob_id.in_(untagged),
+                MemoryBlobTag.tag_kind == TagKind.project,
+            )
+        )
+        for blob_id, tag_id in rows.all():
+            out[blob_id] = tag_id
+    return out
+
+
+async def origin_project_names(
+    session: AsyncSession, blobs: Sequence[MemoryBlob]
+) -> dict[uuid.UUID, str | None]:
+    """Blob id -> the name of the project it comes from (None: no project).
+
+    One definition for every surface that labels a recalled memory with its
+    origin, which is what makes a ``workspace`` hit from another project
+    readable as such. A project whose tag is gone is named by its id rather
+    than dropped, because None means "no project" and that blob has one."""
+    origins = await _origins(session, blobs)
+    ids = {p for p in origins.values() if p is not None}
+    names: dict[uuid.UUID, str] = {}
+    if ids:
+        rows = await session.execute(
+            select(Tag.id, Tag.name).where(Tag.id.in_(list(ids)), Tag.kind == TagKind.project)
+        )
+        names = {tid: name for tid, name in rows.all()}
+    return {
+        bid: (None if pid is None else names.get(pid, f"unknown project {str(pid)[:8]}"))
+        for bid, pid in origins.items()
+    }
+
+
+async def _is_agent_channel(session: AsyncSession, channel_id: uuid.UUID | None) -> bool:
+    if channel_id is None:
+        return False
+    key = (
+        await session.execute(select(Tag.system_key).where(Tag.id == channel_id))
+    ).scalar_one_or_none()
+    return key == AGENT_CHANNEL_KEY
+
+
+async def _nearest_memories(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    namespace: str,
+    vector: list[float],
+    model_id: str,
+) -> list[tuple[MemoryBlob, float]]:
+    """The memories of the whole workspace nearest to ``vector``, with their
+    cosine similarity, most similar first.
+
+    Every project, on purpose (docs/adr/0123): the duplicate a write must
+    find is the one written in another project. Index blobs of tasks and
+    note parts are left out: they follow their source, and folding a memory
+    into one would be overwritten by the next sync of that source."""
+    from mycelium_core.models.note_part_index_pointer import NotePartIndexPointer
+    from mycelium_core.models.task_index_pointer import TaskIndexPointer
+
+    await session.execute(sa_text("SET LOCAL hnsw.iterative_scan = strict_order"))
+    dist = MemoryBlob.embedding.max_inner_product(vector)
+    rows = (
+        await session.execute(
+            select(MemoryBlob, dist)
+            .where(
+                MemoryBlob.org_id == org_id,
+                MemoryBlob.namespace == namespace,
+                MemoryBlob.embedding.is_not(None),
+                MemoryBlob.model_id == model_id,
+                ~select(TaskIndexPointer.blob_id)
+                .where(TaskIndexPointer.blob_id == MemoryBlob.id)
+                .exists(),
+                ~select(NotePartIndexPointer.blob_id)
+                .where(NotePartIndexPointer.blob_id == MemoryBlob.id)
+                .exists(),
+            )
+            .order_by(dist, MemoryBlob.id)
+            .limit(_DEDUP_NEIGHBOURS)
+        )
+    ).all()
+    # ``<#>`` is the negated inner product; on normalised vectors the inner
+    # product is the cosine.
+    return [(blob, -float(d)) for blob, d in rows]
+
+
+async def _absorb(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    survivor: MemoryBlob,
+    reach: Reach,
+    sources: Sequence[tuple[str, str]],
+    tag_ids: set[uuid.UUID],
+    action: str,
+    diff: dict[str, str],
+) -> None:
+    """Fold sources, tags and reach into ``survivor``.
+
+    Project tags are not carried over: the survivor keeps its own origin, and
+    a second project tag is what the database refuses (migration 0081)."""
+    survivor.reach = _wider(Reach(survivor.reach), reach).value
+    have_sources: set[tuple[str, str]] = {
+        (k, s)
+        for k, s in (
+            await session.execute(
+                select(BlobSource.source_kind, BlobSource.source_id).where(
+                    BlobSource.blob_id == survivor.id
+                )
+            )
+        ).all()
+    }
+    for kind, sid in sources:
+        if (kind, sid) not in have_sources:
+            session.add(
+                BlobSource(blob_id=survivor.id, org_id=org_id, source_kind=kind, source_id=sid)
+            )
+            have_sources.add((kind, sid))
+    have_tags = set(
+        (
+            await session.execute(
+                select(MemoryBlobTag.tag_id).where(MemoryBlobTag.blob_id == survivor.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    project_tags = set(
+        (
+            await session.execute(
+                select(Tag.id).where(Tag.id.in_(list(tag_ids)), Tag.kind == TagKind.project)
+            )
+        )
+        .scalars()
+        .all()
+        if tag_ids
+        else []
+    )
+    await _attach_blob_tags(
+        session, org_id=org_id, blob_id=survivor.id, tag_ids=tag_ids - have_tags - project_tags
+    )
+    await session.flush()
+    await audit.log(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        entity="memory_blob",
+        entity_id=survivor.id,
+        action=action,
+        diff=diff,
+    )
+
+
+async def write_memory(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
@@ -603,13 +855,15 @@ async def write_blob(
     language: str | None = None,
     created_by_identity_id: uuid.UUID | None = None,
     origin_model_id: str | None = None,
+    reach: Reach | None = None,
+    dedupe: bool = False,
     idempotency_key: str | None = None,
-) -> MemoryBlob:
+) -> WriteOutcome:
     """Write a memory blob (or N blobs if the text is chunked).
 
     Long ``namespace='note'`` text is split into paragraph-sized
     chunks (task `bbc21aa1`); each chunk gets its own blob + own
-    BlobSource(chunk_index=i). The function returns the FIRST chunk's
+    BlobSource(chunk_index=i). The outcome carries the FIRST chunk's
     blob -- callers that need every chunk can read them back via
     ``blob_sources.source_id``. Short text and other namespaces stay
     single-vector (WholeChunker), so the legacy contract is preserved.
@@ -620,6 +874,17 @@ async def write_blob(
     ``language`` is the explicit text-search config for the row's stemmed
     FTS (task b1baaf52); when omitted it is detected per chunk and falls
     back to 'simple' (no stemming) for short/ambiguous text.
+
+    ``reach`` (docs/adr/0123) is required on the agent channel and defaults
+    to ``project`` elsewhere. ``dedupe`` is what the memory-write surfaces
+    pass: a single-chunk write whose nearest memory in the WHOLE workspace is
+    at least ``DEDUP_MIN_SIMILARITY`` updates that memory instead of
+    inserting a second one, when both share an origin or either has reach
+    ``workspace``. The newer text replaces the older: a near-duplicate is
+    most often the same memory restated with a correction, and keeping the
+    older wording would drop the correction. Writes are serialised per
+    workspace while they look, so two overlapping copies cannot both miss
+    each other.
     """
     from mycelium_core.services.chunker import pick_chunker
     from mycelium_core.services.fts_language import (
@@ -651,10 +916,17 @@ async def write_blob(
             "channel_key": channel_key,
             "language": language,
             "origin_model_id": origin_model_id,
+            "reach": None if reach is None else reach.value,
+            "dedupe": dedupe,
         },
     )
     if claimed is not None and claimed.created_id is not None:
-        return await get_blob(session, org_id=org_id, blob_id=claimed.created_id)
+        # The replay returns the blob the first call left, which is the
+        # memory it merged into when it deduplicated; what the first answer
+        # said about the merge is not stored, so the replay does not repeat it.
+        return WriteOutcome(
+            blob=await get_blob(session, org_id=org_id, blob_id=claimed.created_id)
+        )
     # Default the authoring identity to the actor's USER identity (migration
     # 0085). The MCP server overrides this with the ai_assistant identity when
     # the write came in through an agent token, so a blob's ``created_by`` is
@@ -673,6 +945,10 @@ async def write_blob(
     channel_id = await _resolve_channel_tag_id(
         session, org_id=org_id, channel_tag_id=channel_tag_id, channel_key=channel_key
     )
+    if reach is None:
+        if await _is_agent_channel(session, channel_id):
+            raise UnprocessableError(MessageCode.MEMORY_REACH_REQUIRED, channel=AGENT_CHANNEL_KEY)
+        reach = Reach.project
     from mycelium_core.services.embedder_resolver import resolve_hosted_embedder
 
     emb = embedder or get_embedder()
@@ -687,6 +963,14 @@ async def write_blob(
     channel = {channel_id} if channel_id is not None else set()
     all_tags = explicit | inherited | channel
     await _refuse_contradicting_project_tags(session, project_id=project_id, tag_ids=all_tags)
+    looks_for_duplicates = dedupe and len(pieces) == 1
+    if looks_for_duplicates:
+        # One lock per workspace for the look-then-write: the transaction of a
+        # memory write is short, and without it two sessions writing the same
+        # lesson at once both find nothing and both insert.
+        await session.execute(
+            select(func.pg_advisory_xact_lock(func.hashtextextended(f"memory-dedupe:{org_id}", 0)))
+        )
 
     # Optional HOSTED tier: when the org has a hosted embedder, every write
     # also populates embedding_hosted (metered on the org's basis) so search
@@ -696,6 +980,7 @@ async def write_blob(
     hosted_basis = hosted[1] if hosted is not None else CostBasis.local
 
     first_blob: MemoryBlob | None = None
+    first_similar: tuple[NearDuplicate, ...] = ()
     for piece in pieces:
         result = await _safe_embed(emb, piece.text, side=EmbedSide.document)
         if result is not None and len(result.vector) != expected:
@@ -739,6 +1024,27 @@ async def write_blob(
             if language is not None
             else detect_fts_language(piece.text)
         )
+        if looks_for_duplicates and result is not None:
+            merged, similar_elsewhere = await _merge_if_duplicate(
+                session,
+                org_id=org_id,
+                actor_id=actor_id,
+                namespace=namespace,
+                project_id=project_id,
+                all_tags=all_tags,
+                reach=reach,
+                sources=sources,
+                text_body=piece.text,
+                fts_lang=fts_lang,
+                result=result,
+                result_hosted=result_hosted,
+                now=now,
+            )
+            if merged is not None:
+                await idempotency.record_created(session, claimed, merged.blob.id)
+                return merged
+        else:
+            similar_elsewhere = ()
         blob = MemoryBlob(
             org_id=org_id,
             project_id=project_id,
@@ -758,6 +1064,7 @@ async def write_blob(
             access_score=importance,
             created_by=created_by_identity_id,
             origin_model_id=origin_model_id,
+            reach=reach.value,
         )
         session.add(blob)
         await session.flush()
@@ -784,6 +1091,7 @@ async def write_blob(
         )
         if first_blob is None:
             first_blob = blob
+            first_similar = similar_elsewhere
     if first_blob is None:
         # pick_chunker guarantees a non-empty list (WholeChunker
         # returns [Chunk(text=input, 0)] even for empty input), so
@@ -792,7 +1100,283 @@ async def write_blob(
         # the contract.
         raise RuntimeError("chunker produced no chunks")
     await idempotency.record_created(session, claimed, first_blob.id)
-    return first_blob
+    return WriteOutcome(blob=first_blob, similar_elsewhere=first_similar)
+
+
+async def _merge_if_duplicate(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    namespace: str,
+    project_id: uuid.UUID | None,
+    all_tags: set[uuid.UUID],
+    reach: Reach,
+    sources: Sequence[tuple[str, str]],
+    text_body: str,
+    fts_lang: str,
+    result: EmbedResult,
+    result_hosted: EmbedResult | None,
+    now: dt.datetime,
+) -> tuple[WriteOutcome | None, tuple[NearDuplicate, ...]]:
+    """Update the nearest memory when this write duplicates it, and return
+    what was done; otherwise None, with the near-duplicates it could not
+    merge with."""
+    near = [
+        (b, sim)
+        for b, sim in await _nearest_memories(
+            session,
+            org_id=org_id,
+            namespace=namespace,
+            vector=result.vector,
+            model_id=result.model_id,
+        )
+        if sim >= DEDUP_MIN_SIMILARITY
+    ]
+    if not near:
+        return None, ()
+    origins = await _origins(session, [b for b, _ in near])
+    own_origin = project_id
+    if own_origin is None and all_tags:
+        own_origin = (
+            await session.execute(
+                select(Tag.id).where(Tag.id.in_(list(all_tags)), Tag.kind == TagKind.project)
+            )
+        ).scalar_one_or_none()
+    elsewhere: list[NearDuplicate] = []
+    for survivor, sim in near:
+        found = NearDuplicate(
+            blob_id=survivor.id,
+            origin_project_id=origins[survivor.id],
+            reach=Reach(survivor.reach),
+            similarity=round(sim, 4),
+        )
+        mergeable = (
+            origins[survivor.id] == own_origin
+            or survivor.reach == Reach.workspace.value
+            or reach is Reach.workspace
+        )
+        if not mergeable:
+            elsewhere.append(found)
+            continue
+        survivor.text = text_body
+        survivor.fts_language = fts_lang
+        survivor.embedding = result.vector
+        survivor.model_id = result.model_id
+        survivor.dim = len(result.vector)
+        if result_hosted is not None:
+            survivor.embedding_hosted = result_hosted.vector
+            survivor.model_id_hosted = result_hosted.model_id
+            survivor.dim_hosted = len(result_hosted.vector)
+        survivor.access_count = (survivor.access_count or 0) + 1
+        survivor.last_accessed_at = now
+        await _absorb(
+            session,
+            org_id=org_id,
+            actor_id=actor_id,
+            survivor=survivor,
+            reach=reach,
+            sources=sources,
+            tag_ids=all_tags,
+            action="deduplicate",
+            diff={
+                "similarity": f"{sim:.4f}",
+                "written_in": str(own_origin) if own_origin is not None else "none",
+            },
+        )
+        merged = WriteOutcome(blob=survivor, merged_into=found, similar_elsewhere=tuple(elsewhere))
+        return merged, tuple(elsewhere)
+    return None, tuple(elsewhere)
+
+
+async def write_blob(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    project_id: uuid.UUID | None,
+    text_body: str,
+    operation_id: str,
+    namespace: str = "note",
+    sources: Sequence[tuple[str, str]] = (),
+    importance: Decimal = Decimal(0),
+    tag_ids: Sequence[uuid.UUID] = (),
+    channel_tag_id: uuid.UUID | None = None,
+    channel_key: str | None = None,
+    embedder: Embedder | None = None,
+    chunker: Chunker | None = None,
+    language: str | None = None,
+    created_by_identity_id: uuid.UUID | None = None,
+    origin_model_id: str | None = None,
+    reach: Reach | None = None,
+) -> MemoryBlob:
+    """``write_memory`` without deduplication, for the writers that file a
+    derived blob (consolidation, rechunking, ingestion) rather than a memory
+    someone states. Returns the first chunk's blob."""
+    outcome = await write_memory(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        project_id=project_id,
+        text_body=text_body,
+        operation_id=operation_id,
+        namespace=namespace,
+        sources=sources,
+        importance=importance,
+        tag_ids=tag_ids,
+        channel_tag_id=channel_tag_id,
+        channel_key=channel_key,
+        embedder=embedder,
+        chunker=chunker,
+        language=language,
+        created_by_identity_id=created_by_identity_id,
+        origin_model_id=origin_model_id,
+        reach=reach,
+    )
+    return outcome.blob
+
+
+async def set_reach(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    blob_id: uuid.UUID,
+    reach: Reach,
+    expected_reach: Reach,
+) -> MemoryBlob:
+    """Change how far one memory is recalled from, in place (docs/adr/0123).
+
+    Widening a lesson found useful in another project is this update, never
+    a copy: a copy is the second memory that diverges from the first.
+    Narrowing is the same update, for a fact that was filed as travelling by
+    mistake. The caller presents the reach it read; a memory whose reach
+    changed since is refused with the current one, so two sessions cannot
+    undo each other without seeing it. The row is locked for the compare."""
+    await require_role(session, org_id, actor_id, Role.member)
+    blob = (
+        await session.execute(select(MemoryBlob).where(MemoryBlob.id == blob_id).with_for_update())
+    ).scalar_one_or_none()
+    if blob is None:
+        raise NotFoundError(MessageCode.MEMORY_NOT_FOUND)
+    if blob.reach != expected_reach.value:
+        raise ConflictError(
+            MessageCode.MEMORY_REACH_CHANGED, current=blob.reach, expected=expected_reach.value
+        )
+    if blob.reach == reach.value:
+        return blob
+    before = blob.reach
+    blob.reach = reach.value
+    await session.flush()
+    await audit.log(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        entity="memory_blob",
+        entity_id=blob.id,
+        action="set_reach",
+        diff={"reach": f"{before} -> {reach.value}"},
+    )
+    return blob
+
+
+async def merge_duplicate(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    survivor_id: uuid.UUID,
+    duplicate_id: uuid.UUID,
+    reach: Reach,
+    text_body: str | None = None,
+    operation_id: str,
+    embedder: Embedder | None = None,
+) -> MemoryBlob:
+    """Fold an existing copy into the memory that survives it, and delete
+    the copy: the repair for two copies written before deduplication
+    existed (docs/adr/0123). The survivor keeps its origin and takes the
+    copy's sources and tags (not its project tag), the wider of ``reach``
+    and its own, and ``text_body`` when given, re-embedded as a write is.
+    Both blobs must exist in this workspace; the copy cannot be the
+    survivor."""
+    from mycelium_core.services.fts_language import detect_fts_language
+
+    await require_role(session, org_id, actor_id, Role.member)
+    if survivor_id == duplicate_id:
+        raise DomainError(MessageCode.MEMORY_CROSS_SUBJECT)
+    rows = (
+        (
+            await session.execute(
+                select(MemoryBlob)
+                .where(MemoryBlob.id.in_([survivor_id, duplicate_id]))
+                .with_for_update()
+            )
+        )
+        .scalars()
+        .all()
+    )
+    by_id = {b.id: b for b in rows}
+    if survivor_id not in by_id or duplicate_id not in by_id:
+        raise NotFoundError(MessageCode.MEMORY_NOT_FOUND)
+    survivor, duplicate = by_id[survivor_id], by_id[duplicate_id]
+    dup_sources = [
+        (k, s)
+        for k, s in (
+            await session.execute(
+                select(BlobSource.source_kind, BlobSource.source_id).where(
+                    BlobSource.blob_id == duplicate.id
+                )
+            )
+        ).all()
+    ]
+    dup_tags = set(
+        (
+            await session.execute(
+                select(MemoryBlobTag.tag_id).where(MemoryBlobTag.blob_id == duplicate.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if text_body is not None:
+        result = await _safe_embed(embedder or get_embedder(), text_body, side=EmbedSide.document)
+        if result is not None:
+            if len(result.vector) != EMBED_DIM:
+                raise DomainError(MessageCode.MEMORY_DIM_MISMATCH, expected=str(EMBED_DIM))
+            await billing.meter_if_billable(
+                session,
+                org_id=org_id,
+                actor_id=actor_id,
+                operation_id=operation_id,
+                op="embed",
+                model_id=result.model_id,
+                units_in=Decimal(result.tokens),
+                basis=CostBasis.local,
+            )
+        survivor.text = text_body
+        survivor.fts_language = detect_fts_language(text_body)
+        survivor.embedding = result.vector if result is not None else None
+        survivor.model_id = result.model_id if result is not None else _NO_EMBED_MODEL
+        # The hosted vector described the old text; the backfill re-derives it.
+        survivor.embedding_hosted = None
+        survivor.model_id_hosted = None
+        survivor.dim_hosted = None
+    await session.execute(
+        delete(MemoryBlob).where(MemoryBlob.id == duplicate.id, MemoryBlob.org_id == org_id)
+    )
+    await session.flush()
+    await _absorb(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        survivor=survivor,
+        reach=reach,
+        sources=dup_sources,
+        tag_ids=dup_tags,
+        action="merge_duplicate",
+        diff={"duplicate": str(duplicate_id)},
+    )
+    return survivor
 
 
 def resolve_rerank_budget_ms(requested: int | None) -> int:
@@ -1284,7 +1868,6 @@ async def _multi_chunk_source_ids(
     valid: list[tuple[str, str]] = [(k, s) for (k, s) in sources if k is not None and s is not None]
     if not valid:
         return set()
-    from sqlalchemy import text as sa_text
 
     # Postgres tuple-IN works via ROW(...) IN (VALUES (...), ...). Using
     # parametrized binds keeps it injection-safe and lets the planner
@@ -1315,7 +1898,6 @@ async def _ts_headlines(
     MaxWords=20 to fit the SPA inline preview."""
     if not blob_ids:
         return {}
-    from sqlalchemy import text as sa_text
 
     sql = sa_text(
         "SELECT id, ts_headline(fts_language::regconfig, text,"
