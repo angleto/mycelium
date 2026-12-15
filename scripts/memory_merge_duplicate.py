@@ -7,7 +7,7 @@ new text when one is given. ``memory.merge_duplicate`` does the work, in one
 transaction; this script only finds the workspace and the acting member.
 
 The ids are arguments, never constants of the repository. Run it in the
-backend pod after the migration to 0098, once per pair, and read what it
+backend pod after the migration to 0099, once per pair, and read what it
 prints before running the next:
 
     kubectl -n <namespace> exec -i deploy/<backend> -- \\
