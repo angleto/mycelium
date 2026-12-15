@@ -1061,8 +1061,8 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         ),
         MessageCode.TASK_ALREADY_CLAIMED: ("Task has already been claimed by a member"),
         # Each of these names what the caller should do next, because an
-        # agent acts on the prose when the code is new to it (AGT-04 is
-        # about preserving this text, not about inventing it).
+        # agent acts on the prose when the code is new to it (the surface
+        # preserves this text on the way to the agent; it does not invent it).
         MessageCode.LEASE_HELD_BY_OTHER: (
             "Task is held by {holder} until {expires_at}. Pick a different task, wait for "
             "the lease to expire, or ask its owner to take it back"

@@ -11,8 +11,8 @@ What that left, measurably: ``require_agent_scope`` begins
 ``{}`` for a capability, so on that branch EVERY per-route scope check
 passes. A scoped assistant that minted one had converted its restricted
 identity into a credential on which the restriction does not run. The
-grant was decided once, at mint, and frozen -- the ambient authority
-SEC-09 forbids.
+grant was decided once, at mint, and frozen -- ambient authority, which
+re-evaluating authorization on every request exists to rule out.
 
 The fix records the minting credential on the grant and applies ITS scope
 at redemption, so the two properties below hold together: what the minter
