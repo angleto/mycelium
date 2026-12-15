@@ -122,15 +122,38 @@ async def _rows(org: uuid.UUID, user: uuid.UUID) -> dict[str, Notification]:
         return {n.title: n for n in rows}
 
 
+def _backend(pid: int) -> tuple[str, object]:
+    """``state`` and ``backend_xmin`` of one backend, read by the owner."""
+    engine = sa.create_engine(get_settings().database_url_sync)
+    try:
+        with engine.connect() as c:
+            row = c.execute(
+                sa.text("SELECT state, backend_xmin FROM pg_stat_activity WHERE pid = :p"),
+                {"p": pid},
+            ).one()
+            return row[0], row[1]
+    finally:
+        engine.dispose()
+
+
 async def test_a_send_runs_while_a_migration_could_take_every_lock() -> None:
     org, user = await _workspace_with_pending(["one"])
-    snd = _Sender(during=lambda: asyncio.to_thread(_try_exclusive_locks))
     async with tenant_session(str(org), str(user)) as s:
+        pid = (await s.execute(sa.text("SELECT pg_backend_pid()"))).scalar_one()
+
+        async def _during() -> tuple[str, tuple[str, object]]:
+            locks = await asyncio.to_thread(_try_exclusive_locks)
+            return locks, await asyncio.to_thread(_backend, pid)
+
+        snd = _Sender(during=_during)
         # The sweep's own read of tasks before it dispatches, as the
         # reminder loop does in the same transaction.
         await s.execute(sa.text("SELECT count(*) FROM tasks"))
         r = await nf.dispatch_pending(s, org_id=org, actor_id=user, sender=snd)
-    assert snd.seen == ["free"]
+    # No lock a migration would wait on, and no transaction at all: an idle
+    # transaction would hold a pool connection and the vacuum horizon
+    # through the send (round 2).
+    assert snd.seen == [("free", ("idle", None))]
     assert (r.sent, r.failed) == (1, 0)
 
 

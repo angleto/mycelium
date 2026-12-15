@@ -33,7 +33,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import event, text
+from sqlalchemy import Connection, event, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import (
     AsyncConnection,
@@ -42,6 +42,7 @@ from sqlalchemy.ext.asyncio import (
     async_sessionmaker,
     create_async_engine,
 )
+from sqlalchemy.orm import Session
 from sqlalchemy.util import await_only
 
 from mycelium_core.config import get_settings
@@ -812,18 +813,32 @@ async def _capture_gucs(session: AsyncSession) -> tuple[str, ...]:
     return tuple(v or "" for v in row)
 
 
-async def _rearm_gucs(session: AsyncSession, captured: tuple[str, ...]) -> None:
-    await session.execute(
-        text(
-            "SELECT set_config('app.current_org', :org, true),"
-            "       set_config('app.current_user', :usr, true),"
-            "       set_config('app.current_project', :prj, true),"
-            "       set_config('app.current_actor_kind', :ak, true),"
-            "       set_config('app.current_actor_subject', :asubj, true),"
-            "       set_config('app.current_role', :role, true),"
-            "       set_config('app.current_worker', :wrk, true),"
-            "       set_config('app.task_write_needs_worker', :nw, true)"
-        ),
+_REARM_GUCS = text(
+    "SELECT set_config('app.current_org', :org, true),"
+    "       set_config('app.current_user', :usr, true),"
+    "       set_config('app.current_project', :prj, true),"
+    "       set_config('app.current_actor_kind', :ak, true),"
+    "       set_config('app.current_actor_subject', :asubj, true),"
+    "       set_config('app.current_role', :role, true),"
+    "       set_config('app.current_worker', :wrk, true),"
+    "       set_config('app.task_write_needs_worker', :nw, true)"
+)
+
+#: ``session.info`` key of the tenant settings to re-arm when the session's
+#: next transaction begins (:func:`_rearm_at_begin`).
+_GUCS_AT_NEXT_BEGIN = "tenant_gucs_at_next_begin"
+
+
+def _rearm_at_begin(session: Session, transaction: object, connection: Connection) -> None:
+    """``after_begin`` hook: the first statement of the transaction that
+    follows a checkpoint or a rollback sets the tenant settings back, before
+    the statement that began it runs, so RLS never sees a statement without
+    its tenant context. Once: the settings are popped."""
+    captured = session.info.pop(_GUCS_AT_NEXT_BEGIN, None)
+    if captured is None:
+        return
+    connection.execute(
+        _REARM_GUCS,
         {
             "org": captured[0],
             "usr": captured[1],
@@ -837,8 +852,23 @@ async def _rearm_gucs(session: AsyncSession, captured: tuple[str, ...]) -> None:
     )
 
 
+def _rearm_at_next_begin(session: AsyncSession, captured: tuple[str, ...]) -> None:
+    """Re-arm ``captured`` when the next transaction begins, not now.
+
+    Re-arming now would open that transaction at once: the session would sit
+    ``idle in transaction`` until its next statement, holding a pool
+    connection and the vacuum horizon (``backend_xmin``) through whatever the
+    caller waits on in between, which is the network call the checkpoint is
+    there to make outside a transaction (task ed06b8ef, round 2; measured on
+    the eager re-arm: no relation lock, but ``backend_xmin`` set)."""
+    session.info[_GUCS_AT_NEXT_BEGIN] = captured
+    sync = session.sync_session
+    if not event.contains(sync, "after_begin", _rearm_at_begin):
+        event.listen(sync, "after_begin", _rearm_at_begin)
+
+
 async def tenant_checkpoint(session: AsyncSession) -> None:
-    """Commit the current tenant transaction and re-arm the GUCs in a fresh one.
+    """Commit the current tenant transaction; the next one gets the GUCs back.
 
     The durability primitive of the two-phase transmit (ADR-0046): phase 1
     calls this to make the fiscal identifiers (numero, ProgressivoInvio,
@@ -850,6 +880,9 @@ async def tenant_checkpoint(session: AsyncSession) -> None:
     (including ``app.current_role``, pinned to ``member`` by the public-API
     issuer-key path) and restores it as the FIRST statement of the next
     transaction -- RLS never sees a statement without its tenant context.
+    No transaction is open between the commit and the caller's next
+    statement, so a caller may wait on the network there (the SdI dispatch,
+    a notification send) holding nothing in the database.
 
     The task/note search-dirty flush hooks run before the commit, exactly as
     at the end of ``tenant_session``, so an FTS blob never lags the source
@@ -868,12 +901,12 @@ async def tenant_checkpoint(session: AsyncSession) -> None:
     await flush_comment_search_dirty(session)
     await flush_body_reference_dirty(session)
     await session.commit()
-    await _rearm_gucs(session, captured)
+    _rearm_at_next_begin(session, captured)
 
 
 async def tenant_rollback(session: AsyncSession) -> None:
-    """Roll back the current tenant transaction and re-arm the GUCs in a
-    fresh one, so the caller can keep using the session (mirror of
+    """Roll back the current tenant transaction; the next one gets the GUCs
+    back, so the caller can keep using the session (mirror of
     ``tenant_checkpoint`` for the abort path, e.g. the SdI-notification
     redelivery dedupe that rolls back a duplicate ingest).
 
@@ -884,7 +917,7 @@ async def tenant_rollback(session: AsyncSession) -> None:
     captured = session.info.get("tenant_gucs")
     await session.rollback()
     if captured is not None:
-        await _rearm_gucs(session, captured)
+        _rearm_at_next_begin(session, captured)
 
 
 async def deadline(session: AsyncSession, after: datetime.timedelta) -> datetime.datetime:
