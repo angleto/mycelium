@@ -203,7 +203,9 @@ async def test_nobody_may_rewrite_or_delete_a_decision_record() -> None:
         async with tenant_session(str(org), str(owner_id)) as s:
             row = await s.get(Annotation, uuid.UUID(decision))
             assert row is not None
-            await anno_svc.record_decision(s, row)
+            await anno_svc.record_decision(
+                s, anno_svc.CitedDecision(row, row.version), org_id=org, actor_id=owner_id
+            )
 
         assert await _flag(c, owner, tid, decision) is False
         status, text = await _edit(c, owner, decision, "accept: something else")

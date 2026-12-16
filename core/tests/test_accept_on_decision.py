@@ -14,6 +14,7 @@ MCP is ``mcp_token`` with the token id as subject.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
@@ -24,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from tests_helpers import open_agent_worker
 
 from mycelium_core.db import admin_session, tenant_session
-from mycelium_core.errors import DomainError, ForbiddenError
+from mycelium_core.errors import ConflictError, DomainError, ForbiddenError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.activity_log import ActivityLog
 from mycelium_core.models.ai_assistant import AiAssistant
@@ -227,6 +228,110 @@ async def test_the_comment_a_suggestion_was_accepted_on_becomes_a_record() -> No
             body="a remark, reworded",
             expected_version=other.version,
         )
+
+
+# How long a test holds a transaction open so another one runs inside it.
+# The other side starts on an event, not on a timer; this only has to exceed
+# the time it takes to reach its row lock (a few milliseconds measured).
+_HELD = 1.0
+
+
+async def _record(w: _World, comment_id: uuid.UUID) -> tuple[str, bool]:
+    async with w.person() as s:
+        row = await anno.get_annotation(s, org_id=w.org, annotation_id=comment_id)
+        return row.body, anno.is_decision_record(row)
+
+
+async def test_an_edit_read_before_the_decision_was_recorded_does_not_apply() -> None:
+    """The person's edit reads the comment while the agent's acceptance on it
+    is still uncommitted: the edit sees no mark, passes the guard and waits
+    on the row. When the acceptance commits, the edit must not apply, or the
+    record would say the opposite of what was carried out.
+
+    Observed failing at 492361c2 (verification comment e66501fc on task
+    8a7df3a9): the edit applied, and the marked record read
+    ``actually do NOT accept``. ``record_decision`` set the mark without
+    moving ``version``, so the edit's version still matched."""
+    w = await _world()
+    task_id, sug = await _task_with_suggestion(w)
+    dec = await _comment(w, task_id, f"accept {sug.id}")
+    recorded = asyncio.Event()
+
+    async def carry_out() -> None:
+        async with w.through_agent() as s:
+            await anno.accept_suggestion_on_decision(
+                s,
+                org_id=w.org,
+                actor_id=w.user,
+                annotation_id=sug.id,
+                expected_version=sug.version,
+                decision_comment_id=dec.id,
+                executed_by_identity_id=w.agent,
+                granted_scopes=["comments:write", "tasks:write"],
+            )
+            recorded.set()
+            await asyncio.sleep(_HELD)
+
+    async def edit() -> None:
+        await recorded.wait()
+        async with w.person() as s:
+            await anno.edit(
+                s,
+                org_id=w.org,
+                actor_id=w.user,
+                annotation_id=dec.id,
+                body="actually do NOT accept",
+                expected_version=dec.version,
+            )
+
+    carried, edited = await asyncio.gather(carry_out(), edit(), return_exceptions=True)
+    assert carried is None, carried
+    assert isinstance(edited, ConflictError), edited
+    assert await _record(w, dec.id) == (f"accept {sug.id}", True)
+    assert await _description(w, task_id) == "ship on monday"
+
+
+async def test_a_decision_whose_comment_changed_after_its_check_is_not_carried_out() -> None:
+    """The reverse order: the person's edit is uncommitted when the agent
+    checks the decision, so the check reads the text before the edit; the
+    edit then commits before the decision is recorded. The acceptance must
+    fail and change nothing, or the decision would be carried out on a text
+    the record no longer holds.
+
+    Observed failing at 492361c2, before ``record_decision`` marked through
+    the version the decision was checked on: the acceptance went through and
+    the record held the edited text."""
+    w = await _world()
+    task_id, sug = await _task_with_suggestion(w)
+    dec = await _comment(w, task_id, f"accept {sug.id}")
+    edited = asyncio.Event()
+    changed = f"accept {sug.id}\nbut only after the review"
+
+    async def edit() -> None:
+        async with w.person() as s:
+            await anno.edit(
+                s,
+                org_id=w.org,
+                actor_id=w.user,
+                annotation_id=dec.id,
+                body=changed,
+                expected_version=dec.version,
+            )
+            edited.set()
+            await asyncio.sleep(_HELD)
+
+    async def carry_out() -> None:
+        await edited.wait()
+        await _execute(w, sug, dec.id)
+
+    done_edit, carried = await asyncio.gather(edit(), carry_out(), return_exceptions=True)
+    assert done_edit is None, done_edit
+    assert isinstance(carried, ConflictError), carried
+    assert await _record(w, dec.id) == (changed, False)
+    assert await _description(w, task_id) == "ship on friday"
+    async with w.person() as s:
+        row = await anno.get_annotation(s, org_id=w.org, annotation_id=sug.id)
+    assert row.status == "open"
 
 
 async def test_an_agents_own_comment_is_not_a_decision() -> None:

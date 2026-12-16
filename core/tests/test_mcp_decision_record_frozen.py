@@ -51,7 +51,9 @@ async def test_a_decision_record_is_frozen_over_mcp() -> None:
     async with tenant_session(org, str(r.user_id)) as s:
         row = await s.get(Annotation, uuid.UUID(decision["id"]))
         assert row is not None
-        await anno.record_decision(s, row)
+        await anno.record_decision(
+            s, anno.CitedDecision(row, row.version), org_id=r.org_id, actor_id=r.user_id
+        )
 
     flags = {
         c["id"]: c["can_change"]

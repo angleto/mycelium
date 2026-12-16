@@ -398,6 +398,15 @@ decision (`garden_review.approve_node_on_decision`,
 and for the `can_change` every surface reports. The database keeps the first
 value once set.
 
+The mark is written through the version funnel, on the version of the comment
+the decision was checked on, and moves that version. An edit that read the
+comment before the mark is refused as stale instead of rewriting the record,
+and a decision whose comment was edited after its check fails and rolls back
+the act it carried out (both orders measured at 492361c2, where the edit
+applied or the act went through on a text the record no longer held). Two
+decisions carried out at once on one comment conflict, and the second is
+retried.
+
 **Rejected.** Reading the fact back from the citing side, as the first version
 of the guard did from a suggestion's `decision_comment_id`: a garden decision is
 cited only on its audit row and bus event, so a comment a node was approved on
