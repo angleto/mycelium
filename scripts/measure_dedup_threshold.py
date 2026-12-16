@@ -15,8 +15,9 @@ merge or must keep apart:
   one sentence (replaced, added or removed). The same memory, rewritten by a
   writer who knew one thing more: must merge.
 - ``revision``: one paragraph in two consecutive revisions (sentence-level
-  match ratio at least 0.5) differing by two sentences or more. A text that
-  changed what it says: must stay two.
+  match ratio at least 0.5) differing by two sentences or more. Reported,
+  not decided: the newer revision of one text is the same memory restated,
+  and a cosine cannot tell it from an edit (measured: the two overlap).
 - ``containment``: a paragraph against the whole section that contains it,
   at the named revision. Must stay two.
 - ``neighbour``: two consecutive paragraphs of one section, at the named
@@ -226,7 +227,7 @@ async def docs_history(rev: str, per_class: int, model_revision: str) -> int:
         )
     for klass in ("revision", "containment", "neighbour", "edit"):
         ranked = sorted(by_class.get(klass, []), key=lambda r: -r[0])
-        shown = ranked[:10] if klass != "edit" else sorted(by_class.get(klass, []))[:10]
+        shown = ranked[:10] if klass != "edit" else ranked[::-1][:10]
         label = "highest" if klass != "edit" else "lowest"
         print(f"\n{label} {klass} pairs:")
         for sim, p in shown:

@@ -607,20 +607,28 @@ async def _refuse_lost_task_sources(
 AGENT_CHANNEL_KEY = "agent"
 
 #: Cosine similarity (bge-m3, normalised vectors) at or above which a write
-#: is the same memory as an existing one. Measured on 2026-12-15 on 122
-#: memories read from production (24 on the agent channel, 97 note blobs,
-#: every project, 7 381 pairs): the five pairs at or above 0.99 were the same
-#: text, edited by a sentence at most, among them the twin decision of
-#: symbolum and collatz (0.9923) this exists for. Below them: a paragraph
-#: rewritten in other words (0.9741), then a paragraph against the section
-#: that contains it (0.9549) and two revisions of one section that changed
-#: different things (0.9491, 0.9434): none of those is one memory, and a merge
-#: replaces the older text. 0.98 sits between the lowest twin and the
-#: rewording, on the side that keeps a doubtful pair as two rows, because a
-#: wrong merge loses a text while a missed one leaves a copy the write still
-#: reports. Not covered: the agent channel gave one twin pair, so the margin
-#: above it is read mostly from note blobs, and a model other than bge-m3
-#: has its own band (the hosted tier is not compared).
+#: is the same memory as an existing one (docs/adr/0123).
+#:
+#: Measured by ``scripts/measure_dedup_threshold.py docs-history --rev
+#: 85c1274c`` (bge-m3 checkpoint 5617a9f6, 2026-12-16): paragraph pairs from
+#: this repository's decision records, read-only and public, so anyone can
+#: rerun it. Pairs that must stay two never reached 0.97: a paragraph against
+#: the section containing it (300 pairs, max 0.9631, ADR-0083 section 2) and
+#: two neighbouring paragraphs of one section (300 pairs, max 0.8418). A
+#: paragraph edited by one sentence (114 pairs, must merge) is at or above
+#: 0.98 in 67 cases, 0.97 in 76, 0.95 in 89 (median 0.9853). 0.98 keeps a
+#: margin of 0.017 above the highest pair of distinct memories; 0.97 would
+#: merge 9 more edits of 114 with a margin of 0.007. Kept at 0.98 because a
+#: wrong merge replaces a text, while a missed one leaves a second row.
+#:
+#: Not covered: the sample is decision-record prose, not memories. A larger
+#: revision of one paragraph (118 pairs, 44 at or above 0.98) overlaps the
+#: edits, so whether a rewrite merges is not something any threshold decides.
+#: The population the threshold acts on is measured by the script's ``db``
+#: mode, read-only in the backend pod; it has not been run in production.
+#: The figures this comment cited before (122 memories, 7 381 pairs) are
+#: withdrawn: their selection and pairs were never recorded, and 24 + 97 is
+#: 121.
 DEDUP_MIN_SIMILARITY = 0.98
 
 #: How many nearest neighbours a write compares itself with. The first is

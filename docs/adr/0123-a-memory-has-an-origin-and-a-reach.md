@@ -58,10 +58,15 @@ diverge, and nothing joined them: the two found that day differed by a sentence.
    presents the reach it read; a changed one is refused with the current value
    (`memory.reach_changed`). Narrowing is the same operation. Member-level, not
    reserved to a person: it is an act on the memory, not a decision about work.
+   A blob that indexes a task, a note part or a comment is not a memory and is
+   refused (`memory.index_blob`): it follows its source, and widening it would
+   serve a task's text to every project as if it were a lesson.
 7. **Deduplication at write time looks across the whole workspace.** A
    single-chunk write through `memory_write` (REST and MCP) compares itself with
    its nearest memories anywhere in the workspace (same namespace and embedding
-   model, index blobs of tasks and note parts excluded). At cosine 0.98 or
+   model, free memories only: `memory.is_free_memory` leaves out the blobs that
+   index a task, a note part or a comment, one predicate read by this search,
+   by the merge of item 8 and by the change of reach). At cosine 0.98 or
    above it is the same memory, and it updates the existing one instead of
    inserting when both share an origin or either reaches the workspace: the
    newer text replaces the older, the reach becomes the wider of the two, the
@@ -74,17 +79,39 @@ diverge, and nothing joined them: the two found that day differed by a sentence.
 8. **The copies written before this record are joined once**, by
    `scripts/memory_merge_duplicate.py` (`memory.merge_duplicate`), a data step of
    the deploy run per pair with a dry run first. The ids are arguments of that
-   step, never constants of the repository.
+   step, never constants of the repository. The pair is checked before
+   anything is read or written, by the dry run as by the merge
+   (`memory.lock_merge_pair`): one id named twice is refused
+   (`memory.merge_same`), and so is a survivor or a copy that indexes a task, a
+   note part or a comment (`memory.index_blob`), since deleting it would
+   unindex its source and the survivor would take the source and be erased
+   with it.
 
 ## Consequences
 
-- The threshold 0.98 is measured, and its reasons live beside the constant
-  (`DEDUP_MIN_SIMILARITY`): 122 memories read from production on 2026-12-15,
-  7 381 pairs; every pair at or above 0.99 was one text edited by a sentence at
-  most; below, a rewording (0.9741), a paragraph against the section containing
-  it (0.9549) and two revisions changing different things (0.9491, 0.9434).
-  A wrong merge loses a text and a missed one leaves a reported copy, so the
-  threshold sits on the side that keeps a doubtful pair as two rows.
+- The threshold 0.98 is measured, and the measurement is rerun by one
+  command: `scripts/measure_dedup_threshold.py docs-history --rev 85c1274c`
+  (read-only; bge-m3 at checkpoint 5617a9f6; run on 2026-12-16). It pairs
+  paragraphs of this repository's decision records across every revision git
+  holds, a public sample, in four classes, at most 300 pairs each and none
+  longer than 4 000 characters:
+
+  | class | must | pairs | median | max | at or above 0.97 | at or above 0.98 |
+  |---|---|---|---|---|---|---|
+  | paragraph edited by one sentence | merge | 114 | 0.9853 | 0.9996 | 76 | 67 |
+  | paragraph revised by two sentences or more | (not decided) | 118 | 0.9736 | 0.9946 | 63 | 44 |
+  | paragraph against its section | stay two | 300 | 0.7645 | 0.9631 | 0 | 0 |
+  | two neighbouring paragraphs | stay two | 300 | 0.6122 | 0.8418 | 0 | 0 |
+
+  The highest pair of distinct memories is a paragraph of ADR-0083 against
+  its section 2 (0.9631), then ADR-0119 section 7 (0.9605). 0.98 keeps a
+  margin of 0.017 above it and merges 67 of the 114 edits; 0.97 would merge 9
+  more with a margin of 0.007. A wrong merge replaces a text and a missed one
+  leaves a second row, so the threshold keeps the wider margin.
+  The figures this record cited before (122 production memories, 7 381
+  pairs, five pairs above 0.99) are withdrawn: the selection, the query and
+  the pairs were never recorded, and the count did not add up (24 + 97 is
+  121), so nobody could rerun them.
 - Cost of the predicate, measured on the 20 000-blob workspace of ADR-0114
   (`core/tests/verify_ba568e20_perf`, the same seed on a throwaway database,
   on 2026-12-15), exact lexical branch, median of three runs each, ADR-0114's
@@ -134,6 +161,17 @@ diverge, and nothing joined them: the two found that day differed by a sentence.
   that follows a person across their workspaces would be its own decision.
 - Deduplication compares the local embedding tier only and only single-chunk
   writes; a long text split into chunks is written as before.
-- The threshold is read mostly from note blobs: the agent channel offered one
-  twin pair. Its escapes, a merge that should not have happened or a copy that
-  should have merged, are what tells whether 0.98 holds.
+- The threshold is read from decision-record prose, not from memories. The
+  population it acts on is measured by the same script's `db` mode: every
+  free memory with a stored embedding, paired within one workspace and
+  namespace, in a READ ONLY transaction, printing ids and similarities and
+  never a text. It has not been run in production: it runs in the backend pod
+  and nothing that reads production is available to the sessions that write
+  this code. Until it is, the threshold rests on the public sample alone. Its
+  escapes, a merge that should not have happened or a copy that should have
+  merged, are what tells whether 0.98 holds.
+- A paragraph revised by two sentences or more overlaps an edit (44 of 118 at
+  or above 0.98): whether a rewrite of one memory merges is not something a
+  similarity threshold decides. A merge keeps the newer text, which is the
+  right outcome for a revision; the case the threshold must refuse, two
+  distinct memories, sits below 0.97 in the sample.
