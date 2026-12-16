@@ -39,6 +39,7 @@ from mycelium_core.config import get_settings
 from mycelium_core.errors import DomainError, ForbiddenError, NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.activity_log import ActivityLog
+from mycelium_core.models.ai_assistant import AiAssistant
 from mycelium_core.models.annotation import (
     ANNOTATION_DOC_KINDS,
     Annotation,
@@ -258,20 +259,55 @@ class ChangeRights:
     reader which comments it may change (``AnnotationOut.can_change``), so a
     surface never offers an act the server refuses.
 
-    The author may change their comment; an admin (the role the request acts
-    as, sudo-clamped) may change any; no model may change an instruction, the
-    yardstick its work is checked against (``_guard_instruction``)."""
+    - The author may change their comment, and so may the person who owns
+      the assistant that wrote it (``ai_assistants.user_id``): the assistant
+      writes for that person, and a draft it prepares is theirs to correct
+      (task 8a7df3a9; before, the person had to elevate to admin to fix
+      their own agent's draft). Only a person's own call carries that right:
+      a model acting with the same person's credential is still only its own
+      identity, so one agent cannot rewrite another's comments.
+    - An admin (the role the request acts as, sudo-clamped) may change any.
+    - No model may change an instruction, the yardstick its work is checked
+      against (``_guard_instruction``).
+    - Nobody may change a decision record: a comment a suggestion was
+      accepted on (``Annotation.decision_comment_id``). Rewriting it would
+      make the record say something other than what was decided; every edit
+      of a comment keeps a revision, but the record is what a reader reads.
+      What this does not cover: purge, the erasure reserved to a person,
+      which removes the record rather than rewriting it."""
 
     identity_id: uuid.UUID | None
     role: Role
     is_model: bool
+    owned_identity_ids: frozenset[uuid.UUID] = frozenset()
 
-    def allows(self, ann: Annotation, *, is_instruction: bool) -> bool:
+    def allows(
+        self, ann: Annotation, *, is_instruction: bool, is_decision_record: bool = False
+    ) -> bool:
+        if is_decision_record:
+            return False
         if is_instruction and self.is_model:
             return False
-        if ann.author_identity_id is not None and ann.author_identity_id == self.identity_id:
+        author = ann.author_identity_id
+        if author is not None and (author == self.identity_id or author in self.owned_identity_ids):
             return True
         return role_at_least(self.role, Role.admin)
+
+
+async def _owned_assistant_identities(
+    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID
+) -> frozenset[uuid.UUID]:
+    """The identities, in this org, of the assistants ``actor_id`` owns."""
+    rows = await session.execute(
+        select(Identity.id)
+        .join(AiAssistant, AiAssistant.id == Identity.ai_assistant_id)
+        .where(
+            Identity.org_id == org_id,
+            Identity.kind == IdentityKind.ai_assistant,
+            AiAssistant.user_id == actor_id,
+        )
+    )
+    return frozenset(rows.scalars().all())
 
 
 async def change_rights(
@@ -285,11 +321,31 @@ async def change_rights(
     explicit identity (an agent's ai_assistant one) or None for the actor's
     user identity."""
     ident = actor_identity_id or await _user_identity_id(session, org_id=org_id, actor_id=actor_id)
+    is_model = (await caller_svc.current(session)).is_model
     return ChangeRights(
         identity_id=ident,
         role=await acting_role(session, org_id, actor_id),
-        is_model=(await caller_svc.current(session)).is_model,
+        is_model=is_model,
+        owned_identity_ids=(
+            frozenset()
+            if is_model
+            else await _owned_assistant_identities(session, org_id=org_id, actor_id=actor_id)
+        ),
     )
+
+
+async def decision_records_among(session: AsyncSession, rows: list[Annotation]) -> set[uuid.UUID]:
+    """The ids among ``rows`` that a suggestion was accepted on
+    (``decision_comment_id``), read in one query."""
+    ids = [a.id for a in rows if a.kind == "comment"]
+    if not ids:
+        return set()
+    found = await session.execute(
+        select(Annotation.decision_comment_id)
+        .where(Annotation.decision_comment_id.in_(ids))
+        .distinct()
+    )
+    return {i for i in found.scalars().all() if i is not None}
 
 
 async def instructions_among(session: AsyncSession, rows: list[Annotation]) -> set[uuid.UUID]:
@@ -324,14 +380,19 @@ async def _require_author_or_admin(
     actor_id: uuid.UUID,
     actor_identity_id: uuid.UUID | None,
     ann: Annotation,
+    rewrites: bool = True,
 ) -> None:
-    """Edit/delete is the author's right; an admin can override
-    (``ChangeRights``). Each refusal keeps its own code: an instruction a
-    model may not change, then the role."""
+    """Edit/delete is the author's right, or their owner's; an admin can
+    override (``ChangeRights``). Each refusal keeps its own code: an
+    instruction a model may not change, a decision record nobody may
+    change, then the role. ``rewrites`` is False for :func:`restore`, which
+    gives a deleted comment back rather than changing what it says."""
     # Before the author check, not after it: the actor's identity is whatever
     # the caller passed, and a route that forgot to pass the assistant's would
     # make an agent token look like the person who wrote the instruction.
     await _guard_instruction(session, ann=ann, action="change")
+    if rewrites and ann.id in await decision_records_among(session, [ann]):
+        raise ForbiddenError(MessageCode.ANNOTATION_DECISION_RECORD)
     rights = await change_rights(
         session, org_id=org_id, actor_id=actor_id, actor_identity_id=actor_identity_id
     )
@@ -1185,7 +1246,12 @@ async def restore(
     await require_role(session, org_id, actor_id, Role.member)
     ann = await _get(session, org_id=org_id, annotation_id=annotation_id, include_deleted=True)
     await _require_author_or_admin(
-        session, org_id=org_id, actor_id=actor_id, actor_identity_id=actor_identity_id, ann=ann
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        actor_identity_id=actor_identity_id,
+        ann=ann,
+        rewrites=False,
     )
     new_version = await optimistic_update(
         session,

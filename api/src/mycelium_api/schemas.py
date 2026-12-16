@@ -1137,8 +1137,9 @@ class AnnotationOut(BaseModel):
     # 0084; mirrors ``NotePartOut.ui_collapsed``). Default false = expanded.
     ui_collapsed: bool = False
     # Whether the caller may edit or delete it, by the rule the edit and the
-    # deletion enforce (``annotations.ChangeRights``): the author, an admin,
-    # never a model on an instruction. A surface offers Edit and Delete only
+    # deletion enforce (``annotations.ChangeRights``): the author or the
+    # person who owns the authoring assistant, an admin, never a model on an
+    # instruction, nobody on a decision record. A surface offers Edit and Delete only
     # where this is true, so it never offers an act the server refuses.
     can_change: bool
 

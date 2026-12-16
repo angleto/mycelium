@@ -749,8 +749,8 @@ export function AnnotationsPanel({
               {t('annotations.reply', { defaultValue: 'Reply' })}
             </button>
           )}
-          {/* Only where the server would accept it (``can_change``): the
-              author, an admin, never a model on an instruction. */}
+          {/* Only where the server would accept it (``can_change``, the
+              rule lives in annotations.ChangeRights). */}
           {a.can_change && (
             <>
               <button

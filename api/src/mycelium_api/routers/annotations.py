@@ -176,6 +176,7 @@ async def annotations_out(
         actor_identity_id=await _author_identity_id(session, org_id=org_id, claims=claims),
     )
     instructions = await svc.instructions_among(session, rows)
+    decision_records = await svc.decision_records_among(session, rows)
     idmap = await _author_idents(
         session,
         org_id,
@@ -188,7 +189,11 @@ async def annotations_out(
             idmap.get(a.author_identity_id) if a.author_identity_id else None,
             assignee=idmap.get(a.assigned_to_identity_id) if a.assigned_to_identity_id else None,
             ui_collapsed=ui.get(a.id, False) if ui else False,
-            can_change=rights.allows(a, is_instruction=a.id in instructions),
+            can_change=rights.allows(
+                a,
+                is_instruction=a.id in instructions,
+                is_decision_record=a.id in decision_records,
+            ),
         )
         for a in rows
     ]
