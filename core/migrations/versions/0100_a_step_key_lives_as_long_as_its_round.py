@@ -34,17 +34,28 @@ keys of a client's creates, kept for ever, scoped to an endpoint.
     index now leaves step keys out, so one row never answers to two claims.
 
 ``trg_tasks_step_keys_end``
-    When a task's ``check_round`` advances, the keys of the rounds before it
-    are deleted in the same transaction. A key of a closed round is refused
-    by the claim rather than applied again, so deleting it loses nothing a
-    caller may still use. The end is a round and not a time because a lease
-    is renewed without a ceiling: a step can be repeated an hour or a week
-    after it ran.
+    When a task's ``check_round`` advances from r to r + 1, the keys of the
+    rounds before r are deleted in the same transaction; the keys of r stay
+    until the next advance. The call that closes a round (a verifier's
+    verdict out of the checking station, a reopen) takes its claim in round
+    r and closes it in the same transaction, and it is the last call of
+    every verification run, the one a resumed verifier repeats. Measured on
+    this branch (api/tests/test_rest_step_keys.py, the verifier's repeated
+    send-back): deleting every key below r + 1 deleted that claim in the
+    transaction that took it, the answer was kept nowhere and the repeat
+    was refused as a key of a closed round. Rejected: keeping only the
+    closing call's own claim, since the run's earlier calls of the round (a
+    comment before the verdict) are repeated by the same resume and would
+    be refused mid-run. A key of the round just closed is answered and
+    never applied (``claim_step``); older keys are deleted, so the claim
+    refuses them rather than apply them again. The end is a round and not a
+    time because a lease is renewed without a ceiling: a step can be
+    repeated an hour or a week after it ran.
 
 What this does not cover: a claim that read the round just before a
 concurrent advance committed may insert a key of the round that has just
-closed; that row is refused like every key of a closed round and is
-deleted by the next advance or with the task. Taking ``FOR SHARE`` on the
+closed; that row is answered like every key of the round just closed and
+is deleted by the advance after, or with the task. Taking ``FOR SHARE`` on the
 task to exclude the case would make two keyed writers of the same task that
 both update it deadlock on each other.
 
@@ -87,7 +98,7 @@ CREATE FUNCTION tasks_step_keys_end() RETURNS trigger
 LANGUAGE plpgsql SET search_path = public, pg_temp AS $fn$
 BEGIN
     DELETE FROM api_idempotency
-     WHERE task_id = NEW.id AND check_round < NEW.check_round;
+     WHERE task_id = NEW.id AND check_round < OLD.check_round;
     RETURN NULL;
 END
 $fn$

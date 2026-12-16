@@ -333,38 +333,51 @@ async def test_a_repeated_hand_in_is_answered_not_moved_again(_embedder: None) -
 # ----- the round: a key ends when its round closes -------------------------
 
 
-async def test_a_key_ends_with_its_round_and_cannot_be_applied_again(_embedder: None) -> None:
-    """Idempotency.sym, ``ISTEP_KEEPS`` for ``ICLOSE`` and
-    ``CLOSED_ROUND_KEYED_REFUSED``. Seen failing on 2026-12-16 with the
-    round check of ``claim_step`` disabled (the key of the closed round was
-    applied again)."""
+async def test_a_key_ends_with_the_round_after_its_own_and_cannot_be_applied_again(
+    _embedder: None,
+) -> None:
+    """A key outlives the round it names by one round, answered and never
+    applied, and then ends: Idempotency.sym, ``ISTEP_KEEPS`` for ``ICLOSE``,
+    ``CLOSED_ROUND_KEYED_REFUSED`` and ``OLD_ROUND_KEYED_REFUSED``. Seen
+    failing on 2026-12-16 with the round check of ``claim_step`` disabled
+    (the key of the closed round was applied again), and, for the round it
+    survives, against the trigger that deleted it with the round it names
+    (``idempotency.round_closed`` instead of the first answer)."""
     e = await _executor()
     key = e.key("s3", 0)
-    await _comment(e, key)
-    await server.set_task_state(
-        token="",
-        org_id="",
-        task_id=str(e.task_id),
-        expected_version=await e.version(),
-        state_id=str(e.o.states["checking"]),
-    )
+    first = await _comment(e, key)
+
+    async def through_the_station() -> int:
+        await server.set_task_state(
+            token="",
+            org_id="",
+            task_id=str(e.task_id),
+            expected_version=await e.version(),
+            state_id=str(e.o.states["checking"]),
+        )
+        # Sent back from the station: a new round, in the transaction of the
+        # move.
+        await e.o.move(PERSON, e.task_id, "working")
+        async with e.o.session(PERSON) as s:  # type: ignore[attr-defined]
+            q = select(Task.check_round).where(Task.id == e.task_id)
+            rnd = int((await s.execute(q)).scalar_one())
+        await server.task_lease_acquire(
+            token="", org_id="", task_id=str(e.task_id), worker_id=str(e.worker)
+        )
+        return rnd
+
+    assert await through_the_station() == 1
     assert await e.keys() == [(key, 0)]
-    # Sent back from the station: a new round, and the old keys go with the
-    # round that closed, in the transaction of the move.
-    await e.o.move(PERSON, e.task_id, "working")
-    async with e.o.session(PERSON) as s:  # type: ignore[attr-defined]
-        rnd = (await s.execute(select(Task.check_round).where(Task.id == e.task_id))).scalar_one()
-    assert rnd == 1
+    assert await _comment(e, key) == first
+    assert await _comments(e) == 1
+    assert await through_the_station() == 2
     assert await e.keys() == []
-    await server.task_lease_acquire(
-        token="", org_id="", task_id=str(e.task_id), worker_id=str(e.worker)
-    )
     with pytest.raises(UnprocessableError) as exc:
         await _comment(e, key)
     assert exc.value.code == MessageCode.IDEMPOTENCY_ROUND_CLOSED
-    assert exc.value.params == {"key_round": "0", "task_round": "1"}
+    assert exc.value.params == {"key_round": "0", "task_round": "2"}
     assert await _comments(e) == 1
-    await _comment(e, e.key("s3", 0, round_=1))
+    await _comment(e, e.key("s3", 0, round_=2))
     assert await _comments(e) == 2
 
 

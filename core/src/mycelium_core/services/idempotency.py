@@ -188,11 +188,18 @@ async def store(
     snapshot: dict[str, Any],
     invoice_id: uuid.UUID | None = None,
 ) -> None:
-    await session.execute(
+    """Keep the answer with its claim. A claim that is no longer there is a
+    defect of the transaction that took it (task 3aa8edfe: a step key's
+    claim deleted by the round its own call closed answered nothing on the
+    repeat); it fails the write rather than commit an effect with no answer."""
+    kept = await session.execute(
         update(ApiIdempotency)
         .where(ApiIdempotency.id == row_id)
         .values(response_snapshot=snapshot, invoice_id=invoice_id)
+        .returning(ApiIdempotency.id)
     )
+    if kept.scalar_one_or_none() is None:
+        raise RuntimeError(f"the idempotency claim {row_id} was gone when its answer was kept")
 
 
 #: Longest key a caller may send: the column's width. A longer one is a
@@ -348,11 +355,13 @@ async def claim_step(
        served the answer of a write it no longer owns, and a first
        application likewise: an executor writes a step of a task only while
        it holds the task.
-    2. The round: a key of a round other than the task's current round of
-       verification (``Task.check_round``) is
-       refused (``idempotency.round_closed``). The keys of a closed round
-       are deleted when it closes (migration 0100), so applying the call
-       again would be the double effect this exists to prevent.
+    2. The round: a key is applied only in the task's current round of
+       verification (``Task.check_round``). A key of the round just closed
+       is answered if it was applied, since the call that closes a round
+       writes its claim in that round, in the closing transaction, and a
+       resumed run repeats it; it is never applied. Any other key is refused
+       (``idempotency.round_closed``): applying it again would be the double
+       effect this exists to prevent.
     3. The claim, unique on the caller and the key: a repeat with the same
        request answers the first answer; another request under the same key
        is 422.
@@ -399,43 +408,50 @@ async def claim_step(
     current = (
         await session.execute(select(Task.check_round).where(Task.id == task_id))
     ).scalar_one()
-    if current != key.check_round:
+    digest = request_digest({"operation": operation, "request": request})
+    if key.check_round == current:
+        ins = (
+            pg_insert(ApiIdempotency)
+            .values(
+                org_id=org_id,
+                actor_id=actor_id,
+                endpoint=operation[:64],
+                idempotency_key=canonical,
+                request_hash=digest,
+                task_id=task_id,
+                check_round=key.check_round,
+            )
+            .on_conflict_do_nothing(
+                index_elements=["org_id", "actor_id", "idempotency_key"],
+                index_where=ApiIdempotency.task_id.isnot(None),
+            )
+            .returning(ApiIdempotency.id)
+        )
+        new_id = (await session.execute(ins)).scalar_one_or_none()
+        if new_id is not None:
+            return StepClaim(row_id=new_id, replayed=False)
+    existing = None
+    if key.check_round in (current, current - 1):
+        # The round just closed keeps its keys until the next one closes
+        # (migration 0100): its last call is the one that closed it, and a
+        # resumed run repeats it. Answered, never applied: no claim is
+        # inserted for a round other than the current one.
+        existing = (
+            await session.execute(
+                select(ApiIdempotency).where(
+                    ApiIdempotency.org_id == org_id,
+                    ApiIdempotency.actor_id == actor_id,
+                    ApiIdempotency.idempotency_key == canonical,
+                    ApiIdempotency.task_id.isnot(None),
+                )
+            )
+        ).scalar_one_or_none()
+    if existing is None:
         raise UnprocessableError(
             MessageCode.IDEMPOTENCY_ROUND_CLOSED,
             key_round=str(key.check_round),
             task_round=str(current),
         )
-    digest = request_digest({"operation": operation, "request": request})
-    ins = (
-        pg_insert(ApiIdempotency)
-        .values(
-            org_id=org_id,
-            actor_id=actor_id,
-            endpoint=operation[:64],
-            idempotency_key=canonical,
-            request_hash=digest,
-            task_id=task_id,
-            check_round=key.check_round,
-        )
-        .on_conflict_do_nothing(
-            index_elements=["org_id", "actor_id", "idempotency_key"],
-            index_where=ApiIdempotency.task_id.isnot(None),
-        )
-        .returning(ApiIdempotency.id)
-    )
-    new_id = (await session.execute(ins)).scalar_one_or_none()
-    if new_id is not None:
-        return StepClaim(row_id=new_id, replayed=False)
-    existing = (
-        await session.execute(
-            select(ApiIdempotency).where(
-                ApiIdempotency.org_id == org_id,
-                ApiIdempotency.actor_id == actor_id,
-                ApiIdempotency.idempotency_key == canonical,
-                ApiIdempotency.task_id.isnot(None),
-            )
-        )
-    ).scalar_one()
     if existing.request_hash != digest:
         raise UnprocessableError(MessageCode.IDEMPOTENCY_BODY_MISMATCH)
     if existing.response_snapshot is None:
@@ -483,6 +499,16 @@ async def record_step(
     await store(session, row_id=claimed.row_id, snapshot=snapshot)
 
 
+def json_body_digest(value: Any) -> str:
+    """The digest a JSON body is compared by, under a step key: of the value
+    in the canonical form ``request_digest`` gives an MCP call's arguments,
+    so a resend that orders the keys or spaces the text otherwise is the same
+    request on REST as it is on MCP. Measured on 2026-12-16
+    (test_rest_step_keys, the body resent reordered and reindented): a
+    digest of the bytes refused it as another request."""
+    return "json:" + request_digest(value).hex()
+
+
 def step_answer(claimed: StepClaim, *, body: str | None = None) -> Any:
     """The answer a repeat receives: the first application's, when the
     repeat's body (``body``, its digest, None where the claim's request held
@@ -504,6 +530,7 @@ __all__ = [
     "claim",
     "claim_create",
     "claim_step",
+    "json_body_digest",
     "record_created",
     "record_step",
     "request_digest",

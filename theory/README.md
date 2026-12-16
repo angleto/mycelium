@@ -806,18 +806,26 @@ a worker that lost the task is neither answered a repeat nor let apply a
 first call (`LOST_KEYED_REFUSED`, from `LOST_WRITE_REFUSED`), and neither
 is one presenting the fence of an ended possession
 (`STALE_FENCE_KEYED_REFUSED`, from `STALE_FENCE_WRITE_REFUSED`). A key of
-a round that has closed is refused (`CLOSED_ROUND_KEYED_REFUSED`); its
-claim was deleted with the round, so applying it again would be the second
-effect `AT_MOST_ONCE` excludes. The lease's steps (`LSTEP`) are steps here
+a round that has closed is never applied again
+(`CLOSED_ROUND_KEYED_REFUSED`), which would be the second effect
+`AT_MOST_ONCE` excludes. The call that closes its own round (a verdict out
+of the checking station, a reopen: the last call of every verification
+run) is one step with its claim (`IKCLOSE`), and the closing round's claims
+stay until the next round closes, so that call repeated is answered
+(`CLOSING_CALL_ANSWERED`); a key two rounds old is answered no more
+(`OLD_ROUND_KEYED_REFUSED`). The lease's steps (`LSTEP`) are steps here
 (`IPOSSESS`), interleaved with the writes in any order.
 
 Invariant (`IINV`): at most one effect per key; a key with its effect is
-claimed or names a closed round; a claim names the current round.
+claimed or names a closed round; a claim names the current round or the
+round just closed.
 
 **Assumption: each step is atomic.** A keyed write is one transaction: the
 claim (`INSERT ... ON CONFLICT DO NOTHING` on the unique index), the write
 and the answer kept with the claim commit or roll back together, and a
-second transaction with the key waits on the index until the first ends.
+second transaction with the key is refused while the first is in flight (a
+transaction-scoped try-lock on the key) and reads what the first left once
+it ended.
 The code discharges it on MCP by opening the tool's session in the wrapper
 that claims (`step_key_arg`), and on REST by claiming in the session's
 opening (`deps._tenant_scope`) and keeping the answer before the
@@ -828,8 +836,9 @@ answer that fails to be kept on REST, which takes the effect with it.
 | operation | code (2.6) | the invariant | test |
 |---|---|---|---|
 | the first call under a key, admitted by possession and the round, claimed with its effect (`IAPPLY`) | `services/idempotency.py`, `claim_step`, `record_step`; `mcp/step_key_arg.py`; `api/step_keys.py`, `deps._tenant_scope` | kept (`ISTEP_KEEPS`) | `test_step_keys.py::test_concurrent_repeats_apply_once`, `test_rest_step_keys.py::test_a_repeated_write_applies_once_and_answers_the_first_answer`, `test_rest_step_keys.py::test_the_kept_answer_and_the_effect_commit_together` |
-| a repeat, answered the kept answer, nothing applied (`IREPLAY`) | the same | kept (`ISTEP_KEEPS`) | `test_rest_step_keys.py::test_a_repeated_write_applies_once_and_answers_the_first_answer`, `test_rest_step_keys.py::test_a_repeated_update_is_answered_not_refused_by_its_version` |
-| the round closes, its claims deleted (`ICLOSE`) | migration 0100, `tasks_check_round`, `trg_tasks_step_keys_end` | kept (`ISTEP_KEEPS`) | `test_step_keys.py::test_a_key_ends_with_its_round_and_cannot_be_applied_again` |
+| a repeat, of the current round or the one just closed, answered the kept answer, nothing applied (`IREPLAY`) | the same | kept (`ISTEP_KEEPS`) | `test_rest_step_keys.py::test_a_repeated_write_applies_once_and_answers_the_first_answer`, `test_rest_step_keys.py::test_a_repeated_update_is_answered_not_refused_by_its_version` |
+| the round closes, the claims of the rounds before it deleted (`ICLOSE`) | migration 0100, `tasks_check_round`, `trg_tasks_step_keys_end` | kept (`ISTEP_KEEPS`) | `test_step_keys.py::test_a_key_ends_with_the_round_after_its_own_and_cannot_be_applied_again` |
+| the first call under a key that closes its own round, claimed, applied and closing in one transaction (`IKCLOSE`) | the same, with `claim_step` and `record_step` | kept (`ISTEP_KEEPS`) | `test_rest_step_keys.py::test_a_verifier_repeating_the_call_that_closes_its_round_is_answered` |
 | a step of the lease (`IPOSSESS`) | Lease.sym's steps; no lease operation touches a claim | kept (`ISTEP_KEEPS`) | `test_step_keys.py::test_a_resumed_executor_is_answered_without_a_second_effect` |
 | any sequence of them from a new task | | at most one effect per key (`AT_MOST_ONCE`) | `test_step_keys.py::test_concurrent_repeats_apply_once` |
 
@@ -837,14 +846,17 @@ answer that fails to be kept on REST, which takes the effect with it.
 |---|---|---|
 | `LOST_KEYED_REFUSED` | `claim_step`, calling `task_write_refuse_lost` before the claim | `test_step_keys.py::test_a_repeat_by_a_worker_that_lost_the_task_is_refused`, `test_rest_step_keys.py::test_a_repeat_by_a_worker_that_lost_the_task_is_refused_not_answered` |
 | `STALE_FENCE_KEYED_REFUSED` | the same, reading `X-Mycelium-Lease-Fence` | `test_rest_step_keys.py::test_a_keyed_write_with_the_fence_of_an_ended_possession_is_refused` |
-| `CLOSED_ROUND_KEYED_REFUSED` | `claim_step`, the round check | `test_step_keys.py::test_a_key_ends_with_its_round_and_cannot_be_applied_again` |
+| `CLOSED_ROUND_KEYED_REFUSED` | `claim_step`, the round check: no claim inserted for a round other than the current one | `test_step_keys.py::test_a_key_ends_with_the_round_after_its_own_and_cannot_be_applied_again` |
+| `OLD_ROUND_KEYED_REFUSED` | `trg_tasks_step_keys_end`, deleting the keys of the rounds before the closing one | `test_step_keys.py::test_a_key_ends_with_the_round_after_its_own_and_cannot_be_applied_again` |
+| `CLOSING_CALL_ANSWERED` | the same trigger, keeping the closing round's keys; `store` refusing to keep an answer for a claim that is gone | `test_rest_step_keys.py::test_a_verifier_repeating_the_call_that_closes_its_round_is_answered` |
 
 What the model leaves out: the refusals that change nothing (another
 request under the key, 422; a first call still in flight, 409; a malformed
 key), writes without a key, the answer kept with a claim, when a request
 is compared (on REST a body is compared by a digest taken as the write
-reads it, so a streamed upload's repeat is refused or answered after its
-body is read, `idempotency.step_answer`, and before anything is applied),
+reads it, a JSON body in the canonical form MCP's arguments are compared in,
+so a streamed upload's repeat is refused or answered after its body is
+read, `idempotency.step_answer`, and before anything is applied),
 and which surface a call came through (the operation is digested with the
 request, so the same key on two surfaces is another request, a refusal).
 
@@ -852,4 +864,9 @@ Changes to the model that stop a proof, measured on 2026-12-16: a first
 call admitted without the round check (`kr x = IRND a` out of `IAPPLY`)
 stops `ISTEP_KEEPS`, `AT_MOST_ONCE` and `CLOSED_ROUND_KEYED_REFUSED`; a
 repeat admitted without possession (`WRITES` out of `IREPLAY`) stops
-`LOST_KEYED_REFUSED` and `STALE_FENCE_KEYED_REFUSED`.
+`LOST_KEYED_REFUSED` and `STALE_FENCE_KEYED_REFUSED`; a keyed close that
+loses its own claim (`~ICL b x` in `IKCLOSE`, the trigger as it was first
+written) stops `CLOSING_CALL_ANSWERED`, and with it the proof of
+`ISTEP_KEEPS` as written (which uses the claim; the invariant itself would
+still hold, the key's round having closed), and the theorems that rest on
+it, `AT_MOST_ONCE` among them.

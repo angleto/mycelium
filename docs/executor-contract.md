@@ -60,9 +60,12 @@ media type, and keeps a digest of the body read as the write reads it, in
 the transaction of the write: a retried upload answers the first attachment
 and stores nothing, and the same key with other bytes is another request
 (`idempotency.body_mismatch`). A repeat is read to its end before it is
-answered, since only its bytes tell it apart. A multipart body is compared
-by its parts (name, file name, type, content), not by its bytes, so a new
-boundary on the retry is the same request. The answer a repeat receives is
+answered, since only its bytes tell it apart. A JSON body is compared by
+its value, in the canonical form MCP's arguments are compared in, so a
+resend with its keys in another order or its text spaced otherwise is the
+same request. A multipart body is compared by its parts (name, file name,
+type, content), not by its bytes, so a new boundary on the retry is the
+same request. The answer a repeat receives is
 the first one's status, body and headers, less `Content-Length` and
 `Set-Cookie`.
 
@@ -86,9 +89,12 @@ In this order, in the transaction of the write:
    P1): a worker that lost the task is refused, `task.lease.fence_stale`,
    for a first call and for a repeat alike. A repeat is never answered from
    the store to a worker that no longer holds the task.
-2. The round. A key naming a round other than the task's current one is
-   refused, `idempotency.round_closed` (422), with both rounds in the
-   parameters.
+2. The round. A key is applied only in the task's current round. A key of
+   the round that has just closed is answered if it was applied, never
+   applied: the call that closes a round (a verdict out of the checking
+   station, a reopen) is keyed in the round it closes, and a resumed run
+   repeats it. Any other key is refused, `idempotency.round_closed` (422),
+   with both rounds in the parameters.
 3. The claim. The first call is applied and its answer kept with the key,
    in the same transaction: the effect and the key commit or vanish
    together, and a refused write keeps no key. A repeat with the same
@@ -103,9 +109,11 @@ first call ends.
 
 ### How long a key lives
 
-Until the task's round of verification closes: when `check_round` advances,
-the keys of the earlier rounds are deleted in the same transaction, and a
-deleted key cannot be used again (point 2). A key also goes with its task.
+Until the round after its own closes: when `check_round` advances from r
+to r + 1, the keys of the rounds before r are deleted in the same
+transaction, and the keys of r stay, answered and never applied (point 2),
+until the next advance. A deleted key cannot be used again. A key also goes
+with its task.
 No time bound: a lease is renewed without a ceiling, so a step can be
 repeated long after it ran.
 

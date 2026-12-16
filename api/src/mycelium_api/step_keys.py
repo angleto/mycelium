@@ -50,7 +50,11 @@ answered only if the digests match (``idempotency.step_answer``); nothing of
 it is stored. The multipart routes are digested by their parts (name, file
 name, type, content), because a client draws a new boundary for every send:
 measured with httpx, a byte digest refused the second send of the same file
-(``test_a_repeated_buffered_upload_applies_once``).
+(``test_a_repeated_buffered_upload_applies_once``). A JSON body, on a route
+FastAPI reads one for, is digested by its value in core's canonical form
+(``idempotency.json_body_digest``), the form MCP's arguments are compared in,
+so a resend with its keys reordered or its text reindented is the same
+request.
 
 What it does not cover:
 
@@ -75,6 +79,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
+from fastapi import params
 from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -205,10 +210,16 @@ def _request_head(request: Request) -> dict[str, Any]:
     }
 
 
-async def _body_digest(request: Request, body: _BodyDigest) -> str:
-    """The digest a repeat's body must equal: of the bytes, or of a
-    multipart form's parts (module docstring), read from the form FastAPI
-    parsed for the endpoint, or parsed here if the endpoint read none."""
+async def _body_digest(request: Request, body: _BodyDigest, *, json_body: bool) -> str:
+    """The digest a repeat's body must equal: of a JSON body's value, on a
+    route FastAPI reads a JSON body for (it holds the whole body already, and
+    core gives the one canonical form); of a multipart form's parts (module
+    docstring), read from the form FastAPI parsed for the endpoint, or
+    parsed here if the endpoint read none; of the bytes otherwise."""
+    if json_body:
+        await body.hexdigest()
+        raw = await request.body()
+        return idempotency.json_body_digest(json.loads(raw) if raw else None)
     if _media_type(request) != "multipart/form-data":
         return "bytes:" + await body.hexdigest()
     sha = hashlib.sha256()
@@ -270,11 +281,13 @@ def step_keyed(
     path: str,
     takes_step_key: bool,
     takes_client_key: bool,
+    json_body: bool,
 ) -> Handler:
     """``handler`` applying a step key once. ``path``: the route's template,
     which with the method names the operation; ``takes_step_key``: the route
     opens a workspace session, where the claim is taken; ``takes_client_key``:
-    the route declares the header itself, for a client's create key."""
+    the route declares the header itself, for a client's create key;
+    ``json_body``: FastAPI reads the route's body as JSON."""
 
     async def wrapped(request: Request) -> Response:
         raw = request.headers.get(STEP_KEY_HEADER) or None
@@ -296,7 +309,7 @@ def step_keyed(
             try:
                 response = await handler(request)
             except StepReplayed as replay:
-                digest = await _body_digest(request, body)
+                digest = await _body_digest(request, body, json_body=json_body)
                 return _answer(idempotency.step_answer(replay.claimed, body=digest))
             if pending.claimed is None or pending.session is None:
                 raise RuntimeError("a step key reached a write no session claimed")
@@ -304,7 +317,7 @@ def step_keyed(
                 pending.session,
                 pending.claimed,
                 _keep(response),
-                body=await _body_digest(request, body),
+                body=await _body_digest(request, body, json_body=json_body),
             )
             return response
         finally:
@@ -358,6 +371,8 @@ class StepKeyRoute(APIRoute):
             takes_client_key=any(
                 p.alias.lower() == STEP_KEY_HEADER.lower() for d in tree for p in d.header_params
             ),
+            json_body=self.body_field is not None
+            and not isinstance(self.body_field.field_info, params.Form),
         )
 
 

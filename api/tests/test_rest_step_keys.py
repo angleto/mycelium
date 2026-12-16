@@ -40,6 +40,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import inspect
+import json
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
@@ -59,8 +60,13 @@ from test_lease_lost_surfaces import (  # type: ignore[import-not-found]
     _worker,
 )
 from test_verification_record_surfaces import (  # type: ignore[import-not-found]
+    SHA,
     _Bridge,
     _cli_token,
+    _into_station,
+    _owner,
+    _station_workflow,
+    _task,
 )
 from tests_helpers import as_agent
 from typer.testing import CliRunner
@@ -475,6 +481,81 @@ async def _repeat_while_streaming(
         assert (again.status_code, again.json()) == (201, done.json())
         n = await _count(org, user, Attachment, Attachment.task_id == uuid.UUID(tid))
         assert n == 1
+
+
+async def test_a_verifier_repeating_the_call_that_closes_its_round_is_answered() -> None:
+    """The last calls of a verification run, a comment and the send-back
+    out of the checking station that closes the round, repeated by a
+    resumed verifier: each answers its first answer, and each applied once.
+    The send-back's claim is written in the round it closes. Idempotency.sym,
+    ``ISTEP_KEEPS`` for ``IKCLOSE`` and ``CLOSING_CALL_ANSWERED``. Seen
+    failing on 2026-12-16 against the trigger that deleted every key below
+    the new round: the repeated
+    send-back answered 422 ``idempotency.round_closed``, the claim taken in
+    the closing transaction deleted by that transaction."""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        owner = await _owner(c)
+        states = await _station_workflow(c, owner)
+        cli = await _cli_token(c, owner)
+        r = await c.post(
+            "/tasks/workers", headers=cli, json={"label": "checker", "model": "m", "provider": "q"}
+        )
+        assert r.status_code == 200, r.text
+        worker = r.json()["id"]
+        tid = await _task(c, owner)
+        await _into_station(c, owner, states, tid)
+        r = await c.post(f"/tasks/{tid}/leases", headers=cli, json={"worker_id": worker})
+        assert r.is_success, r.text
+        task = (await c.get(f"/tasks/{tid}", headers=owner)).json()
+        rnd = task["check_round"]
+        h = {**cli, WORKER_HEADER: worker}
+        note = {"body": "make test exits 2"}
+        back = {
+            "state_id": states["todo"]["id"],
+            "expected_version": task["version"],
+            "worker_id": worker,
+            "report": {"sha": SHA, "cause": "implementation"},
+        }
+        keys = [_key(tid, "verdict", 0, rnd), _key(tid, "verdict", 1, rnd)]
+        first = [
+            await c.post(f"/tasks/{tid}/comments", headers={**h, KEY: keys[0]}, json=note),
+            await c.post(f"/tasks/{tid}/state", headers={**h, KEY: keys[1]}, json=back),
+        ]
+        assert [r.status_code for r in first] == [200, 200], [r.text for r in first]
+        assert (await c.get(f"/tasks/{tid}", headers=owner)).json()["check_round"] == rnd + 1
+        again = [
+            await c.post(f"/tasks/{tid}/comments", headers={**h, KEY: keys[0]}, json=note),
+            await c.post(f"/tasks/{tid}/state", headers={**h, KEY: keys[1]}, json=back),
+        ]
+        assert [(r.status_code, r.json()) for r in again] == [
+            (r.status_code, r.json()) for r in first
+        ]
+        checks = (await c.get("/tasks/checks", headers=owner, params={"task_id": tid})).json()
+        assert len(checks) == 1
+        comments = (await c.get(f"/tasks/{tid}/comments", headers=owner)).json()
+        assert len(comments) == 1
+
+
+async def test_a_json_body_resent_with_its_keys_reordered_and_reindented_is_the_same_request() -> (
+    None
+):
+    """A JSON body is compared in one canonical form, the one MCP's
+    arguments are digested in, so a resend that serialises the same value
+    differently is the same request. Seen failing on 2026-12-16 against the
+    digest of the raw bytes: 422 ``idempotency.body_mismatch``."""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        _owner_h, ex, tid, _org, _user = await _executor(c)
+        version = (await c.get(f"/tasks/{tid}", headers=ex)).json()["version"]
+        h = {**ex, KEY: _key(tid, "rename"), "Content-Type": "application/json"}
+        compact = json.dumps({"title": "renamed", "expected_version": version})
+        loose = json.dumps({"expected_version": version, "title": "renamed"}, indent=4)
+        first = await c.patch(f"/tasks/{tid}", headers=h, content=compact)
+        assert first.status_code == 200, first.text
+        again = await c.patch(f"/tasks/{tid}", headers=h, content=loose)
+        assert (again.status_code, again.json()) == (200, first.json())
+        other = json.dumps({"expected_version": version, "title": "other"})
+        r = await c.patch(f"/tasks/{tid}", headers=h, content=other)
+        assert (r.status_code, r.json()["code"]) == (422, "idempotency.body_mismatch")
 
 
 def test_every_route_of_the_app_takes_step_keys_through_the_route_class() -> None:
