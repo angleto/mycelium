@@ -94,9 +94,12 @@ In this order, in the transaction of the write:
    together, and a refused write keeps no key. A repeat with the same
    request returns the first answer and applies nothing. The same key with
    another request, on the same tool or another, is refused,
-   `idempotency.body_mismatch` (422: stop, the executor has a defect). A
-   first call still in flight is `idempotency.in_progress` (409: retry
-   later).
+   `idempotency.body_mismatch` (422: stop, the executor has a defect).
+
+Before all three, a repeat sent while the first call is still in flight (an
+upload still streaming, say) is `idempotency.in_progress` (409: retry
+later), answered at once: the hub does not hold the repeat open until the
+first call ends.
 
 ### How long a key lives
 

@@ -47,7 +47,7 @@ from urllib.parse import urlsplit
 
 import httpx
 import pytest
-from _fake_attachment_store import FakeAttachmentStore  # type: ignore[import-not-found]
+from _fake_attachment_store import FakeAttachmentStore
 from fastapi.routing import APIRoute
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import func, select
@@ -73,7 +73,7 @@ from mycelium_cli.cmds import tasks as tasks_cmd
 from mycelium_cli.http import WORKER_HEADER, Client, CLIError
 from mycelium_core.attachment_store import set_attachment_store_override
 from mycelium_core.config import get_settings
-from mycelium_core.db import tenant_session
+from mycelium_core.db import get_engine, tenant_session
 from mycelium_core.models.annotation import Annotation
 from mycelium_core.models.api_idempotency import ApiIdempotency
 from mycelium_core.models.attachment import Attachment
@@ -401,6 +401,80 @@ async def test_a_step_key_with_a_capability_link_is_refused_before_anything_is_w
         assert await _count(org, user, Attachment, Attachment.task_id == uuid.UUID(tid)) == 0
         r = await c.post(target, headers=up["headers"], content=data)
         assert r.status_code == 201, r.text
+
+
+class _WatchedStore(FakeAttachmentStore):
+    """The fake store, telling when an upload has started streaming."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.started = asyncio.Event()
+
+    async def stream_put(
+        self, key: str, content_type: str, chunks: AsyncIterator[bytes], *, max_bytes: int
+    ) -> int:
+        async def watched() -> AsyncIterator[bytes]:
+            async for chunk in chunks:
+                self.started.set()
+                yield chunk
+
+        return int(await super().stream_put(key, content_type, watched(), max_bytes=max_bytes))
+
+
+async def test_a_repeat_while_the_first_upload_streams_is_refused_at_once() -> None:
+    """A retry sent while the first upload is still streaming is 409
+    ``idempotency.in_progress`` at once and gives its connection back,
+    instead of waiting on the first's uncommitted claim for as long as the
+    upload runs; once the first commits, the same retry is its answer. Seen
+    failing on 2026-12-16, the second request still waiting after the 5 s
+    bound: against the claim without the try-lock, and with the try-lock
+    taken after the possession check (the repeat waited on the lease row
+    the first transaction touched)."""
+    data = _bulk(b"\xff\xfb\x90\x00")
+    half = len(data) // 2
+    resume = asyncio.Event()
+
+    async def slow() -> AsyncIterator[bytes]:
+        yield data[:half]
+        await resume.wait()
+        yield data[half:]
+
+    store = _WatchedStore()
+    set_attachment_store_override(lambda: store)
+    pool = get_engine().pool
+    try:
+        await _repeat_while_streaming(store, pool, data, half, resume, slow)
+    finally:
+        set_attachment_store_override(None)
+
+
+async def _repeat_while_streaming(
+    store: _WatchedStore,
+    pool: Any,
+    data: bytes,
+    half: int,
+    resume: asyncio.Event,
+    slow: Any,
+) -> None:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        _owner, ex, tid, org, user = await _executor(c)
+        h = {**ex, KEY: _key(tid, "archive"), "Content-Type": "audio/mpeg"}
+        url = f"/attachments/stream?filename=rec.mp3&task_id={tid}"
+        first = asyncio.create_task(c.post(url, headers=h, content=slow()))
+        try:
+            await asyncio.wait_for(store.started.wait(), 10)
+            held = pool.checkedout()
+            second = await asyncio.wait_for(c.post(url, headers=h, content=data), 5)
+            assert (second.status_code, second.json()["code"]) == (409, "idempotency.in_progress")
+            assert pool.checkedout() == held
+        finally:
+            resume.set()
+            done = await first
+        assert done.status_code == 201, done.text
+        again = await c.post(url, headers=h, content=data)
+        assert (again.status_code, again.json()) == (201, done.json())
+        n = await _count(org, user, Attachment, Attachment.task_id == uuid.UUID(tid))
+        assert n == 1
 
 
 def test_every_route_of_the_app_takes_step_keys_through_the_route_class() -> None:

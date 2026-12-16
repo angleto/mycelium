@@ -58,11 +58,10 @@ What it does not cover:
   ``content-length`` (recomputed) and ``set-cookie`` (a credential is not
   kept in a row); background tasks of the first answer are not run again;
 - a capability token (``mycelium_cap_``) takes no step key: whoever holds
-  the URL is not the session, as for ``X-Mycelium-Worker``;
-- a repeat sent while the first application is still streaming waits on the
-  first's uncommitted claim (Postgres makes ``ON CONFLICT`` wait for the
-  transaction that inserted the conflicting row), so it holds a connection
-  for as long as the first upload runs. Not measured here.
+  the URL is not the session, as for ``X-Mycelium-Worker``.
+
+A repeat sent while the first application still streams is 409 at once and
+gives its connection back (``claim_step``, where the choice is written).
 """
 
 from __future__ import annotations

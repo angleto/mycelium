@@ -338,7 +338,9 @@ async def claim_step(
 ) -> StepClaim:
     """Claim one call of a step, in the transaction of the write it keys.
 
-    In this order, each a refusal before anything is applied or answered:
+    In this order, each a refusal before anything is applied or answered,
+    after a first application of the key still in flight, which is 409 at
+    once (``idempotency.in_progress``) rather than waited on:
 
     1. Possession: the database's own rule (``task_write_refuse_lost``,
        migration 0098) on the task the key names. A worker that lost the
@@ -353,7 +355,7 @@ async def claim_step(
        again would be the double effect this exists to prevent.
     3. The claim, unique on the caller and the key: a repeat with the same
        request answers the first answer; another request under the same key
-       is 422; a first application still in flight is 409.
+       is 422.
 
     ``request`` is what is known of the call when it is claimed. A body the
     surface digests only while the write streams it is not: its digest is
@@ -366,6 +368,33 @@ async def claim_step(
     through the same operation, and a write other than a create has no id
     to answer with."""
     task_id = await _step_task(session, key.task)
+    canonical = key.canonical(task_id)
+    # A first application still in flight is refused at once, not waited
+    # on, and before possession: measured on 2026-12-16 (test_rest_step_keys,
+    # the repeat sent while the first upload streams), the repeat otherwise
+    # waited first in task_write_refuse_lost (the first transaction holds
+    # the lease row it touched) and then on the first's uncommitted claim,
+    # holding a pooled connection for as long as the upload ran (up to
+    # attachment_stream_max_bytes), so clients retrying on a timeout could
+    # drain the pool. The claim's transaction holds this lock until it
+    # commits or rolls back; a repeat that cannot take it is the 409 below,
+    # and one that takes it after the first committed finds the committed
+    # claim and replays.
+    # Rejected: lock_timeout 0 on the INSERT, whose failure aborts the
+    # transaction and so needs a savepoint around the statement to answer;
+    # and the create claims' way (claim_create), which waits on the
+    # uncommitted row exactly as this did, its 409 being only for a committed
+    # claim with no answer. Covers the claim of one key by one caller; two
+    # callers do not share a key (the unique index includes the actor). A
+    # lost worker repeating while another session of the same caller applies
+    # the key is answered 409 here, and fence_stale once that one ends.
+    lock = f"step-claim:{org_id}:{actor_id}:{canonical}"
+    if not (
+        await session.execute(
+            select(func.pg_try_advisory_xact_lock(func.hashtextextended(lock, 0)))
+        )
+    ).scalar_one():
+        raise ConflictError(MessageCode.IDEMPOTENCY_IN_PROGRESS)
     await session.execute(select(func.task_write_refuse_lost(cast(task_id, PG_UUID))))
     current = (
         await session.execute(select(Task.check_round).where(Task.id == task_id))
@@ -376,7 +405,6 @@ async def claim_step(
             key_round=str(key.check_round),
             task_round=str(current),
         )
-    canonical = key.canonical(task_id)
     digest = request_digest({"operation": operation, "request": request})
     ins = (
         pg_insert(ApiIdempotency)
