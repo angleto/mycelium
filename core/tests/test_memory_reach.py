@@ -700,3 +700,38 @@ async def test_the_threshold_measurement_pairs_free_memories_only(
     pair = next(line for line in out.splitlines() if str(a.id) in line and str(b.id) in line)
     assert float(pair.split()[0]) >= 0.9
     assert str(index) not in out
+
+
+async def test_a_retried_write_that_merged_returns_the_memory_it_merged_into() -> None:
+    """Idempotency (task 35f3f3a9) meets deduplication: a write that merged
+    records the memory it merged into under its key, so its retry is a replay
+    of that memory, not a sibling still in flight and not a second merge.
+
+    Observed RED before the merge path recorded the key (the rebase onto
+    fc4292c4 put the record only after the insert path): the retry was refused
+    as a claim still in flight."""
+    org, user = await _org()
+    word = _token()
+    body = f"{word} " + " ".join(f"w{i}" for i in range(40))
+    first = (await _write(org, user, body, project=None, reach=Reach.workspace)).blob
+    outcomes = []
+    for _ in range(2):
+        async with tenant_session(str(org), str(user)) as s:
+            outcomes.append(
+                await memory_svc.write_memory(
+                    s,
+                    org_id=org,
+                    actor_id=user,
+                    project_id=None,
+                    text_body=body + " w41",
+                    operation_id="r-retry",
+                    namespace="agent",
+                    channel_key="agent",
+                    reach=Reach.workspace,
+                    dedupe=True,
+                    idempotency_key=f"k-{word}",
+                )
+            )
+    assert outcomes[0].merged_into is not None and outcomes[0].blob.id == first.id
+    assert outcomes[1].blob.id == first.id
+    assert await _count(org, user, word) == 1

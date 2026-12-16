@@ -970,9 +970,7 @@ async def write_memory(
         # The replay returns the blob the first call left, which is the
         # memory it merged into when it deduplicated; what the first answer
         # said about the merge is not stored, so the replay does not repeat it.
-        return WriteOutcome(
-            blob=await get_blob(session, org_id=org_id, blob_id=claimed.created_id)
-        )
+        return WriteOutcome(blob=await get_blob(session, org_id=org_id, blob_id=claimed.created_id))
     # Default the authoring identity to the actor's USER identity (migration
     # 0085). The MCP server overrides this with the ai_assistant identity when
     # the write came in through an agent token, so a blob's ``created_by`` is
