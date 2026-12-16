@@ -112,7 +112,7 @@ from mycelium_core.services.rbac import get_role
 from mycelium_core.services.taxonomy import ClientInput
 from mycelium_core.services.time_tracking import AgentMode, ReportGroup
 from mycelium_core.timewindow import resolve_tz, split_due
-from mycelium_mcp import read_budget
+from mycelium_mcp import read_budget, step_key_arg
 from mycelium_mcp.tool_scopes import (
     DYNAMIC_TOOL_SCOPES,
     TOOL_SCOPES,
@@ -252,7 +252,7 @@ _INSTRUCTION_PARTS: tuple[_Part, ...] = (
         frozenset({"upload_attachment_capability"}),
     ),
     _Part(
-        ("Retry a create with the idempotency_key you gave it: one object, not two. "),
+        ("Retry a write with its idempotency_key: it applies once. "),
         frozenset(),
     ),
     _Part(
@@ -363,7 +363,15 @@ async def _tenant(
     and ``tenant_session`` validates it.
 
     ``token`` and ``org_id`` are the tools' legacy arguments and are not
-    read: a call with no published caller is refused, whatever it passes."""
+    read: a call with no published caller is refused, whatever it passes.
+
+    Inside a call keyed with a step key, the session that call opened for
+    its claim (``step_key_arg``): one transaction for the claim and the
+    write, committed by the call."""
+    shared = step_key_arg.shared_session()
+    if shared is not None:
+        yield shared
+        return
     principal = _PRINCIPAL.get()
     if principal is None:
         raise AuthError(MessageCode.AUTH_STDIO_AGENT_TOKEN)
@@ -2311,6 +2319,8 @@ def _task_full(
             "state": state.name if state is not None else None,
             "state_is_terminal": state.is_terminal if state is not None else None,
             "workflow_id": str(state.workflow_id) if state is not None else None,
+            # The round an executor's step keys name (task 3aa8edfe).
+            "check_round": t.check_round,
             "priority": t.priority,
             "importance": t.importance,
             "urgency": t.urgency,

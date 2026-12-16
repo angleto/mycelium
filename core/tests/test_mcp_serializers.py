@@ -61,6 +61,7 @@ def _mock_task(**over: Any) -> Any:
         verifier_id=None,
         deleted_at=None,
         version=1,
+        check_round=0,
     )
     base.update(over)
     return SimpleNamespace(**base)
@@ -87,6 +88,8 @@ def test_task_full_drops_unset_nullables_keeps_falsy() -> None:
     assert out["billable"] is True
     assert out["is_archived"] is False
     assert out["offered"] is False
+    # The round an executor's step keys name: 0 is a round, not an absence.
+    assert out["check_round"] == 0
     assert out["required_capabilities"] == []
     assert out["tags"] == []
     # Identity / required scalars always present.

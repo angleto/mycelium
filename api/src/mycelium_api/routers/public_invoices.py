@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from mycelium_api import rate_limit
 from mycelium_api.deps import IssuerKeyCtx, issuer_key_ctx, require_perm
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.config import get_settings
 from mycelium_core.errors import DomainError, NotFoundError, UnprocessableError
 from mycelium_core.i18n import MessageCode
@@ -48,7 +49,7 @@ from mycelium_core.services.issuer_api_keys import (
 )
 from mycelium_core.services.taxonomy import ClientInput
 
-router = APIRouter(prefix="/api/v1", tags=["public-invoices"])
+router = APIRouter(route_class=StepKeyRoute, prefix="/api/v1", tags=["public-invoices"])
 
 _NO_STORE = {"Cache-Control": "no-store"}
 

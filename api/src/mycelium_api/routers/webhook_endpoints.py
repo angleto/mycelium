@@ -29,10 +29,11 @@ from mycelium_api.schemas import (
     WebhookEndpointOut,
     WebhookEndpointUpdateIn,
 )
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.models.webhook import WebhookDelivery, WebhookEndpoint
 from mycelium_core.services import webhooks as svc
 
-router = APIRouter(tags=["webhook-endpoints"])
+router = APIRouter(route_class=StepKeyRoute, tags=["webhook-endpoints"])
 
 
 def _out(e: WebhookEndpoint) -> WebhookEndpointOut:

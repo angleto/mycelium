@@ -35,6 +35,7 @@ from mycelium_cli.cmds import what_now as what_now_cmd
 from mycelium_cli.cmds import worker as worker_cmd
 from mycelium_cli.cmds import workflows as workflows_cmd
 from mycelium_cli.cmds import workspace as workspace_cmd
+from mycelium_cli.cmds._common import set_step_key
 from mycelium_cli.http import CLIError
 from mycelium_cli.ui import fail, set_json_mode
 
@@ -83,8 +84,20 @@ def root(
             callback=_version_callback,
         ),
     ] = False,
+    step_key: Annotated[
+        str | None,
+        typer.Option(
+            "--step-key",
+            help=(
+                "An executor's step key for this command's write, "
+                "task:<id>:round:<n>:step:<s>:call:<i> (docs/executor-contract.md): "
+                "repeated, the write applies once and answers its first answer."
+            ),
+        ),
+    ] = None,
 ) -> None:
     set_json_mode(json)
+    set_step_key(step_key)
 
 
 # Sub-apps

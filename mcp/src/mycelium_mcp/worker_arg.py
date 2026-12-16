@@ -43,6 +43,7 @@ from pydantic import Field
 from mycelium_core.errors import NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_mcp import tool_scopes
+from mycelium_mcp.step_key_arg import with_step_key
 
 WORKER_ARG = "worker_id"
 
@@ -167,7 +168,8 @@ def with_worker(fn: Callable[..., Any]) -> Callable[..., Any]:
 
 
 class Registry(FastMCP):
-    """The tool registry, whose write tools take ``worker_id``.
+    """The tool registry, whose write tools take ``worker_id`` and an
+    executor's step key (``step_key_arg``).
 
     Extends the public ``tool`` decorator rather than editing tools after
     registration: the argument has to be in the signature FastMCP builds the
@@ -205,7 +207,12 @@ class Registry(FastMCP):
         )
 
         def decorator(fn: AnyFunction) -> AnyFunction:
-            tool_fn = with_worker(fn) if writes(name or fn.__name__, annotations) else fn
+            tool_name = name or fn.__name__
+            # The step key inside the worker: the session the keyed call
+            # opens must already know the worker it writes as.
+            tool_fn = (
+                with_worker(with_step_key(fn, tool_name)) if writes(tool_name, annotations) else fn
+            )
             register(tool_fn)
             return tool_fn
 

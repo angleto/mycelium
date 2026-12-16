@@ -78,6 +78,7 @@ from mycelium_api.schemas import (
     TaskChecklistReorderIn,
     VersionOut,
 )
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_api.textstream import (
     read_capped_text,
     read_patch_payload,
@@ -102,7 +103,7 @@ from mycelium_core.services import note_parts as parts_svc
 from mycelium_core.services import notes as svc
 from mycelium_core.services import task_checklist as checklist_svc
 
-router = APIRouter(prefix="/notes", tags=["notes"])
+router = APIRouter(route_class=StepKeyRoute, prefix="/notes", tags=["notes"])
 
 
 # The ORM -> model mapping of a note lives with the note operations in core

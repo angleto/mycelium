@@ -19,11 +19,12 @@ from fastapi import APIRouter, Depends
 
 from mycelium_api.deps import TenantCtx, economic_grant, tenant_ctx
 from mycelium_api.schemas import AgentRunOut
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.models.agent_run import AgentRun
 from mycelium_core.services import agent_runtime as svc
 from mycelium_core.services.economics import Economic, EconomicGrant
 
-router = APIRouter(tags=["agent-runs"])
+router = APIRouter(route_class=StepKeyRoute, tags=["agent-runs"])
 
 
 def _out(r: AgentRun, *, grant: EconomicGrant | None) -> AgentRunOut:

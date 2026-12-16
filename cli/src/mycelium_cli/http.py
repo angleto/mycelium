@@ -36,6 +36,9 @@ class MfaRequired(CLIError):
 #: The header that names the working session a write is made as
 #: (docs/adr/0115), the REST form of the MCP ``worker_id`` argument.
 WORKER_HEADER = "X-Mycelium-Worker"
+#: The header an executor's step key travels in (docs/executor-contract.md),
+#: the one a create's own key uses.
+STEP_KEY_HEADER = "Idempotency-Key"
 _READS = frozenset({"GET", "HEAD", "OPTIONS"})
 
 
@@ -48,11 +51,42 @@ class Client(httpx.Client):
     would show it which workers are open included."""
 
     worker: str | None = None
+    #: An executor's step key for the one write of this command
+    #: (``mycelium --step-key``). A step key names one call: a second,
+    #: different write of the same command is refused before it is sent,
+    #: rather than refused by the server as another body under the key
+    #: after the first applied. The same write sent again (a resend of an
+    #: unknown outcome) is the same call and carries it again.
+    step_key: str | None = None
+    _keyed: tuple[str, str, bytes | None] | None = None
 
     def send(self, request: httpx.Request, **kwargs: Any) -> httpx.Response:
-        if self.worker and request.method not in _READS:
-            request.headers[WORKER_HEADER] = self.worker
+        if request.method not in _READS:
+            if self.worker:
+                request.headers[WORKER_HEADER] = self.worker
+            if self.step_key:
+                self._key(request, self.step_key)
         return super().send(request, **kwargs)
+
+    def _key(self, request: httpx.Request, key: str) -> None:
+        own = request.headers.get(STEP_KEY_HEADER)
+        if own is not None and own != key:
+            raise CLIError(
+                "this write carries --idempotency-key and --step-key with different values",
+                hint="pass one of them",
+            )
+        try:
+            content: bytes | None = request.content
+        except httpx.RequestNotRead:
+            content = None  # a streamed upload: told apart by method and URL
+        call = (request.method, str(request.url), content)
+        if self._keyed is not None and self._keyed != call:
+            raise CLIError(
+                "--step-key names one call, and this command makes a second write",
+                hint="run the writes as separate commands, each with its own step key",
+            )
+        self._keyed = call
+        request.headers[STEP_KEY_HEADER] = key
 
 
 def _build_client(

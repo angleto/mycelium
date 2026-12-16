@@ -16,10 +16,11 @@ from mycelium_api.schemas import (
     ConsumptionOut,
     VersionOut,
 )
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.models.budget import Budget
 from mycelium_core.services import budgets as svc
 
-router = APIRouter(tags=["budgets"])
+router = APIRouter(route_class=StepKeyRoute, tags=["budgets"])
 
 
 def _out(b: Budget) -> BudgetOut:

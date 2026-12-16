@@ -21,13 +21,14 @@ from mycelium_api.schemas import (
     WorkflowOut,
     WorkflowPatchIn,
 )
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.models.membership import Role
 from mycelium_core.services import workflow as wf
 from mycelium_core.services import workflow_io as wf_io
 from mycelium_core.services.rbac import ensure_role
 from mycelium_core.services.workflow import StateEdit, StateSpec
 
-router = APIRouter(tags=["workflows"])
+router = APIRouter(route_class=StepKeyRoute, tags=["workflows"])
 
 
 @router.post("/workflows", response_model=WorkflowOut)

@@ -23,6 +23,7 @@ from mycelium_api.schemas import (
     TagScopeIn,
     VersionOut,
 )
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.errors import DomainError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.membership import Role
@@ -32,7 +33,7 @@ from mycelium_core.services.economics import Economic, EconomicGrant
 from mycelium_core.services.rbac import ensure_role
 from mycelium_core.services.taxonomy import ClientInput
 
-router = APIRouter(tags=["taxonomy"])
+router = APIRouter(route_class=StepKeyRoute, tags=["taxonomy"])
 
 
 async def require_tag_kind(

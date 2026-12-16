@@ -28,6 +28,7 @@ from mycelium_core import operations as ops
 from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_mcp import tool_scopes
 from mycelium_mcp.op_tools import PROPOSE_NOTE, PROPOSE_SCOPE, TOOL_FIXED, TOOL_OPERATIONS
+from mycelium_mcp.step_key_arg import STEP_KEY_ARG
 from mycelium_mcp.worker_arg import WORKER_ARG
 
 #: Operations that should be reachable on a surface and are not yet, with
@@ -67,9 +68,15 @@ def _extras(name: str, op: ops.Operation) -> set[str]:
     hand-declared extras, and on a write the registry's ``worker_id``, the
     MCP surface's way to name the worker the write is recorded as
     (docs/adr/0115), unless the operation takes one of its own
-    (``escalate_task``). The REST twin takes the same thing as a header."""
+    (``escalate_task``). The REST twin takes the same thing as a header.
+    A write also takes the registry's ``idempotency_key``, an executor's step
+    key (task 3aa8edfe), which no REST twin takes yet."""
     extra = _EXTRAS.get(name, set())
-    if op.kind is ops.Kind.READ or WORKER_ARG in op.params.model_fields:
+    if op.kind is ops.Kind.READ:
+        return extra
+    if STEP_KEY_ARG not in op.params.model_fields:
+        extra = extra | {STEP_KEY_ARG}
+    if WORKER_ARG in op.params.model_fields:
         return extra
     return extra | {WORKER_ARG}
 

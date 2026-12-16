@@ -15,12 +15,13 @@ from fastapi import APIRouter, Depends
 
 from mycelium_api.deps import require_admin
 from mycelium_api.schemas import SdiEnvironmentIn, SdiEnvironmentOut, SdiIntermediaryIn
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.config import get_settings
 from mycelium_core.db import admin_session
 from mycelium_core.models.user import User
 from mycelium_core.services import system_settings as svc
 
-router = APIRouter(prefix="/admin/sdi-environment", tags=["admin"])
+router = APIRouter(route_class=StepKeyRoute, prefix="/admin/sdi-environment", tags=["admin"])
 
 
 def _out(environment: str, id_codice: str = "") -> SdiEnvironmentOut:

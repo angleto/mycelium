@@ -18,11 +18,12 @@ from mycelium_api.schemas import (
     ExecutorPatchIn,
     VersionOut,
 )
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.models.executor import Executor
 from mycelium_core.services import executors as svc
 from mycelium_core.services.economics import Economic, EconomicGrant
 
-router = APIRouter(prefix="/executors", tags=["executors"])
+router = APIRouter(route_class=StepKeyRoute, prefix="/executors", tags=["executors"])
 
 
 def _out(e: Executor, *, grant: EconomicGrant | None) -> ExecutorOut:

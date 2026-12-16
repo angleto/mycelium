@@ -16,7 +16,9 @@ import os
 from fastapi import APIRouter
 from pydantic import BaseModel
 
-router = APIRouter(prefix="/buildinfo", tags=["meta"])
+from mycelium_api.step_keys import StepKeyRoute
+
+router = APIRouter(route_class=StepKeyRoute, prefix="/buildinfo", tags=["meta"])
 
 
 class BuildInfoOut(BaseModel):

@@ -39,6 +39,7 @@ from mycelium_api.schemas import (
     SuggestionIn,
     VersionOut,
 )
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_api.textstream import (
     read_capped_text,
     read_patch_payload,
@@ -54,7 +55,7 @@ from mycelium_core.services import capability_tokens as capability_tokens_svc
 from mycelium_core.services import entity_revisions as rev_svc
 from mycelium_core.services import identities as identities_svc
 
-router = APIRouter(prefix="/annotations", tags=["annotations"])
+router = APIRouter(route_class=StepKeyRoute, prefix="/annotations", tags=["annotations"])
 
 
 async def _author_identity_id(

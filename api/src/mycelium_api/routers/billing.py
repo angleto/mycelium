@@ -21,11 +21,12 @@ from mycelium_api.schemas import (
     StorageRateIn,
     UsageOut,
 )
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.models.billing import CreditLedger, RateCard, UsageRecord
 from mycelium_core.services import billing as svc
 from mycelium_core.services.economics import Economic, EconomicGrant
 
-router = APIRouter(prefix="/billing", tags=["billing"])
+router = APIRouter(route_class=StepKeyRoute, prefix="/billing", tags=["billing"])
 
 
 def _usage_out(r: UsageRecord, *, grant: EconomicGrant | None) -> UsageOut:

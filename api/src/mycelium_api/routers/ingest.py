@@ -46,6 +46,7 @@ from mycelium_api.schemas import (
     IngestTakeoverTallyOut,
     SourceAdapterOut,
 )
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.models.ingest_connector import (
     IngestConnector,
     IngestConnectorMode,
@@ -59,7 +60,7 @@ from mycelium_core.services import ingest_connectors as svc
 from mycelium_core.services import ingest_oauth, source_sync, source_takeover
 from mycelium_core.sources import adapters
 
-router = APIRouter(tags=["ingest"])
+router = APIRouter(route_class=StepKeyRoute, tags=["ingest"])
 
 
 def _out(

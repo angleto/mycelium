@@ -74,6 +74,7 @@ from mycelium_api.schemas import (
     WorkerOpenIn,
     WorkerOut,
 )
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_api.textstream import (
     read_capped_text,
     read_patch_payload,
@@ -108,7 +109,7 @@ from mycelium_core.services import workflow as wf
 from mycelium_core.services.economics import Economic, EconomicGrant
 from mycelium_core.timewindow import split_due
 
-router = APIRouter(prefix="/tasks", tags=["tasks"])
+router = APIRouter(route_class=StepKeyRoute, prefix="/tasks", tags=["tasks"])
 
 # A person's pins (migration 0027), bound to the operation registry so the
 # MCP tools ``pin_task`` / ``unpin_task`` are the same operation. One body
@@ -262,6 +263,7 @@ def _out(
         created_at=t.created_at,
         updated_at=t.updated_at,
         version=t.version,
+        check_round=t.check_round,
         start_at=t.start_at,
         duration_minutes=t.duration_minutes,
         recurrence=t.recurrence,

@@ -79,6 +79,7 @@ from mycelium_api.routers import (
 from mycelium_api.routers import (
     annotations as annotations_router,
 )
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.ai_providers import set_llm_override
 from mycelium_core.config import Settings, get_settings
 from mycelium_core.errors import (
@@ -360,6 +361,9 @@ def create_app() -> FastAPI:
         # tokens.
         dependencies=[Depends(enforce_route_scope)],
     )
+    # Every route of the app, its own included, applies an executor's step
+    # key once (task 3aa8edfe, step_keys); the routers declare the same class.
+    app.router.route_class = StepKeyRoute
 
     @app.get("/healthz", tags=["meta"])
     async def healthz() -> dict[str, str]:

@@ -1060,6 +1060,9 @@ class TaskOut(BaseModel):
     created_at: datetime.datetime
     updated_at: datetime.datetime
     version: int
+    # The task's round of verification (migration 0100), which an executor's
+    # step keys name (docs/executor-contract.md); MCP's get_task answers it too.
+    check_round: int = 0
     tags: list[TagBrief] = Field(default_factory=list)
     # Appointment unification (migration 0094, ADR-0008 addendum). When
     # both are set the task is a calendar appointment; the calendar

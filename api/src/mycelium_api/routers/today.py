@@ -8,7 +8,8 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from mycelium_api.op_routes import bind_route
+from mycelium_api.step_keys import StepKeyRoute
 
-router = APIRouter(prefix="/today", tags=["today"])
+router = APIRouter(route_class=StepKeyRoute, prefix="/today", tags=["today"])
 
 bind_route(router, "GET", "", "attention.today", name="today")

@@ -30,6 +30,7 @@ from mycelium_api.schemas import (
     TimeStopIn,
     VersionOut,
 )
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.models.task import ExecKind
 from mycelium_core.models.time_entry import TimeEntry
 from mycelium_core.services import economics
@@ -37,7 +38,7 @@ from mycelium_core.services import time_tracking as svc
 from mycelium_core.services.economics import Economic, EconomicGrant
 from mycelium_core.services.time_tracking import AgentMode, ReportGroup, TaskContext
 
-router = APIRouter(tags=["time"])
+router = APIRouter(route_class=StepKeyRoute, tags=["time"])
 
 _EMPTY_CTX = TaskContext()
 

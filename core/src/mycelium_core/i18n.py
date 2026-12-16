@@ -259,6 +259,10 @@ class MessageCode(enum.StrEnum):
     IDEMPOTENCY_BODY_MISMATCH = "idempotency.body_mismatch"
     IDEMPOTENCY_IN_PROGRESS = "idempotency.in_progress"
     IDEMPOTENCY_KEY_INVALID = "idempotency.key_invalid"
+    IDEMPOTENCY_STEP_KEY_INVALID = "idempotency.step_key_invalid"
+    IDEMPOTENCY_ROUND_CLOSED = "idempotency.round_closed"
+    IDEMPOTENCY_KEY_NOT_STEP = "idempotency.key_not_step"
+    IDEMPOTENCY_STEP_KEY_NOT_TAKEN = "idempotency.step_key_not_taken"
     COMPOSE_RECIPIENT_INVALID = "invoice.compose_recipient_invalid"
     RATE_LIMITED = "rate.limited"
     MCP_SCOPE_DENIED = "mcp.scope_denied"
@@ -1063,6 +1067,22 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         ),
         MessageCode.IDEMPOTENCY_KEY_INVALID: (
             "The idempotency key is empty or longer than {max_chars} characters"
+        ),
+        MessageCode.IDEMPOTENCY_STEP_KEY_INVALID: (
+            "A key starting with 'task:' is a step key and must read "
+            "task:<task id>:round:<round>:step:<step id>:call:<index>"
+        ),
+        MessageCode.IDEMPOTENCY_ROUND_CLOSED: (
+            "This step key names round {key_round} of the task, which is now in round "
+            "{task_round}: derive the keys of a new step from the current round"
+        ),
+        MessageCode.IDEMPOTENCY_KEY_NOT_STEP: (
+            "This write takes a step key only "
+            "(task:<task id>:round:<round>:step:<step id>:call:<index>)"
+        ),
+        MessageCode.IDEMPOTENCY_STEP_KEY_NOT_TAKEN: (
+            "This request takes no step key: only a write made in a workspace session "
+            "with a bearer token does, never a read nor a capability link"
         ),
         MessageCode.COMPOSE_RECIPIENT_INVALID: (
             "Provide exactly one of client_tag_id or an inline client"

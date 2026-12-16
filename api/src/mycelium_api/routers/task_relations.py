@@ -12,10 +12,11 @@ from fastapi import APIRouter, Depends, status
 
 from mycelium_api.deps import TenantCtx, tenant_ctx
 from mycelium_api.schemas import TaskRelationCreateIn, TaskRelationOut
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.models.task_relation import TaskRelation
 from mycelium_core.services import task_relations as svc
 
-router = APIRouter(tags=["task-relations"])
+router = APIRouter(route_class=StepKeyRoute, tags=["task-relations"])
 
 
 def _out(r: TaskRelation) -> TaskRelationOut:
