@@ -402,3 +402,301 @@ async def test_a_gone_project_is_named_by_its_id_not_dropped() -> None:
     async with tenant_session(str(org), str(user)) as s:
         labels = await memory_svc.origin_project_names(s, [named, loose])
     assert labels == {named.id: f"unknown project {str(gone)[:8]}", loose.id: None}
+
+
+# --- Index blobs are not memories (non-author verification of 85c1274c) -----
+#
+# A task, a note part and a comment are each indexed as blobs in
+# ``memory_blobs``, bound to their source by a pointer row, and rewritten by
+# the next sync of that source. Folding one into a memory, folding a memory
+# into one, or widening its reach treats a copy of a task's text as a lesson.
+# ``memory.is_free_memory`` is the one predicate every merge and reach path
+# reads.
+#
+# Observed RED on 85c1274c (before the fix), with these tests as written:
+# - test_merge_refuses_an_index_blob[task|note_part|comment]: "DID NOT RAISE",
+#   the index blob was deleted and the survivor took its source;
+# - test_merge_refuses_the_same_memory_as_survivor_and_copy: raised
+#   DomainError memory.cross_subject, not UnprocessableError;
+# - test_set_reach_refuses_an_index_blob[task|note_part|comment]: "DID NOT
+#   RAISE";
+# - test_a_write_never_merges_into_an_index_blob[comment_on_note]: the write
+#   returned the comment's blob as merged (the dedup neighbourhood excluded
+#   task and note-part pointers and not comment pointers); the [task] and
+#   [note_part] cases passed, they were already excluded;
+# - test_the_merge_script_refuses_before_its_dry_run[same|index]: exit 0.
+
+
+async def _index_blobs(org: uuid.UUID, user: uuid.UUID, word: str) -> dict[str, uuid.UUID]:
+    """One blob of each kind of index: a task's, a note part's and a
+    comment's (on a note part, so it lives in the ``note`` namespace a memory
+    write defaults to)."""
+    from mycelium_core.models.comment_index_pointer import CommentIndexPointer
+    from mycelium_core.models.note import NoteKind
+    from mycelium_core.models.note_part_index_pointer import NotePartIndexPointer
+    from mycelium_core.models.task_index_pointer import TaskIndexPointer
+    from mycelium_core.services import annotations as anno
+    from mycelium_core.services import note_parts as np
+    from mycelium_core.services import notes as nt
+    from mycelium_core.services import tasks as tasks_svc
+
+    async with tenant_session(str(org), str(user)) as s:
+        task = await tasks_svc.create_task(s, org_id=org, actor_id=user, title=f"{word} task")
+        note = await nt.create_note(
+            s, org_id=org, actor_id=user, kind=NoteKind.text, title="N", text=f"{word} note body"
+        )
+        part = await np.create_part(
+            s, org_id=org, actor_id=user, note_id=note.id, body=f"{word} second part"
+        )
+        comment = await anno.create_comment(
+            s,
+            org_id=org,
+            actor_id=user,
+            doc_kind="note_part",
+            doc_id=part.id,
+            body=f"{word} a comment on the part, long enough to be its own text",
+        )
+        task_id, note_id, comment_id = task.id, note.id, comment.id
+    async with tenant_session(str(org), str(user)) as s:
+        return {
+            "task": (
+                await s.execute(
+                    select(TaskIndexPointer.blob_id).where(TaskIndexPointer.task_id == task_id)
+                )
+            ).scalar_one(),
+            "note_part": (
+                await s.execute(
+                    select(NotePartIndexPointer.blob_id)
+                    .where(NotePartIndexPointer.note_id == note_id)
+                    .limit(1)
+                )
+            ).scalar_one(),
+            "comment": (
+                await s.execute(
+                    select(CommentIndexPointer.blob_id).where(
+                        CommentIndexPointer.comment_id == comment_id
+                    )
+                )
+            ).scalar_one(),
+        }
+
+
+async def _still_indexed(org: uuid.UUID, user: uuid.UUID, blob_id: uuid.UUID) -> bool:
+    """The blob exists and a pointer still binds it to its source."""
+    from mycelium_core.models.comment_index_pointer import CommentIndexPointer
+    from mycelium_core.models.note_part_index_pointer import NotePartIndexPointer
+    from mycelium_core.models.task_index_pointer import TaskIndexPointer
+
+    async with tenant_session(str(org), str(user)) as s:
+        if (
+            await s.execute(select(MemoryBlob.id).where(MemoryBlob.id == blob_id))
+        ).scalar_one_or_none() is None:
+            return False
+        for pointer in (TaskIndexPointer, NotePartIndexPointer, CommentIndexPointer):
+            bound = (
+                await s.execute(select(pointer.blob_id).where(pointer.blob_id == blob_id))
+            ).first()
+            if bound is not None:
+                return True
+    return False
+
+
+async def _sources(org: uuid.UUID, user: uuid.UUID, blob_id: uuid.UUID) -> set[tuple[str, str]]:
+    async with tenant_session(str(org), str(user)) as s:
+        return set(
+            (
+                await s.execute(
+                    select(BlobSource.source_kind, BlobSource.source_id).where(
+                        BlobSource.blob_id == blob_id
+                    )
+                )
+            ).all()
+        )
+
+
+@pytest.mark.parametrize("kind", ["task", "note_part", "comment"])
+async def test_merge_refuses_an_index_blob(kind: str) -> None:
+    """Neither as the copy (it would be deleted and its source taken by the
+    survivor) nor as the survivor (a memory would be folded into a text the
+    next sync of its source overwrites)."""
+    org, user = await _org()
+    word = _token()
+    index = (await _index_blobs(org, user, word))[kind]
+    keep = (
+        await _write(org, user, f"{word} a free memory", project=None, reach=Reach.project)
+    ).blob
+    before = await _sources(org, user, keep.id)
+    for survivor_id, duplicate_id in ((keep.id, index), (index, keep.id)):
+        async with tenant_session(str(org), str(user)) as s:
+            with pytest.raises(UnprocessableError) as refused:
+                await memory_svc.merge_duplicate(
+                    s,
+                    org_id=org,
+                    actor_id=user,
+                    survivor_id=survivor_id,
+                    duplicate_id=duplicate_id,
+                    reach=Reach.workspace,
+                    operation_id=f"r-merge-{uuid.uuid4().hex[:8]}",
+                )
+        assert refused.value.code == MessageCode.MEMORY_INDEX_BLOB
+        assert refused.value.params["blob"] == str(index)
+    assert await _still_indexed(org, user, index)
+    assert await _sources(org, user, keep.id) == before
+    assert await _count(org, user, f"{word} a free memory") == 1
+
+
+async def test_merge_refuses_the_same_memory_as_survivor_and_copy() -> None:
+    org, user = await _org()
+    word = _token()
+    keep = (await _write(org, user, f"{word} only one", project=None, reach=Reach.project)).blob
+    async with tenant_session(str(org), str(user)) as s:
+        with pytest.raises(UnprocessableError) as refused:
+            await memory_svc.merge_duplicate(
+                s,
+                org_id=org,
+                actor_id=user,
+                survivor_id=keep.id,
+                duplicate_id=keep.id,
+                reach=Reach.workspace,
+                operation_id="r-merge-self",
+            )
+    assert refused.value.code == MessageCode.MEMORY_MERGE_SAME
+    assert await _count(org, user, word) == 1
+
+
+@pytest.mark.parametrize("kind", ["task", "note_part", "comment"])
+async def test_set_reach_refuses_an_index_blob(kind: str) -> None:
+    """Widening a task's indexed text would serve it to every project's
+    recall as if it were a lesson."""
+    org, user = await _org()
+    word = _token()
+    index = (await _index_blobs(org, user, word))[kind]
+    async with tenant_session(str(org), str(user)) as s:
+        with pytest.raises(UnprocessableError) as refused:
+            await memory_svc.set_reach(
+                s,
+                org_id=org,
+                actor_id=user,
+                blob_id=index,
+                reach=Reach.workspace,
+                expected_reach=Reach.project,
+            )
+    assert refused.value.code == MessageCode.MEMORY_INDEX_BLOB
+    async with tenant_session(str(org), str(user)) as s:
+        reach = (
+            await s.execute(select(MemoryBlob.reach).where(MemoryBlob.id == index))
+        ).scalar_one()
+    assert reach == Reach.project.value
+
+
+@pytest.mark.parametrize(
+    ("kind", "namespace"),
+    [("task", "task"), ("note_part", "note"), ("comment_on_note", "note")],
+)
+async def test_a_write_never_merges_into_an_index_blob(kind: str, namespace: str) -> None:
+    """A memory written with the very text of an index blob, in its
+    namespace, is a new memory: the index blob keeps its text."""
+    org, user = await _org()
+    word = _token()
+    index = (await _index_blobs(org, user, word))[kind.removesuffix("_on_note")]
+    async with tenant_session(str(org), str(user)) as s:
+        text = (await s.execute(select(MemoryBlob.text).where(MemoryBlob.id == index))).scalar_one()
+        outcome = await memory_svc.write_memory(
+            s,
+            org_id=org,
+            actor_id=user,
+            project_id=None,
+            text_body=text,
+            operation_id=f"r-{uuid.uuid4().hex[:8]}",
+            namespace=namespace,
+            reach=Reach.workspace,
+            dedupe=True,
+        )
+    assert outcome.blob.id != index
+    assert await _still_indexed(org, user, index)
+
+
+def _load_script(name: str) -> object:
+    """A script under scripts/, loaded as the module it is when run."""
+    import importlib.util
+    import sys
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[2] / "scripts" / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    # Registered before it runs: a dataclass resolves its annotations
+    # through sys.modules.
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _merge_script() -> object:
+    return _load_script("memory_merge_duplicate")
+
+
+@pytest.mark.parametrize("case", ["same", "index"])
+async def test_the_merge_script_refuses_before_its_dry_run(
+    case: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The dry run is what the deploy reads before merging: it must refuse
+    what the merge refuses, with the same code, not promise a deletion."""
+    org, user = await _org()
+    word = _token()
+    keep = (await _write(org, user, f"{word} survivor", project=None, reach=Reach.project)).blob
+    duplicate = keep.id if case == "same" else (await _index_blobs(org, user, word))["task"]
+    script = _merge_script()
+    code = await script.main(  # type: ignore[attr-defined]
+        [
+            "--survivor",
+            str(keep.id),
+            "--duplicate",
+            str(duplicate),
+            "--reach",
+            "workspace",
+            "--dry-run",
+        ]
+    )
+    err = capsys.readouterr().err
+    assert code == 2
+    expected = MessageCode.MEMORY_MERGE_SAME if case == "same" else MessageCode.MEMORY_INDEX_BLOB
+    assert expected.value in err
+    assert await _count(org, user, f"{word} survivor") == 1
+
+
+def _measure_script() -> object:
+    return _load_script("measure_dedup_threshold")
+
+
+async def test_the_threshold_measurement_pairs_free_memories_only(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The ``db`` mode of scripts/measure_dedup_threshold.py reads the
+    population the threshold acts on: two near-identical free memories are a
+    pair it prints, by id, and an index blob with the same text is not in
+    it, because it reads the same ``is_free_memory`` the deduplication does."""
+    org, user = await _org()
+    word = _token()
+    body = f"{word} " + " ".join(f"w{i}" for i in range(40))
+    a = (await _write(org, user, body, project=None, reach=Reach.project)).blob
+    async with tenant_session(str(org), str(user)) as s:
+        b = await memory_svc.write_blob(
+            s,
+            org_id=org,
+            actor_id=user,
+            project_id=None,
+            text_body=body + " w41",
+            operation_id="r-measure",
+            namespace="agent",
+            channel_key="agent",
+            reach=Reach.project,
+        )
+    index = (await _index_blobs(org, user, word))["task"]
+    code = await _measure_script().db(0.9, "fake-embed")  # type: ignore[attr-defined]
+    out = capsys.readouterr().out
+    assert code == 0
+    pair = next(line for line in out.splitlines() if str(a.id) in line and str(b.id) in line)
+    assert float(pair.split()[0]) >= 0.9
+    assert str(index) not in out

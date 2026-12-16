@@ -21,6 +21,7 @@ from decimal import Decimal
 
 from sqlalchemy import (
     ColumnElement,
+    and_,
     any_,
     cast,
     delete,
@@ -48,10 +49,13 @@ from mycelium_core.embedder import (
 from mycelium_core.errors import ConflictError, DomainError, NotFoundError, UnprocessableError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.billing import CostBasis
+from mycelium_core.models.comment_index_pointer import CommentIndexPointer
 from mycelium_core.models.identity import Identity, IdentityKind
 from mycelium_core.models.membership import Role
 from mycelium_core.models.memory_blob import BlobSource, MemoryBlob, MemoryBlobTag, Reach
+from mycelium_core.models.note_part_index_pointer import NotePartIndexPointer
 from mycelium_core.models.tag import Tag, TagKind
+from mycelium_core.models.task_index_pointer import TaskIndexPointer
 from mycelium_core.models.task_tag import TaskTag
 from mycelium_core.services import audit, billing, idempotency, taxonomy
 from mycelium_core.services.blob_locks import lock_blobs_for_tagging
@@ -737,6 +741,44 @@ async def _is_agent_channel(session: AsyncSession, channel_id: uuid.UUID | None)
     return key == AGENT_CHANNEL_KEY
 
 
+def is_free_memory() -> ColumnElement[bool]:
+    """The blob is a free memory, not the index of something.
+
+    A task, a note part and a comment are indexed as blobs in this table,
+    each bound to its source by a pointer row and rewritten by the next sync
+    of that source. Such a blob is not a memory a caller wrote: merging into
+    it is overwritten by that sync, deleting it as a copy unindexes its
+    source (and the survivor would take the source, and be erased with it),
+    and widening its reach serves a task's text to every project as a
+    lesson. Every path that treats a blob as a memory reads this one
+    predicate (docs/adr/0123): the write-time deduplication, the merge of a
+    copy and the change of reach. A new kind of index adds its pointer
+    here."""
+    return and_(
+        *(
+            ~select(pointer.blob_id).where(pointer.blob_id == MemoryBlob.id).exists()
+            for pointer in (TaskIndexPointer, NotePartIndexPointer, CommentIndexPointer)
+        )
+    )
+
+
+async def _refuse_index_blobs(session: AsyncSession, blob_ids: Sequence[uuid.UUID]) -> None:
+    """Refuse, naming the first in ``blob_ids`` order, a blob that indexes
+    something (``is_free_memory``)."""
+    indexes = set(
+        (
+            await session.execute(
+                select(MemoryBlob.id).where(MemoryBlob.id.in_(list(blob_ids)), ~is_free_memory())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for blob_id in blob_ids:
+        if blob_id in indexes:
+            raise UnprocessableError(MessageCode.MEMORY_INDEX_BLOB, blob=str(blob_id))
+
+
 async def _nearest_memories(
     session: AsyncSession,
     *,
@@ -749,12 +791,8 @@ async def _nearest_memories(
     cosine similarity, most similar first.
 
     Every project, on purpose (docs/adr/0123): the duplicate a write must
-    find is the one written in another project. Index blobs of tasks and
-    note parts are left out: they follow their source, and folding a memory
-    into one would be overwritten by the next sync of that source."""
-    from mycelium_core.models.note_part_index_pointer import NotePartIndexPointer
-    from mycelium_core.models.task_index_pointer import TaskIndexPointer
-
+    find is the one written in another project. Only free memories are
+    neighbours (``is_free_memory``)."""
     await session.execute(sa_text("SET LOCAL hnsw.iterative_scan = strict_order"))
     dist = MemoryBlob.embedding.max_inner_product(vector)
     rows = (
@@ -765,12 +803,7 @@ async def _nearest_memories(
                 MemoryBlob.namespace == namespace,
                 MemoryBlob.embedding.is_not(None),
                 MemoryBlob.model_id == model_id,
-                ~select(TaskIndexPointer.blob_id)
-                .where(TaskIndexPointer.blob_id == MemoryBlob.id)
-                .exists(),
-                ~select(NotePartIndexPointer.blob_id)
-                .where(NotePartIndexPointer.blob_id == MemoryBlob.id)
-                .exists(),
+                is_free_memory(),
             )
             .order_by(dist, MemoryBlob.id)
             .limit(_DEDUP_NEIGHBOURS)
@@ -1265,13 +1298,16 @@ async def set_reach(
     Narrowing is the same update, for a fact that was filed as travelling by
     mistake. The caller presents the reach it read; a memory whose reach
     changed since is refused with the current one, so two sessions cannot
-    undo each other without seeing it. The row is locked for the compare."""
+    undo each other without seeing it. The row is locked for the compare.
+    A blob that indexes a task, a note part or a comment is not a memory
+    and is refused (``is_free_memory``)."""
     await require_role(session, org_id, actor_id, Role.member)
     blob = (
         await session.execute(select(MemoryBlob).where(MemoryBlob.id == blob_id).with_for_update())
     ).scalar_one_or_none()
     if blob is None:
         raise NotFoundError(MessageCode.MEMORY_NOT_FOUND)
+    await _refuse_index_blobs(session, [blob.id])
     if blob.reach != expected_reach.value:
         raise ConflictError(
             MessageCode.MEMORY_REACH_CHANGED, current=blob.reach, expected=expected_reach.value
@@ -1293,6 +1329,36 @@ async def set_reach(
     return blob
 
 
+async def lock_merge_pair(
+    session: AsyncSession, *, survivor_id: uuid.UUID, duplicate_id: uuid.UUID
+) -> tuple[MemoryBlob, MemoryBlob]:
+    """The survivor and the copy of a merge, locked, or the refusal: one id
+    named twice (``memory.merge_same``, before any read, since "delete the
+    copy" would delete the survivor), either blob missing from this
+    workspace, or either one an index rather than a free memory
+    (``is_free_memory``). The merge and its dry run
+    (scripts/memory_merge_duplicate.py) both call this, so a dry run never
+    promises what the merge refuses."""
+    if survivor_id == duplicate_id:
+        raise UnprocessableError(MessageCode.MEMORY_MERGE_SAME, blob=str(survivor_id))
+    rows = (
+        (
+            await session.execute(
+                select(MemoryBlob)
+                .where(MemoryBlob.id.in_([survivor_id, duplicate_id]))
+                .with_for_update()
+            )
+        )
+        .scalars()
+        .all()
+    )
+    by_id = {b.id: b for b in rows}
+    if survivor_id not in by_id or duplicate_id not in by_id:
+        raise NotFoundError(MessageCode.MEMORY_NOT_FOUND)
+    await _refuse_index_blobs(session, [survivor_id, duplicate_id])
+    return by_id[survivor_id], by_id[duplicate_id]
+
+
 async def merge_duplicate(
     session: AsyncSession,
     *,
@@ -1310,28 +1376,13 @@ async def merge_duplicate(
     existed (docs/adr/0123). The survivor keeps its origin and takes the
     copy's sources and tags (not its project tag), the wider of ``reach``
     and its own, and ``text_body`` when given, re-embedded as a write is.
-    Both blobs must exist in this workspace; the copy cannot be the
-    survivor."""
+    The pair is checked by ``lock_merge_pair``."""
     from mycelium_core.services.fts_language import detect_fts_language
 
     await require_role(session, org_id, actor_id, Role.member)
-    if survivor_id == duplicate_id:
-        raise DomainError(MessageCode.MEMORY_CROSS_SUBJECT)
-    rows = (
-        (
-            await session.execute(
-                select(MemoryBlob)
-                .where(MemoryBlob.id.in_([survivor_id, duplicate_id]))
-                .with_for_update()
-            )
-        )
-        .scalars()
-        .all()
+    survivor, duplicate = await lock_merge_pair(
+        session, survivor_id=survivor_id, duplicate_id=duplicate_id
     )
-    by_id = {b.id: b for b in rows}
-    if survivor_id not in by_id or duplicate_id not in by_id:
-        raise NotFoundError(MessageCode.MEMORY_NOT_FOUND)
-    survivor, duplicate = by_id[survivor_id], by_id[duplicate_id]
     dup_sources = [
         (k, s)
         for k, s in (

@@ -15,6 +15,9 @@ prints before running the next:
                --text "<the merged text>" --dry-run < scripts/memory_merge_duplicate.py
 
 ``--dry-run`` prints both memories and what would change, and writes nothing.
+It checks the pair as the merge does (``memory.lock_merge_pair``), so one id
+named twice, or a blob that indexes a task, a note part or a comment, is
+refused with exit 2 and the refusal's code in the dry run as in the merge.
 Without it the merge runs and prints the survivor as it is afterwards.
 ``--text`` replaces the survivor's text (re-embedded); omit it to keep it.
 The script itself arrives on stdin, so the text is an argument, not a file.
@@ -30,6 +33,7 @@ import uuid
 from sqlalchemy import select
 
 from mycelium_core.db import admin_session, tenant_session
+from mycelium_core.errors import NotFoundError, UnprocessableError
 from mycelium_core.models.membership import Membership, Role
 from mycelium_core.models.memory_blob import MemoryBlob, Reach
 from mycelium_core.services import memory as memory_svc
@@ -80,24 +84,21 @@ async def main(argv: list[str]) -> int:
         print(f"refused: no memory {a.survivor}", file=sys.stderr)
         return 2
     async with tenant_session(str(org_id), str(actor_id)) as s:
-        rows = {
-            b.id: b
-            for b in (
-                await s.execute(
-                    select(MemoryBlob).where(MemoryBlob.id.in_([a.survivor, a.duplicate]))
-                )
+        try:
+            survivor, duplicate = await memory_svc.lock_merge_pair(
+                s, survivor_id=a.survivor, duplicate_id=a.duplicate
             )
-            .scalars()
-            .all()
-        }
-        if a.duplicate not in rows:
+        except NotFoundError:
             print(
                 f"refused: no memory {a.duplicate} in that workspace (already merged?)",
                 file=sys.stderr,
             )
             return 2
-        _show("survivor ", rows[a.survivor])
-        _show("duplicate", rows[a.duplicate])
+        except UnprocessableError as refused:
+            print(f"refused: {refused.code.value}: {refused}", file=sys.stderr)
+            return 2
+        _show("survivor ", survivor)
+        _show("duplicate", duplicate)
         if a.dry_run:
             print(
                 f"dry run: would set reach {a.reach}, "
