@@ -26577,6 +26577,7 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
+                "Idempotency-Key"?: string | null;
                 "x-workspace-id": string;
                 "x-project-id"?: string | null;
                 "x-workspace-role"?: string | null;
@@ -33524,6 +33525,7 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
+                "Idempotency-Key"?: string | null;
                 "x-workspace-id": string;
                 "x-project-id"?: string | null;
                 "x-workspace-role"?: string | null;

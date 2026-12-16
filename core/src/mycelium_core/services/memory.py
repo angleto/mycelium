@@ -52,7 +52,7 @@ from mycelium_core.models.membership import Role
 from mycelium_core.models.memory_blob import BlobSource, MemoryBlob, MemoryBlobTag
 from mycelium_core.models.tag import Tag, TagKind
 from mycelium_core.models.task_tag import TaskTag
-from mycelium_core.services import audit, billing, taxonomy
+from mycelium_core.services import audit, billing, idempotency, taxonomy
 from mycelium_core.services.blob_locks import lock_blobs_for_tagging
 from mycelium_core.services.chunker import Chunker
 from mycelium_core.services.rbac import require_role
@@ -603,6 +603,7 @@ async def write_blob(
     language: str | None = None,
     created_by_identity_id: uuid.UUID | None = None,
     origin_model_id: str | None = None,
+    idempotency_key: str | None = None,
 ) -> MemoryBlob:
     """Write a memory blob (or N blobs if the text is chunked).
 
@@ -628,6 +629,32 @@ async def write_blob(
 
     await require_role(session, org_id, actor_id, Role.member)
     await _refuse_lost_task_sources(session, sources)
+    # ``operation_id`` is not the key: it names the metered operation, and a
+    # caller is free to reuse it across writes (billing charges it once).
+    # ``idempotency_key`` names the write, so a retry after a lost answer
+    # returns the first blob instead of a twin (task 35f3f3a9). Measured on
+    # 2.6 at c25732d6: two calls with one operation_id wrote two blobs.
+    claimed = await idempotency.claim_create(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        operation="memory.write",
+        idempotency_key=idempotency_key,
+        request={
+            "project_id": project_id,
+            "text": text_body,
+            "namespace": namespace,
+            "sources": sorted([list(src) for src in sources]),
+            "importance": importance,
+            "tag_ids": sorted(str(t) for t in tag_ids),
+            "channel_tag_id": channel_tag_id,
+            "channel_key": channel_key,
+            "language": language,
+            "origin_model_id": origin_model_id,
+        },
+    )
+    if claimed is not None and claimed.created_id is not None:
+        return await get_blob(session, org_id=org_id, blob_id=claimed.created_id)
     # Default the authoring identity to the actor's USER identity (migration
     # 0085). The MCP server overrides this with the ai_assistant identity when
     # the write came in through an agent token, so a blob's ``created_by`` is
@@ -764,6 +791,7 @@ async def write_blob(
         # spurious value so a future refactor can't silently corrupt
         # the contract.
         raise RuntimeError("chunker produced no chunks")
+    await idempotency.record_created(session, claimed, first_blob.id)
     return first_blob
 
 

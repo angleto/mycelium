@@ -19,10 +19,13 @@ of the first.
 
 ``request_hash`` (sha256 of the canonical request) lets a re-use of the same key
 with a different body be a 409/422 rather than silently returning the first
-result. ``response_snapshot`` is filled after the mutation commits (NULL between
-claim and completion). Rows carry ``created_at`` for a TTL purge and are reachable
-by the GDPR-erase path (the snapshot holds cessionario PII). FORCE RLS, like
-``event_outbox``.
+result. ``response_snapshot`` is filled in the mutation's transaction (NULL
+while a claim is in flight): the invoice API keeps the response, which holds
+cessionario PII and is reachable by the GDPR-erase path; an actor's create keeps
+only the created id (``services/idempotency``). Rows carry ``created_at``, but
+nothing purges them: a key lives as long as its row (measured 2026-12-16, no
+reader of the table outside the claim module; task 3aa8edfe gives the
+executor's keys an end). FORCE RLS, like ``event_outbox``.
 """
 
 from __future__ import annotations

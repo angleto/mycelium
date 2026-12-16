@@ -12,8 +12,10 @@ import typer
 
 from mycelium_cli.cmds import worker as worker_cmd
 from mycelium_cli.cmds._common import (
+    IDEMPOTENCY_HELP,
     client,
     get_json,
+    post_create,
     resolve_id,
     short_id,
     upload_attachments,
@@ -267,6 +269,7 @@ def add(
         help="org|none. 'none' creates the task already out of the search index, "
         "instead of indexing it and unindexing it a moment later.",
     ),
+    idempotency_key: str | None = typer.Option(None, "--idempotency-key", help=IDEMPOTENCY_HELP),
 ) -> None:
     """Create a task. With no -d/--description, opens $EDITOR for the body."""
     if description == "-":
@@ -306,7 +309,7 @@ def add(
             # afterwards, and a --client contradicting --project is
             # refused before any row exists (ADR-0050).
             payload["tag_ids"] = ids
-        created = get_json(c.post("/tasks", json=payload))
+        created = post_create(c, "/tasks", json=payload, idempotency_key=idempotency_key)
     if json_mode():
         emit_json(created)
         return
@@ -740,6 +743,7 @@ def comment_add(
     body: str | None = typer.Option(
         None, "--body", "-m", help="Comment body. Use '-' for stdin; omit to open $EDITOR."
     ),
+    idempotency_key: str | None = typer.Option(None, "--idempotency-key", help=IDEMPOTENCY_HELP),
 ) -> None:
     """Post a comment on a task."""
     if body == "-":
@@ -753,7 +757,9 @@ def comment_add(
         raise CLIError("empty comment body, aborting.")
     with client() as c:
         full = _resolve_task(c, task_id)
-        cm = get_json(c.post(f"/tasks/{full}/comments", json={"body": body}))
+        cm = post_create(
+            c, f"/tasks/{full}/comments", json={"body": body}, idempotency_key=idempotency_key
+        )
     if json_mode():
         emit_json(cm)
         return

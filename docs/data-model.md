@@ -217,10 +217,14 @@ org-scoped entity. Memory is partitioned by `org_id`.
   NULL, last_used_at?, revoked_at?, version)` -- a per-issuer credential for the
   public Invoice API (`/api/v1`); ENABLE RLS so the SECURITY DEFINER
   `authenticate_issuer_api_key` reads a row with no tenant GUC (ADR-0045).
-- `api_idempotency(id, org_id, issuer_profile_id, endpoint, idempotency_key,
-  request_hash, response_snapshot jsonb?, invoice_id?, created_at)` -- UNIQUE
-  `(issuer_profile_id, endpoint, idempotency_key)`, FORCE RLS; the atomic claim
-  that stops a retry double-filing an invoice.
+- `api_idempotency(id, org_id, issuer_profile_id?, actor_id?, endpoint,
+  idempotency_key, request_hash, response_snapshot jsonb?, invoice_id?,
+  created_at)` -- exactly one principal per row; partial UNIQUE
+  `(issuer_profile_id, endpoint, idempotency_key)` for the invoice API and
+  `(org_id, actor_id, endpoint, idempotency_key)` for the creates of a task, a
+  note, a task comment and a memory blob, whose snapshot is only the created
+  id (`services/idempotency`); FORCE RLS. The atomic claim that stops a retry
+  double-filing an invoice or creating a second object.
 - `issuer_key_rate_limit(key_id, endpoint_class, org_id, window_start, count)` --
   the per-key fixed-window rate bucket (FORCE RLS).
 

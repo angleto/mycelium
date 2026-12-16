@@ -38,6 +38,7 @@ from mycelium_core.services import annotations as _annotations
 from mycelium_core.services import (
     audit,
     economics,
+    idempotency,
     lifecycle,
     outbound_events,
     tag_assignment,
@@ -271,6 +272,9 @@ async def create_task(
     # template): a ``system_grant`` naming it. A caller's write asks the
     # caller's grant instead (docs/adr/0109).
     economic_grant: EconomicGrant | None = None,
+    # A caller that retries a create whose answer it lost passes the same
+    # key and gets the first task back (services/idempotency, task 35f3f3a9).
+    idempotency_key: str | None = None,
 ) -> Task:
     # First, before anything is read: a cost or a budget is the owner's to
     # write, and a refusal must not depend on what the task points at.
@@ -290,6 +294,44 @@ async def create_task(
     if description is not None:
         text_patch.assert_body_within_cap(description, max_bytes=get_settings().note_body_max_bytes)
     await require_role(session, org_id, actor_id, Role.member)
+    # The request is what the task will be, not who files it or through
+    # which surface: ``channel`` and the creator's identity and token stay
+    # out, so a retry through another surface replays instead of clashing.
+    claimed = await idempotency.claim_create(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        operation="tasks.create",
+        idempotency_key=idempotency_key,
+        request={
+            "title": title,
+            "description": description,
+            "importance": importance,
+            "urgency": urgency,
+            "start_date": start_date,
+            "due_date": due_date,
+            "billable": billable,
+            "parent_task_id": parent_task_id,
+            "assignee_id": assignee_id,
+            "assignee_handle": assignee_handle,
+            "executor_kind": executor_kind,
+            "owner_id": owner_id,
+            "estimate_effort_h": estimate_effort_h,
+            "required_capabilities": sorted(required_capabilities or ()),
+            "monetary_cost": monetary_cost,
+            "location": location,
+            "necessity": necessity,
+            "index_scope": index_scope,
+            "budget_id": budget_id,
+            "tag_ids": sorted(str(t) for t in tag_ids),
+            "assignee_ids": sorted(str(a) for a in assignee_ids),
+            "start_at": start_at,
+            "duration_minutes": duration_minutes,
+            "recurrence": recurrence,
+        },
+    )
+    if claimed is not None and claimed.created_id is not None:
+        return await get_task(session, org_id=org_id, task_id=claimed.created_id)
     if parent_task_id is not None:
         await get_task(session, org_id=org_id, task_id=parent_task_id)
     # Structural tags are resolved by the choke-point (docs/adr/0003,
@@ -500,6 +542,7 @@ async def create_task(
     # Workspace webhooks (ADR-0090): after the tags, so the event names the
     # project. Never fails the write.
     await outbound_events.task_created(session, org_id=org_id, task_id=task.id)
+    await idempotency.record_created(session, claimed, task.id)
     return task
 
 
@@ -2274,13 +2317,29 @@ async def add_comment(
     task_id: uuid.UUID,
     body: str,
     author_identity_id: uuid.UUID | None = None,
+    idempotency_key: str | None = None,
 ) -> Annotation:
     """A task comment is an annotation on the task description
     (``doc_kind='task_description'``, no anchor); a task's chronological
     general comments are its work diary. Delegates to the annotation
     service so tasks and notes share one model. ``author_identity_id``
-    lets the MCP layer record an ai_assistant author."""
-    return await _annotations.create_comment(
+    lets the MCP layer record an ai_assistant author.
+
+    ``idempotency_key``: a retry with the same key and body returns the
+    first comment instead of writing the entry twice (task 35f3f3a9)."""
+    claimed = await idempotency.claim_create(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        operation="tasks.comment",
+        idempotency_key=idempotency_key,
+        request={"task_id": str(task_id), "body": body},
+    )
+    if claimed is not None and claimed.created_id is not None:
+        return await _annotations.get_annotation(
+            session, org_id=org_id, annotation_id=claimed.created_id
+        )
+    comment = await _annotations.create_comment(
         session,
         org_id=org_id,
         actor_id=actor_id,
@@ -2289,6 +2348,8 @@ async def add_comment(
         body=body,
         author_identity_id=author_identity_id,
     )
+    await idempotency.record_created(session, claimed, comment.id)
+    return comment
 
 
 async def list_comments(

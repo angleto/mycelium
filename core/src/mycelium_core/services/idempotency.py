@@ -28,6 +28,32 @@ claim together with the pre-dispatch invoice state, so a snapshot-less claim wit
 an ``invoice_id`` marks an unsettled DISPATCH, not a live sibling. The retry then
 RESUMES the same invoice's transmission (``resume_invoice_id``) instead of failing
 or composing a duplicate; the invoice-level dispatch lease arbitrates concurrency.
+
+The actor principal serves the creates every surface offers a person or an
+agent: a task, a note, a task comment and a memory blob (task 35f3f3a9). The
+claim lives HERE, in the service layer, and the service function of each create
+takes the key, so REST, MCP and the CLI share one claim, one digest and one
+answer, and a surface added tomorrow cannot be the one without it. Measured on
+2.6 at c25732d6 before the move: the claim lived in the REST routers, and the
+MCP ``create_task``, ``create_note``, ``add_comment`` and ``memory_write`` had
+no key at all, so an agent retrying after a timeout filed a second object.
+
+What an actor claim stores is the id of what it created, not the rendered
+answer. Rejected, the snapshot of the response, which is what the routers kept
+before: an answer is rendered for a caller (the economic fields go through the
+caller's grant, the replay of a task had to re-derive ``monetary_cost`` for
+that reason), and the same create reached through two surfaces renders two
+different shapes. Replaying the id answers the question a retrying caller asks,
+"did it happen, and which is it", with the object as it stands now, rendered by
+whichever surface asked. What this does not cover: a create whose object was
+deleted between the first answer and the retry is answered as absent, not with
+a ghost of the deleted object; and a row has no expiry, because nothing purges
+``api_idempotency`` (measured: no reader of the table outside this module and
+its migrations), so a key is good for as long as the row lives.
+
+The digest is over the arguments of the SERVICE call, taken by the service
+itself, so the same request through REST and through MCP hashes the same, and a
+retry across surfaces replays rather than conflicting.
 """
 
 from __future__ import annotations
@@ -57,7 +83,8 @@ def request_digest(payload: Any) -> bytes:
 @dataclass(frozen=True, slots=True)
 class Claim:
     is_new: bool
-    row_id: uuid.UUID | None
+    # Every leg names its row: the new claim, the replayed one, the resumed one.
+    row_id: uuid.UUID
     replay: dict[str, Any] | None
     # Set when a prior attempt with this key committed its pre-dispatch state
     # but never settled (ADR-0046): the caller must RESUME transmitting this
@@ -162,55 +189,78 @@ async def store(
     )
 
 
-async def claim_optional(
+#: Longest key a caller may send: the column's width. A longer one is a
+#: client error at the boundary rather than a truncation in the database.
+KEY_MAX_CHARS = 255
+
+
+@dataclass(frozen=True, slots=True)
+class CreateClaim:
+    """A create's claim on its key. ``created_id`` is set when the key was
+    already used for this same request and the create is a REPLAY: the
+    service returns that object instead of creating a second one."""
+
+    row_id: uuid.UUID
+    created_id: uuid.UUID | None
+
+
+async def claim_create(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
     actor_id: uuid.UUID,
-    endpoint: str,
+    operation: str,
     idempotency_key: str | None,
-    body: Any,
-) -> Claim | None:
-    """Claim a create, when the caller asked for one.
+    request: dict[str, Any],
+) -> CreateClaim | None:
+    """Claim a create for an actor, when the caller sent a key.
 
-    ``None`` means no key was sent and the caller wants the ordinary
-    behaviour. The header is OPTIONAL on the capture endpoints, unlike the
-    invoice API where it is required: every client that exists today
-    creates without one and must keep working. What it buys is for the
-    callers that cannot tell a create that never arrived from one whose
-    answer was lost.
+    ``None`` means no key: the ordinary behaviour, which every caller that
+    exists keeps. A key is optional on these creates, unlike the invoice API
+    where it is required, because the clients that cannot lose a create are
+    the ones that retry, and they are the ones that send it.
 
-    The digest is over the canonical body, so the same key reused with a
-    DIFFERENT request is refused rather than silently answered with a
-    result belonging to another question."""
+    ``request`` is the service call's own arguments, so the same key reused
+    for a different request is refused (422) instead of answered with a
+    result belonging to another question; a sibling still in flight is 409."""
     if idempotency_key is None:
         return None
-    return await claim(
+    if not idempotency_key.strip() or len(idempotency_key) > KEY_MAX_CHARS:
+        raise UnprocessableError(MessageCode.IDEMPOTENCY_KEY_INVALID, max_chars=str(KEY_MAX_CHARS))
+    claimed = await claim(
         session,
         org_id=org_id,
         actor_id=actor_id,
-        endpoint=endpoint,
+        endpoint=operation,
         idempotency_key=idempotency_key,
-        request_hash=request_digest(body),
+        request_hash=request_digest(request),
     )
+    created = (
+        uuid.UUID(str(claimed.replay["id"]))
+        if claimed.replay is not None and "id" in claimed.replay
+        else None
+    )
+    return CreateClaim(row_id=claimed.row_id, created_id=created)
 
 
-async def store_result(
-    session: AsyncSession, claimed: Claim | None, snapshot: dict[str, Any]
+async def record_created(
+    session: AsyncSession, claimed: CreateClaim | None, created_id: uuid.UUID
 ) -> None:
-    """Persist what the caller was told, so a retry is answered with the
-    same thing rather than with a second creation."""
-    if claimed is None or claimed.row_id is None:
+    """Bind the claim to what it created, in the create's transaction, so a
+    retry finds the object rather than a claim with no outcome."""
+    if claimed is None:
         return
-    await store(session, row_id=claimed.row_id, snapshot=snapshot)
+    await store(session, row_id=claimed.row_id, snapshot={"id": str(created_id)})
 
 
 __all__ = [
+    "KEY_MAX_CHARS",
     "Claim",
+    "CreateClaim",
     "attach_invoice",
     "claim",
-    "claim_optional",
+    "claim_create",
+    "record_created",
     "request_digest",
     "store",
-    "store_result",
 ]

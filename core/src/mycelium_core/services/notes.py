@@ -51,6 +51,7 @@ from mycelium_core.models.task_tag import TaskTag
 from mycelium_core.services import (
     audit,
     billing,
+    idempotency,
     lifecycle,
     note_inert,
     note_touch,
@@ -1600,6 +1601,12 @@ async def create_note(
     # note's starting point.
     channel: str = "api",
     edit_session_id: str | None = None,
+    # Naming a client is the only way to say which perimeter a projectless
+    # note belongs to (docs/adr/0021); one that contradicts the project is
+    # refused by the choke-point and the create rolls back with it.
+    client_tag_id: uuid.UUID | None = None,
+    # A retry with the same key returns the first note (task 35f3f3a9).
+    idempotency_key: str | None = None,
 ) -> Note:
     """Capture only. NOT metered, works at zero credits (ADR-0020:
     never lose the idea).
@@ -1610,6 +1617,25 @@ async def create_note(
     await require_role(session, org_id, actor_id, Role.member)
     if text is not None:
         text_patch.assert_body_within_cap(text, max_bytes=get_settings().note_body_max_bytes)
+    claimed = await idempotency.claim_create(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        operation="notes.create",
+        idempotency_key=idempotency_key,
+        request={
+            "kind": kind,
+            "project_id": project_id,
+            "client_tag_id": client_tag_id,
+            "title": title,
+            "text": text,
+            "audio_ref": audio_ref,
+            "audio_seconds": audio_seconds,
+            "index_scope": index_scope,
+        },
+    )
+    if claimed is not None and claimed.created_id is not None:
+        return await get_note(session, org_id=org_id, note_id=claimed.created_id)
     if kind is NoteKind.text:
         status = NoteStatus.ready
     elif kind is NoteKind.conversation:
@@ -1647,6 +1673,7 @@ async def create_note(
         actor_id=actor_id,
         entity="note",
         project_tag_id=project_id,
+        client_tag_id=client_tag_id,
     )
     await tag_assignment.set_structural(
         session,
@@ -1690,6 +1717,7 @@ async def create_note(
     # Workspace webhooks (ADR-0090): after the project tag is set. Never
     # fails the write.
     await outbound_events.note_created(session, org_id=org_id, note_id=note.id)
+    await idempotency.record_created(session, claimed, note.id)
     return note
 
 
