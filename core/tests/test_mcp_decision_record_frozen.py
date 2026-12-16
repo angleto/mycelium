@@ -2,7 +2,8 @@
 
 The REST half of the rule is in ``api/tests/test_annotation_agent_owner_rights.py``;
 the gate is one (``annotations._require_author_or_admin``), and this checks
-that the MCP tools reach it. A comment a person's decision was carried out on is the
+that the MCP tools reach it, and that ``list_comments`` reports the record as
+not changeable. A comment a person's decision was carried out on is the
 record of what was decided (``annotations.is_decision_record``).
 
 Observed failing on 2.6.12 (fc4292c4), before the fix: ``update_comment``
@@ -25,6 +26,7 @@ from mycelium_mcp.server import (
     add_comment,
     create_task,
     delete_comment,
+    list_comments,
     update_comment,
 )
 
@@ -50,6 +52,12 @@ async def test_a_decision_record_is_frozen_over_mcp() -> None:
         row = await s.get(Annotation, uuid.UUID(decision["id"]))
         assert row is not None
         await anno.record_decision(s, row)
+
+    flags = {
+        c["id"]: c["can_change"]
+        for c in await list_comments(token=token, org_id=org, task_id=task["id"])
+    }
+    assert flags == {decision["id"]: False, citing["id"]: True}
 
     with pytest.raises(ForbiddenError) as edit_refused:
         await update_comment(
