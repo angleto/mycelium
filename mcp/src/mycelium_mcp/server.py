@@ -252,12 +252,7 @@ _INSTRUCTION_PARTS: tuple[_Part, ...] = (
         frozenset({"upload_attachment_capability"}),
     ),
     _Part(
-        (
-            "Retry a create with the idempotency_key you gave it: one object, not two. An "
-            "executor names each write of a step task:<task id>:round:<round>:step:<step>:call:"
-            "<index> on any write tool: a repeat returns the first answer, applies nothing, and "
-            "is refused once you no longer hold the task. "
-        ),
+        ("Retry a write with its idempotency_key: it applies once. "),
         frozenset(),
     ),
     _Part(

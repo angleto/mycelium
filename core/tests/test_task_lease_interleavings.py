@@ -129,8 +129,14 @@ async def _pid(s: AsyncSession) -> int:
 #: ``agent_workers.hold_open``, a ``FOR SHARE`` read of the row. Until task
 #: 06283377's correction of 2026-12-09 it was the stamp, an ``UPDATE``.
 HOLDS_THE_WORKER = "SELECT agent_workers.id%FROM agent_workers%FOR SHARE"
-#: An acquire's lock of the task row (``task_leases._lock_task``).
-WAITS_FOR_THE_TASK = "SELECT tasks.%FOR UPDATE OF tasks"
+#: An acquire's lock of the task row (``task_leases._lock_task``). Only the
+#: head of the statement: ``pg_stat_activity`` keeps the first
+#: ``track_activity_query_size`` bytes (1 kB by default), and the select of
+#: every column of ``tasks`` passed it when migration 0100 added
+#: ``check_round`` (measured: 1,021 bytes before, 1,040 after), which cut
+#: off the ``FOR UPDATE OF tasks`` this matched. A ``SELECT tasks.`` that
+#: waits on a row lock is a locking read, which the lock wait already says.
+WAITS_FOR_THE_TASK = "SELECT tasks.%"
 #: A state change giving back the task's lease (``task_leases._end_leases``).
 WAITS_FOR_THE_LEASE = "UPDATE task_leases SET released_at"
 
