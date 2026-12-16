@@ -9,7 +9,6 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
 from sqlalchemy import select
 
-from mycelium_api import idempotency as idem
 from mycelium_api.deps import (
     TenantCtx,
     current_claims,
@@ -434,13 +433,8 @@ async def _state_names(ctx: TenantCtx, state_ids: set[uuid.UUID]) -> dict[uuid.U
 async def create_task(
     body: TaskCreateIn,
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
-    # OPTIONAL, unlike the invoice API where it is required. Every client
-    # that exists today creates without one and must keep working; what
-    # the header buys is for the callers that cannot tell a create that
-    # never arrived from one whose answer was lost -- a capture from a
-    # browser panel over a connection that timed out. Without it the only
-    # honest offer such a client can make is "go and look", and the only
-    # dishonest one is a retry that duplicates the task.
+    # Optional; claimed by the service (services/idempotency), so this
+    # header, the MCP argument and the CLI share one claim per key.
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> TaskOut:
     # docs/adr/0003: the structural pair is stated by name, ``tag_ids``
@@ -452,22 +446,6 @@ async def create_task(
     # once their kind is asserted here (the bag alone cannot: it would
     # accept a client id under ``project_tag_id`` and quietly treat it
     # as the client).
-    claimed = await idem.claim_optional(
-        ctx.session,
-        org_id=ctx.org_id,
-        actor_id=ctx.user_id,
-        endpoint="tasks.create",
-        idempotency_key=idempotency_key,
-        body=body.model_dump(mode="json"),
-    )
-    if claimed is not None and claimed.replay is not None:
-        # The stored answer went to this same caller; its economic value is
-        # put back through the caller's grant as it stands now.
-        replay = dict(claimed.replay)
-        replay["monetary_cost"] = Economic.of(
-            await economic_grant(ctx), replay.get("monetary_cost")
-        )
-        return TaskOut.model_validate(replay)
     if body.project_tag_id is not None:
         await require_tag_kind(
             ctx.session, org_id=ctx.org_id, tag_id=body.project_tag_id, kind=TagKind.project
@@ -508,6 +486,7 @@ async def create_task(
         start_at=body.start_at,
         duration_minutes=body.duration_minutes,
         recurrence=body.recurrence,
+        idempotency_key=idempotency_key,
     )
     names = await _state_names(ctx, {task.state_id})
     tagmap = await svc.tags_by_task(ctx.session, task_ids=[task.id])
@@ -529,7 +508,6 @@ async def create_task(
         verifier=verifiers.get(task.id),
         grant=await economic_grant(ctx),
     )
-    await idem.store_result(ctx.session, claimed, out.model_dump(mode="json"))
     return out
 
 
@@ -1502,6 +1480,9 @@ async def add_comment(
     body: CommentCreateIn,
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
     claims: Annotated[dict[str, Any], Depends(current_claims)],
+    # A retry with the same key and body returns the first comment
+    # (services/idempotency); without one every call writes an entry.
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> AnnotationOut:
     c = await svc.add_comment(
         ctx.session,
@@ -1509,6 +1490,7 @@ async def add_comment(
         actor_id=ctx.user_id,
         task_id=task_id,
         body=body.body,
+        idempotency_key=idempotency_key,
     )
     return await annotation_out_one(ctx, claims, c)
 

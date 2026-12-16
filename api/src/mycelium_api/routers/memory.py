@@ -9,7 +9,7 @@ from __future__ import annotations
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Header, status
 
 from mycelium_api.deps import TenantCtx, tenant_admin_ctx, tenant_ctx
 from mycelium_api.schemas import (
@@ -73,6 +73,9 @@ def _blob_out(
 async def write_blob(
     body: MemoryWriteIn,
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
+    # A retry with the same key and body returns the first blob
+    # (services/idempotency); ``operation_id`` names the metering, not the write.
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> MemoryBlobOut:
     blob = await svc.write_blob(
         ctx.session,
@@ -87,6 +90,7 @@ async def write_blob(
         tag_ids=body.tag_ids,
         channel_tag_id=body.channel_tag_id,
         channel_key=body.channel_key,
+        idempotency_key=idempotency_key,
     )
     tagmap = await svc.tags_by_blob(ctx.session, blob_ids=[blob.id])
     return _blob_out(blob, tagmap.get(blob.id))

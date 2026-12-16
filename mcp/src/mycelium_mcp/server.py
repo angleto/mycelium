@@ -196,7 +196,7 @@ _INSTRUCTION_PARTS: tuple[_Part, ...] = (
     ),
     _Part(
         (
-            "To CITE a task or a note in what you write, put @ before the first 8 hex digits of "
+            "To CITE a task or a note, put @ before the first 8 hex digits of "
             "its id (@7d101690) or name its kind (@task:7d101690, @note:7d101690); a person is "
             "@ and their handle. Only that form is a link: an id bare or in backticks stays text "
             "or code, as a commit hash must (ADR-0096). The human steers; agents execute and "
@@ -232,7 +232,7 @@ _INSTRUCTION_PARTS: tuple[_Part, ...] = (
         (
             "NEVER write a secret or a credential here (a token, a password, a key, a URL "
             "carrying one): name its environment variable. Commands, procedures and personal "
-            "data are welcome; WHERE you write them matters. The reading boundary is the "
+            "data are welcome; WHERE matters. The reading boundary is the "
             "WORKSPACE, not the project: every member of the workspace reads it, guests "
             "included, agents too, as does a member's account-wide credential over REST. Write in "
             "the project the person names, ask when the workspace or project is unclear, and "
@@ -246,10 +246,14 @@ _INSTRUCTION_PARTS: tuple[_Part, ...] = (
     _Part(
         (
             "FILES never travel as tool arguments: run 'upload_attachment_capability' and "
-            "execute the curl commands it returns (single-use tokens, no personal token "
-            "needed); each answers with a markdown_ref to paste. "
+            "execute the curl commands it returns (single-use, no personal token needed); "
+            "each answers with a markdown_ref to paste. "
         ),
         frozenset({"upload_attachment_capability"}),
+    ),
+    _Part(
+        ("Retry a create with the idempotency_key you gave it: one object, not two. "),
+        frozenset(),
     ),
     _Part(
         (
@@ -1410,6 +1414,7 @@ async def create_task(
     start_at: str | None = None,
     duration_minutes: int | None = None,
     recurrence: dict[str, Any] | None = None,
+    idempotency_key: str | None = None,
 ) -> dict[str, Any]:
     """Create a task. ``importance``/``urgency`` 1..5 Eisenhower
     (1=most pressing, default 4/4); ``priority`` is derived
@@ -1431,7 +1436,11 @@ async def create_task(
     is rejected too. Pass neither and the task lands in the default
     "General" project under the default "Personal" client; there are no
     projectless tasks. Everything else in the bag (generic tags, memory
-    channels) is a free-form facet with no cardinality rule."""
+    channels) is a free-form facet with no cardinality rule.
+
+    ``idempotency_key``: retrying after a timeout or a lost answer, pass the
+    key of the first call and you get its task back, not a second one; the
+    same key with different arguments is refused."""
     async with _tenant(token, org_id) as (s, org, user):
         # When the MCP call is authenticated with an agent token
         # (HTTP transport), record the ai_assistant identity (if the
@@ -1466,6 +1475,7 @@ async def create_task(
             duration_minutes=duration_minutes,
             recurrence=recurrence,
             channel="mcp",
+            idempotency_key=idempotency_key,
         )
         state = (await workflow_svc.states_by_ids(s, [task.state_id])).get(task.state_id)
         amap, omap = await _row_handles(s, org_id=org, rows=[task])
@@ -1772,14 +1782,19 @@ async def count_tasks(
 
 
 @mcp.tool()
-async def add_comment(token: str, org_id: str, task_id: str, body: str) -> dict[str, Any]:
+async def add_comment(
+    token: str, org_id: str, task_id: str, body: str, idempotency_key: str | None = None
+) -> dict[str, Any]:
     """Add a comment to a task (a chronological work-diary entry on the
     task description). Authorship is the calling identity -- an
     ai_assistant when the call uses an agent token.
 
     Afterwards the entry is fully editable: ``update_comment`` rewrites
     it, ``replace_in_comment`` amends one passage, ``delete_comment``
-    removes it and ``restore_comment`` brings it back."""
+    removes it and ``restore_comment`` brings it back.
+
+    ``idempotency_key``: a retry with the first call's key returns that
+    comment instead of writing the entry twice."""
     async with _tenant(token, org_id) as (s, org, user):
         author_id, _tok = await _resolve_agent_context(s, org)
         c = await tasks.add_comment(
@@ -1789,6 +1804,7 @@ async def add_comment(token: str, org_id: str, task_id: str, body: str) -> dict[
             task_id=uuid.UUID(task_id),
             body=body,
             author_identity_id=author_id,
+            idempotency_key=idempotency_key,
         )
         # ``version`` lets the caller delete this comment without a
         # ``list_comments`` round-trip (delete_comment needs expected_version).
@@ -5592,6 +5608,7 @@ async def memory_write(
     channel_tag_id: str | None = None,
     channel_key: str | None = None,
     origin_model_id: str | None = None,
+    idempotency_key: str | None = None,
 ) -> dict[str, Any]:
     """Write a memory blob (embedding metered when produced; degrades
     to keyword-only/FTS if the model is unavailable, never errors).
@@ -5606,7 +5623,11 @@ async def memory_write(
     Authorship is recorded automatically: the blob's ``created_by`` is YOUR
     ai_assistant identity when you call over an agent token (the real author,
     first-class now, not the ``agent/<handle>`` tag-lane convention). Pass
-    ``origin_model_id`` to record which LLM produced the text."""
+    ``origin_model_id`` to record which LLM produced the text.
+
+    ``idempotency_key``: a retry with the first call's key returns that blob
+    instead of writing a twin. ``operation_id`` does not do this: it names
+    the metered operation, and billing charges it once."""
     async with _tenant(token, org_id) as (s, org, user):
         # Author = the ai_assistant identity behind the agent token (None on
         # the stdio / human path, where write_blob defaults to the user
@@ -5629,6 +5650,7 @@ async def memory_write(
             channel_key=channel_key,
             created_by_identity_id=author_identity_id,
             origin_model_id=origin_model_id,
+            idempotency_key=idempotency_key,
         )
         tagmap = await memory_svc.tags_by_blob(s, blob_ids=[blob.id])
         return _blob(blob, tagmap.get(blob.id))
@@ -6535,6 +6557,7 @@ async def create_note(
     title: str | None = None,
     project_id: str | None = None,
     index_scope: str | None = None,
+    idempotency_key: str | None = None,
 ) -> dict[str, Any]:
     """Capture a note (voice|text|conversation). Unmetered.
     ``project_id`` is a PROJECT tag id (anything else is rejected): the
@@ -6550,7 +6573,10 @@ async def create_note(
     you just sent the text, and handing it back would bill the same
     characters twice in one turn. ``parts[].body_sha256`` is the
     byte-exact confirmation of what landed. Use ``get_note`` to read a
-    body back."""
+    body back.
+
+    ``idempotency_key``: a retry with the first call's key returns that note
+    instead of capturing it twice."""
     async with _tenant(token, org_id) as (s, org, user):
         n = await notes_svc.create_note(
             s,
@@ -6562,6 +6588,7 @@ async def create_note(
             text=text,
             index_scope=IndexScope(index_scope) if index_scope is not None else IndexScope.org,
             channel="mcp",
+            idempotency_key=idempotency_key,
         )
         tagmap = await notes_svc.tags_by_note(s, note_ids=[n.id])
         pid = await note_links_svc.primary_task_id_for_note(s, org_id=org, note_id=n.id)

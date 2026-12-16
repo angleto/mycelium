@@ -252,6 +252,7 @@ class MessageCode(enum.StrEnum):
     IDEMPOTENCY_KEY_REQUIRED = "idempotency.key_required"
     IDEMPOTENCY_BODY_MISMATCH = "idempotency.body_mismatch"
     IDEMPOTENCY_IN_PROGRESS = "idempotency.in_progress"
+    IDEMPOTENCY_KEY_INVALID = "idempotency.key_invalid"
     COMPOSE_RECIPIENT_INVALID = "invoice.compose_recipient_invalid"
     RATE_LIMITED = "rate.limited"
     MCP_SCOPE_DENIED = "mcp.scope_denied"
@@ -1029,6 +1030,9 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.IDEMPOTENCY_IN_PROGRESS: (
             "A request with this Idempotency-Key is still in progress"
         ),
+        MessageCode.IDEMPOTENCY_KEY_INVALID: (
+            "The idempotency key is empty or longer than {max_chars} characters"
+        ),
         MessageCode.COMPOSE_RECIPIENT_INVALID: (
             "Provide exactly one of client_tag_id or an inline client"
         ),
@@ -1792,6 +1796,9 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
     # notifications); any code missing from this table falls back to the
     # English template via ``render``.
     "it": {
+        MessageCode.IDEMPOTENCY_KEY_INVALID: (
+            "La chiave di idempotenza è vuota o più lunga di {max_chars} caratteri"
+        ),
         MessageCode.INGEST_CONNECTOR_NOT_PUSH: (
             "Questo connettore legge da una fonte: non ha una chiave da rinnovare"
         ),

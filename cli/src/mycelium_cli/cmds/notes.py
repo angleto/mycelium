@@ -16,9 +16,11 @@ from typing import Any
 import typer
 
 from mycelium_cli.cmds._common import (
+    IDEMPOTENCY_HELP,
     client,
     get_json,
     list_rows,
+    post_create,
     resolve_id,
     short_id,
     upload_attachments,
@@ -153,6 +155,7 @@ def add(
         help="org|none. 'none' creates the note already out of the search index, "
         "instead of indexing it and unindexing it a moment later.",
     ),
+    idempotency_key: str | None = typer.Option(None, "--idempotency-key", help=IDEMPOTENCY_HELP),
 ) -> None:
     """Create a text note. With no -m/--text, opens $EDITOR."""
     if text == "-":
@@ -186,7 +189,7 @@ def add(
                     rows, project, kinds=("project",), flag="--project"
                 )
             generic_ids = [_pick_tag(rows, t, kinds=_FREEFORM_KINDS, flag="--tag") for t in tag]
-        created = get_json(c.post("/notes", json=payload))
+        created = post_create(c, "/notes", json=payload, idempotency_key=idempotency_key)
         note_id = str(created["id"])
         # Optional task link is a follow-up PATCH so we keep one write
         # per concept (no atomicity needed, the note is already saved).
@@ -1049,7 +1052,7 @@ def voice(
         payload: dict[str, Any] = {"kind": "voice", "audio_seconds": elapsed}
         if title:
             payload["title"] = title
-        note = get_json(c.post("/notes", json=payload))
+        note = post_create(c, "/notes", json=payload)
         note_id = str(note["id"])
         with out_path.open("rb") as fh:
             files = {"file": (out_path.name, fh, "audio/wav")}
