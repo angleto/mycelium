@@ -9,10 +9,11 @@ and the answer out of it, in two halves that meet in the request:
 
 1. :class:`StepKeyRoute`, the route class of every router, reads the header
    before anything runs, refuses a key the route cannot take, and publishes
-   what the claim needs (the key, the operation, the request's digest
-   material) as a :class:`PendingStep`. After the endpoint it keeps the
-   endpoint's response with the claim, and on a repeat it answers the stored
-   response instead of running the endpoint.
+   what the claim needs (the key, the operation, the request's path, query
+   and media type) as a :class:`PendingStep`. After the endpoint it keeps the
+   endpoint's response and the digest of the body with the claim, and on a
+   repeat it answers the stored response instead of running the endpoint,
+   once the repeat's body has the same digest.
 2. :func:`claim_pending_step`, called by ``deps._tenant_scope`` in the
    workspace session it opened, takes the claim in that session: possession,
    round and claim come before the endpoint runs, and the claim, the effect
@@ -32,16 +33,36 @@ kept answer would be two transactions. Why the claim is in the session's
 opening and not in a dependency of the route class: a route dependency is
 resolved before the endpoint's own and would open a second session.
 
+Why the body is digested as it passes and not before the claim: measured
+on the upload routes, ``POST /attachments/stream`` hands ``request.stream()``
+to the object store chunk by chunk, up to ``attachment_stream_max_bytes``
+(512 MiB), and inserts the attachment row in the workspace session after the
+last chunk, so the claim (taken when that session opens) and the row are one
+transaction while the body is never whole in memory. Reading the body to
+digest it before the claim would hold the whole upload in memory, which is
+what that route exists not to do; refusing a key above a bound, the first
+version of this module, left a retried upload making a second attachment.
+So the claim is taken on what is known before the body (the request's head),
+:class:`_BodyDigest` digests the body through the request's ``receive`` while
+the endpoint reads it, and the digest is kept with the answer
+(``idempotency.record_step``). A repeat reads its own body to the end and is
+answered only if the digests match (``idempotency.step_answer``); nothing of
+it is stored. The multipart routes are digested by their parts (name, file
+name, type, content), because a client draws a new boundary for every send:
+measured with httpx, a byte digest refused the second send of the same file
+(``test_a_repeated_buffered_upload_applies_once``).
+
 What it does not cover:
 
-- a body over :data:`STEP_BODY_MAX` bytes, or with no ``Content-Length``, is
-  refused with a step key rather than buffered to digest it. That is the
-  bulk-bytes path (attachments); the inline text writes are under the bound;
 - of the response, the status, the body and the headers are kept, except
   ``content-length`` (recomputed) and ``set-cookie`` (a credential is not
   kept in a row); background tasks of the first answer are not run again;
 - a capability token (``mycelium_cap_``) takes no step key: whoever holds
-  the URL is not the session, as for ``X-Mycelium-Worker``.
+  the URL is not the session, as for ``X-Mycelium-Worker``;
+- a repeat sent while the first application is still streaming waits on the
+  first's uncommitted claim (Postgres makes ``ON CONFLICT`` wait for the
+  transaction that inserted the conflicting row), so it holds a connection
+  for as long as the first upload runs. Not measured here.
 """
 
 from __future__ import annotations
@@ -58,10 +79,11 @@ from typing import Any
 from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute
 from sqlalchemy.ext.asyncio import AsyncSession
-from starlette.requests import Request
+from starlette.datastructures import Headers, UploadFile
+from starlette.requests import ClientDisconnect, Request
 from starlette.responses import Response
+from starlette.types import Message, Receive, Scope, Send
 
-from mycelium_core.config import get_settings
 from mycelium_core.errors import UnprocessableError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.services import idempotency
@@ -78,11 +100,36 @@ _SAFE = frozenset({"GET", "HEAD", "OPTIONS"})
 _NOT_KEPT = frozenset({b"content-length", b"set-cookie"})
 
 
-def _body_max() -> int:
-    """The largest body a step key keys: the largest inline text a write
-    accepts (``note_patch_max_bytes``, which bounds a diff carrying an old
-    and a new body). Above it is the bulk-bytes path."""
-    return get_settings().note_patch_max_bytes
+#: Where :meth:`StepKeyRoute.handle` leaves the request's :class:`_BodyDigest`
+#: for the wrapper: the scope is the one dict both see for the request.
+_BODY_DIGEST = "mycelium.step_body_digest"
+
+#: How much of a parsed multipart file is read at a time to digest it.
+_PART_CHUNK = 1024 * 1024
+
+
+class _BodyDigest:
+    """The request's ``receive``, digesting the body's bytes as they pass to
+    whoever reads them (module docstring)."""
+
+    def __init__(self, receive: Receive) -> None:
+        self._receive = receive
+        self._sha = hashlib.sha256()
+        self._done = False
+
+    async def __call__(self) -> Message:
+        message = await self._receive()
+        if message["type"] == "http.request" and not self._done:
+            self._sha.update(message.get("body", b""))
+            self._done = not message.get("more_body", False)
+        return message
+
+    async def hexdigest(self) -> str:
+        """The digest of the whole body, reading what the endpoint left."""
+        while not self._done:
+            if (await self())["type"] == "http.disconnect":
+                raise ClientDisconnect
+        return self._sha.hexdigest()
 
 
 @dataclass(slots=True)
@@ -99,11 +146,11 @@ class PendingStep:
 
 class StepReplayed(Exception):
     """Raised in the session's opening on a repeat, so nothing runs; the
-    route class answers ``answer``."""
+    route class answers the claim's answer once the body matches."""
 
-    def __init__(self, answer: Any) -> None:
+    def __init__(self, claimed: idempotency.StepClaim) -> None:
         super().__init__("step replayed")
-        self.answer = answer
+        self.claimed = claimed
 
 
 _PENDING: ContextVar[PendingStep | None] = ContextVar("_REST_STEP_KEY", default=None)
@@ -131,7 +178,7 @@ async def claim_pending_step(
         request=pending.request,
     )
     if claimed.replayed:
-        raise StepReplayed(claimed.answer)
+        raise StepReplayed(claimed)
     pending.claimed, pending.session = claimed, session
 
 
@@ -142,26 +189,43 @@ def refuse_pending_step() -> None:
         raise UnprocessableError(MessageCode.IDEMPOTENCY_STEP_KEY_NOT_TAKEN)
 
 
-async def _request_material(request: Request) -> dict[str, Any]:
-    """What a repeat must equal: the path's parameters, the query string and
-    the body (its JSON when it is JSON, its digest otherwise)."""
-    length = request.headers.get("content-length")
-    has_body = length is not None or "transfer-encoding" in request.headers
-    if has_body and (length is None or not length.isdigit() or int(length) > _body_max()):
-        raise UnprocessableError(
-            MessageCode.IDEMPOTENCY_STEP_KEY_BULK_BODY, max_bytes=str(_body_max())
-        )
-    raw = await request.body() if has_body else b""
-    body: Any
-    try:
-        body = {"json": json.loads(raw)} if raw else None
-    except ValueError:
-        body = {"sha256": hashlib.sha256(raw).hexdigest()}
+def _media_type(request: Request) -> str | None:
+    """The request's media type, without its parameters: a multipart
+    boundary is drawn anew for every send of the same request."""
+    raw = request.headers.get("content-type")
+    return raw.split(";", 1)[0].strip().lower() if raw else None
+
+
+def _request_head(request: Request) -> dict[str, Any]:
+    """What a repeat must equal before its body is read: the path's
+    parameters, the query string and the body's media type."""
     return {
         "path": {k: str(v) for k, v in request.path_params.items()},
         "query": sorted(request.query_params.multi_items()),
-        "body": body,
+        "media_type": _media_type(request),
     }
+
+
+async def _body_digest(request: Request, body: _BodyDigest) -> str:
+    """The digest a repeat's body must equal: of the bytes, or of a
+    multipart form's parts (module docstring), read from the form FastAPI
+    parsed for the endpoint, or parsed here if the endpoint read none."""
+    if _media_type(request) != "multipart/form-data":
+        return "bytes:" + await body.hexdigest()
+    sha = hashlib.sha256()
+    for name, value in (await request.form()).multi_items():
+        if isinstance(value, UploadFile):
+            part = hashlib.sha256()
+            await value.seek(0)
+            while chunk := await value.read(_PART_CHUNK):
+                part.update(chunk)
+            await value.seek(0)
+            item = [name, value.filename, value.content_type, part.hexdigest()]
+        else:
+            item = [name, None, None, hashlib.sha256(value.encode("utf-8")).hexdigest()]
+        sha.update(json.dumps(item).encode("utf-8") + b"\n")
+    await body.hexdigest()
+    return "parts:" + sha.hexdigest()
 
 
 def _keep(response: Response) -> dict[str, Any]:
@@ -223,17 +287,26 @@ def step_keyed(
             return await handler(request)
         if request.method in _SAFE or not takes_step_key:
             raise UnprocessableError(MessageCode.IDEMPOTENCY_STEP_KEY_NOT_TAKEN)
+        body = request.scope.get(_BODY_DIGEST)
+        if not isinstance(body, _BodyDigest):
+            raise RuntimeError("a step-keyed request reached the endpoint undigested")
         operation = f"rest:{request.method} {path}"
-        pending = PendingStep(key, operation, await _request_material(request))
+        pending = PendingStep(key, operation, _request_head(request))
         reset = _PENDING.set(pending)
         try:
             try:
                 response = await handler(request)
             except StepReplayed as replay:
-                return _answer(replay.answer)
+                digest = await _body_digest(request, body)
+                return _answer(idempotency.step_answer(replay.claimed, body=digest))
             if pending.claimed is None or pending.session is None:
                 raise RuntimeError("a step key reached a write no session claimed")
-            await idempotency.record_step(pending.session, pending.claimed, _keep(response))
+            await idempotency.record_step(
+                pending.session,
+                pending.claimed,
+                _keep(response),
+                body=await _body_digest(request, body),
+            )
             return response
         finally:
             _PENDING.reset(reset)
@@ -266,6 +339,16 @@ class StepKeyRoute(APIRoute):
     open no workspace session (sign-in, the public invoice API, webhooks)
     refuses a step key; one that declares the header itself keeps a
     client's free-form key."""
+
+    async def handle(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Digest the body of a step-keyed request as it is received: the
+        request the endpoint reads is built on this ``receive``."""
+        raw = Headers(scope=scope).get(STEP_KEY_HEADER)
+        if raw is not None and raw.startswith(idempotency.STEP_KEY_PREFIX):
+            body = _BodyDigest(receive)
+            scope[_BODY_DIGEST] = body
+            receive = body
+        await super().handle(scope, receive, send)
 
     def get_route_handler(self) -> Handler:
         tree = list(_dependants(self.dependant))

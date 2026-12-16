@@ -53,12 +53,18 @@ taken is refused, `idempotency.step_key_not_taken`: a read, a route outside
 a workspace session (sign-in, the public invoice API, webhooks), and a
 capability link, whose holder is not the session.
 
-On REST a step key keys a body of at most `note_patch_max_bytes` sent with a
-`Content-Length`, which every inline write fits; a larger body is the
-bulk-bytes path of an attachment and is refused with a key
-(`idempotency.step_key_bulk_body`) rather than buffered to digest it. The
-answer a repeat receives is the first one's status, body and headers, less
-`Content-Length` and `Set-Cookie`.
+On REST a step key keys a body of any size, an attachment streamed to
+`POST /attachments/stream` included, with or without a `Content-Length`. The
+hub claims the key before the body arrives, on the path, the query and the
+media type, and keeps a digest of the body read as the write reads it, in
+the transaction of the write: a retried upload answers the first attachment
+and stores nothing, and the same key with other bytes is another request
+(`idempotency.body_mismatch`). A repeat is read to its end before it is
+answered, since only its bytes tell it apart. A multipart body is compared
+by its parts (name, file name, type, content), not by its bytes, so a new
+boundary on the retry is the same request. The answer a repeat receives is
+the first one's status, body and headers, less `Content-Length` and
+`Set-Cookie`.
 
 The CLI sends the key with one write. A command that makes a second,
 different write is refused before sending it, since a key names one call;
@@ -112,8 +118,6 @@ between the effect and the next checkpoint repeats the effect.
 
 | Clause | State |
 |---|---|
-| Derived idempotency (P3) on MCP, REST and the CLI | Delivered (task 3aa8edfe); the theorem is `theory/Idempotency.sym`. |
-| Derived idempotency (P3) on a bulk upload | Not delivered: an attachment body over `note_patch_max_bytes` takes no step key; a repeated upload makes a second attachment. |
 | Identity and credential (P4) | Not written (task 8ef65960). |
 | Pull and lease on identity (P1, P6) | Not written here (tasks 648296e7, 0089eacf). |
 | Model call and spend (P5, P2) | Not written (tasks 06811aa5, d900250c). |

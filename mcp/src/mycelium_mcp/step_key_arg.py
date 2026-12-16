@@ -151,7 +151,7 @@ def with_step_key(fn: Callable[..., Any], name: str) -> Callable[..., Any]:
                 request=request,
             )
             if claimed.replayed:
-                return claimed.answer
+                return idempotency.step_answer(claimed)
             answer = await fn(*args, **kwargs)
             await idempotency.record_step(
                 session, claimed, to_jsonable_python(answer, fallback=str)

@@ -263,7 +263,6 @@ class MessageCode(enum.StrEnum):
     IDEMPOTENCY_ROUND_CLOSED = "idempotency.round_closed"
     IDEMPOTENCY_KEY_NOT_STEP = "idempotency.key_not_step"
     IDEMPOTENCY_STEP_KEY_NOT_TAKEN = "idempotency.step_key_not_taken"
-    IDEMPOTENCY_STEP_KEY_BULK_BODY = "idempotency.step_key_bulk_body"
     COMPOSE_RECIPIENT_INVALID = "invoice.compose_recipient_invalid"
     RATE_LIMITED = "rate.limited"
     MCP_SCOPE_DENIED = "mcp.scope_denied"
@@ -1084,10 +1083,6 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.IDEMPOTENCY_STEP_KEY_NOT_TAKEN: (
             "This request takes no step key: only a write made in a workspace session "
             "with a bearer token does, never a read nor a capability link"
-        ),
-        MessageCode.IDEMPOTENCY_STEP_KEY_BULK_BODY: (
-            "A step key keys a body of at most {max_bytes} bytes with a Content-Length; "
-            "a larger body travels without one"
         ),
         MessageCode.COMPOSE_RECIPIENT_INVALID: (
             "Provide exactly one of client_tag_id or an inline client"

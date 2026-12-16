@@ -316,12 +316,15 @@ def step_key(raw: str | None) -> StepKey | None:
 @dataclass(frozen=True, slots=True)
 class StepClaim:
     """A step key's claim. ``replayed``: the call was applied before, and
-    ``answer`` is what that application answered (JSON null included); the
-    caller returns it and applies nothing."""
+    ``answer`` is what that application answered (JSON null included);
+    ``body``: the digest of the body it was applied with, when the surface
+    kept one (``record_step``). The caller answers ``step_answer`` and
+    applies nothing."""
 
     row_id: uuid.UUID
     replayed: bool
     answer: Any = None
+    body: str | None = None
 
 
 async def claim_step(
@@ -351,6 +354,11 @@ async def claim_step(
     3. The claim, unique on the caller and the key: a repeat with the same
        request answers the first answer; another request under the same key
        is 422; a first application still in flight is 409.
+
+    ``request`` is what is known of the call when it is claimed. A body the
+    surface digests only while the write streams it is not: its digest is
+    kept by ``record_step`` and compared on a repeat by ``step_answer``,
+    which is the same rule finished once the repeat's body is read.
 
     ``operation`` and ``request`` are digested together, so the same key on
     another tool is another body. Unlike a client's create, the answer is
@@ -404,7 +412,10 @@ async def claim_step(
         raise UnprocessableError(MessageCode.IDEMPOTENCY_BODY_MISMATCH)
     if existing.response_snapshot is None:
         raise ConflictError(MessageCode.IDEMPOTENCY_IN_PROGRESS)
-    return StepClaim(row_id=existing.id, replayed=True, answer=existing.response_snapshot["answer"])
+    kept = existing.response_snapshot
+    return StepClaim(
+        row_id=existing.id, replayed=True, answer=kept["answer"], body=kept.get("body")
+    )
 
 
 async def _step_task(session: AsyncSession, task: str) -> uuid.UUID:
@@ -430,11 +441,28 @@ async def _step_task(session: AsyncSession, task: str) -> uuid.UUID:
     return ids[0]
 
 
-async def record_step(session: AsyncSession, claimed: StepClaim, answer: Any) -> None:
+async def record_step(
+    session: AsyncSession, claimed: StepClaim, answer: Any, *, body: str | None = None
+) -> None:
     """Keep the answer of a step's call with its claim, in the call's
     transaction, so the claim and the effect commit or vanish together.
-    ``answer`` must be JSON already: the surface that rendered it knows."""
-    await store(session, row_id=claimed.row_id, snapshot={"answer": answer})
+    ``answer`` must be JSON already: the surface that rendered it knows.
+    ``body``: the digest of a body the claim's ``request`` did not hold,
+    taken as the write read it."""
+    snapshot: dict[str, Any] = {"answer": answer}
+    if body is not None:
+        snapshot["body"] = body
+    await store(session, row_id=claimed.row_id, snapshot=snapshot)
+
+
+def step_answer(claimed: StepClaim, *, body: str | None = None) -> Any:
+    """The answer a repeat receives: the first application's, when the
+    repeat's body (``body``, its digest, None where the claim's request held
+    the whole call) is the one that application kept; another body under the
+    same key is another request, refused as ``claim_step`` refuses one."""
+    if claimed.body != body:
+        raise UnprocessableError(MessageCode.IDEMPOTENCY_BODY_MISMATCH)
+    return claimed.answer
 
 
 __all__ = [
@@ -451,6 +479,7 @@ __all__ = [
     "record_created",
     "record_step",
     "request_digest",
+    "step_answer",
     "step_key",
     "store",
 ]

@@ -24,10 +24,15 @@ restored:
   atomicity test red (the comment stayed, with no kept answer);
 - the notes router built without the route class: the create test and the
   structural route test red;
-- one session dependency left unmarked: the marking test red.
-
-Not covered here: the capability branch's refusal, which no test sends a
-step key to.
+- one session dependency left unmarked: the marking test red;
+- ``refuse_pending_step`` taken out of the capability branch: the
+  capability test red (500, the upload reached a write no session claimed);
+- a multipart body digested by its bytes: the buffered upload test red (the
+  retry's new boundary read as another request);
+- ``step_answer`` not comparing the body: the streamed upload test and the
+  other-request test red (another body answered as the first);
+- ``record_step`` not keeping the body's digest: every repeat test red (an
+  identical repeat refused as another request).
 """
 
 from __future__ import annotations
@@ -36,11 +41,13 @@ import asyncio
 import contextlib
 import inspect
 import uuid
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 import pytest
+from _fake_attachment_store import FakeAttachmentStore  # type: ignore[import-not-found]
 from fastapi.routing import APIRoute
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import func, select
@@ -64,11 +71,15 @@ from mycelium_cli import main as cli_main
 from mycelium_cli.cmds import _common
 from mycelium_cli.cmds import tasks as tasks_cmd
 from mycelium_cli.http import WORKER_HEADER, Client, CLIError
+from mycelium_core.attachment_store import set_attachment_store_override
+from mycelium_core.config import get_settings
 from mycelium_core.db import tenant_session
 from mycelium_core.models.annotation import Annotation
 from mycelium_core.models.api_idempotency import ApiIdempotency
+from mycelium_core.models.attachment import Attachment
 from mycelium_core.models.note import Note
 from mycelium_core.services import idempotency
+from mycelium_mcp import server as mcp_server
 from mycelium_mcp.server import add_comment
 
 KEY = step_keys.STEP_KEY_HEADER
@@ -295,10 +306,101 @@ async def test_a_key_is_refused_where_it_cannot_be_taken() -> None:
             f"/tasks/{tid}/comments", headers={**ex, KEY: "task:zz:round:0"}, json={"body": "x"}
         )
         assert (r.status_code, r.json()["code"]) == (422, "idempotency.step_key_invalid")
-        big = {"body": "x" * (step_keys._body_max() + 1)}
-        r = await c.post(f"/tasks/{tid}/comments", headers={**ex, KEY: _key(tid, "big")}, json=big)
-        assert (r.status_code, r.json()["code"]) == (422, "idempotency.step_key_bulk_body")
         assert await _count(org, user, Annotation, Annotation.task_id == uuid.UUID(tid)) == 1
+
+
+@pytest.fixture
+def _streaming_store() -> Iterator[FakeAttachmentStore]:
+    """A store that streams, so ``POST /attachments/stream`` runs as on s3."""
+    fake = FakeAttachmentStore()
+    set_attachment_store_override(lambda: fake)
+    try:
+        yield fake
+    finally:
+        set_attachment_store_override(None)
+
+
+def _bulk(fill: bytes) -> bytes:
+    """An upload larger than any inline write, so it can only be keyed while
+    it streams: the bound the surface refused a step key above before."""
+    data = b"ID3\x04\x00" + fill * (get_settings().note_patch_max_bytes // len(fill) + 1)
+    assert len(data) > get_settings().note_patch_max_bytes
+    return data
+
+
+async def _chunked(data: bytes, size: int = 64 * 1024) -> AsyncIterator[bytes]:
+    """The body sent with no ``Content-Length``, as a streaming client does."""
+    for i in range(0, len(data), size):
+        yield data[i : i + size]
+
+
+async def test_a_repeated_streamed_upload_applies_once_and_answers_the_first_attachment(
+    _streaming_store: FakeAttachmentStore,
+) -> None:
+    """A retried upload larger than any inline body, the first time with a
+    ``Content-Length`` and the repeat chunked, is one attachment and one
+    stored object, answered with the first attachment; the same key with
+    other bytes is another request. Idempotency.sym, ``ISTEP_KEEPS`` for
+    ``IAPPLY`` and ``IREPLAY``. Seen failing on 2026-12-16 against the
+    surface that refused a body over ``note_patch_max_bytes`` with a key:
+    422 ``idempotency.step_key_bulk_body`` on the first upload."""
+    data = _bulk(b"\xff\xfb\x90\x00")
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        _owner, ex, tid, org, user = await _executor(c)
+        h = {**ex, KEY: _key(tid, "archive"), "Content-Type": "audio/mpeg"}
+        url = f"/attachments/stream?filename=rec.mp3&task_id={tid}"
+        first = await c.post(url, headers=h, content=data)
+        assert first.status_code == 201, first.text
+        again = await c.post(url, headers=h, content=_chunked(data))
+        assert (again.status_code, again.json()) == (201, first.json())
+        other = await c.post(url, headers=h, content=_chunked(data[:-1] + b"\x01"))
+        assert (other.status_code, other.json()["code"]) == (422, "idempotency.body_mismatch")
+        n = await _count(org, user, Attachment, Attachment.task_id == uuid.UUID(tid))
+        assert n == 1
+        assert [v[0] for v in _streaming_store.objects.values()] == [data]
+
+
+async def test_a_repeated_buffered_upload_applies_once() -> None:
+    """The multipart route, on the database store: the same rule for a
+    body FastAPI parses before the endpoint. Seen failing on 2026-12-16 as
+    the streamed test: 422 ``idempotency.step_key_bulk_body``."""
+    data = _bulk(b"%PDF")
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        _owner, ex, tid, org, user = await _executor(c)
+        h = {**ex, KEY: _key(tid, "attach")}
+        files = {"file": ("a.pdf", data, "application/pdf")}
+        first = await c.post(f"/tasks/{tid}/attachments", headers=h, files=files)
+        assert first.status_code == 200, first.text
+        again = await c.post(f"/tasks/{tid}/attachments", headers=h, files=files)
+        assert (again.status_code, again.json()) == (200, first.json())
+        n = await _count(org, user, Attachment, Attachment.task_id == uuid.UUID(tid))
+        assert n == 1
+
+
+async def test_a_step_key_with_a_capability_link_is_refused_before_anything_is_written(
+    _streaming_store: FakeAttachmentStore,
+) -> None:
+    """Whoever holds a capability link is not the session a step key is
+    claimed in: the key is refused, nothing is stored, and the link stays
+    unspent. Seen failing on 2026-12-16 with ``refuse_pending_step`` taken
+    out of the capability branch: 500, the upload written with no claim."""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        owner, raw, tid, user = await _setup(c)
+        org = owner["X-Workspace-Id"]
+        async with as_agent(raw):
+            out = await mcp_server.upload_attachment_capability(
+                token="", org_id="", parent_kind="task", parent_id=tid, files=["/x/rec.mp3"]
+            )
+        up = out["uploads"][0]
+        parts = urlsplit(up["endpoint"])
+        target = parts.path.removeprefix("/api") + f"?{parts.query}"
+        data = b"ID3\x04\x00" + b"\xff\xfb\x90\x00" * 1000
+        r = await c.post(target, headers={**up["headers"], KEY: _key(tid, "archive")}, content=data)
+        assert (r.status_code, r.json()["code"]) == (422, "idempotency.step_key_not_taken")
+        assert _streaming_store.objects == {}
+        assert await _count(org, user, Attachment, Attachment.task_id == uuid.UUID(tid)) == 0
+        r = await c.post(target, headers=up["headers"], content=data)
+        assert r.status_code == 201, r.text
 
 
 def test_every_route_of_the_app_takes_step_keys_through_the_route_class() -> None:

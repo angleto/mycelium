@@ -841,9 +841,12 @@ answer that fails to be kept on REST, which takes the effect with it.
 
 What the model leaves out: the refusals that change nothing (another
 request under the key, 422; a first call still in flight, 409; a malformed
-key), writes without a key, the answer kept with a claim, and which
-surface a call came through (the operation is digested with the request,
-so the same key on two surfaces is another request, a refusal).
+key), writes without a key, the answer kept with a claim, when a request
+is compared (on REST a body is compared by a digest taken as the write
+reads it, so a streamed upload's repeat is refused or answered after its
+body is read, `idempotency.step_answer`, and before anything is applied),
+and which surface a call came through (the operation is digested with the
+request, so the same key on two surfaces is another request, a refusal).
 
 Changes to the model that stop a proof, measured on 2026-12-16: a first
 call admitted without the round check (`kr x = IRND a` out of `IAPPLY`)
