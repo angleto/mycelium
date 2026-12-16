@@ -266,7 +266,14 @@ class ChangeRights:
       their own agent's draft). Only a person's own call carries that right:
       a model acting with the same person's credential is still only its own
       identity, so one agent cannot rewrite another's comments.
-    - An admin (the role the request acts as, sudo-clamped) may change any.
+    - An admin (the role the request acts as, sudo-clamped) may change any,
+      when the admin is a person. A model never takes that branch: on MCP
+      the acting role is the token's recorded one, so an agent on an
+      owner's token used to rewrite every comment that was not an
+      instruction. A model rewriting a person's words contradicts "the
+      agent proposes, the person decides"; it changes its own comments
+      and proposes on the others (decided by Angelo on 2026-12-16, note
+      c26c1541 section 5, reversing the choice of task 6e359650).
     - No model may change an instruction, the yardstick its work is checked
       against (``_guard_instruction``).
     - Nobody may change a decision record: a comment a suggestion was
@@ -291,7 +298,7 @@ class ChangeRights:
         author = ann.author_identity_id
         if author is not None and (author == self.identity_id or author in self.owned_identity_ids):
             return True
-        return role_at_least(self.role, Role.admin)
+        return not self.is_model and role_at_least(self.role, Role.admin)
 
 
 async def _owned_assistant_identities(
@@ -397,6 +404,8 @@ async def _require_author_or_admin(
         session, org_id=org_id, actor_id=actor_id, actor_identity_id=actor_identity_id
     )
     if not rights.allows(ann, is_instruction=False):
+        if rights.is_model:
+            raise ForbiddenError(MessageCode.ANNOTATION_MODEL_NOT_AUTHOR)
         ensure_role(rights.role, Role.admin)
 
 
@@ -971,7 +980,7 @@ async def apply_patch_to_body(
     actor_identity_id: uuid.UUID | None = None,
 ) -> int:
     """Apply a strict unified diff to a comment/annotation body and persist
-    via :func:`edit` (author-or-admin gate, ``edited_at`` stamp). Symmetric
+    via :func:`edit` (``ChangeRights`` gate, ``edited_at`` stamp). Symmetric
     to the note-part and task-description patch helpers: sha256 base gate
     (409 PATCH_STALE) plus the version gate in ``edit``'s
     ``optimistic_update``, one transaction."""
@@ -1014,7 +1023,7 @@ async def append_to_body(
     blind-append contract the task twin uses).
     ``dedupe_if_tail_matches=True`` makes a replay a no-op returning
     ``(current_version, 0)``. ``BODY_LIMIT_EXCEEDED`` past the body cap.
-    Persists through :func:`edit`, inheriting the author-or-admin gate
+    Persists through :func:`edit`, inheriting the ``ChangeRights`` gate
     and the ``edited_at`` stamp.
     """
     from mycelium_core.services.notes import _collapsed_concat
@@ -1099,7 +1108,7 @@ async def replace_in_body(
     ``body.limit_exceeded`` when the result would outgrow
     ``MYCELIUM_NOTE_BODY_MAX_BYTES``.
 
-    Persists through :func:`edit`, so the author-or-admin gate, the
+    Persists through :func:`edit`, so the ``ChangeRights`` gate, the
     ``edited_at`` stamp and the version guard are inherited rather than
     re-implemented (the delegation :func:`apply_patch_to_body` uses).
     """
@@ -1138,7 +1147,7 @@ async def assign(
     for acting on it) or clear it (``clear=True``).
 
     Assigning is *coordination*, not authorship, so ANY member may do it --
-    unlike ``edit`` / ``soft_delete`` (author-or-admin). ``assignee_handle``
+    unlike ``edit`` / ``soft_delete`` (``ChangeRights``). ``assignee_handle``
     resolves via ``identities.lookup_by_handle`` (bare handle, ``@handle``, or
     login email); a passed ``assignee_identity_id`` is validated to belong to
     this org. An unresolved/foreign identity raises ``IDENTITY_NOT_FOUND``.
@@ -1193,7 +1202,7 @@ async def soft_delete(
     actor_identity_id: uuid.UUID | None = None,
 ) -> int:
     """Soft-delete (the diary/history is retained). For a pending
-    suggestion this is the *withdraw*. Author or admin only."""
+    suggestion this is the *withdraw*. Gated by ``ChangeRights``."""
     await require_role(session, org_id, actor_id, Role.member)
     ann = await _get(session, org_id=org_id, annotation_id=annotation_id)
     await _require_author_or_admin(
@@ -1236,8 +1245,8 @@ async def restore(
     actor_identity_id: uuid.UUID | None = None,
 ) -> int:
     """Undo a :func:`soft_delete`: clear ``deleted_at`` and the comment
-    (or withdrawn suggestion) is back in the diary. Author or admin
-    only, same gate as the delete it reverses.
+    (or withdrawn suggestion) is back in the diary. Gated by
+    ``ChangeRights``, the same gate as the delete it reverses.
 
     Until this existed ``soft_delete`` had no inverse anywhere in the
     tree: the row was retained but unreachable on every surface, which
@@ -1355,7 +1364,7 @@ async def purge(
     ``note_parts.delete_part``. The ordinary, restorable removal is
     :func:`soft_delete`.
 
-    Admin only, NOT author-or-admin. Everything else in this module lets
+    Admin only, NOT the ``ChangeRights`` gate. Everything else in this module lets
     an author manage their own words, and that is right for a reversible
     delete; erasing a signed entry from a shared conversation for good is
     a different act, and the person best placed to abuse it is its

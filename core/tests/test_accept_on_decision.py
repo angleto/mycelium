@@ -24,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from tests_helpers import open_agent_worker
 
 from mycelium_core.db import admin_session, tenant_session
-from mycelium_core.errors import DomainError
+from mycelium_core.errors import DomainError, ForbiddenError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.activity_log import ActivityLog
 from mycelium_core.models.ai_assistant import AiAssistant
@@ -201,22 +201,27 @@ async def test_a_comment_signed_as_the_person_but_written_through_an_agent_is_re
 
 
 async def test_a_persons_comment_rewritten_by_an_agent_is_refused() -> None:
-    """An agent on an owner's token passes the admin override on edit, so
-    it can turn the owner's comment into an accept. Every write counts."""
+    """An agent on an owner's token used to pass the admin override on edit,
+    so it could turn the owner's comment into an accept; ``person_who_wrote``
+    then refused the decision because every write counts. Since task
+    8a7df3a9 a model takes no admin branch, so the rewrite itself is refused
+    and the comment still says what the person wrote."""
     w = await _world()
     task_id, sug = await _task_with_suggestion(w)
     dec = await _comment(w, task_id, "let me think about it")
-    async with w.through_agent() as s:
-        await anno.edit(
-            s,
-            org_id=w.org,
-            actor_id=w.user,
-            annotation_id=dec.id,
-            body=f"accept {sug.id}",
-            expected_version=dec.version,
-            actor_identity_id=w.agent,
-        )
-    assert await _refused(w, sug, dec.id) == "written_through_an_agent"
+    with pytest.raises(ForbiddenError) as refused:
+        async with w.through_agent() as s:
+            await anno.edit(
+                s,
+                org_id=w.org,
+                actor_id=w.user,
+                annotation_id=dec.id,
+                body=f"accept {sug.id}",
+                expected_version=dec.version,
+                actor_identity_id=w.agent,
+            )
+    assert refused.value.code == MessageCode.ANNOTATION_MODEL_NOT_AUTHOR
+    assert await _refused(w, sug, dec.id) == "suggestion_not_named"
 
 
 async def test_the_decision_must_name_the_suggestion_on_an_accept_line() -> None:

@@ -2613,7 +2613,8 @@ export interface paths {
          *     suggestion's rationale): the new text is the raw request body,
          *     streamed in instead of riding a tool argument. ``expected_version``
          *     is the optimistic cursor (a mismatch is ``stale_version`` -> 409);
-         *     author-or-admin only. Bearer (assistant identity preserved) or a
+         *     the gate of every comment write (``annotations.ChangeRights``).
+         *     Bearer (assistant identity preserved) or a
          *     single-use ``annotation_body:write`` capability (attributed to the
          *     token's user), consumed on success. Use the MCP
          *     ``edit_annotation_body_instructions`` /
@@ -2662,7 +2663,8 @@ export interface paths {
          *     comment/annotation body. Base gate (``expected_version`` +
          *     ``base_sha256`` from the ``body/raw`` headers): 409 ``patch.stale`` on
          *     drift, 422 on a diff that does not apply, nothing mutates on failure.
-         *     Author-or-admin only. Bearer or a single-use ``annotation_body:patch``
+         *     The gate of every comment write (``annotations.ChangeRights``).
+         *     Bearer or a single-use ``annotation_body:patch``
          *     capability, consumed on success. Use the MCP
          *     ``patch_text_block_capability`` tool (kind=``annotation``).
          */
@@ -2687,7 +2689,8 @@ export interface paths {
          * @description Append text to the END of a comment/annotation body without
          *     reading it first: the annotation twin of the note-part and
          *     task-description appends. ``expected_version`` omitted appends onto
-         *     the current version. Author-or-admin.
+         *     the current version. The gate of every comment write
+         *     (``annotations.ChangeRights``).
          */
         post: operations["append_to_annotation_body_annotations__annotation_id__body_append_post"];
         delete?: never;
@@ -2708,7 +2711,7 @@ export interface paths {
         /**
          * Prepend To Annotation Body
          * @description Prepend text to the FRONT of a comment/annotation body: the mirror
-         *     of the append route, same contract. Author-or-admin.
+         *     of the append route, same contract, same gate (``annotations.ChangeRights``).
          */
         post: operations["prepend_to_annotation_body_annotations__annotation_id__body_prepend_post"];
         delete?: never;
@@ -2734,7 +2737,7 @@ export interface paths {
          *     ``count=0`` replaces every occurrence; a positive ``count`` only the
          *     first N. Concurrency-safe via ``expected_version``. A no-op (``find``
          *     absent) returns ``replacements=0`` and leaves the version untouched.
-         *     Author-or-admin, like every other body write.
+         *     The gate of every body write (``annotations.ChangeRights``).
          */
         post: operations["replace_in_annotation_body_annotations__annotation_id__body_replace_post"];
         delete?: never;
@@ -2755,7 +2758,8 @@ export interface paths {
         /**
          * Restore Annotation
          * @description Undo a delete: the comment (or withdrawn suggestion) is back in
-         *     the diary. Author-or-admin, the same gate as the delete it reverses.
+         *     the diary. The same gate as the delete it reverses
+         *     (``annotations.ChangeRights``).
          *     Without this the soft delete was a one-way door -- the row was
          *     retained but unreachable on every surface.
          */

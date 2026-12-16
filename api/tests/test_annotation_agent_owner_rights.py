@@ -167,6 +167,15 @@ async def test_the_owner_of_an_assistant_may_change_its_comments_and_nobody_else
         status, _ = await _edit(c, other_agent, draft, "rewritten by a sibling agent")
         assert status == 403
 
+        # Even on a token that acts as the owner, a model takes no admin
+        # branch: it cannot rewrite the person's own comment.
+        persons = await _comment(c, owner_as_member, tid, "the person's own words")
+        as_owner = {**drafter, "X-Workspace-Role": "owner"}
+        assert await _flag(c, as_owner, tid, persons) is False
+        status, text = await _edit(c, as_owner, persons, "rewritten by the agent")
+        assert status == 403, text
+        assert "annotation.model_not_author" in text, text
+
         # The drafter still changes its own.
         status, text = await _edit(c, drafter, draft, "Dear Diego, the agent's revision")
         assert status == 200, text

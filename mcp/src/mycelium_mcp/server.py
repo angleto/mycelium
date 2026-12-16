@@ -1865,7 +1865,8 @@ async def append_to_comment(
 
     ``expected_version`` omitted appends onto the current version (blind
     append, no round trip); pass it to make the write conditional.
-    Returns ``{id, version, appended_chars}``. Author or admin only."""
+    Returns ``{id, version, appended_chars}``. Only on a comment you wrote:
+    a model never changes another's, it proposes a suggestion instead."""
     async with _tenant(token, org_id) as (s, org, user):
         ident, _tok = await _resolve_agent_context(s, org)
         v, n = await annotations_svc.append_to_body(
@@ -1893,7 +1894,8 @@ async def prepend_to_comment(
     """Prepend ``text`` to the FRONT of a comment without reading or
     resending its body: the mirror of ``append_to_comment``, for a
     correction or a TL;DR that has to lead. Returns ``{id, version,
-    prepended_chars}``. Author or admin only."""
+    prepended_chars}``. Only on a comment you wrote: a model never changes
+    another's, it proposes a suggestion instead."""
     async with _tenant(token, org_id) as (s, org, user):
         ident, _tok = await _resolve_agent_context(s, org)
         v, n = await annotations_svc.prepend_to_body(
@@ -1918,7 +1920,8 @@ async def update_comment(
     remove a comment but never rewrite one.
 
     ``comment_id`` is the ``id`` from ``add_comment`` / ``list_comments``;
-    author or admin only. ``expected_version`` is that comment's
+    only a comment you wrote (a model never changes another's; propose a
+    suggestion instead). ``expected_version`` is that comment's
     ``version`` (optimistic-concurrency guard -- fails with
     ``concurrency.stale_version`` if the comment changed since you read
     it, carrying the CURRENT ``current_version``; that is NOT a
@@ -1961,8 +1964,8 @@ async def replace_in_comment(
     only the first N. ``expected_version`` guards optimistic concurrency
     (same contract as ``update_comment``). Returns ``{id, version,
     replacements}``; a no-op (``find`` absent or empty) returns
-    replacements=0 and does not bump the version. Author or admin
-    only."""
+    replacements=0 and does not bump the version. Only on a comment you
+    wrote."""
     async with _tenant(token, org_id) as (s, org, user):
         ident, _tok = await _resolve_agent_context(s, org)
         v, n = await annotations_svc.replace_in_body(
@@ -1984,7 +1987,7 @@ async def restore_comment(
     token: str, org_id: str, comment_id: str, expected_version: int
 ) -> dict[str, Any]:
     """Undo a ``delete_comment``: the comment (or withdrawn suggestion)
-    is back in the diary. Author or admin only, the same gate as the
+    is back in the diary. Only on a comment you wrote, the same gate as the
     delete it reverses; ``expected_version`` is the deleted comment's
     ``version``.
 
@@ -2071,7 +2074,7 @@ async def restore_comment_revision(
     restorable: a restore reverts the words, never the thread's status,
     its assignee or its anchoring.
 
-    Author or admin, like every other write to a comment. Logged as a
+    Only on a comment you wrote, like every other write to a comment. Logged as a
     NEW revision on the ``restore`` channel, so the timeline stays
     monotonic and the restore is itself recoverable."""
     async with _tenant(token, org_id) as (s, org, user):
@@ -2095,7 +2098,7 @@ async def purge_comment(token: str, org_id: str, comment_id: str) -> dict[str, A
     for the comment family, and why it costs the ``delete:comments``
     danger scope. The ordinary, restorable removal is ``delete_comment``.
 
-    ADMIN only -- not author-or-admin like every other comment write.
+    ADMIN only -- not the author's gate like every other comment write.
     An author managing their own words is right for a reversible delete;
     erasing a signed entry from a shared conversation so that no trace
     remains is a different act, and the person most likely to want it
@@ -3012,7 +3015,7 @@ async def count_annotations(
 async def edit_annotation(
     token: str, org_id: str, annotation_id: str, body: str, expected_version: int
 ) -> dict[str, Any]:
-    """Edit an annotation's body (author or admin only). ``expected_version``
+    """Edit an annotation's body (only one you wrote). ``expected_version``
     is an optimistic-concurrency guard: if someone else saved since you read
     the annotation, this fails with ``concurrency.stale_version`` and the
     error carries the CURRENT ``current_version`` in its params. That is NOT a
@@ -8621,7 +8624,7 @@ async def edit_annotation_body_instructions(
     comment's text or a suggestion's rationale): stream the new text from
     a local file instead of spending it as an ``edit_annotation``
     argument. ``expected_version`` is the optimistic cursor (a mismatch is
-    stale_version -> 409); author-or-admin only. The response carries the
+    stale_version -> 409); only one you wrote. The response carries the
     new version."""
     from mycelium_core.config import get_settings
 
