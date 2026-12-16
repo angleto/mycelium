@@ -165,11 +165,15 @@ diverge, and nothing joined them: the two found that day differed by a sentence.
   population it acts on is measured by the same script's `db` mode: every
   free memory with a stored embedding, paired within one workspace and
   namespace, in a READ ONLY transaction, printing ids and similarities and
-  never a text. It has not been run in production: it runs in the backend pod
-  and nothing that reads production is available to the sessions that write
-  this code. Until it is, the threshold rests on the public sample alone. Its
-  escapes, a merge that should not have happened or a copy that should have
-  merged, are what tells whether 0.98 holds.
+  never a text. Run in production on 2026-12-16 (image 2.6.12, the predicate
+  inlined): 48 free memories in one workspace, 497 pairs within a namespace,
+  one pair at or above 0.9, the twin pair this record opens with, at 0.9923.
+  Production agrees with 0.98, the twin merges and nothing else reaches 0.9,
+  but 497 pairs cannot bound a rate of wrong merges, so the threshold still
+  rests on the public sample. The `db` mode is rerun when free memories pass
+  500 or after the first reported wrong merge, and a distinct pair it finds at
+  or above 0.98 reopens the threshold. Its escapes, a merge that should not
+  have happened or a copy that should have merged, are the other evidence.
 - A paragraph revised by two sentences or more overlaps an edit (44 of 118 at
   or above 0.98): whether a rewrite of one memory merges is not something a
   similarity threshold decides. A merge keeps the newer text, which is the

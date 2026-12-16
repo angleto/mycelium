@@ -625,7 +625,10 @@ AGENT_CHANNEL_KEY = "agent"
 #: revision of one paragraph (118 pairs, 44 at or above 0.98) overlaps the
 #: edits, so whether a rewrite merges is not something any threshold decides.
 #: The population the threshold acts on is measured by the script's ``db``
-#: mode, read-only in the backend pod; it has not been run in production.
+#: mode, read-only in the backend pod. In production on 2026-12-16: 48 free
+#: memories, 497 pairs, one at or above 0.9 (the known twins, 0.9923); too few
+#: pairs to bound wrong merges, so the sample above still decides. Rerun past
+#: 500 free memories or after a reported wrong merge.
 #: The figures this comment cited before (122 memories, 7 381 pairs) are
 #: withdrawn: their selection and pairs were never recorded, and 24 + 97 is
 #: 121.
