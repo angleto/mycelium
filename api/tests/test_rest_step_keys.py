@@ -486,7 +486,10 @@ async def _repeat_while_streaming(
 async def test_a_verifier_repeating_the_call_that_closes_its_round_is_answered() -> None:
     """The last calls of a verification run, a comment and the send-back
     out of the checking station that closes the round, repeated by a
-    resumed verifier: each answers its first answer, and each applied once.
+    resumed verifier after the author took the task again: each answers its
+    first answer, and each applied once. A worker that gave the task back is
+    answered; one that lost it is refused
+    (``test_a_repeat_by_a_worker_that_lost_the_task_is_refused_not_answered``).
     The send-back's claim is written in the round it closes. Idempotency.sym,
     ``ISTEP_KEEPS`` for ``IKCLOSE`` and ``CLOSING_CALL_ANSWERED``. Seen
     failing on 2026-12-16 against the trigger that deleted every key below
@@ -523,6 +526,15 @@ async def test_a_verifier_repeating_the_call_that_closes_its_round_is_answered()
         ]
         assert [r.status_code for r in first] == [200, 200], [r.text for r in first]
         assert (await c.get(f"/tasks/{tid}", headers=owner)).json()["check_round"] == rnd + 1
+        # The verdict gave the task back; the author takes it again. The
+        # verifier gave it back rather than lost it, so its repeats are
+        # answered, not refused (docs/executor-contract.md, possession).
+        r = await c.post(
+            "/tasks/workers", headers=cli, json={"label": "author", "model": "m", "provider": "q"}
+        )
+        assert r.status_code == 200, r.text
+        r = await c.post(f"/tasks/{tid}/leases", headers=cli, json={"worker_id": r.json()["id"]})
+        assert r.is_success, r.text
         again = [
             await c.post(f"/tasks/{tid}/comments", headers={**h, KEY: keys[0]}, json=note),
             await c.post(f"/tasks/{tid}/state", headers={**h, KEY: keys[1]}, json=back),

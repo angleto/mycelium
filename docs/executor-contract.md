@@ -22,7 +22,7 @@ task:<task id>:round:<round>:step:<step id>:call:<index>
 |---|---|
 | `task id` | The task the step works on: its full id, or the eight-digit short id the MCP surface hands out. Both forms are one key. |
 | `round` | The task's round of verification, `check_round` in `get_task`: how many times its work has left a checking station or been reopened. The hub keeps it; a writer cannot set it. |
-| `step id` | The executor's name for the step, 1 to 64 of `A-Z a-z 0-9 . _ -`, stable across a resume of the same run. |
+| `step id` | The executor's name for the step, 1 to 64 of `A-Z a-z 0-9 . _ -`, stable across a resume of the same run and unique to that run within the round (below). |
 | `index` | The call's position among the writes of the step, from 0, in the order the step makes them. |
 
 Two engines that run the same step of the same task in the same round derive
@@ -30,6 +30,19 @@ the same key: everything in it is either the hub's (task, round) or the run's
 own checkpointed position (step, index). The key carries no worker, no lease
 and no time, because a resume happens in a new process, under a new worker
 and a new lease.
+
+A step id belongs to one run within a round. A resume repeats the run's own
+step ids, which is what makes it apply nothing twice; a fresh run of the
+same task in the same round (not a resume: another attempt, another
+engine's plan) must not reuse the step ids of another run. A fresh run that
+does gets the other run's claims: the same call is answered the other run's
+answer, and another request under the key is refused,
+`idempotency.body_mismatch` (422), by design, since the hub cannot tell a
+second run from a resume that changed its mind. The executor tells a resume
+from a fresh run by its own persisted run state: a run it can reload, with
+its checkpointed step and index, is resumed under the same step ids; with no
+such state the run is fresh and names its steps anew (a run id in the step
+id is enough).
 
 ### Where it goes
 
@@ -86,9 +99,20 @@ The round is `check_round`, answered by MCP's `get_task` and by REST's
 In this order, in the transaction of the write:
 
 1. Possession. The worker must be allowed to write on the task (the rule of
-   P1): a worker that lost the task is refused, `task.lease.fence_stale`,
-   for a first call and for a repeat alike. A repeat is never answered from
-   the store to a worker that no longer holds the task.
+   P1, migration 0098, as decided on task 648296e7): a worker that LOST its
+   lease (it expired, it was preempted, or the write presents the fence of
+   an ended possession) is refused, `task.lease.fence_stale`, for a first
+   call and for a repeat alike, and a repeat is never answered from the
+   store to it. A worker that GAVE the task back (moved it to another state,
+   released its lease) is not judged by the lease: its repeat is answered
+   from the store, even after another worker took the task. This is what lets a
+   verifier whose verdict released its lease repeat that verdict and be
+   answered (point 2). The acceptance clause "repeat after a change of
+   possessor: `LEASE_FENCE_STALE`" means a lost lease. Measured in
+   `api/tests/test_rest_step_keys.py`: a lost worker's repeat is refused
+   (`test_a_repeat_by_a_worker_that_lost_the_task_is_refused_not_answered`),
+   a verifier that gave the task back is answered after the author took it
+   (`test_a_verifier_repeating_the_call_that_closes_its_round_is_answered`).
 2. The round. A key is applied only in the task's current round. A key of
    the round that has just closed is answered if it was applied, never
    applied: the call that closes a round (a verdict out of the checking

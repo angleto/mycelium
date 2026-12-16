@@ -342,7 +342,9 @@ async def test_a_key_ends_with_the_round_after_its_own_and_cannot_be_applied_aga
     failing on 2026-12-16 with the round check of ``claim_step`` disabled
     (the key of the closed round was applied again), and, for the round it
     survives, against the trigger that deleted it with the round it names
-    (``idempotency.round_closed`` instead of the first answer)."""
+    (``idempotency.round_closed`` instead of the first answer), and, for the
+    claim put back two rounds on, with ``claim_step`` answering keys of two
+    rounds back (the stored answer instead of the refusal)."""
     e = await _executor()
     key = e.key("s3", 0)
     first = await _comment(e, key)
@@ -370,15 +372,41 @@ async def test_a_key_ends_with_the_round_after_its_own_and_cannot_be_applied_aga
     assert await e.keys() == [(key, 0)]
     assert await _comment(e, key) == first
     assert await _comments(e) == 1
+    table = ApiIdempotency.__table__
+    async with e.o.session(PERSON) as s:  # type: ignore[attr-defined]
+        q = select(table).where(table.c.task_id == e.task_id)
+        row = dict((await s.execute(q)).mappings().one())
     assert await through_the_station() == 2
     assert await e.keys() == []
     with pytest.raises(UnprocessableError) as exc:
         await _comment(e, key)
     assert exc.value.code == MessageCode.IDEMPOTENCY_ROUND_CLOSED
     assert exc.value.params == {"key_round": "0", "task_round": "2"}
+    # The window is claim_step's, not only the trigger's: the claim put back,
+    # a key two rounds old is still refused, not answered.
+    async with tenant_session(str(e.o.org), str(e.o.user), actor_kind="system") as s:
+        await s.execute(table.insert().values(row))
+    assert await e.keys() == [(key, 0)]
+    with pytest.raises(UnprocessableError) as exc:
+        await _comment(e, key)
+    assert exc.value.code == MessageCode.IDEMPOTENCY_ROUND_CLOSED
     assert await _comments(e) == 1
     await _comment(e, e.key("s3", 0, round_=2))
     assert await _comments(e) == 2
+
+
+async def test_a_writer_cannot_set_the_round(_embedder: None) -> None:
+    """``check_round`` is the hub's: a write that sets it is ignored
+    (``tasks_check_round``), so no writer can bring a closed round's keys
+    back to life or end the current round's early. Seen failing on
+    2026-12-16 with the trigger's ``NEW.check_round := OLD.check_round``
+    taken out (the round became the value written)."""
+    e = await _executor()
+    async with tenant_session(str(e.o.org), str(e.o.user), actor_kind="system") as s:
+        await s.execute(update(Task).where(Task.id == e.task_id).values(check_round=5))
+    async with e.o.session(PERSON) as s:  # type: ignore[attr-defined]
+        q = select(Task.check_round).where(Task.id == e.task_id)
+        assert (await s.execute(q)).scalar_one() == 0
 
 
 async def test_a_key_dies_with_its_task(_embedder: None) -> None:
