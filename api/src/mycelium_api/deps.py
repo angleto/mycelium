@@ -19,7 +19,8 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mycelium_api import route_scopes
+from mycelium_api import route_scopes, step_keys
+from mycelium_api.step_keys import opens_workspace_session
 from mycelium_core.config import get_settings
 from mycelium_core.db import admin_session, arm_lease_fence, tenant_session
 from mycelium_core.errors import AuthError, ConflictError, ForbiddenError, NotFoundError
@@ -488,6 +489,10 @@ async def _tenant_scope(
             text("SELECT set_config('app.current_role', :r, true)"),
             {"r": role.value},
         )
+        # An executor's step key (task 3aa8edfe) is claimed here, in the
+        # session the write runs in, once the role is published: the claim
+        # reads the task under the caller's rights (``step_keys``).
+        await step_keys.claim_pending_step(session, org_id=org_id, actor_id=user.id)
         yield TenantCtx(
             session=session,
             user_id=user.id,
@@ -585,6 +590,7 @@ def _confine_agent_token(claims: dict[str, Any], org_id: uuid.UUID) -> None:
         raise ForbiddenError(MessageCode.AGENT_WORKSPACE_MISMATCH)
 
 
+@opens_workspace_session
 async def tenant_ctx(
     user: Annotated[User, Depends(current_user)],
     claims: Annotated[dict[str, Any], Depends(current_claims)],
@@ -797,6 +803,9 @@ async def _capability_or_bearer(
     ``decode_token_async`` does not know ``mycelium_cap_``, so such a token is
     rejected everywhere else."""
     if capability_tokens.is_capability_token(token):
+        # Whoever holds the URL is not the session, for a step key as for
+        # the worker header: refused before anything is written.
+        step_keys.refuse_pending_step()
         princ = await capability_tokens.authenticate(token)
         if princ is None:
             raise AuthError(MessageCode.CAPABILITY_TOKEN_INVALID)
@@ -880,6 +889,7 @@ async def _assert_attachment_parent(
         raise ForbiddenError(MessageCode.CAPABILITY_TOKEN_SCOPE)
 
 
+@opens_workspace_session
 async def part_body_write_ctx(
     part_id: uuid.UUID,
     token: Annotated[str, Depends(_bearer_token)],
@@ -906,6 +916,7 @@ async def part_body_write_ctx(
         yield ctx
 
 
+@opens_workspace_session
 async def attachment_read_ctx(
     attachment_id: uuid.UUID,
     token: Annotated[str, Depends(_bearer_token)],
@@ -948,6 +959,7 @@ async def attachment_read_ctx(
 # itself the scoped resource -- so they need no extra row read.
 
 
+@opens_workspace_session
 async def note_attachment_write_ctx(
     note_id: uuid.UUID,
     token: Annotated[str, Depends(_bearer_token)],
@@ -974,6 +986,7 @@ async def note_attachment_write_ctx(
         yield ctx
 
 
+@opens_workspace_session
 async def task_attachment_write_ctx(
     task_id: uuid.UUID,
     token: Annotated[str, Depends(_bearer_token)],
@@ -1000,6 +1013,7 @@ async def task_attachment_write_ctx(
         yield ctx
 
 
+@opens_workspace_session
 async def attachment_stream_write_ctx(
     token: Annotated[str, Depends(_bearer_token)],
     note_id: Annotated[uuid.UUID | None, Query()] = None,
@@ -1040,6 +1054,7 @@ async def attachment_stream_write_ctx(
         yield ctx
 
 
+@opens_workspace_session
 async def part_body_read_ctx(
     part_id: uuid.UUID,
     token: Annotated[str, Depends(_bearer_token)],
@@ -1067,6 +1082,7 @@ async def part_body_read_ctx(
         yield ctx
 
 
+@opens_workspace_session
 async def part_body_patch_ctx(
     part_id: uuid.UUID,
     token: Annotated[str, Depends(_bearer_token)],
@@ -1093,6 +1109,7 @@ async def part_body_patch_ctx(
         yield ctx
 
 
+@opens_workspace_session
 async def task_description_read_ctx(
     task_id: uuid.UUID,
     token: Annotated[str, Depends(_bearer_token)],
@@ -1120,6 +1137,7 @@ async def task_description_read_ctx(
         yield ctx
 
 
+@opens_workspace_session
 async def task_description_write_ctx(
     task_id: uuid.UUID,
     token: Annotated[str, Depends(_bearer_token)],
@@ -1146,6 +1164,7 @@ async def task_description_write_ctx(
         yield ctx
 
 
+@opens_workspace_session
 async def task_description_patch_ctx(
     task_id: uuid.UUID,
     token: Annotated[str, Depends(_bearer_token)],
@@ -1173,6 +1192,7 @@ async def task_description_patch_ctx(
         yield ctx
 
 
+@opens_workspace_session
 async def annotation_body_read_ctx(
     annotation_id: uuid.UUID,
     token: Annotated[str, Depends(_bearer_token)],
@@ -1200,6 +1220,7 @@ async def annotation_body_read_ctx(
         yield ctx
 
 
+@opens_workspace_session
 async def annotation_body_write_ctx(
     annotation_id: uuid.UUID,
     token: Annotated[str, Depends(_bearer_token)],
@@ -1226,6 +1247,7 @@ async def annotation_body_write_ctx(
         yield ctx
 
 
+@opens_workspace_session
 async def annotation_body_patch_ctx(
     annotation_id: uuid.UUID,
     token: Annotated[str, Depends(_bearer_token)],

@@ -34,6 +34,7 @@ from fastapi import APIRouter, Depends, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 
 from mycelium_api.deps import TenantCtx, tenant_ctx
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.config import get_settings
 from mycelium_core.errors import NotFoundError
 from mycelium_core.i18n import MessageCode
@@ -52,7 +53,7 @@ from mycelium_core.models.payment_connector import (
 from mycelium_core.services import payment_connectors as svc
 from mycelium_core.services.rbac import ensure_role
 
-router = APIRouter(tags=["payment-connectors"])
+router = APIRouter(route_class=StepKeyRoute, tags=["payment-connectors"])
 
 
 # --- request / response models ---------------------------------------------

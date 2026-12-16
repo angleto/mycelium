@@ -27,6 +27,7 @@ from mycelium_api.schemas import (
     TokenOut,
     VerifyEmailIn,
 )
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.config import get_settings
 from mycelium_core.db import admin_session
 from mycelium_core.errors import ForbiddenError
@@ -47,7 +48,7 @@ from mycelium_core.services.auth import (
 from mycelium_core.services.image_validation import IMAGE_MAX_BYTES
 from mycelium_core.services.users import get_user_avatar, set_user_avatar, update_profile
 
-router = APIRouter(prefix="/auth", tags=["auth"])
+router = APIRouter(route_class=StepKeyRoute, prefix="/auth", tags=["auth"])
 
 
 @router.post("/signup", response_model=SignupOut)

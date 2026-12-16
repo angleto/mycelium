@@ -21083,6 +21083,11 @@ export interface components {
             updated_at: string;
             /** Version */
             version: number;
+            /**
+             * Check Round
+             * @default 0
+             */
+            check_round?: number;
             /** Tags */
             tags?: components["schemas"]["TagBrief"][];
             /** Start At */

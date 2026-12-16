@@ -31,6 +31,15 @@ from mycelium_cli.http import (
 #: The shell variable holding this shell's worker (``mycelium worker open``).
 WORKER_ENV_VAR = "MYCELIUM_WORKER"
 
+#: The step key given to this invocation (``mycelium --step-key``), for its
+#: write; set by the root command before any subcommand runs.
+_step_key: str | None = None
+
+
+def set_step_key(key: str | None) -> None:
+    global _step_key
+    _step_key = key or None
+
 
 def active_profile() -> tuple[str, Profile, Credential]:
     cfg = load_config()
@@ -70,6 +79,7 @@ def client(
     with authed_client(base_url, cred, role=role, admin_mode=admin_mode, timeout=timeout) as c:
         if person is None and as_worker:
             c.worker = (os.environ.get(WORKER_ENV_VAR) or "").strip() or None
+        c.step_key = _step_key
         yield c
 
 
@@ -243,7 +253,7 @@ def post_create(
     The key is generated once per run, so the resends of one run are one
     create; ``idempotency_key`` lets a caller that re-runs the command (a
     script, an agent) make the runs one create too."""
-    key = idempotency_key or uuid.uuid4().hex
+    key = idempotency_key or (c.step_key if isinstance(c, Client) else None) or uuid.uuid4().hex
     headers = {IDEMPOTENCY_HEADER: key}
     # The last thing that left the outcome unknown: a send that never got an
     # answer, or an answer that does not say whether the create landed.

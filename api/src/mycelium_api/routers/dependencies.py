@@ -16,9 +16,10 @@ from mycelium_api.schemas import (
     GraphNode,
     GraphOut,
 )
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.services import dependencies as svc
 
-router = APIRouter(tags=["dependencies"])
+router = APIRouter(route_class=StepKeyRoute, tags=["dependencies"])
 
 
 @router.post("/dependencies", response_model=DependencyOut)

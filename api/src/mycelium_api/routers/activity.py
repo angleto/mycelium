@@ -23,9 +23,10 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
 
 from mycelium_api.deps import TenantCtx, tenant_ctx
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.services import activity as svc
 
-router = APIRouter(prefix="/activity", tags=["activity"])
+router = APIRouter(route_class=StepKeyRoute, prefix="/activity", tags=["activity"])
 
 
 class WatermarkOut(BaseModel):

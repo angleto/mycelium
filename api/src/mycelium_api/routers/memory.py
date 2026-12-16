@@ -28,12 +28,13 @@ from mycelium_api.schemas import (
     TagRefIn,
     TierCountsOut,
 )
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.embedder import embedder_available
 from mycelium_core.models.memory_blob import MemoryBlob
 from mycelium_core.models.tag import Tag
 from mycelium_core.services import memory as svc
 
-router = APIRouter(prefix="/memory", tags=["memory"])
+router = APIRouter(route_class=StepKeyRoute, prefix="/memory", tags=["memory"])
 
 
 #: The twin of the MCP surface's recall snippet, and the same number on

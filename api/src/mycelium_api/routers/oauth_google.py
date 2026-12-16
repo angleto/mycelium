@@ -34,6 +34,7 @@ from sqlalchemy import select
 from starlette.responses import RedirectResponse
 
 from mycelium_api.deps import TenantCtx, tenant_ctx
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.config import get_settings
 from mycelium_core.crypto import encrypt_secret
 from mycelium_core.db import tenant_session
@@ -60,7 +61,7 @@ from mycelium_core.models.email import (
 )
 from mycelium_core.services import google_calendar as gcal_svc
 
-router = APIRouter(prefix="/oauth/google", tags=["oauth"])
+router = APIRouter(route_class=StepKeyRoute, prefix="/oauth/google", tags=["oauth"])
 
 _SCOPES_BY_REQUEST: dict[str, tuple[str, ...]] = {
     "gmail": (SCOPE_OPENID, SCOPE_EMAIL, SCOPE_GMAIL),

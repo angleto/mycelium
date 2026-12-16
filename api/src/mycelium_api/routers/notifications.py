@@ -23,6 +23,7 @@ from mycelium_api.schemas import (
     RecurrenceOut,
     VapidPublicKeyOut,
 )
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.config import get_settings
 from mycelium_core.models.notification import (
     Notification,
@@ -33,7 +34,7 @@ from mycelium_core.models.notification import (
 from mycelium_core.services import notifications as svc
 from mycelium_core.services import push_subscriptions as push_svc
 
-router = APIRouter(prefix="/notifications", tags=["notifications"])
+router = APIRouter(route_class=StepKeyRoute, prefix="/notifications", tags=["notifications"])
 
 
 def _pref_out(p: NotificationPref) -> NotificationPrefOut:

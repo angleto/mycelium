@@ -41,6 +41,7 @@ from fastapi import APIRouter, Header, Request, Response
 from pydantic import BaseModel
 from sqlalchemy import select
 
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.config import get_settings
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.errors import AuthError, DomainError, ForbiddenError, NotFoundError
@@ -52,7 +53,9 @@ from mycelium_core.services.payment_events import PayloadError, get_mapper
 
 _log = logging.getLogger("mycelium.api.connector_webhooks")
 
-router = APIRouter(prefix="/api/v1/connectors", tags=["payment-connectors"])
+router = APIRouter(
+    route_class=StepKeyRoute, prefix="/api/v1/connectors", tags=["payment-connectors"]
+)
 
 API_KEY_HEADER = "X-Connector-Api-Key"
 

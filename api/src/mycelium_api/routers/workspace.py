@@ -29,6 +29,7 @@ from mycelium_api.schemas import (
     WorkspaceSummaryOut,
     WorkspaceVersionOut,
 )
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.concurrency import optimistic_update
 from mycelium_core.config import get_settings
 from mycelium_core.db import admin_session
@@ -55,7 +56,7 @@ from mycelium_core.services.auth import (
 from mycelium_core.services.economics import Economic
 from mycelium_core.services.rbac import ensure_role, get_role
 
-router = APIRouter(prefix="/workspaces", tags=["workspaces"])
+router = APIRouter(route_class=StepKeyRoute, prefix="/workspaces", tags=["workspaces"])
 
 
 @router.get("", response_model=list[WorkspaceSummaryOut])

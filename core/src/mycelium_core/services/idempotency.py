@@ -229,7 +229,11 @@ async def claim_create(
     ``request`` is the service call's own arguments, so the same key reused
     for a different request is refused (422) instead of answered with a
     result belonging to another question; a sibling still in flight is 409."""
-    if idempotency_key is None:
+    if idempotency_key is None or idempotency_key.startswith(STEP_KEY_PREFIX):
+        # A step key is claimed by ``claim_step``, by the surface that opened
+        # the write's transaction (MCP's ``step_key_arg``, REST's
+        # ``step_keys``); a create claim here would keep a second row for the
+        # same call, with no round to end it.
         return None
     if not idempotency_key.strip() or len(idempotency_key) > KEY_MAX_CHARS:
         raise UnprocessableError(MessageCode.IDEMPOTENCY_KEY_INVALID, max_chars=str(KEY_MAX_CHARS))

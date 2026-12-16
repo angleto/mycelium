@@ -31,10 +31,13 @@ service's create claim). On any other write it is refused
 (``idempotency.key_not_step``) rather than accepted and ignored, since a key
 that changes nothing reads to its caller exactly like one that works.
 
-What it does not cover: the REST surface, whose writes take the
-``X-Mycelium-Worker`` header but no step key yet; a tool whose answer is
-not JSON is kept as its JSON rendering, which is what a caller of this
-transport receives anyway.
+A tool that declares the argument still receives a step key, and its
+service's create claim (``idempotency.claim_create``) leaves a step key to
+this claim, so the call keeps one row.
+
+The REST surface applies the same claim through ``mycelium_api.step_keys``.
+What it does not cover: a tool whose answer is not JSON is kept as its JSON
+rendering, which is what a caller of this transport receives anyway.
 """
 
 from __future__ import annotations
@@ -130,10 +133,6 @@ def with_step_key(fn: Callable[..., Any], name: str) -> Callable[..., Any]:
             if raw is not None and not own:
                 raise UnprocessableError(MessageCode.IDEMPOTENCY_KEY_NOT_STEP)
             return await fn(*args, **kwargs)
-        if own:
-            # The step claim is this call's; the service's create claim would
-            # keep a second row for the same call, with no round to end it.
-            kwargs[STEP_KEY_ARG] = None
         try:
             bound = new_sig.bind(*args, **{**kwargs, STEP_KEY_ARG: raw})
         except TypeError:

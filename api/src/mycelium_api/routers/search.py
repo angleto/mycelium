@@ -17,12 +17,13 @@ from pydantic import BaseModel, Field
 
 from mycelium_api.deps import TenantCtx, tenant_admin_ctx, tenant_ctx
 from mycelium_api.schemas import SearchClickIn, SearchHit, SearchIn, TagBrief
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.services import notes as notes_svc
 from mycelium_core.services import search_clicks as clicks_svc
 from mycelium_core.services import task_search as svc
 from mycelium_core.services import tasks as tasks_svc
 
-router = APIRouter(prefix="/search", tags=["search"])
+router = APIRouter(route_class=StepKeyRoute, prefix="/search", tags=["search"])
 
 
 @router.post("", response_model=list[SearchHit])

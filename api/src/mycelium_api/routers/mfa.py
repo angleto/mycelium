@@ -20,11 +20,12 @@ from mycelium_api.schemas import (
     MfaSetupOut,
     MfaStatusOut,
 )
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.db import admin_session
 from mycelium_core.services import mfa as mfa_svc
 from mycelium_core.services.auth import get_user
 
-router = APIRouter(prefix="/mfa", tags=["mfa"])
+router = APIRouter(route_class=StepKeyRoute, prefix="/mfa", tags=["mfa"])
 
 
 def _qr_png_base64(data: str) -> str:

@@ -2,8 +2,9 @@
 
 What an executor (a client of the hub that works a task under a lease,
 ADR-0121) must do and may rely on. This revision states one clause, derived
-idempotency (P3); the other clauses are listed under "Gaps" with the task
-that writes each.
+idempotency (P3), on every surface an executor writes through (MCP, REST,
+the CLI) and with its theorem; the other clauses are listed under "Gaps"
+with the task that writes each.
 
 ## Derived idempotency (P3)
 
@@ -32,12 +33,44 @@ and a new lease.
 
 ### Where it goes
 
-On MCP, the `idempotency_key` argument, which every write tool takes. A key
-starting with `task:` that does not match the form above is refused
+An executor reaches the hub over MCP or REST (ADR-0121), and a coding agent
+on a person's machine may write through the CLI, which writes over REST.
+The key travels on each:
+
+| Surface | Where | Measured |
+|---|---|---|
+| MCP | the `idempotency_key` argument, which every write tool takes | `core/tests/test_step_keys.py` |
+| REST | the `Idempotency-Key` header, on every write route | `api/tests/test_rest_step_keys.py` |
+| CLI | `mycelium --step-key <key> <command>`, sent as that header with the command's write | `api/tests/test_rest_step_keys.py` |
+
+A key starting with `task:` that does not match the form above is refused
 (`idempotency.step_key_invalid`), never taken for a free-form key. A
-free-form key is accepted only by the creates that declare it
-(`create_task`, `create_note`, `add_comment`, `memory_write`) and refused by
-every other write (`idempotency.key_not_step`).
+free-form key is accepted only by the creates that declare it (on MCP
+`create_task`, `create_note`, `add_comment`, `memory_write`; on REST the
+routes that read `Idempotency-Key` for a client's create key) and refused by
+every other write (`idempotency.key_not_step`). A step key where none can be
+taken is refused, `idempotency.step_key_not_taken`: a read, a route outside
+a workspace session (sign-in, the public invoice API, webhooks), and a
+capability link, whose holder is not the session.
+
+On REST a step key keys a body of at most `note_patch_max_bytes` sent with a
+`Content-Length`, which every inline write fits; a larger body is the
+bulk-bytes path of an attachment and is refused with a key
+(`idempotency.step_key_bulk_body`) rather than buffered to digest it. The
+answer a repeat receives is the first one's status, body and headers, less
+`Content-Length` and `Set-Cookie`.
+
+The CLI sends the key with one write. A command that makes a second,
+different write is refused before sending it, since a key names one call;
+the same write resent after an unknown outcome is the same call. The key is
+a per-invocation option, not an environment variable, so that it cannot
+outlive the step it names.
+
+The same key over two surfaces is two operations, so the second is another
+request under the key (`idempotency.body_mismatch`), never a second effect.
+
+The round is `check_round`, answered by MCP's `get_task` and by REST's
+`GET /tasks/{id}`.
 
 ### What the hub owes
 
@@ -79,8 +112,8 @@ between the effect and the next checkpoint repeats the effect.
 
 | Clause | State |
 |---|---|
-| Derived idempotency (P3) on MCP | Delivered (task 3aa8edfe). |
-| Derived idempotency (P3) on REST | Not delivered: REST writes take `X-Mycelium-Worker` but no step key. |
+| Derived idempotency (P3) on MCP, REST and the CLI | Delivered (task 3aa8edfe); the theorem is `theory/Idempotency.sym`. |
+| Derived idempotency (P3) on a bulk upload | Not delivered: an attachment body over `note_patch_max_bytes` takes no step key; a repeated upload makes a second attachment. |
 | Identity and credential (P4) | Not written (task 8ef65960). |
 | Pull and lease on identity (P1, P6) | Not written here (tasks 648296e7, 0089eacf). |
 | Model call and spend (P5, P2) | Not written (tasks 06811aa5, d900250c). |

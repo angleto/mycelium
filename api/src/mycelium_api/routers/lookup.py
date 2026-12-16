@@ -16,10 +16,11 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
 
 from mycelium_api.deps import TenantCtx, tenant_ctx
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.services import lookup as svc
 from mycelium_core.services.note_effective import is_review_gated
 
-router = APIRouter(prefix="/lookup", tags=["lookup"])
+router = APIRouter(route_class=StepKeyRoute, prefix="/lookup", tags=["lookup"])
 
 
 class LookupMatchOut(BaseModel):

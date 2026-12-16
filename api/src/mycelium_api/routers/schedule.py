@@ -18,6 +18,7 @@ from mycelium_api.schemas import (
     TaskScheduleIn,
     VersionOut,
 )
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.errors import NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.schedule import Schedule
@@ -25,7 +26,7 @@ from mycelium_core.services import scheduler as svc
 from mycelium_core.services import tasks as tasks_svc
 from mycelium_core.services.economics import Economic, EconomicGrant
 
-router = APIRouter(tags=["schedule"])
+router = APIRouter(route_class=StepKeyRoute, tags=["schedule"])
 
 
 def _out(s: Schedule, *, grant: EconomicGrant | None) -> ScheduleOut:

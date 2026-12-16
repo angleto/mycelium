@@ -25,13 +25,14 @@ from mycelium_api.schemas import (
     DispatchTickIn,
     DispatchTickOut,
 )
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.models.dispatch_request import DispatchRequest
 from mycelium_core.models.executor import Executor
 from mycelium_core.models.task import Task
 from mycelium_core.services import dispatch_loop as svc
 from mycelium_core.services.economics import Economic, EconomicGrant
 
-router = APIRouter(prefix="/dispatch", tags=["dispatch"])
+router = APIRouter(route_class=StepKeyRoute, prefix="/dispatch", tags=["dispatch"])
 
 
 async def _out(
