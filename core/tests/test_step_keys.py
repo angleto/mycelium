@@ -265,6 +265,9 @@ async def test_the_short_and_the_full_task_id_are_one_key(_embedder: None) -> No
 
 
 async def test_a_repeat_by_a_worker_that_lost_the_task_is_refused(_embedder: None) -> None:
+    """Idempotency.sym, ``LOST_KEYED_REFUSED``. Seen failing on 2026-12-16
+    with the call of ``task_write_refuse_lost`` taken out of ``claim_step``
+    (the lost worker was answered the stored answer)."""
     e = await _executor()
     key = e.key("s3", 0)
     await _comment(e, key)
@@ -287,7 +290,13 @@ async def test_a_repeat_by_a_worker_that_lost_the_task_is_refused(_embedder: Non
 async def test_a_resumed_executor_is_answered_without_a_second_effect(_embedder: None) -> None:
     """The case the task exists for: the process dies mid-step, its lease
     lapses, a new process opens a new worker, takes the task again and
-    repeats the step's calls."""
+    repeats the step's calls.
+
+    Idempotency.sym, ``ISTEP_KEEPS`` for a step of the lease
+    (``IPOSSESS``): a lease ending and a new one taken leave the claims as
+    they are. Seen failing on 2026-12-16 with a trigger, added to the test
+    database and dropped after, deleting the task's claims when a lease row
+    ends (the repeat applied a second effect)."""
     e = await _executor()
     key = e.key("s3", 0)
     first = await _comment(e, key)
@@ -325,6 +334,10 @@ async def test_a_repeated_hand_in_is_answered_not_moved_again(_embedder: None) -
 
 
 async def test_a_key_ends_with_its_round_and_cannot_be_applied_again(_embedder: None) -> None:
+    """Idempotency.sym, ``ISTEP_KEEPS`` for ``ICLOSE`` and
+    ``CLOSED_ROUND_KEYED_REFUSED``. Seen failing on 2026-12-16 with the
+    round check of ``claim_step`` disabled (the key of the closed round was
+    applied again)."""
     e = await _executor()
     key = e.key("s3", 0)
     await _comment(e, key)
@@ -431,6 +444,11 @@ async def test_a_refused_write_leaves_no_claim(_embedder: None) -> None:
 
 
 async def test_concurrent_repeats_apply_once(_embedder: None) -> None:
+    """Idempotency.sym, ``ISTEP_KEEPS`` for ``IAPPLY`` and ``AT_MOST_ONCE``,
+    and the slice's assumption that a keyed write is atomic. Seen failing on
+    2026-12-16 with ``uq_api_idempotency_step_claim`` dropped from the test
+    database and the claim's ``ON CONFLICT`` left without a target (four
+    claims, four comments)."""
     e = await _executor()
     key = e.key("s3", 0)
     results = await asyncio.gather(*(_comment(e, key) for _ in range(4)), return_exceptions=True)

@@ -1,0 +1,313 @@
+-- Slice 8 of the core theory of Mycelium (task 3aa8edfe): an executor's
+-- step key, for at most one applied effect per key.
+--
+-- The state is a task's lease rows (Lease.sym's lt), the task's round of
+-- verification (tasks.check_round), and for each step key whether the hub
+-- keeps a claim on it (a row of api_idempotency with task_id set) and how
+-- many times a write under it was applied. A key is a number here; kr
+-- gives the round its text names (task:<id>:round:<n>:...), which is fixed
+-- by the key and universally quantified in every claim. A key is one row
+-- of the unique index (org, actor, key), so "a key" is a key of one actor.
+--
+-- It refines Lease.sym: a keyed write is admitted by Lease's WRITES, the
+-- rule migration 0098 enforces (task_write_refuse_lost), so a repeat is
+-- refused to a worker that lost the task by Lease's own theorems and not
+-- by a second statement of them; and the lease's steps (LSTEP) are steps
+-- here too, interleaved with the writes in any order.
+--
+-- Each step is one transaction that nothing interleaves with. For a keyed
+-- write that is an assumption the code discharges: the claim is an INSERT
+-- ... ON CONFLICT DO NOTHING on the unique index, in the transaction of the
+-- write and of the answer kept with it (services/idempotency.claim_step,
+-- record_step), so a second transaction with the key waits on the index
+-- until the first commits or rolls back, and then reads what it left.
+--
+-- Not modelled, because the claim does not depend on them: the refusals
+-- that change nothing (another request under the key, a call in flight, a
+-- key malformed), unkeyed writes, and the answer kept with the claim.
+--
+-- The proofs are in the forms Symbolum accepts (symbolum.pin).
+
+import Lease
+
+-- IST a r c e: the lease rows a, the round r, the claims c, the applied
+-- effects e (how many times a write under each key was applied).
+datatype ist = IST lt num (num -> bool) (num -> num)
+
+define IROWS : ist -> lt
+  IROWS (IST a r c e) = a
+end
+
+define IRND : ist -> num
+  IRND (IST a r c e) = r
+end
+
+define ICL : ist -> num -> bool
+  ICL (IST a r c e) = c
+end
+
+define IEFF : ist -> num -> num
+  IEFF (IST a r c e) = e
+end
+
+-- The operations, as the code makes them:
+--   IAPPLY k p f lost x   the first call under key x by holder k (with a
+--                         fence f when p, as WRITES reads them): admitted
+--                         by possession (task_write_refuse_lost), a key of
+--                         the task's current round (claim_step's round
+--                         check), no claim on x yet; the claim and the
+--                         effect are one transaction.
+--   IREPLAY k p f lost x  a repeat: admitted the same way, the claim kept;
+--                         the stored answer is returned and nothing moves.
+--   ICLOSE                the round closes: check_round + 1 (the trigger
+--                         tasks_check_round), and the claims of the rounds
+--                         before it are deleted in the same transaction
+--                         (trg_tasks_step_keys_end, migration 0100).
+--   IPOSSESS o            a step of the lease (Lease.sym's LSTEP).
+datatype iop = IAPPLY num bool num (num -> bool) num | IREPLAY num bool num (num -> bool) num | ICLOSE | IPOSSESS lop
+
+datatype iops = INIL | ICONS iop iops
+
+define ISTEP : (num -> num) -> iop -> ist -> ist -> bool
+  ISTEP kr (IAPPLY k p f lost x) a b = (WRITES k p f lost (IROWS a) /\ kr x = IRND a /\ ~ICL a x /\ IROWS b = IROWS a /\ IRND b = IRND a /\ ICL b x /\ IEFF b x = SUC (IEFF a x) /\ (!y. ~(y = x) ==> (ICL b y = ICL a y /\ IEFF b y = IEFF a y)))
+  ISTEP kr (IREPLAY k p f lost x) a b = (WRITES k p f lost (IROWS a) /\ kr x = IRND a /\ ICL a x /\ b = a)
+  ISTEP kr ICLOSE a b = (IROWS b = IROWS a /\ IRND b = SUC (IRND a) /\ (!y. ICL b y = (ICL a y /\ ~(kr y < SUC (IRND a)))) /\ (!y. IEFF b y = IEFF a y))
+  ISTEP kr (IPOSSESS o) a b = (LSTEP o (IROWS a) (IROWS b) /\ IRND b = IRND a /\ (!y. ICL b y = ICL a y) /\ (!y. IEFF b y = IEFF a y))
+end
+
+define IRUN : (num -> num) -> iops -> ist -> ist -> bool
+  IRUN kr INIL a b = (a = b)
+  IRUN kr (ICONS o os) a b = (?m:ist. ISTEP kr o a m /\ IRUN kr os m b)
+end
+
+-- The invariant: at most one effect per key; a key with its effect is
+-- claimed or of a closed round; a claim is of the current round.
+define IINV : (num -> num) -> ist -> bool
+  IINV kr (IST a r c e) = (!x. e x <= 1 /\ (e x = 1 ==> (c x \/ kr x < r)) /\ (c x ==> kr x = r))
+end
+
+theorem IINV_AT : !kr a. IINV kr a = (!x. IEFF a x <= 1 /\ (IEFF a x = 1 ==> (ICL a x \/ kr x < IRND a)) /\ (ICL a x ==> kr x = IRND a))
+proof
+  fix kr a
+  induction a using IST_INDUCT
+  case 1 a r c e:
+    simp [IINV, IEFF, ICL, IRND]
+  end
+qed
+
+-- A task with no claim and no effect under any key: every task, at its
+-- creation (a key names a task, and a claim goes with its task).
+define IEMPTY : ist -> bool
+  IEMPTY (IST a r c e) = (!x. ~c x /\ e x = 0)
+end
+
+theorem IEMPTY_AT : !a. IEMPTY a = (!x. ~ICL a x /\ IEFF a x = 0)
+proof
+  fix a
+  induction a using IST_INDUCT
+  case 1 a r c e:
+    simp [IEMPTY, IEFF, ICL]
+  end
+qed
+
+theorem IINV_ONE : !kr a x. IINV kr a ==> (IEFF a x <= 1 /\ (IEFF a x = 1 ==> (ICL a x \/ kr x < IRND a)) /\ (ICL a x ==> kr x = IRND a))
+proof
+  fix kr a x
+  rewrite IINV_AT
+  assume h
+  by auto from h
+qed
+
+-- Each operation keeps the invariant.
+theorem ISTEP_KEEPS : !kr o a b. IINV kr a ==> ISTEP kr o a b ==> IINV kr b
+proof
+  fix kr o
+  induction o using IOP_INDUCT
+  case 1 k p f lost x:
+    fix a b
+    rewrite ISTEP
+    assume ha h
+    rewrite IINV_AT
+    fix y
+    have hy : IINV kr a ==> (IEFF a y <= 1 /\ (IEFF a y = 1 ==> (ICL a y \/ kr y < IRND a)) /\ (ICL a y ==> kr y = IRND a)) by apply IINV_ONE
+    have hay : IEFF a y <= 1 /\ (IEFF a y = 1 ==> (ICL a y \/ kr y < IRND a)) /\ (ICL a y ==> kr y = IRND a) by lra from hy, ha
+    have hr : IRND b = IRND a by auto from h
+    cases hc : y = x
+    case pos:
+      have hcl : ICL b x by auto from h
+      have he : IEFF b x = SUC (IEFF a x) by auto from h
+      have hk : kr x = IRND a by auto from h
+      have hn : ~ICL a x by auto from h
+      have hx : IINV kr a ==> (IEFF a x <= 1 /\ (IEFF a x = 1 ==> (ICL a x \/ kr x < IRND a)) /\ (ICL a x ==> kr x = IRND a)) by apply IINV_ONE
+      have hax : IEFF a x <= 1 /\ (IEFF a x = 1 ==> (ICL a x \/ kr x < IRND a)) /\ (ICL a x ==> kr x = IRND a) by lra from hx, ha
+      rewrite hc
+      have hlt : ~(kr x < IRND a) by arith from hk
+      have h0 : ~(IEFF a x = 1) by lra from hax, hn, hlt
+      have h1 : IEFF a x <= 1 by lra from hax
+      have hs1 : IEFF a x < SUC 1 by arith from h1
+      have hcs : IEFF a x < SUC 1 ==> IEFF a x < 1 \/ IEFF a x = 1 by apply NUM_LT_SUC_CASES
+      have hz : IEFF a x < 1 by lra from hcs, hs1, h0
+      have hb1 : IEFF b x = 1 by arith from he, hz
+      have hb2 : IEFF b x <= 1 by arith from hb1
+      have hrk : kr x = IRND b by rewrite hr, hk
+      by lra from hb1, hb2, hcl, hrk
+    case neg:
+      have hu : ~(y = x) ==> (ICL b y = ICL a y /\ IEFF b y = IEFF a y) by auto from h
+      have hcl : ICL b y = ICL a y by lra from hu, hc
+      have he : IEFF b y = IEFF a y by lra from hu, hc
+      rewrite hcl, he, hr
+      by exact hay
+    end
+  case 2 k p f lost x:
+    fix a b
+    rewrite ISTEP
+    assume ha h
+    have e : b = a by auto from h
+    rewrite e
+    by exact ha
+  case 3:
+    fix a b
+    rewrite ISTEP
+    assume ha h
+    rewrite IINV_AT
+    fix y
+    have hy : IINV kr a ==> (IEFF a y <= 1 /\ (IEFF a y = 1 ==> (ICL a y \/ kr y < IRND a)) /\ (ICL a y ==> kr y = IRND a)) by apply IINV_ONE
+    have hay : IEFF a y <= 1 /\ (IEFF a y = 1 ==> (ICL a y \/ kr y < IRND a)) /\ (ICL a y ==> kr y = IRND a) by lra from hy, ha
+    have hr : IRND b = SUC (IRND a) by auto from h
+    have hcl0 : !z. ICL b z = (ICL a z /\ ~(kr z < SUC (IRND a))) by auto from h
+    have hcl : ICL b y = (ICL a y /\ ~(kr y < SUC (IRND a))) by apply hcl0
+    have he0 : !z. IEFF b z = IEFF a z by auto from h
+    have he : IEFF b y = IEFF a y by apply he0
+    rewrite hcl, he, hr
+    have p1 : IEFF a y <= 1 by lra from hay
+    have p2 : IEFF a y = 1 ==> (ICL a y /\ ~(kr y < SUC (IRND a))) \/ kr y < SUC (IRND a)
+    proof
+      assume h1
+      have hd : ICL a y \/ kr y < IRND a by lra from hay, h1
+      cases hc : ICL a y
+      case pos:
+        have hk : kr y = IRND a by lra from hay, hc
+        have hs : kr y < SUC (IRND a) by arith from hk
+        by lra from hs
+      case neg:
+        have hk : kr y < IRND a by lra from hd, hc
+        have hs : kr y < SUC (IRND a) by arith from hk
+        by lra from hs
+      end
+    qed
+    have p3 : (ICL a y /\ ~(kr y < SUC (IRND a))) ==> kr y = SUC (IRND a)
+    proof
+      assume h3
+      have hc : ICL a y by lra from h3
+      have hk : kr y = IRND a by lra from hay, hc
+      have hs : kr y < SUC (IRND a) by arith from hk
+      by lra from h3, hs
+    qed
+    by lra from p1, p2, p3
+  case 4 o:
+    fix a b
+    rewrite ISTEP
+    assume ha h
+    rewrite IINV_AT
+    fix y
+    have hy : IINV kr a ==> (IEFF a y <= 1 /\ (IEFF a y = 1 ==> (ICL a y \/ kr y < IRND a)) /\ (ICL a y ==> kr y = IRND a)) by apply IINV_ONE
+    have hay : IEFF a y <= 1 /\ (IEFF a y = 1 ==> (ICL a y \/ kr y < IRND a)) /\ (ICL a y ==> kr y = IRND a) by lra from hy, ha
+    have hr : IRND b = IRND a by auto from h
+    have hcl0 : !z. ICL b z = ICL a z by auto from h
+    have hcl : ICL b y = ICL a y by apply hcl0
+    have he0 : !z. IEFF b z = IEFF a z by auto from h
+    have he : IEFF b y = IEFF a y by apply he0
+    rewrite hcl, he, hr
+    by exact hay
+  end
+qed
+
+theorem IRUN_KEEPS : !kr os a b. IINV kr a ==> IRUN kr os a b ==> IINV kr b
+proof
+  fix kr os
+  induction os using IOPS_INDUCT
+  case 1:
+    fix a b
+    rewrite IRUN
+    assume ha h
+    have e : IINV kr b = IINV kr a by rewrite h
+    rewrite e
+    by exact ha
+  case 2 o os ih:
+    fix a b
+    rewrite IRUN
+    assume ha h
+    obtain m hm from h
+    have hs : IINV kr a ==> ISTEP kr o a m ==> IINV kr m by apply ISTEP_KEEPS
+    have hr : IINV kr m ==> IRUN kr os m b ==> IINV kr b by apply ih
+    by lra from hs, hr, hm, ha
+  end
+qed
+
+theorem IEMPTY_OK : !kr a. IEMPTY a ==> IINV kr a
+proof
+  fix kr a
+  rewrite IEMPTY_AT
+  assume h
+  rewrite IINV_AT
+  fix x
+  have hx : ~ICL a x /\ IEFF a x = 0 by auto from h
+  have hn : ~ICL a x by lra from hx
+  have he : IEFF a x = 0 by lra from hx
+  rewrite he
+  have z1 : (0:num) <= 1 by arith
+  have z2 : ~((0:num) = 1) by arith
+  by lra from z1, z2, hn
+qed
+
+-- Claim 1. Whatever sequence of keyed writes, repeats, closings of the
+-- round and steps of the lease a task went through since it was created,
+-- a write under any key was applied at most once.
+theorem AT_MOST_ONCE : !kr os a b x. IEMPTY a ==> IRUN kr os a b ==> IEFF b x <= 1
+proof
+  fix kr os a b x
+  assume h0 hr
+  have h0k : IEMPTY a ==> IINV kr a by apply IEMPTY_OK
+  have hk : IINV kr a ==> IRUN kr os a b ==> IINV kr b by apply IRUN_KEEPS
+  have hb : IINV kr b by lra from h0k, h0, hk, hr
+  have hx : IINV kr b ==> (IEFF b x <= 1 /\ (IEFF b x = 1 ==> (ICL b x \/ kr x < IRND b)) /\ (ICL b x ==> kr x = IRND b)) by apply IINV_ONE
+  by lra from hx, hb
+qed
+
+-- Claim 2. A worker that lost the task (Lease.sym's LOST_WRITE_REFUSED) is
+-- neither answered a repeat nor let apply a first call: a repeat is never
+-- served from the store to a worker that no longer holds the task.
+theorem LOST_KEYED_REFUSED : !kr a b k f lost x j. j < NR (IROWS a) ==> HK (IROWS a) j = k ==> ~UR (IROWS a) j ==> lost j ==> (!i. j < i ==> i < NR (IROWS a) ==> ~(HK (IROWS a) i = k)) ==> (~ISTEP kr (IREPLAY k F f lost x) a b /\ ~ISTEP kr (IAPPLY k F f lost x) a b)
+proof
+  fix kr a b k f lost x j
+  assume hj hk hu hl hi
+  have hw : j < NR (IROWS a) ==> HK (IROWS a) j = k ==> ~UR (IROWS a) j ==> lost j ==> (!i. j < i ==> i < NR (IROWS a) ==> ~(HK (IROWS a) i = k)) ==> ~WRITES k F f lost (IROWS a) by apply LOST_WRITE_REFUSED
+  have hn : ~WRITES k F f lost (IROWS a) by lra from hw, hj, hk, hu, hl, hi
+  rewrite ISTEP
+  by auto from hn
+qed
+
+-- Claim 3. A keyed write presenting the fence of a possession before the
+-- one the task is in (Lease.sym's STALE_FENCE_WRITE_REFUSED) is refused,
+-- a repeat as a first call.
+theorem STALE_FENCE_KEYED_REFUSED : !kr a b k i lost x. LINV (IROWS a) ==> SUC i < NR (IROWS a) ==> (~ISTEP kr (IREPLAY k T (FN (IROWS a) i) lost x) a b /\ ~ISTEP kr (IAPPLY k T (FN (IROWS a) i) lost x) a b)
+proof
+  fix kr a b k i lost x
+  assume hl hi
+  have hw : LINV (IROWS a) ==> SUC i < NR (IROWS a) ==> ~WRITES k T (FN (IROWS a) i) lost (IROWS a) by apply STALE_FENCE_WRITE_REFUSED
+  have hn : ~WRITES k T (FN (IROWS a) i) lost (IROWS a) by lra from hw, hl, hi
+  rewrite ISTEP
+  by auto from hn
+qed
+
+-- Claim 4. A key of a round that has closed is neither applied nor
+-- answered: its claim was deleted with the round, and applying it again
+-- would be the second effect claim 1 excludes.
+theorem CLOSED_ROUND_KEYED_REFUSED : !kr a b k p f lost x. kr x < IRND a ==> (~ISTEP kr (IREPLAY k p f lost x) a b /\ ~ISTEP kr (IAPPLY k p f lost x) a b)
+proof
+  fix kr a b k p f lost x
+  assume h
+  have hn : ~(kr x = IRND a) by arith from h
+  rewrite ISTEP
+  by auto from hn
+qed

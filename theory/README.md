@@ -786,3 +786,67 @@ waiting state (`STAMP_RESPECTS_READY`, `NEVER_STARTED`); the release guard admit
 successor in the bin (`RELEASE_IS_A_PERSONS`, `NEVER_STARTED`); "the same flag"
 removed from `CP` (`REALIGN_KEEPS_WAITING`, `START_RESPECTS_READY`,
 `NEVER_STARTED`).
+
+## Slice 8: a step applied once (`Idempotency.sym`, task 3aa8edfe)
+
+Claim: an executor's write under a step key is applied at most once,
+whatever sequence of keyed writes, repeats, closings of the task's round of
+verification and steps of the lease the task goes through
+(`AT_MOST_ONCE`). The state is the task's lease rows (Lease.sym's), the
+round (`tasks.check_round`), and per key whether the hub keeps a claim on
+it and how many times a write under it was applied. A key is a row of the
+unique index on (workspace, actor, key), and the round it names is fixed by
+its text (`kr`, universally quantified).
+
+The slice refines Lease.sym. A keyed write, first call or repeat, is
+admitted by Lease's `WRITES`, the rule of migration 0098 that
+`claim_step` calls (`task_write_refuse_lost`) before it reads the claim, so
+the refusals of possession are Lease's theorems applied, not stated again:
+a worker that lost the task is neither answered a repeat nor let apply a
+first call (`LOST_KEYED_REFUSED`, from `LOST_WRITE_REFUSED`), and neither
+is one presenting the fence of an ended possession
+(`STALE_FENCE_KEYED_REFUSED`, from `STALE_FENCE_WRITE_REFUSED`). A key of
+a round that has closed is refused (`CLOSED_ROUND_KEYED_REFUSED`); its
+claim was deleted with the round, so applying it again would be the second
+effect `AT_MOST_ONCE` excludes. The lease's steps (`LSTEP`) are steps here
+(`IPOSSESS`), interleaved with the writes in any order.
+
+Invariant (`IINV`): at most one effect per key; a key with its effect is
+claimed or names a closed round; a claim names the current round.
+
+**Assumption: each step is atomic.** A keyed write is one transaction: the
+claim (`INSERT ... ON CONFLICT DO NOTHING` on the unique index), the write
+and the answer kept with the claim commit or roll back together, and a
+second transaction with the key waits on the index until the first ends.
+The code discharges it on MCP by opening the tool's session in the wrapper
+that claims (`step_key_arg`), and on REST by claiming in the session's
+opening (`deps._tenant_scope`) and keeping the answer before the
+function-scoped session exits (`step_keys.StepKeyRoute`). The tests below
+that notice when it does not: the concurrent repeats on MCP, and the
+answer that fails to be kept on REST, which takes the effect with it.
+
+| operation | code (2.6) | the invariant | test |
+|---|---|---|---|
+| the first call under a key, admitted by possession and the round, claimed with its effect (`IAPPLY`) | `services/idempotency.py`, `claim_step`, `record_step`; `mcp/step_key_arg.py`; `api/step_keys.py`, `deps._tenant_scope` | kept (`ISTEP_KEEPS`) | `test_step_keys.py::test_concurrent_repeats_apply_once`, `test_rest_step_keys.py::test_a_repeated_write_applies_once_and_answers_the_first_answer`, `test_rest_step_keys.py::test_the_kept_answer_and_the_effect_commit_together` |
+| a repeat, answered the kept answer, nothing applied (`IREPLAY`) | the same | kept (`ISTEP_KEEPS`) | `test_rest_step_keys.py::test_a_repeated_write_applies_once_and_answers_the_first_answer`, `test_rest_step_keys.py::test_a_repeated_update_is_answered_not_refused_by_its_version` |
+| the round closes, its claims deleted (`ICLOSE`) | migration 0100, `tasks_check_round`, `trg_tasks_step_keys_end` | kept (`ISTEP_KEEPS`) | `test_step_keys.py::test_a_key_ends_with_its_round_and_cannot_be_applied_again` |
+| a step of the lease (`IPOSSESS`) | Lease.sym's steps; no lease operation touches a claim | kept (`ISTEP_KEEPS`) | `test_step_keys.py::test_a_resumed_executor_is_answered_without_a_second_effect` |
+| any sequence of them from a new task | | at most one effect per key (`AT_MOST_ONCE`) | `test_step_keys.py::test_concurrent_repeats_apply_once` |
+
+| claim | code (2.6) | test |
+|---|---|---|
+| `LOST_KEYED_REFUSED` | `claim_step`, calling `task_write_refuse_lost` before the claim | `test_step_keys.py::test_a_repeat_by_a_worker_that_lost_the_task_is_refused`, `test_rest_step_keys.py::test_a_repeat_by_a_worker_that_lost_the_task_is_refused_not_answered` |
+| `STALE_FENCE_KEYED_REFUSED` | the same, reading `X-Mycelium-Lease-Fence` | `test_rest_step_keys.py::test_a_keyed_write_with_the_fence_of_an_ended_possession_is_refused` |
+| `CLOSED_ROUND_KEYED_REFUSED` | `claim_step`, the round check | `test_step_keys.py::test_a_key_ends_with_its_round_and_cannot_be_applied_again` |
+
+What the model leaves out: the refusals that change nothing (another
+request under the key, 422; a first call still in flight, 409; a malformed
+key), writes without a key, the answer kept with a claim, and which
+surface a call came through (the operation is digested with the request,
+so the same key on two surfaces is another request, a refusal).
+
+Changes to the model that stop a proof, measured on 2026-12-16: a first
+call admitted without the round check (`kr x = IRND a` out of `IAPPLY`)
+stops `ISTEP_KEEPS`, `AT_MOST_ONCE` and `CLOSED_ROUND_KEYED_REFUSED`; a
+repeat admitted without possession (`WRITES` out of `IREPLAY`) stops
+`LOST_KEYED_REFUSED` and `STALE_FENCE_KEYED_REFUSED`.
