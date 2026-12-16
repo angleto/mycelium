@@ -176,6 +176,7 @@ async def annotations_out(
         actor_identity_id=await _author_identity_id(session, org_id=org_id, claims=claims),
     )
     instructions = await svc.instructions_among(session, rows)
+    decision_records = await svc.decision_records_among(session, rows)
     idmap = await _author_idents(
         session,
         org_id,
@@ -188,7 +189,11 @@ async def annotations_out(
             idmap.get(a.author_identity_id) if a.author_identity_id else None,
             assignee=idmap.get(a.assigned_to_identity_id) if a.assigned_to_identity_id else None,
             ui_collapsed=ui.get(a.id, False) if ui else False,
-            can_change=rights.allows(a, is_instruction=a.id in instructions),
+            can_change=rights.allows(
+                a,
+                is_instruction=a.id in instructions,
+                is_decision_record=a.id in decision_records,
+            ),
         )
         for a in rows
     ]
@@ -520,7 +525,8 @@ async def edit_annotation_body_stream(
     suggestion's rationale): the new text is the raw request body,
     streamed in instead of riding a tool argument. ``expected_version``
     is the optimistic cursor (a mismatch is ``stale_version`` -> 409);
-    author-or-admin only. Bearer (assistant identity preserved) or a
+    the gate of every comment write (``annotations.ChangeRights``).
+    Bearer (assistant identity preserved) or a
     single-use ``annotation_body:write`` capability (attributed to the
     token's user), consumed on success. Use the MCP
     ``edit_annotation_body_instructions`` /
@@ -571,7 +577,8 @@ async def patch_annotation_body(
     comment/annotation body. Base gate (``expected_version`` +
     ``base_sha256`` from the ``body/raw`` headers): 409 ``patch.stale`` on
     drift, 422 on a diff that does not apply, nothing mutates on failure.
-    Author-or-admin only. Bearer or a single-use ``annotation_body:patch``
+    The gate of every comment write (``annotations.ChangeRights``).
+    Bearer or a single-use ``annotation_body:patch``
     capability, consumed on success. Use the MCP
     ``patch_text_block_capability`` tool (kind=``annotation``)."""
     patch = await read_patch_payload(request)
@@ -601,7 +608,8 @@ async def append_to_annotation_body(
     """Append text to the END of a comment/annotation body without
     reading it first: the annotation twin of the note-part and
     task-description appends. ``expected_version`` omitted appends onto
-    the current version. Author-or-admin."""
+    the current version. The gate of every comment write
+    (``annotations.ChangeRights``)."""
     ident = await _author_identity_id(ctx.session, org_id=ctx.org_id, claims=claims)
     v, n = await svc.append_to_body(
         ctx.session,
@@ -625,7 +633,7 @@ async def prepend_to_annotation_body(
     claims: Annotated[dict[str, Any], Depends(current_claims)],
 ) -> AppendOut:
     """Prepend text to the FRONT of a comment/annotation body: the mirror
-    of the append route, same contract. Author-or-admin."""
+    of the append route, same contract, same gate (``annotations.ChangeRights``)."""
     ident = await _author_identity_id(ctx.session, org_id=ctx.org_id, claims=claims)
     v, n = await svc.prepend_to_body(
         ctx.session,
@@ -654,7 +662,7 @@ async def replace_in_annotation_body(
     ``count=0`` replaces every occurrence; a positive ``count`` only the
     first N. Concurrency-safe via ``expected_version``. A no-op (``find``
     absent) returns ``replacements=0`` and leaves the version untouched.
-    Author-or-admin, like every other body write."""
+    The gate of every body write (``annotations.ChangeRights``)."""
     ident = await _author_identity_id(ctx.session, org_id=ctx.org_id, claims=claims)
     v, replacements = await svc.replace_in_body(
         ctx.session,
@@ -678,7 +686,8 @@ async def restore_annotation(
     claims: Annotated[dict[str, Any], Depends(current_claims)],
 ) -> VersionOut:
     """Undo a delete: the comment (or withdrawn suggestion) is back in
-    the diary. Author-or-admin, the same gate as the delete it reverses.
+    the diary. The same gate as the delete it reverses
+    (``annotations.ChangeRights``).
     Without this the soft delete was a one-way door -- the row was
     retained but unreachable on every surface."""
     ident = await _author_identity_id(ctx.session, org_id=ctx.org_id, claims=claims)

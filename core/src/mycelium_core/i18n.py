@@ -455,6 +455,8 @@ class MessageCode(enum.StrEnum):
     SUGGESTION_DECISION_INVALID = "annotation.suggestion_decision_invalid"
     ANNOTATION_INSTRUCTION_INVALID = "annotation.instruction_invalid"
     ANNOTATION_INSTRUCTION_RESERVED = "annotation.instruction_reserved"
+    ANNOTATION_DECISION_RECORD = "annotation.decision_record"
+    ANNOTATION_MODEL_NOT_AUTHOR = "annotation.model_not_author"
     SUGGESTION_TEXT_REQUIRED = "annotation.suggestion_text_required"
     ANNOTATION_BODY_REQUIRED = "annotation.body_required"
     BODY_INVALID_ENCODING = "body.invalid_encoding"
@@ -1669,6 +1671,16 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.ANNOTATION_INSTRUCTION_RESERVED: (
             "This comment is an instruction a person gave to an assistant, so only a "
             "person can {action} it, from the app. Reply on it with what you did instead."
+        ),
+        MessageCode.ANNOTATION_MODEL_NOT_AUTHOR: (
+            "An assistant changes only the comments of the person it works for, "
+            "theirs or their assistants'. On someone else's, propose a suggestion "
+            "on its text, and its author decides."
+        ),
+        MessageCode.ANNOTATION_DECISION_RECORD: (
+            "This comment is the decision a suggestion was accepted on, so nobody can "
+            "change or delete it: the record would no longer say what was decided. "
+            "Reply on it instead."
         ),
         MessageCode.SUGGESTION_TEXT_REQUIRED: ("A suggestion needs the original text it replaces."),
         MessageCode.DOMAIN_ERROR: "Domain error",

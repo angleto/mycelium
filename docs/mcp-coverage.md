@@ -516,7 +516,7 @@ over-fetch the org table and filter in its head.
 | `count_annotations` | Count the annotations on a markdown document with ``COUNT`` queries |
 | `create_recurrence` | Make a task recurring (mutually exclusive with dependencies). |
 | `delete_annotation` | Soft-delete an annotation / withdraw a pending suggestion (author |
-| `edit_annotation` | Edit an annotation's body (author or admin only). ``expected_version`` |
+| `edit_annotation` | Edit an annotation's body (only one of the person you act for). ``expected_version`` |
 | `edit_annotation_body_instructions` | Replace an annotation's body from a local file; needs a PAT, else set_text_block_capability. |
 | `errands` | Place/context matcher: tasks for an errand run at a location and/or |
 | `help` | Answer questions about Mycelium ITSELF -- its features, configuration and |
