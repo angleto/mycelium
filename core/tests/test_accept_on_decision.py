@@ -24,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from tests_helpers import open_agent_worker
 
 from mycelium_core.db import admin_session, tenant_session
-from mycelium_core.errors import DomainError
+from mycelium_core.errors import DomainError, ForbiddenError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.activity_log import ActivityLog
 from mycelium_core.models.ai_assistant import AiAssistant
@@ -181,6 +181,52 @@ async def test_a_persons_decision_is_carried_out_and_both_roles_are_recorded() -
     assert audit.diff is not None
     assert audit.diff["decision_comment_id"] == str(dec.id)
     assert audit.diff["executed_by_identity_id"] == str(w.agent)
+
+
+async def test_the_comment_a_suggestion_was_accepted_on_becomes_a_record() -> None:
+    """The accept marks the comment it was carried out on, and from then on
+    its author may not rewrite or delete it (task 8a7df3a9); a comment no
+    decision cites stays the author's to change."""
+    w = await _world()
+    task_id, sug = await _task_with_suggestion(w)
+    dec = await _comment(w, task_id, f"accept {sug.id}")
+    other = await _comment(w, task_id, "a remark nobody decided on")
+
+    await _execute(w, sug, dec.id)
+
+    async with w.person() as s:
+        row = await anno.get_annotation(s, org_id=w.org, annotation_id=dec.id)
+        assert anno.is_decision_record(row)
+        with pytest.raises(ForbiddenError) as edited:
+            await anno.edit(
+                s,
+                org_id=w.org,
+                actor_id=w.user,
+                annotation_id=dec.id,
+                body="reject it",
+                expected_version=row.version,
+            )
+    assert edited.value.code == MessageCode.ANNOTATION_DECISION_RECORD
+    async with w.person() as s:
+        row = await anno.get_annotation(s, org_id=w.org, annotation_id=dec.id)
+        with pytest.raises(ForbiddenError) as deleted:
+            await anno.soft_delete(
+                s,
+                org_id=w.org,
+                actor_id=w.user,
+                annotation_id=dec.id,
+                expected_version=row.version,
+            )
+    assert deleted.value.code == MessageCode.ANNOTATION_DECISION_RECORD
+    async with w.person() as s:
+        await anno.edit(
+            s,
+            org_id=w.org,
+            actor_id=w.user,
+            annotation_id=other.id,
+            body="a remark, reworded",
+            expected_version=other.version,
+        )
 
 
 async def test_an_agents_own_comment_is_not_a_decision() -> None:

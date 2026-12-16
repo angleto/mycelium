@@ -2,8 +2,8 @@
 
 The REST half of the rule is in ``api/tests/test_annotation_agent_owner_rights.py``;
 the gate is one (``annotations._require_author_or_admin``), and this checks
-that the MCP tools reach it. A comment a suggestion was accepted on
-(``decision_comment_id``) is the record of what was decided.
+that the MCP tools reach it. A comment a person's decision was carried out on is the
+record of what was decided (``annotations.is_decision_record``).
 
 Observed failing on 2.6.12 (fc4292c4), before the fix: ``update_comment``
 rewrote the record and ``delete_comment`` deleted it.
@@ -14,14 +14,19 @@ from __future__ import annotations
 import uuid
 
 import pytest
-from sqlalchemy import update
 from tests_helpers import stdio_agent
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.errors import ForbiddenError
 from mycelium_core.models.annotation import Annotation
+from mycelium_core.services import annotations as anno
 from mycelium_core.services.auth import signup
-from mycelium_mcp.server import add_comment, create_task, delete_comment, update_comment
+from mycelium_mcp.server import (
+    add_comment,
+    create_task,
+    delete_comment,
+    update_comment,
+)
 
 
 async def test_a_decision_record_is_frozen_over_mcp() -> None:
@@ -38,14 +43,13 @@ async def test_a_decision_record_is_frozen_over_mcp() -> None:
     task = await create_task(token=token, org_id=org, title="t")
     decision = await add_comment(token=token, org_id=org, task_id=task["id"], body="accept: x")
     citing = await add_comment(token=token, org_id=org, task_id=task["id"], body="applied")
+    # Every path that carries out a decision marks its comment through
+    # ``record_decision`` (core/tests/test_accept_on_decision.py,
+    # core/tests/test_garden_review_on_decision.py); the gate reads the mark.
     async with tenant_session(org, str(r.user_id)) as s:
-        done = await s.execute(
-            update(Annotation)
-            .where(Annotation.id == uuid.UUID(citing["id"]))
-            .values(decision_comment_id=uuid.UUID(decision["id"]))
-            .returning(Annotation.id)
-        )
-        assert done.scalar_one()
+        row = await s.get(Annotation, uuid.UUID(decision["id"]))
+        assert row is not None
+        await anno.record_decision(s, row)
 
     with pytest.raises(ForbiddenError) as edit_refused:
         await update_comment(

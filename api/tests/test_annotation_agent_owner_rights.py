@@ -4,9 +4,9 @@ rewrite a decision record (task 8a7df3a9).
 Before this change ``ChangeRights`` admitted only the author and an admin.
 In the web an admin acts as a member by default, so the person could not
 correct a draft their own assistant had written for them (comment a5a99bb3
-on task 2b8e4259) without elevating. And a comment a suggestion had been
-accepted on (``decision_comment_id``) could be rewritten by its author,
-making the record say something other than what was decided.
+on task 2b8e4259) without elevating. And a comment a person's decision had
+been carried out on could be rewritten by its author, making the record say
+something other than what was decided.
 
 Observed failing on 2.6.12 (fc4292c4), before the fix: the owner acting as
 a member read ``can_change`` False on the agent's comment and its PATCH
@@ -21,7 +21,7 @@ from __future__ import annotations
 import uuid
 
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import select, update
+from sqlalchemy import select
 
 from mycelium_api.main import app
 from mycelium_core.db import admin_session, tenant_session
@@ -31,6 +31,7 @@ from mycelium_core.models.membership import Membership
 from mycelium_core.models.user import User
 from mycelium_core.services import agent_tokens as tokens_svc
 from mycelium_core.services import ai_assistants as ai_svc
+from mycelium_core.services import annotations as anno_svc
 from mycelium_core.services import memberships as mem_svc
 from mycelium_core.services.auth import signup
 
@@ -192,32 +193,17 @@ async def test_nobody_may_rewrite_or_delete_a_decision_record() -> None:
     org, owner_id, owner_token, _ = await _setup()
     owner = _h(owner_token, org, "owner")
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
-        r = await c.post(
-            "/tasks", headers=owner, json={"title": "t", "description": "the old text here"}
-        )
+        r = await c.post("/tasks", headers=owner, json={"title": "t"})
         tid = str(r.json()["id"])
         decision = await _comment(c, owner, tid, "accept: go with the new text")
-        r = await c.post(
-            "/annotations/suggestion",
-            headers=owner,
-            json={
-                "doc_kind": "task_description",
-                "doc_id": tid,
-                "original_text": "old",
-                "proposed_text": "new",
-            },
-        )
-        assert r.status_code == 200, r.text
-        suggestion = uuid.UUID(r.json()["id"])
-        # The acceptance on a decision writes this column; the guard reads it.
+        # Every path that carries out a decision marks its comment through
+        # ``record_decision``; the guard reads the mark. The paths themselves
+        # are exercised in core/tests/test_accept_on_decision.py and
+        # core/tests/test_garden_review_on_decision.py.
         async with tenant_session(str(org), str(owner_id)) as s:
-            done = await s.execute(
-                update(Annotation)
-                .where(Annotation.id == suggestion)
-                .values(decision_comment_id=uuid.UUID(decision))
-                .returning(Annotation.id)
-            )
-            assert done.scalar_one()
+            row = await s.get(Annotation, uuid.UUID(decision))
+            assert row is not None
+            await anno_svc.record_decision(s, row)
 
         assert await _flag(c, owner, tid, decision) is False
         status, text = await _edit(c, owner, decision, "accept: something else")

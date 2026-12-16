@@ -380,3 +380,31 @@ What changes:
 - The REST routes `/confirmations/...` become `/decisions`,
   `/decisions/{id}` and `/decisions/answer`.
 - The page is `/decisions/<id>`.
+
+## Amendment (2026-12-16, task 8a7df3a9): the comment a decision was carried out on is a record
+
+Once an agent carries out a person's decision written in a comment, that
+comment is the record of what was decided, and nobody rewrites or deletes it:
+not its author, not the author's agents, not an admin
+(`annotation.decision_record`). Restoring a deleted one stays allowed; purge,
+the erasure reserved to a person admin, removes it.
+
+**Decision.** Whether a comment is a record is one fact stored on the comment,
+`comments.decision_recorded_at` (migration 0101), written by every path that
+carries out a decision cited by a comment (`annotations.record_decision`):
+accepting a suggestion here, and approving or rejecting a generated node on a
+decision (`garden_review.approve_node_on_decision`,
+`reject_node_on_decision`). `annotations.ChangeRights` reads it, for the gate
+and for the `can_change` every surface reports. The database keeps the first
+value once set.
+
+**Rejected.** Reading the fact back from the citing side, as the first version
+of the guard did from a suggestion's `decision_comment_id`: a garden decision is
+cited only on its audit row and bus event, so a comment a node was approved on
+stayed editable (measured at 92b3ee70). A table of citations was rejected too:
+it would repeat which decision a comment records, which the suggestion row and
+the audit row already hold, while the guard needs only whether.
+
+**Limits.** The database keeps the mark but does not itself refuse a rewrite of
+a record's body; the refusal is the service's, the one gate every surface
+reaches.

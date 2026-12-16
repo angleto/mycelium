@@ -170,14 +170,13 @@ async def annotations_out(
     rule the edit and the deletion enforce (``ChangeRights``), so the reader
     is never offered an act the server refuses."""
     session, org_id = ctx.session, ctx.org_id
-    rights = await svc.change_rights(
+    changeable = await svc.changeable_among(
         session,
         org_id=org_id,
         actor_id=ctx.user_id,
         actor_identity_id=await _author_identity_id(session, org_id=org_id, claims=claims),
+        rows=rows,
     )
-    instructions = await svc.instructions_among(session, rows)
-    decision_records = await svc.decision_records_among(session, rows)
     idmap = await _author_idents(
         session,
         org_id,
@@ -190,11 +189,7 @@ async def annotations_out(
             idmap.get(a.author_identity_id) if a.author_identity_id else None,
             assignee=idmap.get(a.assigned_to_identity_id) if a.assigned_to_identity_id else None,
             ui_collapsed=ui.get(a.id, False) if ui else False,
-            can_change=rights.allows(
-                a,
-                is_instruction=a.id in instructions,
-                is_decision_record=a.id in decision_records,
-            ),
+            can_change=a.id in changeable,
         )
         for a in rows
     ]
