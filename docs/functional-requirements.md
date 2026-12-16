@@ -300,8 +300,9 @@ single GUI/REST/MCP choke point).
 
 Exposes the domain as MCP tools, **the same service layer, RBAC,
 (org, project) isolation** as REST. Auth as a user in an Org + project
-(scoped token), idempotency on mutating tools, optimistic conflicts =
-409. stdio transport (local Claude) and HTTP/SSE (remote). Per-project
+(scoped token), an idempotency key on the creates (`create_task`,
+`create_note`, `add_comment`, `memory_write`) claimed in the service and
+shared with REST and the CLI, optimistic conflicts = 409. stdio transport (local Claude) and HTTP/SSE (remote). Per-project
 memory isolation matters especially here.
 
 ## FR-11 Multi-user, auth, RBAC, concurrency
