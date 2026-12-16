@@ -1673,8 +1673,9 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "person can {action} it, from the app. Reply on it with what you did instead."
         ),
         MessageCode.ANNOTATION_MODEL_NOT_AUTHOR: (
-            "An assistant can change only the comments it wrote. To change someone "
-            "else's, propose a suggestion on its text, and its author decides."
+            "An assistant changes only the comments of the person it works for, "
+            "theirs or their assistants'. On someone else's, propose a suggestion "
+            "on its text, and its author decides."
         ),
         MessageCode.ANNOTATION_DECISION_RECORD: (
             "This comment is the decision a suggestion was accepted on, so nobody can "

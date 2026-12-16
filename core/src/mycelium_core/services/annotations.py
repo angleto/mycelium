@@ -263,17 +263,22 @@ class ChangeRights:
       the assistant that wrote it (``ai_assistants.user_id``): the assistant
       writes for that person, and a draft it prepares is theirs to correct
       (task 8a7df3a9; before, the person had to elevate to admin to fix
-      their own agent's draft). Only a person's own call carries that right:
-      a model acting with the same person's credential is still only its own
-      identity, so one agent cannot rewrite another's comments.
-    - An admin (the role the request acts as, sudo-clamped) may change any,
-      when the admin is a person. A model never takes that branch: on MCP
-      the acting role is the token's recorded one, so an agent on an
-      owner's token used to rewrite every comment that was not an
-      instruction. A model rewriting a person's words contradicts "the
-      agent proposes, the person decides"; it changes its own comments
-      and proposes on the others (decided by Angelo on 2026-12-16, note
-      c26c1541 section 5, reversing the choice of task 6e359650).
+      their own agent's draft).
+    - A model acts for the person whose credential carries it, and may
+      change what that person may change as author or owner: the person's
+      own comments and those of the person's assistants. That is how a
+      person asks an agent to fold their remarks into their own comment
+      ("integra i miei commenti"), a use Angelo named on 2026-12-16 when a
+      first version of this rule took it away. Every such edit leaves a
+      revision under the agent's identity and can be restored.
+    - An admin (the role the request acts as, sudo-clamped) may change any
+      comment, when the admin is a person. A model never takes that branch:
+      on MCP the acting role is the token's recorded one, so an agent on an
+      owner's token used to rewrite every comment of every person. Someone
+      else's words are theirs to decide: the model proposes a suggestion
+      (decided by Angelo on 2026-12-16, note c26c1541 section 5, reversing
+      that part of task 6e359650). What this does not cover: a person who
+      shares a credential with an agent delegates their own words to it.
     - No model may change an instruction, the yardstick its work is checked
       against (``_guard_instruction``).
     - Nobody may change a decision record: a comment a suggestion was
@@ -286,6 +291,7 @@ class ChangeRights:
     identity_id: uuid.UUID | None
     role: Role
     is_model: bool
+    person_identity_id: uuid.UUID | None = None
     owned_identity_ids: frozenset[uuid.UUID] = frozenset()
 
     def allows(
@@ -296,7 +302,10 @@ class ChangeRights:
         if is_instruction and self.is_model:
             return False
         author = ann.author_identity_id
-        if author is not None and (author == self.identity_id or author in self.owned_identity_ids):
+        if author is not None and (
+            author in (self.identity_id, self.person_identity_id)
+            or author in self.owned_identity_ids
+        ):
             return True
         return not self.is_model and role_at_least(self.role, Role.admin)
 
@@ -327,16 +336,14 @@ async def change_rights(
     """The caller's rights over comments. ``actor_identity_id`` is the
     explicit identity (an agent's ai_assistant one) or None for the actor's
     user identity."""
-    ident = actor_identity_id or await _user_identity_id(session, org_id=org_id, actor_id=actor_id)
-    is_model = (await caller_svc.current(session)).is_model
+    person = await _user_identity_id(session, org_id=org_id, actor_id=actor_id)
     return ChangeRights(
-        identity_id=ident,
+        identity_id=actor_identity_id or person,
         role=await acting_role(session, org_id, actor_id),
-        is_model=is_model,
-        owned_identity_ids=(
-            frozenset()
-            if is_model
-            else await _owned_assistant_identities(session, org_id=org_id, actor_id=actor_id)
+        is_model=(await caller_svc.current(session)).is_model,
+        person_identity_id=person,
+        owned_identity_ids=await _owned_assistant_identities(
+            session, org_id=org_id, actor_id=actor_id
         ),
     )
 

@@ -136,7 +136,7 @@ async def _delete(c: AsyncClient, h: dict[str, str], cid: str) -> tuple[int, str
     return r.status_code, r.text
 
 
-async def test_the_owner_of_an_assistant_may_change_its_comments_and_nobody_else() -> None:
+async def test_a_person_and_their_agents_change_their_comments_and_nobody_else() -> None:
     org, owner_id, owner_token, member_token = await _setup()
     owner_as_member = _h(owner_token, org, "member")
     member = _h(member_token, org, "member")
@@ -161,18 +161,25 @@ async def test_the_owner_of_an_assistant_may_change_its_comments_and_nobody_else
         status, _ = await _edit(c, member, draft, "rewritten by someone else")
         assert status == 403
 
-        # Another assistant of the same person is a model: it is only its own
-        # identity, so it cannot rewrite its sibling's comment.
-        assert await _flag(c, other_agent, tid, draft) is False
-        status, _ = await _edit(c, other_agent, draft, "rewritten by a sibling agent")
-        assert status == 403
+        # Another assistant of the same person acts for that person, so it
+        # may change what the person may: its sibling's draft included.
+        assert await _flag(c, other_agent, tid, draft) is True
+        status, text = await _edit(c, other_agent, draft, "Dear Diego, folded in")
+        assert status == 200, text
 
-        # Even on a token that acts as the owner, a model takes no admin
-        # branch: it cannot rewrite the person's own comment.
+        # A model folds the person's remarks into the person's own comment,
+        # on request: the use the first version of this rule took away.
         persons = await _comment(c, owner_as_member, tid, "the person's own words")
         as_owner = {**drafter, "X-Workspace-Role": "owner"}
-        assert await _flag(c, as_owner, tid, persons) is False
-        status, text = await _edit(c, as_owner, persons, "rewritten by the agent")
+        assert await _flag(c, drafter, tid, persons) is True
+        status, text = await _edit(c, drafter, persons, "the person's words, integrated")
+        assert status == 200, text
+
+        # Someone else's words are theirs to decide: even on a token that
+        # acts as the owner, a model takes no admin branch.
+        theirs = await _comment(c, member, tid, "another person's words")
+        assert await _flag(c, as_owner, tid, theirs) is False
+        status, text = await _edit(c, as_owner, theirs, "rewritten by the agent")
         assert status == 403, text
         assert "annotation.model_not_author" in text, text
 

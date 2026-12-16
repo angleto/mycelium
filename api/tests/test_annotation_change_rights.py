@@ -4,7 +4,8 @@
 deletion then do: the author may change their comment, an admin may change
 any (by the role the request acts as, so an owner acting as a member is a
 member) when the admin is a person, and no model may change an instruction
-or, since task 8a7df3a9, any comment it did not write. Each case is asserted
+or, since task 8a7df3a9, a comment of someone other than the person it acts
+for. Each case is asserted
 twice, on the flag and on the PATCH, so the read and the gate cannot drift.
 """
 
@@ -158,13 +159,19 @@ async def test_no_model_may_change_an_instruction_and_the_flag_says_so() -> None
 
         plain = await _comment(c, owner, tid, "a plain comment of the owner's")
         flags = await _flags(c, agent, tid)
-        # The agent's token acts as an owner, yet a model never takes the
-        # admin branch (task 8a7df3a9, decided 2026-12-16): it changes only
-        # what it wrote and proposes on the rest. Until then this asserted
-        # that the agent could rewrite the owner's plain comment.
-        assert (flags[plain], flags[instruction], flags[own]) == (False, False, True), flags
-        assert await _edit(c, agent, plain, "an admin edits") == 403
+        # The agent acts for the owner, so it may change the owner's plain
+        # comment; only the instruction rule keeps it off the instruction.
+        assert (flags[plain], flags[instruction], flags[own]) == (True, False, True), flags
+        assert await _edit(c, agent, plain, "integrated by the agent") == 200
         assert await _edit(c, agent, instruction, "rewritten") == 403
         assert await _edit(c, agent, own, "edited") == 200
         owner_flags: dict[str, Any] = await _flags(c, owner, tid)
         assert owner_flags[instruction] is True
+
+        # Another person's comment: the agent's token acts as an owner, yet a
+        # model takes no admin branch (task 8a7df3a9, decided 2026-12-16).
+        # Until then the agent could rewrite it.
+        member = _h(_member_token, org, "member")
+        theirs = await _comment(c, member, tid, "a member's comment")
+        assert (await _flags(c, agent, tid))[theirs] is False
+        assert await _edit(c, agent, theirs, "rewritten") == 403
