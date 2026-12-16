@@ -211,10 +211,14 @@ export function logSearchClick(ev: SearchClickEvent): void {
   })
 }
 
+/** Rows per /search page; a page this long means the ranking may go on. */
+export const SEARCH_PAGE = 100
+
 export async function searchTasksByText(
   query: string,
   signal?: AbortSignal,
   kinds: string[] = ['task'],
+  offset = 0,
 ): Promise<ServerSearchHit[]> {
   const res = await authFetch('/search', {
     method: 'POST',
@@ -222,7 +226,8 @@ export async function searchTasksByText(
     body: JSON.stringify({
       q: query,
       kinds,
-      limit: 100,
+      limit: SEARCH_PAGE,
+      offset,
       operation_id: 'tasks-route-search',
     }),
     signal,

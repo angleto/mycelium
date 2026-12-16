@@ -19,6 +19,7 @@ import { TaskQuickActions } from '../components/TaskQuickActions'
 import { WaitingForPerson } from '../components/TaskEscalation'
 import { decideWontfix } from '../lib/decisions'
 import { TagPickerGrid } from '../components/TagPickerGrid'
+import { leadByCode } from '../lib/codeFirst'
 import { useFocus } from '../lib/focus'
 import { usePersistedFlag } from '../lib/persistedFlag'
 import { useLinkedClientProject } from '../lib/linkedClientProject'
@@ -941,10 +942,13 @@ export function TasksRoute() {
   const terminalStateIds = new Set(
     wfStates.filter((s) => s.is_terminal).map((s) => s.id),
   )
-  const listShown =
+  // A pasted code leads with the task it names (lib/codeFirst).
+  const listShown = leadByCode(
     view === 'list' && hideTerminal
       ? shown.filter((tk) => !terminalStateIds.has(tk.state_id))
-      : shown
+      : shown,
+    q,
+  )
   const kanbanStates = showHidden
     ? wfStates
     : wfStates.filter((s) => !hiddenStateIds.has(s.id))

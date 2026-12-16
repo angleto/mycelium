@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import ColumnElement, Select, and_, delete, func, or_, select
+from sqlalchemy import ColumnElement, Select, String, and_, cast, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.ai_providers import (
@@ -59,6 +59,7 @@ from mycelium_core.services import (
     text_patch,
 )
 from mycelium_core.services import entity_revisions as _revisions
+from mycelium_core.services import lookup as lookup_svc
 from mycelium_core.services import memory as memory_svc
 from mycelium_core.services import note_links as note_links_svc
 from mycelium_core.services.note_effective import effective_note_clause, note_is_effective
@@ -375,11 +376,22 @@ async def list_notes(
                 .join(Tag, Tag.id == NoteTag.tag_id)
                 .where(Tag.name.ilike(like))
             )
+            # A term that is an entity code also names the note itself
+            # (task cf2e1540): before, pasting a note's code into /notes
+            # listed the notes citing it and never the note, whose own id
+            # is in none of its texts. Same recognition as the search
+            # path's (``lookup.looks_like_entity_code``).
+            own_id = (
+                [cast(Note.id, String).like(term.strip().lower() + "%")]
+                if lookup_svc.looks_like_entity_code(term)
+                else []
+            )
             stmt = stmt.where(
                 or_(
                     Note.title.ilike(like),
                     Note.id.in_(part_notes),
                     Note.id.in_(tag_notes),
+                    *own_id,
                 )
             )
     # Date-window predicates + sort (task 39e98a30); half-open [from, to).

@@ -3390,6 +3390,10 @@ button.btn--danger:hover {
   padding: var(--sp-12);
   color: var(--muted);
 }
+.cmdk__more {
+  padding: var(--sp-4) var(--sp-8);
+  text-align: center;
+}
 .cmdk__section {
   padding: var(--sp-8) var(--sp-8) var(--sp-4);
   font-size: 0.68rem;

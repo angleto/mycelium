@@ -176,6 +176,13 @@ export const it: Catalog = {
     placeholder: 'Cerca per titolo o incolla un codice (es. 66c5d15d)…',
     noResults: 'Nessun risultato',
     hint: 'Digita per cercare, o incolla un codice task/nota',
+    count_one: '{{count}} risultato',
+    count_other: '{{count}} risultati',
+    kind: {
+      task: 'task',
+      note: 'nota',
+    },
+    more: 'Carica altri',
     section: {
       recent: 'Recenti',
       task: 'Task',

@@ -9,6 +9,7 @@ import {
   searchNotesByText,
   workspaceHeader,
 } from '../api/client'
+import { leadByCode } from '../lib/codeFirst'
 import { notesPage } from '../api/notes'
 import { useSession } from '../auth/useSession'
 import { RichEditor } from '../components/RichEditor'
@@ -201,7 +202,8 @@ export function NotesRoute() {
 
   // The focus is applied by the server (``any_tag_ids``) to the list and
   // to the search alike, so what arrives is already in scope.
-  const shownNotes = searchHits ?? notes
+  // A pasted code leads with the note it names (lib/codeFirst).
+  const shownNotes = leadByCode(searchHits ?? notes, q)
 
   // Instant client-side narrowing, but ONLY while the debounced server
   // search is still in flight. Once ``searchHits`` lands, the server has
