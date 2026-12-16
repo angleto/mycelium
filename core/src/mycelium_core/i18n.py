@@ -152,6 +152,12 @@ class MessageCode(enum.StrEnum):
     MEMORY_DIM_MISMATCH = "memory.dim_mismatch"
     MEMORY_PROJECT_TAG_MISMATCH = "memory.project_tag_mismatch"
     MEMORY_CROSS_SUBJECT = "memory.cross_subject"
+    MEMORY_REACH_REQUIRED = "memory.reach_required"
+    MEMORY_REACH_INVALID = "memory.reach_invalid"
+    MEMORY_REACH_CHANGED = "memory.reach_changed"
+    MEMORY_PERIMETER_AMBIGUOUS = "memory.perimeter_ambiguous"
+    MEMORY_MERGE_SAME = "memory.merge_same"
+    MEMORY_INDEX_BLOB = "memory.index_blob"
     NOTE_NOT_FOUND = "note.not_found"
     REFERENCE_NOT_FOUND = "reference.not_found"
     REFERENCE_NOT_AMBIGUOUS = "reference.not_ambiguous"
@@ -799,6 +805,29 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         ),
         MessageCode.MEMORY_CROSS_SUBJECT: (
             "Consolidation cannot cross org/project (hard isolation)"
+        ),
+        MessageCode.MEMORY_REACH_REQUIRED: (
+            "A memory on the {channel} channel states its reach: 'project' for a fact about"
+            " this project's state, 'workspace' for a lesson, a decision of method or a"
+            " design meant to be recalled from every project"
+        ),
+        MessageCode.MEMORY_REACH_INVALID: (
+            "Unknown reach '{reach}': a memory's reach is one of {allowed}"
+        ),
+        MessageCode.MEMORY_REACH_CHANGED: (
+            "The memory's reach is now '{current}', not '{expected}': read it again before"
+            " changing it"
+        ),
+        MessageCode.MEMORY_PERIMETER_AMBIGUOUS: (
+            "Name a project or ask for the memories in no project, not both"
+        ),
+        MessageCode.MEMORY_MERGE_SAME: (
+            "Memory {blob} is named as both the survivor and the copy: a merge needs two"
+            " different memories"
+        ),
+        MessageCode.MEMORY_INDEX_BLOB: (
+            "Blob {blob} is the search index of a task, a note part or a comment, not a"
+            " memory: it follows its source and cannot be merged or given a reach"
         ),
         MessageCode.NOTE_NOT_FOUND: "Note not found",
         MessageCode.REFERENCE_NOT_FOUND: "Written reference not found",
@@ -1810,6 +1839,14 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
     "it": {
         MessageCode.IDEMPOTENCY_KEY_INVALID: (
             "La chiave di idempotenza è vuota o più lunga di {max_chars} caratteri"
+        ),
+        MessageCode.MEMORY_MERGE_SAME: (
+            "La memoria {blob} è indicata sia come quella che resta sia come la copia: una"
+            " fusione richiede due memorie diverse"
+        ),
+        MessageCode.MEMORY_INDEX_BLOB: (
+            "Il blob {blob} è l'indice di ricerca di un task, di una parte di nota o di un"
+            " commento, non una memoria: segue la sua fonte e non si fonde né riceve una portata"
         ),
         MessageCode.INGEST_CONNECTOR_NOT_PUSH: (
             "Questo connettore legge da una fonte: non ha una chiave da rinnovare"

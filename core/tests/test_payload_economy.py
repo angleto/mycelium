@@ -193,7 +193,12 @@ async def test_whoami_recall_is_tighter_than_a_search(_fake_embedder: None) -> N
     rather than an observation."""
     token, org = await _tenant()
     await memory_write(
-        token=token, org_id=org, text=_LONG, operation_id="w-whoami", channel_key="agent"
+        token=token,
+        org_id=org,
+        text=_LONG,
+        operation_id="w-whoami",
+        channel_key="agent",
+        reach="project",
     )
 
     me = await whoami(token=token, org_id=org)

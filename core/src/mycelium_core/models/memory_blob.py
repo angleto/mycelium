@@ -17,6 +17,7 @@ from decimal import Decimal
 
 from pgvector.sqlalchemy import HALFVEC, Vector
 from sqlalchemy import (
+    CheckConstraint,
     DateTime,
     FetchedValue,
     ForeignKey,
@@ -55,11 +56,30 @@ class Tier(enum.StrEnum):
     cold = "cold"
 
 
+class Reach(enum.StrEnum):
+    """How far a memory is recalled from (docs/adr/0123, migration 0099).
+
+    ``project``: from its origin project only. ``workspace``: from every
+    project of the workspace, labelled with its origin. The origin itself is
+    ``project_id`` and does not move with the reach (ADR-0114)."""
+
+    project = "project"
+    workspace = "workspace"
+
+
 class MemoryBlob(OrgScopedMixin, TimestampMixin, Base):
     __tablename__ = "memory_blobs"
     # Composite PK (id, org_id): required because the table is
     # PARTITION BY HASH (org_id) (the PK must include the partition key).
-    __table_args__ = (PrimaryKeyConstraint("id", "org_id", name="pk_memory_blobs"),)
+    __table_args__ = (
+        PrimaryKeyConstraint("id", "org_id", name="pk_memory_blobs"),
+        CheckConstraint("reach IN ('project', 'workspace')", name="ck_memory_blobs_reach"),
+        Index(
+            "ix_memory_blobs_reach_workspace",
+            "org_id",
+            postgresql_where=text("reach = 'workspace'"),
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), default=uuid.uuid4)
 
@@ -116,6 +136,9 @@ class MemoryBlob(OrgScopedMixin, TimestampMixin, Base):
         nullable=True,
     )
     origin_model_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    # Reach (docs/adr/0123): ``Reach`` values; the check constraint above is
+    # the database's copy of the closed set.
+    reach: Mapped[str] = mapped_column(String(16), nullable=False, server_default="project")
 
 
 class BlobSource(Base):

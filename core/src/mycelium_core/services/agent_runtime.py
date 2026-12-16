@@ -62,6 +62,7 @@ from mycelium_core.models.billing import CostBasis
 from mycelium_core.models.executor import Executor
 from mycelium_core.models.identity import Identity
 from mycelium_core.models.membership import Role
+from mycelium_core.models.memory_blob import Reach
 from mycelium_core.models.note import Note
 from mycelium_core.models.schedule import Schedule
 from mycelium_core.models.task import ExecKind, Task
@@ -322,6 +323,9 @@ async def _run_tool(
             namespace="agent",
             sources=[("task", str(task.id))],
             channel_key=_AGENT_CHANNEL,
+            # A run's working memory is about its task: it stays in its
+            # origin until someone widens it (docs/adr/0123).
+            reach=Reach.project,
         )
         return f"mem:{blob.id}"
     if tool == "set_task_state":
@@ -382,6 +386,9 @@ async def _finalize_artifact(
             namespace="agent",
             sources=[("task", str(task.id))],
             channel_key=_AGENT_CHANNEL,
+            # A run's working memory is about its task: it stays in its
+            # origin until someone widens it (docs/adr/0123).
+            reach=Reach.project,
         )
 
 

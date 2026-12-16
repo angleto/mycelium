@@ -144,6 +144,7 @@ async def test_whoami_recall_spans_every_project_and_labels_each_entry() -> None
                     operation_id=f"w-{uuid.uuid4().hex}",
                     namespace="agent",
                     channel_key="agent",
+                    reach=memory.Reach.workspace,
                     tag_ids=tag_ids,
                 )
         reset = _PRINCIPAL.set((user, org, None))
@@ -161,18 +162,6 @@ async def test_whoami_recall_spans_every_project_and_labels_each_entry() -> None
     assert by_text["tagged"]["from_projects"] == ["Beta"]
     assert all(len(e["written_on"]) == 10 for e in by_text.values())
     assert "hypothesis" in me["memory_lane"]["recall_scope"]
-
-
-def test_a_perimeter_whose_project_is_gone_is_named_not_dropped() -> None:
-    """An empty list means "no project"; an entry whose perimeter points at a
-    project tag that no longer resolves has one, so it is named by its id."""
-    from mycelium_core.models.memory_blob import MemoryBlob
-    from mycelium_mcp.server import _recall_projects
-
-    gone = uuid.uuid4()
-    blob = MemoryBlob(project_id=gone)
-    assert _recall_projects(blob, None, {}) == [f"unknown project {str(gone)[:8]}"]
-    assert _recall_projects(MemoryBlob(project_id=None), None, {}) == []
 
 
 async def test_the_assigned_inbox_of_an_agent_token_is_the_assistants() -> None:

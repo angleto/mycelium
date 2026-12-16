@@ -36,6 +36,7 @@ from mycelium_core.models.invoice import (
     SdiStatus,
 )
 from mycelium_core.models.mcp_connection import McpConnectionStatus
+from mycelium_core.models.memory_blob import Reach
 from mycelium_core.models.note import NoteKind, TurnRole
 from mycelium_core.models.notification import (
     NotificationChannelKind,
@@ -2317,10 +2318,17 @@ class MemoryWriteIn(BaseModel):
     # and ``channel_tag_id`` are given they must resolve to the same
     # channel. Manual writes stay channel-optional (omit both).
     channel_key: str | None = Field(default=None, max_length=64)
+    # How far the memory is recalled from (docs/adr/0123). Required on the
+    # ``agent`` channel (memory.reach_required); elsewhere ``project``.
+    reach: Reach | None = None
 
 
 class MemorySearchIn(BaseModel):
+    # A project: its members plus every memory with reach ``workspace``.
+    # Omitted: every project (docs/adr/0123).
     project_id: uuid.UUID | None = None
+    # Only the blobs written in no project; not combinable with project_id.
+    no_project: bool = False
     query: str = Field(min_length=1)
     operation_id: str = Field(min_length=1, max_length=128)
     limit: int = Field(default=10, gt=0, le=100)
@@ -2373,11 +2381,34 @@ class MemoryBlobOut(BaseModel):
     # and the LLM that produced the text (None for a human author).
     created_by: uuid.UUID | None = None
     origin_model_id: str | None = None
+    # How far it is recalled from (docs/adr/0123); ``project_id`` is its
+    # origin either way.
+    reach: Reach = Reach.project
     tags: list[TagBrief] = Field(default_factory=list)
+
+
+class MemoryNearOut(BaseModel):
+    """A memory a write resembled (docs/adr/0123)."""
+
+    blob_id: uuid.UUID
+    origin_project_id: uuid.UUID | None
+    reach: Reach
+    similarity: float
+
+
+class MemoryWriteOut(MemoryBlobOut):
+    """The memory a write left: a new one, or the existing one it updated
+    (``deduplicated``). ``similar_elsewhere``: near-duplicates in other
+    projects that stayed separate because both are project facts."""
+
+    deduplicated: MemoryNearOut | None = None
+    similar_elsewhere: list[MemoryNearOut] = Field(default_factory=list)
 
 
 class MemoryHitOut(BaseModel):
     blob: MemoryBlobOut
+    # The name of the project the memory comes from; None: no project.
+    origin_project: str | None = None
     rrf: float
     # Winning chunk index inside a multi-chunk note (paragraph-split via
     # ParagraphChunker); 0 for whole-doc blobs. Used by the SPA to deep-

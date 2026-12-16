@@ -104,6 +104,7 @@ app.add_typer(attachments_cmd.app, name="attachments")
 app.add_typer(workflows_cmd.app, name="workflow")
 app.add_typer(worker_cmd.app, name="worker")
 app.add_typer(session_cmd.app, name="session")
+app.add_typer(search_cmd.app, name="memory")
 
 # Top-level single commands
 app.command(name="today", help="What waits for you, in the order you act on it (the web's Oggi).")(
