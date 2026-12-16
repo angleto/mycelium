@@ -37,7 +37,10 @@ org-scoped entity. Memory is partitioned by `org_id`.
   executor_user_id?, schedule_mode[auto|manual],
   constraint_kind[none|SNET|MSO|MFO], constraint_date?,
   monetary_cost?, location?, necessity[must|should|nice], budget_id?,
-  index_scope[org|none], parent_task_id?, created_by, version)`
+  index_scope[org|none], parent_task_id?, created_by, version)`; also
+  `work_round` (reopenings, migration 0060) and `check_round` (rounds of
+  verification: exits from a checking station plus reopenings, kept by the
+  trigger `tasks_check_round`, migration 0100)
   - `index_scope='none'` keeps title and description out of the
     automatic search index. It is not a read boundary and not a filter
     on the free-text `q=`; see ADR-0056.
@@ -224,7 +227,11 @@ org-scoped entity. Memory is partitioned by `org_id`.
   `(org_id, actor_id, endpoint, idempotency_key)` for the creates of a task, a
   note, a task comment and a memory blob, whose snapshot is only the created
   id (`services/idempotency`); FORCE RLS. The atomic claim that stops a retry
-  double-filing an invoice or creating a second object.
+  double-filing an invoice or creating a second object. An executor's step
+  key (migration 0100, [executor contract](executor-contract.md)) also sets
+  `task_id?` (cascade) and `check_round?`, is unique on `(org_id, actor_id,
+  idempotency_key)`, keeps the whole answer as its snapshot, and is deleted
+  when the task's `check_round` advances (`trg_tasks_step_keys_end`).
 - `issuer_key_rate_limit(key_id, endpoint_class, org_id, window_start, count)` --
   the per-key fixed-window rate bucket (FORCE RLS).
 

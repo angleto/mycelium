@@ -23,9 +23,10 @@ result. ``response_snapshot`` is filled in the mutation's transaction (NULL
 while a claim is in flight): the invoice API keeps the response, which holds
 cessionario PII and is reachable by the GDPR-erase path; an actor's create keeps
 only the created id (``services/idempotency``). Rows carry ``created_at``, but
-nothing purges them: a key lives as long as its row (measured 2026-12-16, no
-reader of the table outside the claim module; task 3aa8edfe gives the
-executor's keys an end). FORCE RLS, like ``event_outbox``.
+nothing purges a client's key: it lives as long as its row (measured
+2026-12-16, no reader of the table outside the claim module). An executor's
+step key (``task_id`` and ``check_round`` set, task 3aa8edfe) ends with the
+round of verification of the task it names. FORCE RLS, like ``event_outbox``.
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from sqlalchemy import CheckConstraint, ForeignKey, Index, LargeBinary, String, text
+from sqlalchemy import CheckConstraint, ForeignKey, Index, Integer, LargeBinary, String, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -68,7 +69,28 @@ class ApiIdempotency(UUIDPKMixin, OrgScopedMixin, TimestampMixin, Base):
             "endpoint",
             "idempotency_key",
             unique=True,
-            postgresql_where=text("actor_id IS NOT NULL"),
+            postgresql_where=text("actor_id IS NOT NULL AND task_id IS NULL"),
+        ),
+        # An executor's step key (migration 0100): one call of one step of a
+        # task's round, so the endpoint is not part of what it names.
+        CheckConstraint(
+            "(task_id IS NULL) = (check_round IS NULL) "
+            "AND (task_id IS NULL OR actor_id IS NOT NULL)",
+            name="ck_api_idempotency_step_round",
+        ),
+        Index(
+            "uq_api_idempotency_step_claim",
+            "org_id",
+            "actor_id",
+            "idempotency_key",
+            unique=True,
+            postgresql_where=text("task_id IS NOT NULL"),
+        ),
+        Index(
+            "ix_api_idempotency_task_round",
+            "task_id",
+            "check_round",
+            postgresql_where=text("task_id IS NOT NULL"),
         ),
         Index("ix_api_idempotency_created_at", "created_at"),
     )
@@ -97,6 +119,14 @@ class ApiIdempotency(UUIDPKMixin, OrgScopedMixin, TimestampMixin, Base):
         ForeignKey("invoices.id", ondelete="SET NULL"),
         nullable=True,
     )
+    # Set on an executor's step key only: the task and round it names, the
+    # round being what ends it (``trg_tasks_step_keys_end``, migration 0100).
+    task_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("tasks.id", ondelete="CASCADE"),
+        nullable=True,
+    )
+    check_round: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 __all__ = ["ApiIdempotency"]

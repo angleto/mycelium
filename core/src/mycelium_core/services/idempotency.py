@@ -60,17 +60,21 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import uuid
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import String, cast, func, select, update
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.elements import ColumnElement
 
-from mycelium_core.errors import ConflictError, UnprocessableError
+from mycelium_core.errors import ConflictError, NotFoundError, UnprocessableError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.api_idempotency import ApiIdempotency
+from mycelium_core.models.task import Task
 
 
 def request_digest(payload: Any) -> bytes:
@@ -114,11 +118,12 @@ async def claim(
     # which would silently deduplicate nothing.
     if issuer_profile_id is not None:
         index_elements = ["issuer_profile_id", "endpoint", "idempotency_key"]
-        index_where = ApiIdempotency.issuer_profile_id.isnot(None)
+        index_where: ColumnElement[bool] = ApiIdempotency.issuer_profile_id.isnot(None)
         principal_predicate = ApiIdempotency.issuer_profile_id == issuer_profile_id
     else:
         index_elements = ["org_id", "actor_id", "endpoint", "idempotency_key"]
-        index_where = ApiIdempotency.actor_id.isnot(None)
+        # A client's key, never an executor's step key (migration 0100).
+        index_where = ApiIdempotency.actor_id.isnot(None) & ApiIdempotency.task_id.is_(None)
         principal_predicate = ApiIdempotency.actor_id == actor_id
 
     ins = (
@@ -144,6 +149,7 @@ async def claim(
                 ApiIdempotency.org_id == org_id,
                 ApiIdempotency.endpoint == endpoint,
                 ApiIdempotency.idempotency_key == idempotency_key,
+                ApiIdempotency.task_id.is_(None),
             )
         )
     ).scalar_one()
@@ -253,14 +259,194 @@ async def record_created(
     await store(session, row_id=claimed.row_id, snapshot={"id": str(created_id)})
 
 
+#: The executor's step key (task 3aa8edfe, docs/executor-contract.md):
+#: ``task:<task id>:round:<round>:step:<step id>:call:<index>``. A key that
+#: starts with ``task:`` is a step key or is refused; it never falls back to
+#: a client's free-form key, so a mistyped step key cannot lose its round.
+#: The task is its full id or the eight-digit short id the MCP surface hands
+#: out (ADR-0064), which is all an executor on that surface is ever shown;
+#: the claim keeps the key with the full id, so both forms are one key.
+STEP_KEY_PREFIX = "task:"
+_STEP_KEY = re.compile(
+    r"task:(?P<task>[0-9a-f]{8}(?:-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?)"
+    r":round:(?P<round>0|[1-9][0-9]{0,8})"
+    r":step:(?P<step>[A-Za-z0-9._-]{1,64})"
+    r":call:(?P<call>0|[1-9][0-9]{0,8})"
+)
+
+
+@dataclass(frozen=True, slots=True)
+class StepKey:
+    """One call of one step of a task's round, as an executor names it."""
+
+    raw: str
+    #: The full id, or the short id as written: ``claim_step`` resolves it.
+    task: str
+    check_round: int
+    step: str
+    call: int
+
+    def canonical(self, task_id: uuid.UUID) -> str:
+        """The key with the task's full id: what the claim is unique on."""
+        return f"task:{task_id}:round:{self.check_round}:step:{self.step}:call:{self.call}"
+
+
+def step_key(raw: str | None) -> StepKey | None:
+    """The step key ``raw`` names, or None when it is not one (no key, or a
+    client's free-form key). A key with the step prefix that does not parse
+    is refused rather than taken for a free-form key."""
+    if raw is None or not raw.startswith(STEP_KEY_PREFIX):
+        return None
+    m = _STEP_KEY.fullmatch(raw)
+    if m is None:
+        raise UnprocessableError(MessageCode.IDEMPOTENCY_STEP_KEY_INVALID)
+    return StepKey(
+        raw=raw,
+        task=m["task"],
+        check_round=int(m["round"]),
+        step=m["step"],
+        call=int(m["call"]),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class StepClaim:
+    """A step key's claim. ``replayed``: the call was applied before, and
+    ``answer`` is what that application answered (JSON null included); the
+    caller returns it and applies nothing."""
+
+    row_id: uuid.UUID
+    replayed: bool
+    answer: Any = None
+
+
+async def claim_step(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    key: StepKey,
+    operation: str,
+    request: Any,
+) -> StepClaim:
+    """Claim one call of a step, in the transaction of the write it keys.
+
+    In this order, each a refusal before anything is applied or answered:
+
+    1. Possession: the database's own rule (``task_write_refuse_lost``,
+       migration 0098) on the task the key names. A worker that lost the
+       task is refused a repeat (``task.lease.fence_stale``) instead of being
+       served the answer of a write it no longer owns, and a first
+       application likewise: an executor writes a step of a task only while
+       it holds the task.
+    2. The round: a key of a round other than the task's current round of
+       verification (``Task.check_round``) is
+       refused (``idempotency.round_closed``). The keys of a closed round
+       are deleted when it closes (migration 0100), so applying the call
+       again would be the double effect this exists to prevent.
+    3. The claim, unique on the caller and the key: a repeat with the same
+       request answers the first answer; another request under the same key
+       is 422; a first application still in flight is 409.
+
+    ``operation`` and ``request`` are digested together, so the same key on
+    another tool is another body. Unlike a client's create, the answer is
+    kept whole (``record_step``): a step key is replayed to the same caller
+    through the same operation, and a write other than a create has no id
+    to answer with."""
+    task_id = await _step_task(session, key.task)
+    await session.execute(select(func.task_write_refuse_lost(cast(task_id, PG_UUID))))
+    current = (
+        await session.execute(select(Task.check_round).where(Task.id == task_id))
+    ).scalar_one()
+    if current != key.check_round:
+        raise UnprocessableError(
+            MessageCode.IDEMPOTENCY_ROUND_CLOSED,
+            key_round=str(key.check_round),
+            task_round=str(current),
+        )
+    canonical = key.canonical(task_id)
+    digest = request_digest({"operation": operation, "request": request})
+    ins = (
+        pg_insert(ApiIdempotency)
+        .values(
+            org_id=org_id,
+            actor_id=actor_id,
+            endpoint=operation[:64],
+            idempotency_key=canonical,
+            request_hash=digest,
+            task_id=task_id,
+            check_round=key.check_round,
+        )
+        .on_conflict_do_nothing(
+            index_elements=["org_id", "actor_id", "idempotency_key"],
+            index_where=ApiIdempotency.task_id.isnot(None),
+        )
+        .returning(ApiIdempotency.id)
+    )
+    new_id = (await session.execute(ins)).scalar_one_or_none()
+    if new_id is not None:
+        return StepClaim(row_id=new_id, replayed=False)
+    existing = (
+        await session.execute(
+            select(ApiIdempotency).where(
+                ApiIdempotency.org_id == org_id,
+                ApiIdempotency.actor_id == actor_id,
+                ApiIdempotency.idempotency_key == canonical,
+                ApiIdempotency.task_id.isnot(None),
+            )
+        )
+    ).scalar_one()
+    if existing.request_hash != digest:
+        raise UnprocessableError(MessageCode.IDEMPOTENCY_BODY_MISMATCH)
+    if existing.response_snapshot is None:
+        raise ConflictError(MessageCode.IDEMPOTENCY_IN_PROGRESS)
+    return StepClaim(row_id=existing.id, replayed=True, answer=existing.response_snapshot["answer"])
+
+
+async def _step_task(session: AsyncSession, task: str) -> uuid.UUID:
+    """The task a step key names, read in the caller's workspace: a short
+    id must name exactly one task, as the MCP surface requires of one in an
+    argument (``ID_PREFIX_*``)."""
+    if len(task) > 8:
+        found = (
+            await session.execute(select(Task.id).where(Task.id == uuid.UUID(task)))
+        ).scalar_one_or_none()
+        if found is None:
+            raise NotFoundError(MessageCode.TASK_NOT_FOUND)
+        return found
+    ids = (
+        (await session.execute(select(Task.id).where(cast(Task.id, String).like(f"{task}%"))))
+        .scalars()
+        .all()
+    )
+    if not ids:
+        raise NotFoundError(MessageCode.ID_PREFIX_UNKNOWN, prefix=task, kinds="task")
+    if len(ids) > 1:
+        raise UnprocessableError(MessageCode.ID_PREFIX_AMBIGUOUS, prefix=task, count=str(len(ids)))
+    return ids[0]
+
+
+async def record_step(session: AsyncSession, claimed: StepClaim, answer: Any) -> None:
+    """Keep the answer of a step's call with its claim, in the call's
+    transaction, so the claim and the effect commit or vanish together.
+    ``answer`` must be JSON already: the surface that rendered it knows."""
+    await store(session, row_id=claimed.row_id, snapshot={"answer": answer})
+
+
 __all__ = [
     "KEY_MAX_CHARS",
+    "STEP_KEY_PREFIX",
     "Claim",
     "CreateClaim",
+    "StepClaim",
+    "StepKey",
     "attach_invoice",
     "claim",
     "claim_create",
+    "claim_step",
     "record_created",
+    "record_step",
     "request_digest",
+    "step_key",
     "store",
 ]
