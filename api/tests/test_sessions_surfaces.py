@@ -223,3 +223,137 @@ async def test_the_hook_drives_the_real_server_through_a_turn(
 
     log = _state / "state" / "hooks.log"
     assert not log.exists(), log.read_text(encoding="utf-8")
+
+
+async def test_multi_harness_sessions_and_workers_surface_capabilities() -> None:
+    """Sessions from agy, codex, and gemini_cli open alongside Claude Code,
+    and both the sessions page and workers_list (REST and MCP) expose host,
+    model, and declared missing capabilities."""
+    from mycelium_mcp import server as mcp_server
+    from mycelium_mcp import tools_sessions
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        owner = await _owner(c)
+        hooks, _ = await _token(c, owner, "cli")
+        _, mcp_token_id = await _token(c, owner, "mcp")
+        me = (await c.get("/auth/me", headers=owner)).json()
+
+        r_agy = await c.post(
+            "/sessions/open",
+            headers=hooks,
+            json={
+                "agent": "agy",
+                "host_ref": "agy-conv-1",
+                "project": "mycelium",
+                "machine": "mulo",
+                "model": "gemini-4-neon-high",
+                "accepts_messages": False,
+            },
+        )
+        assert r_agy.status_code == 200, r_agy.text
+        agy_opened = r_agy.json()
+
+        r_codex = await c.post(
+            "/sessions/open",
+            headers=hooks,
+            json={
+                "agent": "codex",
+                "host_ref": "codex-1",
+                "project": "humus",
+                "machine": "mulo",
+                "model": "gpt-5-codex",
+            },
+        )
+        assert r_codex.status_code == 200, r_codex.text
+
+        r_cc = await c.post(
+            "/sessions/open",
+            headers=hooks,
+            json={
+                "agent": "claude_code",
+                "host_ref": "cc-relay-1",
+                "project": "mycelium",
+                "machine": "mulo",
+                "accepts_messages": True,
+            },
+        )
+        assert r_cc.status_code == 200, r_cc.text
+        cc_opened = r_cc.json()
+
+        # Unknown host is refused rather than defaulted.
+        r_bad = await c.post(
+            "/sessions/open",
+            headers=hooks,
+            json={"agent": "mystery_host", "host_ref": "x-1"},
+        )
+        assert r_bad.status_code == 422
+
+        # Join one worker to the agy session (inheriting model from session)
+        # and one worker to the claude_code session with relay enabled.
+        w_agy = await c.post(
+            "/tasks/workers",
+            headers=hooks,
+            json={"label": "agy-worker", "join_key": agy_opened["join_key"]},
+        )
+        assert w_agy.status_code == 200, w_agy.text
+        assert w_agy.json()["host"] == "agy"
+        assert w_agy.json()["model"] == "gemini-4-neon-high"
+        assert "wake" in w_agy.json()["missing_capabilities"]
+        assert "live_registry" in w_agy.json()["missing_capabilities"]
+
+        w_cc = await c.post(
+            "/tasks/workers",
+            headers=hooks,
+            json={
+                "label": "cc-worker",
+                "join_key": cc_opened["join_key"],
+                "model": "claude-opus-5-5",
+            },
+        )
+        assert w_cc.status_code == 200, w_cc.text
+        assert w_cc.json()["host"] == "claude_code"
+        assert w_cc.json()["missing_capabilities"] == []
+
+        # REST GET /sessions exposes host, model, and missing capabilities per row.
+        page = (await c.get("/sessions", headers=owner)).json()
+        by_agent = {row["agent"]: row for row in page["sessions"]}
+        assert set(by_agent) == {"agy", "codex", "claude_code"}
+        assert by_agent["agy"]["model"] == "gemini-4-neon-high"
+        assert by_agent["agy"]["missing_capabilities"] == [
+            "live_registry",
+            "wake",
+            "hub_session_id",
+        ]
+        assert by_agent["codex"]["model"] == "gpt-5-codex"
+        assert "wake" in by_agent["codex"]["missing_capabilities"]
+        assert by_agent["claude_code"]["model"] == "claude-opus-5-5"
+        assert by_agent["claude_code"]["missing_capabilities"] == []
+
+        # REST GET /tasks/workers exposes the same metadata.
+        rest_workers = (await c.get("/tasks/workers", headers=owner)).json()
+        rest_by_label = {w["label"]: w for w in rest_workers}
+        assert rest_by_label["agy-worker"]["host"] == "agy"
+        assert rest_by_label["agy-worker"]["model"] == "gemini-4-neon-high"
+        assert "wake" in rest_by_label["agy-worker"]["missing_capabilities"]
+
+    # MCP workers_list and sessions_list agree with REST.
+    org = uuid.UUID(owner["X-Workspace-Id"])
+    user = uuid.UUID(str(me["user_id"]))
+    reset = mcp_server._PRINCIPAL.set((user, org, uuid.UUID(mcp_token_id)))
+    try:
+        mcp_workers = await mcp_server.workers_list(token="", org_id="", mine_only=False)
+        mcp_page = await tools_sessions.TOOLS["sessions_list"](token="", org_id="")
+    finally:
+        mcp_server._PRINCIPAL.reset(reset)
+
+    mcp_by_label = {w["label"]: w for w in mcp_workers}
+    assert mcp_by_label["agy-worker"]["host"] == "agy"
+    assert mcp_by_label["agy-worker"]["model"] == "gemini-4-neon-high"
+    assert "wake" in mcp_by_label["agy-worker"]["missing_capabilities"]
+    assert mcp_by_label["cc-worker"]["host"] == "claude_code"
+    assert mcp_by_label["cc-worker"]["missing_capabilities"] == []
+
+    mcp_rows = (
+        mcp_page["sessions"] if isinstance(mcp_page, dict) else json.loads(mcp_page)["sessions"]
+    )
+    assert {r["agent"] for r in mcp_rows} == {"agy", "codex", "claude_code"}

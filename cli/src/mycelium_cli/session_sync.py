@@ -31,8 +31,8 @@ from mycelium_cli.http import CLIError
 #: sends the state again.
 HOOK_TIMEOUT_S = 4.0
 
-#: At most one reconcile per machine in this window. Every turn of every
-#: session ends in a ``Stop``; ten sessions would otherwise each ask the
+#: At most one reconcile per machine and host in this window. Every turn of
+#: every session ends in a ``Stop``; ten sessions would otherwise each ask the
 #: registry (0.5 to 0.7 s) and the server, every turn, to learn the same
 #: thing.
 RECONCILE_EVERY_S = 60.0
@@ -59,6 +59,8 @@ def open_session(
     host_ref: str,
     cwd: str,
     *,
+    agent: str | None = None,
+    model: str | None = None,
     title: str | None = None,
     accepts_messages: bool | None = None,
     succeeds: str | None = None,
@@ -74,10 +76,12 @@ def open_session(
     the state file says, so a report that reopens a session does not turn
     its messages off."""
     previous = agent_host.load_state(host_ref)
+    resolved_agent = agent or (previous.agent if previous else agent_host.HostId.CLAUDE_CODE.value)
+    resolved_model = model or (previous.model if previous else None)
     if accepts_messages is None:
         accepts_messages = previous.accepts_messages if previous else False
     body: dict[str, Any] = {
-        "agent": agent_host.CLAUDE_CODE,
+        "agent": resolved_agent,
         "host_ref": host_ref,
         "project": agent_host.project_name(cwd) if cwd else None,
         "machine": agent_host.machine_label(),
@@ -85,6 +89,8 @@ def open_session(
         "join_key": previous.join_key if previous else None,
         "accepts_messages": accepts_messages,
     }
+    if resolved_model:
+        body["model"] = resolved_model
     if succeeds:
         body["succeeds"] = succeeds
         body["succeeds_prompt"] = succeeds_prompt
@@ -101,6 +107,9 @@ def open_session(
             accepts_messages=accepts_messages,
             cwd=cwd or (previous.cwd if previous else None),
             arm=session.get("reset_arm"),
+            agent=resolved_agent,
+            model=resolved_model,
+            last_prompt_hash=previous.last_prompt_hash if previous else None,
         )
     )
     return session, key, out.get("resume")
@@ -116,8 +125,11 @@ def report(
     attention: str,
     blocked_on: str | None,
     *,
+    agent: str | None = None,
+    model: str | None = None,
     title: str | None = None,
     prompt: str | None = None,
+    prompt_hash: str | None = None,
     reply: str | None = None,
     turn: str | None = None,
     person_idle: bool = False,
@@ -128,8 +140,9 @@ def report(
     redacted by the hook (the server redacts them again); ``turn`` names the
     turn they belong to."""
     state = agent_host.load_state(host_ref)
+    resolved_agent = agent or (state.agent if state else agent_host.HostId.CLAUDE_CODE.value)
     if state is None:
-        open_session(host_ref, cwd, title=title)
+        open_session(host_ref, cwd, agent=resolved_agent, model=model, title=title)
         state = agent_host.load_state(host_ref)
         if state is None:
             raise CLIError(f"the session state for {host_ref} could not be written")
@@ -139,6 +152,8 @@ def report(
         "blocked_on": blocked_on,
         "title": title,
     }
+    if model:
+        body["model"] = model
     if prompt is not None:
         body["prompt"] = prompt
     if reply is not None:
@@ -153,12 +168,18 @@ def report(
         resp = c.post("/sessions/report", json=body)
         if resp.status_code == 404 and "session.not_found" in resp.text:
             # Reopened with the key it had, so the agent's stays valid.
-            session, _, _ = open_session(host_ref, cwd, title=title)
+            session, _, _ = open_session(
+                host_ref, cwd, agent=resolved_agent, model=model or state.model, title=title
+            )
             body["session_id"] = session["id"]
             resp = c.post("/sessions/report", json=body)
         get_json(resp)
     state = agent_host.load_state(host_ref) or state
     state.sent = _encode(attention, blocked_on)
+    if model:
+        state.model = model
+    if prompt_hash:
+        state.last_prompt_hash = prompt_hash
     agent_host.save_state(state)
 
 
@@ -174,15 +195,25 @@ def close(host_ref: str) -> None:
         get_json(resp)
 
 
-def _stamp() -> Path:
-    return state_dir() / "reconcile.stamp"
+def _stamp(host: str) -> Path:
+    safe = "".join(c for c in host if c.isalnum() or c in "-_") or "host"
+    return state_dir() / f"reconcile-{safe}.stamp"
 
 
-def reconcile(*, force: bool = False, live: Iterable[agent_host.LiveSession] | None = None) -> bool:
-    """Tell the server which sessions are alive on this machine. Throttled
-    to one per :data:`RECONCILE_EVERY_S` unless ``force``. Returns whether it
-    ran."""
-    stamp = _stamp()
+def reconcile(
+    *,
+    force: bool = False,
+    live: Iterable[agent_host.LiveSession] | None = None,
+    host: str = agent_host.HostId.CLAUDE_CODE.value,
+) -> bool:
+    """Tell the server which sessions of ``host`` are alive on this machine.
+    Throttled to one per :data:`RECONCILE_EVERY_S` per host unless ``force``.
+    Returns whether it ran."""
+    if live is None:
+        adapter = agent_host.get_host(host)
+        if not adapter.capabilities.live_registry:
+            return False
+    stamp = _stamp(host)
     if not force:
         try:
             if time.time() - stamp.stat().st_mtime < RECONCILE_EVERY_S:
@@ -191,14 +222,19 @@ def reconcile(*, force: bool = False, live: Iterable[agent_host.LiveSession] | N
             pass
     stamp.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     stamp.touch()
-    alive = list(live) if live is not None else agent_host.live_sessions()
-    refs = [s.host_ref for s in alive]
+    if live is not None:
+        alive = list(live)
+    elif host == agent_host.HostId.CLAUDE_CODE.value:
+        alive = agent_host.live_sessions()
+    else:
+        alive = agent_host.live_sessions(host)
+    refs = [s.host_ref for s in alive if s.agent == host]
     with client(timeout=HOOK_TIMEOUT_S) as c:
         out = get_json(
             c.post(
                 "/sessions/reconcile",
                 json={
-                    "agent": agent_host.CLAUDE_CODE,
+                    "agent": host,
                     "machine": agent_host.machine_label(),
                     "alive": refs,
                 },

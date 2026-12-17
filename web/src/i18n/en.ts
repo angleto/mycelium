@@ -130,6 +130,21 @@ export const en = {
     meta: {
       heard: 'heard {{d}} ago',
     },
+    host: {
+      claude_code: 'Claude Code',
+      codex: 'Codex',
+      gemini_cli: 'Gemini CLI',
+      agy: 'Antigravity (agy)',
+      unknown: 'Unknown host',
+    },
+    missing: {
+      live_registry: 'no live registry',
+      lifecycle_events: 'no lifecycle hooks',
+      context_injection: 'no context injection',
+      wake: 'wake unavailable',
+      usage_export: 'no usage export',
+      hub_session_id: 'no hub session id',
+    },
     dur: {
       s: '{{n}} s',
       min: '{{n}} min',

@@ -161,7 +161,11 @@ class _Query(threading.Thread):
     def run(self) -> None:
         answer: str
         try:
-            live = [x for x in agent_host.live_sessions() if x.pid == self.pid]
+            live = [
+                x
+                for x in agent_host.live_sessions(agent_host.HostId.CLAUDE_CODE.value)
+                if x.pid == self.pid
+            ]
             answer = (live[0].status or "unknown") if live else "unlisted"
             self.host_ref = live[0].host_ref if live else ""
         except agent_host.HostRegistryError as exc:

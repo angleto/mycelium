@@ -1,7 +1,5 @@
-"""What this machine knows about the agent sessions running on it
-(docs/adr/0078): which are alive and what each is doing, which terminal pane
-each is in, what project and machine to call it, and which Mycelium session
-each one opened.
+"""Host contract, presence-based adapter discovery, and local session state
+(docs/adr/0078, amendment of 2026-12-17).
 
 Standard library only, on purpose. The hook entry point imports this module
 on every tool call of every session (``session_hook``), and the CLI with its
@@ -9,40 +7,78 @@ HTTP client takes 0.7 to 0.9 s to start where a bare interpreter takes 0.1 s
 (measured 2026-11-26); a hook that cost a second of CPU per tool call across
 ten sessions would be a tax nobody agreed to.
 
-The live registry is Claude Code's own (``claude agents --json``), not a
-reading of terminal text: it is structured, documented, and it is the only
-source that knows a session is at a permission prompt right now. It is a
-research preview, so its shape is checked and an unknown one is an error
-naming the command, never a silent empty list.
+Each coding-agent harness (Claude Code, Codex, Gemini CLI, Antigravity ``agy``)
+is an adapter discovered by presence under ``mycelium_cli.hosts`` or through
+the ``mycelium_cli.agent_hosts`` entry-point group. Every adapter declares its
+capabilities as structured data rather than prose, and a broken adapter fails
+on its own without stopping discovery of the others.
 """
 
 from __future__ import annotations
 
+import enum
+import importlib
+import importlib.metadata
+import importlib.util
 import json
 import os
+import shutil
 import socket
 import subprocess
+import sys
 import tempfile
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Protocol, runtime_checkable
 
 from mycelium_cli.config import state_dir
 
-#: The host this module knows. The server's ``agent`` value for it.
-CLAUDE_CODE = "claude_code"
+
+class HostId(enum.StrEnum):
+    """Closed set of built-in agent host identifiers."""
+
+    CLAUDE_CODE = "claude_code"
+    CODEX = "codex"
+    GEMINI_CLI = "gemini_cli"
+    AGY = "agy"
+
+
+class HostCapability(enum.StrEnum):
+    """Capabilities an agent host adapter declares as structured data."""
+
+    LIVE_REGISTRY = "live_registry"
+    LIFECYCLE_EVENTS = "lifecycle_events"
+    CONTEXT_INJECTION = "context_injection"
+    WAKE = "wake"
+    USAGE_EXPORT = "usage_export"
+    HUB_SESSION_ID = "hub_session_id"
+
+
+class HookEventKind(enum.StrEnum):
+    """Normalized lifecycle actions emitted by a host adapter's hook parser."""
+
+    START = "start"
+    ATTENTION = "attention"
+    PERSON_IDLE = "person_idle"
+    CLOSE = "close"
+    NOOP = "noop"
+
 
 LiveStatus = Literal["busy", "waiting", "idle"]
-_LIVE_STATUSES: frozenset[str] = frozenset({"busy", "waiting", "idle"})
+LIVE_STATUSES: frozenset[str] = frozenset({"busy", "waiting", "idle"})
 
 #: ``claude agents --json`` measured at 0.5 to 0.7 s; ten is a bound for a
 #: loaded machine, not an expectation.
-_REGISTRY_TIMEOUT_S = 10.0
+REGISTRY_TIMEOUT_S = 10.0
+
+#: Entry-point group for externally packaged host adapters.
+ENTRY_POINTS_GROUP = "mycelium_cli.agent_hosts"
 
 
 class HostRegistryError(Exception):
-    """The host's registry could not be read, or answered a shape this
-    module does not know. Carries the command, so the message says what to
+    """The host's live registry could not be read, or answered a shape this
+    adapter does not know. Carries the command so the message says what to
     run to see for oneself."""
 
     def __init__(self, message: str, command: str) -> None:
@@ -50,9 +86,49 @@ class HostRegistryError(Exception):
         self.command = command
 
 
+class UnknownHostError(ValueError):
+    """Raised when a caller names a host identifier that no adapter provides."""
+
+    def __init__(self, host: str, known: tuple[str, ...]) -> None:
+        listing = ", ".join(sorted(known)) or "none"
+        super().__init__(f"unknown agent host {host!r} (known: {listing})")
+        self.host = host
+        self.known = known
+
+
+@dataclass(frozen=True, slots=True)
+class HostCapabilities:
+    """What a host supports, declared as data rather than prose."""
+
+    live_registry: bool
+    lifecycle_events: bool
+    context_injection: bool
+    wake: bool
+    usage_export: bool
+    hub_session_id: bool
+
+    def as_dict(self) -> dict[str, bool]:
+        return {
+            HostCapability.LIVE_REGISTRY.value: self.live_registry,
+            HostCapability.LIFECYCLE_EVENTS.value: self.lifecycle_events,
+            HostCapability.CONTEXT_INJECTION.value: self.context_injection,
+            HostCapability.WAKE.value: self.wake,
+            HostCapability.USAGE_EXPORT.value: self.usage_export,
+            HostCapability.HUB_SESSION_ID.value: self.hub_session_id,
+        }
+
+    def missing(self, *, accepts_messages: bool | None = None) -> tuple[HostCapability, ...]:
+        """Capabilities absent on this host (and wake when a session carries
+        no active relay)."""
+        values = self.as_dict()
+        if accepts_messages is False:
+            values[HostCapability.WAKE.value] = False
+        return tuple(cap for cap in HostCapability if not values[cap.value])
+
+
 @dataclass(frozen=True, slots=True)
 class LiveSession:
-    """One session the host lists as alive on this machine."""
+    """One session a host lists as alive on this machine."""
 
     host_ref: str
     pid: int | None
@@ -61,6 +137,254 @@ class LiveSession:
     status: LiveStatus | None
     waiting_for: str | None
     name: str | None
+    agent: str = HostId.CLAUDE_CODE.value
+
+
+@dataclass(frozen=True, slots=True)
+class HookEvent:
+    """Normalized event parsed from one host's hook payload."""
+
+    host: str
+    kind: HookEventKind
+    host_ref: str
+    cwd: str = ""
+    attention: str | None = None
+    blocked_on: str | None = None
+    prompt: str | None = None
+    prompt_hash: str | None = None
+    reply: str | None = None
+    turn_key: str | None = None
+    model: str | None = None
+    agent_id: str | None = None
+    root_host_ref: str | None = None
+    transcript_path: str | None = None
+    is_turn_end: bool = False
+    failed: bool = False
+    source: str | None = None
+    raw_event: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class StartOutput:
+    """What a host adapter wants ``SessionStart`` to emit back to the host."""
+
+    stdout_payload: dict[str, Any] | None = None
+    env_file_var: str | None = None
+
+
+@runtime_checkable
+class AgentHostAdapter(Protocol):
+    """Contract every coding-agent host adapter implements."""
+
+    host_id: str
+    display_name: str
+    binary_name: str
+    capabilities: HostCapabilities
+    hook_events: frozenset[str]
+
+    def is_present(self, *, which: Callable[[str], str | None] = shutil.which) -> bool:
+        """Whether this host's executable is available on PATH."""
+
+    def parse_hook(self, payload: dict[str, Any], *, state: HookState | None = None) -> HookEvent:
+        """Map a raw hook stdin JSON object onto a normalized :class:`HookEvent`."""
+
+    def format_start_output(self, context: str) -> StartOutput:
+        """Format the ``SessionStart`` context injection payload for this host."""
+
+    def live_sessions(self) -> list[LiveSession]:
+        """Return every session this host reports as alive on this machine.
+
+        Hosts without ``live_registry`` return an empty list. Hosts with
+        ``live_registry`` raise :class:`HostRegistryError` on command or
+        schema failure rather than returning an empty list silently."""
+
+    def hooks_config(self, command: str, *, relay: bool = False) -> dict[str, Any]:
+        """Declarative hook configuration snippet for this host."""
+
+
+@dataclass(frozen=True, slots=True)
+class AdapterLoadError:
+    """An adapter that failed to import or satisfy :class:`AgentHostAdapter`."""
+
+    source: str
+    error: str
+
+
+@dataclass(slots=True)
+class DiscoveryResult:
+    """Loaded host adapters, the subset present on PATH, and any isolated load errors."""
+
+    adapters: dict[str, AgentHostAdapter] = field(default_factory=dict)
+    present: dict[str, AgentHostAdapter] = field(default_factory=dict)
+    errors: list[AdapterLoadError] = field(default_factory=list)
+
+
+def _hosts_package_dir() -> Path:
+    return Path(__file__).resolve().parent / "hosts"
+
+
+def _extract_adapter(obj: Any, source: str) -> AgentHostAdapter:
+    candidate = obj
+    if hasattr(obj, "create_adapter") and callable(obj.create_adapter):
+        candidate = obj.create_adapter()
+    elif hasattr(obj, "ADAPTER"):
+        candidate = obj.ADAPTER
+    elif callable(obj) and not isinstance(obj, AgentHostAdapter):
+        candidate = obj()
+    if not isinstance(candidate, AgentHostAdapter):
+        raise TypeError(f"{source} does not provide an AgentHostAdapter")
+    if not isinstance(candidate.host_id, str) or not candidate.host_id.strip():
+        raise ValueError(f"{source} declares an empty host_id")
+    if not isinstance(candidate.capabilities, HostCapabilities):
+        raise TypeError(f"{source} capabilities must be a HostCapabilities instance")
+    return candidate
+
+
+def _load_module_from_path(path: Path) -> Any:
+    mod_name = f"mycelium_cli._discovered_host_{path.stem}"
+    spec = importlib.util.spec_from_file_location(mod_name, path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"could not build import spec for {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[mod_name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(mod_name, None)
+        raise
+    return module
+
+
+def discover_hosts(
+    *,
+    hosts_dir: Path | None = None,
+    entry_points_group: str | None = ENTRY_POINTS_GROUP,
+    which: Callable[[str], str | None] = shutil.which,
+) -> DiscoveryResult:
+    """Discover host adapters by presence on disk and via entry points.
+
+    Never reads a central hardcoded list of hosts. Every module is imported
+    and validated inside its own fault boundary so a broken adapter records
+    its error and never stops the healthy ones from loading.
+    """
+    result = DiscoveryResult()
+    default_dir = _hosts_package_dir()
+    scan_dir = default_dir if hosts_dir is None else hosts_dir
+    use_package_import = scan_dir.resolve() == default_dir.resolve()
+
+    if scan_dir.is_dir():
+        for path in sorted(scan_dir.glob("*.py")):
+            if path.stem.startswith("_"):
+                continue
+            source = f"mycelium_cli.hosts.{path.stem}" if use_package_import else str(path)
+            try:
+                module = (
+                    importlib.import_module(source)
+                    if use_package_import
+                    else _load_module_from_path(path)
+                )
+                adapter = _extract_adapter(module, source)
+            except Exception as exc:  # isolate broken adapters so discovery continues
+                result.errors.append(
+                    AdapterLoadError(source=source, error=f"{type(exc).__name__}: {exc}")
+                )
+                continue
+            result.adapters[adapter.host_id] = adapter
+
+    if entry_points_group:
+        eps: tuple[importlib.metadata.EntryPoint, ...]
+        try:
+            eps = tuple(importlib.metadata.entry_points(group=entry_points_group))
+        except Exception as exc:  # isolate broken entry-point metadata
+            result.errors.append(
+                AdapterLoadError(source=entry_points_group, error=f"{type(exc).__name__}: {exc}")
+            )
+            eps = ()
+        for ep in eps:
+            source = f"entry_point:{ep.name}"
+            try:
+                loaded = ep.load()
+                adapter = _extract_adapter(loaded, source)
+            except Exception as exc:  # isolate broken entry points so discovery continues
+                result.errors.append(
+                    AdapterLoadError(source=source, error=f"{type(exc).__name__}: {exc}")
+                )
+                continue
+            result.adapters[adapter.host_id] = adapter
+
+    for host_id, adapter in result.adapters.items():
+        try:
+            if adapter.is_present(which=which):
+                result.present[host_id] = adapter
+        except Exception as exc:  # isolate broken presence probes
+            result.errors.append(
+                AdapterLoadError(
+                    source=f"{host_id}.is_present", error=f"{type(exc).__name__}: {exc}"
+                )
+            )
+    return result
+
+
+def get_host(
+    host_id: str,
+    *,
+    hosts_dir: Path | None = None,
+    entry_points_group: str | None = ENTRY_POINTS_GROUP,
+) -> AgentHostAdapter:
+    """Return the discovered adapter for ``host_id``, or fail explicitly."""
+    found = discover_hosts(hosts_dir=hosts_dir, entry_points_group=entry_points_group)
+    adapter = found.adapters.get(host_id)
+    if adapter is None:
+        raise UnknownHostError(host_id, tuple(sorted(found.adapters)))
+    return adapter
+
+
+def live_sessions(
+    host_id: str | None = None,
+    *,
+    discovery: DiscoveryResult | None = None,
+) -> list[LiveSession]:
+    """Live sessions reported by one named host or by every present host with
+    a live registry.
+
+    When ``host_id`` is omitted, queries every present adapter whose
+    ``capabilities.live_registry`` is True (for backwards compatibility with
+    the Claude Code launcher, if no adapter is detected on PATH and Claude Code
+    is requested explicitly via ``host_id``, its error surfaces unchanged)."""
+    found = discovery if discovery is not None else discover_hosts()
+    if host_id is not None:
+        adapter = found.adapters.get(host_id)
+        if adapter is None:
+            raise UnknownHostError(host_id, tuple(sorted(found.adapters)))
+        if not adapter.capabilities.live_registry:
+            return []
+        return adapter.live_sessions()
+    sessions: list[LiveSession] = []
+    for adapter in found.present.values():
+        if adapter.capabilities.live_registry:
+            sessions.extend(adapter.live_sessions())
+    return sessions
+
+
+def collect_live_sessions(
+    *,
+    discovery: DiscoveryResult | None = None,
+) -> tuple[list[LiveSession], list[str]]:
+    """Query every present host with ``live_registry``, isolating failures per
+    host so one broken registry never blinds the others."""
+    found = discovery if discovery is not None else discover_hosts()
+    sessions: list[LiveSession] = []
+    notes: list[str] = [
+        f"host adapter {err.source} failed to load: {err.error}" for err in found.errors
+    ]
+    for adapter in found.present.values():
+        if not adapter.capabilities.live_registry:
+            continue
+        try:
+            sessions.extend(adapter.live_sessions())
+        except HostRegistryError as exc:
+            notes.append(f"{adapter.display_name} sessions could not be read: {exc}")
+    return sessions, notes
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,7 +417,7 @@ def machine_label() -> str:
 def _git(cwd: str, *args: str) -> str | None:
     try:
         r = subprocess.run(  # noqa: S603  # argv list, no shell; the directory is the value of -C, never a command or an option
-            ["git", "-C", cwd, *args],  # noqa: S607  # found on PATH on purpose: claude, git, ps and tmux are where the person installed them
+            ["git", "-C", cwd, *args],  # noqa: S607  # found on PATH on purpose: host binaries, git, ps and tmux live where the person installed them
             capture_output=True,
             text=True,
             timeout=3,
@@ -120,70 +444,8 @@ def project_name(cwd: str) -> str:
     return repo if here == repo else f"{repo} · {here}"
 
 
-# ---------------------------------------------------------------------------
-# The host's registry
-# ---------------------------------------------------------------------------
-
-_REGISTRY_COMMAND = ("claude", "agents", "--json")
-
-
-def _parse_registry(raw: str) -> list[LiveSession]:
-    cmd = " ".join(_REGISTRY_COMMAND)
-    try:
-        data = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise HostRegistryError("the session registry did not answer JSON", cmd) from exc
-    if not isinstance(data, list):
-        raise HostRegistryError("the session registry did not answer a list", cmd)
-    out: list[LiveSession] = []
-    for row in data:
-        if not isinstance(row, dict) or "cwd" not in row or "kind" not in row:
-            raise HostRegistryError("a registry row has no cwd or kind", cmd)
-        status = row.get("status")
-        if status is not None and status not in _LIVE_STATUSES:
-            # A new status is a new meaning; showing it as one of ours would
-            # be a guess about whether the person is needed.
-            raise HostRegistryError(f"unknown session status {status!r}", cmd)
-        ref = row.get("sessionId")
-        if not ref:
-            continue  # a dispatched session that has not started yet
-        pid = row.get("pid")
-        out.append(
-            LiveSession(
-                host_ref=str(ref),
-                pid=int(pid) if isinstance(pid, int) else None,
-                cwd=str(row["cwd"]),
-                kind=str(row["kind"]),
-                status=status,
-                waiting_for=(str(row["waitingFor"]) if row.get("waitingFor") else None),
-                name=(str(row["name"]) if row.get("name") else None),
-            )
-        )
-    return out
-
-
-def live_sessions() -> list[LiveSession]:
-    """Every session Claude Code lists as alive on this machine."""
-    cmd = " ".join(_REGISTRY_COMMAND)
-    try:
-        r = subprocess.run(  # noqa: S603  # argv is a literal list, no shell, no input from outside
-            list(_REGISTRY_COMMAND),
-            capture_output=True,
-            text=True,
-            timeout=_REGISTRY_TIMEOUT_S,
-            check=False,
-        )
-    except FileNotFoundError as exc:
-        raise HostRegistryError("Claude Code is not installed here", cmd) from exc
-    except subprocess.TimeoutExpired as exc:
-        raise HostRegistryError(f"no answer in {_REGISTRY_TIMEOUT_S:.0f} s", cmd) from exc
-    if r.returncode != 0:
-        raise HostRegistryError(f"exited {r.returncode}: {r.stderr.strip()[:200]}", cmd)
-    return _parse_registry(r.stdout)
-
-
 def attention_of(live: LiveSession) -> tuple[str, str | None]:
-    """The server's attention for what the host says right now.
+    """The server's attention for what a live registry entry says right now.
 
     ``waiting`` on a permission prompt or a sandbox or worker request is
     blocked on a permission; any other wait (``input needed``, a dialog) is
@@ -208,7 +470,7 @@ def _parents() -> dict[int, int]:
     same columns on Linux and macOS (``/proc`` exists on one of them)."""
     try:
         r = subprocess.run(
-            ["ps", "-A", "-o", "pid=,ppid="],  # noqa: S607  # found on PATH on purpose: claude, git, ps and tmux are where the person installed them
+            ["ps", "-A", "-o", "pid=,ppid="],  # noqa: S607  # found on PATH on purpose: host binaries, git, ps and tmux live where the person installed them
             capture_output=True,
             text=True,
             timeout=3,
@@ -231,7 +493,7 @@ def tmux_panes() -> dict[int, Pane]:
     fmt = "#{pane_pid}\t#{pane_id}\t#{session_name}\t#{window_index}\t#{window_name}"
     try:
         r = subprocess.run(  # noqa: S603  # argv is a literal list, no shell, no input from outside
-            ["tmux", "list-panes", "-a", "-F", fmt],  # noqa: S607  # found on PATH on purpose: claude, git, ps and tmux are where the person installed them
+            ["tmux", "list-panes", "-a", "-F", fmt],  # noqa: S607  # found on PATH on purpose: host binaries, git, ps and tmux live where the person installed them
             capture_output=True,
             text=True,
             timeout=3,
@@ -273,7 +535,7 @@ def panes_of(sessions: list[LiveSession]) -> dict[str, Pane]:
 def switch_to(pane: Pane) -> None:
     """Bring the person to the pane: its session, its window, the pane."""
     subprocess.run(  # noqa: S603  # argv is a literal list, no shell, no input from outside
-        [  # noqa: S607  # found on PATH on purpose: claude, git, ps and tmux are where the person installed them
+        [  # noqa: S607  # found on PATH on purpose: host binaries, git, ps and tmux live where the person installed them
             "tmux",
             "switch-client",
             "-t",
@@ -299,9 +561,9 @@ def switch_to(pane: Pane) -> None:
 @dataclass(slots=True)
 class HookState:
     """What the hooks of one host session wrote down: the Mycelium session it
-    opened, the last attention they sent, the profile they sent it on, and
-    the join key the agent was given, and whether its session was opened as
-    accepting messages, so that every reopening says the same.
+    opened, the last attention they sent, the profile they sent it on, the
+    host identifier, the join key the agent was given, and whether its session
+    was opened as accepting messages, so that every reopening says the same.
 
     ``sent`` is what makes a ``PostToolUse`` cost a file read and nothing
     else when the session was already reported as working. ``join_key`` is
@@ -324,6 +586,13 @@ class HookState:
     #: or None outside it. Read by the boundary hook, which does nothing
     #: outside arm B, and written into every record of the reset shadow.
     arm: str | None = None
+    #: Which host adapter owns this session state.
+    agent: str = HostId.CLAUDE_CODE.value
+    #: Last model reported by this session's hooks, when the host provides one.
+    model: str | None = None
+    #: Short digest of the last user prompt sent for hosts whose pre-invocation
+    #: hook re-fires with the same prompt when a subagent returns (``agy``).
+    last_prompt_hash: str | None = None
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -335,6 +604,9 @@ class HookState:
             "accepts_messages": self.accepts_messages,
             "cwd": self.cwd,
             "arm": self.arm,
+            "agent": self.agent,
+            "model": self.model,
+            "last_prompt_hash": self.last_prompt_hash,
         }
 
 
@@ -364,6 +636,9 @@ def load_state(host_ref: str) -> HookState | None:
             accepts_messages=bool(data.get("accepts_messages")),
             cwd=data.get("cwd"),
             arm=data.get("arm") if data.get("arm") in ("A", "B") else None,
+            agent=str(data.get("agent") or HostId.CLAUDE_CODE.value),
+            model=data.get("model"),
+            last_prompt_hash=data.get("last_prompt_hash"),
         )
     except KeyError:
         return None

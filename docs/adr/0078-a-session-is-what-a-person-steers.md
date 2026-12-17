@@ -16,7 +16,12 @@ surfaces, the phases, the alternatives rejected, and what the design does not
 cover. Its amendment of 2026-12-08 lets the person who opened a session close
 it, and makes the row list the tasks the session touched in its last turn. Its
 amendment of 2026-12-13 marks a held task its holder has not written on for
-thirty minutes.
+thirty minutes. Its amendment of 2026-12-17 turns the agent host into a
+contract with declared capabilities discovered by presence across Claude Code,
+Codex, Gemini CLI, and Antigravity (``agy``), widens ``agent_sessions.agent``
+and adds ``agent_sessions.model``, surfaces host, model, and missing
+capabilities on the sessions page and ``workers_list``, and keeps proprietary
+Claude Code binaries and ``claude-agent-sdk`` out of Mycelium images.
 
 ## Context
 
@@ -409,4 +414,88 @@ other session. Nothing read the writes on the task itself.
   commit, memory) reads as stale on that task.
 - The mark is information on the row, not an action: nothing releases or
   preempts a stale hold.
+
+## Amendment (2026-12-17, task c0010da1): a session host is a contract with declared capabilities, not Claude Code alone
+
+The original record held one host (`CLAUDE_CODE = "claude_code"`) as a
+module constant in `cli/src/mycelium_cli/agent_host.py`, restricted
+`agent_sessions.agent` to `'claude_code'` with a database check constraint
+(`ck_agent_sessions_agent`, migration 0038), and parsed only Claude Code's hook
+payload schema in `session_hook.py`. Running Codex, Gemini CLI, or Antigravity
+(`agy`) beside Claude Code left those sessions invisible on the sessions page
+or reduced them to `unknown` orphan workers with no attention state.
+
+Two needs must stay separate: observing a session a person opens in a terminal
+(owned by the harness process, observed through its native hooks) and driving a
+session the hub starts (where Agent Client Protocol applies for Codex, Gemini
+CLI, and `agy`, and the unmodified `claude` binary on the person's machine
+applies for Claude Code).
+
+**Decision.**
+
+- **Host contract and presence discovery.** `cli/src/mycelium_cli/agent_host.py`
+  defines the `AgentHostAdapter` protocol and structured `HostCapabilities`
+  (`live_registry`, `lifecycle_events`, `context_injection`, `wake`,
+  `usage_export`, `hub_session_id`). Built-in adapters live as independent
+  modules under `cli/src/mycelium_cli/hosts/` (`claude_code`, `codex`,
+  `gemini_cli`, `agy`) and external adapters may register under the
+  `mycelium_cli.agent_hosts` entry-point group. `discover_hosts` scans by
+  presence and isolates every import or contract error so one broken adapter
+  never stops the others.
+- **One hook entry point, mapped by state.** `mycelium-hook --host <h>`
+  (defaulting to `claude_code` for existing settings files) delegates payload
+  parsing and `SessionStart` context formatting to the chosen adapter, stays
+  standard-library-only on the fast path, and exits 0 on every fault so it
+  never breaks the observed session. Permission and turn-end events are mapped
+  to Mycelium states (`working`, `blocked:permission`, `blocked:question`,
+  `your_turn`, `close`) rather than assumed to share event names (`PermissionRequest`
+  on Codex, `BeforeAgent`/`AfterTool`/`Notification:ToolPermission`/`AfterAgent`
+  on Gemini CLI, strict protojson camelCase `SessionStart`/`PreInvocation`/
+  `PostToolUse`/`Stop` with `rootConversationId` subagent filtering,
+  `lastUserInput` deduplication, `fullyIdle`, and bounded tail transcript reply
+  reading on `agy`).
+- **Schema and surface parity (migration 0102).** `SessionAgent` and
+  `ck_agent_sessions_agent` widen to the closed set
+  `('claude_code', 'codex', 'gemini_cli', 'agy')` (an earlier note misread
+  `models/agent_session.py:140` as an unconstrained string; line 98 carried the
+  check constraint, so migration 0102 is required and applied). `agent_sessions`
+  gains a nullable `model` column. `sessions.list` (REST and MCP),
+  `workers_list` (REST and MCP), the web sessions page, and `mycelium sessions`
+  all surface host, model, and declared missing capabilities (for example,
+  `wake unavailable` / `sveglia non disponibile`) from one core rule, held in
+  parity with CLI adapters by a contract test.
+- **Piloting boundary and packaging guard.** Hub-started session piloting via
+  ACP (`agent-client-protocol`) is deferred until the first consumer exists.
+  `claude-agent-sdk` and the proprietary `claude` binary never enter Mycelium's
+  images or manifests, enforced by an automated test.
+
+**Consequences.**
+
+- Sessions from `claude_code`, `codex`, `gemini_cli`, and `agy` appear together
+  on the sessions page and in `workers_list` with honest capability gaps.
+- Adding another harness means dropping one adapter module and widening the
+  closed `SessionAgent` enum, without rewriting hook routing or UI logic.
+
+**Alternatives rejected.**
+
+- **Third-party Python hook-normaliser packages (`agentseam`, `openhook`,
+  `agenthooksprotocol`).** Early alpha or async, missing permission waits,
+  `StopFailure`, and `agy`'s strict protojson `injectSteps`/`fullyIdle`
+  semantics, and incompatible with the synchronous stdlib-only fast path.
+- **Bundling `claude-agent-sdk` or `claude-agent-acp` for Claude piloting.**
+  Bundles the proprietary Claude Code binary (139–149 MB) under commercial
+  terms and ties execution to API keys rather than the user's own `claude`
+  subscription binary.
+
+**Limits.**
+
+- Hosts without a live process registry (`codex`, `gemini_cli`, `agy`) cannot
+  be reconciled against killed terminals; `agy` also emits no `SessionEnd` or
+  permission `Notification`, so a killed `agy` terminal relies on the server's
+  gone-quiet and idle-sweep windows.
+- `agy 1.5.32`'s ACP stdio server (`agy acp --stdio`, measured live on
+  2026-12-17) supports ACP v1 `initialize`, `session/new`, `session/list`,
+  `session/load`, and `session/resume`, and refuses unstable v2 `quota/status`
+  with `-32601 Method not found`.
+
 

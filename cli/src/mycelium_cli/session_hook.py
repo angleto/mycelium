@@ -1,44 +1,35 @@
-"""``mycelium-hook``: the one command every Claude Code hook runs
-(docs/adr/0078). It reads the hook's payload on stdin and tells Mycelium
-whether the session needs its person.
+"""``mycelium-hook``: the one command every agent host's hook runs
+(docs/adr/0078, amendment of 2026-12-17). It reads the hook's payload on
+stdin, maps it through the selected host adapter (``--host <h>``, defaulting
+to ``claude_code`` for existing installations), and tells Mycelium whether
+the session needs its person.
 
-| hook | what is sent |
-|---|---|
-| SessionStart | the session is opened, the agent is told its join key, the relay starts |
-| UserPromptSubmit | working, with the person's prompt, redacted |
-| PostToolUse, PostToolUseFailure | working |
-| Notification permission_prompt | blocked on a permission |
-| Notification elicitation_dialog | blocked on a question |
-| Notification idle_prompt | the wait already sent, and that its person has not typed since |
-| Stop | your turn, with the agent's last answer, redacted; and the machine's live sessions |
-| StopFailure | your turn; and the machine's live sessions |
-| SessionEnd | the session is closed |
-| PreCompact | nothing to the server; the reset shadow records the compaction |
+Supported built-in hosts (discovered by presence under ``mycelium_cli.hosts``):
 
-The machine's live sessions are sent at most once a minute.
+- ``claude_code``: ``SessionStart``, ``UserPromptSubmit``, ``PostToolUse``,
+  ``PostToolUseFailure``, ``Notification``, ``Stop``, ``StopFailure``,
+  ``SessionEnd`` (plus ``PreCompact`` for the reset shadow).
+- ``codex``: ``SessionStart``, ``UserPromptSubmit``, ``PostToolUse``,
+  ``PostToolUseFailure``, ``PermissionRequest``, ``Notification``, ``Stop``,
+  ``StopFailure``, ``SessionEnd``.
+- ``gemini_cli``: ``SessionStart``, ``BeforeAgent``, ``AfterTool``,
+  ``Notification`` (``ToolPermission``), ``AfterAgent``, ``SessionEnd``.
+- ``agy``: ``SessionStart``, ``PreInvocation``, ``PostToolUse``, ``Stop``
+  (strict protojson camelCase).
 
 ``--with-relay`` is how a machine opts in to messages from the sessions page
 (``session_relay``, docs/adr/0079): ``install-hooks --relay`` writes it on
 ``SessionStart``, and the session is opened as accepting messages only when
-the process also offers its inbox.
-
-In a project the person allowed, every event also passes through the reset
-shadow (``reset_shadow``, docs/adr/0081), which writes a local record and
-sends nothing.
-
-``--boundary`` is the boundary rule's synchronous ``Stop`` hook
-(``session_boundary``, docs/adr/0119): in arm B of the restart experiment it
-asks the session for its handoff at a successful boundary, and lets the
-server queue the reset once the handoff is there.
+the host supports wake and the process offers its inbox.
 
 Two properties decide its shape.
 
 **It never fails the session it observes.** Every error is written to the
 log in the state directory and the exit code is 0. A hook that blocked or
-broke Claude Code because Mycelium was unreachable would be uninstalled
+broke the harness because Mycelium was unreachable would be uninstalled
 within the hour, and rightly.
 
-**It is cheap when there is nothing to say.** ``PostToolUse`` fires on every
+**It is cheap when there is nothing to say.** Tool-use hooks fire on every
 tool call. The decision is made with the standard library and a state file;
 only a change of state imports the HTTP client, which is most of the CLI's
 start-up time (0.7 to 0.9 s against 0.1 s, measured 2026-11-26).
@@ -57,12 +48,12 @@ import uuid
 from typing import Any
 
 from mycelium_cli import agent_host
+from mycelium_cli.agent_host import AgentHostAdapter, HookEvent, HookEventKind, HostId
 
 #: The variable the agent's shell gets the join key in; read by
 #: ``mycelium worker open``. Not imported from ``cmds.worker``, which pulls
 #: in typer and the HTTP client on the hook's fast path.
 ENV_SESSION_KEY = "MYCELIUM_SESSION_KEY"
-
 
 #: The longest prompt and answer the server keeps
 #: (``models/agent_session_exchange`` in the core); a test holds the two
@@ -72,26 +63,10 @@ MAX_PROMPT_CHARS = 4000
 MAX_REPLY_CHARS = 16000
 _REPLY_HEAD = 4000
 
-#: What the hook sends for each event, before reading the payload further.
-_WORKING = ("working", None)
-_YOUR_TURN = ("your_turn", None)
-
-#: ``notification_type`` values that mean the session cannot go on. Others
-#: (auth, quota) say nothing about whether the person is needed beyond what
-#: is already known; ``idle_prompt`` says something else, below.
-_BLOCKING_NOTIFICATIONS = {
-    "permission_prompt": ("blocked", "permission"),
-    "elicitation_dialog": ("blocked", "question"),
-    "elicitation_url_dialog": ("blocked", "question"),
-}
-
-
-#: Claude Code sends it about a minute after a turn ends when its person has
-#: typed nothing since (and no background agent still runs). It is not a new
-#: attention: it says the person is away from a wait already reported, which
-#: is what lets the server tell them on their phone and not while they sit
-#: at the keyboard (docs/adr/0104, amendment of 2026-12-13).
-_IDLE_NOTIFICATION = "idle_prompt"
+#: Every Claude Code event this hook reads. ``install-hooks`` must write
+#: each of them, and a test holds it to that: an event read here and never
+#: installed is a branch that never runs.
+READS: frozenset[str] = agent_host.get_host(HostId.CLAUDE_CODE.value).hook_events
 
 
 def log(message: str) -> None:
@@ -108,31 +83,14 @@ def log(message: str) -> None:
         pass
 
 
-#: Every event ``desired`` and ``handle`` read. ``install-hooks`` must write
-#: each of them, and a test holds it to that: an event read here and never
-#: installed is a branch that never runs.
-READS: frozenset[str] = frozenset(
-    {
-        "SessionStart",
-        "SessionEnd",
-        "UserPromptSubmit",
-        "PostToolUse",
-        "PostToolUseFailure",
-        "Notification",
-        "Stop",
-        "StopFailure",
-    }
-)
-
-
-def desired(event: str, payload: dict[str, Any]) -> tuple[str, str | None] | None:
-    """The attention an event means, or None when it means nothing new."""
-    if event in ("UserPromptSubmit", "PostToolUse", "PostToolUseFailure"):
-        return _WORKING
-    if event in ("Stop", "StopFailure"):
-        return _YOUR_TURN
-    if event == "Notification":
-        return _BLOCKING_NOTIFICATIONS.get(str(payload.get("notification_type") or ""))
+def desired(
+    event: str, payload: dict[str, Any], *, host: str = HostId.CLAUDE_CODE.value
+) -> tuple[str, str | None] | None:
+    """The attention an event means for ``host``, or None when it means nothing new."""
+    adapter = agent_host.get_host(host)
+    parsed = adapter.parse_hook({"hook_event_name": event, "session_id": "_", **payload})
+    if parsed.kind is HookEventKind.ATTENTION and parsed.attention is not None:
+        return parsed.attention, parsed.blocked_on
     return None
 
 
@@ -147,51 +105,47 @@ def clip(text: str, limit: int, *, head: int) -> str:
     return text[:head] + gap + text[-tail:]
 
 
-#: The events that begin or end a turn, and so name it.
-_TURN_EVENTS = frozenset({"UserPromptSubmit", "Stop", "StopFailure"})
-
-
-def turn_key(event: str, payload: dict[str, Any]) -> str | None:
+def turn_key(
+    event: str, payload: dict[str, Any], *, host: str = HostId.CLAUDE_CODE.value
+) -> str | None:
     """The turn an event begins or ends, as the server pairs a prompt with
-    its answer (docs/adr/0079, amendment of 2026-12-08).
-
-    It is ``prompt_id``, which Claude Code passes to ``UserPromptSubmit``
-    and again, the same value, to the ``Stop`` of that turn: measured on
-    2.1.340, in print mode over two turns and interactively over a typed
-    prompt and one written into the session's inbox, each turn a new id. The
-    hooks are asynchronous, so the server cannot pair them by arrival. A host
-    that passes no id sends no key, and the server then pairs an answer with
-    a prompt only when no other prompt arrived in between."""
-    if event not in _TURN_EVENTS:
-        return None
-    return str(payload.get("prompt_id") or "").strip() or None
+    its answer (docs/adr/0079, amendment of 2026-12-08)."""
+    adapter = agent_host.get_host(host)
+    parsed = adapter.parse_hook({"hook_event_name": event, "session_id": "_", **payload})
+    return parsed.turn_key
 
 
-def turn_text(event: str, payload: dict[str, Any]) -> dict[str, str]:
-    """The exchange an event carries, redacted and clipped, as the report's
-    keyword: the prompt a turn begins with, or the answer it ends with
-    (docs/adr/0079, amendment of 2026-12-08). Every prompt and every answer
-    is sent, even when the attention did not change: the row shows the last
-    turn, and a turn that is not sent leaves the previous one on it.
-
-    The answer is ``last_assistant_message``, which Claude Code passes to
-    ``Stop`` (measured on 2.1.340). A host that does not pass it sends no
-    answer, and the row shows the prompt alone."""
+def _redact_exchange(event: HookEvent) -> dict[str, str]:
+    if not event.prompt and not event.reply:
+        return {}
+    # Deferred import: keep the no-change tool-call fast path stdlib-only.
     from mycelium_cli import redact
 
-    if event == "UserPromptSubmit":
-        prompt = str(payload.get("prompt") or "").strip()
-        if prompt:
-            return {"prompt": redact.redact(prompt)[:MAX_PROMPT_CHARS]}
-    if event == "Stop":
-        reply = str(payload.get("last_assistant_message") or "").strip()
-        if reply:
-            return {"reply": clip(redact.redact(reply), MAX_REPLY_CHARS, head=_REPLY_HEAD)}
-    return {}
+    out: dict[str, str] = {}
+    if event.prompt:
+        out["prompt"] = redact.redact(event.prompt)[:MAX_PROMPT_CHARS]
+    if event.reply:
+        out["reply"] = clip(redact.redact(event.reply), MAX_REPLY_CHARS, head=_REPLY_HEAD)
+    return out
+
+
+def turn_text(
+    event: str, payload: dict[str, Any], *, host: str = HostId.CLAUDE_CODE.value
+) -> dict[str, str]:
+    """The exchange an event carries, redacted and clipped, as the report's
+    keyword: the prompt a turn begins with, or the answer it ends with
+    (docs/adr/0079, amendment of 2026-12-08)."""
+    adapter = agent_host.get_host(host)
+    parsed = adapter.parse_hook({"hook_event_name": event, "session_id": "_", **payload})
+    return _redact_exchange(parsed)
 
 
 def context_for_agent(
-    session: dict[str, Any], key: str, resume: dict[str, Any] | None = None
+    session: dict[str, Any],
+    key: str,
+    resume: dict[str, Any] | None = None,
+    *,
+    host_display: str = "Claude Code",
 ) -> str:
     """What the agent inside the session is told at its start. Short, and it
     names the one action it asks for, because it is read by a model at the
@@ -200,7 +154,7 @@ def context_for_agent(
     it are the server's, each checked to be a uuid."""
     project = session.get("project") or "this project"
     text = (
-        f"Mycelium has registered this Claude Code session ({project}) so the person can see "
+        f"Mycelium has registered this {host_display} session ({project}) so the person can see "
         "from the Mycelium sessions page whether it is waiting for them and what it is "
         "working on. When you open your Mycelium worker, pass "
         f"join_key='{key}' to worker_open so the tasks you hold show on this session's row. "
@@ -241,7 +195,14 @@ def _as_uuid(value: Any) -> str | None:
         return None
 
 
-def _start(payload: dict[str, Any], *, relay: bool) -> int:
+def _start(
+    adapter: AgentHostAdapter,
+    event: HookEvent,
+    payload: dict[str, Any],
+    *,
+    relay: bool,
+) -> int:
+    # Deferred imports: keep the no-change tool-call fast path stdlib-only.
     from mycelium_cli import session_relay
     from mycelium_cli import session_sync as sync
     from mycelium_cli.http import CLIError
@@ -249,15 +210,19 @@ def _start(payload: dict[str, Any], *, relay: bool) -> int:
     if not sync.logged_in():
         log("SessionStart: the CLI is not logged in; run `mycelium auth login`")
         return 0
-    ref = str(payload.get("session_id") or "")
-    cwd = str(payload.get("cwd") or "")
-    inbox = session_relay.Inbox.from_env(os.environ) if relay else None
-    cleared = _cleared_for_reset(payload)
+    ref = event.host_ref
+    cwd = event.cwd
+    inbox = (
+        session_relay.Inbox.from_env(os.environ) if relay and adapter.capabilities.wake else None
+    )
+    cleared = _cleared_for_reset(payload) if adapter.host_id == HostId.CLAUDE_CODE.value else None
     succeeds, succeeds_prompt = cleared if cleared else (None, None)
     try:
         session, key, resume = sync.open_session(
             ref,
             cwd,
+            agent=adapter.host_id,
+            model=event.model,
             accepts_messages=inbox is not None,
             succeeds=succeeds,
             succeeds_prompt=succeeds_prompt,
@@ -268,29 +233,33 @@ def _start(payload: dict[str, Any], *, relay: bool) -> int:
         # The server does not recognise the succession: the session opens as
         # any other, and takes nothing back; the log says why.
         log(f"SessionStart: succession of {succeeds} refused: {exc}")
-        session, key, resume = sync.open_session(ref, cwd, accepts_messages=inbox is not None)
+        session, key, resume = sync.open_session(
+            ref, cwd, agent=adapter.host_id, model=event.model, accepts_messages=inbox is not None
+        )
     if succeeds:
+        # Deferred import: reset_shadow is only needed for restart-experiment sessions.
         from mycelium_cli import reset_shadow
 
         reset_shadow.note_successor(payload, succeeds, opened=resume is not None)
         _tell_launcher(succeeds, session["id"] if resume is not None else None, ref)
-    env_file = os.environ.get("CLAUDE_ENV_FILE")
-    if env_file:
-        with open(env_file, "a", encoding="utf-8") as f:
-            f.write(f"export {ENV_SESSION_KEY}={shlex.quote(key)}\n")
-    json.dump(
-        {
-            "hookSpecificOutput": {
-                "hookEventName": "SessionStart",
-                "additionalContext": context_for_agent(session, key, resume),
-            }
-        },
-        sys.stdout,
-    )
+
+    ctx = context_for_agent(session, key, resume, host_display=adapter.display_name)
+    start_out = adapter.format_start_output(ctx)
+    if start_out.env_file_var:
+        env_file = os.environ.get(start_out.env_file_var)
+        if env_file:
+            with open(env_file, "a", encoding="utf-8") as f:
+                f.write(f"export {ENV_SESSION_KEY}={shlex.quote(key)}\n")
+    if start_out.stdout_payload is not None:
+        json.dump(start_out.stdout_payload, sys.stdout)
     if inbox is not None:
         session_relay.point(inbox.host_pid, ref)
         _detached("--relay")
-    _detached("--reconcile")
+    if adapter.capabilities.live_registry:
+        if adapter.host_id == HostId.CLAUDE_CODE.value:
+            _detached("--reconcile")
+        else:
+            _detached("--reconcile", host=adapter.host_id)
     return 0
 
 
@@ -300,6 +269,7 @@ def _cleared_for_reset(payload: dict[str, Any]) -> tuple[str, str] | None:
     started (docs/adr/0119 section 6): source ``clear``, and the launcher's
     record of the clear it typed, which is taken here so no later ``/clear``
     reads it again. Any other start succeeds nothing."""
+    # Deferred import: launcher is only needed on /clear succession starts.
     from mycelium_cli import launcher
 
     d = os.environ.get(launcher.ENV)
@@ -331,6 +301,7 @@ def _tell_launcher(previous: str, successor: str | None, host_ref: str) -> None:
     """Tell the launcher whose ``/clear`` started this conversation what the
     server answered its succession, so it prompts an accepted successor
     once this hook has exited."""
+    # Deferred import: launcher is only needed when running under mycelium claude.
     from mycelium_cli import launcher
 
     d = os.environ.get(launcher.ENV)
@@ -343,14 +314,17 @@ def _tell_launcher(previous: str, successor: str | None, host_ref: str) -> None:
         log(f"SessionStart: the launcher did not take the start: {sent.answer.get('reason')}")
 
 
-def _detached(mode: str) -> None:
+def _detached(mode: str, *, host: str | None = None) -> None:
     """Run this module in ``mode`` in its own process, so a hook that must
     answer at once (SessionStart injects context, synchronously) waits for
     neither the registry nor the server. It inherits the environment, which
     is where the relay finds the session's inbox."""
+    argv = [sys.executable, "-m", "mycelium_cli.session_hook", mode]
+    if host:
+        argv.extend(["--host", host])
     try:
-        subprocess.Popen(  # noqa: S603  # this interpreter, this module and a literal mode; no shell
-            [sys.executable, "-m", "mycelium_cli.session_hook", mode],
+        subprocess.Popen(  # noqa: S603  # this interpreter, this module and literal mode/host flags; no shell
+            argv,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -361,10 +335,11 @@ def _detached(mode: str) -> None:
 
 
 def _shadow(event: str, payload: dict[str, Any]) -> None:
-    """The reset shadow sees every event first. A fault in it is logged and
-    goes no further: it must not stop the report of whether the session
-    needs its person."""
+    """The reset shadow sees every Claude Code event first. A fault in it is
+    logged and goes no further: it must not stop the report of whether the
+    session needs its person."""
     try:
+        # Deferred import: reset_shadow is only needed for Claude Code hooks.
         from mycelium_cli import reset_shadow
 
         reset_shadow.observe(event, payload)
@@ -372,57 +347,82 @@ def _shadow(event: str, payload: dict[str, Any]) -> None:
         log(f"reset shadow: {type(exc).__name__}: {exc}")
 
 
-def handle(payload: dict[str, Any], *, relay: bool = False) -> int:
-    event = str(payload.get("hook_event_name") or "")
-    ref = str(payload.get("session_id") or "")
-    if not ref:
+def handle(
+    payload: dict[str, Any],
+    *,
+    relay: bool = False,
+    host: str = HostId.CLAUDE_CODE.value,
+    adapter: AgentHostAdapter | None = None,
+) -> int:
+    resolved = adapter if adapter is not None else agent_host.get_host(host)
+    parsed = resolved.parse_hook(payload, state=None)
+    if not parsed.host_ref:
         return 0
-    if event == "SessionStart":
+    state = agent_host.load_state(parsed.host_ref)
+    if state is not None:
+        parsed = resolved.parse_hook(payload, state=state)
+
+    is_claude = resolved.host_id == HostId.CLAUDE_CODE.value
+    if parsed.kind is HookEventKind.START:
         # The shadow's record of a start comes after the open, which is what
         # writes the arm the server drew into the state file the record reads
         # (docs/adr/0119 section 7); and it is written whether or not the
         # open succeeded.
         try:
-            return _start(payload, relay=relay)
+            return _start(resolved, parsed, payload, relay=relay)
         finally:
-            _shadow(event, payload)
-    _shadow(event, payload)
-    # After the shadow, which reads events of its own (PreCompact). A branch
-    # below for an event missing from READS never runs, and its test says so.
-    if event not in READS:
+            if is_claude:
+                _shadow(parsed.raw_event, payload)
+    if is_claude:
+        _shadow(parsed.raw_event, payload)
+    if parsed.kind is HookEventKind.NOOP:
         return 0
-    if event == "SessionEnd":
+    if parsed.kind is HookEventKind.CLOSE:
+        # Deferred import: keep the no-change tool-call fast path stdlib-only.
         from mycelium_cli import session_sync as sync
 
         if sync.logged_in():
-            sync.close(ref)
+            sync.close(parsed.host_ref)
         return 0
-    if event == "Notification" and payload.get("notification_type") == _IDLE_NOTIFICATION:
-        return _person_idle(ref, payload)
-    want = desired(event, payload)
-    if want is None:
+    if parsed.kind is HookEventKind.PERSON_IDLE:
+        return _person_idle(parsed.host_ref, parsed.cwd, agent=resolved.host_id)
+    if parsed.kind is not HookEventKind.ATTENTION or parsed.attention is None:
         return 0
-    exchange = turn_text(event, payload)
-    key = turn_key(event, payload)
-    state = agent_host.load_state(ref)
-    unchanged = state is not None and state.sent == f"{want[0]}:{want[1] or ''}"
-    if not unchanged or exchange:
+
+    exchange = _redact_exchange(parsed)
+    unchanged = state is not None and state.sent == f"{parsed.attention}:{parsed.blocked_on or ''}"
+    model_changed = bool(parsed.model and (state is None or state.model != parsed.model))
+    if not unchanged or exchange or model_changed:
+        # Deferred import: keep the no-change tool-call fast path stdlib-only.
         from mycelium_cli import session_sync as sync
 
         if not sync.logged_in():
             return 0
         # Only the keywords the event carries: the report sends what it is
         # given, and a key it is not given stays off the wire.
-        named: dict[str, Any] = {**exchange, **({"turn": key} if key else {})}
-        sync.report(ref, str(payload.get("cwd") or ""), want[0], want[1], **named)
-    if event in ("Stop", "StopFailure"):
+        named: dict[str, Any] = {
+            **exchange,
+            **({"turn": parsed.turn_key} if parsed.turn_key else {}),
+            **({"model": parsed.model} if parsed.model else {}),
+            **({"prompt_hash": parsed.prompt_hash} if parsed.prompt_hash else {}),
+        }
+        sync.report(
+            parsed.host_ref,
+            parsed.cwd,
+            parsed.attention,
+            parsed.blocked_on,
+            agent=resolved.host_id,
+            **named,
+        )
+    if parsed.is_turn_end and resolved.capabilities.live_registry:
+        # Deferred import: keep the no-change tool-call fast path stdlib-only.
         from mycelium_cli import session_sync as sync
 
-        sync.reconcile()
+        sync.reconcile(host=resolved.host_id)
     return 0
 
 
-def _person_idle(ref: str, payload: dict[str, Any]) -> int:
+def _person_idle(ref: str, cwd: str, *, agent: str = HostId.CLAUDE_CODE.value) -> int:
     """Repeat the wait this machine last sent for the session, saying its
     person is away. Nothing when the last thing sent was not a wait: the
     hook never invents an attention it did not see."""
@@ -432,30 +432,57 @@ def _person_idle(ref: str, payload: dict[str, Any]) -> int:
     attention, _, blocked_on = state.sent.partition(":")
     if attention not in ("your_turn", "blocked"):
         return 0
+    # Deferred import: keep the no-change tool-call fast path stdlib-only.
     from mycelium_cli import session_sync as sync
 
     if not sync.logged_in():
         return 0
     sync.report(
         ref,
-        str(payload.get("cwd") or ""),
+        cwd,
         attention,
         blocked_on or None,
+        agent=agent,
         person_idle=True,
     )
     return 0
 
 
+def _parse_argv(args: list[str]) -> tuple[str, list[str]]:
+    """Extract ``--host <h>`` (or ``--host=<h>``), defaulting to ``claude_code``."""
+    host = HostId.CLAUDE_CODE.value
+    rest: list[str] = []
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--host":
+            if i + 1 >= len(args):
+                raise ValueError("--host requires a host name")
+            host = args[i + 1].strip()
+            i += 2
+            continue
+        if arg.startswith("--host="):
+            host = arg.split("=", 1)[1].strip()
+            i += 1
+            continue
+        rest.append(arg)
+        i += 1
+    return host, rest
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = sys.argv[1:] if argv is None else argv
+    raw_args = sys.argv[1:] if argv is None else argv
     try:
+        host, args = _parse_argv(raw_args)
         if args == ["--reconcile"]:
+            # Deferred import: keep the no-change tool-call fast path stdlib-only.
             from mycelium_cli import session_sync as sync
 
             if sync.logged_in():
-                sync.reconcile()
+                sync.reconcile(host=host)
             return 0
         if args == ["--boundary"]:
+            # Deferred import: boundary hook only runs on synchronous Claude Stop.
             from mycelium_cli import session_boundary
 
             raw = sys.stdin.read()
@@ -465,6 +492,7 @@ def main(argv: list[str] | None = None) -> int:
                 json.dump(answer, sys.stdout)
             return 0
         if args == ["--relay"]:
+            # Deferred import: relay only runs when launched from SessionStart.
             from mycelium_cli import session_relay
 
             inbox = session_relay.Inbox.from_env(os.environ)
@@ -475,7 +503,7 @@ def main(argv: list[str] | None = None) -> int:
         payload = json.loads(raw) if raw.strip() else {}
         if not isinstance(payload, dict):
             return 0
-        return handle(payload, relay=args == ["--with-relay"])
+        return handle(payload, relay=args == ["--with-relay"], host=host)
     except Exception as exc:  # the hook never fails the session it observes
         log(f"{type(exc).__name__}: {exc}\n{traceback.format_exc(limit=3)}")
         return 0

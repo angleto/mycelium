@@ -3938,7 +3938,8 @@ async def task_decline(token: str, org_id: str, task_id: str) -> dict[str, Any]:
 # stateless by design and the credential is one for all of them.
 
 
-def _worker(w: AgentWorker) -> dict[str, Any]:
+def _worker(w: AgentWorker, agent_session: Any = None) -> dict[str, Any]:
+    host, model, missing = workers_svc.worker_host_meta(w, agent_session)
     return _compact(
         {
             "worker_id": str(w.id),
@@ -3947,8 +3948,10 @@ def _worker(w: AgentWorker) -> dict[str, Any]:
             "last_seen_at": w.last_seen_at.isoformat() if w.last_seen_at else None,
             "closed_at": w.closed_at.isoformat() if w.closed_at else None,
             "session_id": str(w.session_id) if w.session_id else None,
-            "model": w.model,
+            "host": str(host),
+            "model": model,
             "provider": w.provider,
+            "missing_capabilities": [cap.value for cap in missing],
         }
     )
 
@@ -4009,7 +4012,8 @@ async def worker_open(
             model=model,
             provider=provider,
         )
-        return _worker(worker)
+        sessions = await workers_svc.sessions_for_workers(s, [worker])
+        return _worker(worker, sessions.get(worker.session_id) if worker.session_id else None)
 
 
 @mcp.tool()
@@ -4020,9 +4024,10 @@ async def workers_list(
     include_closed: bool = False,
     limit: int = 50,
 ) -> list[dict[str, Any]]:
-    """The working sessions that are open. ``mine_only`` narrows to the
-    ones opened on this credential, which is how a resumed session finds
-    what it was; turn it off to see what everybody is running."""
+    """The working sessions that are open, with each worker's host, model,
+    and missing host capabilities. ``mine_only`` narrows to the ones opened
+    on this credential, which is how a resumed session finds what it was;
+    turn it off to see what everybody is running."""
     async with _tenant(token, org_id) as (s, org, _user):
         principal = _PRINCIPAL.get()
         rows = await workers_svc.list_workers(
@@ -4032,7 +4037,8 @@ async def workers_list(
             include_closed=include_closed,
             limit=limit,
         )
-        return [_worker(w) for w in rows]
+        sessions = await workers_svc.sessions_for_workers(s, rows)
+        return [_worker(w, sessions.get(w.session_id) if w.session_id else None) for w in rows]
 
 
 @mcp.tool()
@@ -4050,7 +4056,11 @@ async def worker_close(token: str, org_id: str, worker_id: str) -> dict[str, Any
         worker, freed = await workers_svc.close_worker(
             s, org_id=org, actor_id=user, worker_id=uuid.UUID(worker_id)
         )
-        return {**_worker(worker), "released_tasks": [str(t) for t in freed]}
+        sessions = await workers_svc.sessions_for_workers(s, [worker])
+        return {
+            **_worker(worker, sessions.get(worker.session_id) if worker.session_id else None),
+            "released_tasks": [str(t) for t in freed],
+        }
 
 
 def _lease_cursor(cursor: str | None) -> tuple[dt.datetime, uuid.UUID] | None:

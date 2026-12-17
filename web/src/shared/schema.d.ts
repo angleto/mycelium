@@ -14654,6 +14654,13 @@ export interface components {
             day: string;
         };
         /**
+         * HostCapability
+         * @description Declared host capabilities surfaced on the sessions page and ``workers_list``
+         *     (docs/adr/0078, amendment of 2026-12-17).
+         * @enum {string}
+         */
+        HostCapability: "live_registry" | "lifecycle_events" | "context_injection" | "wake" | "usage_export" | "hub_session_id";
+        /**
          * IdentityKind
          * @enum {string}
          */
@@ -19787,7 +19794,7 @@ export interface components {
          *     worker opened outside any session is shown, so the page stays complete.
          * @enum {string}
          */
-        SessionAgent: "claude_code";
+        SessionAgent: "claude_code" | "codex" | "gemini_cli" | "agy";
         /**
          * SessionAlertLevel
          * @description Which waiting sessions are told to their person: every one, only
@@ -19979,6 +19986,11 @@ export interface components {
              */
             title?: string | null;
             /**
+             * Model
+             * @description The model the session runs on, when the host's hooks report it.
+             */
+            model?: string | null;
+            /**
              * Join Key
              * @description The key a previous opening returned, if the host kept it. Kept when it matches, so the agent's context stays valid; otherwise a new one is issued.
              */
@@ -20025,6 +20037,8 @@ export interface components {
             machine: string | null;
             /** Title */
             title: string | null;
+            /** Model */
+            model?: string | null;
             attention: components["schemas"]["Attention"];
             blocked_on: components["schemas"]["BlockedOn"] | null;
             /**
@@ -20079,6 +20093,11 @@ export interface components {
             blocked_on?: components["schemas"]["BlockedOn"] | null;
             /** Title */
             title?: string | null;
+            /**
+             * Model
+             * @description The model the session runs on, when the host reports it.
+             */
+            model?: string | null;
             /**
              * Prompt
              * @description The person's prompt that begins a turn, sent with working. Replaces the session's last exchange. The host redacts the secrets it recognises before sending it, and the server redacts it again with the same rules before storing it.
@@ -20249,11 +20268,8 @@ export interface components {
             session_id: string | null;
             /** Worker Ids */
             worker_ids: string[];
-            /**
-             * Agent
-             * @enum {string}
-             */
-            agent: "claude_code" | "unknown";
+            /** Agent */
+            agent: components["schemas"]["SessionAgent"] | "unknown";
             /** Project */
             project: string | null;
             /** Machine */
@@ -20265,6 +20281,16 @@ export interface components {
              * @description What the session's worker calls itself, if anything.
              */
             label: string | null;
+            /**
+             * Model
+             * @description The model the session or its joined worker runs on, when known.
+             */
+            model?: string | null;
+            /**
+             * Missing Capabilities
+             * @description Host capabilities absent on this session (for example wake when no relay delivers messages to it).
+             */
+            missing_capabilities?: components["schemas"]["HostCapability"][];
             attention: components["schemas"]["Attention"] | null;
             blocked_on: components["schemas"]["BlockedOn"] | null;
             /** Attention Since */
@@ -22241,10 +22267,17 @@ export interface components {
             closed_at: string | null;
             /** Session Id */
             session_id?: string | null;
+            /**
+             * Host
+             * @default unknown
+             */
+            host?: components["schemas"]["SessionAgent"] | "unknown";
             /** Model */
             model?: string | null;
             /** Provider */
             provider?: string | null;
+            /** Missing Capabilities */
+            missing_capabilities?: components["schemas"]["HostCapability"][];
         };
         /** WorkflowCreateIn */
         WorkflowCreateIn: {
