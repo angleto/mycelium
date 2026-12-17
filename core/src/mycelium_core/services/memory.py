@@ -752,6 +752,25 @@ async def _is_agent_channel(session: AsyncSession, channel_id: uuid.UUID | None)
     return key == AGENT_CHANNEL_KEY
 
 
+async def _wants_agent_channel(session: AsyncSession, tag_ids: set[uuid.UUID]) -> bool:
+    """True when any requested tag facet is the workspace's ``agent`` channel,
+    whether passed via ``channel_key``, ``channel_tag_id``, or ``tag_ids``."""
+    if not tag_ids:
+        return False
+    found = (
+        await session.execute(
+            select(Tag.id)
+            .where(
+                Tag.id.in_(tag_ids),
+                Tag.kind == TagKind.memory_channel,
+                Tag.system_key == AGENT_CHANNEL_KEY,
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    return found is not None
+
+
 def is_free_memory() -> ColumnElement[bool]:
     """The blob is a free memory, not the index of something.
 
@@ -1641,6 +1660,11 @@ async def retrieve_with_meta(
             .having(func.count(func.distinct(MemoryBlobTag.tag_id)) == len(wanted))
         )
         tag_clauses = (*tag_clauses, MemoryBlob.id.in_(tagged))
+        # The agent memory lane recalls free memories only (``is_free_memory``):
+        # a note part, task, or comment index blob is never an agent memory
+        # regardless of what tags it carries.
+        if await _wants_agent_channel(session, wanted):
+            tag_clauses = (*tag_clauses, is_free_memory())
     if created_by is not None:
         # Provenance-filtered recall (migration 0085): fold the author predicate
         # into every stage's WHERE like the tag facets, so "recall only what

@@ -2695,9 +2695,9 @@ async def restore_task(
 
 @mcp.tool()
 async def add_task_tag(token: str, org_id: str, task_id: str, tag_id: str) -> dict[str, Any]:
-    """Attach a free-form tag (generic / memory channel) to a task,
-    idempotently. This is the many-to-many door: a task carries any
-    number of these facets.
+    """Attach a free-form generic tag to a task, idempotently. This is the
+    many-to-many door: a task carries any number of these facets. Memory
+    channel tags are refused (channel.not_entity_tag).
 
     The task's client and project are NOT facets: they are structural
     and single-valued (exactly one each, docs/adr/0003), so use
@@ -7377,9 +7377,9 @@ async def distill_note(
 
 @mcp.tool()
 async def add_note_tag(token: str, org_id: str, note_id: str, tag_id: str) -> dict[str, Any]:
-    """Attach a free-form tag (generic / memory channel) to a note,
-    idempotently. This is the many-to-many door: a note carries any
-    number of these facets.
+    """Attach a free-form generic tag to a note, idempotently. This is the
+    many-to-many door: a note carries any number of these facets. Memory
+    channel tags are refused (channel.not_entity_tag).
 
     The note's client and project are NOT facets: they are structural
     and single-valued (exactly one client, at most one project --

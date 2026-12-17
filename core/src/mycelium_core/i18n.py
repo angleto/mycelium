@@ -104,6 +104,7 @@ class MessageCode(enum.StrEnum):
     TAG_DEFAULT_PROTECTED = "tag.default_protected"
     CLIENT_HAS_INVOICES = "tag.client_has_invoices"
     CHANNEL_NOT_TAG_CREATABLE = "channel.not_tag_creatable"
+    CHANNEL_NOT_ENTITY_TAG = "channel.not_entity_tag"
     CHANNEL_ADMIN_ONLY = "channel.admin_only"
     CHANNEL_KEY_IMMUTABLE = "channel.key_immutable"
     CHANNEL_SEEDED_UNDELETABLE = "channel.seeded_undeletable"
@@ -718,6 +719,9 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         ),
         MessageCode.CHANNEL_NOT_TAG_CREATABLE: (
             "Memory channels are managed in settings, not created as tags"
+        ),
+        MessageCode.CHANNEL_NOT_ENTITY_TAG: (
+            "Memory channels belong to memory blobs, not to notes or tasks"
         ),
         MessageCode.CHANNEL_ADMIN_ONLY: (
             "Only a platform administrator can manage memory channels"
@@ -1867,6 +1871,9 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.MEMORY_INDEX_BLOB: (
             "Il blob {blob} è l'indice di ricerca di un task, di una parte di nota o di un"
             " commento, non una memoria: segue la sua fonte e non si fonde né riceve una portata"
+        ),
+        MessageCode.CHANNEL_NOT_ENTITY_TAG: (
+            "I canali di memoria appartengono ai blob di memoria, non a note o task"
         ),
         MessageCode.INGEST_CONNECTOR_NOT_PUSH: (
             "Questo connettore legge da una fonte: non ha una chiave da rinnovare"

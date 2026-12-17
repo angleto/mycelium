@@ -76,7 +76,7 @@ def _resolve_tag(c: Any, name_or_id: str) -> str:
 # structural (ADR-0050: exactly one of each) and have their own
 # single-valued flags, so a repeated ``-t`` can no longer name a second
 # client and be silently accepted.
-_FREEFORM_KINDS = ("generic", "memory_channel")
+_FREEFORM_KINDS = ("generic",)
 _STRUCTURAL_HINT = "A task's client and project are structural: pass them as --client / --project."
 
 
