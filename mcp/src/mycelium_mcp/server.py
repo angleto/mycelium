@@ -1828,14 +1828,14 @@ async def get_comment(token: str, org_id: str, comment_id: str) -> dict[str, Any
 
     Reads a soft-deleted comment too, so you can inspect one before
     handing its ``version`` to ``restore_comment``."""
-    async with _tenant(token, org_id) as (s, org, _user):
+    async with _tenant(token, org_id) as (s, org, user):
         a = await annotations_svc.get_annotation(
             s,
             org_id=org,
             annotation_id=uuid.UUID(comment_id),
             include_deleted=True,
         )
-        return _annotation_dict(a)
+        return (await _annotation_dicts(s, org, user, [a]))[0]
 
 
 @mcp.tool()
@@ -1846,7 +1846,7 @@ async def list_trashed_comments(token: str, org_id: str, task_id: str) -> list[d
     ``list_trashed_note_parts``: whoever wants an entry back is rarely
     whoever removed it, and a deleted comment is invisible to
     ``list_comments``."""
-    async with _tenant(token, org_id) as (s, org, _user):
+    async with _tenant(token, org_id) as (s, org, user):
         rows = await annotations_svc.list_for_doc(
             s,
             org_id=org,
@@ -1854,7 +1854,7 @@ async def list_trashed_comments(token: str, org_id: str, task_id: str) -> list[d
             doc_id=uuid.UUID(task_id),
             include_deleted=True,
         )
-        return [_annotation_dict(a) for a in rows if a.deleted_at is not None]
+        return await _annotation_dicts(s, org, user, [a for a in rows if a.deleted_at is not None])
 
 
 @mcp.tool()
@@ -1931,7 +1931,8 @@ async def update_comment(
 
     ``comment_id`` is the ``id`` from ``add_comment`` / ``list_comments``;
     only a comment of the person you act for (theirs, yours, their
-    assistants'); on someone else's, propose a suggestion. ``expected_version`` is that comment's
+    assistants'), as its ``can_change`` says; on someone else's, propose a
+    suggestion. ``expected_version`` is that comment's
     ``version`` (optimistic-concurrency guard -- fails with
     ``concurrency.stale_version`` if the comment changed since you read
     it, carrying the CURRENT ``current_version``; that is NOT a
@@ -2816,13 +2817,29 @@ async def list_comments(token: str, org_id: str, task_id: str) -> list[dict[str,
     """List a task's work-diary comments (doc_kind='task_description'), oldest
     first. Returns resolved comments too (unlike the SPA, which hides them);
     for open-only use
-    list_annotations(doc_kind='task_description', doc_id=task_id, include_resolved=False)."""
-    async with _tenant(token, org_id) as (s, org, _user):
+    list_annotations(doc_kind='task_description', doc_id=task_id, include_resolved=False).
+    Each carries ``can_change``: whether you may edit or delete it; where it
+    is false, propose a suggestion instead."""
+    async with _tenant(token, org_id) as (s, org, user):
         rows = await tasks.list_comments(s, org_id=org, task_id=uuid.UUID(task_id))
-        return [_annotation_dict(c) for c in rows]
+        return await _annotation_dicts(s, org, user, rows)
 
 
-def _annotation_dict(a: Any) -> dict[str, Any]:
+async def _annotation_dicts(
+    session: AsyncSession, org: uuid.UUID, user: uuid.UUID, rows: Sequence[Any]
+) -> list[dict[str, Any]]:
+    """Serialise annotation rows for MCP, each with ``can_change``: whether
+    the caller may edit or delete it, by the rule the edit and the deletion
+    enforce (``annotations.changeable_among``), the same answer REST gives,
+    so an agent is told up front where to edit and where to propose."""
+    ident, _tok = await _resolve_agent_context(session, org)
+    changeable = await annotations_svc.changeable_among(
+        session, org_id=org, actor_id=user, actor_identity_id=ident, rows=list(rows)
+    )
+    return [_annotation_dict(a, can_change=a.id in changeable) for a in rows]
+
+
+def _annotation_dict(a: Any, *, can_change: bool) -> dict[str, Any]:
     """Serialise an annotation row for MCP. ``doc_id`` collapses the
     typed FKs back to the generic markdown-document handle."""
     doc_id = a.task_id if a.doc_kind == "task_description" else a.note_part_id
@@ -2851,6 +2868,7 @@ def _annotation_dict(a: Any) -> dict[str, Any]:
         "instruction_id": (str(a.instruction_id) if a.instruction_id else None),
         "version": a.version,
         "created_at": a.created_at.isoformat(),
+        "can_change": can_change,
     }
 
 
@@ -2891,7 +2909,7 @@ async def add_annotation(
             author_identity_id=author_id,
             assignee_handle=assignee_handle,
         )
-        return _annotation_dict(a)
+        return (await _annotation_dicts(s, org, user, [a]))[0]
 
 
 @mcp.tool()
@@ -2949,7 +2967,7 @@ async def propose_suggestion(
             author_identity_id=author_id,
             instruction_id=uuid.UUID(instruction_id) if instruction_id else None,
         )
-        return _annotation_dict(a)
+        return (await _annotation_dicts(s, org, user, [a]))[0]
 
 
 @mcp.tool()
@@ -2978,7 +2996,7 @@ async def list_annotations(
     if cursor:
         cc, ci = _decode_cursor(cursor)
         after = (dt.datetime.fromisoformat(cc), uuid.UUID(ci))
-    async with _tenant(token, org_id) as (s, org, _user):
+    async with _tenant(token, org_id) as (s, org, user):
         rows = await annotations_svc.list_for_doc(
             s,
             org_id=org,
@@ -2994,7 +3012,7 @@ async def list_annotations(
             rows, limit or 0, key=lambda a: [a.created_at, a.id]
         )
         return {
-            "items": [_annotation_dict(a) for a in items],
+            "items": await _annotation_dicts(s, org, user, items),
             "next_cursor": next_cursor,
             "truncated": truncated,
         }
@@ -3142,7 +3160,7 @@ async def list_assigned_annotations(
         rows = await annotations_svc.list_assigned(
             s, org_id=org, assignee_identity_id=ident_id, include_resolved=include_resolved
         )
-        return [_annotation_dict(a) for a in rows]
+        return await _annotation_dicts(s, org, user, rows)
 
 
 @mcp.tool()

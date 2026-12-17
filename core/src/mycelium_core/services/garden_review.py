@@ -389,9 +389,10 @@ async def _verify_review_decision(
     node: Note,
     decision_comment_id: uuid.UUID,
     verb: str,
-) -> uuid.UUID:
+) -> tuple[uuid.UUID, annotations_svc.CitedDecision]:
     """Check that ``decision_comment_id`` is a person's decision to ``verb``
-    (``approve`` or ``reject``) ``node``, and return that person's identity.
+    (``approve`` or ``reject``) ``node``, and return that person's identity
+    and the comment.
 
     The checks on who wrote the comment are the ones a suggestion's decision
     passes (ADR-0066, :func:`annotations.person_who_wrote`). What differs is
@@ -413,9 +414,10 @@ async def _verify_review_decision(
     def refuse(reason: str) -> DomainError:
         return DomainError(MessageCode.GARDEN_REVIEW_DECISION_INVALID, reason=reason, verb=verb)
 
-    dec = await annotations_svc.load_decision_comment(
+    cited = await annotations_svc.load_decision_comment(
         session, org_id=org_id, comment_id=decision_comment_id, refuse=refuse
     )
+    dec = cited.comment
     source_id = None
     if dec.doc_kind == "note_part" and dec.note_part_id is not None:
         source_id = await session.scalar(
@@ -459,7 +461,7 @@ async def _verify_review_decision(
     ).scalars()
     if any(o.hex.startswith(p) for o in siblings for p in hits):
         raise refuse("ambiguous_id")
-    return decided_by
+    return decided_by, cited
 
 
 async def approve_node(
@@ -659,10 +661,10 @@ async def approve_node_on_decision(
         node.review_state, acts_on=(_PROPOSED, _DECLINED, _APPROVED), current_version=node.version
     )
     require_version(node.version, expected_version)
-    decided_by = await _verify_review_decision(
+    decided_by, cited = await _verify_review_decision(
         session, org_id=org_id, node=node, decision_comment_id=decision_comment_id, verb="approve"
     )
-    return await approve_node(
+    approved = await approve_node(
         session,
         org_id=org_id,
         actor_id=actor_id,
@@ -670,6 +672,8 @@ async def approve_node_on_decision(
         expected_version=expected_version,
         decision=Decision(decided_by, decision_comment_id, executed_by_identity_id),
     )
+    await annotations_svc.record_decision(session, cited, org_id=org_id, actor_id=actor_id)
+    return approved
 
 
 async def reject_node_on_decision(
@@ -689,10 +693,10 @@ async def reject_node_on_decision(
     node = await _load_proposed(session, org_id=org_id, note_id=note_id)
     require_state(node.review_state, acts_on=(_PROPOSED, _DECLINED), current_version=node.version)
     require_version(node.version, expected_version)
-    decided_by = await _verify_review_decision(
+    decided_by, cited = await _verify_review_decision(
         session, org_id=org_id, node=node, decision_comment_id=decision_comment_id, verb="reject"
     )
-    return await decline_node(
+    declined = await decline_node(
         session,
         org_id=org_id,
         actor_id=actor_id,
@@ -700,6 +704,8 @@ async def reject_node_on_decision(
         expected_version=expected_version,
         decision=Decision(decided_by, decision_comment_id, executed_by_identity_id),
     )
+    await annotations_svc.record_decision(session, cited, org_id=org_id, actor_id=actor_id)
+    return declined
 
 
 async def record_unreject(

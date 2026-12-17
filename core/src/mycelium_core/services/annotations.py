@@ -281,12 +281,14 @@ class ChangeRights:
       shares a credential with an agent delegates their own words to it.
     - No model may change an instruction, the yardstick its work is checked
       against (``_guard_instruction``).
-    - Nobody may change a decision record: a comment a suggestion was
-      accepted on (``Annotation.decision_comment_id``). Rewriting it would
-      make the record say something other than what was decided; every edit
-      of a comment keeps a revision, but the record is what a reader reads.
-      What this does not cover: purge, the erasure reserved to a person,
-      which removes the record rather than rewriting it."""
+    - Nobody may change a decision record (:func:`is_decision_record`): a
+      comment a person's decision was carried out on, whatever it decided.
+      Rewriting it would make the record say something other than what was
+      decided; every edit of a comment keeps a revision, but the record is
+      what a reader reads. Restoring a deleted one (``rewrites=False``)
+      gives it back unchanged and stays allowed. What this does not cover:
+      purge, the erasure reserved to a person, which removes the record
+      rather than rewriting it."""
 
     identity_id: uuid.UUID | None
     role: Role
@@ -294,10 +296,8 @@ class ChangeRights:
     person_identity_id: uuid.UUID | None = None
     owned_identity_ids: frozenset[uuid.UUID] = frozenset()
 
-    def allows(
-        self, ann: Annotation, *, is_instruction: bool, is_decision_record: bool = False
-    ) -> bool:
-        if is_decision_record:
+    def allows(self, ann: Annotation, *, is_instruction: bool, rewrites: bool = True) -> bool:
+        if rewrites and is_decision_record(ann):
             return False
         if is_instruction and self.is_model:
             return False
@@ -348,18 +348,69 @@ async def change_rights(
     )
 
 
-async def decision_records_among(session: AsyncSession, rows: list[Annotation]) -> set[uuid.UUID]:
-    """The ids among ``rows`` that a suggestion was accepted on
-    (``decision_comment_id``), read in one query."""
-    ids = [a.id for a in rows if a.kind == "comment"]
-    if not ids:
-        return set()
-    found = await session.execute(
-        select(Annotation.decision_comment_id)
-        .where(Annotation.decision_comment_id.in_(ids))
-        .distinct()
+def is_decision_record(ann: Annotation) -> bool:
+    """Whether ``ann`` is the record of a person's decision that was carried
+    out: the one fact every decision path writes (:func:`record_decision`)
+    and every reader of the rights reads, read off the row itself."""
+    return ann.decision_recorded_at is not None
+
+
+@dataclass(frozen=True, slots=True)
+class CitedDecision:
+    """A comment cited as a person's decision, with the ``version`` it had
+    when it was read for the check. The decision is carried out on that
+    text, so it is recorded on that version (:func:`record_decision`)."""
+
+    comment: Annotation
+    version: int
+
+
+async def record_decision(
+    session: AsyncSession, cited: CitedDecision, *, org_id: uuid.UUID, actor_id: uuid.UUID
+) -> None:
+    """Make the cited comment the record of the decision just carried out on
+    it.
+
+    Called by every path that carries out a person's decision written in a
+    comment (:func:`load_decision_comment`), after the act and in its
+    transaction: accepting a suggestion (:func:`accept_suggestion_on_decision`)
+    and approving or rejecting a generated node
+    (``garden_review.approve_node_on_decision`` /
+    ``reject_node_on_decision``).
+
+    The mark goes through the version funnel, on the version the decision
+    was checked on, and moves the version, so the text that was decided and
+    the text that is recorded are one:
+
+    - an edit that read the comment before the mark, and waits on its row,
+      finds the version moved and is refused as stale instead of rewriting
+      the record (measured at 492361c2: it applied, and the record said the
+      opposite of the decision carried out);
+    - an edit that committed after the check and before the mark makes this
+      call stale, and the act it records rolls back with it.
+
+    Locking the comment when the check reads it was rejected: it orders an
+    edit that comes after the check, not one already committed when the
+    lock is taken. What this costs: two decisions carried out at once on one
+    comment conflict, and the second is retried. The first time is kept, by
+    the database as well."""
+    dec = cited.comment
+    new_version = await optimistic_update(
+        session,
+        Annotation,
+        pk=dec.id,
+        expected_version=cited.version,
+        values={"decision_recorded_at": dec.decision_recorded_at or dt.datetime.now(dt.UTC)},
     )
-    return {i for i in found.scalars().all() if i is not None}
+    await _log_annotation_revision(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        annotation_id=dec.id,
+        version_from=cited.version,
+        version_to=new_version,
+        changed_fields=["decision_recorded_at"],
+    )
 
 
 async def instructions_among(session: AsyncSession, rows: list[Annotation]) -> set[uuid.UUID]:
@@ -387,6 +438,27 @@ async def instructions_among(session: AsyncSession, rows: list[Annotation]) -> s
     }
 
 
+async def changeable_among(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    actor_identity_id: uuid.UUID | None,
+    rows: list[Annotation],
+) -> set[uuid.UUID]:
+    """The ids among ``rows`` the caller may edit or delete, by
+    ``ChangeRights``: what every surface's read reports as ``can_change``,
+    so a reader on any surface is offered the acts the gate allows and no
+    other. Rights and instructions are read once for the whole list."""
+    if not rows:
+        return set()
+    rights = await change_rights(
+        session, org_id=org_id, actor_id=actor_id, actor_identity_id=actor_identity_id
+    )
+    instructions = await instructions_among(session, rows)
+    return {a.id for a in rows if rights.allows(a, is_instruction=a.id in instructions)}
+
+
 async def _require_author_or_admin(
     session: AsyncSession,
     *,
@@ -405,12 +477,12 @@ async def _require_author_or_admin(
     # the caller passed, and a route that forgot to pass the assistant's would
     # make an agent token look like the person who wrote the instruction.
     await _guard_instruction(session, ann=ann, action="change")
-    if rewrites and ann.id in await decision_records_among(session, [ann]):
+    if rewrites and is_decision_record(ann):
         raise ForbiddenError(MessageCode.ANNOTATION_DECISION_RECORD)
     rights = await change_rights(
         session, org_id=org_id, actor_id=actor_id, actor_identity_id=actor_identity_id
     )
-    if not rights.allows(ann, is_instruction=False):
+    if not rights.allows(ann, is_instruction=False, rewrites=rewrites):
         if rights.is_model:
             raise ForbiddenError(MessageCode.ANNOTATION_MODEL_NOT_AUTHOR)
         ensure_role(rights.role, Role.admin)
@@ -1653,18 +1725,21 @@ async def load_decision_comment(
     org_id: uuid.UUID,
     comment_id: uuid.UUID,
     refuse: Callable[[str], DomainError],
-) -> Annotation:
-    """The live comment a decision is cited by, or ``refuse`` naming why not."""
+) -> CitedDecision:
+    """The live comment a decision is cited by, as the database holds it now
+    (not a copy the session already held), or ``refuse`` naming why not."""
     dec = (
         await session.execute(
-            select(Annotation).where(Annotation.id == comment_id, Annotation.org_id == org_id)
+            select(Annotation)
+            .where(Annotation.id == comment_id, Annotation.org_id == org_id)
+            .execution_options(populate_existing=True)
         )
     ).scalar_one_or_none()
     if dec is None or dec.kind != "comment":
         raise refuse("not_a_comment")
     if dec.deleted_at is not None:
         raise refuse("deleted")
-    return dec
+    return CitedDecision(dec, dec.version)
 
 
 async def person_who_wrote(
@@ -1740,9 +1815,9 @@ async def _verify_decision(
     org_id: uuid.UUID,
     ann: Annotation,
     decision_comment_id: uuid.UUID,
-) -> uuid.UUID:
+) -> tuple[uuid.UUID, CitedDecision]:
     """Check that ``decision_comment_id`` is a person's decision to accept
-    ``ann`` and return the deciding person's identity id.
+    ``ann`` and return the deciding person's identity id and the comment.
 
     Every clause answers one way an agent could otherwise approve itself.
     Who wrote the comment is :func:`person_who_wrote`; on top of it:
@@ -1756,9 +1831,10 @@ async def _verify_decision(
     A ``reason`` names the clause that failed; nothing is changed."""
 
     refuse = _refuse_suggestion_decision
-    dec = await load_decision_comment(
+    cited = await load_decision_comment(
         session, org_id=org_id, comment_id=decision_comment_id, refuse=refuse
     )
+    dec = cited.comment
     on_document = (
         await session.execute(
             select(Annotation.id).where(Annotation.id == dec.id, _same_document_clause(ann))
@@ -1788,7 +1864,7 @@ async def _verify_decision(
     ).scalars()
     if any(o.hex.startswith(p) for o in others for p in hits):
         raise refuse("ambiguous_id")
-    return decided_by
+    return decided_by, cited
 
 
 class DecidedIn(enum.StrEnum):
@@ -1848,15 +1924,16 @@ async def accept_suggestion_on_decision(
         raise DomainError(MessageCode.ANNOTATION_NOT_SUGGESTION)
     if ann.status != "open":
         raise DomainError(MessageCode.SUGGESTION_NOT_PENDING)
+    cited: CitedDecision | None = None
     if decision_comment_id is None:
         decided_by = await person_who_wrote(
             session, org_id=org_id, dec=ann, refuse=_refuse_suggestion_decision
         )
     else:
-        decided_by = await _verify_decision(
+        decided_by, cited = await _verify_decision(
             session, org_id=org_id, ann=ann, decision_comment_id=decision_comment_id
         )
-    return await _accept(
+    version = await _accept(
         session,
         org_id=org_id,
         actor_id=actor_id,
@@ -1866,6 +1943,9 @@ async def accept_suggestion_on_decision(
         granted_scopes=granted_scopes,
         decision=(decided_by, decision_comment_id),
     )
+    if cited is not None:
+        await record_decision(session, cited, org_id=org_id, actor_id=actor_id)
+    return version
 
 
 async def _accept(
