@@ -1039,7 +1039,7 @@ export interface paths {
          * Task Checks
          * @description The checks of one task, oldest first: who checked it, with which model,
          *     whose work it was, the outcome, the commit and the acceptance commands
-         *     with their exit codes, why a failed one failed, what it cost, and
+         *     with their exit codes and what each examined, why a failed one failed, what it cost, and
          *     whether the work it closed was reopened afterwards.
          */
         get: operations["task_checks_tasks_checks_get"];
@@ -5053,6 +5053,30 @@ export interface paths {
         put?: never;
         /** Recompute Tier */
         post: operations["recompute_tier_memory_recompute_tier_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/memory/recall": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Memory Recall
+         * @description Compact recall of workspace memories using the shared projection
+         *     (id, origin, date, author, reach, text snippet; tags only when
+         *     ``include_tags=True``). Without ``query``, runs the same agent-lane
+         *     recall that ``whoami`` returns, so MCP, REST and CLI serve the exact same
+         *     projection from one function. Member-level.
+         */
+        get: operations["memory_recall_memory_recall_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -10440,7 +10464,8 @@ export interface components {
     schemas: {
         /**
          * AcceptanceCommand
-         * @description One acceptance command the checker ran, and how it exited.
+         * @description One acceptance command the checker ran, how it exited, and how many
+         *     elements it examined.
          */
         AcceptanceCommand: {
             /**
@@ -10453,6 +10478,11 @@ export interface components {
              * @description Its exit code; 0 is success.
              */
             exit_code: number;
+            /**
+             * Checked Count
+             * @description How many elements the command examined: tests run, files scanned, rows compared. Not how many it found: a search with no hit over 120 files checked 120. Zero is a check that examined nothing, which is a failure, so a close carrying one is refused (task.check_counted_nothing). Left out for a command that counts nothing, and in the checks recorded before it existed.
+             */
+            checked_count?: number | null;
         };
         /**
          * ActIn
@@ -11541,10 +11571,11 @@ export interface components {
             authors_known: boolean;
             /** Sha */
             sha: string | null;
-            /** Commands */
-            commands: {
-                [key: string]: unknown;
-            }[];
+            /**
+             * Commands
+             * @description The acceptance commands, in the order they ran, with their exit codes and, where the checker counted it, how many elements each examined (checked_count; null when it counts nothing and in checks recorded before it existed).
+             */
+            commands: components["schemas"]["AcceptanceCommand"][];
             /**
              * Cause
              * @description spec, implementation, gate or tool, as the checker classified it; realigned: a change of the task's workflow took it out of the station.
@@ -16492,6 +16523,34 @@ export interface components {
             /** Origin Project Id */
             origin_project_id: string | null;
             reach: components["schemas"]["Reach"];
+        };
+        /**
+         * MemoryRecallEntryOut
+         * @description Compact recall entry shared by ``whoami``, REST ``GET /memory/recall``,
+         *     MCP ``memory_recall``, CLI ``mycelium memory recall``, and task context
+         *     composition (task 53d0e70c).
+         */
+        MemoryRecallEntryOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Origin */
+            origin?: string | null;
+            /** Date */
+            date: string;
+            /** Author */
+            author?: string | null;
+            reach: components["schemas"]["Reach"];
+            /** Text */
+            text: string;
+            /** Text Truncated */
+            text_truncated?: boolean | null;
+            /** Text Chars */
+            text_chars?: number | null;
+            /** Tags */
+            tags?: components["schemas"]["TagBrief"][] | null;
         };
         /** MemorySearchIn */
         MemorySearchIn: {
@@ -34187,6 +34246,63 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TierCountsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    memory_recall_memory_recall_get: {
+        parameters: {
+            query?: {
+                /** @description Free-text recall query. When omitted, recalls the agent memory lane (channel 'agent') across every project, the same recall whoami runs. */
+                query?: string | null;
+                /** @description Project UUID: its memories plus every memory with reach 'workspace'. Omitted: every project. */
+                project_id?: string | null;
+                /** @description Only memories written in no project; cannot be combined with project_id. */
+                no_project?: boolean;
+                /** @description Memory channel stable slug (e.g. 'agent', 'note'). */
+                channel_key?: string | null;
+                /** @description Memory channel tag UUID; if given with channel_key both must agree. */
+                channel_tag_id?: string | null;
+                /** @description Filter to memories authored by this identity UUID. */
+                created_by?: string | null;
+                /** @description Maximum number of recalled memories to return (default 5). */
+                limit?: number;
+                /** @description Character cap per memory snippet (default 200, matching whoami). Pass null for full text. */
+                snippet_chars?: number | null;
+                /** @description Include attached tags on each entry. Off by default to keep recall compact. */
+                include_tags?: boolean;
+                /** @description Optional metering id; generated automatically when omitted. */
+                operation_id?: string | null;
+            };
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryRecallEntryOut"][];
                 };
             };
             /** @description Validation Error */

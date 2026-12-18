@@ -345,6 +345,32 @@ Dropping the round from the close's condition (`DR a d = RD a` in
 `EWONTFIX`) stops `REOPEN_RETIRES_THE_DECISIONS`; letting a revoke step
 clear the revocation of another decision stops `REVOKED_STAYS_REVOKED`.
 
+A third part models the report a check ends with (`CHK`, `CEND`, task
+24fd10b4): a check that examined nothing never closes the work
+(`ZERO_COUNT_NEVER_CLOSES`). Each acceptance command carries its exit code
+and, where the checker counted it, how many elements it examined
+(`checked_count`); a command examined nothing when that count is zero, or
+when its runner says so by its exit code (pytest's 5, "no tests ran"),
+whatever count the checker declared (`NOTHING`,
+`NOTHING_RAN_NEVER_CLOSES`). The guard reads the commands one at a time
+(`GREEN`) and the claim is about any of them, wherever it sits in the
+report (`GREEN_ALL`); it refuses nothing else, so a report whose commands
+all examined something, or count nothing, as every command recorded before
+the count existed does, still closes (`ALL_GREEN`, `COUNTED_MAY_CLOSE`). A
+send-back may carry such a command: it is the failure it reports.
+
+| operation | code (2.6, task 24fd10b4) | the model | the claim | test |
+|---|---|---|---|---|
+| a check ends in a close, the report refused when a command examined nothing | `services/verifications.py`, `check_report`, `counted_nothing`, `_NOTHING_RAN`; called by `services/tasks.py`, `set_state` | `CEND`, `NOTHING`, `GREEN` | never closes (`ZERO_COUNT_NEVER_CLOSES`, `NOTHING_RAN_NEVER_CLOSES`) | `test_check_counted_nothing.py::test_a_close_on_a_command_that_counted_zero_is_refused`, `test_check_counted_nothing.py::test_a_pytest_that_ran_no_test_is_refused_as_a_close` |
+| a check ends in a close on commands that examined something or count nothing | the same | `CEND`, `GREEN` | closes (`COUNTED_MAY_CLOSE`, `ALL_GREEN`) | `test_check_counted_nothing.py::test_a_close_on_commands_that_examined_something_is_recorded_with_their_counts` |
+
+Reading only the first command of the report (`GREEN` without its
+recursion) stops `ZERO_COUNT_NEVER_CLOSES`, and so does dropping the count
+from `NOTHING`. What the model leaves out: the count and the exit code are
+what the checker says, and the server checks their shape, not their truth;
+a runner that exits 0 or 1 on an empty selection (cargo test, go test,
+vitest) is caught only by the count its checker reports.
+
 ## Slice 5: a task returns to a person (`Escalate.sym`, task f17b0650)
 
 Claim: no task stays in an agents' loop past a threshold a person set.

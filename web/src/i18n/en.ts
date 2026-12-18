@@ -771,6 +771,7 @@ export const en = {
     authorsCount_one: '{{count}} worker, no model declared',
     authorsCount_other: '{{count}} workers, no model declared',
     exit: 'exit {{code}}',
+    checked: '{{count}} examined',
     tokens: '{{n}} tokens',
     credits: '{{n}} credits',
     held: '{{minutes}} min held',

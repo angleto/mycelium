@@ -11,7 +11,10 @@ from mycelium_cli.cmds._common import client, get_json
 from mycelium_cli.cmds.tasks import _pick_tag, _tag_index
 from mycelium_cli.ui import emit_json, emit_table, info, json_mode, success
 
-app = typer.Typer(help="Memory: change how far one memory is recalled from.", no_args_is_help=True)
+app = typer.Typer(
+    help="Memory: recall compact memory entries or change how far one memory is recalled from.",
+    no_args_is_help=True,
+)
 
 _REACHES = ("project", "workspace")
 
@@ -75,6 +78,98 @@ def search(
             )
         )
     emit_table(None, ["score", "id", "from", "reach", "snippet"], rows)
+
+
+@app.command("recall")
+def recall(
+    query: str | None = typer.Argument(
+        None,
+        help="Optional free-text query; omitted = default agent-lane recall matching whoami.",
+    ),
+    limit: int = typer.Option(5, "--limit", "-n", min=1, max=100),
+    channel: str | None = typer.Option(
+        None, "--channel", help="Memory channel system key (e.g. agent, note)."
+    ),
+    project: str | None = typer.Option(
+        None,
+        "--project",
+        help=(
+            "Project name or UUID: its memories plus every memory with reach 'workspace'."
+            " Omitted = every project."
+        ),
+    ),
+    no_project: bool = typer.Option(
+        False, "--no-project", help="Only the memories written in no project."
+    ),
+    snippet_chars: int = typer.Option(
+        200, "--snippet-chars", min=1, help="Snippet character cap per entry (default 200)."
+    ),
+    include_tags: bool = typer.Option(
+        False, "--include-tags", help="Include attached tags on each entry."
+    ),
+) -> None:
+    """Compact memory recall using the shared projection (task 53d0e70c).
+
+    Calls ``GET /memory/recall`` so CLI, REST and MCP return the exact same
+    projection (id, origin, date, author, reach, text; tags only when
+    ``--include-tags`` is passed).
+    """
+    params: dict[str, str | int | bool] = {
+        "limit": limit,
+        "snippet_chars": snippet_chars,
+        "include_tags": include_tags,
+    }
+    if query is not None:
+        params["query"] = query
+    if channel:
+        params["channel_key"] = channel
+    if no_project:
+        params["no_project"] = True
+    with client() as c:
+        if project:
+            params["project_id"] = _pick_tag(
+                _tag_index(c), project, kinds=("project",), flag="--project"
+            )
+        entries = get_json(c.get("/memory/recall", params=params))
+    if json_mode():
+        emit_json(entries)
+        return
+    if not entries:
+        info("[dim]no recalled memories.[/dim]")
+        return
+    rows: list[tuple[str, ...]] = []
+    for e in entries:
+        text = str(e.get("text") or "")[:100]
+        if include_tags:
+            tag_names = ", ".join(t.get("name", "") for t in (e.get("tags") or []))
+            rows.append(
+                (
+                    str(e.get("id", ""))[:8],
+                    e.get("origin") or "-",
+                    e.get("date") or "",
+                    e.get("author") or "-",
+                    e.get("reach") or "",
+                    tag_names or "-",
+                    text,
+                )
+            )
+        else:
+            rows.append(
+                (
+                    str(e.get("id", ""))[:8],
+                    e.get("origin") or "-",
+                    e.get("date") or "",
+                    e.get("author") or "-",
+                    e.get("reach") or "",
+                    text,
+                )
+            )
+    headers = (
+        ["id", "from", "date", "author", "reach", "tags", "snippet"]
+        if include_tags
+        else ["id", "from", "date", "author", "reach", "snippet"]
+    )
+    emit_table(None, headers, rows)
 
 
 @app.command("reach")

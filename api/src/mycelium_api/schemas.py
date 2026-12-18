@@ -757,7 +757,7 @@ class TaskCreateIn(BaseModel):
     # no privilege to fence off here.
     index_scope: IndexScope = IndexScope.org
     budget_id: uuid.UUID | None = None
-    # Free-form facets only (kind generic / memory_channel). Structural
+    # Free-form facets only (kind generic; memory_channel tags are refused). Structural
     # ids are still accepted here for the callers that predate the two
     # fields below -- the choke-point classifies the bag by kind either
     # way (docs/adr/0003) -- but naming them is what makes the request

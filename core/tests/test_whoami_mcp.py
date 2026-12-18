@@ -155,12 +155,13 @@ async def test_whoami_recall_spans_every_project_and_labels_each_entry() -> None
     finally:
         set_embedder_override(None)
 
-    by_text = {e["blob"]["text"].rsplit(" ", 1)[-1]: e for e in me["memory_lane"]["recall"]}
+    by_text = {e["text"].rsplit(" ", 1)[-1]: e for e in me["memory_lane"]["recall"]}
     assert set(by_text) == {"alpha", "beta", "tagged"}
-    assert by_text["alpha"]["from_projects"] == ["Alpha"]
-    assert by_text["beta"]["from_projects"] == ["Beta"]
-    assert by_text["tagged"]["from_projects"] == ["Beta"]
-    assert all(len(e["written_on"]) == 10 for e in by_text.values())
+    assert by_text["alpha"]["origin"] == "Alpha"
+    assert by_text["beta"]["origin"] == "Beta"
+    assert by_text["tagged"]["origin"] == "Beta"
+    assert all(len(e["date"]) == 10 for e in by_text.values())
+    assert all("tags" not in e for e in by_text.values())
     assert "hypothesis" in me["memory_lane"]["recall_scope"]
 
 
