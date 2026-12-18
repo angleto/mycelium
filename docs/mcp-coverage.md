@@ -305,7 +305,7 @@ over-fetch the org table and filter in its head.
 |---|---|
 | `add_note_part` | Append a markdown block to a note (task 7070a456 Phase 3). |
 | `add_note_part_instructions` | Create a note part from a local markdown file (body kept out of the model); needs a PAT. |
-| `add_note_tag` | Attach a free-form tag (generic / memory channel) to a note, |
+| `add_note_tag` | Attach a free-form generic tag to a note, idempotently. This is the |
 | `add_task_participant` | Pin an identity to an appointment-task (the task must carry |
 | `append_message` | Append a user message; returns the metered LLM reply turn. |
 | `append_note_part` | Stream a LARGE markdown body into a note part in chunks, past the |
@@ -416,7 +416,7 @@ over-fetch the org table and filter in its head.
 
 | Tool | Summary |
 |---|---|
-| `add_task_tag` | Attach a free-form tag (generic / memory channel) to a task, |
+| `add_task_tag` | Attach a free-form generic tag to a task, idempotently. This is the |
 | `create_client` | Create a client tag with its typed profile. |
 | `create_project` | Create a project under a client. EVERY project has exactly one |
 | `create_tag` | Create a free-form tag (kind: generic). A client or a project |

@@ -12,9 +12,10 @@ project is the truth, the client is derived from it.
 This module is the ONLY place allowed to INSERT or DELETE a
 ``task_tags`` / ``note_tags`` row whose tag is of kind client or
 project. Routing every door (HTTP, MCP, CLI, importers) through here is
-what makes the invariant hold; ``generic`` and ``memory_channel`` tags
-stay unconstrained many-to-many and go through ``attach_generic`` /
-``detach_generic``.
+what makes the invariant hold; ``generic`` tags stay unconstrained
+many-to-many and go through ``attach_generic`` / ``detach_generic``.
+``memory_channel`` tags belong to memory blobs only and are refused on
+notes and tasks (``CHANNEL_NOT_ENTITY_TAG``).
 
 Not in scope: RBAC and entity existence. The calling service keeps its
 ``require_role`` + ``get_task`` / ``get_note`` gate before delegating
@@ -47,10 +48,11 @@ from mycelium_core.services import audit, routing_feedback, taxonomy
 Entity = Literal["task", "note"]
 
 _STRUCTURAL_KINDS = STRUCTURAL_TAG_KINDS
-# Free-form facets: no cardinality rule, no cross-check with the client
-# or the project. A memory channel is just another facet here (its own
-# vocabulary rules live in taxonomy).
-_FREEFORM_KINDS: tuple[TagKind, ...] = (TagKind.generic, TagKind.memory_channel)
+# Free-form entity facets: only ``generic`` tags may be attached to notes
+# and tasks. ``memory_channel`` tags classify memory blobs (and indexers
+# stamp the system channel on index blobs); allowing them on notes or tasks
+# leaked note/task index blobs into the agent memory lane.
+_FREEFORM_KINDS: tuple[TagKind, ...] = (TagKind.generic,)
 
 
 @dataclass(frozen=True, slots=True)
@@ -194,6 +196,8 @@ async def resolve_structural(
         raise DomainError(MessageCode.TAG_KIND_MISMATCH)
     if client_tag_id is not None and kinds[client_tag_id] is not TagKind.client:
         raise DomainError(MessageCode.TAG_KIND_MISMATCH)
+    if any(kinds[t] is TagKind.memory_channel for t in ordered):
+        raise DomainError(MessageCode.CHANNEL_NOT_ENTITY_TAG)
     projects = [t for t in ordered if kinds[t] is TagKind.project]
     clients = [t for t in ordered if kinds[t] is TagKind.client]
     if len(clients) > 1:
@@ -362,7 +366,10 @@ async def attach_generic(
     ``on_create`` suppresses the audit row for the same reason it does in
     ``set_structural``: tagging at birth is genesis, and the pre-invariant
     create paths wrote these junction rows with no audit row at all."""
-    if await _kind_of(session, tag_id) not in _FREEFORM_KINDS:
+    kind = await _kind_of(session, tag_id)
+    if kind is TagKind.memory_channel:
+        raise DomainError(MessageCode.CHANNEL_NOT_ENTITY_TAG)
+    if kind not in _FREEFORM_KINDS:
         raise DomainError(MessageCode.TAG_KIND_MISMATCH)
     try:
         # Savepoint: re-attaching the same pair is idempotent, the
@@ -400,7 +407,10 @@ async def detach_generic(
     """Remove a free-form facet. Detaching a client or a project is not
     done here: for a task it is refused (TAG_STRUCTURAL_REQUIRED, the
     caller's gate), for a note's project it is ``clear_project``."""
-    if await _kind_of(session, tag_id) not in _FREEFORM_KINDS:
+    kind = await _kind_of(session, tag_id)
+    if kind is TagKind.memory_channel:
+        raise DomainError(MessageCode.CHANNEL_NOT_ENTITY_TAG)
+    if kind not in _FREEFORM_KINDS:
         raise DomainError(MessageCode.TAG_KIND_MISMATCH)
     model, owner = _junction(entity)
     await session.execute(delete(model).where(owner == entity_id, model.tag_id == tag_id))
