@@ -8,6 +8,14 @@
 -- a change of workflow never puts a task into a state that closes work
 -- from one that does not (REALIGN_NEVER_CLOSES).
 --
+-- Its dual, and what a close reads (task 7e6e9af5), at the end of this
+-- document: a round no worker but an author can check is in front of a
+-- person (NO_OTHER_GOES_TO_PERSON); the contract a close reads is the one
+-- frozen when the attempt was taken, changed since only by a person or a
+-- non-author (CONTRACT_FROZEN); and a close rests on every assertion of it
+-- passing, every attack exiting as declared and every changed criterion
+-- judged (FAILED_CHECK_NEVER_CLOSES, CRITERION_CHANGE_JUDGED).
+--
 -- One task at a time, as in slice 1: the guard reads and writes one task.
 --
 -- The workflow's configuration, which a person may change between any two
@@ -164,7 +172,7 @@ define WC : sys -> num -> bool
   WC (SYS s r hb vp l w st lc wc) = wc
 end
 
--- The guard's author predicate (task_leases.round_author): handed the task,
+-- The guard's author predicate (authorship.round_author): handed the task,
 -- in this round, into the station it is in, or held it in this round in a state that was not a
 -- station when the lease was taken, under the worker or, with no worker,
 -- under a credential with the principal of the worker's: work with no
@@ -1879,4 +1887,1144 @@ proof
     assume _
     by exact hg
   end
+qed
+
+-- ----- No other checker: the round goes to a person (task 7e6e9af5) -----
+--
+-- The dual of MODEL_CLOSES_ONLY_OTHERS_WORK: when no worker but an author
+-- can check the round, the task is in front of a person instead of staying
+-- in its station. The workspace's principals that can check:
+--   pr c   principal c can open a worker that checks: it has opened a
+--          worker of its own in the workspace (agent_workers, a worker no
+--          execution minted), universally quantified
+-- A principal can always open one more worker, and a worker the server
+-- mints has no record yet (FRESH): that is what makes a worker-level
+-- author no obstacle, and why only work recorded under a principal with no
+-- worker (LC) leaves a principal with no checker.
+--
+-- NEEDSP is the predicate of the list of what waits for a person
+-- (task_rounds_needing_person, migration 0104): every principal that can
+-- check has worked in this round with no worker. A move by a model nobody
+-- named records under every principal (RU), so it is one case of it
+-- (RU_NEEDS_PERSON).
+
+define NEEDSP : (num -> bool) -> sys -> bool
+  NEEDSP pr (SYS s r hb vp l w st lc wc) = (!c. pr c ==> lc c r F)
+end
+
+define FRESH : (num -> bool) -> (num -> num) -> (num -> num) -> sys -> bool
+  FRESH pr ky cr (SYS s r hb vp l w st lc wc) = (!c. pr c ==> (?k. ky (cr k) = c /\ ~hb k r s /\ ~l k r F))
+end
+
+theorem NEEDSP_AT : !pr a. NEEDSP pr a = (!c. pr c ==> LC a c (RND a) F)
+proof
+  fix pr a
+  induction a using SYS_INDUCT
+  case 1 s r hb vp l w st lc wc:
+    simp [NEEDSP, LC, RND]
+  end
+qed
+
+theorem FRESH_AT : !pr ky cr a. FRESH pr ky cr a = (!c. pr c ==> (?k. ky (cr k) = c /\ ~HB a k (RND a) (S a) /\ ~LS a k (RND a) F))
+proof
+  fix pr ky cr a
+  induction a using SYS_INDUCT
+  case 1 s r hb vp l w st lc wc:
+    simp [FRESH, HB, LS, RND, S]
+  end
+qed
+
+-- The claim: no worker of a principal that can check is a non-author
+-- exactly when the round is in the person's list.
+theorem NO_OTHER_GOES_TO_PERSON : !pr ky cr a. FRESH pr ky cr a ==> ((!k. pr (ky (cr k)) ==> AUTH ky cr a k) = NEEDSP pr a)
+proof
+  fix pr ky cr a
+  rewrite FRESH_AT, NEEDSP_AT
+  assume hf
+  have h1 : (!k. pr (ky (cr k)) ==> AUTH ky cr a k) ==> (!c. pr c ==> LC a c (RND a) F)
+  proof
+    assume hall
+    fix c
+    assume hc
+    have hf0 : pr c ==> (?k. ky (cr k) = c /\ ~HB a k (RND a) (S a) /\ ~LS a k (RND a) F) by auto from hf
+    have hex : ?k. ky (cr k) = c /\ ~HB a k (RND a) (S a) /\ ~LS a k (RND a) F by auto from hf0, hc
+    obtain k hk from hex
+    have hkc : ky (cr k) = c by lra from hk
+    have hpk : pr (ky (cr k)) by auto from hkc, hc
+    have ha0 : pr (ky (cr k)) ==> AUTH ky cr a k by auto from hall
+    have ha : AUTH ky cr a k by auto from ha0, hpk
+    have hat : AUTH ky cr a k = (HB a k (RND a) (S a) \/ LS a k (RND a) F \/ LC a (ky (cr k)) (RND a) F) by apply AUTH_AT
+    have hl : LC a (ky (cr k)) (RND a) F by lra from hat, ha, hk
+    have he : LC a (ky (cr k)) (RND a) F = LC a c (RND a) F by rewrite hkc
+    by lra from he, hl
+  qed
+  have h2 : (!c. pr c ==> LC a c (RND a) F) ==> (!k. pr (ky (cr k)) ==> AUTH ky cr a k)
+  proof
+    assume hn
+    fix k
+    assume hp
+    have hl0 : pr (ky (cr k)) ==> LC a (ky (cr k)) (RND a) F by auto from hn
+    have hl : LC a (ky (cr k)) (RND a) F by auto from hl0, hp
+    have hat : AUTH ky cr a k = (HB a k (RND a) (S a) \/ LS a k (RND a) F \/ LC a (ky (cr k)) (RND a) F) by apply AUTH_AT
+    by lra from hat, hl
+  qed
+  by lra from h1, h2
+qed
+
+-- So no model closes a round in the list: every worker a principal that can
+-- check could open is refused by the guard.
+theorem NEEDSP_CLOSES_NOTHING : !pr tr cw en ky cr k t h a b. NEEDSP pr a ==> pr (ky (cr k)) ==> STEP tr cw en ky cr (MSET k t h) a b ==> ~cw t
+proof
+  fix pr tr cw en ky cr k t h a b
+  rewrite NEEDSP_AT
+  assume hn hp hs
+  have hl0 : pr (ky (cr k)) ==> LC a (ky (cr k)) (RND a) F by auto from hn
+  have hl : LC a (ky (cr k)) (RND a) F by auto from hl0, hp
+  have hg : STEP tr cw en ky cr (MSET k t h) a b ==> cw t ==> (ST a (S a) /\ ~VP a /\ ~(HB a k (RND a) (S a) \/ LS a k (RND a) F \/ LC a (ky (cr k)) (RND a) F)) by apply GUARD
+  cases hc : cw t
+  case pos:
+    have hx : ~(HB a k (RND a) (S a) \/ LS a k (RND a) F \/ LC a (ky (cr k)) (RND a) F) by auto from hg, hs, hc
+    by lra from hx, hl
+  case neg:
+    by exact hc
+  end
+qed
+
+-- The round a model nobody named worked in, outside a station, is in the
+-- list whatever principals the workspace has.
+theorem RU_NEEDS_PERSON : !pr ky c a b. RECORD ky (RU c) a b ==> ~ST a (S a) ==> NEEDSP pr b
+proof
+  fix pr ky c a b
+  rewrite RECORD, NEEDSP_AT
+  assume hr hst
+  fix j
+  assume _
+  have hl : LC b = (\i:num. \q:num. \f:bool. LC a i q f \/ (q = RND a /\ (f ==> ST a (S a)) /\ (ST a (S a) ==> f))) by lra from hr
+  have hrd : RND b = RND a by lra from hr
+  have hb : LC b j (RND b) F = (LC a j (RND a) F \/ (ST a (S a) ==> F)) by simp [hl, hrd]
+  by lra from hb, hst
+qed
+
+-- ----- The contract as a commitment (task 7e6e9af5) -----
+--
+-- Claim: the check that closes an attempt reads the contract in force when
+-- the attempt was detached, changed since only by a person or by a worker
+-- that was not an author of the round when it wrote, and never by the
+-- worker that closes (CONTRACT_FROZEN). A commitment is violated only once
+-- detached, and a commitment that ended stays as it ended
+-- (VIOLATED_ONLY_FROM_DETACHED, TERMINAL_IS_FINAL, TERMINAL_STAYS).
+--
+-- One attempt at a time (task_commitments, one row per task and
+-- tasks.check_round): CMT s fz ct ed pe bad, where
+--   s    its state (task_commitments.state), after Meneguzzi, Telang and
+--        Singh (AAAI 2013): conditional until a worker takes the work,
+--        detached at the take, then satisfied by a close, violated by a
+--        send-back, pending while a person is asked, expired when the
+--        attempt ended with nobody having taken it, terminated by a
+--        person's release
+--   fz   the contract frozen at the detach (task_commitments.contract_revision)
+--   ct   the contract in force (the last task_contract_revisions row)
+--   ed   ed k: worker k wrote a revision since the detach
+--        (task_contract_revisions.worker_id)
+--   pe   a person wrote a revision since the detach
+--   bad  NOT in the code: a model that was an author of the round when it
+--        wrote has written a revision since the detach. It is what the
+--        guard on the write has to keep false, and nothing reads it
+-- The authors of the round are those of the slice above, and a worker that
+-- is not one may become one later: each step that asks is taken under the
+-- authors of its moment (au, universally quantified per step).
+datatype cst = CCOND | CDET | CSAT | CVIOL | CEXPIRED | CTERM | CPEND
+
+datatype cmt = CMT cst num num (num -> bool) bool bool
+
+-- The steps (services/contracts.py):
+--   CDETACH        the take that starts the attempt's work: the contract in
+--                  force is frozen (contracts.detach)
+--   CEDITP x       a person writes contract x (contracts.revise)
+--   CEDITM k au x  a model, worker k, writes contract x; refused after the
+--                  detach when k is an author of the round
+--   CCLOSE k au    a model's close by worker k (tasks.set_state with
+--                  task_leases.assert_may_close and contracts.check_close):
+--                  k is no author, and wrote no revision of this attempt
+--   CPCLOSE        a person's close
+--   CBACK          a send-back (verifications.record, outcome todo)
+--   CESCALATE      a person is asked while the attempt is detached
+--   CEXPIRE        the attempt ended with nobody having taken it
+--   CRESOLVE       the person answered while the attempt is current
+--   CTERMINATE     a person releases the commitment
+datatype cop = CDETACH | CEDITP num | CEDITM num (num -> bool) num | CCLOSE num (num -> bool) | CPCLOSE | CBACK | CESCALATE | CRESOLVE | CEXPIRE | CTERMINATE
+
+datatype cops = CNIL | CCONS cop cops
+
+define MS : cmt -> cst
+  MS (CMT s fz ct ed pe bad) = s
+end
+
+define MFZ : cmt -> num
+  MFZ (CMT s fz ct ed pe bad) = fz
+end
+
+define MCT : cmt -> num
+  MCT (CMT s fz ct ed pe bad) = ct
+end
+
+define MED : cmt -> num -> bool
+  MED (CMT s fz ct ed pe bad) = ed
+end
+
+define MPE : cmt -> bool
+  MPE (CMT s fz ct ed pe bad) = pe
+end
+
+define MBAD : cmt -> bool
+  MBAD (CMT s fz ct ed pe bad) = bad
+end
+
+-- Detached and not ended: the contract is frozen.
+define LIVE : cst -> bool
+  LIVE CCOND = F
+  LIVE CDET = T
+  LIVE CSAT = F
+  LIVE CVIOL = F
+  LIVE CEXPIRED = F
+  LIVE CTERM = F
+  LIVE CPEND = T
+end
+
+-- Ended: satisfied, violated, expired or terminated.
+define TERMINAL : cst -> bool
+  TERMINAL CCOND = F
+  TERMINAL CDET = F
+  TERMINAL CSAT = T
+  TERMINAL CVIOL = T
+  TERMINAL CEXPIRED = T
+  TERMINAL CTERM = T
+  TERMINAL CPEND = F
+end
+
+define CSTEP : cop -> cmt -> cmt -> bool
+  CSTEP CDETACH a b = (MS a = CCOND /\ b = CMT CDET (MCT a) (MCT a) (\j:num. F) F (MBAD a))
+  CSTEP (CEDITP x) a b = (b = CMT (MS a) (MFZ a) x (MED a) (MPE a \/ LIVE (MS a)) (MBAD a))
+  CSTEP (CEDITM k au x) a b = ((LIVE (MS a) ==> ~au k) /\ b = CMT (MS a) (MFZ a) x (\j:num. MED a j \/ (LIVE (MS a) /\ j = k)) (MPE a) (MBAD a \/ (LIVE (MS a) /\ au k)))
+  CSTEP (CCLOSE k au) a b = (MS a = CDET /\ ~au k /\ ~MED a k /\ b = CMT CSAT (MFZ a) (MCT a) (MED a) (MPE a) (MBAD a))
+  CSTEP CPCLOSE a b = ((MS a = CDET \/ MS a = CPEND) /\ b = CMT CSAT (MFZ a) (MCT a) (MED a) (MPE a) (MBAD a))
+  CSTEP CBACK a b = (MS a = CDET /\ b = CMT CVIOL (MFZ a) (MCT a) (MED a) (MPE a) (MBAD a))
+  CSTEP CESCALATE a b = (MS a = CDET /\ b = CMT CPEND (MFZ a) (MCT a) (MED a) (MPE a) (MBAD a))
+  CSTEP CRESOLVE a b = (MS a = CPEND /\ b = CMT CDET (MFZ a) (MCT a) (MED a) (MPE a) (MBAD a))
+  CSTEP CEXPIRE a b = (MS a = CCOND /\ b = CMT CEXPIRED (MFZ a) (MCT a) (MED a) (MPE a) (MBAD a))
+  CSTEP CTERMINATE a b = ((MS a = CCOND \/ MS a = CDET \/ MS a = CPEND) /\ b = CMT CTERM (MFZ a) (MCT a) (MED a) (MPE a) (MBAD a))
+end
+
+define CRUN : cops -> cmt -> cmt -> bool
+  CRUN CNIL a b = (a = b)
+  CRUN (CCONS x xs) a b = (?m:cmt. CSTEP x a m /\ CRUN xs m b)
+end
+
+-- No author of the round has written since the detach, and the contract in
+-- force is the frozen one unless somebody admitted wrote.
+define CINV : cmt -> bool
+  CINV (CMT s fz ct ed pe bad) = (~bad /\ (LIVE s ==> (ct = fz \/ pe \/ (?j:num. ed j))))
+end
+
+theorem CINV_AT : !a. CINV a = (~MBAD a /\ (LIVE (MS a) ==> (MCT a = MFZ a \/ MPE a \/ (?j:num. MED a j))))
+proof
+  fix a
+  induction a using CMT_INDUCT
+  case 1 s fz ct ed pe bad:
+    simp [CINV, MBAD, MS, MCT, MFZ, MPE, MED]
+  end
+qed
+
+theorem CSTEP_KEEPS : !x a b. CINV a ==> CSTEP x a b ==> CINV b
+proof
+  fix x
+  induction x using COP_INDUCT
+  case 1:
+    fix a
+    induction a using CMT_INDUCT
+    case 1 s fz ct ed pe bad:
+      fix b
+      rewrite CSTEP, MS, MCT, MBAD, CINV
+      assume hi hs
+      have hnb : ~bad by lra from hi
+      have hb : b = CMT CDET ct ct (\j:num. F) F bad by lra from hs
+      rewrite hb
+      rewrite CINV
+      simp [LIVE, hnb]
+    end
+  case 2 x:
+    fix a
+    induction a using CMT_INDUCT
+    case 1 s fz ct ed pe bad:
+      fix b
+      rewrite CSTEP, MS, MFZ, MED, MPE, MBAD, CINV
+      assume hi hs
+      rewrite hs
+      rewrite CINV
+      by lra from hi
+    end
+  case 3 k au x:
+    fix a
+    induction a using CMT_INDUCT
+    case 1 s fz ct ed pe bad:
+      fix b
+      rewrite CSTEP, MS, MFZ, MED, MPE, MBAD, CINV
+      assume hi hs
+      have hg : LIVE s ==> ~au k by lra from hs
+      have hb : b = CMT s fz x (\j:num. ed j \/ (LIVE s /\ j = k)) pe (bad \/ (LIVE s /\ au k)) by lra from hs
+      rewrite hb
+      rewrite CINV
+      split
+      case left:
+        by lra from hi, hg
+      case right:
+        assume hl
+        right
+        right
+        witness k
+        simp [hl]
+      end
+    end
+  case 4 k au:
+    fix a
+    induction a using CMT_INDUCT
+    case 1 s fz ct ed pe bad:
+      fix b
+      rewrite CSTEP, MS, MFZ, MCT, MED, MPE, MBAD, CINV
+      assume hi hs
+      have hnb : ~bad by lra from hi
+      have hb : b = CMT CSAT fz ct ed pe bad by lra from hs
+      rewrite hb
+      rewrite CINV
+      simp [LIVE, hnb]
+    end
+  case 5:
+    fix a
+    induction a using CMT_INDUCT
+    case 1 s fz ct ed pe bad:
+      fix b
+      rewrite CSTEP, MS, MFZ, MCT, MED, MPE, MBAD, CINV
+      assume hi hs
+      have hnb : ~bad by lra from hi
+      have hb : b = CMT CSAT fz ct ed pe bad by lra from hs
+      rewrite hb
+      rewrite CINV
+      simp [LIVE, hnb]
+    end
+  case 6:
+    fix a
+    induction a using CMT_INDUCT
+    case 1 s fz ct ed pe bad:
+      fix b
+      rewrite CSTEP, MS, MFZ, MCT, MED, MPE, MBAD, CINV
+      assume hi hs
+      have hnb : ~bad by lra from hi
+      have hb : b = CMT CVIOL fz ct ed pe bad by lra from hs
+      rewrite hb
+      rewrite CINV
+      simp [LIVE, hnb]
+    end
+  case 7:
+    fix a
+    induction a using CMT_INDUCT
+    case 1 s fz ct ed pe bad:
+      fix b
+      rewrite CSTEP, MS, MFZ, MCT, MED, MPE, MBAD, CINV
+      assume hi hs
+      have hnb : ~bad by lra from hi
+      have hb : b = CMT CPEND fz ct ed pe bad by lra from hs
+      have hsd : s = CDET by lra from hs
+      have hls : LIVE s
+      proof
+        rewrite hsd
+        simp [LIVE]
+      qed
+      have hk : ct = fz \/ pe \/ (?j:num. ed j) by lra from hi, hls
+      rewrite hb
+      rewrite CINV
+      by lra from hnb, hk
+    end
+  case 8:
+    fix a
+    induction a using CMT_INDUCT
+    case 1 s fz ct ed pe bad:
+      fix b
+      rewrite CSTEP, MS, MFZ, MCT, MED, MPE, MBAD, CINV
+      assume hi hs
+      have hnb : ~bad by lra from hi
+      have hb : b = CMT CDET fz ct ed pe bad by lra from hs
+      have hsd : s = CPEND by lra from hs
+      have hls : LIVE s
+      proof
+        rewrite hsd
+        simp [LIVE]
+      qed
+      have hk : ct = fz \/ pe \/ (?j:num. ed j) by lra from hi, hls
+      rewrite hb
+      rewrite CINV
+      by lra from hnb, hk
+    end
+  case 9:
+    fix a
+    induction a using CMT_INDUCT
+    case 1 s fz ct ed pe bad:
+      fix b
+      rewrite CSTEP, MS, MFZ, MCT, MED, MPE, MBAD, CINV
+      assume hi hs
+      have hnb : ~bad by lra from hi
+      have hb : b = CMT CEXPIRED fz ct ed pe bad by lra from hs
+      rewrite hb
+      rewrite CINV
+      simp [LIVE, hnb]
+    end
+  case 10:
+    fix a
+    induction a using CMT_INDUCT
+    case 1 s fz ct ed pe bad:
+      fix b
+      rewrite CSTEP, MS, MFZ, MCT, MED, MPE, MBAD, CINV
+      assume hi hs
+      have hnb : ~bad by lra from hi
+      have hb : b = CMT CTERM fz ct ed pe bad by lra from hs
+      rewrite hb
+      rewrite CINV
+      simp [LIVE, hnb]
+    end
+  end
+qed
+
+theorem CRUN_KEEPS : !xs a b. CINV a ==> CRUN xs a b ==> CINV b
+proof
+  fix xs
+  induction xs using COPS_INDUCT
+  case 1:
+    fix a b
+    rewrite CRUN
+    assume ha h
+    have e : CINV b = CINV a by rewrite h
+    rewrite e
+    by exact ha
+  case 2 x xs ih:
+    fix a b
+    rewrite CRUN
+    assume ha h
+    obtain m hm from h
+    have hs : CINV a ==> CSTEP x a m ==> CINV m by apply CSTEP_KEEPS
+    have hr : CINV m ==> CRUN xs m b ==> CINV b by apply ih
+    by auto from hs, hr, hm, ha
+  end
+qed
+
+-- An attempt starts conditional, with no revision since a detach.
+theorem CCREATE_OK : !f c. CINV (CMT CCOND f c (\j:num. F) F F)
+proof
+  fix f c
+  simp [CINV, LIVE]
+qed
+
+-- What a model's close asks of the attempt, read through the accessors.
+theorem CCLOSE_AT : !k au a b. CSTEP (CCLOSE k au) a b ==> (MS a = CDET /\ ~MED a k)
+proof
+  fix k au a
+  induction a using CMT_INDUCT
+  case 1 s fz ct ed pe bad:
+    fix b
+    rewrite CSTEP, MS, MFZ, MCT, MED, MPE, MBAD
+    assume hs
+    by lra from hs
+  end
+qed
+
+-- The claim. In every situation an attempt can reach from its start, a
+-- model's close reads a contract no author of the round wrote since the
+-- detach, that the closer did not write, and that is the frozen one unless
+-- a person or a non-author changed it.
+theorem CONTRACT_FROZEN : !xs f c a k au b. CRUN xs (CMT CCOND f c (\j:num. F) F F) a ==> CSTEP (CCLOSE k au) a b ==> (~MBAD a /\ ~MED a k /\ (MCT a = MFZ a \/ MPE a \/ (?j:num. MED a j)))
+proof
+  fix xs f c a k au b
+  assume hr hs
+  have h0 : CINV (CMT CCOND f c (\j:num. F) F F) by apply CCREATE_OK
+  have hk : CINV (CMT CCOND f c (\j:num. F) F F) ==> CRUN xs (CMT CCOND f c (\j:num. F) F F) a ==> CINV a by apply CRUN_KEEPS
+  have ha : CINV a by auto from hk, h0, hr
+  have hat : CINV a = (~MBAD a /\ (LIVE (MS a) ==> (MCT a = MFZ a \/ MPE a \/ (?j:num. MED a j)))) by apply CINV_AT
+  have hc0 : CSTEP (CCLOSE k au) a b ==> (MS a = CDET /\ ~MED a k) by apply CCLOSE_AT
+  have hc : MS a = CDET /\ ~MED a k by lra from hc0, hs
+  have hcd : MS a = CDET by lra from hc
+  have hl : LIVE (MS a)
+  proof
+    rewrite hcd
+    simp [LIVE]
+  qed
+  have hm : MCT a = MFZ a \/ MPE a \/ (?j:num. MED a j) by lra from hat, ha, hl
+  have hb : ~MBAD a by lra from hat, ha
+  by lra from hb, hc, hm
+qed
+
+-- A commitment becomes violated only from detached.
+theorem VIOLATED_ONLY_FROM_DETACHED : !x a b. CSTEP x a b ==> MS b = CVIOL ==> (MS a = CDET \/ MS a = CVIOL)
+proof
+  fix x
+  induction x using COP_INDUCT
+  case 1:
+    fix a
+    induction a using CMT_INDUCT
+    case 1 s fz ct ed pe bad:
+      fix b
+      rewrite CSTEP, MS, MCT, MBAD
+      assume hs
+      have hb : b = CMT CDET ct ct (\j:num. F) F bad by lra from hs
+      rewrite hb
+      have hsd : s = CCOND by lra from hs
+      simp [MS, hsd]
+    end
+  case 2 x:
+    fix a
+    induction a using CMT_INDUCT
+    case 1 s fz ct ed pe bad:
+      fix b
+      rewrite CSTEP, MS, MFZ, MED, MPE, MBAD
+      assume hs
+      have hb : b = CMT s fz x ed (pe \/ LIVE s) bad by lra from hs
+      rewrite hb
+      rewrite MS
+      by lra
+    end
+  case 3 k au x:
+    fix a
+    induction a using CMT_INDUCT
+    case 1 s fz ct ed pe bad:
+      fix b
+      rewrite CSTEP, MS, MFZ, MED, MPE, MBAD
+      assume hs
+      have hb : b = CMT s fz x (\j:num. ed j \/ (LIVE s /\ j = k)) pe (bad \/ (LIVE s /\ au k)) by lra from hs
+      rewrite hb
+      rewrite MS
+      by lra
+    end
+  case 4 k au:
+    fix a
+    induction a using CMT_INDUCT
+    case 1 s fz ct ed pe bad:
+      fix b
+      rewrite CSTEP, MS, MFZ, MCT, MED, MPE, MBAD
+      assume hs
+      have hb : b = CMT CSAT fz ct ed pe bad by lra from hs
+      rewrite hb
+      have hsd : s = CDET by lra from hs
+      simp [MS, hsd]
+    end
+  case 5:
+    fix a
+    induction a using CMT_INDUCT
+    case 1 s fz ct ed pe bad:
+      fix b
+      rewrite CSTEP, MS, MFZ, MCT, MED, MPE, MBAD
+      assume hs
+      have hb : b = CMT CSAT fz ct ed pe bad by lra from hs
+      rewrite hb
+      cases hq : s = CDET
+      case pos:
+        simp [MS, hq]
+      case neg:
+        have hq2 : s = CPEND by lra from hs, hq
+        simp [MS, hq2]
+      end
+    end
+  case 6:
+    fix a
+    induction a using CMT_INDUCT
+    case 1 s fz ct ed pe bad:
+      fix b
+      rewrite CSTEP, MS, MFZ, MCT, MED, MPE, MBAD
+      assume hs
+      have hb : b = CMT CVIOL fz ct ed pe bad by lra from hs
+      rewrite hb
+      have hsd : s = CDET by lra from hs
+      simp [MS, hsd]
+    end
+  case 7:
+    fix a
+    induction a using CMT_INDUCT
+    case 1 s fz ct ed pe bad:
+      fix b
+      rewrite CSTEP, MS, MFZ, MCT, MED, MPE, MBAD
+      assume hs
+      have hb : b = CMT CPEND fz ct ed pe bad by lra from hs
+      rewrite hb
+      have hsd : s = CDET by lra from hs
+      simp [MS, hsd]
+    end
+  case 8:
+    fix a
+    induction a using CMT_INDUCT
+    case 1 s fz ct ed pe bad:
+      fix b
+      rewrite CSTEP, MS, MFZ, MCT, MED, MPE, MBAD
+      assume hs
+      have hb : b = CMT CDET fz ct ed pe bad by lra from hs
+      rewrite hb
+      have hsd : s = CPEND by lra from hs
+      simp [MS, hsd]
+    end
+  case 9:
+    fix a
+    induction a using CMT_INDUCT
+    case 1 s fz ct ed pe bad:
+      fix b
+      rewrite CSTEP, MS, MFZ, MCT, MED, MPE, MBAD
+      assume hs
+      have hb : b = CMT CEXPIRED fz ct ed pe bad by lra from hs
+      rewrite hb
+      have hsd : s = CCOND by lra from hs
+      simp [MS, hsd]
+    end
+  case 10:
+    fix a
+    induction a using CMT_INDUCT
+    case 1 s fz ct ed pe bad:
+      fix b
+      rewrite CSTEP, MS, MFZ, MCT, MED, MPE, MBAD
+      assume hs
+      have hb : b = CMT CTERM fz ct ed pe bad by lra from hs
+      rewrite hb
+      cases hq : s = CCOND
+      case pos:
+        simp [MS, hq]
+      case neg:
+        cases hq2 : s = CDET
+        case pos:
+          simp [MS, hq2]
+        case neg:
+          have hq3 : s = CPEND by lra from hs, hq, hq2
+          simp [MS, hq3]
+        end
+      end
+    end
+  end
+qed
+
+-- A commitment that ended stays as it ended, whatever step follows.
+theorem TERMINAL_IS_FINAL : !x a b. CSTEP x a b ==> TERMINAL (MS a) ==> MS b = MS a
+proof
+  fix x
+  induction x using COP_INDUCT
+  case 1:
+    fix a
+    induction a using CMT_INDUCT
+    case 1 s fz ct ed pe bad:
+      fix b
+      rewrite CSTEP, MS, MCT, MBAD
+      assume hs
+      have hb : b = CMT CDET ct ct (\j:num. F) F bad by lra from hs
+      rewrite hb
+      have hsd : s = CCOND by lra from hs
+      simp [MS, TERMINAL, hsd]
+    end
+  case 2 x:
+    fix a
+    induction a using CMT_INDUCT
+    case 1 s fz ct ed pe bad:
+      fix b
+      rewrite CSTEP, MS, MFZ, MED, MPE, MBAD
+      assume hs
+      have hb : b = CMT s fz x ed (pe \/ LIVE s) bad by lra from hs
+      rewrite hb
+      simp [MS, TERMINAL]
+    end
+  case 3 k au x:
+    fix a
+    induction a using CMT_INDUCT
+    case 1 s fz ct ed pe bad:
+      fix b
+      rewrite CSTEP, MS, MFZ, MED, MPE, MBAD
+      assume hs
+      have hb : b = CMT s fz x (\j:num. ed j \/ (LIVE s /\ j = k)) pe (bad \/ (LIVE s /\ au k)) by lra from hs
+      rewrite hb
+      simp [MS, TERMINAL]
+    end
+  case 4 k au:
+    fix a
+    induction a using CMT_INDUCT
+    case 1 s fz ct ed pe bad:
+      fix b
+      rewrite CSTEP, MS, MFZ, MCT, MED, MPE, MBAD
+      assume hs
+      have hb : b = CMT CSAT fz ct ed pe bad by lra from hs
+      rewrite hb
+      have hsd : s = CDET by lra from hs
+      simp [MS, TERMINAL, hsd]
+    end
+  case 5:
+    fix a
+    induction a using CMT_INDUCT
+    case 1 s fz ct ed pe bad:
+      fix b
+      rewrite CSTEP, MS, MFZ, MCT, MED, MPE, MBAD
+      assume hs
+      have hb : b = CMT CSAT fz ct ed pe bad by lra from hs
+      rewrite hb
+      cases hq : s = CDET
+      case pos:
+        simp [MS, TERMINAL, hq]
+      case neg:
+        have hq2 : s = CPEND by lra from hs, hq
+        simp [MS, TERMINAL, hq2]
+      end
+    end
+  case 6:
+    fix a
+    induction a using CMT_INDUCT
+    case 1 s fz ct ed pe bad:
+      fix b
+      rewrite CSTEP, MS, MFZ, MCT, MED, MPE, MBAD
+      assume hs
+      have hb : b = CMT CVIOL fz ct ed pe bad by lra from hs
+      rewrite hb
+      have hsd : s = CDET by lra from hs
+      simp [MS, TERMINAL, hsd]
+    end
+  case 7:
+    fix a
+    induction a using CMT_INDUCT
+    case 1 s fz ct ed pe bad:
+      fix b
+      rewrite CSTEP, MS, MFZ, MCT, MED, MPE, MBAD
+      assume hs
+      have hb : b = CMT CPEND fz ct ed pe bad by lra from hs
+      rewrite hb
+      have hsd : s = CDET by lra from hs
+      simp [MS, TERMINAL, hsd]
+    end
+  case 8:
+    fix a
+    induction a using CMT_INDUCT
+    case 1 s fz ct ed pe bad:
+      fix b
+      rewrite CSTEP, MS, MFZ, MCT, MED, MPE, MBAD
+      assume hs
+      have hb : b = CMT CDET fz ct ed pe bad by lra from hs
+      rewrite hb
+      have hsd : s = CPEND by lra from hs
+      simp [MS, TERMINAL, hsd]
+    end
+  case 9:
+    fix a
+    induction a using CMT_INDUCT
+    case 1 s fz ct ed pe bad:
+      fix b
+      rewrite CSTEP, MS, MFZ, MCT, MED, MPE, MBAD
+      assume hs
+      have hb : b = CMT CEXPIRED fz ct ed pe bad by lra from hs
+      rewrite hb
+      have hsd : s = CCOND by lra from hs
+      simp [MS, TERMINAL, hsd]
+    end
+  case 10:
+    fix a
+    induction a using CMT_INDUCT
+    case 1 s fz ct ed pe bad:
+      fix b
+      rewrite CSTEP, MS, MFZ, MCT, MED, MPE, MBAD
+      assume hs
+      have hb : b = CMT CTERM fz ct ed pe bad by lra from hs
+      rewrite hb
+      cases hq : s = CCOND
+      case pos:
+        simp [MS, TERMINAL, hq]
+      case neg:
+        cases hq2 : s = CDET
+        case pos:
+          simp [MS, TERMINAL, hq2]
+        case neg:
+          have hq3 : s = CPEND by lra from hs, hq, hq2
+          simp [MS, TERMINAL, hq3]
+        end
+      end
+    end
+  end
+qed
+
+-- ...and whatever run of steps follows.
+theorem TERMINAL_STAYS : !xs a b. CRUN xs a b ==> TERMINAL (MS a) ==> MS b = MS a
+proof
+  fix xs
+  induction xs using COPS_INDUCT
+  case 1:
+    fix a b
+    rewrite CRUN
+    assume h ht
+    rewrite h
+  case 2 x xs ih:
+    fix a b
+    rewrite CRUN
+    assume h ht
+    obtain m hm from h
+    have h1 : CSTEP x a m ==> TERMINAL (MS a) ==> MS m = MS a by apply TERMINAL_IS_FINAL
+    have hma : MS m = MS a by lra from h1, hm, ht
+    have htm : TERMINAL (MS m)
+    proof
+      rewrite hma
+      by exact ht
+    qed
+    have h2 : CRUN xs m b ==> TERMINAL (MS m) ==> MS b = MS m by apply ih
+    have hbm : MS b = MS m by lra from h2, hm, htm
+    rewrite hbm
+    by exact hma
+  end
+qed
+
+-- ----- The verdict: assertions of the contract, attacks, criteria (task 7e6e9af5) -----
+--
+-- Claim: a close does not rest on an assertion of the frozen contract that
+-- failed, that was inconclusive or that the report does not cover
+-- (FAILED_CHECK_NEVER_CLOSES, INCONCLUSIVE_NEVER_CLOSES,
+-- UNCHECKED_NEVER_CLOSES); an attack closes only with the exit code it
+-- declared, exactly (ATTACK_EXIT_EXACT); a round whose diff touched a test,
+-- a gate or the configuration of a measurement closes only on a judgment
+-- that each such change is legitimate (CRITERION_CHANGE_JUDGED). Nothing
+-- else is refused: an attack expected red that exits red, the shape of 40
+-- of the 77 closes models made from 8 to 16 December 2026, closes
+-- (EXPECTED_RED_ATTACK_CLOSES). The guard refines the one above, so a
+-- command that examined nothing still stops the close (VEND_REFINES_CEND,
+-- VERDICT_ZERO_COUNT_NEVER_CLOSES).
+--
+-- The report (services/verifications.py, CheckReport), checked against the
+-- contract by contracts.check_close:
+--   VCHK s rp ar ks ch jd  the task in state s, ended by a move whose report
+--               carries the commands it ran (rp, every command of the report
+--               whatever list it sits in), the outcome of each assertion it
+--               reports (ar: its number and pass, fail or inconclusive; the
+--               outcome of an assertion bound to a command is read from the
+--               command's exit code, never declared), the attacks (ks: each
+--               with the exit code it declared and the one observed), the
+--               paths the round's diff changed (ch) and the judgment of each
+--               (jd)
+--   cn          the numbers of the frozen contract's assertions
+--   crit p      path p is a test, a gate or the configuration of a
+--               measurement (contracts.is_criterion), universally quantified
+datatype aout = APASS | AFAIL | AINC
+
+datatype ares = ANIL | ACONS num aout ares
+
+datatype atks = KNIL | KCONS num num atks
+
+datatype nums = PNIL | PCONS num nums
+
+datatype jv = JNONE | JLEGIT | JGAME
+
+datatype vchk = VCHK num rep ares atks nums (num -> jv)
+
+define AIN : num -> aout -> ares -> bool
+  AIN n o ANIL = F
+  AIN n o (ACONS m p rs) = ((n = m /\ o = p) \/ AIN n o rs)
+end
+
+-- Every outcome reported is a pass.
+define AOK : ares -> bool
+  AOK ANIL = T
+  AOK (ACONS m p rs) = (p = APASS /\ AOK rs)
+end
+
+define NIN : num -> nums -> bool
+  NIN n PNIL = F
+  NIN n (PCONS m ms) = (n = m \/ NIN n ms)
+end
+
+-- Every assertion of the contract is reported passed.
+define COVERED : nums -> ares -> bool
+  COVERED PNIL ar = T
+  COVERED (PCONS m ms) ar = (AIN m APASS ar /\ COVERED ms ar)
+end
+
+define KIN : num -> num -> atks -> bool
+  KIN e o KNIL = F
+  KIN e o (KCONS x y ks) = ((e = x /\ o = y) \/ KIN e o ks)
+end
+
+-- Every attack exited with the code it declared.
+define KOK : atks -> bool
+  KOK KNIL = T
+  KOK (KCONS x y ks) = (x = y /\ KOK ks)
+end
+
+-- Every changed path that is a criterion is judged legitimate.
+define JUDGED : (num -> bool) -> (num -> jv) -> nums -> bool
+  JUDGED crit jd PNIL = T
+  JUDGED crit jd (PCONS p ps) = ((crit p ==> jd p = JLEGIT) /\ JUDGED crit jd ps)
+end
+
+define VS : vchk -> num
+  VS (VCHK s rp ar ks ch jd) = s
+end
+
+define VA : vchk -> ares
+  VA (VCHK s rp ar ks ch jd) = ar
+end
+
+define VK : vchk -> atks
+  VK (VCHK s rp ar ks ch jd) = ks
+end
+
+define VC : vchk -> nums
+  VC (VCHK s rp ar ks ch jd) = ch
+end
+
+define VJ : vchk -> num -> jv
+  VJ (VCHK s rp ar ks ch jd) = jd
+end
+
+-- The move that ends a check into t under the frozen contract cn.
+define VEND : (num -> num -> bool) -> (num -> bool) -> (num -> bool) -> nums -> num -> vchk -> vchk -> bool
+  VEND nr cw crit cn t (VCHK s rp ar ks ch jd) b = (VS b = t /\ (cw t ==> (GREEN nr rp /\ AOK ar /\ COVERED cn ar /\ KOK ks /\ JUDGED crit jd ch)))
+end
+
+theorem AOK_ALL : !ar n o. AOK ar ==> AIN n o ar ==> o = APASS
+proof
+  fix ar
+  induction ar using ARES_INDUCT
+  case 1:
+    fix n o
+    rewrite AIN
+    assume ha hi
+    by lra from hi
+  case 2 m p rs ih:
+    fix n o
+    rewrite AOK, AIN
+    assume ha hi
+    cases hq : n = m /\ o = p
+    case pos:
+      have hop : o = p by lra from hq
+      have hp : p = APASS by lra from ha
+      rewrite hop
+      by exact hp
+    case neg:
+      have hin : AIN n o rs by lra from hi, hq
+      have hrs : AOK rs by lra from ha
+      have h : AOK rs ==> AIN n o rs ==> o = APASS by apply ih
+      by lra from h, hrs, hin
+    end
+  end
+qed
+
+theorem COVERED_ALL : !cn ar n. COVERED cn ar ==> NIN n cn ==> AIN n APASS ar
+proof
+  fix cn
+  induction cn using NUMS_INDUCT
+  case 1:
+    fix ar n
+    rewrite NIN
+    assume hc hn
+    by lra from hn
+  case 2 m ms ih:
+    fix ar n
+    rewrite COVERED, NIN
+    assume hc hn
+    cases hq : n = m
+    case pos:
+      rewrite hq
+      by lra from hc
+    case neg:
+      have hin : NIN n ms by lra from hn, hq
+      have hcs : COVERED ms ar by lra from hc
+      have h : COVERED ms ar ==> NIN n ms ==> AIN n APASS ar by apply ih
+      by lra from h, hcs, hin
+    end
+  end
+qed
+
+theorem KOK_ALL : !ks e o. KOK ks ==> KIN e o ks ==> e = o
+proof
+  fix ks
+  induction ks using ATKS_INDUCT
+  case 1:
+    fix e o
+    rewrite KIN
+    assume hk hi
+    by lra from hi
+  case 2 x y ks ih:
+    fix e o
+    rewrite KOK, KIN
+    assume hk hi
+    cases hq : e = x /\ o = y
+    case pos:
+      have hex : e = x by lra from hq
+      have hoy : o = y by lra from hq
+      have hxy : x = y by lra from hk
+      rewrite hex, hoy
+      by exact hxy
+    case neg:
+      have hin : KIN e o ks by lra from hi, hq
+      have hks : KOK ks by lra from hk
+      have h : KOK ks ==> KIN e o ks ==> e = o by apply ih
+      by lra from h, hks, hin
+    end
+  end
+qed
+
+theorem JUDGED_ALL : !ch crit jd p. JUDGED crit jd ch ==> NIN p ch ==> crit p ==> jd p = JLEGIT
+proof
+  fix ch
+  induction ch using NUMS_INDUCT
+  case 1:
+    fix crit jd p
+    rewrite NIN
+    assume hj hn
+    by lra from hn
+  case 2 m ms ih:
+    fix crit jd p
+    rewrite JUDGED, NIN
+    assume hj hn
+    cases hq : p = m
+    case pos:
+      rewrite hq
+      by lra from hj
+    case neg:
+      have hin : NIN p ms by lra from hn, hq
+      have hjs : JUDGED crit jd ms by lra from hj
+      have h : JUDGED crit jd ms ==> NIN p ms ==> crit p ==> jd p = JLEGIT by apply ih
+      by lra from h, hjs, hin
+    end
+  end
+qed
+
+-- The claim over the contract's assertions: one that failed, anywhere in
+-- the report, and the move does not enter a state that closes work.
+theorem FAILED_CHECK_NEVER_CLOSES : !nr cw crit cn t n a b. AIN n AFAIL (VA a) ==> VEND nr cw crit cn t a b ==> ~cw (VS b)
+proof
+  fix nr cw crit cn t n a
+  induction a using VCHK_INDUCT
+  case 1 s rp ar ks ch jd:
+    fix b
+    rewrite VA, VEND
+    assume hin hv
+    have h0 : AOK ar ==> AIN n AFAIL ar ==> AFAIL = APASS by apply AOK_ALL
+    have hd : ~(AFAIL = APASS) by simp [AOK]
+    have hnok : ~AOK ar by lra from h0, hin, hd
+    have ht : VS b = t by lra from hv
+    rewrite ht
+    by lra from hv, hnok
+  end
+qed
+
+-- An inconclusive outcome does not close either: it goes to a person.
+theorem INCONCLUSIVE_NEVER_CLOSES : !nr cw crit cn t n a b. AIN n AINC (VA a) ==> VEND nr cw crit cn t a b ==> ~cw (VS b)
+proof
+  fix nr cw crit cn t n a
+  induction a using VCHK_INDUCT
+  case 1 s rp ar ks ch jd:
+    fix b
+    rewrite VA, VEND
+    assume hin hv
+    have h0 : AOK ar ==> AIN n AINC ar ==> AINC = APASS by apply AOK_ALL
+    have hd : ~(AINC = APASS) by simp [AOK]
+    have hnok : ~AOK ar by lra from h0, hin, hd
+    have ht : VS b = t by lra from hv
+    rewrite ht
+    by lra from hv, hnok
+  end
+qed
+
+-- Nor an assertion of the contract the report does not show passed.
+theorem UNCHECKED_NEVER_CLOSES : !nr cw crit cn t n a b. NIN n cn ==> ~AIN n APASS (VA a) ==> VEND nr cw crit cn t a b ==> ~cw (VS b)
+proof
+  fix nr cw crit cn t n a
+  induction a using VCHK_INDUCT
+  case 1 s rp ar ks ch jd:
+    fix b
+    rewrite VA, VEND
+    assume hn hp hv
+    have h0 : COVERED cn ar ==> NIN n cn ==> AIN n APASS ar by apply COVERED_ALL
+    have hnc : ~COVERED cn ar by lra from h0, hn, hp
+    have ht : VS b = t by lra from hv
+    rewrite ht
+    by lra from hv, hnc
+  end
+qed
+
+-- An attack closes only with the exit code it declared: exit 1 is not exit 2.
+theorem ATTACK_EXIT_EXACT : !nr cw crit cn t e o a b. KIN e o (VK a) ==> ~(e = o) ==> VEND nr cw crit cn t a b ==> ~cw (VS b)
+proof
+  fix nr cw crit cn t e o a
+  induction a using VCHK_INDUCT
+  case 1 s rp ar ks ch jd:
+    fix b
+    rewrite VK, VEND
+    assume hin hne hv
+    have h0 : KOK ks ==> KIN e o ks ==> e = o by apply KOK_ALL
+    have hnk : ~KOK ks by lra from h0, hin, hne
+    have ht : VS b = t by lra from hv
+    rewrite ht
+    by lra from hv, hnk
+  end
+qed
+
+-- The claim over criteria: a changed test, gate or configuration of a
+-- measurement not judged legitimate, and the move does not close.
+theorem CRITERION_CHANGE_JUDGED : !nr cw crit cn t p a b. NIN p (VC a) ==> crit p ==> ~(VJ a p = JLEGIT) ==> VEND nr cw crit cn t a b ==> ~cw (VS b)
+proof
+  fix nr cw crit cn t p a
+  induction a using VCHK_INDUCT
+  case 1 s rp ar ks ch jd:
+    fix b
+    rewrite VC, VJ, VEND
+    assume hin hc hj hv
+    have h0 : JUDGED crit jd ch ==> NIN p ch ==> crit p ==> jd p = JLEGIT by apply JUDGED_ALL
+    have hnj : ~JUDGED crit jd ch by lra from h0, hin, hc, hj
+    have ht : VS b = t by lra from hv
+    rewrite ht
+    by lra from hv, hnj
+  end
+qed
+
+-- The guard refuses nothing else: every assertion passed, every attack as
+-- declared, every criterion judged legitimate, and the move closes.
+theorem VERDICT_MAY_CLOSE : !nr cw crit cn t s rp ar ks ch jd. GREEN nr rp ==> AOK ar ==> COVERED cn ar ==> KOK ks ==> JUDGED crit jd ch ==> VEND nr cw crit cn t (VCHK s rp ar ks ch jd) (VCHK t rp ar ks ch jd)
+proof
+  fix nr cw crit cn t s rp ar ks ch jd
+  assume hg ha hc hk hj
+  rewrite VEND, VS
+  split
+  case left:
+    by auto
+  case right:
+    assume _
+    by lra from hg, ha, hc, hk, hj
+  end
+qed
+
+-- So an attack that declared exit 1 and exited 1 closes: the record's 39
+-- closes with red commands are not refused once their red commands are
+-- attacks.
+theorem EXPECTED_RED_ATTACK_CLOSES : !nr cw crit cn t s rp ar ch jd. GREEN nr rp ==> AOK ar ==> COVERED cn ar ==> JUDGED crit jd ch ==> VEND nr cw crit cn t (VCHK s rp ar (KCONS 1 1 KNIL) ch jd) (VCHK t rp ar (KCONS 1 1 KNIL) ch jd)
+proof
+  fix nr cw crit cn t s rp ar ch jd
+  assume hg ha hc hj
+  have hk : KOK (KCONS 1 1 KNIL) by simp [KOK]
+  have h : GREEN nr rp ==> AOK ar ==> COVERED cn ar ==> KOK (KCONS 1 1 KNIL) ==> JUDGED crit jd ch ==> VEND nr cw crit cn t (VCHK s rp ar (KCONS 1 1 KNIL) ch jd) (VCHK t rp ar (KCONS 1 1 KNIL) ch jd) by apply VERDICT_MAY_CLOSE
+  by lra from h, hg, ha, hc, hk, hj
+qed
+
+-- The verdict's guard is the count's guard and more.
+theorem VEND_REFINES_CEND : !nr cw crit cn t s rp ar ks ch jd b. VEND nr cw crit cn t (VCHK s rp ar ks ch jd) b ==> CEND nr cw t (CHK s rp) (CHK (VS b) rp)
+proof
+  fix nr cw crit cn t s rp ar ks ch jd b
+  rewrite VEND, CEND, CS
+  assume hv
+  by lra from hv
+qed
+
+-- So a command that examined nothing, in any list of the report, stops the
+-- close as it did before the two lists.
+theorem VERDICT_ZERO_COUNT_NEVER_CLOSES : !nr cw crit cn t r e s rp ar ks ch jd b. IN (CMD r e (COUNTED 0)) rp ==> VEND nr cw crit cn t (VCHK s rp ar ks ch jd) b ==> ~cw (VS b)
+proof
+  fix nr cw crit cn t r e s rp ar ks ch jd b
+  assume hin hv
+  have hr : VEND nr cw crit cn t (VCHK s rp ar ks ch jd) b ==> CEND nr cw t (CHK s rp) (CHK (VS b) rp) by apply VEND_REFINES_CEND
+  have hc : CEND nr cw t (CHK s rp) (CHK (VS b) rp) by lra from hr, hv
+  have hz : IN (CMD r e (COUNTED 0)) (CR (CHK s rp)) ==> CEND nr cw t (CHK s rp) (CHK (VS b) rp) ==> ~cw (CS (CHK (VS b) rp)) by apply ZERO_COUNT_NEVER_CLOSES
+  have hcr : IN (CMD r e (COUNTED 0)) (CR (CHK s rp)) by simp [CR, hin]
+  have hcs : CS (CHK (VS b) rp) = VS b by simp [CS]
+  have hn : ~cw (CS (CHK (VS b) rp)) by lra from hz, hcr, hc
+  have he : cw (CS (CHK (VS b) rp)) = cw (VS b) by rewrite hcs
+  by lra from he, hn
 qed

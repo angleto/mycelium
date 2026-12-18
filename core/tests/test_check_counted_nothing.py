@@ -37,6 +37,8 @@ from mycelium_core.operations.verification import CheckOut
 from mycelium_core.services.economics import Economic
 from mycelium_core.services.verifications import (
     AcceptanceCommand,
+    Attack,
+    AttackKind,
     CheckReport,
     counted_nothing,
 )
@@ -125,28 +127,48 @@ async def test_a_close_on_commands_that_examined_something_is_recorded_with_thei
     examined something, and commands that count nothing (no checked_count,
     as every command recorded before it existed), close; the counts are
     recorded as said and read back through the one projection every
-    surface returns (``CheckOut``)."""
+    surface returns (``CheckOut``). A command that exits other than 0 on a
+    close is an attack expecting that exit (``EXPECTED_RED_ATTACK_CLOSES``,
+    docs/adr/0124), and its count is recorded the same way."""
     o = await _org()
     task_id, checker = await _checker_holds_the_station(o)
     report = _report(
         AcceptanceCommand(command="pytest core/tests", exit_code=0, checked_count=412),
-        # Not a runner that signals "no tests ran": grep exits 1 on no hit,
-        # and the files it searched are what it examined.
-        AcceptanceCommand(command="grep -rn pytest docs", exit_code=1, checked_count=120),
         AcceptanceCommand(command="git merge-base --is-ancestor a b", exit_code=0),
-        # pytest's 5 is "no tests ran"; any other exit code of it is not.
-        AcceptanceCommand(command="pytest -x core/tests", exit_code=1),
+    ).model_copy(
+        update={
+            "attacks": [
+                # Not a runner that signals "no tests ran": grep exits 1 on no
+                # hit, and the files it searched are what it examined.
+                Attack(
+                    kind=AttackKind.absence,
+                    command="grep -rn pytest docs",
+                    expected_exit=1,
+                    exit_code=1,
+                    checked_count=120,
+                ),
+                # pytest's 5 is "no tests ran"; any other exit code of it is not.
+                Attack(
+                    kind=AttackKind.perturbation,
+                    command="pytest -x core/tests",
+                    expected_exit=1,
+                    exit_code=1,
+                ),
+            ]
+        }
     )
     await o.move(AGENT, task_id, "closed", checker, report=report)
     [row] = await o.checks(task_id)
     assert row.outcome == "done"
-    assert [c.get("checked_count") for c in row.commands] == [412, 120, None, None]
+    assert [c.get("checked_count") for c in row.commands] == [412, None]
+    assert [a.get("checked_count") for a in row.attacks] == [120, None]
     out = CheckOut(
         **{f: getattr(row, f) for f in CheckOut.model_fields if not f.startswith("cost_")},
         cost_tokens=Economic.of(None, row.cost_tokens),
         cost_credits=Economic.of(None, row.cost_credits),
     )
-    assert [c.checked_count for c in out.commands] == [412, 120, None, None]
+    assert [c.checked_count for c in out.commands] == [412, None]
+    assert [a.checked_count for a in out.attacks] == [120, None]
 
 
 async def test_a_send_back_may_carry_a_check_that_examined_nothing(_embedder: None) -> None:

@@ -45,6 +45,7 @@ from mycelium_core.services import (
     text_patch,
 )
 from mycelium_core.services import caller as caller_svc
+from mycelium_core.services import contracts as _contracts
 from mycelium_core.services import entity_revisions as _revisions
 from mycelium_core.services import escalations as _escalations
 from mycelium_core.services import identities as identities_svc
@@ -1466,7 +1467,7 @@ async def set_verifier(
     The verifier is not the assignee: the assignee does the work, and
     reading it as the checker would stop every task a person was assigned
     during the work (migration 0060). With nobody named, any worker that is
-    not an author of the round checks it (``task_leases.round_author``).
+    not an author of the round checks it (``authorship.round_author``).
 
     A person named here asked to check the work themselves, and a model does
     not close the task while they are (``task_leases.assert_may_close``).
@@ -1678,6 +1679,8 @@ async def set_state(
         if outcome is not None
         else None
     )
+    # The attempt the move ends, read before the database moves it on.
+    attempt_round = task.check_round
     # Whose work it was, read before the move leaves the station.
     authors = (
         await _verifications.round_authors(session, task_id=task_id) if outcome is not None else []
@@ -1696,6 +1699,23 @@ async def set_state(
             decision_id=decision_id,
         )
         if closing
+        else None
+    )
+    # What the check is judged against: the task's contract and the
+    # attempt's commitment (``contracts.check_close``), once the caller is
+    # one that may close at all: a refusal of who closes comes before one of
+    # what the report says.
+    judged = (
+        await _contracts.check_close(
+            session,
+            task=task,
+            report=checked,
+            outcome=outcome,
+            caller=caller,
+            worker_id=worker_id,
+            send_backs=await _escalations.failures_since_last(session, task_id=task_id),
+        )
+        if outcome is not None and checked is not None
         else None
     )
     # End the possession before the move is written, so the move can record
@@ -1783,10 +1803,32 @@ async def set_state(
                 if check is not None and check.get("decision_id")
                 else None
             ),
+            commitment_id=(
+                judged.commitment.id
+                if judged is not None and judged.commitment is not None
+                else None
+            ),
+            contract_revision=(
+                judged.revision.revision
+                if judged is not None and judged.revision is not None
+                else None
+            ),
         )
         if outcome is not None and checked is not None
         else None
     )
+    if verification is not None and outcome is not None and judged is not None:
+        await _contracts.end_check(
+            session,
+            commitment=judged.commitment,
+            outcome=outcome,
+            verification_id=verification.id,
+        )
+    elif old_state_id != state_id and (closes_work or now_terminal):
+        # A move that ends the work with no check ends the attempt too.
+        await _contracts.end_by_move(
+            session, task_id=task_id, check_round=attempt_round, closes_work=closes_work
+        )
     escalation = (
         await _escalations.after_check(
             session,
@@ -1932,6 +1974,7 @@ async def realign_state(
     task = await get_task(session, org_id=org_id, task_id=task_id, include_deleted=True)
     # Read now: the writes below expire the ORM copy.
     version, state_id, round_before = task.version, task.state_id, task.work_round
+    attempt_round = task.check_round
     workflow = await wf.effective_workflow_for_task(session, org_id, task_id)
     if await wf.state_in_workflow(session, workflow.id, state_id):
         return False
@@ -1964,7 +2007,7 @@ async def realign_state(
     )
     # A change of state like any other, whoever caused it: recorded with its
     # mover by the database, for the authors of the round
-    # (``task_leases.round_author``).
+    # (``authorship.round_author``).
     await _leases.arm_move(session, org_id=org_id, actor_id=actor_id, task_id=task_id)
     new_version = await optimistic_update(
         session,
@@ -1994,6 +2037,12 @@ async def realign_state(
             lease=None,
             report=_verifications.CheckReport(cause=FailureCause.realigned),
         )
+    if leaves_station or (target.is_terminal and not target.closes_work):
+        # A change of workflow ends the attempt; nobody's check did.
+        await _contracts.end_by_move(
+            session, task_id=task_id, check_round=attempt_round, closes_work=False
+        )
+    if leaves_station:
         await _escalations.after_check(
             session,
             org_id=org_id,

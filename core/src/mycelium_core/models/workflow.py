@@ -119,7 +119,7 @@ class WorkflowState(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, B
     closes_work: Mapped[bool] = mapped_column(nullable=False, server_default=text("false"))
     # A checking station (migration 0030): the only state a model closes
     # work from, and a lease held in it is a check, not authorship
-    # (``task_leases.round_author``). Never terminal and never closing; the
+    # (``authorship.round_author``). Never terminal and never closing; the
     # workflow says which state it is, the schema does not guess from a name.
     checks_work: Mapped[bool] = mapped_column(nullable=False, server_default=text("false"))
     # What a model names to enter this state when it closes the work

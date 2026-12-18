@@ -235,7 +235,7 @@ org-scoped entity. Memory is partitioned by `org_id`.
 - `issuer_key_rate_limit(key_id, endpoint_class, org_id, window_start, count)` --
   the per-key fixed-window rate bucket (FORCE RLS).
 - `auth_throttle(bucket, window_start, count)` -- the fixed-window bucket of
-  the open `/auth` routes (migration 0104, `services/auth_throttle`): one row
+  the open `/auth` routes (migration 0105, `services/auth_throttle`): one row
   per route class and network origin, or per recipient of an auth mail,
   keyed by a SHA-256 digest so no address is stored in clear. No tenant and
   no RLS, as `password_reset_tokens`; each charge deletes the rows whose

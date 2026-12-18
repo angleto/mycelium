@@ -22,6 +22,7 @@ from decimal import Decimal
 import pytest
 from _fake_embedder import FakeEmbedder
 from sqlalchemy import func, select, update
+from tests_helpers import contract_passed
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.embedder import set_embedder_override
@@ -118,7 +119,12 @@ class _Org:
                 expected_version=version,
                 state_id=self.states[state],
                 worker_id=worker,
-                **extra,  # type: ignore[arg-type]
+                **{
+                    **extra,
+                    "report": await contract_passed(
+                        s, task_id, self.states[state], extra.get("report")
+                    ),
+                },  # type: ignore[arg-type]
             )
 
     async def author_hands_in(self, task_id: uuid.UUID, author: uuid.UUID) -> None:
