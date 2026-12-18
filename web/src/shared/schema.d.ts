@@ -3124,6 +3124,30 @@ export interface paths {
         patch: operations["set_project_workflow_projects__project_tag_id__workflow_patch"];
         trace?: never;
     };
+    "/dependencies/release-hold": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Release Dependency Hold
+         * @description Ends a dependency, releasing the successor it holds back from
+         *     starting: the predecessor no longer has to finish (or start) first. A
+         *     person's act: no model ends a hold on a task that has not started
+         *     (task.hold.release), so an agent handed a held-back task proposes this
+         *     for the person to confirm.
+         */
+        post: operations["release_dependency_hold_dependencies_release_hold_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/dependencies": {
         parameters: {
             query?: never;
@@ -16063,6 +16087,11 @@ export interface components {
             touched_at?: string | null;
             /** Idle Since */
             idle_since?: string | null;
+            /**
+             * Held Back By
+             * @description Predecessors whose dependency holds the leased task back from starting; empty when it may be started.
+             */
+            held_back_by?: string[];
         };
         /** LeasePullIn */
         LeasePullIn: {
@@ -19156,6 +19185,28 @@ export interface components {
          * @enum {string}
          */
         Relation: "related" | "works_on" | "derives_from" | "promoted_to" | "result_of" | "supersedes" | "contradicts" | "subtask_of" | "depends_on" | "mentions";
+        /** ReleaseDependencyHoldIn */
+        ReleaseDependencyHoldIn: {
+            /**
+             * Dependency Id
+             * Format: uuid
+             * @description The dependency to end: an id from list_dependencies.
+             */
+            dependency_id: string;
+        };
+        /** ReleaseDependencyHoldOut */
+        ReleaseDependencyHoldOut: {
+            /**
+             * Dependency Id
+             * Format: uuid
+             */
+            dependency_id: string;
+            /**
+             * Removed
+             * @description True: the dependency is gone, and holds nothing back.
+             */
+            removed: boolean;
+        };
         /** ReminderIn */
         ReminderIn: {
             /** Offset Minutes */
@@ -21159,6 +21210,11 @@ export interface components {
             } | null;
             /** Checklist */
             checklist?: components["schemas"]["TaskChecklistItemOut"][];
+            /**
+             * Held Back By
+             * @description Predecessors whose dependency holds this task back from starting; empty when it may be started.
+             */
+            held_back_by?: string[];
         };
         /** TaskPatchIn */
         TaskPatchIn: {
@@ -29411,6 +29467,46 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VersionOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    release_dependency_hold_dependencies_release_hold_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReleaseDependencyHoldIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReleaseDependencyHoldOut"];
                 };
             };
             /** @description Validation Error */

@@ -34,6 +34,7 @@ closing, not about starting, and nothing enforces it today.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from typing import Any
 
 from sqlalchemy import ColumnElement, and_, exists, or_, select
@@ -110,6 +111,49 @@ async def holding_back(session: AsyncSession, *, task_id: uuid.UUID) -> list[uui
         .order_by(pred.id)
     )
     return list(rows.scalars().all())
+
+
+async def holding_back_by_task(
+    session: AsyncSession, *, task_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, list[uuid.UUID]]:
+    """For each of ``task_ids`` that a dependency holds back from starting,
+    the predecessors holding it, in id order; a task absent from the answer
+    is not held back. One query for any number of tasks, so a list reader
+    pays once and not per row.
+
+    Only a task in a state that awaits its start can be held back from
+    starting: one already in work, in a checking station or closed has
+    started, whatever its predecessors do (docs/adr/0113). The successor's
+    flag is read here, in the same statement, rather than passed in by the
+    caller, so a reader cannot answer from a state it loaded before a move.
+
+    This is what a read of a task tells its reader, ahead of the
+    ``task.held_back`` refusal of a start (task c0010da1): the same
+    ``holds_back`` predicate, so the two cannot disagree."""
+    if not task_ids:
+        return {}
+    succ = aliased(Task)
+    succ_state = aliased(WorkflowState)
+    pred = aliased(Task)
+    pred_state = aliased(WorkflowState)
+    rows = await session.execute(
+        select(TaskDependency.successor_id, pred.id)
+        .join(succ, succ.id == TaskDependency.successor_id)
+        .join(succ_state, succ_state.id == succ.state_id)
+        .join(pred, pred.id == TaskDependency.predecessor_id)
+        .join(pred_state, pred_state.id == pred.state_id)
+        .where(
+            TaskDependency.successor_id.in_(set(task_ids)),
+            succ_state.awaits_start.is_(True),
+            pred.deleted_at.is_(None),
+            holds_back(TaskDependency, pred, pred_state),
+        )
+        .order_by(TaskDependency.successor_id, pred.id)
+    )
+    out: dict[uuid.UUID, list[uuid.UUID]] = {}
+    for succ_id, pred_id in rows.all():
+        out.setdefault(succ_id, []).append(pred_id)
+    return out
 
 
 async def assert_may_start(

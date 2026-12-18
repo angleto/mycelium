@@ -113,6 +113,23 @@ async def add_dependency(
     return dep
 
 
+async def get_dependency(
+    session: AsyncSession, *, org_id: uuid.UUID, dependency_id: uuid.UUID
+) -> TaskDependency:
+    """The dependency ``dependency_id`` of ``org_id``, or ``NotFoundError``:
+    the one answer to "no such dependency" for every door that names one."""
+    dep = (
+        await session.execute(
+            select(TaskDependency).where(
+                TaskDependency.id == dependency_id, TaskDependency.org_id == org_id
+            )
+        )
+    ).scalar_one_or_none()
+    if dep is None:
+        raise NotFoundError(MessageCode.DOMAIN_ERROR)
+    return dep
+
+
 async def remove_dependency(
     session: AsyncSession,
     *,
@@ -121,11 +138,7 @@ async def remove_dependency(
     dependency_id: uuid.UUID,
 ) -> None:
     await require_role(session, org_id, actor_id, Role.member)
-    dep = (
-        await session.execute(select(TaskDependency).where(TaskDependency.id == dependency_id))
-    ).scalar_one_or_none()
-    if dep is None:
-        raise NotFoundError(MessageCode.DOMAIN_ERROR)
+    dep = await get_dependency(session, org_id=org_id, dependency_id=dependency_id)
     await session.delete(dep)
     await session.flush()
     await audit.log(

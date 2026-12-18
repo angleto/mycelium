@@ -9,6 +9,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, status
 
 from mycelium_api.deps import TenantCtx, tenant_ctx
+from mycelium_api.op_routes import bind_route
 from mycelium_api.schemas import (
     DependencyCreateIn,
     DependencyOut,
@@ -20,6 +21,16 @@ from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.services import dependencies as svc
 
 router = APIRouter(route_class=StepKeyRoute, tags=["dependencies"])
+
+# A person ends a dependency that holds a task back (docs/adr/0113): the act
+# an agent proposes over MCP, which the person runs here or by confirming it.
+bind_route(
+    router,
+    "POST",
+    "/dependencies/release-hold",
+    "tasks.release_dependency_hold",
+    name="release_dependency_hold",
+)
 
 
 @router.post("/dependencies", response_model=DependencyOut)

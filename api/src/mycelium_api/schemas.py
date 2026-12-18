@@ -1080,6 +1080,18 @@ class TaskOut(BaseModel):
     # ``PATCH /tasks/{id}`` payload can never overwrite the checklist
     # by accident.
     checklist: list[TaskChecklistItemOut] = Field(default_factory=list)
+    # The predecessors whose dependency holds this task back from starting
+    # now (finish-to-start not finished, start-to-start not started), in id
+    # order; empty when it may be started or has started already. Read with
+    # the same rule that refuses an agent's start with ``task.held_back``,
+    # so a reader knows before it takes the task (task c0010da1).
+    held_back_by: list[uuid.UUID] = Field(
+        default_factory=list,
+        description=(
+            "Predecessors whose dependency holds this task back from starting; "
+            "empty when it may be started."
+        ),
+    )
 
 
 class CommentCreateIn(BaseModel):
@@ -1690,6 +1702,17 @@ class LeaseOut(BaseModel):
     # person sees a worker alive and no longer working on the task.
     touched_at: datetime.datetime | None = None
     idle_since: datetime.datetime | None = None
+    # What holds the leased task back from starting, as on ``TaskOut``:
+    # taking a task is not starting it (docs/adr/0113), so a lease on a
+    # held-back task is granted, and this says so at the take rather than
+    # at the refused start (task c0010da1).
+    held_back_by: list[uuid.UUID] = Field(
+        default_factory=list,
+        description=(
+            "Predecessors whose dependency holds the leased task back from "
+            "starting; empty when it may be started."
+        ),
+    )
 
 
 class LeasePullOut(BaseModel):
