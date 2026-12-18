@@ -67,7 +67,7 @@ def _resolve_tag(c: Any, name_or_id: str) -> str:
 # The kinds ``--tag`` accepts on create. A note's project is structural
 # (ADR-0050: at most one, and it decides the client) and has its own
 # single-valued flag, so a repeated ``--tag`` can no longer name one.
-_FREEFORM_KINDS = ("generic", "memory_channel")
+_FREEFORM_KINDS = ("generic",)
 _STRUCTURAL_HINT = "A note's project is structural: pass it as --project (its client follows)."
 
 

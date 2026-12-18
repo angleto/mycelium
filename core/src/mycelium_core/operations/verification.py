@@ -50,7 +50,11 @@ class CheckOut(BaseModel):
         "authors are then not listed, and only a person closes it."
     )
     sha: str | None
-    commands: list[dict[str, Any]]
+    commands: list[svc.AcceptanceCommand] = Field(
+        description="The acceptance commands, in the order they ran, with their exit codes and, "
+        "where the checker counted it, how many elements each examined (checked_count; null "
+        "when it counts nothing and in checks recorded before it existed)."
+    )
     cause: str | None = Field(
         description="spec, implementation, gate or tool, as the checker classified it; "
         "realigned: a change of the task's workflow took it out of the station."
@@ -81,7 +85,7 @@ class CheckOut(BaseModel):
 async def checks(ctx: OpCtx, p: TaskChecksIn) -> list[CheckOut]:
     """The checks of one task, oldest first: who checked it, with which model,
     whose work it was, the outcome, the commit and the acceptance commands
-    with their exit codes, why a failed one failed, what it cost, and
+    with their exit codes and what each examined, why a failed one failed, what it cost, and
     whether the work it closed was reopened afterwards."""
     rows = await svc.list_for_task(
         ctx.session, org_id=ctx.org_id, actor_id=ctx.actor_id, task_id=p.task_id

@@ -104,6 +104,7 @@ class MessageCode(enum.StrEnum):
     TAG_DEFAULT_PROTECTED = "tag.default_protected"
     CLIENT_HAS_INVOICES = "tag.client_has_invoices"
     CHANNEL_NOT_TAG_CREATABLE = "channel.not_tag_creatable"
+    CHANNEL_NOT_ENTITY_TAG = "channel.not_entity_tag"
     CHANNEL_ADMIN_ONLY = "channel.admin_only"
     CHANNEL_KEY_IMMUTABLE = "channel.key_immutable"
     CHANNEL_SEEDED_UNDELETABLE = "channel.seeded_undeletable"
@@ -323,6 +324,7 @@ class MessageCode(enum.StrEnum):
     TASK_CLOSE_EVIDENCE_INVALID = "task.close_evidence_invalid"
     TASK_VERIFIER_PERSON_ONLY = "task.verifier_person_only"
     TASK_CHECK_REPORT_INVALID = "task.check_report_invalid"
+    TASK_CHECK_COUNTED_NOTHING = "task.check_counted_nothing"
     TASK_ESCALATED = "task.escalated"
     TASK_HELD_BACK = "task.held_back"
     TASK_HOLD_RELEASE = "task.hold.release"
@@ -718,6 +720,9 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         ),
         MessageCode.CHANNEL_NOT_TAG_CREATABLE: (
             "Memory channels are managed in settings, not created as tags"
+        ),
+        MessageCode.CHANNEL_NOT_ENTITY_TAG: (
+            "Memory channels belong to memory blobs, not to notes or tasks"
         ),
         MessageCode.CHANNEL_ADMIN_ONLY: (
             "Only a platform administrator can manage memory channels"
@@ -1347,6 +1352,13 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "cost_without_possession: a cost is reported only by the "
             "worker whose possession the move or the release ends"
         ),
+        MessageCode.TASK_CHECK_COUNTED_NOTHING: (
+            "Command {position} of this report examined nothing ({command}): its "
+            "checked_count is 0, or it is a test runner whose exit code says that no test "
+            "ran (pytest and unittest exit 5). A check that examined nothing is a failure, "
+            "so it does not close the work: run it on what it is meant to check and report "
+            "how many elements it examined, or send the work back"
+        ),
         MessageCode.TASK_HELD_BACK: (
             "A dependency still holds this task back ({predecessors}), and no agent starts it "
             "until the predecessors let it: a finish-to-start predecessor is finished, a "
@@ -1868,6 +1880,14 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "proponila alla persona con release_dependency_hold (l'id della dipendenza è "
             "in list_dependencies), o scala il task con la tua proposta"
         ),
+        MessageCode.TASK_CHECK_COUNTED_NOTHING: (
+            "Il comando {position} di questo rapporto non ha esaminato niente ({command}): "
+            "il suo checked_count è 0, oppure è un esecutore di test il cui codice d'uscita "
+            "dice che nessun test è stato eseguito (pytest e unittest escono con 5). Un "
+            "controllo che non ha esaminato niente è un fallimento, quindi non chiude il "
+            "lavoro: eseguilo su ciò che deve controllare e riporta quanti elementi ha "
+            "esaminato, oppure rimanda indietro il lavoro"
+        ),
         MessageCode.IDEMPOTENCY_KEY_INVALID: (
             "La chiave di idempotenza è vuota o più lunga di {max_chars} caratteri"
         ),
@@ -1878,6 +1898,9 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.MEMORY_INDEX_BLOB: (
             "Il blob {blob} è l'indice di ricerca di un task, di una parte di nota o di un"
             " commento, non una memoria: segue la sua fonte e non si fonde né riceve una portata"
+        ),
+        MessageCode.CHANNEL_NOT_ENTITY_TAG: (
+            "I canali di memoria appartengono ai blob di memoria, non a note o task"
         ),
         MessageCode.INGEST_CONNECTOR_NOT_PUSH: (
             "Questo connettore legge da una fonte: non ha una chiave da rinnovare"

@@ -755,6 +755,7 @@ export const it: Catalog = {
     authorsCount_one: '{{count}} worker, nessun modello dichiarato',
     authorsCount_other: '{{count}} worker, nessun modello dichiarato',
     exit: 'uscita {{code}}',
+    checked: '{{count}} esaminati',
     tokens: '{{n}} token',
     credits: '{{n}} crediti',
     held: '{{minutes}} min di possesso',

@@ -205,8 +205,10 @@ async def test_whoami_recall_is_tighter_than_a_search(_fake_embedder: None) -> N
     recall = me["memory_lane"]["recall"]
 
     assert recall, me["memory_lane"]
-    text = recall[0]["blob"]["text"]
+    text = recall[0]["text"]
     assert len(text) == 200
-    assert recall[0]["blob"]["text_truncated"] is True
+    assert recall[0]["text_truncated"] is True
+    assert recall[0]["text_chars"] == len(_LONG)
+    assert "tags" not in recall[0]
     # Tighter than the search default, not merely capped.
     assert len(text) < 500

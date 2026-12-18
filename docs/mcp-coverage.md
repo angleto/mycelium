@@ -59,7 +59,7 @@ handles (see the generated `tasks` section below). An agent never needs to
 over-fetch the org table and filter in its head.
 
 <!-- BEGIN GENERATED: mcp tool inventory (scripts/gen_mcp_coverage.py) -->
-**358 tools across 23 domains.** This inventory is generated from the live registry by `scripts/gen_mcp_coverage.py` — do not edit by hand; run `make mcp-coverage` to refresh. The one-line summary is each tool's first docstring line, so it cannot drift from the code.
+**359 tools across 23 domains.** This inventory is generated from the live registry by `scripts/gen_mcp_coverage.py` — do not edit by hand; run `make mcp-coverage` to refresh. The one-line summary is each tool's first docstring line, so it cannot drift from the code.
 
 ### search (3)
 
@@ -277,7 +277,7 @@ over-fetch the org table and filter in its head.
 | `workflow_states` | List a workflow's states (ordered). |
 | `workflow_transitions` | List a workflow's allowed (from -> to) transitions. |
 
-### memory (17)
+### memory (18)
 
 | Tool | Summary |
 |---|---|
@@ -294,6 +294,7 @@ over-fetch the org table and filter in its head.
 | `memory_migrate` | Backfill missing dense embeddings for this workspace's memory blobs |
 | `memory_migration_status` | Embedding-backfill coverage for the workspace: ``{total, migrated, |
 | `memory_reach_set` | Change how far one memory is recalled from, in place (ADR-0123): |
+| `memory_recall` | Compact recall of workspace memories using the shared projection |
 | `memory_recompute_tiers` | Recompute the hot/warm/cold tier of EVERY memory blob in the |
 | `memory_status` | Whether semantic (vector) retrieval is available, or memory is |
 | `memory_write` | Write a memory blob (embedding metered when produced; degrades |
@@ -305,7 +306,7 @@ over-fetch the org table and filter in its head.
 |---|---|
 | `add_note_part` | Append a markdown block to a note (task 7070a456 Phase 3). |
 | `add_note_part_instructions` | Create a note part from a local markdown file (body kept out of the model); needs a PAT. |
-| `add_note_tag` | Attach a free-form tag (generic / memory channel) to a note, |
+| `add_note_tag` | Attach a free-form generic tag to a note, idempotently. This is the |
 | `add_task_participant` | Pin an identity to an appointment-task (the task must carry |
 | `append_message` | Append a user message; returns the metered LLM reply turn. |
 | `append_note_part` | Stream a LARGE markdown body into a note part in chunks, past the |
@@ -416,7 +417,7 @@ over-fetch the org table and filter in its head.
 
 | Tool | Summary |
 |---|---|
-| `add_task_tag` | Attach a free-form tag (generic / memory channel) to a task, |
+| `add_task_tag` | Attach a free-form generic tag to a task, idempotently. This is the |
 | `create_client` | Create a client tag with its typed profile. |
 | `create_project` | Create a project under a client. EVERY project has exactly one |
 | `create_tag` | Create a free-form tag (kind: generic). A client or a project |

@@ -827,34 +827,21 @@ async def whoami(token: str = "", org_id: str = "") -> dict[str, Any]:
             withheld.append("memory_lane.recall: needs the scope that memory_search requires")
         else:
             try:
-                hits, _meta = await memory_svc.retrieve_with_meta(
+                entries = await memory_svc.recall_agent_lane(
                     s,
                     org_id=org,
                     actor_id=user,
-                    project_id=memory_svc.ANY_PROJECT,
-                    query=f"{handle or 'agent'} memory index protocol operational state",
+                    handle=handle,
                     operation_id=f"whoami:{token_id or user}",
                     limit=5,
-                    channel_key="agent",
+                    snippet_chars=_WHOAMI_SNIPPET_CHARS,
                 )
-                tagmap = await memory_svc.tags_by_blob(s, blob_ids=[h.blob.id for h in hits])
-                origins = await memory_svc.origin_project_names(s, [h.blob for h in hits])
-                # No ``rrf``: the recall arrives ordered, so the float says
-                # nothing the position does not, and a bootstrap payload is the
-                # one a caller cannot ask for less of -- whoami takes no
-                # arguments and sits in context for the whole session.
-                memory_recall = [
-                    {
-                        "blob": _blob(
-                            h.blob, tagmap.get(h.blob.id), snippet_chars=_WHOAMI_SNIPPET_CHARS
-                        ),
-                        "from_projects": (
-                            [origins[h.blob.id]] if origins.get(h.blob.id) is not None else []
-                        ),
-                        "written_on": h.blob.created_at.date().isoformat(),
-                    }
-                    for h in hits
-                ]
+                # Compact projection from core ``memory.project_recall``
+                # (task 53d0e70c): id, origin, date, author, reach, text (and
+                # text_truncated/text_chars when cut); tags stay off the
+                # bootstrap wire and are fetched via ``memory_get_blob`` or
+                # ``memory_recall(include_tags=True)`` when needed.
+                memory_recall = [e.to_dict() for e in entries]
             except Exception:
                 memory_recall = []
 
@@ -877,10 +864,11 @@ async def whoami(token: str = "", org_id: str = "") -> dict[str, Any]:
                 "channel": "agent",
                 "recall": memory_recall,
                 "recall_scope": (
-                    "every project of this workspace; each entry says the projects it "
-                    "comes from (empty: none) and the day it was written, and an entry "
-                    "from another project or an older day is a hypothesis to re-verify, "
-                    "not a fact"
+                    "every project of this workspace; each entry carries its origin project "
+                    "(omitted: none), date, author kind, reach and text snippet "
+                    "(tags on demand via memory_get_blob or memory_recall(include_tags=True)), "
+                    "and an entry from another project or an older day is a hypothesis to "
+                    "re-verify, not a fact"
                 ),
                 # The call AND the shape of what goes in it. The lane takes free
                 # text and this recall hands it back blind, which is the shape
@@ -2225,10 +2213,15 @@ async def set_task_state(
 
     Moving a task OUT of the checking station ends your check, and it is
     recorded. Pass ``report``: {sha: the commit you checked, commands:
-    [{command, exit_code}] the acceptance commands you ran, cause: why it
-    failed when you send it back, one of spec (the acceptance is ambiguous
-    or contradictory), implementation, gate (tests, types, lint), tool (the
-    check could not run)}. Sending work back, ``cause`` is required.
+    [{command, exit_code, checked_count}] the acceptance commands you ran,
+    cause: why it failed when you send it back, one of spec (the acceptance
+    is ambiguous or contradictory), implementation, gate (tests, types,
+    lint), tool (the check could not run)}. Sending work back, ``cause`` is
+    required. ``checked_count`` is how many elements a command examined
+    (tests run, files scanned), not how many it found; leave it out for a
+    command that counts nothing. A close carrying a command that examined
+    nothing, a count of 0 or a pytest that answered "no tests ran" (exit 5),
+    is refused (``task.check_counted_nothing``): that check failed.
     ``cost``: {tokens, credits} that your possession of the task, which
     this move ends, cost you; the time the server measures itself.
 
@@ -2711,9 +2704,9 @@ async def restore_task(
 
 @mcp.tool()
 async def add_task_tag(token: str, org_id: str, task_id: str, tag_id: str) -> dict[str, Any]:
-    """Attach a free-form tag (generic / memory channel) to a task,
-    idempotently. This is the many-to-many door: a task carries any
-    number of these facets.
+    """Attach a free-form generic tag to a task, idempotently. This is the
+    many-to-many door: a task carries any number of these facets. Memory
+    channel tags are refused (channel.not_entity_tag).
 
     The task's client and project are NOT facets: they are structural
     and single-valued (exactly one each, docs/adr/0003), so use
@@ -5558,12 +5551,12 @@ async def list_usage(token: str, org_id: str, limit: int = 100) -> list[dict[str
 #: A search result is an index: enough to decide which document to open,
 #: not the document. ``memory_get_blob`` is the way to open one, and it is
 #: never capped -- capping the escape hatch would turn a cap into data loss.
-_RECALL_SNIPPET_CHARS = 500
+_RECALL_SNIPPET_CHARS = memory_svc.RECALL_SNIPPET_CHARS
 
 #: Tighter still on the session-bootstrap recall, which is the one path a
 #: caller cannot ask for less on: ``whoami`` hard-wires ``limit=5`` and
 #: takes no arguments. A bootstrap wants an index, not five documents.
-_WHOAMI_SNIPPET_CHARS = 200
+_WHOAMI_SNIPPET_CHARS = memory_svc.WHOAMI_RECALL_SNIPPET_CHARS
 
 
 def _blob(
@@ -7410,9 +7403,9 @@ async def distill_note(
 
 @mcp.tool()
 async def add_note_tag(token: str, org_id: str, note_id: str, tag_id: str) -> dict[str, Any]:
-    """Attach a free-form tag (generic / memory channel) to a note,
-    idempotently. This is the many-to-many door: a note carries any
-    number of these facets.
+    """Attach a free-form generic tag to a note, idempotently. This is the
+    many-to-many door: a note carries any number of these facets. Memory
+    channel tags are refused (channel.not_entity_tag).
 
     The note's client and project are NOT facets: they are structural
     and single-valued (exactly one client, at most one project --
