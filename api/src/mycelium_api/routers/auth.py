@@ -249,8 +249,7 @@ async def verify_email_endpoint(body: VerifyEmailIn) -> TokenOut:
     dependencies=[_throttled(AuthRouteClass.mail)],
 )
 async def resend_verification_endpoint(body: EmailIn) -> Response:
-    async with admin_session() as session:
-        await resend_verification(session, email=body.email)
+    await resend_verification(email=body.email)
     return Response(status_code=status.HTTP_202_ACCEPTED)
 
 
@@ -260,8 +259,7 @@ async def resend_verification_endpoint(body: EmailIn) -> Response:
     dependencies=[_throttled(AuthRouteClass.mail)],
 )
 async def forgot_password_endpoint(body: EmailIn) -> Response:
-    async with admin_session() as session:
-        await request_password_reset(session, email=body.email)
+    await request_password_reset(email=body.email)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

@@ -67,8 +67,7 @@ async def test_verify_reset_revoke(monkeypatch: pytest.MonkeyPatch) -> None:
             assert await A.login(db, email=email, password="pw-strong-123")
 
         # Password reset.
-        async with admin_session() as db:
-            await A.request_password_reset(db, email=email, ip="1.2.3.4")
+        await A.request_password_reset(email=email, ip="1.2.3.4")
         rraw = _token(fake.sent[-1].body, "reset-password")
         async with admin_session() as db:
             await A.reset_password(db, raw_token=rraw, new_password="new-strong-456")
@@ -97,8 +96,7 @@ async def test_verify_reset_revoke(monkeypatch: pytest.MonkeyPatch) -> None:
             )
 
         # Enumeration-safe: unknown address is silent (no raise).
-        async with admin_session() as db:
-            await A.request_password_reset(db, email="nobody@example.test")
-            await A.resend_verification(db, email="nobody@example.test")
+        await A.request_password_reset(email="nobody@example.test")
+        await A.resend_verification(email="nobody@example.test")
     finally:
         set_mailer(LogMailer())
