@@ -100,6 +100,7 @@ from mycelium_core.services import note_parts as note_parts_svc
 from mycelium_core.services import notes as notes_svc
 from mycelium_core.services import notifications as notif_svc
 from mycelium_core.services import participants as part_svc
+from mycelium_core.services import readiness as readiness_svc
 from mycelium_core.services import task_checklist as checklist_svc
 from mycelium_core.services import task_leases as task_leases_svc
 from mycelium_core.services import task_relations as task_relations_svc
@@ -2290,6 +2291,7 @@ def _task_full(
     snippet_chars: int | None = None,
     verifier: tuple[str, str] | None = None,
     grant: EconomicGrant | None,
+    held_back_by: list[uuid.UUID] | None = None,
 ) -> dict[str, Any]:
     # Full attribute set for editing one task. Unset nullable columns
     # (dates, estimate, cost, location, budget, parent, deleted_at) are
@@ -2378,6 +2380,12 @@ def _task_full(
             # tagged (task 4012493f), and an agent reading that answer
             # re-applies the project or creates the task again.
             "tags": [_tag_brief(g) for g in tags] if tags is not None else None,
+            # The predecessors whose dependency holds the task back from
+            # starting (readiness.holding_back_by_task), absent when none
+            # does: zero tokens on a task that may be started, and in sight
+            # before a start is refused with ``task.held_back`` (task
+            # c0010da1). Absent also where the caller did not ask.
+            "held_back_by": [str(p) for p in held_back_by] if held_back_by else None,
         }
     )
 
@@ -2395,6 +2403,13 @@ async def get_task(
     ``state_id``, so you read the state directly and can call
     ``workflow_states`` / ``workflow_transitions`` for the rest of the
     machine -- no inferring states from other tasks.
+
+    ``held_back_by`` lists the predecessors whose dependency still holds the
+    task back from starting (finish-to-start not done, start-to-start not
+    started); absent when nothing does. A held-back task is not started by an
+    agent: wait for the predecessors, or propose ending the hold to the person
+    with ``release_dependency_hold`` (the dependency ids are in
+    ``list_dependencies``).
 
     The ``description`` is CAPPED at 1200 characters and says so when it
     bites (``description_truncated`` + the full ``description_chars``). Two
@@ -2439,6 +2454,7 @@ async def get_task(
             state=state,
             verifier=(verifier.handle, verifier.kind.value) if verifier is not None else None,
             grant=grant,
+            held_back_by=(await readiness_svc.holding_back_by_task(s, task_ids=[t.id])).get(t.id),
         )
 
 
@@ -4078,7 +4094,12 @@ def _aware_instant(raw: str, field: str) -> dt.datetime:
     return value
 
 
-def _lease(x: TaskLease, holder_label: str | None = None) -> dict[str, Any]:
+def _lease(
+    x: TaskLease,
+    holder_label: str | None = None,
+    *,
+    held_back_by: list[uuid.UUID] | None = None,
+) -> dict[str, Any]:
     return _compact(
         {
             "lease_id": str(x.id),
@@ -4105,6 +4126,10 @@ def _lease(x: TaskLease, holder_label: str | None = None) -> dict[str, Any]:
             # the idle threshold: the lease lives as long as its worker, so
             # this is the sign of a worker alive and no longer on the task.
             "idle_since": (idle.isoformat() if (idle := task_leases_svc.idle_since(x)) else None),
+            # Taking a task is not starting it (docs/adr/0113), so a lease on
+            # a task a dependency holds back is granted; this says so at the
+            # take, as ``get_task`` does (task c0010da1).
+            "held_back_by": [str(p) for p in held_back_by] if held_back_by else None,
         }
     )
 
@@ -4186,7 +4211,12 @@ async def task_lease_acquire(
     safely. ``task.lease.held_by_other`` names the deadline, so a caller
     can decide between waiting and picking something else.
 
-    ``preempt`` (owner only) takes a task back from its holder."""
+    ``preempt`` (owner only) takes a task back from its holder.
+
+    Taking a task is not starting it, so a task a dependency holds back can
+    be taken: ``held_back_by`` then names the predecessors holding it, and
+    moving it into work is refused with ``task.held_back`` until they let it
+    (see ``get_task``)."""
     async with _tenant(token, org_id) as (s, org, user):
         lease = await task_leases_svc.acquire(
             s,
@@ -4197,7 +4227,10 @@ async def task_lease_acquire(
             ttl_seconds=ttl_seconds,
             preempt=preempt,
         )
-        return _lease(lease, await task_leases_svc.held_by(s, lease))
+        held = await readiness_svc.holding_back_by_task(s, task_ids=[lease.task_id])
+        return _lease(
+            lease, await task_leases_svc.held_by(s, lease), held_back_by=held.get(lease.task_id)
+        )
 
 
 @mcp.tool()

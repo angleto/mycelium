@@ -101,6 +101,7 @@ from mycelium_core.services import note_links as note_links_svc
 from mycelium_core.services import notes as notes_svc
 from mycelium_core.services import notifications as notif_svc
 from mycelium_core.services import participants as part_svc
+from mycelium_core.services import readiness as readiness_svc
 from mycelium_core.services import task_checklist as checklist_svc
 from mycelium_core.services import task_leases as lease_svc
 from mycelium_core.services import task_pins as pins_svc
@@ -212,6 +213,7 @@ def _out(
     verifier: tuple[str, str] | None = None,
     *,
     grant: EconomicGrant | None,
+    held_back_by: list[uuid.UUID],
 ) -> TaskOut:
     from mycelium_core.models.task import ExecKind
 
@@ -268,7 +270,14 @@ def _out(
         duration_minutes=t.duration_minutes,
         recurrence=t.recurrence,
         checklist=[_checklist_item_out(it) for it in (checklist or [])],
+        held_back_by=held_back_by,
     )
+
+
+async def _held_back(ctx: TenantCtx, task_ids: set[uuid.UUID]) -> dict[uuid.UUID, list[uuid.UUID]]:
+    """What holds each task back from starting, for every task a response
+    carries, in one query (``readiness.holding_back_by_task``)."""
+    return await readiness_svc.holding_back_by_task(ctx.session, task_ids=list(task_ids))
 
 
 def _note_out(
@@ -509,6 +518,7 @@ async def create_task(
         created_by_label=cl,
         verifier=verifiers.get(task.id),
         grant=await economic_grant(ctx),
+        held_back_by=(await _held_back(ctx, {task.id})).get(task.id, []),
     )
     return out
 
@@ -616,6 +626,7 @@ async def list_tasks(
         if include_checklist
         else {}
     )
+    held = await _held_back(ctx, row_ids)
     out: list[TaskOut] = []
     grant = await economic_grant(ctx)
     for t in rows:
@@ -635,6 +646,7 @@ async def list_tasks(
                 checklist=items_map.get(t.id, []) if include_checklist else None,
                 include_description=False,
                 grant=grant,
+                held_back_by=held.get(t.id, []),
             )
         )
     return out
@@ -663,7 +675,7 @@ async def list_tasks(
 # ---------------------------------------------------------------------------
 
 
-def _lease_out(x: TaskLease, holder_label: str) -> LeaseOut:
+def _lease_out(x: TaskLease, holder_label: str, *, held_back_by: list[uuid.UUID]) -> LeaseOut:
     return LeaseOut(
         id=x.id,
         task_id=x.task_id,
@@ -680,6 +692,7 @@ def _lease_out(x: TaskLease, holder_label: str) -> LeaseOut:
         version=x.version,
         touched_at=x.touched_at,
         idle_since=lease_svc.idle_since(x),
+        held_back_by=held_back_by,
     )
 
 
@@ -799,7 +812,8 @@ async def list_leases(
         limit=limit,
     )
     labels = await lease_svc.labels_for(ctx.session, rows)
-    return [_lease_out(x, labels[x.id]) for x in rows]
+    held = await _held_back(ctx, {x.task_id for x in rows})
+    return [_lease_out(x, labels[x.id], held_back_by=held.get(x.task_id, [])) for x in rows]
 
 
 @router.get("/leases/last-handoff", response_model=list[LeaseOut])
@@ -816,7 +830,8 @@ async def list_last_handoffs(
     sessions that died answer a different question."""
     rows = await lease_svc.last_handoffs(ctx.session, org_id=ctx.org_id, limit=limit)
     labels = await lease_svc.labels_for(ctx.session, rows)
-    return [_lease_out(x, labels[x.id]) for x in rows]
+    held = await _held_back(ctx, {x.task_id for x in rows})
+    return [_lease_out(x, labels[x.id], held_back_by=held.get(x.task_id, [])) for x in rows]
 
 
 @router.post("/leases/pull", response_model=LeasePullOut)
@@ -843,7 +858,11 @@ async def pull_task(
     )
     return LeasePullOut(
         task=await _task_out(ctx, task),
-        lease=_lease_out(lease, await lease_svc.held_by(ctx.session, lease)),
+        lease=_lease_out(
+            lease,
+            await lease_svc.held_by(ctx.session, lease),
+            held_back_by=(await _held_back(ctx, {lease.task_id})).get(lease.task_id, []),
+        ),
     )
 
 
@@ -865,7 +884,8 @@ async def list_task_leases(
         since=since,
     )
     labels = await lease_svc.labels_for(ctx.session, rows)
-    return [_lease_out(x, labels[x.id]) for x in rows]
+    held = await _held_back(ctx, {x.task_id for x in rows})
+    return [_lease_out(x, labels[x.id], held_back_by=held.get(x.task_id, [])) for x in rows]
 
 
 @router.post("/{task_id}/leases", response_model=LeaseOut)
@@ -889,7 +909,11 @@ async def acquire_lease(
         ttl_seconds=body.ttl_seconds,
         preempt=body.preempt,
     )
-    return _lease_out(lease, await lease_svc.held_by(ctx.session, lease))
+    return _lease_out(
+        lease,
+        await lease_svc.held_by(ctx.session, lease),
+        held_back_by=(await _held_back(ctx, {lease.task_id})).get(lease.task_id, []),
+    )
 
 
 @router.post("/{task_id}/leases/preempt", response_model=LeaseOut)
@@ -908,7 +932,11 @@ async def preempt_lease(
     )
     if lease is None:
         raise NotFoundError(MessageCode.LEASE_NOT_HELD)
-    return _lease_out(lease, await lease_svc.held_by(ctx.session, lease))
+    return _lease_out(
+        lease,
+        await lease_svc.held_by(ctx.session, lease),
+        held_back_by=(await _held_back(ctx, {lease.task_id})).get(lease.task_id, []),
+    )
 
 
 @router.post("/{task_id}/leases/renew", response_model=LeaseOut)
@@ -932,7 +960,11 @@ async def renew_lease(
         ttl_seconds=body.ttl_seconds,
         fence=body.fence,
     )
-    return _lease_out(lease, await lease_svc.held_by(ctx.session, lease))
+    return _lease_out(
+        lease,
+        await lease_svc.held_by(ctx.session, lease),
+        held_back_by=(await _held_back(ctx, {lease.task_id})).get(lease.task_id, []),
+    )
 
 
 @router.post("/{task_id}/leases/release", response_model=LeaseOut)
@@ -955,7 +987,11 @@ async def release_lease(
     )
     if lease is None:
         raise NotFoundError(MessageCode.LEASE_NOT_HELD)
-    return _lease_out(lease, await lease_svc.held_by(ctx.session, lease))
+    return _lease_out(
+        lease,
+        await lease_svc.held_by(ctx.session, lease),
+        held_back_by=(await _held_back(ctx, {lease.task_id})).get(lease.task_id, []),
+    )
 
 
 @router.get("/{task_id}", response_model=TaskOut)
@@ -987,6 +1023,7 @@ async def get_task(
         verifier=verifiers.get(task.id),
         checklist=items_map.get(task.id, []),
         grant=await economic_grant(ctx),
+        held_back_by=(await _held_back(ctx, {task.id})).get(task.id, []),
     )
 
 
@@ -1119,6 +1156,7 @@ async def patch_task(
         verifier=verifiers.get(task.id),
         checklist=items_map.get(task.id, []),
         grant=await economic_grant(ctx),
+        held_back_by=(await _held_back(ctx, {task.id})).get(task.id, []),
     )
 
 
@@ -1821,6 +1859,7 @@ async def _task_out(ctx: TenantCtx, task: Task) -> TaskOut:
         verifier=verifiers.get(task.id),
         checklist=items_map.get(task.id, []),
         grant=await economic_grant(ctx),
+        held_back_by=(await _held_back(ctx, {task.id})).get(task.id, []),
     )
 
 

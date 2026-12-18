@@ -1,7 +1,10 @@
 # ADR-0113: A state says whether work has started, and no model starts a held-back task
 
 Status: Accepted (2026-12-08, by Angelo on note b09cffb0, section 5; task
-47f6a1d0, project mycelium, branch 2.6; migration 0088).
+47f6a1d0, project mycelium, branch 2.6; migration 0088). Amended
+2026-12-18 (task c0010da1): a read of a task and a take of one say what
+holds it back (`held_back_by`), and ending a hold is a person's act an
+agent proposes (`tasks.release_dependency_hold`).
 Relates to: [ADR-0004](0004-deterministic-scheduler.md) (the dependency types),
 [ADR-0104](0104-a-task-returns-to-a-person-as-a-decision.md) (refusals to a
 model held in the database), [ADR-0063](0063-possession-is-not-state.md)
@@ -190,3 +193,74 @@ exercises it.
   that does.
 - **A failed check still returns to the initial state.** Returning to the
   station the work was started from is task 45c0988c.
+
+## Amendment (2026-12-18, task c0010da1): a held-back task says so before the start is refused
+
+**What use exposed.** A person handed an agent a task by id (`c0010da1`)
+whose finish-to-start predecessor (`e27cdce3`) was in `verify`. Three
+things went wrong, each at a door this decision left as it was:
+
+- `get_task` (MCP) and `GET /tasks/{id}` answered `state: todo` and nothing
+  about the dependency. The task's own prose said it had no predecessors,
+  and nothing on the read contradicted it.
+- `task_lease_acquire` and `POST /tasks/{id}/leases` granted the lease and
+  said nothing either. The refusal came only at the next call, the move to
+  `in_progress` (`task.held_back`), leaving the agent holding a task it
+  could not start.
+- Removing the holding dependency is refused to a model
+  (`task.hold.release`, `task_dependencies_hold_guard`), and no act on MCP
+  let the agent put that decision in front of the person: the refusal
+  pointed only at an escalation.
+
+What this decision ruled stays as it was, and each part was checked against
+the case: finish-to-start waits for a terminal state, not for `verify`,
+because a checking station can send the work back to `todo`; the start
+guard and the hold guard stay in the database; taking a held-back task is
+still admitted, since holding is not starting and `ready -> queued` and
+`ready -> dropped` need the lease.
+
+**What this amendment adds.**
+
+- **`held_back_by` on every read of a task and every lease.** The
+  predecessors whose dependency holds the task back from starting, in id
+  order, from `readiness.holding_back_by_task`: the same `holds_back`
+  predicate the start guard and `task.held_back` use, so the read and the
+  refusal cannot disagree. Only a task in a state that awaits its start is
+  held back; one already in work, in a station or closed reads empty. The
+  successor's flag is read in the same statement, so no caller answers
+  from a state it loaded before a move. REST carries it on `TaskOut` and
+  `LeaseOut` (one query per response, the list included); MCP carries it on
+  `get_task` and `task_lease_acquire`, and leaves the key out when it is
+  empty, so a task that may be started pays nothing for it.
+- **`tasks.release_dependency_hold`, a person's act.** It removes the
+  dependency as the person who confirms it, which the hold guard admits.
+  Over MCP the tool `release_dependency_hold` proposes it: the call answers
+  `pending` with a `decision_url`, and the confirmation page names the edge
+  as `<predecessor> (<type>) -> <successor>`. A dependency that does not
+  exist is refused at the proposal, with the refusal its removal gives.
+  The person can also run it directly on `POST /dependencies/release-hold`.
+  The refusals `task.hold.release` and `task.held_back` now name the tool.
+
+**Alternatives rejected.**
+
+- **Refuse the lease on a held-back task.** The lease is what `ready ->
+  queued` and `ready -> dropped` require; refusing it would remove those
+  moves for an agent. The take now says what holds the task instead.
+- **Count `verify` as finished for finish-to-start.** A station is not
+  terminal and can return the work, so the successor would start on work
+  that is then reopened.
+- **Let a model remove a dependency whose predecessor is in a station.**
+  It is still a hold ending on a model's judgement, which is what the hold
+  guard exists to refuse; a proposal costs the person one confirmation.
+
+**Limits.**
+
+- `held_back_by` names predecessors, not dependencies. The id the release
+  takes comes from `list_dependencies`; an answer carrying both would cost
+  every held-back read a second id per edge, and the release is the rarer
+  call.
+- On MCP only `get_task` and `task_lease_acquire` carry it. `task_pull`
+  from a state that awaits a start already skips a held-back task, and the
+  other reads of a task are lists where the cost was not measured.
+- A released lease in the history reads what holds its task back now, not
+  at the time of the lease.

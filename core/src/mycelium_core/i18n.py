@@ -1350,14 +1350,17 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.TASK_HELD_BACK: (
             "A dependency still holds this task back ({predecessors}), and no agent starts it "
             "until the predecessors let it: a finish-to-start predecessor is finished, a "
-            "start-to-start one is started. Pick another task, or move it to a state that "
-            "still awaits its start"
+            "start-to-start one is started. Pick another task, move it to a state that "
+            "still awaits its start, or propose ending the hold to the person with "
+            "release_dependency_hold"
         ),
         MessageCode.TASK_HOLD_RELEASE: (
             "This write would end a dependency that holds back tasks that have not "
             "started ({successors}): removing or changing the dependency, deleting the "
             "predecessor, or dropping it without closing its work. Ending a hold is a "
-            "person's decision, and no agent makes it: escalate the task with your proposal"
+            "person's decision, and no agent makes it: propose it to the person with "
+            "release_dependency_hold (the dependency id is in list_dependencies), or "
+            "escalate the task with your proposal"
         ),
         MessageCode.TASK_ESCALATED: (
             "This task is waiting for a person's decision ({reason}), and until a "
@@ -1857,6 +1860,14 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
     # notifications); any code missing from this table falls back to the
     # English template via ``render``.
     "it": {
+        MessageCode.TASK_HOLD_RELEASE: (
+            "Questa scrittura chiuderebbe una dipendenza che trattiene task non ancora "
+            "avviati ({successors}): rimuovere o cambiare la dipendenza, eliminare il "
+            "predecessore, o abbandonarlo senza chiuderne il lavoro. Chiudere una "
+            "trattenuta è una decisione di una persona, e nessun agente la prende: "
+            "proponila alla persona con release_dependency_hold (l'id della dipendenza è "
+            "in list_dependencies), o scala il task con la tua proposta"
+        ),
         MessageCode.IDEMPOTENCY_KEY_INVALID: (
             "La chiave di idempotenza è vuota o più lunga di {max_chars} caratteri"
         ),

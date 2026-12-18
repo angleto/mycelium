@@ -31,6 +31,8 @@ _ACTS: tuple[tuple[str, str], ...] = (
     ("set_escalation_deadlines", "tasks.set_escalation_deadlines"),
     ("mute_session", "sessions.mute"),
     ("set_session_alerts", "sessions.set_alerts"),
+    # ending a dependency that holds a task back (docs/adr/0113)
+    ("release_dependency_hold", "tasks.release_dependency_hold"),
     # generated text and facts (ADR-0043, ADR-0071, ADR-0075)
     ("garden_review_approve", "garden.review.approve"),
     ("garden_review_reject", "garden.review.reject"),
