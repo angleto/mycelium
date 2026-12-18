@@ -324,6 +324,7 @@ class MessageCode(enum.StrEnum):
     TASK_CLOSE_EVIDENCE_INVALID = "task.close_evidence_invalid"
     TASK_VERIFIER_PERSON_ONLY = "task.verifier_person_only"
     TASK_CHECK_REPORT_INVALID = "task.check_report_invalid"
+    TASK_CHECK_COUNTED_NOTHING = "task.check_counted_nothing"
     TASK_ESCALATED = "task.escalated"
     TASK_HELD_BACK = "task.held_back"
     TASK_HOLD_RELEASE = "task.hold.release"
@@ -1351,6 +1352,13 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "cost_without_possession: a cost is reported only by the "
             "worker whose possession the move or the release ends"
         ),
+        MessageCode.TASK_CHECK_COUNTED_NOTHING: (
+            "Command {position} of this report examined nothing ({command}): its "
+            "checked_count is 0, or it is a test runner whose exit code says that no test "
+            "ran (pytest and unittest exit 5). A check that examined nothing is a failure, "
+            "so it does not close the work: run it on what it is meant to check and report "
+            "how many elements it examined, or send the work back"
+        ),
         MessageCode.TASK_HELD_BACK: (
             "A dependency still holds this task back ({predecessors}), and no agent starts it "
             "until the predecessors let it: a finish-to-start predecessor is finished, a "
@@ -1861,6 +1869,14 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
     # notifications); any code missing from this table falls back to the
     # English template via ``render``.
     "it": {
+        MessageCode.TASK_CHECK_COUNTED_NOTHING: (
+            "Il comando {position} di questo rapporto non ha esaminato niente ({command}): "
+            "il suo checked_count è 0, oppure è un esecutore di test il cui codice d'uscita "
+            "dice che nessun test è stato eseguito (pytest e unittest escono con 5). Un "
+            "controllo che non ha esaminato niente è un fallimento, quindi non chiude il "
+            "lavoro: eseguilo su ciò che deve controllare e riporta quanti elementi ha "
+            "esaminato, oppure rimanda indietro il lavoro"
+        ),
         MessageCode.IDEMPOTENCY_KEY_INVALID: (
             "La chiave di idempotenza è vuota o più lunga di {max_chars} caratteri"
         ),

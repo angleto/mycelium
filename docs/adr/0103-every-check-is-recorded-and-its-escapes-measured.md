@@ -130,6 +130,40 @@ rebuilding a sequence of calls from prose.
 - Checks before migration 0061 are not in the record: nothing then wrote
   what a row asks for.
 
+## Amendment (2026-12-18): a check that examined nothing is a failure
+
+Task 24fd10b4. An acceptance command reports, beside its exit code, how many
+elements it examined (`checked_count`: tests run, files scanned, rows
+compared), and not how many it found: a search with no hit over 120 files
+examined 120. It is optional, because many commands count nothing and every
+command recorded before it has none; a negative one is refused by the
+schema.
+
+**A close does not rest on a check that examined nothing.** A move into a
+state that closes work carrying a command whose count is 0, or a test runner
+whose exit code says that no test ran (pytest and `python -m unittest` exit 5,
+"no tests ran"), is refused with `task.check_counted_nothing`, naming the
+command, whoever closes and whichever closing state it is. A send-back may
+carry one: it is the failure it reports. The predicate is one function
+(`services/verifications.py`, `counted_nothing`), and the theory proves the
+guard over it (`theory/Close.sym`, `ZERO_COUNT_NEVER_CLOSES`,
+`NOTHING_RAN_NEVER_CLOSES`, `COUNTED_MAY_CLOSE`).
+
+What it does not cover: the count is what the checker says, like the rest of
+the report. A runner that exits 0 or 1 on an empty selection (cargo test, go
+test, vitest) is caught only by the count its checker reports. A nonzero exit
+code is not refused on a close: in the checks recorded from 2026-12-01 to
+2026-12-18, 90 commands on closes exited nonzero by design (controls
+expected to fail, a mutant's red run, a search expected to find nothing),
+so the exit code alone does not say a check failed, while a count of zero
+does.
+
+Rejected: requiring `checked_count` on every command of a close, which
+refuses every command that counts nothing (a merge-base check, a format
+check) and every client written before it; and reading "no tests ran" from
+the runner's output, which the report does not carry and the server would
+have to trust as text.
+
 ## Alternatives rejected
 
 - **Reading the record back from the audit log.** It has the move and the

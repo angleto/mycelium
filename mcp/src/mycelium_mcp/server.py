@@ -2212,10 +2212,15 @@ async def set_task_state(
 
     Moving a task OUT of the checking station ends your check, and it is
     recorded. Pass ``report``: {sha: the commit you checked, commands:
-    [{command, exit_code}] the acceptance commands you ran, cause: why it
-    failed when you send it back, one of spec (the acceptance is ambiguous
-    or contradictory), implementation, gate (tests, types, lint), tool (the
-    check could not run)}. Sending work back, ``cause`` is required.
+    [{command, exit_code, checked_count}] the acceptance commands you ran,
+    cause: why it failed when you send it back, one of spec (the acceptance
+    is ambiguous or contradictory), implementation, gate (tests, types,
+    lint), tool (the check could not run)}. Sending work back, ``cause`` is
+    required. ``checked_count`` is how many elements a command examined
+    (tests run, files scanned), not how many it found; leave it out for a
+    command that counts nothing. A close carrying a command that examined
+    nothing, a count of 0 or a pytest that answered "no tests ran" (exit 5),
+    is refused (``task.check_counted_nothing``): that check failed.
     ``cost``: {tokens, credits} that your possession of the task, which
     this move ends, cost you; the time the server measures itself.
 
