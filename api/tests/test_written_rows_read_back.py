@@ -25,7 +25,7 @@ from test_verification_record_surfaces import (  # type: ignore[import-not-found
     _task,
     _to,
 )
-from tests_helpers import as_agent, stdio_agent
+from tests_helpers import as_agent, mcp_handoff, rest_handoff, stdio_agent
 
 from mycelium_api.main import app
 from mycelium_core.config import get_settings
@@ -99,6 +99,7 @@ async def test_rest_answers_a_lease_as_it_is_recorded() -> None:
         held = (_at(lease["expires_at"]) - _at(lease["renewed_at"])).total_seconds()
         assert held == _granted(TTL // 3), lease
 
+        await rest_handoff(c, agent, tid, w)
         released = await c.post(
             f"/tasks/{tid}/leases/release", headers=agent, json={"worker_id": w}
         )
@@ -162,6 +163,7 @@ async def test_mcp_answers_a_lease_as_it_is_recorded() -> None:
             token="", org_id="", task_id=tid, worker_id=w, ttl_seconds=TTL // 3
         )
         assert lease == await recorded(lease["lease_id"])
+        await mcp_handoff(tid, w)
         lease = await task_lease_release(token="", org_id="", task_id=tid, worker_id=w)
         assert lease["released_at"] is not None
         assert lease == await recorded(lease["lease_id"])

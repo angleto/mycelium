@@ -28,7 +28,7 @@ from test_task_close_check import (  # type: ignore[import-not-found]
 from test_verification_record import AGENT as REC_AGENT  # type: ignore[import-not-found]
 from test_verification_record import PERSON as REC_PERSON
 from test_verification_record import _org as _rec_org
-from tests_helpers import contract_passed
+from tests_helpers import contract_passed, leave_handoff
 
 from mycelium_core.errors import ConflictError, DomainError, ForbiddenError, NotFoundError
 from mycelium_core.models.note import NoteKind
@@ -199,6 +199,7 @@ async def _spent_and_resolved(o: object) -> tuple[uuid.UUID, uuid.UUID]:
     async with o.session(REC_AGENT) as s:  # type: ignore[attr-defined]
         from mycelium_core.models.task_lease import LeaseRelease
 
+        await leave_handoff(s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=w)
         await leases_svc.release(
             s,
             org_id=o.org,  # type: ignore[attr-defined]

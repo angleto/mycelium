@@ -36,7 +36,7 @@ from test_verification_record_surfaces import (  # type: ignore[import-not-found
     _task,
     _to,
 )
-from tests_helpers import as_agent
+from tests_helpers import as_agent, rest_handoff
 from typer.testing import CliRunner
 
 from mycelium_api.main import app
@@ -143,6 +143,7 @@ async def test_rest_refuses_a_write_presenting_the_fence_of_an_ended_possession(
         first = await _take(c, agent, tid, a)
         await _lose(org, user, tid)
         await _take(c, agent, tid, b)
+        await rest_handoff(c, agent, tid, b)
         r = await c.post(f"/tasks/{tid}/leases/release", headers=agent, json={"worker_id": b})
         assert r.status_code == 200, r.text
         now = await _take(c, agent, tid, a)

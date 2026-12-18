@@ -22,6 +22,7 @@ from typing import Any
 import pytest
 from sqlalchemy import delete, select, update
 from test_verification_record import AGENT, PERSON, _embedder  # type: ignore[import-not-found]
+from tests_helpers import handoff_if_owed
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.errors import ConflictError, DomainError, NotFoundError
@@ -82,6 +83,14 @@ class _Ws:
         async with self.session(PERSON) as s:  # type: ignore[attr-defined]
             version = (await tasks_svc.get_task(s, org_id=self.org, task_id=task_id)).version
         async with self.session(who) as s:  # type: ignore[attr-defined]
+            await handoff_if_owed(
+                s,
+                org_id=self.org,
+                actor_id=self.user,
+                task_id=task_id,
+                into_state_id=self.states[state],
+                worker_id=worker,
+            )
             await tasks_svc.set_state(
                 s,
                 org_id=self.org,

@@ -22,7 +22,7 @@ from decimal import Decimal
 import pytest
 from _fake_embedder import FakeEmbedder
 from sqlalchemy import func, select, update
-from tests_helpers import contract_passed
+from tests_helpers import contract_passed, handoff_if_owed
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.embedder import set_embedder_override
@@ -111,6 +111,14 @@ class _Org:
     ) -> int:
         version = await self.version(task_id)
         async with self.session(who) as s:  # type: ignore[attr-defined]
+            await handoff_if_owed(
+                s,
+                org_id=self.org,
+                actor_id=self.user,
+                task_id=task_id,
+                into_state_id=self.states[state],
+                worker_id=worker,
+            )
             return await tasks_svc.set_state(
                 s,
                 org_id=self.org,

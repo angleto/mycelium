@@ -45,6 +45,7 @@ from test_verification_record import (  # type: ignore[import-not-found]
     _Org,
     _org,
 )
+from tests_helpers import leave_handoff
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.errors import ConflictError, DomainError, NotFoundError
@@ -145,6 +146,7 @@ async def _spent_before(o: _Org, task_id: uuid.UUID, w: uuid.UUID, seconds: floa
             s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=w
         )
     async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        await leave_handoff(s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=w)
         await leases_svc.release(
             s,
             org_id=o.org,
@@ -309,6 +311,7 @@ async def test_a_renewal_with_an_earlier_possessions_fence_is_refused(_embedder:
             )
         if first.fence == 1:
             async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+                await leave_handoff(s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=w)
                 await leases_svc.release(
                     s,
                     org_id=o.org,

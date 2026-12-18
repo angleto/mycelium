@@ -36,7 +36,7 @@ from test_task_close_check import (  # type: ignore[import-not-found]
     _org,
     _set_verifier,
 )
-from tests_helpers import host_worker
+from tests_helpers import host_worker, leave_handoff
 
 from mycelium_core.db import with_actor
 from mycelium_core.models.agent_run import AgentRun, AgentRunStatus
@@ -282,6 +282,9 @@ async def test_any_sequence_keeps_every_worker_that_worked_an_author(
             seen["close"] += target == "closed"
         elif op == "release" and m.holder is not None:
             async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+                await leave_handoff(
+                    s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=m.holder
+                )
                 await leases_svc.release(
                     s,
                     org_id=o.org,

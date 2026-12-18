@@ -55,6 +55,7 @@ from mycelium_core.services import billing
 from mycelium_core.services import notes as notes_svc
 from mycelium_core.services import task_search as task_search_svc
 from mycelium_core.services import tasks as tasks_svc
+from mycelium_core.services import work_handoff as _handoffs
 from mycelium_core.services import workflow as workflow_svc
 from mycelium_core.telegram_client import get_telegram_api
 
@@ -85,6 +86,7 @@ _TOOLS: frozenset[str] = frozenset(
         "update_task",
         "set_task_state",
         "add_task_comment",
+        "write_task_handoff",
         # terminal
         "finish",
     }
@@ -114,6 +116,8 @@ _SYSTEM_PROMPT = (
     '    update_task     args: {"id", "title"?/"description"?/"priority"?}\n'
     '    set_task_state  args: {"id", "state" (target state name)}\n'
     '    add_task_comment args: {"id", "body"}\n'
+    f'    write_task_handoff args: {{"id", "handoff": {_handoffs.ARGS_HINT}}};'
+    " needed before set_task_state into a checking state\n"
     "\n"
     "Workflow: call a tool, read its observation, then either call another"
     " tool or finish. Use the uuids returned by list_* when calling get_*/"
@@ -423,6 +427,24 @@ async def _run_tool(
         except Exception:
             return f"error: could not comment on task {args.get('id')}"
         return f"commented on task {task_id}"
+
+    if tool == "write_task_handoff":
+        try:
+            task_id = uuid.UUID(str(args.get("id")))
+        except (ValueError, TypeError):
+            return "error: write_task_handoff needs a valid task uuid in args.id"
+        try:
+            await tasks_svc.get_task(session, org_id=org_id, task_id=task_id)
+            await _handoffs.write(
+                session,
+                org_id=org_id,
+                actor_id=actor_id,
+                task_id=task_id,
+                handoff=_handoffs.from_model(args.get("handoff")),
+            )
+        except DomainError as exc:
+            return f"error: the handoff was refused: {exc}"
+        return f"handoff written on task {task_id}"
 
     if tool == "search":
         q = str(args.get("q") or "").strip()

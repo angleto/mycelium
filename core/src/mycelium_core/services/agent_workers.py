@@ -597,7 +597,9 @@ async def close_worker(
     """Mark a session finished and give back everything it holds.
 
     Returns the worker and the tasks that were freed. Idempotent: a
-    second close frees nothing because there is nothing left to free.
+    second close frees nothing because there is nothing left to free. A
+    model is refused while it holds a task it wrote no handoff on
+    (:func:`_assert_handoffs`).
 
     **Releasing is the whole point, not a convenience.** Being shut down
     is the one case where the system KNOWS the work has stopped, and
@@ -643,8 +645,31 @@ async def close_worker(
         is_model=True,
     ):
         raise NotFoundError(MessageCode.WORKER_NOT_FOUND)
+    if caller.is_model:
+        await _assert_handoffs(session, org_id=org_id, worker_id=worker.id)
     freed = await _close_and_release(session, org_id=org_id, actor_id=actor_id, worker=worker)
     return worker, freed
+
+
+async def _assert_handoffs(
+    session: AsyncSession, *, org_id: uuid.UUID, worker_id: uuid.UUID
+) -> None:
+    """A model closing its own session gives back what it holds, so it has
+    written a handoff on each of those tasks, as it has when it gives one
+    back by name (``task_leases.release``): without this, closing the worker
+    was the way around that rule. Not asked of the closes nobody in the
+    session chose: a person's, a hosted execution ending, the idle sweep."""
+    from mycelium_core.services import work_handoff as _handoffs
+
+    held = (
+        await session.execute(
+            select(TaskLease.task_id)
+            .where(TaskLease.holder_worker_id == worker_id, TaskLease.released_at.is_(None))
+            .order_by(TaskLease.task_id)
+        )
+    ).scalars()
+    for task_id in held.all():
+        await _handoffs.assert_written(session, org_id=org_id, task_id=task_id, worker_id=worker_id)
 
 
 async def close_hosted(

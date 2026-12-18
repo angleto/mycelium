@@ -1178,6 +1178,45 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/tasks/handoff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Task Handoff Get
+         * @description The last handoff written on a task: read it when you take the task.
+         *     What lives outside Mycelium comes first (processes, CI, deploys, pushes,
+         *     clusters), each with its state when written and the command that reads it
+         *     again: run those before acting, after checking that they only read. Then
+         *     what was done, what remains, what was decided and the doubts. It is there
+         *     whether its author released the task, moved it on or lost it by expiry,
+         *     in which case it may be partial. Not the messages between dependent
+         *     tasks, which are task_handoffs_list.
+         */
+        get: operations["task_handoff_get_tasks_handoff_get"];
+        put?: never;
+        /**
+         * Task Handoff Write
+         * @description Write your handoff on a task, as a part of its work note: what was
+         *     done with its proof (sha, command and exit code, contract assertion),
+         *     what remains, what was decided, the doubts, and what lives outside
+         *     Mycelium with the command that reads its state again. A model must have
+         *     written one in this round, under its own worker, before it moves the task
+         *     into a checking station, releases it or closes the worker that holds it
+         *     (task.handoff_missing). Write a partial one whenever you want, in the
+         *     same form: if your session dies or its lease expires, the last one you
+         *     wrote is all the next worker has. Each call adds one; the last is read.
+         */
+        post: operations["task_handoff_write_tasks_handoff_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/tasks/escalations": {
         parameters: {
             query?: never;
@@ -12897,6 +12936,37 @@ export interface components {
          * @enum {string}
          */
         DocumentType: "TD01" | "TD04";
+        /**
+         * DoneItem
+         * @description One thing done, with its proof by reference rather than by assurance.
+         */
+        DoneItem: {
+            /**
+             * What
+             * @description What was done.
+             */
+            what: string;
+            /**
+             * Sha
+             * @description The commit that has it.
+             */
+            sha?: string | null;
+            /**
+             * Command
+             * @description The command that shows it, on one line.
+             */
+            command?: string | null;
+            /**
+             * Exit Code
+             * @description What that command exited with.
+             */
+            exit_code?: number | null;
+            /**
+             * Assertion
+             * @description The number of the contract's assertion it answers.
+             */
+            assertion?: number | null;
+        };
         /** DraftIdOut */
         DraftIdOut: {
             /**
@@ -16440,6 +16510,11 @@ export interface components {
             /** Api Key */
             api_key?: string | null;
         };
+        /** LastWorkHandoffOut */
+        LastWorkHandoffOut: {
+            /** @description The last handoff on the task, of whichever round; null when nobody wrote one. */
+            handoff: components["schemas"]["WorkHandoffOut"] | null;
+        };
         /** LeaseAcquireIn */
         LeaseAcquireIn: {
             /**
@@ -18373,6 +18448,27 @@ export interface components {
             consequence: string;
             /** @description The act that runs, as the person's, when they pick it. */
             act?: components["schemas"]["ActOut"] | null;
+        };
+        /**
+         * OutsideItem
+         * @description One effect or resource that lives outside the hub.
+         */
+        OutsideItem: {
+            /**
+             * What
+             * @description What it is, on one line: a process or job left running, a CI run, a deploy, a pushed branch or tag, a cluster, a server.
+             */
+            what: string;
+            /**
+             * State
+             * @description Its state as you write, on one line.
+             */
+            state: string;
+            /**
+             * Command
+             * @description The command that reads its state again, on one line (gh run view, git ls-remote, k3d cluster list, kubectl get). It reads; it changes nothing. Never a secret: name its environment variable.
+             */
+            command: string;
         };
         /**
          * ParticipantIn
@@ -22756,6 +22852,105 @@ export interface components {
             /** Tasks */
             tasks: components["schemas"]["TaskDigestOut"][];
         };
+        /** WorkHandoffOut */
+        WorkHandoffOut: {
+            /**
+             * Outside
+             * @description What lives outside Mycelium, each with its state when written and the command that reads it again.
+             */
+            outside: components["schemas"]["OutsideItem"][];
+            /**
+             * Outside Text
+             * @description The same section as written, with any entry that is not in that form.
+             */
+            outside_text: string;
+            /**
+             * Reread First
+             * @description What to do with those states before acting; null when there is nothing outside.
+             */
+            reread_first: string | null;
+            /** Done */
+            done: string;
+            /** Remaining */
+            remaining: string;
+            /** Decided */
+            decided: string;
+            /** Doubts */
+            doubts: string;
+            /**
+             * Task Id
+             * Format: uuid
+             */
+            task_id: string;
+            /**
+             * Note Id
+             * Format: uuid
+             * @description The work note it is in.
+             */
+            note_id: string;
+            /**
+             * Part Id
+             * Format: uuid
+             * @description The part of the note it is.
+             */
+            part_id: string;
+            /**
+             * Written At
+             * Format: date-time
+             */
+            written_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /**
+             * Worker Id
+             * @description The worker that wrote it, as the server recorded it; null for a person.
+             */
+            worker_id: string | null;
+            /** Worker Label */
+            worker_label: string | null;
+            /**
+             * This Round
+             * @description Written since the work last left a checking station or was reopened.
+             */
+            this_round: boolean;
+        };
+        /** WorkHandoffWriteIn */
+        WorkHandoffWriteIn: {
+            /**
+             * Done
+             * @description What was done in this round, each with its proof: sha, command and exit code, number of the contract's assertion. Nothing done is said as one entry.
+             */
+            done: components["schemas"]["DoneItem"][];
+            /**
+             * Remaining
+             * @description What remains, the exact next step first. Empty: nothing.
+             */
+            remaining: string;
+            /**
+             * Decided
+             * @description What was decided and why, conversations included. Empty: nothing.
+             */
+            decided: string;
+            /**
+             * Doubts
+             * @description What you are not sure of, and any question you were about to ask. Empty: none.
+             */
+            doubts: string;
+            /**
+             * Outside
+             * @description What lives outside Mycelium because of this work, with the command that reads its state again. Writes to Mycelium do not belong here. Empty: nothing.
+             */
+            outside: components["schemas"]["OutsideItem"][];
+            /**
+             * Task Id
+             * Format: uuid
+             * @description The task the handoff is about.
+             */
+            task_id: string;
+        };
         /** WorkerClosedOut */
         WorkerClosedOut: {
             worker: components["schemas"]["WorkerOut"];
@@ -25556,6 +25751,85 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ContractHistoryOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    task_handoff_get_tasks_handoff_get: {
+        parameters: {
+            query: {
+                /** @description The task whose last handoff is read. */
+                task_id: string;
+            };
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LastWorkHandoffOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    task_handoff_write_tasks_handoff_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkHandoffWriteIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkHandoffOut"];
                 };
             };
             /** @description Validation Error */

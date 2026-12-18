@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 from _fake_embedder import FakeEmbedder
 from sqlalchemy import select, text, update
-from tests_helpers import as_agent
+from tests_helpers import as_agent, mcp_handoff
 
 from mycelium_core.config import get_settings
 from mycelium_core.db import admin_session, tenant_session
@@ -167,6 +167,8 @@ async def _into_station(
     async with as_agent(raw):
         for state in ("working", "checking"):
             await _ok("task_lease_acquire", {"task_id": str(task_id), "worker_id": str(author)})
+            if state == "checking":
+                await mcp_handoff(str(task_id), str(author))
             await _ok(
                 "set_task_state",
                 {

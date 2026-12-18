@@ -844,6 +844,117 @@ def contract_set(
     success(f"task {short_id(full)} contract revision {got['contract']['revision']}")
 
 
+def _print_handoff(got: dict[str, Any]) -> None:
+    by = got.get("worker_label") or (got["worker_id"] or "a person")
+    out().print(
+        f"handoff of {got['written_at'][:16]}  by {by}"
+        + ("" if got["this_round"] else "  (an earlier round)"),
+        markup=False,
+    )
+    for title, key in (
+        ("OUTSIDE THE HUB", "outside_text"),
+        ("DONE", "done"),
+        ("REMAINING", "remaining"),
+        ("DECIDED", "decided"),
+        ("DOUBTS", "doubts"),
+    ):
+        out().print(f"\n{title}", markup=False)
+        if key == "outside_text" and got.get("reread_first"):
+            out().print(got["reread_first"], markup=False)
+        out().print(got[key] or "nothing", markup=False)
+
+
+@app.command()
+def handoff(task_id: str = typer.Argument(..., autocompletion=complete_task_id)) -> None:
+    """The last handoff written on the task: what lives outside Mycelium
+    first, with the command that reads each state again, then what was done,
+    what remains, what was decided and the doubts."""
+    with client() as c:
+        full = _resolve_task(c, task_id)
+        got = get_json(c.get("/tasks/handoff", params={"task_id": full}))["handoff"]
+    if json_mode():
+        emit_json(got)
+        return
+    if got is None:
+        info("no handoff written on this task.")
+        return
+    _print_handoff(got)
+
+
+_HANDOFF_DONE_OPTION = typer.Option(None, "--done", help="One thing done. Repeat it.")
+_HANDOFF_OUTSIDE_OPTION = typer.Option(
+    None,
+    "--outside",
+    help="What lives outside Mycelium, as WHAT::STATE::COMMAND, the command the one that reads "
+    "its state again (CI run 812::running::gh run view 812). Repeat it.",
+)
+_HANDOFF_FILE_OPTION = typer.Option(
+    None,
+    "--file",
+    help="The whole handoff as JSON (done, remaining, decided, doubts, outside), where each "
+    "thing done carries its sha, command, exit_code and assertion.",
+    exists=True,
+    dir_okay=False,
+)
+
+
+@app.command("handoff-write")
+def handoff_write(
+    task_id: str = typer.Argument(..., autocompletion=complete_task_id),
+    done_: list[str] | None = _HANDOFF_DONE_OPTION,
+    remaining: str = typer.Option("", "--remaining", help="What remains, the next step first."),
+    decided: str = typer.Option("", "--decided", help="What was decided, and why."),
+    doubts: str = typer.Option("", "--doubts", help="What you are not sure of."),
+    outside: list[str] | None = _HANDOFF_OUTSIDE_OPTION,
+    file: Path | None = _HANDOFF_FILE_OPTION,
+    worker: str | None = _WORKER_OPTION,
+) -> None:
+    """Write this worker's handoff on the task, into its work note. The CLI
+    moves and releases as an agent, so it needs one in the round before
+    'verify' and before giving the task back."""
+    raw_worker = worker_cmd.current_worker(worker)
+    if raw_worker is None:
+        raise CLIError(
+            "the CLI writes a handoff as a worker, and this shell has none.",
+            hint='Run: eval "$(mycelium worker open)"   (or pass --worker)',
+        )
+    body: dict[str, Any]
+    if file is not None:
+        if done_ or outside or remaining or decided or doubts:
+            raise CLIError("pass the handoff with --file or with the options, not both.")
+        try:
+            body = json.loads(file.read_text(encoding="utf-8"))
+        except ValueError as exc:
+            raise CLIError(f"{file} is not JSON: {exc}") from exc
+        if not isinstance(body, dict):
+            raise CLIError(f"{file} does not hold a JSON object.")
+    else:
+        if not done_:
+            raise CLIError("say what was done with --done; nothing done is said as one entry.")
+        entries: list[dict[str, str]] = []
+        for item in outside or []:
+            parts = item.split("::", 2)
+            if len(parts) != 3:
+                raise CLIError(f"--outside takes WHAT::STATE::COMMAND; got {item!r}.")
+            what, state, command = (x.strip() for x in parts)
+            entries.append({"what": what, "state": state, "command": command})
+        body = {
+            "done": [{"what": x} for x in done_],
+            "remaining": remaining,
+            "decided": decided,
+            "doubts": doubts,
+            "outside": entries,
+        }
+    with client() as c:
+        c.worker = worker_cmd.parse_worker(raw_worker)
+        full = _resolve_task(c, task_id)
+        got = get_json(c.post("/tasks/handoff", json={**body, "task_id": full}))
+    if json_mode():
+        emit_json(got)
+        return
+    success(f"handoff written on task {short_id(full)}")
+
+
 @app.command()
 def escapes(
     since: str | None = typer.Option(
@@ -1289,6 +1400,11 @@ def _render_full_graph(graph_data: dict[str, Any]) -> None:
 
 # --- internals -------------------------------------------------------
 
+# How long a hold taken only to move the task lasts if it is not given back:
+# the server's shortest lease (``task_lease_min_ttl_seconds``), which it
+# raises a smaller figure to. The move follows the take at once.
+_MOVE_HOLD_SECONDS = 60
+
 
 def _transition(
     task_id: str,
@@ -1309,7 +1425,10 @@ def _transition(
     gives the hold back (moving a task ends its lease). A hold this call
     took for a move the server then refused is given back too: the
     person asked for a move, not for the task to sit taken until its
-    lease runs out."""
+    lease runs out. The server takes it back only with this worker's
+    handoff written, which a move refused for want of one does not have, so
+    a hold taken for the move alone is asked for the shortest time there is
+    and ends by itself when it cannot be given back."""
     raw_worker = worker_cmd.current_worker(worker)
     if raw_worker is None:
         raise CLIError(
@@ -1352,7 +1471,16 @@ def _transition(
         # task writes the lease, not the task row, so the version read
         # above is still the one to send.
         with worker_cmd.explain_worker_errors(worker_id):
-            get_json(c.post(f"/tasks/{full}/leases", json={"worker_id": worker_id, **(base or {})}))
+            get_json(
+                c.post(
+                    f"/tasks/{full}/leases",
+                    json={
+                        "worker_id": worker_id,
+                        **({} if held_before else {"ttl_seconds": _MOVE_HOLD_SECONDS}),
+                        **(base or {}),
+                    },
+                )
+            )
         try:
             get_json(
                 c.post(

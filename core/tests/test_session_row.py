@@ -28,6 +28,7 @@ from collections.abc import Iterator
 import pytest
 from _fake_embedder import FakeEmbedder
 from sqlalchemy import func, select
+from tests_helpers import handoff_if_owed
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.embedder import set_embedder_override
@@ -530,6 +531,14 @@ async def _deliver(
     async with _agent(org, user, agent, worker_id) as s:
         await leases_svc.acquire(s, org_id=org, actor_id=user, task_id=task_id, worker_id=worker_id)
         t = await tasks_svc.get_task(s, org_id=org, task_id=task_id)
+        await handoff_if_owed(
+            s,
+            org_id=org,
+            actor_id=user,
+            task_id=task_id,
+            into_state_id=states["verify"],
+            worker_id=worker_id,
+        )
         await tasks_svc.set_state(
             s,
             org_id=org,

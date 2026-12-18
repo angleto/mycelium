@@ -23,7 +23,7 @@ from test_task_close_check import (  # type: ignore[import-not-found]
     _words_decide_nothing,
     as_owner,
 )
-from tests_helpers import a_run_nothing_started, contract_passed
+from tests_helpers import a_run_nothing_started, contract_passed, handoff_if_owed
 
 from mycelium_core.db import with_actor
 from mycelium_core.errors import ConflictError, DomainError, ForbiddenError
@@ -71,6 +71,13 @@ async def test_work_an_agent_run_did_makes_its_assistant_an_author(_embedder: No
             run_id = str(uuid.uuid4())
             async with with_actor(s, actor_kind="agent_run", actor_subject_id=run_id):
                 assert (await caller_svc.current(s)).is_model
+                await handoff_if_owed(
+                    s,
+                    org_id=o.org,
+                    actor_id=o.user,
+                    task_id=task_id,
+                    into_state_id=o.states["checking"],
+                )
                 await tasks_svc.set_state(
                     s,
                     org_id=o.org,

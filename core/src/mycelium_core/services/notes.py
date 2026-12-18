@@ -1769,7 +1769,14 @@ async def get_or_create_work_note(
     if note_ids:
         existing = (
             await session.execute(
-                select(Note).where(Note.id.in_(note_ids), effective_note_clause())
+                # The oldest when the task has several: ``create_note_for_task``
+                # links each of its notes the same way, and asking for the
+                # only one failed on the second (found writing a handoff on
+                # such a task).
+                select(Note)
+                .where(Note.id.in_(note_ids), effective_note_clause())
+                .order_by(Note.created_at, Note.id)
+                .limit(1)
             )
         ).scalar_one_or_none()
         if existing is not None:

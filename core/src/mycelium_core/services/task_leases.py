@@ -78,6 +78,7 @@ from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import contracts as contracts_svc
 from mycelium_core.services import escalations as escalations_svc
 from mycelium_core.services import person_decisions as decisions_svc
+from mycelium_core.services import work_handoff as handoff_svc
 from mycelium_core.services.rbac import require_role
 
 # How many times ``pull`` re-picks after losing a candidate. It is small
@@ -1123,6 +1124,7 @@ async def release(
     reason: LeaseRelease,
     worker_id: uuid.UUID | None = None,
     require_holder: bool = True,
+    handoff_owed: bool = True,
 ) -> TaskLease | None:
     """Hand a task back. Returns None when nothing was held.
 
@@ -1131,6 +1133,15 @@ async def release(
     and must not refuse the release afterwards: refusing there would
     leave a task in a new state with a lease naming the old one, which is
     worse than either outcome it was trying to protect.
+
+    A model giving back what it holds has written its handoff in this round
+    (``work_handoff.assert_written``, docs/adr/0125). The internal path is not
+    asked: the move has its own rule (``tasks.set_state``), and a possession
+    somebody else ends, by preemption or by its deadline, is not the holder
+    leaving. ``handoff_owed=False`` is an escalation's
+    (``escalations.escalate``): what it carries is the request it writes for
+    the person, and returning a task to a person is never refused for a
+    missing text.
     """
     lease = await live_lease(session, task_id=task_id)
     if lease is None:
@@ -1141,6 +1152,10 @@ async def release(
         )
         if not holder.holds(lease) and not holder.took_without_a_worker(lease):
             raise ForbiddenError(MessageCode.LEASE_NOT_HELD)
+        if handoff_owed:
+            await handoff_svc.assert_written(
+                session, org_id=org_id, task_id=task_id, worker_id=holder.worker_id
+            )
     await session.flush()
     if lease.id not in await _end_leases(session, lease_ids=[lease.id], reason=reason):
         # Ended between the read and the write -- by the sweep, after its

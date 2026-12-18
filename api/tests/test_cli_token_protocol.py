@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import datetime as dt
 import uuid
 from typing import Any
 
@@ -26,6 +27,7 @@ import httpx
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import create_engine, text
+from tests_helpers import rest_handoff
 
 from mycelium_api.main import app
 from mycelium_cli.cmds import tasks as tasks_cmd
@@ -187,9 +189,16 @@ async def test_a_cli_worker_moves_its_work_and_another_closes_it(
         # The Default workflow has no checking station: what the author left
         # in in_progress is nobody's to close but the person's.
         assert "missing: check_station" in await _move(tid, "done", checker)
-        assert await _held(c, cli, tid) == 0
+        # The checker has written no handoff, so the hold the refused move
+        # took is not given back (docs/adr/0125): it ends by itself, within
+        # the shortest lease there is.
+        (hold,) = (await c.get(f"/tasks/{tid}/leases", headers=cli)).json()
+        left = dt.datetime.fromisoformat(hold["expires_at"]) - dt.datetime.now(dt.UTC)
+        assert left <= dt.timedelta(seconds=tasks_cmd._MOVE_HOLD_SECONDS)
 
         await _add_verify_station(c, owner)
+        assert "task.handoff_missing" in await _move(tid, "verify", checker)
+        await rest_handoff(c, cli, tid, checker)
         assert await _move(tid, "verify", checker) == "ok"
         assert "task.lease.self_verification" in await _move(tid, "done", checker)
         # The refused close gave back the hold it took to try.

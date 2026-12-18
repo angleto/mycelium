@@ -42,6 +42,10 @@ and it holds it as a *worker*, one per shell. Open one before moving tasks:
 ```sh
 eval "$(mycelium worker open --label term-1)"   # exports MYCELIUM_WORKER
 mycelium task to a1b2 in_progress               # takes the task, then moves it
+mycelium task handoff-write a1b2 --done "parser written" \
+  --remaining "the REST surface" --outside "CI run 812::running::gh run view 812"
+mycelium task to a1b2 verify                    # refused without the handoff above
+mycelium task handoff a1b2                      # what the last worker left, outside the hub first
 mycelium worker list                            # your open sessions
 eval "$(mycelium worker close)"                 # gives back what it holds, unsets it
 ```

@@ -52,6 +52,7 @@ from mycelium_core.services import identities as identities_svc
 from mycelium_core.services import readiness as _readiness
 from mycelium_core.services import task_search as _task_search
 from mycelium_core.services import verifications as _verifications
+from mycelium_core.services import work_handoff as _handoffs
 from mycelium_core.services import workflow as wf
 from mycelium_core.services.economics import EconomicGrant
 from mycelium_core.services.rbac import require_role
@@ -1606,6 +1607,9 @@ async def set_state(
     acceptance commands and, sending it back, the cause, which an agent
     must give. ``report`` on any other move is refused. ``cost`` is what
     the caller's own possession, which the move ends, cost it.
+
+    A model entering a checking station has written a handoff in this round
+    (``work_handoff.assert_written``, docs/adr/0125).
     """
     await require_role(session, org_id, actor_id, Role.member)
     from mycelium_core.services import task_leases as _leases
@@ -1718,6 +1722,11 @@ async def set_state(
         if outcome is not None and checked is not None
         else None
     )
+    # A model passes work on for checking with its handoff written
+    # (docs/adr/0125). Asked last: a refusal of who moves, or of where to,
+    # comes before one of what it wrote.
+    if into_station and old_state_id != state_id:
+        await _handoffs.assert_written(session, org_id=org_id, task_id=task_id, worker_id=worker_id)
     # End the possession before the move is written, so the move can record
     # whether it was the holder passing the work on. Before the completion
     # fan-out below too, so a handoff notification never describes a task

@@ -134,6 +134,10 @@ bind_route(router, "POST", "/contract", "tasks.contract_set", name="task_contrac
 bind_route(
     router, "GET", "/contract-history", "tasks.contract_history", name="task_contract_history"
 )
+# ``task_handoff_get``, ``task_handoff_write``: the work's handoff, not the
+# coordination handoffs of ``/{task_id}/handoffs``.
+bind_route(router, "GET", "/handoff", "tasks.handoff_get", name="task_handoff_get")
+bind_route(router, "POST", "/handoff", "tasks.handoff_write", name="task_handoff_write")
 # A task returned to a person as a decision (docs/adr/0104): its state, an
 # agent's escalation, a person's resolution and budget, and a workflow's
 # threshold of send-backs. MCP tools of the same names.
