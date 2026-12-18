@@ -1700,3 +1700,183 @@ proof
     by auto from hk, hst, hih, hm, hi, hrv
   end
 qed
+
+-- ----- A check that examined nothing (task 24fd10b4) -----
+--
+-- Claim: a check that examined nothing never closes the work. The move that
+-- ends a check carries the checker's report (services/verifications.py,
+-- CheckReport): the acceptance commands it ran, each with its exit code and,
+-- where the checker counted it, how many elements it examined
+-- (checked_count). A close carrying one command that examined nothing is
+-- refused, wherever that command sits in the report; a close whose every
+-- command examined something, or counts nothing, is not refused by this.
+--
+-- One check at a time: the task's state and the report the move carries.
+--   CMD r e c   a command: the runner it invokes (r, a name the code reads
+--               from the command), its exit code (e), its count (c)
+--   UNCOUNTED   no checked_count: a command that counts nothing, and every
+--               command recorded before the field existed
+--   nr r e      the runner r says by the exit code e that it ran nothing
+--               (verifications._NOTHING_RAN: pytest and unittest exit 5),
+--               universally quantified, so the claim holds for any table
+--   CHK s rp    the task in state s, ended by a move carrying report rp
+--
+-- The move that ends the check (CEND) is the guard of the code
+-- (verifications.check_report) read as a fold over the commands: GREEN
+-- reads them one at a time, as the loop does, and the claim is about any
+-- command of the report (IN), which is what GREEN_ALL ties together.
+
+datatype cnt = UNCOUNTED | COUNTED num
+
+datatype cmd = CMD num num cnt
+
+datatype rep = RNIL | RCONS cmd rep
+
+datatype chk = CHK num rep
+
+-- A command examined nothing: its count is zero, or its runner says by its
+-- exit code that it ran nothing (verifications.counted_nothing).
+define NOTHING : (num -> num -> bool) -> cmd -> bool
+  NOTHING nr (CMD r e c) = (c = COUNTED 0 \/ nr r e)
+end
+
+-- The guard: no command of the report examined nothing, read one command
+-- at a time.
+define GREEN : (num -> num -> bool) -> rep -> bool
+  GREEN nr RNIL = T
+  GREEN nr (RCONS x xs) = (~NOTHING nr x /\ GREEN nr xs)
+end
+
+define IN : cmd -> rep -> bool
+  IN x RNIL = F
+  IN x (RCONS y ys) = (x = y \/ IN x ys)
+end
+
+define CS : chk -> num
+  CS (CHK s rp) = s
+end
+
+define CR : chk -> rep
+  CR (CHK s rp) = rp
+end
+
+-- The move that ends a check into state t: a state that closes work (cw t)
+-- is entered only on a report the guard admits.
+define CEND : (num -> num -> bool) -> (num -> bool) -> num -> chk -> chk -> bool
+  CEND nr cw t (CHK s rp) b = (CS b = t /\ (cw t ==> GREEN nr rp))
+end
+
+-- What the guard admits, no command of it examined nothing...
+theorem GREEN_ALL : !rp nr x. GREEN nr rp ==> IN x rp ==> ~NOTHING nr x
+proof
+  fix rp
+  induction rp using REP_INDUCT
+  case 1:
+    fix nr x
+    rewrite IN
+    assume hg hi
+    by lra from hi
+  case 2 y ys ih:
+    fix nr x
+    rewrite GREEN, IN
+    assume hg hi
+    have hy : ~NOTHING nr y by lra from hg
+    have hys : GREEN nr ys by lra from hg
+    cases hxy : x = y
+    case pos:
+      rewrite hxy
+      by exact hy
+    case neg:
+      have hin : IN x ys by lra from hi, hxy
+      have h : GREEN nr ys ==> IN x ys ==> ~NOTHING nr x by apply ih
+      by lra from h, hys, hin
+    end
+  end
+qed
+
+-- ...and a report none of whose commands examined nothing is admitted.
+theorem ALL_GREEN : !rp nr. (!x. IN x rp ==> ~NOTHING nr x) ==> GREEN nr rp
+proof
+  fix rp
+  induction rp using REP_INDUCT
+  case 1:
+    fix nr
+    rewrite GREEN
+    assume h
+    by auto
+  case 2 y ys ih:
+    fix nr
+    rewrite GREEN
+    assume h
+    have hy0 : IN y (RCONS y ys) ==> ~NOTHING nr y by exact h
+    have hiy : IN y (RCONS y ys) by simp [IN]
+    have hy : ~NOTHING nr y by lra from hy0, hiy
+    have hall : !x. IN x ys ==> ~NOTHING nr x
+    proof
+      fix x
+      assume hx
+      have hx0 : IN x (RCONS y ys) ==> ~NOTHING nr x by exact h
+      have hix0 : IN x (RCONS y ys) = (x = y \/ IN x ys) by simp [IN]
+      have hix : IN x (RCONS y ys) by lra from hix0, hx
+      by lra from hx0, hix
+    qed
+    have hys : GREEN nr ys by auto from ih nr, hall
+    by lra from hy, hys
+  end
+qed
+
+-- The claim: a command counted zero, anywhere in the report, and the move
+-- that ends the check does not enter a state that closes work.
+theorem ZERO_COUNT_NEVER_CLOSES : !nr cw t r e a b. IN (CMD r e (COUNTED 0)) (CR a) ==> CEND nr cw t a b ==> ~cw (CS b)
+proof
+  fix nr cw t r e a
+  induction a using CHK_INDUCT
+  case 1 s rp:
+    fix b
+    rewrite CR, CEND
+    assume hin hs
+    have hn : NOTHING nr (CMD r e (COUNTED 0)) by simp [NOTHING]
+    have hg : GREEN nr rp ==> IN (CMD r e (COUNTED 0)) rp ==> ~NOTHING nr (CMD r e (COUNTED 0)) by apply GREEN_ALL
+    have hng : ~GREEN nr rp by lra from hg, hin, hn
+    have ht : CS b = t by lra from hs
+    rewrite ht
+    by lra from hs, hng
+  end
+qed
+
+-- The same for a runner whose exit code says that it ran nothing, whatever
+-- count the checker declared or left out.
+theorem NOTHING_RAN_NEVER_CLOSES : !nr cw t r e c a b. IN (CMD r e c) (CR a) ==> nr r e ==> CEND nr cw t a b ==> ~cw (CS b)
+proof
+  fix nr cw t r e c a
+  induction a using CHK_INDUCT
+  case 1 s rp:
+    fix b
+    rewrite CR, CEND
+    assume hin hnr hs
+    have hn0 : NOTHING nr (CMD r e c) = (c = COUNTED 0 \/ nr r e) by simp [NOTHING]
+    have hn : NOTHING nr (CMD r e c) by lra from hn0, hnr
+    have hg : GREEN nr rp ==> IN (CMD r e c) rp ==> ~NOTHING nr (CMD r e c) by apply GREEN_ALL
+    have hng : ~GREEN nr rp by lra from hg, hin, hn
+    have ht : CS b = t by lra from hs
+    rewrite ht
+    by lra from hs, hng
+  end
+qed
+
+-- The guard refuses nothing else: a report whose every command examined
+-- something, or counts nothing (UNCOUNTED), does not stop the close.
+theorem COUNTED_MAY_CLOSE : !nr cw t s rp. (!x. IN x rp ==> ~NOTHING nr x) ==> CEND nr cw t (CHK s rp) (CHK t rp)
+proof
+  fix nr cw t s rp
+  assume h
+  have hg : GREEN nr rp by auto from ALL_GREEN rp nr, h
+  rewrite CEND, CS
+  split
+  case left:
+    by auto
+  case right:
+    assume _
+    by exact hg
+  end
+qed

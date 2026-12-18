@@ -58,10 +58,49 @@ _SHA = re.compile(r"[0-9a-f]{7,64}")
 
 
 class AcceptanceCommand(BaseModel):
-    """One acceptance command the checker ran, and how it exited."""
+    """One acceptance command the checker ran, how it exited, and how many
+    elements it examined."""
 
     command: str = Field(min_length=1, max_length=2000, description="The command as run.")
     exit_code: int = Field(ge=-255, le=255, description="Its exit code; 0 is success.")
+    checked_count: int | None = Field(
+        default=None,
+        ge=0,
+        description="How many elements the command examined: tests run, files scanned, rows "
+        "compared. Not how many it found: a search with no hit over 120 files checked 120. "
+        "Zero is a check that examined nothing, which is a failure, so a close carrying one is "
+        "refused (task.check_counted_nothing). Left out for a command that counts nothing, "
+        "and in the checks recorded before it existed.",
+    )
+
+
+#: The test runners whose exit code says that no test ran, by the name the
+#: command invokes them with. pytest exits 5 when it collected nothing
+#: ("no tests ran"), and so does ``python -m unittest`` since Python 3.12;
+#: both are a check that examined nothing, whatever count the checker
+#: declares or leaves out. Runners that exit 0 or 1 on an empty selection
+#: (cargo test, go test, vitest) cannot be told apart by their code, and
+#: for them only ``checked_count`` says it. A command is matched by a
+#: whitespace-separated word whose last path segment is the name, so
+#: ``.venv/bin/pytest`` and ``python -m pytest`` are pytest, while
+#: ``pytest-cov`` and ``grep pytest`` (which exits 0, 1 or 2) are not.
+#: Measured on the record on 2026-12-18 (task_check_log since 2026-12-01):
+#: of 911 commands in 225 checks, one exited 5, a pytest run, on a
+#: send-back; none on a close.
+_NOTHING_RAN: dict[str, int] = {"pytest": 5, "py.test": 5, "unittest": 5}
+
+
+def counted_nothing(cmd: AcceptanceCommand) -> bool:
+    """Whether a command examined nothing: it says so with a count of
+    zero, or it is a runner whose exit code means that no test ran.
+
+    The one statement of it, which the close refuses (:func:`check_report`)
+    and the theory's ``NOTHING`` models (theory/Close.sym)."""
+    if cmd.checked_count == 0:
+        return True
+    return any(
+        _NOTHING_RAN.get(word.rsplit("/", 1)[-1]) == cmd.exit_code for word in cmd.command.split()
+    )
 
 
 class CheckReport(BaseModel):
@@ -187,7 +226,9 @@ def check_report(
     """The report a move that ends a check is recorded with, or the move
     refused. A cause is the reason the work was sent back, so a close
     naming one is refused, and an agent sending work back names one: the
-    failures it classifies are what the measure and the escalation read."""
+    failures it classifies are what the measure and the escalation read.
+    A close carrying a command that examined nothing (:func:`counted_nothing`)
+    is refused."""
     got = report if report is not None else CheckReport()
     if got.cause is FailureCause.realigned:
         raise _refuse("cause_is_the_servers")
@@ -195,6 +236,18 @@ def check_report(
         raise _refuse("cause_on_close")
     if got.cause is None and outcome is VerificationOutcome.todo and caller.is_model:
         raise _refuse("cause_missing")
+    # A check that examined nothing is a failure, not a pass: a close does
+    # not rest on one, whoever closes (theory/Close.sym,
+    # ZERO_COUNT_NEVER_CLOSES). A send-back may report one, as the failure
+    # it is.
+    if outcome in CLOSING_OUTCOMES:
+        for position, cmd in enumerate(got.commands, start=1):
+            if counted_nothing(cmd):
+                raise DomainError(
+                    MessageCode.TASK_CHECK_COUNTED_NOTHING,
+                    position=position,
+                    command=cmd.command,
+                )
     return got
 
 

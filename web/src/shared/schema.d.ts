@@ -1039,7 +1039,7 @@ export interface paths {
          * Task Checks
          * @description The checks of one task, oldest first: who checked it, with which model,
          *     whose work it was, the outcome, the commit and the acceptance commands
-         *     with their exit codes, why a failed one failed, what it cost, and
+         *     with their exit codes and what each examined, why a failed one failed, what it cost, and
          *     whether the work it closed was reopened afterwards.
          */
         get: operations["task_checks_tasks_checks_get"];
@@ -10464,7 +10464,8 @@ export interface components {
     schemas: {
         /**
          * AcceptanceCommand
-         * @description One acceptance command the checker ran, and how it exited.
+         * @description One acceptance command the checker ran, how it exited, and how many
+         *     elements it examined.
          */
         AcceptanceCommand: {
             /**
@@ -10477,6 +10478,11 @@ export interface components {
              * @description Its exit code; 0 is success.
              */
             exit_code: number;
+            /**
+             * Checked Count
+             * @description How many elements the command examined: tests run, files scanned, rows compared. Not how many it found: a search with no hit over 120 files checked 120. Zero is a check that examined nothing, which is a failure, so a close carrying one is refused (task.check_counted_nothing). Left out for a command that counts nothing, and in the checks recorded before it existed.
+             */
+            checked_count?: number | null;
         };
         /**
          * ActIn
@@ -11565,10 +11571,11 @@ export interface components {
             authors_known: boolean;
             /** Sha */
             sha: string | null;
-            /** Commands */
-            commands: {
-                [key: string]: unknown;
-            }[];
+            /**
+             * Commands
+             * @description The acceptance commands, in the order they ran, with their exit codes and, where the checker counted it, how many elements each examined (checked_count; null when it counts nothing and in checks recorded before it existed).
+             */
+            commands: components["schemas"]["AcceptanceCommand"][];
             /**
              * Cause
              * @description spec, implementation, gate or tool, as the checker classified it; realigned: a change of the task's workflow took it out of the station.

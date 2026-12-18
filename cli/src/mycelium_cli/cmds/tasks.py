@@ -393,7 +393,8 @@ _SHA_OPTION = typer.Option(None, "--sha", help="The commit checked.")
 _RAN_OPTION = typer.Option(
     None,
     "--ran",
-    help="An acceptance command run, as EXIT:COMMAND (0:make test). Repeat it, in order.",
+    help="An acceptance command run, as EXIT:COMMAND (0:make test), or EXIT/COUNT:COMMAND "
+    "with how many elements it examined (0/412:pytest core/tests). Repeat it, in order.",
 )
 _CAUSE_OPTION = typer.Option(
     None,
@@ -461,17 +462,27 @@ def _check_report(
     request: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """The report of a check from the options, or None when none was given.
-    The shape is the server's to check; only EXIT:COMMAND is parsed here."""
+    The shape is the server's to check; only EXIT[/COUNT]:COMMAND is parsed
+    here, the count being how many elements the command examined."""
     commands: list[dict[str, Any]] = []
     for item in ran or []:
-        code, sep, command = item.partition(":")
+        head, sep, command = item.partition(":")
+        code, slash, count = head.partition("/")
         try:
-            exit_code = int(code)
+            exit_code: int | None = int(code)
+            checked_count: int | None = int(count) if slash else None
         except ValueError:
             exit_code = None
-        if not sep or exit_code is None or not command.strip():
-            raise CLIError(f"--ran takes EXIT:COMMAND, as 0:make test; got {item!r}.")
-        commands.append({"command": command.strip(), "exit_code": exit_code})
+            checked_count = None
+        if not sep or exit_code is None or (slash and checked_count is None) or not command.strip():
+            raise CLIError(
+                f"--ran takes EXIT:COMMAND or EXIT/COUNT:COMMAND, as 0:make test or "
+                f"0/412:pytest; got {item!r}."
+            )
+        entry: dict[str, Any] = {"command": command.strip(), "exit_code": exit_code}
+        if checked_count is not None:
+            entry["checked_count"] = checked_count
+        commands.append(entry)
     report: dict[str, Any] = {
         k: v for k, v in (("sha", sha), ("cause", cause), ("request", request)) if v is not None
     }
@@ -610,7 +621,8 @@ def verifier(
 @app.command()
 def checks(task_id: str = typer.Argument(..., autocompletion=complete_task_id)) -> None:
     """The checks of a task, oldest first: who checked it and with which
-    model, the outcome, the commit, the commands with their exit codes, why
+    model, the outcome, the commit, the commands with their exit codes and
+    how many elements each examined, why
     a failed one failed, and whether the work it closed was reopened."""
     with client() as c:
         full = _resolve_task(c, task_id)
@@ -632,7 +644,9 @@ def checks(task_id: str = typer.Argument(..., autocompletion=complete_task_id)) 
             line += f"  reopened {r['reopened_at'][:16]}"
         out().print(line)
         for cmd in r.get("commands") or []:
-            out().print(f"    [{cmd['exit_code']}] {cmd['command']}")
+            count = cmd.get("checked_count")
+            seen = "" if count is None else f", {count} checked"
+            out().print(f"    [{cmd['exit_code']}{seen}] {cmd['command']}")
 
 
 @app.command()
