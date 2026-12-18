@@ -1,6 +1,6 @@
 # ADR-0124: A failed login slows the unrecognised client, never locks the account
 
-Status: Proposed (2026-12-18; task 199d282a, project mycelium, branch
+Status: Accepted (2026-12-18, by Angelo in session; proposed the same day; task 199d282a, project mycelium, branch
 login-delay, on top of task 00e6eb46's per-origin throttle). Replaces the
 account lockout ported with the W1b auth hardening, which no record decided;
 relates to [ADR-0024](0024-workspace-user-facing-tenant-name.md), under which
