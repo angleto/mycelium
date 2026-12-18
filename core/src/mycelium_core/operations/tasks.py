@@ -12,6 +12,10 @@ from its assignee (migration 0060, docs/adr/0102).
 
 The work digest is what happened on a client's or project's tasks in a
 window (``services/work_digest``), the material of a progress report.
+
+The contract is what "done" means for a task, as numbered assertions, and
+the commitment each attempt at it makes (``services/contracts``, migration
+0104, docs/adr/0124): read, revised, and read back revision by revision.
 """
 
 from __future__ import annotations
@@ -22,7 +26,9 @@ from typing import Self
 
 from pydantic import AwareDatetime, BaseModel, Field, model_validator
 
+from mycelium_core.models.contract import AssertionKind, ContractSection
 from mycelium_core.operations import Kind, OpCtx, operation
+from mycelium_core.services import contracts as contracts_svc
 from mycelium_core.services import task_pins as pins_svc
 from mycelium_core.services import tasks as tasks_svc
 from mycelium_core.services import work_digest as digest_svc
@@ -251,3 +257,188 @@ async def work_digest(ctx: OpCtx, p: WorkDigestIn) -> WorkDigestOut:
         readable=readable,
     )
     return WorkDigestOut.model_validate(d, from_attributes=True)
+
+
+class ContractTaskIn(BaseModel):
+    task_id: uuid.UUID = Field(description="The task whose contract is read.")
+
+
+class ContractAssertionOut(BaseModel):
+    number: int
+    kind: AssertionKind = Field(
+        description="command: passes when its command exits 0, read by the server. judgment: "
+        "the checker decides pass, fail or inconclusive."
+    )
+    statement: str
+    command: str | None = None
+
+
+class ContractRevisionOut(BaseModel):
+    revision: int
+    assertions: list[ContractAssertionOut]
+    sections: dict[ContractSection, str]
+    author_class: str = Field(
+        description="person, model, or system: the contract of a prose task, read from its "
+        "description when the work was taken."
+    )
+    author_identity_id: uuid.UUID | None
+    worker_id: uuid.UUID | None
+    reason: str | None
+    work_round: int
+    check_round: int
+    created_at: dt.datetime
+
+
+class CommitmentOut(BaseModel):
+    check_round: int = Field(description="The attempt: the task's check_round.")
+    work_round: int
+    state: str = Field(
+        description="conditional, detached (taken: the contract is frozen), pending (a person "
+        "is asked), satisfied, violated, expired or terminated. The last four have no exit."
+    )
+    contract_revision: int | None = Field(description="The revision frozen at the detach.")
+    base_sha: str | None
+    repository: str | None
+    detached_at: dt.datetime | None
+    detached_by_worker_id: uuid.UUID | None
+    ended_at: dt.datetime | None
+    verification_id: uuid.UUID | None = Field(description="The check that ended it.")
+
+
+class CompletenessOut(BaseModel):
+    score: int
+    of: int
+    missing: list[str] = Field(
+        description="The sections it does not say (goal, scope, io, data, edge_cases, "
+        "constraints, non_changes) and acceptance, when no assertion was written. Informs; "
+        "refuses nothing."
+    )
+
+
+class ContractOut(BaseModel):
+    task_id: uuid.UUID
+    contract: ContractRevisionOut | None = Field(
+        description="The revision in force; null when none was written."
+    )
+    implicit: bool = Field(
+        description="No revision was written and the task is a person's prose: its contract is "
+        "one judgment, the acceptance its description states, written when it is taken."
+    )
+    ready: bool = Field(description="Whether an agent may take it: it has a contract.")
+    commitment: CommitmentOut | None = Field(description="The current attempt's commitment.")
+    completeness: CompletenessOut
+
+
+def _revision_out(r: object) -> ContractRevisionOut:
+    return ContractRevisionOut.model_validate(r, from_attributes=True)
+
+
+def _commitment_out(c: object) -> CommitmentOut:
+    return CommitmentOut.model_validate(c, from_attributes=True)
+
+
+async def _contract_out(ctx: OpCtx, task_id: uuid.UUID) -> ContractOut:
+    view = await contracts_svc.read(
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.actor_id, task_id=task_id
+    )
+    return ContractOut(
+        task_id=task_id,
+        contract=_revision_out(view.revision) if view.revision is not None else None,
+        implicit=view.implicit,
+        ready=view.revision is not None or view.implicit,
+        commitment=_commitment_out(view.commitment) if view.commitment is not None else None,
+        completeness=CompletenessOut(
+            score=view.completeness.score,
+            of=view.completeness.of,
+            missing=view.completeness.missing,
+        ),
+    )
+
+
+@operation(
+    "tasks.contract_get",
+    domain=TASKS,
+    kind=Kind.READ,
+    access="tasks:read",
+    params=ContractTaskIn,
+    result=ContractOut,
+)
+async def contract_get(ctx: OpCtx, p: ContractTaskIn) -> ContractOut:
+    """The task's contract: its numbered assertions, each a command that
+    passes by exiting 0 or a judgment; the current attempt's commitment (the
+    contract frozen when the work was taken, with its base commit); and how
+    complete it is. A checker reports the check of every assertion, by
+    number, in the report of the move that ends its check."""
+    return await _contract_out(ctx, p.task_id)
+
+
+class ContractSetIn(BaseModel):
+    task_id: uuid.UUID = Field(description="The task whose contract is revised.")
+    assertions: list[contracts_svc.ContractAssertion] = Field(
+        min_length=1,
+        max_length=100,
+        description="Numbered assertions: kind command binds the command it passes by "
+        "(exit 0), kind judgment the checker decides.",
+    )
+    sections: dict[ContractSection, str] = Field(
+        default_factory=dict,
+        description="Optional: goal, scope, io, data, edge_cases, constraints, non_changes.",
+    )
+    reason: str | None = Field(
+        default=None, max_length=4000, description="Why it changes, kept with the revision."
+    )
+
+
+@operation(
+    "tasks.contract_set",
+    domain=TASKS,
+    kind=Kind.WRITE,
+    access="tasks:write",
+    params=ContractSetIn,
+    result=ContractOut,
+)
+async def contract_set(ctx: OpCtx, p: ContractSetIn) -> ContractOut:
+    """Write a revision of the task's contract: numbered assertions, each a
+    command (passes by exiting 0) or a judgment, and optionally the
+    sections (goal, scope, io, data, edge_cases, constraints, non_changes).
+    Every revision is kept, with who wrote it. Once the work is taken the
+    contract is frozen: a person revises it, and an agent only under a
+    worker that is no author of the round and does not hold it in a
+    checking station (task.contract_frozen); a worker that revises it then
+    does not close that attempt."""
+    await contracts_svc.revise(
+        ctx.session,
+        org_id=ctx.org_id,
+        actor_id=ctx.actor_id,
+        task_id=p.task_id,
+        contract=contracts_svc.ContractIn(assertions=p.assertions, sections=p.sections),
+        reason=p.reason,
+    )
+    return await _contract_out(ctx, p.task_id)
+
+
+class ContractHistoryOut(BaseModel):
+    task_id: uuid.UUID
+    revisions: list[ContractRevisionOut]
+    commitments: list[CommitmentOut]
+
+
+@operation(
+    "tasks.contract_history",
+    domain=TASKS,
+    kind=Kind.READ,
+    access="tasks:read",
+    params=ContractTaskIn,
+    result=ContractHistoryOut,
+)
+async def contract_history(ctx: OpCtx, p: ContractTaskIn) -> ContractHistoryOut:
+    """Every revision of the task's contract, with who wrote it and when,
+    and the commitment of every attempt at it, oldest first."""
+    revisions, commitments = await contracts_svc.history(
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.actor_id, task_id=p.task_id
+    )
+    return ContractHistoryOut(
+        task_id=p.task_id,
+        revisions=[_revision_out(r) for r in revisions],
+        commitments=[_commitment_out(c) for c in commitments],
+    )

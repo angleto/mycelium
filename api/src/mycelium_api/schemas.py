@@ -1650,6 +1650,10 @@ class LeaseAcquireIn(BaseModel):
     ttl_seconds: int | None = None
     # Owner only: take a task back from whoever is holding it.
     preempt: bool = False
+    # The commit and repository the work starts from, frozen by the take
+    # that detaches the attempt's commitment (``contracts.detach``).
+    base_sha: str | None = Field(default=None, pattern=r"^[0-9a-fA-F]{7,64}$")
+    repository: str | None = Field(default=None, min_length=1, max_length=500)
 
 
 class LeaseRenewIn(BaseModel):
@@ -1675,6 +1679,10 @@ class LeasePullIn(BaseModel):
     # worker authored in the task's current round (``round_author``). ON by
     # default. It keys on the worker id, so distinct workers are enough.
     exclude_own_handoffs: bool = True
+    # The commit and repository the work starts from, frozen by the take
+    # that detaches the attempt's commitment (``contracts.detach``).
+    base_sha: str | None = Field(default=None, pattern=r"^[0-9a-fA-F]{7,64}$")
+    repository: str | None = Field(default=None, min_length=1, max_length=500)
 
 
 class LeaseOut(BaseModel):

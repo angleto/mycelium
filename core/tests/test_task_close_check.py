@@ -23,7 +23,7 @@ import pytest
 from _fake_embedder import FakeEmbedder
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
-from tests_helpers import a_run_nothing_started, host_worker, hosted_kind
+from tests_helpers import a_run_nothing_started, contract_passed, host_worker, hosted_kind
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.embedder import set_embedder_override
@@ -35,6 +35,7 @@ from mycelium_core.models.task_move import TaskMove
 from mycelium_core.models.verification import FailureCause
 from mycelium_core.models.workflow import CloseEvidence, WorkflowState
 from mycelium_core.services import agent_workers as workers_svc
+from mycelium_core.services import authorship
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import task_leases as leases_svc
 from mycelium_core.services import tasks as tasks_svc
@@ -203,7 +204,8 @@ class _Org:
                 expected_version=version,
                 state_id=self.states[state],
                 worker_id=worker,
-                report=report,
+                # A close checks the contract's assertions (docs/adr/0124).
+                report=await contract_passed(s, task_id, self.states[state], report),
             )
 
     async def release(self, who: dict[str, str], task_id: uuid.UUID, worker: uuid.UUID) -> None:
@@ -425,6 +427,7 @@ async def test_a_worker_named_only_by_the_call_hands_off_and_closes(_embedder: N
                 task_id=task_id,
                 expected_version=version,
                 state_id=o.states[state],
+                report=await contract_passed(s, task_id, o.states[state], None),
             )
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
         handoffs = (
@@ -1525,6 +1528,7 @@ async def _close(
             worker_id=worker,
             duplicate_of=duplicate_of,
             decision_id=decision_id,
+            report=await contract_passed(s, task_id, o.states[state], None),
         )
 
 
@@ -1843,7 +1847,11 @@ async def test_work_without_a_worker_binds_its_principal(_embedder: None) -> Non
     await o.take(REST_AGENT, task_id, same_person)
     with pytest.raises(ConflictError) as exc:
         await o.move(REST_AGENT, task_id, "closed", same_person)
-    assert exc.value.code == MessageCode.LEASE_SELF_VERIFICATION
+    # No principal but the author's can check yet, so the round is the
+    # person's (theory/Close.sym ``NO_OTHER_GOES_TO_PERSON``, docs/adr/0124);
+    # once the assistant exists it is not, and the self-verification refusal
+    # below is the one left.
+    assert exc.value.code == MessageCode.TASK_CLOSE_NEEDS_PERSON
     await o.release(REST_AGENT, task_id, same_person)
     bot, _ = await _assistant_session(o, "bot")
     other = await o.worker("assistant", bot)
@@ -1951,6 +1959,7 @@ async def _run_moves(o: _Org, task_id: uuid.UUID, state: str, principal: uuid.UU
                     task_id=task_id,
                     expected_version=version,
                     state_id=o.states[state],
+                    report=await contract_passed(s, task_id, o.states[state], None),
                 )
 
 
@@ -2312,6 +2321,7 @@ async def test_two_concurrent_duplicates_of_each_other_close_one(_embedder: None
                 state_id=o.states["duplicate"],
                 worker_id=checker_a,
                 duplicate_of=b,
+                report=await contract_passed(s, a, o.states["duplicate"], None),
             )
             first_moved.set()
             # Long enough for the second to reach the rows and wait on them.
@@ -2330,6 +2340,7 @@ async def test_two_concurrent_duplicates_of_each_other_close_one(_embedder: None
                     state_id=o.states["duplicate"],
                     worker_id=checker_b,
                     duplicate_of=a,
+                    report=await contract_passed(s, b, o.states["duplicate"], None),
                 )
         except DomainError as exc:
             return str(exc.params.get("reason"))
@@ -2595,11 +2606,11 @@ async def test_work_nobody_can_be_named_for_makes_no_worker_its_author(_embedder
                 select(AgentWorker.id)
                 .select_from(Task)
                 .join(AgentWorker, AgentWorker.org_id == Task.org_id)
-                .where(Task.id == task_id, leases_svc.round_author(AgentWorker.id))
+                .where(Task.id == task_id, authorship.round_author(AgentWorker.id))
             )
         ).all()
         needs_person = (
-            await s.execute(select(leases_svc.round_needs_person()).where(Task.id == task_id))
+            await s.execute(select(authorship.round_needs_person()).where(Task.id == task_id))
         ).scalar_one()
     assert authors == [] and needs_person
     await o.take(AGENT, task_id, checker)

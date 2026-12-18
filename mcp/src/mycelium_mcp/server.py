@@ -4147,6 +4147,8 @@ async def task_pull(
     transition_to: str | None = None,
     tag_id: str | None = None,
     exclude_own_handoffs: bool = True,
+    base_sha: str | None = None,
+    repository: str | None = None,
 ) -> dict[str, Any]:
     """Take the next unheld task in a workflow state, atomically.
 
@@ -4174,6 +4176,12 @@ async def task_pull(
     whose predecessor has not started (``list_connections`` shows which
     dependency is still holding).
 
+    Outside a checking station an agent is handed only a task with a
+    contract (``task_contract_get``), and the take detaches the attempt's
+    commitment: the contract in force is frozen, with ``base_sha`` and
+    ``repository``, the commit and repository the work starts from. A later
+    attempt of the same round keeps the base the first froze.
+
     Raises ``task.lease.queue_empty`` when nothing matches. Moving the
     task to a different state later RELEASES this lease: work after that
     point needs a new one."""
@@ -4189,6 +4197,8 @@ async def task_pull(
             transition_to=(uuid.UUID(transition_to) if transition_to else None),
             tag_id=(uuid.UUID(tag_id) if tag_id else None),
             exclude_own_handoffs=exclude_own_handoffs,
+            base_sha=base_sha,
+            repository=repository,
         )
         tagmap = await tasks.tags_by_task(s, task_ids=[task.id])
         state = (await workflow_svc.states_by_ids(s, [task.state_id])).get(task.state_id)
@@ -4206,6 +4216,8 @@ async def task_lease_acquire(
     worker_id: str,
     ttl_seconds: int | None = None,
     preempt: bool = False,
+    base_sha: str | None = None,
+    repository: str | None = None,
 ) -> dict[str, Any]:
     """Take possession of one named task.
 
@@ -4219,7 +4231,12 @@ async def task_lease_acquire(
     Taking a task is not starting it, so a task a dependency holds back can
     be taken: ``held_back_by`` then names the predecessors holding it, and
     moving it into work is refused with ``task.held_back`` until they let it
-    (see ``get_task``)."""
+    (see ``get_task``).
+
+    Outside a checking station an agent takes only a task with a contract,
+    else ``task.contract_missing``; the take freezes the contract with
+    ``base_sha`` and ``repository``, the commit and repository the work
+    starts from (``task_contract_get``)."""
     async with _tenant(token, org_id) as (s, org, user):
         lease = await task_leases_svc.acquire(
             s,
@@ -4229,6 +4246,8 @@ async def task_lease_acquire(
             worker_id=uuid.UUID(worker_id),
             ttl_seconds=ttl_seconds,
             preempt=preempt,
+            base_sha=base_sha,
+            repository=repository,
         )
         held = await readiness_svc.holding_back_by_task(s, task_ids=[lease.task_id])
         return _lease(

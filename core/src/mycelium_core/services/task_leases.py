@@ -49,20 +49,16 @@ from typing import Any
 from sqlalchemy import (
     ColumnElement,
     Select,
-    SQLColumnExpression,
     and_,
-    column,
     exists,
     func,
     or_,
     select,
-    table,
     text,
     true,
     update,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased
 
 from mycelium_core.config import get_settings
 from mycelium_core.errors import ConflictError, DomainError, ForbiddenError, NotFoundError
@@ -77,8 +73,9 @@ from mycelium_core.models.task_move import TaskMove
 from mycelium_core.models.user import User
 from mycelium_core.models.workflow import CloseEvidence, WorkflowState
 from mycelium_core.services import agent_workers as workers_svc
-from mycelium_core.services import audit, readiness
+from mycelium_core.services import audit, authorship, readiness
 from mycelium_core.services import caller as caller_svc
+from mycelium_core.services import contracts as contracts_svc
 from mycelium_core.services import escalations as escalations_svc
 from mycelium_core.services import person_decisions as decisions_svc
 from mycelium_core.services.rbac import require_role
@@ -163,7 +160,7 @@ class Holder:
         it, that the work needs a worker (``task.lease.needs_worker``),
         rather than that it holds nothing or that the person holds it
         (fifth verification of task b871a510). The principal, not the token,
-        as ``round_author`` reads it: the token that took it may have been
+        as ``authorship.round_author`` reads it: the token that took it may have been
         rotated since."""
         return (
             self.caller.is_model
@@ -513,9 +510,26 @@ async def _insert_lease(
     state_id: uuid.UUID,
     holder: Holder,
     admission: _Admission,
+    base_sha: str | None = None,
+    repository: str | None = None,
 ) -> TaskLease:
+    """Insert a possession the admission granted. A take outside a checking
+    station is the take of the work: a model takes only a task with a
+    contract (``contracts.assert_ready``), and the take detaches the
+    attempt's commitment, freezing the contract and the base the work starts
+    from (``contracts.detach``). A take inside a station is a check, and
+    freezes nothing."""
     if admission.task_id != task_id:
         raise ValueError("an admission is for the task it was asked on")
+    checking = bool(
+        (
+            await session.execute(
+                select(WorkflowState.checks_work).where(WorkflowState.id == state_id)
+            )
+        ).scalar_one_or_none()
+    )
+    if not checking and holder.caller.is_model:
+        await contracts_svc.assert_ready(session, task_id=task_id)
     lease = TaskLease(
         org_id=org_id,
         task_id=task_id,
@@ -537,6 +551,19 @@ async def _insert_lease(
     )
     session.add(lease)
     await session.flush()
+    if not lease.in_station:
+        task = await session.get(Task, task_id)
+        if task is not None:
+            await contracts_svc.detach(
+                session,
+                task=task,
+                caller=holder.caller,
+                worker_id=holder.worker_id,
+                identity_id=holder.identity_id,
+                base_sha=base_sha,
+                repository=repository,
+                lease_id=lease.id,
+            )
     return lease
 
 
@@ -564,7 +591,7 @@ async def _admit(
     - A model takes under a worker. A lease with no worker is held by the
       credential, and the work done under it belongs to no session; the
       round's authors then had to be every session of that principal
-      (``round_author``). A person's own session still takes without one.
+      (``authorship.round_author``). A person's own session still takes without one.
     - At a take, what the task has spent is counted, and a spent budget
       escalates. A task waiting for a person is neither taken nor extended
       by a model (theory/Escalate.sym, MRENEW).
@@ -619,6 +646,8 @@ async def _take(
     holder: Holder,
     now: dt.datetime,
     ttl_seconds: int | None,
+    base_sha: str | None = None,
+    repository: str | None = None,
 ) -> TaskLease:
     """Take possession, as :func:`_admit` allows (``pull``)."""
     admission = await _admit(
@@ -637,6 +666,8 @@ async def _take(
         state_id=state_id,
         holder=holder,
         admission=admission,
+        base_sha=base_sha,
+        repository=repository,
     )
 
 
@@ -662,8 +693,14 @@ async def acquire(
     worker_id: uuid.UUID | None = None,
     ttl_seconds: int | None = None,
     preempt: bool = False,
+    base_sha: str | None = None,
+    repository: str | None = None,
 ) -> TaskLease:
     """Take possession of one named task.
+
+    ``base_sha`` and ``repository`` name the commit and the repository the
+    work starts from, frozen by the take that detaches the attempt
+    (``contracts.detach``).
 
     Idempotent for the same worker: re-acquiring a lease you already hold
     extends it rather than failing, because a session that lost its reply
@@ -762,6 +799,8 @@ async def acquire(
         state_id=task.state_id,
         holder=holder,
         admission=admission,
+        base_sha=base_sha,
+        repository=repository,
     )
     await audit.log(
         session,
@@ -793,7 +832,7 @@ def _unheld(now: dt.datetime) -> Any:
 
 def _not_my_round(holder: Holder) -> Any:
     """Tasks whose work of this round this worker did not author
-    (:func:`round_author`), so the queue of a checking station does not hand
+    (``authorship.round_author``), so the queue of a checking station does not hand
     a worker a task the close would then refuse it.
 
     A caller with no worker is excluded from nothing, which is correct
@@ -805,7 +844,7 @@ def _not_my_round(holder: Holder) -> Any:
         return true()
     # Nor a round no model may close: it waits for the person instead
     # (``escalations.waiting_for_a_person``).
-    return and_(~round_author(holder.worker_id), ~round_needs_person())
+    return and_(~authorship.round_author(holder.worker_id), ~authorship.round_needs_person())
 
 
 async def pull(
@@ -820,6 +859,8 @@ async def pull(
     tag_id: uuid.UUID | None = None,
     assignee_id: uuid.UUID | None = None,
     exclude_own_handoffs: bool = True,
+    base_sha: str | None = None,
+    repository: str | None = None,
 ) -> tuple[Task, TaskLease]:
     """Take the next unheld task in a station, in one round trip.
 
@@ -907,6 +948,10 @@ async def pull(
             stmt = stmt.where(_not_my_round(holder))
         if starting:
             stmt = stmt.where(~readiness.held_back(Task.id))
+        if not at_station and holder.caller.is_model:
+            # A model takes only a task that says what done means
+            # (``contracts.ready``, theory/Pull.sym).
+            stmt = stmt.where(contracts_svc.ready())
 
         candidate_id = (await session.execute(stmt)).scalar_one_or_none()
         if candidate_id is None:
@@ -967,6 +1012,8 @@ async def pull(
                         holder=holder,
                         now=now,
                         ttl_seconds=ttl_seconds,
+                        base_sha=base_sha,
+                        repository=repository,
                     )
         except ConflictError:
             refused.append(task.id)
@@ -999,6 +1046,8 @@ async def pull(
                 holder=holder,
                 now=now,
                 ttl_seconds=ttl_seconds,
+                base_sha=base_sha,
+                repository=repository,
             )
         await audit.log(
             session,
@@ -1324,7 +1373,7 @@ async def arm_move(
     handed_over: bool = False,
 ) -> None:
     """Say who is about to move ``task_id``: the principal the database
-    records the move under (``TaskMove``, which :func:`round_author` reads),
+    records the move under (``TaskMove``, which ``authorship.round_author`` reads),
     and whether the move is the call's worker handing the task into a
     checking station. Call it right before the write of ``tasks.state_id``.
 
@@ -1361,188 +1410,6 @@ async def arm_move(
             # The trigger records a handoff only under a worker.
             "h": "true" if handed_over else "",
         },
-    )
-
-
-def round_author(worker_id: uuid.UUID | SQLColumnExpression[uuid.UUID]) -> ColumnElement[bool]:
-    """Whether ``worker_id`` is an author of the work of the task's current
-    round, as a clause correlated on ``Task``. The one statement of who may
-    not check the work, read by the close (:func:`assert_may_close`), by
-    the queue (:func:`pull`) and by the record of a verification, which
-    passes a column to list the authors (``verifications.round_authors``),
-    so the three cannot disagree about it.
-
-    Every fact it reads is a row of ``task_moves``, which the application
-    may insert and read but never update or delete (migration 0060): a
-    possession taken (``kind`` ``take``, written by the insert of the
-    lease), a change of state (``move``) and a handoff (``handoff``), for
-    the task's round, ``Task.work_round``, and the handoff for its state,
-    ``Task.state_id``. The clause is monotone in those rows, and the round
-    moves by one only with a reopen, for every session (trigger
-    ``tasks_round_only_on_reopen``, migration 0063), so no write the
-    application can make takes an author away: a lease deleted or rewritten
-    leaves its take, nothing clears a handoff, and the round does not move
-    past its authors (tenth verification of task b871a510: one UPDATE of the
-    handoff column and two DELETEs erased an author; eleventh: one UPDATE of
-    the round). A change of state is a move like any other, recorded by the
-    database whoever makes it; it can leave a handoff into another station
-    behind, which is the station's rule, not an erasure: the worker's
-    possession outside a station is a take of the round all the same.
-
-    An author is a worker that held the task in a state that is not a
-    checking station during the current round (``Task.work_round``, which a
-    reopen moves on), or that handed it, in this round, into the station it
-    is in now. Holding it in a station is checking,
-    not authoring: a checker that sent the work back is not its author, and
-    may check the rework. Holding it anywhere else is: a worker that took a
-    task from the queue, did it and saw a person move it into the station
-    is its author all the same, which is the hole the handoff requirement
-    was closing before this replaced it.
-
-    A model no longer takes a task without a worker (``_admit``), but leases
-    taken that way are on record, and one makes an author of every worker
-    of its PRINCIPAL: the identity the lease was taken as
-    (``holder_identity_id``), which is the assistant's for an assistant's
-    token and the person's for any other token, against the identity the
-    closing worker was opened as (``opened_by_identity_id``). Not the token:
-    a token is rotated, revoked and reissued (an assistant's secret, a
-    person's CLI login after a logout), and each time the new credential was
-    a stranger to the round and closed its own work (found by the first,
-    second and third verifications of task b871a510). The principal is
-    coarser than the session, so every session of that assistant or person
-    is an author of that round: the work cannot be told apart by session
-    once it was done with none. A person's own lease, taken with no token,
-    is a person's work and makes no worker an author.
-
-    A model's move of the task out of a state that was not a checking
-    station is work too (``TaskMove``, :func:`arm_move`): a dispatched run
-    and a Telegram turn move a task they do not hold, and the leases alone
-    made nobody the author of that work (fifth verification of task
-    b871a510). A move under a worker makes that worker an author; a move
-    with no worker makes an author of every worker of its principal, as a
-    lease with no worker does. So does a move under a worker the server
-    minted for the execution (``agent_workers.mint_hosted``): that worker
-    names the run or the turn, and nobody can close anything as it, so the
-    work it did is attributed to the principal the execution acted for as
-    well, or an assistant's own session would close what its dispatched run
-    did (verification of task 06283377, once the run's move named its
-    worker). A person's move is the person's work, and makes no worker an
-    author.
-
-    A move by a model whose principal nobody named makes no worker an
-    author: its work cannot be told apart from anybody's, and naming every
-    worker of the workspace told a checker that never saw the task that it
-    had authored it, and recorded it so (sixth verification). Such a round
-    is :func:`round_needs_person` instead: no model closes it.
-
-    What it cannot see: work done without taking the task and without
-    moving it. The same model behind a second worker is not seen either
-    (docs/adr/0102)."""
-    # Whether the task was held in a station is what was true when it was
-    # taken (``TaskLease.in_station``, copied to the take's
-    # ``from_station``), not what the state is now: a person flagging a
-    # working state as a station later must not turn the work done in it
-    # into checking.
-    closer = aliased(AgentWorker, name="closer")
-    # Correlated on everything but the alias: given a column (the list of
-    # authors), the worker it names is the outer query's row.
-    closer_identity = (
-        select(closer.opened_by_identity_id)
-        .where(closer.id == worker_id)
-        .correlate_except(closer)
-        .scalar_subquery()
-    )
-    # A row whose work is its principal's: taken or moved with no worker, or
-    # under the worker a hosted execution was minted, which is nobody's
-    # session to close as.
-    hosted = aliased(AgentWorker, name="hosted_mover")
-    principals_work = and_(
-        or_(
-            TaskMove.worker_id.is_(None),
-            exists().where(hosted.id == TaskMove.worker_id, hosted.hosted_kind.is_not(None)),
-        ),
-        TaskMove.principal_identity_id == closer_identity,
-    )
-    # A take names a principal only for a lease taken with a token (the
-    # trigger that writes it): a person's own lease is the person's work.
-    held_in_this_round = exists().where(
-        and_(
-            TaskMove.task_id == Task.id,
-            TaskMove.kind == "take",
-            TaskMove.work_round == Task.work_round,
-            TaskMove.from_station.is_(False),
-            or_(TaskMove.worker_id == worker_id, principals_work),
-        )
-    )
-    moved_in_this_round = exists().where(
-        and_(
-            TaskMove.task_id == Task.id,
-            TaskMove.kind == "move",
-            TaskMove.work_round == Task.work_round,
-            TaskMove.from_station.is_(False),
-            TaskMove.mover_class.in_(_MODEL_CLASSES),
-            or_(TaskMove.worker_id == worker_id, principals_work),
-        )
-    )
-    # Every handoff into the station the task is in, in this round, not
-    # only the last move: a predicate that read "the last move" would let
-    # an appended row take an author away.
-    handed_over_in_this_round = handed_over_into_station().where(TaskMove.worker_id == worker_id)
-    return or_(
-        handed_over_in_this_round.exists(),
-        held_in_this_round,
-        moved_in_this_round,
-    )
-
-
-def handed_over_into_station() -> Select[tuple[uuid.UUID | None]]:
-    """The workers that handed the task, in its current round, into the
-    checking station it is in now, as a query correlated on ``Task``
-    (``TaskMove.kind`` ``handoff``). Read by :func:`round_author` and by the
-    close, which names one in its record."""
-    return select(TaskMove.worker_id).where(
-        TaskMove.task_id == Task.id,
-        TaskMove.kind == "handoff",
-        TaskMove.work_round == Task.work_round,
-        TaskMove.into_state_id == Task.state_id,
-    )
-
-
-# The classes whose moves are work a worker may author (``caller.is_model``).
-_MODEL_CLASSES = (caller_svc.CallerClass.agent.value, caller_svc.CallerClass.mediated.value)
-
-
-# The rounds, per task, that only a person may close (migration 0075): a
-# view, so not a mapped model.
-_ROUNDS_NEEDING_PERSON = table(
-    "task_rounds_needing_person", column("task_id"), column("work_round")
-)
-
-
-def round_needs_person() -> ColumnElement[bool]:
-    """Whether only a person may close the task's current round, as a clause
-    correlated on ``Task``: a model whose principal nobody could name moved
-    it out of a state that was not a checking station in this round, with no
-    worker. Its work is nobody's the server can tell apart, so no model can
-    be shown not to be its author. Read by the close
-    (:func:`assert_may_close`, ``task.close_needs_person``), by the queue
-    (:func:`pull`), by the escalation that tells the person
-    (``escalations.waiting_for_a_person``), by the trigger that keeps a
-    model from deleting or archiving such a task (migration 0062) and by
-    the record of a check
-    (``verifications.round_authors``)."""
-    # One definition, in the database: the view ``task_rounds_needing_person``
-    # (migration 0075), which the trigger on ``tasks`` reads too, through
-    # ``task_round_needs_person``. So the queue, the close and the refusal to
-    # hide such a round cannot disagree about which round it is. Joined here
-    # rather than called through that function: a function the planner does
-    # not inline is evaluated task by task, and listing what waits for a
-    # person scanned the whole workspace that way (about 490 ms at 20,000
-    # tasks, task c3e6584f). As a correlated EXISTS the planner turns it
-    # into a semi-join that reads only the moves of a partial index.
-    return exists().where(
-        _ROUNDS_NEEDING_PERSON.c.task_id == Task.id,
-        _ROUNDS_NEEDING_PERSON.c.work_round == Task.work_round,
     )
 
 
@@ -1672,7 +1539,7 @@ async def assert_may_close(
       there asked to check the work themselves, and the model leaves the
       close to them. This is the one place that condition is read.
     - the worker is not an author of the work of this round
-      (:func:`round_author`). This replaced "another worker handed it over":
+      (``authorship.round_author``). This replaced "another worker handed it over":
       a task a person moved into the station had no such worker, and no
       agent could close it however it was checked.
     - what the state asks beyond the check (``close_evidence``): the task
@@ -1714,13 +1581,13 @@ async def assert_may_close(
             select(
                 WorkflowState.checks_work,
                 Identity.kind,
-                handed_over_into_station()
+                authorship.handed_over_into_station()
                 .order_by(TaskMove.moved_at.desc(), TaskMove.id)
                 .limit(1)
                 .scalar_subquery(),
                 Task.work_round,
-                round_author(worker_id),
-                round_needs_person(),
+                authorship.round_author(worker_id),
+                authorship.round_needs_person(),
             )
             .select_from(Task)
             .join(WorkflowState, WorkflowState.id == Task.state_id)

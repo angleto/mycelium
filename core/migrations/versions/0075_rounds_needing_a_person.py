@@ -38,7 +38,7 @@ difference being the depth of the indexes (figures in the commit).
 
 ``task_rounds_needing_person`` (view)
     The rounds, per task, in which such a move happened: the one relation
-    the services join (``task_leases.round_needs_person``) and the trigger
+    the services join (``authorship.round_needs_person``) and the trigger
     on ``tasks`` reads, through ``task_round_needs_person``, whose body is
     now a lookup in it. ``security_invoker``, so the row-level security of
     ``task_moves`` binds whoever reads it, as it bound the function.

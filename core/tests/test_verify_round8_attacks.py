@@ -28,8 +28,8 @@ from mycelium_core.errors import ConflictError, DomainError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.escalation import EscalationReason, TaskEscalation
 from mycelium_core.models.project_profile import ProjectProfile
+from mycelium_core.services import authorship
 from mycelium_core.services import escalations as escalations_svc
-from mycelium_core.services import task_leases as leases_svc
 from mycelium_core.services import tasks as tasks_svc
 from mycelium_core.services import workflow as wf_svc
 from mycelium_core.services.taxonomy import create_project
@@ -359,7 +359,7 @@ async def test_a_restored_task_in_a_round_only_a_person_closes_is_in_front_of_th
         )
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
         needs_person = (
-            await s.execute(select(leases_svc.round_needs_person()).where(Task.id == task_id))
+            await s.execute(select(authorship.round_needs_person()).where(Task.id == task_id))
         ).scalar_one()
         # Adapted in the eighth correction: what is in front of the person is
         # the list of tasks waiting for them, derived from the moves.

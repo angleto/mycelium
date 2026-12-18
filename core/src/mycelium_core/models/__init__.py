@@ -67,6 +67,7 @@ from mycelium_core.models.classification_personal_prior_snapshot import (
 )
 from mycelium_core.models.client_profile import ClientProfile
 from mycelium_core.models.comment_index_pointer import CommentIndexPointer
+from mycelium_core.models.contract import TaskCommitment, TaskContractRevision
 from mycelium_core.models.decision_request import DecisionRequest
 from mycelium_core.models.delegated_decision import DelegatedDecision
 from mycelium_core.models.dependency import DependencyType, TaskDependency
@@ -413,6 +414,8 @@ __all__ = [
     "Task",
     "TaskChecklistItem",
     "TaskCollaborator",
+    "TaskCommitment",
+    "TaskContractRevision",
     "TaskDependency",
     "TaskEscalation",
     "TaskHandoff",

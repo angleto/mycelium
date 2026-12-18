@@ -101,10 +101,15 @@ def _as_cli(monkeypatch: pytest.MonkeyPatch, ac: AsyncClient, h: dict[str, str])
     monkeypatch.setattr(tasks_cmd, "client", _client)
 
 
-async def _move(task_id: str, state: str, worker: str | None) -> str:
-    """``mycelium task to <task> <state> [--worker W]``: "ok", or the error."""
+async def _move(
+    task_id: str, state: str, worker: str | None, report: dict[str, Any] | None = None
+) -> str:
+    """``mycelium task to <task> <state> [--worker W] [--assert ...]``: "ok",
+    or the error."""
     try:
-        await asyncio.to_thread(tasks_cmd._transition, task_id, target_name=state, worker=worker)
+        await asyncio.to_thread(
+            tasks_cmd._transition, task_id, target_name=state, worker=worker, report=report
+        )
     except CLIError as exc:
         return str(exc)
     return "ok"
@@ -191,7 +196,10 @@ async def test_a_cli_worker_moves_its_work_and_another_closes_it(
         assert await _held(c, cli, tid) == 0
         # Both have passed this task on; a third session checks it.
         third = await _worker_open(c, cli)
-        assert await _move(tid, "done", third) == "ok"
+        # ``--assert 1:pass``: the one judgment of the task's prose contract
+        # (docs/adr/0124).
+        passed = {"assertions": [tasks_cmd._assertion("1:pass")]}
+        assert await _move(tid, "done", third, passed) == "ok"
 
 
 async def test_an_expired_hold_of_the_same_worker_is_taken_again(

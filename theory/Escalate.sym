@@ -1067,7 +1067,7 @@ qed
 -- are, so a person answering one question does not end the wait for
 -- another.
 --
--- A round only a person may close (task_leases.round_needs_person: a model
+-- A round only a person may close (authorship.round_needs_person: a model
 -- whose principal nobody named worked in it) is not a reason and nothing
 -- stores it: the list of tasks waiting for a person
 -- (escalations.waiting_for_a_person) is computed from the escalations open

@@ -47,7 +47,7 @@ class TaskMove(UUIDPKMixin, OrgScopedMixin, Base):
     # one is a check's outcome, not work.
     from_station: Mapped[bool] = mapped_column(Boolean, nullable=False)
     # ``caller.CallerClass`` of the mover. Only a model's move is work an
-    # author did (``task_leases.round_author``): a person's is the person's.
+    # author did (``authorship.round_author``): a person's is the person's.
     mover_class: Mapped[str] = mapped_column(String(16), nullable=False)
     worker_id: Mapped[uuid.UUID | None] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("agent_workers.id", ondelete="SET NULL"), nullable=True

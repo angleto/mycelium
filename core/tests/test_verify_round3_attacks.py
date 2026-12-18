@@ -28,6 +28,7 @@ from test_task_close_check import (  # type: ignore[import-not-found]
 from test_verification_record import AGENT as REC_AGENT  # type: ignore[import-not-found]
 from test_verification_record import PERSON as REC_PERSON
 from test_verification_record import _org as _rec_org
+from tests_helpers import contract_passed
 
 from mycelium_core.errors import ConflictError, DomainError, ForbiddenError, NotFoundError
 from mycelium_core.models.note import NoteKind
@@ -287,6 +288,7 @@ async def test_three_concurrent_checkers_cannot_close_a_cycle_of_duplicates(
                     state_id=o.states["duplicate"],
                     worker_id=worker,
                     duplicate_of=other,
+                    report=await contract_passed(s, task_id, o.states["duplicate"], None),
                 )
                 read[i].set()
                 await asyncio.wait_for(
