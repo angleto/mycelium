@@ -16183,6 +16183,8 @@ export interface components {
              * @default false
              */
             terminal?: boolean;
+            /** Device Token */
+            device_token?: string | null;
         };
         /** LoginMfaIn */
         LoginMfaIn: {
@@ -16197,6 +16199,8 @@ export interface components {
              * @default false
              */
             terminal?: boolean;
+            /** Device Token */
+            device_token?: string | null;
         };
         /**
          * LogoutIn
@@ -21908,6 +21912,8 @@ export interface components {
             refresh_token: string;
             /** Ends At */
             ends_at?: string | null;
+            /** Device Token */
+            device_token?: string | null;
         };
         /** TouchedTaskOut */
         TouchedTaskOut: {

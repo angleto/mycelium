@@ -508,9 +508,21 @@ class Settings(BaseSettings):
     # TOTP MFA.
     mfa_issuer: str = "Mycelium"
     require_mfa_for_admin: bool = False
-    # Login lockout (failed attempts within the window lock the account).
-    login_max_failures: int = 5
-    login_lockout_seconds: int = 900
+    # Failed logins per claimed identity (task 199d282a, docs/adr/0124,
+    # ``services/auth_throttle``). Counted per address typed, whether or not
+    # an account has it, and per trusted device apart. The first
+    # ``free_failures`` cost nothing; each one after sets a wait before the
+    # next attempt of base x 2^(failures - free), at most ``delay_max``; at
+    # ``failure_limit`` an unrecognised client is refused until the address
+    # signs in from a trusted device or its password is reset. NIST SP
+    # 800-63B 5.2.2 bounds consecutive failures on an account at 100; the
+    # schedule reaches 100 in about a day of an attacker's patience, and the
+    # count is forgotten ``failure_memory`` after the last failure.
+    auth_login_free_failures: int = Field(default=5, gt=0)
+    auth_login_delay_base_seconds: int = Field(default=30, gt=0)
+    auth_login_delay_max_seconds: int = Field(default=900, gt=0)
+    auth_login_failure_limit: int = Field(default=100, gt=0)
+    auth_login_failure_memory_seconds: int = Field(default=30 * 24 * 3600, gt=0)
     # Origin throttle on the unauthenticated /auth routes (task 00e6eb46,
     # ``services/auth_throttle``). One fixed window, a budget per route class
     # and per network origin. Each budget counts requests, admitted because
@@ -1107,6 +1119,20 @@ class Settings(BaseSettings):
         that ``oauth.production`` already handles."""
         self.public_base_url = validate_public_base_url(self.public_base_url)
         self.issuer_key_trusted_proxies = validate_trusted_proxies(self.issuer_key_trusted_proxies)
+        return self
+
+    @model_validator(mode="after")
+    def _validate_login_failures(self) -> Settings:
+        """The schedule must be able to run: a wait longer than the memory
+        of the failures that set it would be forgotten mid-wait, and a limit
+        below the free failures would refuse before any wait."""
+        if self.auth_login_delay_max_seconds >= self.auth_login_failure_memory_seconds:
+            raise ValueError(
+                "auth_login_delay_max_seconds must be shorter than "
+                "auth_login_failure_memory_seconds"
+            )
+        if self.auth_login_failure_limit <= self.auth_login_free_failures:
+            raise ValueError("auth_login_failure_limit must exceed auth_login_free_failures")
         return self
 
     @model_validator(mode="after")

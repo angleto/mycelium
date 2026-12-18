@@ -94,9 +94,18 @@ async def signup_endpoint(body: SignupIn) -> SignupOut:
 async def login_endpoint(body: LoginIn) -> TokenOut:
     async with admin_session() as session:
         pair = await login(
-            session, email=body.email, password=body.password, terminal=body.terminal
+            session,
+            email=body.email,
+            password=body.password,
+            terminal=body.terminal,
+            device_token=body.device_token,
         )
-    return TokenOut(token=pair.access_token, refresh_token=pair.refresh_token, ends_at=pair.ends_at)
+    return TokenOut(
+        token=pair.access_token,
+        refresh_token=pair.refresh_token,
+        ends_at=pair.ends_at,
+        device_token=pair.device_token,
+    )
 
 
 @router.post(
@@ -112,8 +121,14 @@ async def login_mfa_endpoint(body: LoginMfaIn) -> TokenOut:
             password=body.password,
             totp_code=body.totp_code,
             terminal=body.terminal,
+            device_token=body.device_token,
         )
-    return TokenOut(token=pair.access_token, refresh_token=pair.refresh_token, ends_at=pair.ends_at)
+    return TokenOut(
+        token=pair.access_token,
+        refresh_token=pair.refresh_token,
+        ends_at=pair.ends_at,
+        device_token=pair.device_token,
+    )
 
 
 @router.post("/refresh", response_model=TokenOut, dependencies=[_throttled(AuthRouteClass.token)])

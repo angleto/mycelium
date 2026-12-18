@@ -15,7 +15,7 @@ from typing import Any
 import httpx
 import typer
 
-from mycelium_cli import terminal
+from mycelium_cli import device_tokens, terminal
 from mycelium_cli.config import Profile, load_config
 from mycelium_cli.credentials import Credential, assert_secure, credentials_path, load_credential
 from mycelium_cli.http import (
@@ -111,19 +111,31 @@ def login_session(
     and, for a terminal's, ``ends_at``), asking for the TOTP code only if the
     server demands it. Prompts go to stderr so ``--json`` output stays
     parseable."""
-    creds = {"email": email, "password": password, "terminal": terminal}
+    creds: dict[str, Any] = {"email": email, "password": password, "terminal": terminal}
+    known = device_tokens.get(base_url, email)
+    if known is not None:
+        creds["device_token"] = known
     with anon_client(base_url) as c:
         try:
             resp = c.post("/auth/login", json=creds)
             raise_for_response(resp)
-            return dict(resp.json())
+            return _remember_device(base_url, email, dict(resp.json()))
         except MfaRequired:
             pass
         # MFA flow: combined endpoint, no separate "challenge".
         code = typer.prompt("TOTP code", hide_input=False, err=True).strip()
         resp = c.post("/auth/login-mfa", json={**creds, "totp_code": code})
         raise_for_response(resp)
-        return dict(resp.json())
+        return _remember_device(base_url, email, dict(resp.json()))
+
+
+def _remember_device(base_url: str, email: str, body: dict[str, Any]) -> dict[str, Any]:
+    """Keep the device token a login handed out (docs/adr/0124), so this
+    machine's next login to the address is counted apart from its failures."""
+    token = body.get("device_token")
+    if isinstance(token, str) and token:
+        device_tokens.put(base_url, email, token)
+    return body
 
 
 def login_jwt(base_url: str, *, email: str, password: str) -> str:

@@ -16,15 +16,17 @@ adapters.
 from __future__ import annotations
 
 import datetime as dt
+import functools
 import hashlib
 import secrets
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mycelium_core import device_trust
 from mycelium_core.attachment_store import get_attachment_store
 from mycelium_core.config import get_settings
 from mycelium_core.db import admin_session, tenant_session
@@ -32,7 +34,6 @@ from mycelium_core.errors import (
     AuthError,
     DomainError,
     ForbiddenError,
-    LockedError,
     NotFoundError,
 )
 from mycelium_core.i18n import MessageCode
@@ -65,6 +66,9 @@ class TokenPair:
     # When the session ends whatever is refreshed: a terminal's deadline
     # (docs/adr/0084). None for the web's sessions, which slide.
     ends_at: dt.datetime | None = None
+    # The client's device token for this account (docs/adr/0124), set by a
+    # password login only.
+    device_token: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -379,55 +383,73 @@ def _check_verified(user: User) -> None:
         raise ForbiddenError(MessageCode.AUTH_EMAIL_NOT_VERIFIED)
 
 
-def _is_locked(user: User) -> bool:
-    return user.locked_until is not None and user.locked_until > dt.datetime.now(dt.UTC)
+@functools.cache
+def _absent_account_hash() -> str:
+    """Checked when the address has no account, so an unknown address costs
+    the same hash comparison as a known one and the time to answer does not
+    tell them apart. Made on first use: hashing at import would charge every
+    process that imports this module, logins or not."""
+    return hash_password(secrets.token_urlsafe(32))
 
 
-async def _record_login_failure(user_id: uuid.UUID) -> None:
-    """Persist a failed attempt in its OWN transaction so it survives
-    the rejected login's rollback (admin_session rolls back on the
-    raised AuthError). Locks the account past the threshold."""
-    s = get_settings()
-    async with admin_session() as session:
-        user = (await session.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
-        if user is None:
-            return
-        user.failed_login_count += 1
-        if user.failed_login_count >= s.login_max_failures:
-            user.locked_until = dt.datetime.now(dt.UTC) + dt.timedelta(
-                seconds=s.login_lockout_seconds
-            )
-            user.failed_login_count = 0
+@dataclass(frozen=True, slots=True)
+class _Attempt:
+    user: User
+    buckets: tuple[str, ...]
+    device: device_trust.Device | None
 
 
-async def _authenticate(session: AsyncSession, *, email: str, password: str) -> User:
-    """Password auth with DB-backed lockout. On success the failure
-    counters are reset (committed with the caller's session)."""
+async def _authenticate(
+    session: AsyncSession, *, email: str, password: str, device_token: str | None
+) -> _Attempt:
+    """Admit the attempt against the address's failure schedule (or the
+    presented device's), then check the password. The attempt is charged
+    before the check and only a session clears it (``_issue_password_login``),
+    so a right password that still needs its second factor clears nothing."""
     user = (
         await session.execute(select(User).where(User.email == email.lower()))
     ).scalar_one_or_none()
+    device = device_trust.read(device_token)
+    charged, identity = auth_throttle.login_buckets(
+        email=email, account_id=user.id if user is not None else None, device=device
+    )
+    await auth_throttle.admit_login(charged)
     if user is None:
+        verify_password(password, _absent_account_hash())
         raise AuthError(MessageCode.AUTH_INVALID_CREDENTIALS)
-    if _is_locked(user):
-        raise LockedError(MessageCode.AUTH_ACCOUNT_LOCKED)
     if not user.is_active or not verify_password(password, user.password_hash):
-        await _record_login_failure(user.id)
         raise AuthError(MessageCode.AUTH_INVALID_CREDENTIALS)
-    if user.failed_login_count or user.locked_until is not None:
-        user.failed_login_count = 0
-        user.locked_until = None
     _check_verified(user)
-    return user
+    trusted = device if charged != identity else None
+    return _Attempt(user=user, buckets=(charged, identity), device=trusted)
+
+
+async def _issue_password_login(
+    session: AsyncSession, *, attempt: _Attempt, terminal: bool
+) -> TokenPair:
+    pair = await _issue_login_pair(session, user=attempt.user, terminal=terminal)
+    await auth_throttle.clear_login(*attempt.buckets)
+    # A client that came in on its device token keeps it; any other gets one.
+    if attempt.device is not None:
+        return pair
+    return replace(pair, device_token=device_trust.mint(attempt.user.id))
 
 
 async def login(
-    session: AsyncSession, *, email: str, password: str, terminal: bool = False
+    session: AsyncSession,
+    *,
+    email: str,
+    password: str,
+    terminal: bool = False,
+    device_token: str | None = None,
 ) -> TokenPair:
-    user = await _authenticate(session, email=email, password=password)
-    if user.mfa_enabled_at is not None:
+    attempt = await _authenticate(
+        session, email=email, password=password, device_token=device_token
+    )
+    if attempt.user.mfa_enabled_at is not None:
         # 401 mfa_required: the SPA pivots to /auth/login-mfa.
         raise AuthError(MessageCode.AUTH_MFA_REQUIRED)
-    return await _issue_login_pair(session, user=user, terminal=terminal)
+    return await _issue_password_login(session, attempt=attempt, terminal=terminal)
 
 
 async def login_mfa(
@@ -437,18 +459,23 @@ async def login_mfa(
     password: str,
     totp_code: str,
     terminal: bool = False,
+    device_token: str | None = None,
 ) -> TokenPair:
     """Combined password + TOTP/backup-code login (used once MFA is
     active). Consuming a backup code is persisted."""
     from mycelium_core.services.mfa import verify_mfa_code
 
-    user = await _authenticate(session, email=email, password=password)
-    if user.mfa_enabled_at is None:
+    attempt = await _authenticate(
+        session, email=email, password=password, device_token=device_token
+    )
+    if attempt.user.mfa_enabled_at is None:
         raise DomainError(MessageCode.AUTH_MFA_NOT_ENABLED)
-    if not verify_mfa_code(user, totp_code):
+    if not verify_mfa_code(attempt.user, totp_code):
+        # Charged like a wrong password: the attempt was admitted before the
+        # password check and nothing below clears it.
         raise AuthError(MessageCode.AUTH_INVALID_TOTP)
     await session.flush()  # persist backup-code consumption, if any
-    return await _issue_login_pair(session, user=user, terminal=terminal)
+    return await _issue_password_login(session, attempt=attempt, terminal=terminal)
 
 
 # ---- email verification -------------------------------------------------
@@ -562,6 +589,9 @@ async def reset_password(session: AsyncSession, *, raw_token: str, new_password:
     for sib in siblings:
         sib.used_at = now
     await session.flush()
+    # The owner proved the mailbox: the address's failures are forgotten, so a
+    # person past the limit gets back in from any device.
+    await auth_throttle.clear_login(auth_throttle.identity_bucket(user.email))
 
 
 # ---- JWT revocation -----------------------------------------------------
@@ -664,11 +694,10 @@ async def refresh_session(session: AsyncSession, *, raw_refresh: str) -> TokenPa
     user = (await session.execute(select(User).where(User.id == row.user_id))).scalar_one_or_none()
     if user is None:
         raise AuthError(MessageCode.AUTH_TOKEN_INVALID)
-    # Refuse to keep a session alive for a locked / unverified account
-    # (mirrors the login path's preconditions).
+    # Refuse to keep a session alive for an unverified account (mirrors the
+    # login path's precondition). Failed logins on the address do not touch a
+    # session already open: they are somebody else's attempts.
     _check_verified(user)
-    if _is_locked(user):
-        raise LockedError(MessageCode.AUTH_ACCOUNT_LOCKED)
 
     row.used_at = now
     new_raw = await _mint_refresh_token(

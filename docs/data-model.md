@@ -240,6 +240,12 @@ org-scoped entity. Memory is partitioned by `org_id`.
   keyed by a SHA-256 digest so no address is stored in clear. No tenant and
   no RLS, as `password_reset_tokens`; each charge deletes the rows whose
   window has ended, so a row lives at most one window past its last charge.
+- `auth_login_failures(bucket, failures, last_failure_at, not_before?)` -- the
+  failed password logins of one claimed address or one trusted device
+  (migration 0105, [ADR-0124](adr/0124-a-failed-login-slows-the-unrecognised-client.md)):
+  attempts charged since the last session, and the instant before which the
+  next is refused. SHA-256 bucket keys, no RLS; a row is deleted 30 days after
+  its last charge.
 
 ## Inbound payment connectors (ADR-0051, migrations 0092-0098)
 

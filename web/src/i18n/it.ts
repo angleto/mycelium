@@ -1276,7 +1276,6 @@ export const it: Catalog = {
     emailNotVerified: 'La tua email non e ancora verificata.',
     resend: 'Reinvia email di verifica',
     resent: "Email di verifica inviata se l'indirizzo esiste.",
-    locked: 'Account bloccato temporaneamente dopo troppi tentativi. Riprova piu tardi.',
   },
   register: {
     title: 'Crea il tuo account',
