@@ -31,6 +31,7 @@ from mycelium_core.models.annotation import (
 )
 from mycelium_core.models.api_idempotency import ApiIdempotency
 from mycelium_core.models.attachment import Attachment
+from mycelium_core.models.auth_throttle import AuthThrottle
 from mycelium_core.models.auth_tokens import (
     EmailVerificationToken,
     PasswordResetToken,
@@ -260,6 +261,7 @@ __all__ = [
     "AnnotationUIState",
     "ApiIdempotency",
     "Attachment",
+    "AuthThrottle",
     "AutonomousDispatch",
     "Base",
     "BillingConfig",

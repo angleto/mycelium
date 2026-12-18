@@ -74,9 +74,13 @@ export function LoginRoute() {
 
   async function onResend() {
     setBusy(true)
-    await api.POST('/auth/resend-verification', { body: { email } })
+    const { error, response } = await api.POST('/auth/resend-verification', { body: { email } })
     setBusy(false)
-    setInfo(t('login.resent'))
+    if (response.ok) {
+      setInfo(t('login.resent'))
+    } else {
+      setErr(errMessage(error))
+    }
   }
 
   if (mfa) {

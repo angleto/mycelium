@@ -46,6 +46,7 @@ from mycelium_core.models.auth_tokens import (
 from mycelium_core.models.user import User
 from mycelium_core.security import create_access_token, hash_password, verify_password
 from mycelium_core.services import actors as actors_svc
+from mycelium_core.services import auth_throttle
 from mycelium_core.services.mailer import OutboundEmail, get_mailer
 from mycelium_core.services.memberships import list_members
 
@@ -484,7 +485,11 @@ async def resend_verification(session: AsyncSession, *, email: str) -> None:
     user = (
         await session.execute(select(User).where(User.email == email.lower()))
     ).scalar_one_or_none()
-    if user is not None and user.email_verified_at is None:
+    if (
+        user is not None
+        and user.email_verified_at is None
+        and await auth_throttle.admit_mail(recipient=user.email)
+    ):
         await _issue_verification(session, user=user)
 
 
@@ -500,7 +505,7 @@ async def request_password_reset(
     user = (
         await session.execute(select(User).where(User.email == email.lower()))
     ).scalar_one_or_none()
-    if user is None:
+    if user is None or not await auth_throttle.admit_mail(recipient=user.email):
         return
     raw = secrets.token_urlsafe(32)
     expires = dt.datetime.now(dt.UTC) + dt.timedelta(minutes=s.password_reset_ttl_minutes)

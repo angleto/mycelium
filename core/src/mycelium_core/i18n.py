@@ -45,6 +45,7 @@ class MessageCode(enum.StrEnum):
     AUTH_RESET_TOKEN_INVALID = "auth.reset_token_invalid"  # noqa: S105 (code, not a secret)
     AUTH_VERIFICATION_TOKEN_INVALID = "auth.verification_token_invalid"  # noqa: S105 (code, not a secret)
     AUTH_SIGNUP_DISABLED = "auth.signup_disabled"
+    AUTH_RATE_LIMITED = "auth.rate_limited"
     AUTH_DEVICE_CODE_INVALID = "auth.device_code_invalid"
     AUTH_DEVICE_PENDING = "auth.device_pending"
     AUTH_DEVICE_EXPIRED = "auth.device_expired"
@@ -621,6 +622,7 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.AUTH_RESET_TOKEN_INVALID: "Invalid or expired reset token",
         MessageCode.AUTH_VERIFICATION_TOKEN_INVALID: "Invalid or expired token",
         MessageCode.AUTH_SIGNUP_DISABLED: "Public sign-up is disabled on this instance",
+        MessageCode.AUTH_RATE_LIMITED: "Too many requests from your network; retry later",
         MessageCode.AUTH_DEVICE_CODE_INVALID: "No such device request",
         MessageCode.AUTH_DEVICE_PENDING: "Waiting for approval",
         MessageCode.AUTH_DEVICE_EXPIRED: "The request expired before it was approved",
@@ -1872,6 +1874,7 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
     # notifications); any code missing from this table falls back to the
     # English template via ``render``.
     "it": {
+        MessageCode.AUTH_RATE_LIMITED: "Troppe richieste dalla tua rete; riprova più tardi",
         MessageCode.TASK_HOLD_RELEASE: (
             "Questa scrittura chiuderebbe una dipendenza che trattiene task non ancora "
             "avviati ({successors}): rimuovere o cambiare la dipendenza, eliminare il "

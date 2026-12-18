@@ -234,6 +234,12 @@ org-scoped entity. Memory is partitioned by `org_id`.
   when the task's `check_round` advances (`trg_tasks_step_keys_end`).
 - `issuer_key_rate_limit(key_id, endpoint_class, org_id, window_start, count)` --
   the per-key fixed-window rate bucket (FORCE RLS).
+- `auth_throttle(bucket, window_start, count)` -- the fixed-window bucket of
+  the open `/auth` routes (migration 0104, `services/auth_throttle`): one row
+  per route class and network origin, or per recipient of an auth mail,
+  keyed by a SHA-256 digest so no address is stored in clear. No tenant and
+  no RLS, as `password_reset_tokens`; each charge deletes the rows whose
+  window has ended, so a row lives at most one window past its last charge.
 
 ## Inbound payment connectors (ADR-0051, migrations 0092-0098)
 

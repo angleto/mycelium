@@ -474,7 +474,8 @@ class Settings(BaseSettings):
     # the existing test-suite are unaffected; set MYCELIUM_ALLOW_SIGNUP=false
     # for a single-user prod (the admin is provisioned out-of-band by
     # `python -m mycelium_core.bootstrap_admin`, which calls the service
-    # layer, not the gated HTTP endpoint).
+    # layer, not the gated HTTP endpoint). An open signup is bounded per
+    # origin by ``auth_throttle_account_per_origin``.
     allow_signup: bool = True
 
     # System (transactional) mailer transport (W1b; ADR-0024). Pluggable
@@ -510,6 +511,26 @@ class Settings(BaseSettings):
     # Login lockout (failed attempts within the window lock the account).
     login_max_failures: int = 5
     login_lockout_seconds: int = 900
+    # Origin throttle on the unauthenticated /auth routes (task 00e6eb46,
+    # ``services/auth_throttle``). One fixed window, a budget per route class
+    # and per network origin. Each budget counts requests, admitted because
+    # every request of a class costs the same: one account row (account),
+    # one outbound mail (mail), one password hash check (password), one
+    # token lookup (token). Sized for a household or office behind one
+    # address: a person signs up once, asks for a mail a handful of times,
+    # logs in a few times an hour; an agent fleet on one address refreshes
+    # far below the token budget at a 12 h access TTL.
+    auth_throttle_window_seconds: int = Field(default=3600, gt=0)
+    auth_throttle_account_per_origin: int = Field(default=10, gt=0)
+    auth_throttle_mail_per_origin: int = Field(default=20, gt=0)
+    auth_throttle_password_per_origin: int = Field(default=60, gt=0)
+    auth_throttle_token_per_origin: int = Field(default=300, gt=0)
+    # Mails sent to one address per window (verification resend, password
+    # reset). Past it the request answers exactly as before and no mail
+    # leaves: the address already holds that many valid links, so the owner
+    # is not denied anything, and the answer does not tell whether the
+    # address exists.
+    auth_throttle_mail_per_recipient: int = Field(default=5, gt=0)
     # Base URL the verification/reset links point at (the SPA).
     frontend_base_url: str = "http://localhost:5173"
     # The externally visible origin of this deployment as an OAuth issuer

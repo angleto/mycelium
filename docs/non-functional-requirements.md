@@ -15,7 +15,9 @@
 - The always-on, mutual-TLS inbound SdI SOAP endpoint is a new attack
   surface and an availability commitment: it must be treated as such
   (not as a polling worker).
-- RBAC in the service layer; rate limiting on SMTP and external calls;
+- RBAC in the service layer; rate limiting on SMTP and external calls,
+  and on every unauthenticated `/auth` route per network origin, with the
+  auth mails also capped per recipient (`services/auth_throttle`);
   append-only audit log of sensitive actions (invoice send, email
   send, workflow change, SdI channel change, cross-project memory
   access).
