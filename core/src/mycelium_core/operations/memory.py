@@ -1,8 +1,10 @@
 """Memory operations (ADR-0068, ADR-0123).
 
-For now one: changing how far a memory is recalled from. The older memory
-tools and routes are still hand-written in ``mycelium_mcp.server`` and
-``mycelium_api.routers.memory``; moving them here is a separate step.
+``memory.reach.set`` changes how far a memory is recalled from; ``memory.recall``
+exposes the compact recall projection (task 53d0e70c) used by ``whoami`` and
+ready for task-context composition. Older memory tools and routes are still
+hand-written in ``mycelium_mcp.server`` and ``mycelium_api.routers.memory``;
+moving them here is a separate step.
 """
 
 from __future__ import annotations
@@ -10,9 +12,14 @@ from __future__ import annotations
 import uuid
 
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 
+from mycelium_core.models.agent_token import AgentToken
+from mycelium_core.models.ai_assistant import AiAssistant
+from mycelium_core.models.identity import Identity
 from mycelium_core.models.memory_blob import Reach
 from mycelium_core.operations import Kind, OpCtx, operation
+from mycelium_core.operations.notes_views import TagBrief
 from mycelium_core.services import memory as memory_svc
 
 MEMORY = "memory"
@@ -38,6 +45,191 @@ class MemoryReachOut(BaseModel):
     blob_id: uuid.UUID
     origin_project_id: uuid.UUID | None
     reach: Reach
+
+
+class MemoryRecallIn(BaseModel):
+    query: str | None = Field(
+        default=None,
+        description=(
+            "Free-text recall query. When omitted, recalls the agent memory lane "
+            "(channel 'agent') across every project, the same recall whoami runs."
+        ),
+    )
+    project_id: uuid.UUID | None = Field(
+        default=None,
+        description=(
+            "Project UUID: its memories plus every memory with reach 'workspace'. "
+            "Omitted: every project."
+        ),
+    )
+    no_project: bool = Field(
+        default=False,
+        description="Only memories written in no project; cannot be combined with project_id.",
+    )
+    channel_key: str | None = Field(
+        default=None,
+        max_length=64,
+        description="Memory channel stable slug (e.g. 'agent', 'note').",
+    )
+    channel_tag_id: uuid.UUID | None = Field(
+        default=None,
+        description="Memory channel tag UUID; if given with channel_key both must agree.",
+    )
+    created_by: uuid.UUID | None = Field(
+        default=None,
+        description="Filter to memories authored by this identity UUID.",
+    )
+    limit: int = Field(
+        default=5,
+        ge=1,
+        le=100,
+        description="Maximum number of recalled memories to return (default 5).",
+    )
+    snippet_chars: int | None = Field(
+        default=memory_svc.WHOAMI_RECALL_SNIPPET_CHARS,
+        ge=1,
+        description=(
+            "Character cap per memory snippet (default 200, matching whoami). "
+            "Pass null for full text."
+        ),
+    )
+    include_tags: bool = Field(
+        default=False,
+        description="Include attached tags on each entry. Off by default to keep recall compact.",
+    )
+    operation_id: str | None = Field(
+        default=None,
+        max_length=128,
+        description="Optional metering id; generated automatically when omitted.",
+    )
+
+
+class MemoryRecallEntryOut(BaseModel):
+    """Compact recall entry shared by ``whoami``, REST ``GET /memory/recall``,
+    MCP ``memory_recall``, CLI ``mycelium memory recall``, and task context
+    composition (task 53d0e70c)."""
+
+    id: uuid.UUID
+    origin: str | None = None
+    date: str
+    author: str | None = None
+    reach: Reach
+    text: str
+    text_truncated: bool | None = None
+    text_chars: int | None = None
+    tags: list[TagBrief] | None = None
+
+    @classmethod
+    def from_entry(cls, entry: memory_svc.RecallEntry) -> MemoryRecallEntryOut:
+        return cls(
+            id=entry.id,
+            origin=entry.origin,
+            date=entry.date,
+            author=entry.author,
+            reach=Reach(entry.reach),
+            text=entry.text,
+            text_truncated=True if entry.text_truncated else None,
+            text_chars=entry.text_chars if entry.text_truncated else None,
+            tags=(
+                [TagBrief(id=g.id, kind=g.kind, name=g.name, color=g.color) for g in entry.tags]
+                if entry.tags is not None
+                else None
+            ),
+        )
+
+
+async def _caller_handle(ctx: OpCtx) -> str | None:
+    """Resolve the caller's handle the same way ``whoami`` does so default
+    agent-lane recall uses the exact same query on every surface."""
+    if ctx.agent_token_id is not None:
+        row = (
+            await ctx.session.execute(
+                select(AiAssistant.handle, Identity.handle)
+                .select_from(AgentToken)
+                .join(AiAssistant, AiAssistant.id == AgentToken.assistant_id)
+                .outerjoin(
+                    Identity,
+                    (Identity.ai_assistant_id == AiAssistant.id) & (Identity.org_id == ctx.org_id),
+                )
+                .where(AgentToken.id == ctx.agent_token_id)
+            )
+        ).first()
+        if row is not None:
+            a_handle, ident_handle = row
+            return str(ident_handle or a_handle)
+    u_handle = (
+        await ctx.session.execute(
+            select(Identity.handle).where(
+                Identity.user_id == ctx.actor_id, Identity.org_id == ctx.org_id
+            )
+        )
+    ).scalar_one_or_none()
+    return str(u_handle) if u_handle is not None else None
+
+
+@operation(
+    "memory.recall",
+    domain=MEMORY,
+    kind=Kind.READ,
+    access="search:read",
+    params=MemoryRecallIn,
+    result=list[MemoryRecallEntryOut],
+)
+async def recall(ctx: OpCtx, p: MemoryRecallIn) -> list[MemoryRecallEntryOut]:
+    """Compact recall of workspace memories using the shared projection
+    (id, origin, date, author, reach, text snippet; tags only when
+    ``include_tags=True``). Without ``query``, runs the same agent-lane
+    recall that ``whoami`` returns, so MCP, REST and CLI serve the exact same
+    projection from one function. Member-level."""
+    op_id = p.operation_id or f"recall:{uuid.uuid4()}"
+    if (
+        p.query is None
+        and p.project_id is None
+        and not p.no_project
+        and p.channel_key is None
+        and p.channel_tag_id is None
+        and p.created_by is None
+    ):
+        handle = await _caller_handle(ctx)
+        entries = await memory_svc.recall_agent_lane(
+            ctx.session,
+            org_id=ctx.org_id,
+            actor_id=ctx.actor_id,
+            handle=handle,
+            operation_id=op_id,
+            limit=p.limit,
+            snippet_chars=p.snippet_chars,
+            include_tags=p.include_tags,
+        )
+        return [MemoryRecallEntryOut.from_entry(e) for e in entries]
+
+    query_text = p.query
+    channel_key = p.channel_key
+    if query_text is None:
+        handle = await _caller_handle(ctx)
+        query_text = f"{handle or 'agent'} memory index protocol operational state"
+        if channel_key is None and p.channel_tag_id is None:
+            channel_key = memory_svc.AGENT_CHANNEL_KEY
+
+    hits, _meta = await memory_svc.retrieve_with_meta(
+        ctx.session,
+        org_id=ctx.org_id,
+        actor_id=ctx.actor_id,
+        project_id=memory_svc.search_perimeter(p.project_id, no_project=p.no_project),
+        query=query_text,
+        operation_id=op_id,
+        limit=p.limit,
+        channel_tag_id=p.channel_tag_id,
+        channel_key=channel_key,
+        created_by=p.created_by,
+    )
+    entries = await memory_svc.project_recall(
+        ctx.session,
+        [h.blob for h in hits],
+        snippet_chars=p.snippet_chars,
+        include_tags=p.include_tags,
+    )
+    return [MemoryRecallEntryOut.from_entry(e) for e in entries]
 
 
 @operation(

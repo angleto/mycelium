@@ -59,7 +59,7 @@ handles (see the generated `tasks` section below). An agent never needs to
 over-fetch the org table and filter in its head.
 
 <!-- BEGIN GENERATED: mcp tool inventory (scripts/gen_mcp_coverage.py) -->
-**357 tools across 23 domains.** This inventory is generated from the live registry by `scripts/gen_mcp_coverage.py` — do not edit by hand; run `make mcp-coverage` to refresh. The one-line summary is each tool's first docstring line, so it cannot drift from the code.
+**358 tools across 23 domains.** This inventory is generated from the live registry by `scripts/gen_mcp_coverage.py` — do not edit by hand; run `make mcp-coverage` to refresh. The one-line summary is each tool's first docstring line, so it cannot drift from the code.
 
 ### search (3)
 
@@ -277,7 +277,7 @@ over-fetch the org table and filter in its head.
 | `workflow_states` | List a workflow's states (ordered). |
 | `workflow_transitions` | List a workflow's allowed (from -> to) transitions. |
 
-### memory (17)
+### memory (18)
 
 | Tool | Summary |
 |---|---|
@@ -294,6 +294,7 @@ over-fetch the org table and filter in its head.
 | `memory_migrate` | Backfill missing dense embeddings for this workspace's memory blobs |
 | `memory_migration_status` | Embedding-backfill coverage for the workspace: ``{total, migrated, |
 | `memory_reach_set` | Change how far one memory is recalled from, in place (ADR-0123): |
+| `memory_recall` | Compact recall of workspace memories using the shared projection |
 | `memory_recompute_tiers` | Recompute the hot/warm/cold tier of EVERY memory blob in the |
 | `memory_status` | Whether semantic (vector) retrieval is available, or memory is |
 | `memory_write` | Write a memory blob (embedding metered when produced; degrades |
