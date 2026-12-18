@@ -76,6 +76,7 @@ import uuid
 from enum import StrEnum
 
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core import security_events
 from mycelium_core.config import get_settings
@@ -210,7 +211,8 @@ def _wait_after(failures: int) -> dt.timedelta | None:
 async def admit_login(bucket: str) -> None:
     """Admit and charge one password attempt to ``bucket``, or refuse it.
     The charge commits whatever the attempt turns out to be; a session
-    issued afterwards clears it (``clear_login``)."""
+    issued afterwards clears it (``clear_login``). Like ``_charge``, never
+    call it while holding a session."""
     s = get_settings()
     async with admin_session() as session:
         await session.execute(_LOGIN_SWEEP, {"memory": s.auth_login_failure_memory_seconds})
@@ -231,11 +233,11 @@ async def admit_login(bucket: str) -> None:
         )
 
 
-async def clear_login(*buckets: str) -> None:
+async def clear_login(session: AsyncSession, *buckets: str) -> None:
     """Forget the charges of a login that issued a session, or of an address
-    whose password was just reset."""
-    async with admin_session() as session:
-        await session.execute(_LOGIN_CLEAR, {"bs": list(buckets)})
+    whose password was just reset. Runs in the caller's session, so the
+    charges go if and only if that session or that password is committed."""
+    await session.execute(_LOGIN_CLEAR, {"bs": list(buckets)})
 
 
 def identity_bucket(email: str) -> str:

@@ -393,67 +393,81 @@ def _absent_account_hash() -> str:
 
 
 @dataclass(frozen=True, slots=True)
-class _Attempt:
-    user: User
+class _Admission:
+    """An attempt already charged: the buckets a session will clear, and the
+    device token's device when the attempt was charged to it."""
+
     buckets: tuple[str, ...]
     device: device_trust.Device | None
 
 
-async def _authenticate(
-    session: AsyncSession, *, email: str, password: str, device_token: str | None
-) -> _Attempt:
+async def _admit(*, email: str, device_token: str | None) -> _Admission:
     """Admit the attempt against the address's failure schedule (or the
-    presented device's), then check the password. The attempt is charged
-    before the check and only a session clears it (``_issue_password_login``),
-    so a right password that still needs its second factor clears nothing."""
+    presented device's) and charge it, before the password is looked at. The
+    lookup and the charge each end their session before the next one opens: a
+    login that held one connection while its charge waited for a second
+    would, with as many like it as the pool has connections, leave them all
+    waiting."""
+    async with admin_session() as session:
+        account_id = (
+            await session.execute(select(User.id).where(User.email == email.lower()))
+        ).scalar_one_or_none()
+    device = device_trust.read(device_token)
+    charged, identity = auth_throttle.login_buckets(
+        email=email, account_id=account_id, device=device
+    )
+    await auth_throttle.admit_login(charged)
+    return _Admission(buckets=(charged, identity), device=device if charged != identity else None)
+
+
+async def _authenticate(session: AsyncSession, *, email: str, password: str) -> User:
+    """Check the password of an admitted attempt. Only a session clears the
+    charge (:func:`_issue_password_login`), so a right password that still
+    needs its second factor clears nothing."""
     user = (
         await session.execute(select(User).where(User.email == email.lower()))
     ).scalar_one_or_none()
-    device = device_trust.read(device_token)
-    charged, identity = auth_throttle.login_buckets(
-        email=email, account_id=user.id if user is not None else None, device=device
-    )
-    await auth_throttle.admit_login(charged)
     if user is None:
         verify_password(password, _absent_account_hash())
         raise AuthError(MessageCode.AUTH_INVALID_CREDENTIALS)
     if not user.is_active or not verify_password(password, user.password_hash):
         raise AuthError(MessageCode.AUTH_INVALID_CREDENTIALS)
     _check_verified(user)
-    trusted = device if charged != identity else None
-    return _Attempt(user=user, buckets=(charged, identity), device=trusted)
+    return user
 
 
 async def _issue_password_login(
-    session: AsyncSession, *, attempt: _Attempt, terminal: bool
+    session: AsyncSession, *, user: User, admission: _Admission, terminal: bool
 ) -> TokenPair:
-    pair = await _issue_login_pair(session, user=attempt.user, terminal=terminal)
-    await auth_throttle.clear_login(*attempt.buckets)
+    pair = await _issue_login_pair(session, user=user, terminal=terminal)
+    await auth_throttle.clear_login(session, *admission.buckets)
     # A client that came in on its device token keeps it; any other gets one.
-    if attempt.device is not None:
+    if admission.device is not None:
         return pair
-    return replace(pair, device_token=device_trust.mint(attempt.user.id))
+    return replace(pair, device_token=device_trust.mint(user.id))
 
 
 async def login(
-    session: AsyncSession,
     *,
     email: str,
     password: str,
     terminal: bool = False,
     device_token: str | None = None,
 ) -> TokenPair:
-    attempt = await _authenticate(
-        session, email=email, password=password, device_token=device_token
-    )
-    if attempt.user.mfa_enabled_at is not None:
-        # 401 mfa_required: the SPA pivots to /auth/login-mfa.
-        raise AuthError(MessageCode.AUTH_MFA_REQUIRED)
-    return await _issue_password_login(session, attempt=attempt, terminal=terminal)
+    """Password login. Opens its own sessions, one after the other: see
+    :func:`_admit`."""
+    admission = await _admit(email=email, device_token=device_token)
+    async with admin_session() as session:
+        user = await _authenticate(session, email=email, password=password)
+        if user.mfa_enabled_at is not None:
+            # 401 mfa_required: the SPA pivots to /auth/login-mfa.
+            raise AuthError(MessageCode.AUTH_MFA_REQUIRED)
+        return await _issue_password_login(
+            session, user=user, admission=admission, terminal=terminal
+        )
 
 
 async def login_mfa(
-    session: AsyncSession,
     *,
     email: str,
     password: str,
@@ -462,20 +476,23 @@ async def login_mfa(
     device_token: str | None = None,
 ) -> TokenPair:
     """Combined password + TOTP/backup-code login (used once MFA is
-    active). Consuming a backup code is persisted."""
+    active). Consuming a backup code is persisted. Opens its own sessions,
+    one after the other: see :func:`_admit`."""
     from mycelium_core.services.mfa import verify_mfa_code
 
-    attempt = await _authenticate(
-        session, email=email, password=password, device_token=device_token
-    )
-    if attempt.user.mfa_enabled_at is None:
-        raise DomainError(MessageCode.AUTH_MFA_NOT_ENABLED)
-    if not verify_mfa_code(attempt.user, totp_code):
-        # Charged like a wrong password: the attempt was admitted before the
-        # password check and nothing below clears it.
-        raise AuthError(MessageCode.AUTH_INVALID_TOTP)
-    await session.flush()  # persist backup-code consumption, if any
-    return await _issue_password_login(session, attempt=attempt, terminal=terminal)
+    admission = await _admit(email=email, device_token=device_token)
+    async with admin_session() as session:
+        user = await _authenticate(session, email=email, password=password)
+        if user.mfa_enabled_at is None:
+            raise DomainError(MessageCode.AUTH_MFA_NOT_ENABLED)
+        if not verify_mfa_code(user, totp_code):
+            # Charged like a wrong password: the attempt was admitted before
+            # the password check and nothing below clears it.
+            raise AuthError(MessageCode.AUTH_INVALID_TOTP)
+        await session.flush()  # persist backup-code consumption, if any
+        return await _issue_password_login(
+            session, user=user, admission=admission, terminal=terminal
+        )
 
 
 # ---- email verification -------------------------------------------------
@@ -616,7 +633,7 @@ async def reset_password(session: AsyncSession, *, raw_token: str, new_password:
     await session.flush()
     # The owner proved the mailbox: the address's failures are forgotten, so a
     # person past the limit gets back in from any device.
-    await auth_throttle.clear_login(auth_throttle.identity_bucket(user.email))
+    await auth_throttle.clear_login(session, auth_throttle.identity_bucket(user.email))
 
 
 # ---- JWT revocation -----------------------------------------------------

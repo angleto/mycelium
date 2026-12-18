@@ -169,9 +169,8 @@ async def test_pins_are_personal() -> None:
         async with tenant_session(str(owner.org_id), str(owner.user_id)) as s:
             s.add(Membership(org_id=owner.org_id, user_id=member.user_id, role=Role.member))
             await s.flush()
-        async with admin_session() as s:
-            mine = await login(s, email=owner_email, password="pw-strong-123")
-            theirs = await login(s, email=member_email, password="pw-strong-123")
+        mine = await login(email=owner_email, password="pw-strong-123")
+        theirs = await login(email=member_email, password="pw-strong-123")
         ws = str(owner.org_id)
         h_me = {"Authorization": f"Bearer {mine.access_token}", "X-Workspace-Id": ws}
         h_them = {"Authorization": f"Bearer {theirs.access_token}", "X-Workspace-Id": ws}

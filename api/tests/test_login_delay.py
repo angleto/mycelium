@@ -17,9 +17,12 @@ Observed on 2026-12-18 against the version before (the auth-throttle line at
 2ac13e4f, account lockout, schema at 0104), with the schedule's figures
 written as literals since that version has no such settings: the record is
 beside each test whose failure there shows the defect. Two failed there for a
-reason that is not the defect and carry no record: the owner's-device test
-stopped at reading ``device_token``, which that version does not return, and
-the burst test ran out of database connections before it could count.
+reason other than the one they test: the owner's-device test stopped at
+reading ``device_token``, which that version does not return, and the burst
+test ran out of database connections before it could count. The second was a
+defect of its own, a login waiting for a second connection while it held
+one; the first version of the delay kept it, and the burst failed on it again
+at b03e38c7. ``test_a_login_holds_one_connection_at_a_time`` holds it.
 """
 
 from __future__ import annotations
@@ -31,6 +34,7 @@ from typing import Any
 import pyotp
 from httpx import ASGITransport, AsyncClient, Response
 from sqlalchemy import text
+from tests_helpers import peak_connections
 
 from mycelium_api.main import app
 from mycelium_core.config import get_settings
@@ -278,3 +282,21 @@ async def test_an_open_session_keeps_refreshing_while_its_address_is_slowed() ->
         assert slowed[-1] == (429, "auth.login_delayed")
         refreshed = await c.post("/auth/refresh", json={"refresh_token": session["refresh_token"]})
     assert refreshed.status_code == 200, refreshed.text
+
+
+async def test_a_login_holds_one_connection_at_a_time() -> None:
+    """With two, as many parallel logins as the pool has connections wait on
+    each other and answer 500, whatever address they name. Observed on
+    b03e38c7: 2 for each of the three."""
+    email = _email()
+    await _account(email)
+    for who, password, expected in (
+        (email, _PW, 200),
+        (email, _WRONG, 401),
+        (_email(), _WRONG, 401),
+    ):
+        async with _client() as c:
+            with peak_connections() as peak:
+                r = await c.post("/auth/login", json={"email": who, "password": password})
+        assert r.status_code == expected, r.text
+        assert peak() == 1

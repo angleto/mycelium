@@ -92,14 +92,12 @@ async def signup_endpoint(body: SignupIn) -> SignupOut:
 
 @router.post("/login", response_model=TokenOut, dependencies=[_throttled(AuthRouteClass.password)])
 async def login_endpoint(body: LoginIn) -> TokenOut:
-    async with admin_session() as session:
-        pair = await login(
-            session,
-            email=body.email,
-            password=body.password,
-            terminal=body.terminal,
-            device_token=body.device_token,
-        )
+    pair = await login(
+        email=body.email,
+        password=body.password,
+        terminal=body.terminal,
+        device_token=body.device_token,
+    )
     return TokenOut(
         token=pair.access_token,
         refresh_token=pair.refresh_token,
@@ -114,15 +112,13 @@ async def login_endpoint(body: LoginIn) -> TokenOut:
 async def login_mfa_endpoint(body: LoginMfaIn) -> TokenOut:
     """Combined password + TOTP/backup-code login. Use once /auth/login
     has answered 401 auth.mfa_required."""
-    async with admin_session() as session:
-        pair = await login_mfa(
-            session,
-            email=body.email,
-            password=body.password,
-            totp_code=body.totp_code,
-            terminal=body.terminal,
-            device_token=body.device_token,
-        )
+    pair = await login_mfa(
+        email=body.email,
+        password=body.password,
+        totp_code=body.totp_code,
+        terminal=body.terminal,
+        device_token=body.device_token,
+    )
     return TokenOut(
         token=pair.access_token,
         refresh_token=pair.refresh_token,
