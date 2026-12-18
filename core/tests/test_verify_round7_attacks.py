@@ -30,6 +30,7 @@ from mycelium_core.models.identity import Identity
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_move import TaskMove
 from mycelium_core.services import ai_assistants as assistants_svc
+from mycelium_core.services import authorship
 from mycelium_core.services import escalations as escalations_svc
 from mycelium_core.services import identities as identities_svc
 from mycelium_core.services import task_leases as leases_svc
@@ -80,7 +81,7 @@ async def test_a_round_only_a_person_closes_stays_in_front_of_the_person(
 
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
         needs_person = (
-            await s.execute(select(leases_svc.round_needs_person()).where(Task.id == task_id))
+            await s.execute(select(authorship.round_needs_person()).where(Task.id == task_id))
         ).scalar_one()
         still_open = task_id in {
             t.id

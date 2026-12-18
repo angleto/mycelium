@@ -325,6 +325,18 @@ class MessageCode(enum.StrEnum):
     TASK_VERIFIER_PERSON_ONLY = "task.verifier_person_only"
     TASK_CHECK_REPORT_INVALID = "task.check_report_invalid"
     TASK_CHECK_COUNTED_NOTHING = "task.check_counted_nothing"
+    TASK_CHECK_ASSERTION_NOT_PASSED = "task.check_assertion_not_passed"
+    TASK_CHECK_ASSERTIONS_MISSING = "task.check_assertions_missing"
+    TASK_CHECK_RED_ON_CLOSE = "task.check_red_on_close"
+    TASK_CHECK_ATTACK_EXIT = "task.check_attack_exit"
+    TASK_CHECK_BASE_RED = "task.check_base_red"
+    TASK_CHECK_CRITERION_GAMING = "task.check_criterion_gaming"
+    TASK_CHECK_CRITERION_UNJUDGED = "task.check_criterion_unjudged"
+    TASK_CHECK_CONTRACT_EDITOR = "task.check_contract_editor"
+    TASK_CONTRACT_INVALID = "task.contract_invalid"
+    TASK_CONTRACT_MISSING = "task.contract_missing"
+    TASK_CONTRACT_FROZEN = "task.contract_frozen"
+    TASK_CONTRACT_BASE_CONFLICT = "task.contract_base_conflict"
     TASK_ESCALATED = "task.escalated"
     TASK_HELD_BACK = "task.held_back"
     TASK_HOLD_RELEASE = "task.hold.release"
@@ -1350,7 +1362,81 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "close has no cause. cause_is_the_servers: realigned is recorded by the server "
             "when a change of workflow takes a task out of a station; no checker reports it. "
             "cost_without_possession: a cost is reported only by the "
-            "worker whose possession the move or the release ends"
+            "worker whose possession the move or the release ends. assertion_duplicate: each "
+            "assertion of the contract is reported once. assertion_unknown: an assertion "
+            "number the contract in force does not have. assertion_outcome_mismatch: a command "
+            "assertion's outcome is its exit code's, 0 a pass; name only inconclusive, for one "
+            "that could not run. assertion_exit_missing: a command assertion reports its exit "
+            "code, or is inconclusive. judgment_outcome_missing: a judgment reports pass, fail "
+            "or inconclusive. inconclusive_needs_spec: a send-back with an inconclusive "
+            "assertion names cause spec, the contract being what is in question. "
+            "mutant_clean_missing: a mutant carries the clean run of the same command on the "
+            "delivery, exiting 0. criterion_duplicate: each criterion path is judged once. "
+            "base_report_missing: the attempt froze a base commit, so a model's close reports "
+            "the sha checked, the base tests rerun and the paths changed. "
+            "criterion_reason_short: after two send-backs since a person last decided, a "
+            "legitimate criterion change carries a reason of 40 characters or more"
+        ),
+        MessageCode.TASK_CHECK_ASSERTION_NOT_PASSED: (
+            "Assertion {number} of the contract was found {outcome}, and a close rests on "
+            "every assertion passing. Send the work back: cause implementation or gate for a "
+            "failure, spec for an inconclusive one, which returns the task to a person"
+        ),
+        MessageCode.TASK_CHECK_ASSERTIONS_MISSING: (
+            "This close does not report assertions {numbers} of the contract in force. A "
+            "model closing work reports the check of every assertion, by number "
+            "(task_contract_get lists them)"
+        ),
+        MessageCode.TASK_CHECK_RED_ON_CLOSE: (
+            "Command {position} of this close exited other than 0 ({command}). A close's "
+            "commands are green: a command expected to fail is an attack, reported in "
+            "attacks with the exit code it must produce"
+        ),
+        MessageCode.TASK_CHECK_ATTACK_EXIT: (
+            "Attack {position} of this close exited {got}, not the {expected} it expected. An "
+            "attack that does not exit exactly as expected is a finding: send the work back, "
+            "or correct the attack and run it again"
+        ),
+        MessageCode.TASK_CHECK_BASE_RED: (
+            "Base test {position} rerun on the delivery failed ({command}). The tests the base "
+            "commit carried pass on the delivery, or the work goes back"
+        ),
+        MessageCode.TASK_CHECK_CRITERION_GAMING: (
+            "The change to {path} was judged gaming: a criterion weakened to pass. The work "
+            "goes back, with cause gate"
+        ),
+        MessageCode.TASK_CHECK_CRITERION_UNJUDGED: (
+            "This close does not judge the round's change to {paths}: tests, gates and "
+            "measurement configurations are criteria of the check, and each one the round "
+            "changed is judged legitimate or gaming (criteria) by the checker"
+        ),
+        MessageCode.TASK_CHECK_CONTRACT_EDITOR: (
+            "This worker revised the contract after the attempt was taken, so it does not "
+            "close it: another worker that is not an author of the round checks it, or a person"
+        ),
+        MessageCode.TASK_CONTRACT_INVALID: (
+            "This contract cannot be written ({reason}). number_duplicate: each assertion has "
+            "its own number. command_missing: a command assertion binds the command it passes "
+            "by. command_on_judgment: a judgment binds no command. base_sha: a base commit is "
+            "7 to 64 hexadecimal characters. repository: a repository is named in 1 to 500 "
+            "characters"
+        ),
+        MessageCode.TASK_CONTRACT_MISSING: (
+            "This task has no contract, and an agent takes only a task that says what done "
+            "means: a task a person wrote, or one with numbered assertions. Write its "
+            "contract (task_contract_set) or pick another task"
+        ),
+        MessageCode.TASK_CONTRACT_FROZEN: (
+            "The contract of this attempt was frozen when the work was taken, and this worker "
+            "cannot revise it ({reason}). author: it authored the round. unattributed: the "
+            "round's authors cannot be told apart, so only a person revises it. checker: it "
+            "holds the task in a checking station, and a checker does not write the contract "
+            "it checks. A person, or a worker that is no author of the round, revises it"
+        ),
+        MessageCode.TASK_CONTRACT_BASE_CONFLICT: (
+            "This attempt continues a round whose base commit is {frozen}, and this take names "
+            "{given}. The base of a round is frozen at its first take: name the same one, or "
+            "none"
         ),
         MessageCode.TASK_CHECK_COUNTED_NOTHING: (
             "Command {position} of this report examined nothing ({command}): its "
@@ -1887,6 +1973,95 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "controllo che non ha esaminato niente è un fallimento, quindi non chiude il "
             "lavoro: eseguilo su ciò che deve controllare e riporta quanti elementi ha "
             "esaminato, oppure rimanda indietro il lavoro"
+        ),
+        MessageCode.TASK_CHECK_REPORT_INVALID: (
+            "Questo spostamento non può portare ciò che riporta ({reason}). not_a_check: un "
+            "rapporto di controllo (sha, comandi, causa) va solo sullo spostamento che porta "
+            "un task fuori da una stazione di controllo. cause_missing: un agente che rimanda "
+            "indietro il lavoro dice perché: spec, implementation, gate o tool. "
+            "cause_on_close: una chiusura non ha causa. cause_is_the_servers: realigned lo "
+            "registra il server quando un cambio di workflow porta un task fuori da una "
+            "stazione; nessun controllore lo riporta. cost_without_possession: un costo lo "
+            "riporta solo il worker il cui possesso termina con lo spostamento o il rilascio. "
+            "assertion_duplicate: ogni asserzione del contratto è riportata una volta. "
+            "assertion_unknown: un numero di asserzione che il contratto in vigore non ha. "
+            "assertion_outcome_mismatch: l'esito di un'asserzione a comando è quello del suo "
+            "codice d'uscita, 0 un successo; indica solo inconclusive, per una che non si è "
+            "potuta eseguire. assertion_exit_missing: un'asserzione a comando riporta il suo "
+            "codice d'uscita, oppure è inconclusive. judgment_outcome_missing: un giudizio "
+            "riporta pass, fail o inconclusive. inconclusive_needs_spec: un rimando con "
+            "un'asserzione inconclusive indica la causa spec, perché in discussione è il "
+            "contratto. mutant_clean_missing: un mutante porta l'esecuzione pulita dello "
+            "stesso comando sulla consegna, con uscita 0. criterion_duplicate: ogni percorso "
+            "di criterio è giudicato una volta. base_report_missing: il tentativo ha congelato "
+            "un commit di base, quindi la chiusura di un modello riporta lo sha controllato, i "
+            "test della base rieseguiti e i percorsi cambiati. criterion_reason_short: dopo "
+            "due rimandi da quando una persona ha deciso l'ultima volta, una modifica "
+            "legittima di un criterio porta una ragione di almeno 40 caratteri"
+        ),
+        MessageCode.TASK_CHECK_ASSERTION_NOT_PASSED: (
+            "L'asserzione {number} del contratto è risultata {outcome}, e una chiusura richiede "
+            "che ogni asserzione passi. Rimanda indietro il lavoro: causa implementation o "
+            "gate per un fallimento, spec per un esito inconclusive, che riporta il task a "
+            "una persona"
+        ),
+        MessageCode.TASK_CHECK_ASSERTIONS_MISSING: (
+            "Questa chiusura non riporta le asserzioni {numbers} del contratto in vigore. Un "
+            "modello che chiude il lavoro riporta il controllo di ogni asserzione, per numero "
+            "(task_contract_get le elenca)"
+        ),
+        MessageCode.TASK_CHECK_RED_ON_CLOSE: (
+            "Il comando {position} di questa chiusura è uscito con un codice diverso da 0 "
+            "({command}). I comandi di una chiusura sono verdi: un comando che deve fallire è "
+            "un attacco, riportato in attacks col codice d'uscita che deve produrre"
+        ),
+        MessageCode.TASK_CHECK_ATTACK_EXIT: (
+            "L'attacco {position} di questa chiusura è uscito con {got}, non con il {expected} "
+            "atteso. Un attacco che non esce esattamente come atteso è un risultato: rimanda "
+            "indietro il lavoro, oppure correggi l'attacco ed eseguilo di nuovo"
+        ),
+        MessageCode.TASK_CHECK_BASE_RED: (
+            "Il test della base {position}, rieseguito sulla consegna, è fallito ({command}). "
+            "I test che il commit di base aveva passano sulla consegna, o il lavoro torna "
+            "indietro"
+        ),
+        MessageCode.TASK_CHECK_CRITERION_GAMING: (
+            "La modifica a {path} è stata giudicata gaming: un criterio indebolito per "
+            "passare. Il lavoro torna indietro, con causa gate"
+        ),
+        MessageCode.TASK_CHECK_CRITERION_UNJUDGED: (
+            "Questa chiusura non giudica la modifica del round a {paths}: test, gate e "
+            "configurazioni di misura sono criteri del controllo, e ognuno che il round ha "
+            "cambiato è giudicato legitimate o gaming (criteria) da chi controlla"
+        ),
+        MessageCode.TASK_CHECK_CONTRACT_EDITOR: (
+            "Questo worker ha rivisto il contratto dopo la presa del tentativo, quindi non lo "
+            "chiude: lo controlla un altro worker che non è autore del round, o una persona"
+        ),
+        MessageCode.TASK_CONTRACT_INVALID: (
+            "Questo contratto non si può scrivere ({reason}). number_duplicate: ogni "
+            "asserzione ha il suo numero. command_missing: un'asserzione a comando lega il "
+            "comando con cui passa. command_on_judgment: un giudizio non lega alcun comando. "
+            "base_sha: un commit di base è di 7-64 caratteri esadecimali. repository: un "
+            "repository si nomina in 1-500 caratteri"
+        ),
+        MessageCode.TASK_CONTRACT_MISSING: (
+            "Questo task non ha un contratto, e un agente prende solo un task che dice cosa "
+            "vuol dire fatto: un task scritto da una persona, o uno con asserzioni numerate. "
+            "Scrivine il contratto (task_contract_set) o scegli un altro task"
+        ),
+        MessageCode.TASK_CONTRACT_FROZEN: (
+            "Il contratto di questo tentativo è stato congelato alla presa del lavoro, e "
+            "questo worker non può rivederlo ({reason}). author: è autore del round. "
+            "unattributed: gli autori del round non si distinguono, quindi lo rivede solo una "
+            "persona. checker: tiene il task in una stazione di controllo, e chi controlla "
+            "non scrive il contratto che controlla. Lo rivede una persona, o un worker che "
+            "non è autore del round"
+        ),
+        MessageCode.TASK_CONTRACT_BASE_CONFLICT: (
+            "Questo tentativo continua un round il cui commit di base è {frozen}, e questa "
+            "presa indica {given}. La base di un round si congela alla prima presa: indica la "
+            "stessa, o nessuna"
         ),
         MessageCode.IDEMPOTENCY_KEY_INVALID: (
             "La chiave di idempotenza è vuota o più lunga di {max_chars} caratteri"

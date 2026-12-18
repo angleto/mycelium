@@ -127,6 +127,13 @@ bind_route(router, "GET", "/checks", "tasks.checks", name="task_checks")
 bind_route(router, "GET", "/check-log", "tasks.check_log", name="task_check_log")
 bind_route(router, "GET", "/moves", "tasks.moves", name="task_moves")
 bind_route(router, "GET", "/escape-rates", "tasks.escape_rates", name="check_escape_rates")
+# The task's contract and each attempt's commitment (docs/adr/0124). MCP:
+# ``task_contract_get``, ``task_contract_set``, ``task_contract_history``.
+bind_route(router, "GET", "/contract", "tasks.contract_get", name="task_contract_get")
+bind_route(router, "POST", "/contract", "tasks.contract_set", name="task_contract_set")
+bind_route(
+    router, "GET", "/contract-history", "tasks.contract_history", name="task_contract_history"
+)
 # A task returned to a person as a decision (docs/adr/0104): its state, an
 # agent's escalation, a person's resolution and budget, and a workflow's
 # threshold of send-backs. MCP tools of the same names.
@@ -864,6 +871,8 @@ async def pull_task(
         transition_to=body.transition_to,
         tag_id=body.tag_id,
         exclude_own_handoffs=body.exclude_own_handoffs,
+        base_sha=body.base_sha.lower() if body.base_sha else None,
+        repository=body.repository,
     )
     return LeasePullOut(
         task=await _task_out(ctx, task),
@@ -917,6 +926,8 @@ async def acquire_lease(
         worker_id=body.worker_id,
         ttl_seconds=body.ttl_seconds,
         preempt=body.preempt,
+        base_sha=body.base_sha.lower() if body.base_sha else None,
+        repository=body.repository,
     )
     return _lease_out(
         lease,

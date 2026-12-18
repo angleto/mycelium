@@ -187,6 +187,8 @@ async def test_a_close_that_names_its_worker_only_in_the_header_is_accepted() ->
             json={
                 "expected_version": await _version(c, owner, task_id),
                 "state_id": states["closed"],
+                # The one judgment of the task's prose contract (docs/adr/0124).
+                "report": {"assertions": [{"number": 1, "outcome": "pass"}]},
             },
         )
         assert closed.status_code == 200, closed.text
@@ -207,7 +209,7 @@ async def test_a_change_of_project_records_its_move_under_the_worker_of_the_call
     another workflow writes a revision stamped with its worker and a
     task_moves row with none: two sources for one fact, the round-1 defect.
     A model move with no worker makes every worker of its principal an
-    author of the round (``task_leases.round_author``).
+    author of the round (``authorship.round_author``).
 
     Observed on b44ec976: the realign move's worker_id is NULL while the
     task's revisions of the same call name the extension's worker."""

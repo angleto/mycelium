@@ -34,7 +34,7 @@ The row holds what the server sees and what the checker says, kept apart:
   worker declared when it was opened (`agent_workers.model`, `.provider`,
   new; a retry of the opening with the same `operation_id` never writes
   them, so a worker cannot name a model after the checks it made); the authors of
-  the round by the close guard's own predicate (`task_leases.round_author`,
+  the round by the close guard's own predicate (`authorship.round_author`,
   now taking a column so the list and the guard are one statement) and
   their declared models, or, when a model nobody can be named for worked in
   the round, no author and `authors_known` false (ADR-0102: listing every

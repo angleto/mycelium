@@ -1,0 +1,1102 @@
+{
+ "source": "task_check_log, recorded 2026-12-08T00:00Z to 2026-12-17T00:00Z, outcome done, checker_class model, read 2026-12-18",
+ "closes_by_models": 77,
+ "checks": [
+  {
+   "verification": "a894f496",
+   "recorded_at": "2026-12-08T13:10:17Z",
+   "sha": true,
+   "commands": [
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    }
+   ]
+  },
+  {
+   "verification": "ad94e25e",
+   "recorded_at": "2026-12-08T15:03:09Z",
+   "sha": true,
+   "commands": [
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    }
+   ]
+  },
+  {
+   "verification": "115b23c1",
+   "recorded_at": "2026-12-08T15:55:05Z",
+   "sha": true,
+   "commands": [
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    }
+   ]
+  },
+  {
+   "verification": "e31b578c",
+   "recorded_at": "2026-12-08T16:22:50Z",
+   "sha": true,
+   "commands": [
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    }
+   ]
+  },
+  {
+   "verification": "f06439ca",
+   "recorded_at": "2026-12-14T09:29:28Z",
+   "sha": true,
+   "commands": [
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    }
+   ]
+  },
+  {
+   "verification": "f7511105",
+   "recorded_at": "2026-12-14T15:26:50Z",
+   "sha": true,
+   "commands": [
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    }
+   ]
+  },
+  {
+   "verification": "4cec5e5d",
+   "recorded_at": "2026-12-14T15:32:57Z",
+   "sha": true,
+   "commands": [
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    }
+   ]
+  },
+  {
+   "verification": "894406af",
+   "recorded_at": "2026-12-15T08:33:21Z",
+   "sha": true,
+   "commands": [
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    }
+   ]
+  },
+  {
+   "verification": "761cb6f5",
+   "recorded_at": "2026-12-15T08:51:43Z",
+   "sha": true,
+   "commands": [
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    }
+   ]
+  },
+  {
+   "verification": "554cb699",
+   "recorded_at": "2026-12-15T09:01:10Z",
+   "sha": true,
+   "commands": [
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    }
+   ]
+  },
+  {
+   "verification": "7d75abc6",
+   "recorded_at": "2026-12-15T09:05:42Z",
+   "sha": true,
+   "commands": [
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    }
+   ]
+  },
+  {
+   "verification": "d486685a",
+   "recorded_at": "2026-12-15T09:10:08Z",
+   "sha": true,
+   "commands": [
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    }
+   ]
+  },
+  {
+   "verification": "32436c2b",
+   "recorded_at": "2026-12-15T09:13:52Z",
+   "sha": true,
+   "commands": [
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    }
+   ]
+  },
+  {
+   "verification": "c201f565",
+   "recorded_at": "2026-12-15T09:18:11Z",
+   "sha": true,
+   "commands": [
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    }
+   ]
+  },
+  {
+   "verification": "ddd75beb",
+   "recorded_at": "2026-12-15T09:20:28Z",
+   "sha": true,
+   "commands": [
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    }
+   ]
+  },
+  {
+   "verification": "af9cee6a",
+   "recorded_at": "2026-12-15T09:22:08Z",
+   "sha": true,
+   "commands": [
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    }
+   ]
+  },
+  {
+   "verification": "16618d51",
+   "recorded_at": "2026-12-15T16:51:18Z",
+   "sha": true,
+   "commands": [
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    }
+   ]
+  },
+  {
+   "verification": "3aceb5a4",
+   "recorded_at": "2026-12-15T16:51:30Z",
+   "sha": true,
+   "commands": [
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    }
+   ]
+  },
+  {
+   "verification": "29c40ea1",
+   "recorded_at": "2026-12-15T18:07:34Z",
+   "sha": true,
+   "commands": [
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    }
+   ]
+  },
+  {
+   "verification": "2c0b2de2",
+   "recorded_at": "2026-12-15T18:09:53Z",
+   "sha": true,
+   "commands": [
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    }
+   ]
+  },
+  {
+   "verification": "25554262",
+   "recorded_at": "2026-12-15T20:39:49Z",
+   "sha": true,
+   "commands": [
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 2,
+     "checked_count": null
+    },
+    {
+     "exit_code": 2,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 2,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    }
+   ]
+  },
+  {
+   "verification": "1a9716ec",
+   "recorded_at": "2026-12-15T20:40:11Z",
+   "sha": true,
+   "commands": [
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    }
+   ]
+  },
+  {
+   "verification": "35831bf3",
+   "recorded_at": "2026-12-15T21:01:43Z",
+   "sha": true,
+   "commands": [
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    }
+   ]
+  },
+  {
+   "verification": "7560c449",
+   "recorded_at": "2026-12-15T21:22:43Z",
+   "sha": true,
+   "commands": [
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    }
+   ]
+  },
+  {
+   "verification": "cc11761b",
+   "recorded_at": "2026-12-15T21:29:06Z",
+   "sha": true,
+   "commands": [
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    }
+   ]
+  },
+  {
+   "verification": "bb0d320f",
+   "recorded_at": "2026-12-16T00:01:03Z",
+   "sha": true,
+   "commands": [
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    }
+   ]
+  },
+  {
+   "verification": "a4a3e5a2",
+   "recorded_at": "2026-12-16T01:11:24Z",
+   "sha": true,
+   "commands": [
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    }
+   ]
+  },
+  {
+   "verification": "eb87f6c9",
+   "recorded_at": "2026-12-16T06:53:40Z",
+   "sha": true,
+   "commands": [
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    }
+   ]
+  },
+  {
+   "verification": "9c83e902",
+   "recorded_at": "2026-12-16T07:56:32Z",
+   "sha": true,
+   "commands": [
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    }
+   ]
+  },
+  {
+   "verification": "dcaae110",
+   "recorded_at": "2026-12-16T07:56:33Z",
+   "sha": true,
+   "commands": [
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    }
+   ]
+  },
+  {
+   "verification": "0c7c695a",
+   "recorded_at": "2026-12-16T07:56:34Z",
+   "sha": true,
+   "commands": [
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    }
+   ]
+  },
+  {
+   "verification": "d5067fad",
+   "recorded_at": "2026-12-16T08:43:15Z",
+   "sha": true,
+   "commands": [
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    }
+   ]
+  },
+  {
+   "verification": "a55e2aef",
+   "recorded_at": "2026-12-16T08:43:17Z",
+   "sha": true,
+   "commands": [
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    }
+   ]
+  },
+  {
+   "verification": "409b1cba",
+   "recorded_at": "2026-12-16T08:43:20Z",
+   "sha": true,
+   "commands": [
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    }
+   ]
+  },
+  {
+   "verification": "03e0b24d",
+   "recorded_at": "2026-12-16T11:39:45Z",
+   "sha": true,
+   "commands": [
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    }
+   ]
+  },
+  {
+   "verification": "a96cfd31",
+   "recorded_at": "2026-12-16T12:53:47Z",
+   "sha": true,
+   "commands": [
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    }
+   ]
+  },
+  {
+   "verification": "f8ff2309",
+   "recorded_at": "2026-12-16T13:48:58Z",
+   "sha": true,
+   "commands": [
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    }
+   ]
+  },
+  {
+   "verification": "ae493317",
+   "recorded_at": "2026-12-16T13:56:56Z",
+   "sha": true,
+   "commands": [
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    }
+   ]
+  },
+  {
+   "verification": "b549c978",
+   "recorded_at": "2026-12-16T14:00:19Z",
+   "sha": true,
+   "commands": [
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    }
+   ]
+  },
+  {
+   "verification": "6c9045b2",
+   "recorded_at": "2026-12-16T22:14:23Z",
+   "sha": true,
+   "commands": [
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 1,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    },
+    {
+     "exit_code": 0,
+     "checked_count": null
+    }
+   ]
+  }
+ ]
+}
