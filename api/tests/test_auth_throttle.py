@@ -23,6 +23,7 @@ from collections.abc import Iterator
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
+from tests_helpers import peak_connections
 
 from mycelium_api.main import app
 from mycelium_core.config import get_settings
@@ -244,3 +245,21 @@ async def test_the_table_stores_no_address_in_clear() -> None:
         buckets = (await s.execute(text("SELECT bucket FROM auth_throttle"))).scalars().all()
     assert buckets
     assert all(len(b) == 64 and "203.0.113.44" not in b for b in buckets)
+
+
+@pytest.mark.parametrize("route", ["/auth/forgot-password", "/auth/resend-verification"])
+async def test_a_mail_request_holds_one_connection_at_a_time(
+    route: str, mailer: _FakeMailer
+) -> None:
+    """Observed on ca12bf6c: 2 for both routes, the recipient's charge taking
+    a second connection while the request held its own."""
+    email = _email()
+    async with admin_session() as s:
+        await signup(s, email=email, password=_PASSWORD, org_name="W")
+    mailer.sent.clear()
+    async with _client() as c:
+        with peak_connections() as peak:
+            r = await c.post(route, json={"email": email}, headers=_from("203.0.113.9"))
+    assert r.is_success, r.text
+    assert [m.to for m in mailer.sent] == [email]
+    assert peak() == 1

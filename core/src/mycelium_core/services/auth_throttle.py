@@ -133,6 +133,8 @@ def _origin_budget(route_class: AuthRouteClass) -> int:
 
 
 async def _charge(bucket: str) -> int:
+    """Commits on a connection of its own: never call it while holding a
+    session, or concurrent callers can exhaust the pool waiting for it."""
     window = get_settings().auth_throttle_window_seconds
     async with admin_session() as session:
         await session.execute(_SWEEP, {"w": window})

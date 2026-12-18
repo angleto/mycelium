@@ -22,7 +22,7 @@ import secrets
 import uuid
 from dataclasses import dataclass, replace
 
-from sqlalchemy import select, text
+from sqlalchemy import ColumnElement, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -505,35 +505,60 @@ async def verify_email(session: AsyncSession, *, raw_token: str) -> TokenPair:
     return await _issue_login_pair(session, user=user)
 
 
-async def resend_verification(session: AsyncSession, *, email: str) -> None:
+async def resend_verification(*, email: str) -> None:
     """Mint a fresh verification token. Always succeeds silently
     (account-enumeration avoidance); the outcome is visible only via the
-    mailbox."""
-    user = (
-        await session.execute(select(User).where(User.email == email.lower()))
-    ).scalar_one_or_none()
-    if (
-        user is not None
-        and user.email_verified_at is None
-        and await auth_throttle.admit_mail(recipient=user.email)
-    ):
-        await _issue_verification(session, user=user)
+    mailbox. Opens its own sessions, one after the other: see
+    :func:`_admitted_recipient`."""
+    unverified = User.email_verified_at.is_(None)
+    recipient = await _admitted_recipient(email, unverified)
+    if recipient is None:
+        return
+    async with admin_session() as session:
+        user = (
+            await session.execute(select(User).where(User.email == recipient, unverified))
+        ).scalar_one_or_none()
+        if user is not None:
+            await _issue_verification(session, user=user)
 
 
 # ---- password reset -----------------------------------------------------
 
 
-async def request_password_reset(
-    session: AsyncSession, *, email: str, ip: str | None = None
-) -> None:
+async def _admitted_recipient(email: str, *conditions: ColumnElement[bool]) -> str | None:
+    """The account address an auth mail may go to now, its cap charged; None
+    when there is no such account or its cap is spent. The lookup and the
+    charge each end their session before the next one opens: a request that
+    held one connection while its charge waited for a second would, with as
+    many like it as the pool has connections, leave them all waiting."""
+    async with admin_session() as session:
+        recipient = (
+            await session.execute(
+                select(User.email).where(User.email == email.lower(), *conditions)
+            )
+        ).scalar_one_or_none()
+    if recipient is None or not await auth_throttle.admit_mail(recipient=recipient):
+        return None
+    return recipient
+
+
+async def request_password_reset(*, email: str, ip: str | None = None) -> None:
     """Issue a reset token and email it. Always silent regardless of
-    whether the address exists (enumeration-safe)."""
-    s = get_settings()
-    user = (
-        await session.execute(select(User).where(User.email == email.lower()))
-    ).scalar_one_or_none()
-    if user is None or not await auth_throttle.admit_mail(recipient=user.email):
+    whether the address exists (enumeration-safe). Opens its own sessions,
+    one after the other: see :func:`_admitted_recipient`."""
+    recipient = await _admitted_recipient(email)
+    if recipient is None:
         return
+    async with admin_session() as session:
+        user = (
+            await session.execute(select(User).where(User.email == recipient))
+        ).scalar_one_or_none()
+        if user is not None:
+            await _issue_password_reset(session, user=user, ip=ip)
+
+
+async def _issue_password_reset(session: AsyncSession, *, user: User, ip: str | None) -> None:
+    s = get_settings()
     raw = secrets.token_urlsafe(32)
     expires = dt.datetime.now(dt.UTC) + dt.timedelta(minutes=s.password_reset_ttl_minutes)
     session.add(
