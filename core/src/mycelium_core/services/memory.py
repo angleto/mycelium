@@ -18,6 +18,7 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
+from typing import Any
 
 from sqlalchemy import (
     ColumnElement,
@@ -606,6 +607,11 @@ async def _refuse_lost_task_sources(
 #: silent default is how one lesson became two copies in two projects.
 AGENT_CHANNEL_KEY = "agent"
 
+#: Recall snippet caps shared across MCP, REST, and CLI so every surface
+#: agrees on what a recall index carries (task 53d0e70c).
+RECALL_SNIPPET_CHARS = 500
+WHOAMI_RECALL_SNIPPET_CHARS = 200
+
 #: Cosine similarity (bge-m3, normalised vectors) at or above which a write
 #: is the same memory as an existing one (docs/adr/0123).
 #:
@@ -741,6 +747,141 @@ async def origin_project_names(
         bid: (None if pid is None else names.get(pid, f"unknown project {str(pid)[:8]}"))
         for bid, pid in origins.items()
     }
+
+
+async def author_kinds_by_identity(
+    session: AsyncSession, identity_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, str]:
+    """Identity id -> ``'user'`` or ``'ai_assistant'``, in one batch query."""
+    unique = list(dict.fromkeys(identity_ids))
+    if not unique:
+        return {}
+    from mycelium_core.models.identity import Identity
+
+    rows = await session.execute(select(Identity.id, Identity.kind).where(Identity.id.in_(unique)))
+    return {
+        ident_id: kind.value if hasattr(kind, "value") else str(kind)
+        for ident_id, kind in rows.all()
+    }
+
+
+@dataclass(frozen=True, slots=True)
+class RecallEntry:
+    """Compact recall projection shared by ``whoami``, REST, CLI, and task
+    context composition (task 53d0e70c).
+
+    Carries only what a reader needs to decide whether to open a memory
+    (``id``, ``origin``, ``date``, ``author``, ``reach``, ``text``, plus
+    truncation length when cut). Tags are loaded and emitted only when
+    explicitly requested (``include_tags=True``) or via ``memory_get_blob``.
+    """
+
+    id: uuid.UUID
+    origin: str | None
+    date: str
+    author: str | None
+    reach: str
+    text: str
+    text_truncated: bool = False
+    text_chars: int | None = None
+    tags: tuple[Tag, ...] | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "id": str(self.id),
+            "origin": self.origin,
+            "date": self.date,
+            "author": self.author,
+            "reach": self.reach,
+            "text": self.text,
+        }
+        if self.text_truncated:
+            out["text_truncated"] = True
+            out["text_chars"] = self.text_chars
+        if self.tags is not None:
+            out["tags"] = [
+                {
+                    "id": str(g.id),
+                    "kind": g.kind.value,
+                    "name": g.name,
+                    **({"color": g.color} if g.color is not None else {}),
+                }
+                for g in self.tags
+            ]
+        return {k: v for k, v in out.items() if v is not None}
+
+
+async def project_recall(
+    session: AsyncSession,
+    blobs: Sequence[MemoryBlob],
+    *,
+    snippet_chars: int | None = WHOAMI_RECALL_SNIPPET_CHARS,
+    include_tags: bool = False,
+) -> list[RecallEntry]:
+    """Project recalled memory blobs into the single compact wire shape.
+
+    One implementation site for MCP ``whoami``, REST ``/memory/recall``, CLI
+    ``memory recall``, and task-context builders. When ``include_tags`` is
+    False, tag rows are not queried at all.
+    """
+    if not blobs:
+        return []
+    origins = await origin_project_names(session, blobs)
+    author_kinds = await author_kinds_by_identity(
+        session, [b.created_by for b in blobs if b.created_by is not None]
+    )
+    tagmap: dict[uuid.UUID, list[Tag]] = (
+        await tags_by_blob(session, blob_ids=[b.id for b in blobs]) if include_tags else {}
+    )
+    entries: list[RecallEntry] = []
+    for b in blobs:
+        full_text = b.text or ""
+        truncated = snippet_chars is not None and len(full_text) > snippet_chars
+        entries.append(
+            RecallEntry(
+                id=b.id,
+                origin=origins.get(b.id),
+                date=b.created_at.date().isoformat(),
+                author=author_kinds.get(b.created_by) if b.created_by is not None else None,
+                reach=b.reach,
+                text=full_text[:snippet_chars] if truncated else full_text,
+                text_truncated=truncated,
+                text_chars=len(full_text) if truncated else None,
+                tags=tuple(tagmap.get(b.id, ())) if include_tags else None,
+            )
+        )
+    return entries
+
+
+async def recall_agent_lane(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    handle: str | None,
+    operation_id: str,
+    limit: int = 5,
+    snippet_chars: int | None = WHOAMI_RECALL_SNIPPET_CHARS,
+    include_tags: bool = False,
+) -> list[RecallEntry]:
+    """Bootstrap recall over the agent memory lane, projected once via
+    :func:`project_recall`."""
+    hits, _meta = await retrieve_with_meta(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        project_id=ANY_PROJECT,
+        query=f"{handle or 'agent'} memory index protocol operational state",
+        operation_id=operation_id,
+        limit=limit,
+        channel_key=AGENT_CHANNEL_KEY,
+    )
+    return await project_recall(
+        session,
+        [h.blob for h in hits],
+        snippet_chars=snippet_chars,
+        include_tags=include_tags,
+    )
 
 
 async def _is_agent_channel(session: AsyncSession, channel_id: uuid.UUID | None) -> bool:

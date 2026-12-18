@@ -41,7 +41,7 @@ router = APIRouter(route_class=StepKeyRoute, prefix="/memory", tags=["memory"])
 #: purpose: the two run one pipeline, and a hit that is 500 characters on
 #: one surface and the whole document on the other is a difference a
 #: caller has to discover by measuring.
-_RECALL_SNIPPET_CHARS = 500
+_RECALL_SNIPPET_CHARS = svc.RECALL_SNIPPET_CHARS
 
 
 def _blob_out(
@@ -315,6 +315,14 @@ async def recompute_tier(
     return TierCountsOut(hot=counts["hot"], warm=counts["warm"], cold=counts["cold"])
 
 
-# Bound to the operation registry (ADR-0068): the same operation the MCP tool
-# ``memory_reach_set`` serves (ADR-0123).
+# Bound to the operation registry (ADR-0068): the same operations the MCP tools
+# ``memory_recall`` and ``memory_reach_set`` serve (task 53d0e70c, ADR-0123).
+bind_route(
+    router,
+    "GET",
+    "/recall",
+    "memory.recall",
+    name="memory_recall",
+    response_model_exclude_none=True,
+)
 bind_route(router, "POST", "/reach", "memory.reach.set", name="memory_reach_set")

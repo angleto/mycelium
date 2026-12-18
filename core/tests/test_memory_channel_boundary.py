@@ -306,11 +306,8 @@ async def test_agent_lane_and_whoami_recall_only_free_memories_never_index_blobs
         _PRINCIPAL.reset(reset)
 
     recalled = me["memory_lane"]["recall"]
-    recalled_ids = {entry["blob"]["id"] for entry in recalled}
-    recalled_ns = {entry["blob"]["namespace"] for entry in recalled}
+    recalled_ids = {entry["id"] for entry in recalled}
     assert str(free_blob_id) in recalled_ids
-    assert "note" not in recalled_ns
-    assert "task" not in recalled_ns
     for bid in polluted_ids:
         assert str(bid) not in recalled_ids
 

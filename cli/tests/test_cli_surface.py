@@ -43,6 +43,8 @@ _CASES = [
     (["auth", "mfa", "--help"], "setup"),
     (["auth", "mfa", "setup", "--help"], "--no-qr"),
     (["search", "--help"], "query"),
+    (["memory", "--help"], "recall"),
+    (["memory", "recall", "--help"], "--include-tags"),
     (["what-now", "--help"], "--duration"),
     (["what-now", "--help"], "--min-priority"),
     (["what-now", "--help"], "--narrate"),
