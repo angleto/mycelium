@@ -35,6 +35,7 @@ from __future__ import annotations
 import datetime as dt
 import uuid
 from collections.abc import Sequence
+from typing import Literal
 
 from sqlalchemy import and_, func, select, text, update
 from sqlalchemy.exc import DBAPIError
@@ -43,7 +44,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mycelium_core import db
 from mycelium_core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
 from mycelium_core.i18n import MessageCode
-from mycelium_core.models.agent_session import AgentSession, hash_join_key
+from mycelium_core.models.agent_session import (
+    AgentSession,
+    HostCapability,
+    SessionAgent,
+    hash_join_key,
+    missing_capabilities_for,
+)
 from mycelium_core.models.agent_token import AgentToken
 from mycelium_core.models.agent_worker import AgentWorker
 from mycelium_core.models.identity import Identity
@@ -540,6 +547,44 @@ async def list_workers(
         stmt = stmt.where(AgentWorker.closed_at.is_(None))
     stmt = stmt.order_by(AgentWorker.opened_at.desc(), AgentWorker.id.asc()).limit(limit)
     return list((await session.execute(stmt)).scalars().all())
+
+
+async def sessions_for_workers(
+    session: AsyncSession, workers: Sequence[AgentWorker]
+) -> dict[uuid.UUID, AgentSession]:
+    """Load the joined :class:`AgentSession` rows for ``workers`` in one query."""
+    ids = list({w.session_id for w in workers if w.session_id is not None})
+    if not ids:
+        return {}
+    rows = (
+        (await session.execute(select(AgentSession).where(AgentSession.id.in_(ids))))
+        .scalars()
+        .all()
+    )
+    return {row.id: row for row in rows}
+
+
+def worker_host_meta(
+    worker: AgentWorker, agent_session: AgentSession | None
+) -> tuple[SessionAgent | Literal["unknown"], str | None, list[HostCapability]]:
+    """The host, model, and missing capabilities of one worker row.
+
+    Shared by REST ``GET /tasks/workers`` and MCP ``workers_list`` so both
+    surfaces derive the same host metadata from one rule."""
+    host: SessionAgent | Literal["unknown"]
+    if agent_session is None:
+        host = "unknown"
+    else:
+        try:
+            host = SessionAgent(agent_session.agent)
+        except ValueError:
+            host = "unknown"
+    model = worker.model or (agent_session.model if agent_session is not None else None)
+    missing = missing_capabilities_for(
+        agent_session.agent if agent_session is not None else None,
+        accepts_messages=agent_session.accepts_messages if agent_session is not None else False,
+    )
+    return host, model, missing
 
 
 async def close_worker(

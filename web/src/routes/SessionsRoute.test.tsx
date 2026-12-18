@@ -436,3 +436,33 @@ describe('the restart experiment', () => {
     expect(input().value).toBe('xxxxx')
   })
 })
+
+describe('SessionsRoute multi-harness rows', () => {
+  it('shows host, model, and missing capabilities on each session row', async () => {
+    answer = ok(
+      page([
+        row('b1', {
+          agent: 'agy',
+          project: 'mycelium',
+          model: 'gemini-4-neon-high',
+          missing_capabilities: ['live_registry', 'wake', 'hub_session_id'],
+          attention: 'your_turn',
+          group: 'finished_unseen',
+        }),
+        row('b2', {
+          agent: 'codex',
+          project: 'humus',
+          model: 'gpt-5-codex',
+          missing_capabilities: ['live_registry', 'wake', 'hub_session_id'],
+          attention: 'blocked',
+          blocked_on: 'permission',
+          group: 'asks_you',
+        }),
+      ]),
+    )
+    await mount(<SessionsRoute />)
+    const metas = text('.sessionrow__meta')
+    expect(metas.some((m) => m.includes('Antigravity (agy)') && m.includes('gemini-4-neon-high') && m.includes('wake unavailable'))).toBe(true)
+    expect(metas.some((m) => m.includes('Codex') && m.includes('gpt-5-codex') && m.includes('wake unavailable'))).toBe(true)
+  })
+})

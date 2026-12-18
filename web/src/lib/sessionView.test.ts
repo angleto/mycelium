@@ -101,15 +101,45 @@ describe('sessionName and sessionMeta', () => {
     expect(sessionName(row({ project: null, label: 'cc-humus' }), t)).toBe('cc-humus')
   })
 
-  it('repeats nothing the name already says', () => {
+  it('repeats nothing the name already says and shows host, model and missing capabilities', () => {
     const r = row({ project: null, machine: 'lab', title: null, label: null, heard_at: ago(120) })
     expect(sessionName(r, t)).toBe('lab')
-    expect(sessionMeta(r, NOW, t)).toEqual(['heard 2 min ago'])
-    expect(sessionMeta(row({ title: 'fix-sweep', heard_at: ago(120) }), NOW, t)).toEqual([
+    expect(sessionMeta(r, NOW, t)).toEqual(['Claude Code', 'heard 2 min ago'])
+    expect(
+      sessionMeta(
+        row({
+          agent: 'agy',
+          model: 'gemini-4-neon-high',
+          title: 'fix-sweep',
+          missing_capabilities: ['live_registry', 'wake', 'hub_session_id'],
+          heard_at: ago(120),
+        }),
+        NOW,
+        t,
+      ),
+    ).toEqual([
+      'Antigravity (agy)',
+      'gemini-4-neon-high',
       'lab',
       'fix-sweep',
+      'no live registry',
+      'wake unavailable',
+      'no hub session id',
       'heard 2 min ago',
     ])
+    const tIt = i18n.getFixedT('it')
+    expect(
+      sessionMeta(
+        row({
+          agent: 'codex',
+          model: 'gpt-5-codex',
+          missing_capabilities: ['wake'],
+          heard_at: ago(60),
+        }),
+        NOW,
+        tIt,
+      ),
+    ).toContain('sveglia non disponibile')
   })
 })
 

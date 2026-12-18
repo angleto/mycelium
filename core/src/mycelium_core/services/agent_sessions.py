@@ -49,10 +49,12 @@ from mycelium_core.models.agent_session import (
     AgentSession,
     Attention,
     BlockedOn,
+    HostCapability,
     ResetArm,
     SessionAgent,
     SessionCloseReason,
     hash_join_key,
+    missing_capabilities_for,
 )
 from mycelium_core.models.agent_session_exchange import (
     MAX_PROMPT_CHARS,
@@ -176,6 +178,7 @@ async def open_session(
     project: str | None = None,
     machine: str | None = None,
     title: str | None = None,
+    model: str | None = None,
     join_key: str | None = None,
     accepts_messages: bool = False,
     new_arm: ResetArm | None = None,
@@ -242,6 +245,7 @@ async def open_session(
     row.project = _clip(project, 128) or row.project
     row.machine = _clip(machine, 128) or row.machine
     row.title = _clip(title, 200) or row.title
+    row.model = _clip(model, 128) or row.model
     row.attention = Attention.YOUR_TURN.value
     row.blocked_on = None
     row.attention_since = at
@@ -282,6 +286,7 @@ async def report(
     attention: Attention,
     blocked_on: BlockedOn | None = None,
     title: str | None = None,
+    model: str | None = None,
     prompt: str | None = None,
     reply: str | None = None,
     turn: str | None = None,
@@ -359,6 +364,7 @@ async def report(
     if person_idle and row.person_idle_at is None:
         row.person_idle_at = at
     row.title = _clip(title, 200) or row.title
+    row.model = _clip(model, 128) or row.model
     row.last_seen_at = at
     row.version += 1
     await session.flush()
@@ -1058,6 +1064,10 @@ class SessionView:
     #: The caller silenced this session: it tells them nothing while it
     #: waits. The page still shows it where it belongs.
     muted: bool = False
+    #: The model reported by the session or its joined worker, when known.
+    model: str | None = None
+    #: Capabilities absent on this session's host (or wake without a relay).
+    missing_capabilities: list[HostCapability] = field(default_factory=list)
 
 
 #: Read top to bottom, as the questions are asked. The first two are the
@@ -1443,6 +1453,10 @@ async def overview(
                 accepts_messages=s.accepts_messages,
                 successor_waiting=successor_waiting,
                 muted=s.id in muted,
+                model=s.model or next((w.model for w in mine if w.model), None),
+                missing_capabilities=missing_capabilities_for(
+                    s.agent, accepts_messages=s.accepts_messages
+                ),
             )
         )
     for w in orphans:
@@ -1465,6 +1479,8 @@ async def overview(
                 # what can be said is when it was last seen doing something.
                 group="working" if at - heard <= QUIET_AFTER else "quiet",
                 held=held.get(w.id, []),
+                model=w.model,
+                missing_capabilities=missing_capabilities_for(None, accepts_messages=False),
             )
         )
     views.sort(key=_sort_key)

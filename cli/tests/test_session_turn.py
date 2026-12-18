@@ -185,6 +185,7 @@ def test_every_prompt_is_sent_redacted_even_when_the_session_was_already_working
         {
             "attention": "working",
             "blocked_on": None,
+            "agent": "claude_code",
             "prompt": "deploy with GITHUB_TOKEN=[redacted]",
         }
     ]
@@ -203,7 +204,12 @@ def test_the_answer_a_turn_ends_with_is_sent_with_your_turn(
         monkeypatch,
     )
     assert sent == [
-        {"attention": "your_turn", "blocked_on": None, "reply": "Stato: fatto.\n\nProcedo?"}
+        {
+            "attention": "your_turn",
+            "blocked_on": None,
+            "agent": "claude_code",
+            "reply": "Stato: fatto.\n\nProcedo?",
+        }
     ]
 
 

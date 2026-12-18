@@ -230,7 +230,7 @@ over-fetch the org table and filter in its head.
 | `set_session_alerts` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
 | `worker_close` | End a working session and GIVE BACK every task it still holds. |
 | `worker_open` | Open a working session and get the id that identifies YOU. |
-| `workers_list` | The working sessions that are open. ``mine_only`` narrows to the |
+| `workers_list` | The working sessions that are open, with each worker's host, model, |
 
 ### attention (1)
 

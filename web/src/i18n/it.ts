@@ -129,6 +129,21 @@ export const it: Catalog = {
     meta: {
       heard: 'sentita {{d}} fa',
     },
+    host: {
+      claude_code: 'Claude Code',
+      codex: 'Codex',
+      gemini_cli: 'Gemini CLI',
+      agy: 'Antigravity (agy)',
+      unknown: 'Host sconosciuto',
+    },
+    missing: {
+      live_registry: 'nessun registro dal vivo',
+      lifecycle_events: 'nessun hook di ciclo di vita',
+      context_injection: 'nessuna iniezione di contesto',
+      wake: 'sveglia non disponibile',
+      usage_export: 'nessuna esportazione del consumo',
+      hub_session_id: 'nessun id di sessione dall’hub',
+    },
     dur: {
       s: '{{n}} s',
       min: '{{n}} min',

@@ -21,6 +21,7 @@ from mycelium_core.models.agent_session import (
     AgentSession,
     Attention,
     BlockedOn,
+    HostCapability,
     ResetArm,
     SessionAgent,
     SessionCloseReason,
@@ -55,6 +56,7 @@ class SessionOut(BaseModel):
     project: str | None
     machine: str | None
     title: str | None
+    model: str | None = None
     attention: Attention
     blocked_on: BlockedOn | None
     attention_since: dt.datetime
@@ -77,6 +79,7 @@ def _out(s: AgentSession) -> SessionOut:
         project=s.project,
         machine=s.machine,
         title=s.title,
+        model=s.model,
         attention=Attention(s.attention),
         blocked_on=BlockedOn(s.blocked_on) if s.blocked_on else None,
         attention_since=s.attention_since,
@@ -107,6 +110,11 @@ class SessionOpenIn(BaseModel):
     )
     title: str | None = Field(
         default=None, max_length=200, description="The host's name for the session, if any."
+    )
+    model: str | None = Field(
+        default=None,
+        max_length=128,
+        description="The model the session runs on, when the host's hooks report it.",
     )
     join_key: str | None = Field(
         default=None,
@@ -179,6 +187,7 @@ async def open_(ctx: OpCtx, p: SessionOpenIn) -> SessionOpenedOut:
         project=p.project,
         machine=p.machine,
         title=p.title,
+        model=p.model,
         join_key=p.join_key,
         accepts_messages=p.accepts_messages,
         succeeds=p.succeeds,
@@ -208,6 +217,11 @@ class SessionReportIn(BaseModel):
         default=None, description="With blocked, and only with it: permission or question."
     )
     title: str | None = Field(default=None, max_length=200)
+    model: str | None = Field(
+        default=None,
+        max_length=128,
+        description="The model the session runs on, when the host reports it.",
+    )
     prompt: str | None = Field(
         default=None,
         max_length=MAX_PROMPT_CHARS,
@@ -262,6 +276,7 @@ async def report(ctx: OpCtx, p: SessionReportIn) -> SessionOut:
         attention=p.attention,
         blocked_on=p.blocked_on,
         title=p.title,
+        model=p.model,
         prompt=p.prompt,
         reply=p.reply,
         turn=p.turn,
@@ -378,11 +393,20 @@ class SessionRowOut(BaseModel):
         description="None for a worker that joined no session: a host that does not report."
     )
     worker_ids: list[uuid.UUID]
-    agent: Literal["claude_code", "unknown"]
+    agent: SessionAgent | Literal["unknown"]
     project: str | None
     machine: str | None
     title: str | None
     label: str | None = Field(description="What the session's worker calls itself, if anything.")
+    model: str | None = Field(
+        default=None,
+        description="The model the session or its joined worker runs on, when known.",
+    )
+    missing_capabilities: list[HostCapability] = Field(
+        default_factory=list,
+        description="Host capabilities absent on this session (for example wake when no relay "
+        "delivers messages to it).",
+    )
     attention: Attention | None
     blocked_on: BlockedOn | None
     attention_since: dt.datetime | None
@@ -459,17 +483,26 @@ class SessionsListIn(BaseModel):
     limit: int = Field(default=200, ge=1, le=500)
 
 
+def _row_agent(raw: str) -> SessionAgent | Literal["unknown"]:
+    try:
+        return SessionAgent(raw)
+    except ValueError:
+        return "unknown"
+
+
 def session_row(v: svc.SessionView, *, is_person: bool) -> SessionRowOut:
     """One row of the sessions page, the shape every surface that shows a
     session reads (``sessions.list``, ``attention.today``)."""
     return SessionRowOut(
         session_id=v.session_id,
         worker_ids=v.worker_ids,
-        agent="claude_code" if v.agent == SessionAgent.CLAUDE_CODE.value else "unknown",
+        agent=_row_agent(v.agent),
         project=v.project,
         machine=v.machine,
         title=v.title,
         label=v.label,
+        model=v.model,
+        missing_capabilities=list(v.missing_capabilities),
         attention=Attention(v.attention) if v.attention else None,
         blocked_on=BlockedOn(v.blocked_on) if v.blocked_on else None,
         attention_since=v.attention_since,

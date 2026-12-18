@@ -696,7 +696,8 @@ def _lease_out(x: TaskLease, holder_label: str, *, held_back_by: list[uuid.UUID]
     )
 
 
-def _worker_out(w: AgentWorker) -> WorkerOut:
+def _worker_out(w: AgentWorker, agent_session: Any = None) -> WorkerOut:
+    host, model, missing = workers_svc.worker_host_meta(w, agent_session)
     return WorkerOut(
         id=w.id,
         label=w.label,
@@ -704,8 +705,10 @@ def _worker_out(w: AgentWorker) -> WorkerOut:
         last_seen_at=w.last_seen_at,
         closed_at=w.closed_at,
         session_id=w.session_id,
-        model=w.model,
+        host=host,
+        model=model,
         provider=w.provider,
+        missing_capabilities=missing,
     )
 
 
@@ -732,7 +735,8 @@ async def open_worker(
         model=body.model,
         provider=body.provider,
     )
-    return _worker_out(worker)
+    sessions = await workers_svc.sessions_for_workers(ctx.session, [worker])
+    return _worker_out(worker, sessions.get(worker.session_id) if worker.session_id else None)
 
 
 @router.get("/workers", response_model=list[WorkerOut])
@@ -757,7 +761,8 @@ async def list_workers(
         include_closed=include_closed,
         limit=limit,
     )
-    return [_worker_out(w) for w in rows]
+    sessions = await workers_svc.sessions_for_workers(ctx.session, rows)
+    return [_worker_out(w, sessions.get(w.session_id) if w.session_id else None) for w in rows]
 
 
 @router.post("/workers/{worker_id}/close", response_model=WorkerClosedOut)
@@ -773,7 +778,11 @@ async def close_worker(
     worker, freed = await workers_svc.close_worker(
         ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, worker_id=worker_id
     )
-    return WorkerClosedOut(worker=_worker_out(worker), released_tasks=list(freed))
+    sessions = await workers_svc.sessions_for_workers(ctx.session, [worker])
+    return WorkerClosedOut(
+        worker=_worker_out(worker, sessions.get(worker.session_id) if worker.session_id else None),
+        released_tasks=list(freed),
+    )
 
 
 @router.get("/leases", response_model=list[LeaseOut])

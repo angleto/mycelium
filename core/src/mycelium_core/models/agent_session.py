@@ -52,6 +52,76 @@ class SessionAgent(enum.StrEnum):
     worker opened outside any session is shown, so the page stays complete."""
 
     CLAUDE_CODE = "claude_code"
+    CODEX = "codex"
+    GEMINI_CLI = "gemini_cli"
+    AGY = "agy"
+
+
+class HostCapability(enum.StrEnum):
+    """Declared host capabilities surfaced on the sessions page and ``workers_list``
+    (docs/adr/0078, amendment of 2026-12-17)."""
+
+    LIVE_REGISTRY = "live_registry"
+    LIFECYCLE_EVENTS = "lifecycle_events"
+    CONTEXT_INJECTION = "context_injection"
+    WAKE = "wake"
+    USAGE_EXPORT = "usage_export"
+    HUB_SESSION_ID = "hub_session_id"
+
+
+#: Static capability declarations per host. Kept in parity with the CLI's
+#: discovered host adapters by a contract test.
+HOST_CAPABILITIES: dict[SessionAgent, frozenset[HostCapability]] = {
+    SessionAgent.CLAUDE_CODE: frozenset(
+        {
+            HostCapability.LIVE_REGISTRY,
+            HostCapability.LIFECYCLE_EVENTS,
+            HostCapability.CONTEXT_INJECTION,
+            HostCapability.WAKE,
+            HostCapability.USAGE_EXPORT,
+            HostCapability.HUB_SESSION_ID,
+        }
+    ),
+    SessionAgent.CODEX: frozenset(
+        {
+            HostCapability.LIFECYCLE_EVENTS,
+            HostCapability.CONTEXT_INJECTION,
+            HostCapability.USAGE_EXPORT,
+        }
+    ),
+    SessionAgent.GEMINI_CLI: frozenset(
+        {
+            HostCapability.LIFECYCLE_EVENTS,
+            HostCapability.CONTEXT_INJECTION,
+            HostCapability.USAGE_EXPORT,
+            HostCapability.HUB_SESSION_ID,
+        }
+    ),
+    SessionAgent.AGY: frozenset(
+        {
+            HostCapability.LIFECYCLE_EVENTS,
+            HostCapability.CONTEXT_INJECTION,
+            HostCapability.USAGE_EXPORT,
+        }
+    ),
+}
+
+
+def missing_capabilities_for(
+    agent: str | None, *, accepts_messages: bool | None = None
+) -> list[HostCapability]:
+    """The capabilities absent on a session of ``agent``.
+
+    An unknown host has none. When ``accepts_messages`` is False (no relay
+    delivers messages to this session), ``wake`` is missing even on a host
+    that supports relays. Returned in declaration order."""
+    try:
+        supported = set(HOST_CAPABILITIES[SessionAgent(agent)]) if agent else set()
+    except ValueError:
+        supported = set()
+    if accepts_messages is False:
+        supported.discard(HostCapability.WAKE)
+    return [cap for cap in HostCapability if cap not in supported]
 
 
 class Attention(enum.StrEnum):
@@ -95,7 +165,10 @@ class ResetArm(enum.StrEnum):
 class AgentSession(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base):
     __tablename__ = "agent_sessions"
     __table_args__ = (
-        CheckConstraint("agent IN ('claude_code')", name="ck_agent_sessions_agent"),
+        CheckConstraint(
+            "agent IN ('claude_code', 'codex', 'gemini_cli', 'agy')",
+            name="ck_agent_sessions_agent",
+        ),
         CheckConstraint(
             "attention IN ('working', 'blocked', 'your_turn')",
             name="ck_agent_sessions_attention",
@@ -144,6 +217,10 @@ class AgentSession(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Ba
     project: Mapped[str | None] = mapped_column(String(128), nullable=True)
     machine: Mapped[str | None] = mapped_column(String(128), nullable=True)
     title: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    # The model reported by the host's hooks for this session, when available
+    # (migration 0103): surfaced alongside host and missing capabilities even
+    # before any worker joins the session.
+    model: Mapped[str | None] = mapped_column(String(128), nullable=True)
 
     attention: Mapped[str] = mapped_column(String(16), nullable=False)
     attention_since: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)

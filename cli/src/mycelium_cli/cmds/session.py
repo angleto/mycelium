@@ -171,32 +171,30 @@ class View:
 def _correct(
     live: list[agent_host.LiveSession], states: dict[str, agent_host.HookState], notes: list[str]
 ) -> None:
-    """Bring the server in line with the registry for this machine: open
+    """Bring the server in line with the live registries for this machine: open
     the live sessions the hooks never opened (hooks installed after they
     started), send the state the registry sees where it differs from what
-    was last sent, and close what is no longer alive."""
+    was last sent, and close what is no longer alive, per host."""
+    by_host: dict[str, list[agent_host.LiveSession]] = {}
     for s in live:
+        by_host.setdefault(s.agent, []).append(s)
         want = agent_host.attention_of(s)
         st = states.get(s.host_ref)
         if st is not None and st.sent == f"{want[0]}:{want[1] or ''}":
             continue
         try:
-            sync.report(s.host_ref, s.cwd, want[0], want[1], title=s.name)
+            sync.report(s.host_ref, s.cwd, want[0], want[1], agent=s.agent, title=s.name)
         except CLIError as exc:
             notes.append(f"could not update {agent_host.project_name(s.cwd)}: {exc}")
-    try:
-        sync.reconcile(force=True, live=live)
-    except CLIError as exc:
-        notes.append(f"could not tell the server which sessions are alive: {exc}")
+    for host_id, host_live in by_host.items():
+        try:
+            sync.reconcile(force=True, live=host_live, host=host_id)
+        except CLIError as exc:
+            notes.append(f"could not tell the server which {host_id} sessions are alive: {exc}")
 
 
 def gather(*, correct: bool = True) -> View:
-    notes: list[str] = []
-    try:
-        live = agent_host.live_sessions()
-    except agent_host.HostRegistryError as exc:
-        live = []
-        notes.append(f"this machine's sessions could not be read: {exc}")
+    live, notes = agent_host.collect_live_sessions()
     panes_by_ref = agent_host.panes_of(live)
     logged_in = sync.logged_in()
     if correct and logged_in and live:
@@ -239,6 +237,7 @@ def _local_view(
         rows.append(
             {
                 "session_id": key,
+                "agent": s.agent,
                 "project": agent_host.project_name(s.cwd),
                 "title": s.name,
                 "machine": agent_host.machine_label(),
@@ -268,14 +267,23 @@ def _local_view(
 
 
 def _where(row: dict[str, Any], view: View, *, wide: bool = True) -> str:
+    bits: list[str] = []
     pane = view.panes.get(str(row.get("session_id")))
     if pane is not None:
-        return f"{pane.target} {pane.window_name}".strip() if wide else pane.target
-    machine = row.get("machine")
-    here = agent_host.machine_label()
-    if machine and machine != here:
-        return f"on {machine}"
-    return ""
+        bits.append(f"{pane.target} {pane.window_name}".strip() if wide else pane.target)
+    else:
+        machine = row.get("machine")
+        here = agent_host.machine_label()
+        if machine and machine != here:
+            bits.append(f"on {machine}")
+    agent = row.get("agent")
+    if agent and agent != "unknown":
+        model = row.get("model")
+        bits.append(f"{agent} ({model})" if model else str(agent))
+    missing = row.get("missing_capabilities") or []
+    if "wake" in missing and wide:
+        bits.append("wake unavailable")
+    return " · ".join(bits)
 
 
 def render(view: View, *, keys: bool) -> RichGroup:
@@ -289,7 +297,7 @@ def render(view: View, *, keys: bool) -> RichGroup:
         parts.append(
             Text(
                 "No agent sessions are open. Run `mycelium session install-hooks` to have "
-                "your Claude Code sessions show here.",
+                "your agent sessions show here.",
                 style="dim",
             )
         )
@@ -425,12 +433,17 @@ def sessions(
 
 
 @app.command("hook", hidden=True)
-def hook() -> None:
-    """What every Claude Code hook runs (installed as ``mycelium-hook``,
+def hook(
+    host: Annotated[
+        str,
+        typer.Option("--host", help="Agent host identifier (claude_code, codex, gemini_cli, agy)."),
+    ] = agent_host.HostId.CLAUDE_CODE.value,
+) -> None:
+    """What every agent host's hook runs (installed as ``mycelium-hook``,
     which starts faster). Reads the hook's payload on stdin."""
     from mycelium_cli.session_hook import main
 
-    raise typer.Exit(main([]))
+    raise typer.Exit(main(["--host", host]))
 
 
 # ---------------------------------------------------------------------------
@@ -566,10 +579,20 @@ def install_hooks(
             help="Merge the hooks into the settings file, keeping a copy of the previous one.",
         ),
     ] = False,
+    host: Annotated[
+        str,
+        typer.Option(
+            "--host",
+            help="Agent host to configure (claude_code, codex, gemini_cli, agy).",
+        ),
+    ] = agent_host.HostId.CLAUDE_CODE.value,
     settings_path: Annotated[
-        Path,
-        typer.Option("--settings", help="The Claude Code settings file to merge into."),
-    ] = Path("~/.claude/settings.json"),
+        Path | None,
+        typer.Option(
+            "--settings",
+            help="Settings file to merge into (default: ~/.claude/settings.json for claude_code).",
+        ),
+    ] = None,
     relay: Annotated[
         bool | None,
         typer.Option(
@@ -581,22 +604,70 @@ def install_hooks(
         ),
     ] = None,
 ) -> None:
-    """Make your Claude Code sessions show in Mycelium: the hooks that report
+    """Make your agent sessions show in Mycelium: the hooks that report
     whether a session needs you, and a tmux key to jump to the one that does.
 
     Without --apply it prints what to add and changes nothing. With it, the
     hook is added to each event that does not run it yet, and every other
     hook in the file is left as it is, so running it again is safe.
 
-    The same hooks feed the reset shadow (`mycelium session reset-shadow`),
-    which records nothing until you allow a project and turn it on.
-
-    Run it again after upgrading the CLI: a new release can read a new event.
-    Claude Code normally picks up a change to its settings file in sessions
-    already open; one that does not show the new hooks in /hooks needs a
-    restart."""
+    Run it again after upgrading the CLI: a new release can read a new event."""
+    try:
+        adapter = agent_host.get_host(host)
+    except agent_host.UnknownHostError as exc:
+        raise CLIError(str(exc)) from exc
     command = _hook_command()
-    path = settings_path.expanduser()
+    default_paths = {
+        agent_host.HostId.CLAUDE_CODE.value: Path("~/.claude/settings.json"),
+        agent_host.HostId.CODEX.value: Path("~/.codex/hooks.json"),
+        agent_host.HostId.GEMINI_CLI.value: Path("~/.gemini/settings.json"),
+        agent_host.HostId.AGY.value: Path("~/.gemini/config/hooks.json"),
+    }
+    path = (
+        settings_path or default_paths.get(adapter.host_id, Path("~/.claude/settings.json"))
+    ).expanduser()
+    if adapter.host_id != agent_host.HostId.CLAUDE_CODE.value:
+        snippet = adapter.hooks_config(command, relay=bool(relay))
+        payload = snippet if adapter.host_id == agent_host.HostId.AGY.value else {"hooks": snippet}
+        if not apply:
+            out().print(f"Add to {path} for {adapter.display_name}:\n")
+            out().print_json(json.dumps(payload))
+            out().print(
+                f"\nAnd to ~/.tmux.conf, for a popup with every session:\n\n  {_TMUX_BINDING}\n"
+            )
+            return
+        try:
+            existing = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        except json.JSONDecodeError as exc:
+            raise CLIError(f"{path} is not valid JSON ({exc}); nothing was changed.") from exc
+        if not isinstance(existing, dict):
+            raise CLIError(f"{path} does not hold a JSON object; nothing was changed.")
+        target = (
+            existing
+            if adapter.host_id == agent_host.HostId.AGY.value
+            else existing.setdefault("hooks", {})
+        )
+        changed_events: list[str] = []
+        for event_name, entries in snippet.items():
+            cur = target.setdefault(event_name, [])
+            if not any(_MARK in json.dumps(item) for item in cur):
+                cur.extend(entries)
+                changed_events.append(event_name)
+        if not changed_events:
+            out().print(f"The hooks are already in {path}; nothing changed.")
+        else:
+            if path.exists():
+                stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+                backup = path.with_name(f"{path.name}.bak-{stamp}")
+                shutil.copy2(path, backup)
+                out().print(f"Previous settings kept in {backup}")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(existing, indent=2) + "\n", encoding="utf-8")
+            out().print(
+                f"Wrote the Mycelium hook for {adapter.display_name} on "
+                f"{', '.join(changed_events)} in {path}."
+            )
+        return
     if not apply:
         out().print(f"Add to {path} (or run again with --apply):\n")
         out().print_json(json.dumps({"hooks": hooks_block(command, relay=bool(relay))}))

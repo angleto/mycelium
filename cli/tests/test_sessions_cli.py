@@ -25,6 +25,7 @@ from mycelium_cli import agent_host, session_hook
 from mycelium_cli import session_sync as sync
 from mycelium_cli.cmds import session as session_cmd
 from mycelium_cli.cmds import worker as worker_cmd
+from mycelium_cli.hosts import claude_code as claude_host
 from mycelium_cli.main import app
 
 runner = CliRunner()
@@ -46,7 +47,7 @@ def _registry(*rows: dict[str, Any]) -> str:
 
 
 def test_the_registry_is_read_with_its_waiting_reason() -> None:
-    rows = agent_host._parse_registry(
+    rows = claude_host.parse_registry(
         _registry(
             {
                 "pid": 10,
@@ -80,7 +81,7 @@ def test_a_registry_shape_this_cli_does_not_know_is_an_error_naming_the_command(
     raw: str,
 ) -> None:
     with pytest.raises(agent_host.HostRegistryError) as exc:
-        agent_host._parse_registry(raw)
+        claude_host.parse_registry(raw)
     assert "claude agents --json" in str(exc.value)
 
 
@@ -212,7 +213,7 @@ def test_the_idle_notice_repeats_the_wait_and_says_the_person_is_away(
         monkeypatch,
     )
 
-    assert sent == [(*expected, {"person_idle": True})]
+    assert sent == [(*expected, {"agent": "claude_code", "person_idle": True})]
 
 
 @pytest.mark.parametrize("sent_before", [None, "working:"])
