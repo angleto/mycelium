@@ -1122,6 +1122,62 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/tasks/contract": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Task Contract Get
+         * @description The task's contract: its numbered assertions, each a command that
+         *     passes by exiting 0 or a judgment; the current attempt's commitment (the
+         *     contract frozen when the work was taken, with its base commit); and how
+         *     complete it is. A checker reports the check of every assertion, by
+         *     number, in the report of the move that ends its check.
+         */
+        get: operations["task_contract_get_tasks_contract_get"];
+        put?: never;
+        /**
+         * Task Contract Set
+         * @description Write a revision of the task's contract: numbered assertions, each a
+         *     command (passes by exiting 0) or a judgment, and optionally the
+         *     sections (goal, scope, io, data, edge_cases, constraints, non_changes).
+         *     Every revision is kept, with who wrote it. Once the work is taken the
+         *     contract is frozen: a person revises it, and an agent only under a
+         *     worker that is no author of the round and does not hold it in a
+         *     checking station (task.contract_frozen); a worker that revises it then
+         *     does not close that attempt.
+         */
+        post: operations["task_contract_set_tasks_contract_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/tasks/contract-history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Task Contract History
+         * @description Every revision of the task's contract, with who wrote it and when,
+         *     and the commitment of every attempt at it, oldest first.
+         */
+        get: operations["task_contract_history_tasks_contract_history_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/tasks/escalations": {
         parameters: {
             query?: never;
@@ -11144,6 +11200,57 @@ export interface components {
             /** Appended Chars */
             appended_chars: number;
         };
+        /**
+         * AssertionKind
+         * @description How an assertion of the contract is decided. ``command``: by the exit
+         *     code of the command it binds, 0 for a pass, read by the server and never
+         *     declared by the checker. ``judgment``: by the checker, who says pass,
+         *     fail or inconclusive and why.
+         * @enum {string}
+         */
+        AssertionKind: "command" | "judgment";
+        /**
+         * AssertionOutcome
+         * @description What a check found of one assertion of the contract. A command
+         *     assertion's outcome is its exit code's (0 a pass), read by the server;
+         *     the checker says ``inconclusive`` of one it could not run, and decides a
+         *     judgment.
+         * @enum {string}
+         */
+        AssertionOutcome: "pass" | "fail" | "inconclusive";
+        /**
+         * AssertionResult
+         * @description The check of one numbered assertion of the task's contract.
+         */
+        AssertionResult: {
+            /**
+             * Number
+             * @description The assertion's number in the contract.
+             */
+            number: number;
+            /** @description pass, fail or inconclusive. Required of a judgment; for a command assertion the server reads it from exit_code, and the checker names only inconclusive (the command could not run). A fail or an inconclusive never closes: an inconclusive is sent back with cause spec, which returns the task to a person. */
+            outcome?: components["schemas"]["AssertionOutcome"] | null;
+            /**
+             * Command
+             * @description The command as run, when it differs.
+             */
+            command?: string | null;
+            /**
+             * Exit Code
+             * @description The exit code of a command assertion.
+             */
+            exit_code?: number | null;
+            /**
+             * Checked Count
+             * @description How many elements the command examined.
+             */
+            checked_count?: number | null;
+            /**
+             * Note
+             * @description What was seen.
+             */
+            note?: string | null;
+        };
         /** AssignCustomerClientIn */
         AssignCustomerClientIn: {
             /** Provider Customer Id */
@@ -11256,6 +11363,44 @@ export interface components {
             /** Markdown Ref */
             markdown_ref: string;
         };
+        /**
+         * Attack
+         * @description One attack the checker ran, with the exit code it expected. An attack
+         *     exits exactly as expected or it is a finding: a close carrying one that
+         *     did not is refused, so a red exit is never read as a pass by default.
+         */
+        Attack: {
+            kind: components["schemas"]["AttackKind"];
+            /**
+             * Command
+             * @description The command as run.
+             */
+            command: string;
+            /**
+             * Expected Exit
+             * @description The exit code the attack must produce, exactly.
+             */
+            expected_exit: number;
+            /**
+             * Exit Code
+             * @description The exit code it produced.
+             */
+            exit_code: number;
+            /** Checked Count */
+            checked_count?: number | null;
+            /** @description For a mutant: the same command on the delivery as delivered, which exits 0. Required of a mutant on a close. */
+            clean?: components["schemas"]["AcceptanceCommand"] | null;
+            /** Note */
+            note?: string | null;
+        };
+        /**
+         * AttackKind
+         * @description An attack on the delivery: a mutant of the code the tests must kill,
+         *     a perturbation of its input or environment, or a check that something
+         *     is absent.
+         * @enum {string}
+         */
+        AttackKind: "mutant" | "perturbation" | "absence";
         /**
          * Attention
          * @description What the session last said about whether it needs its person.
@@ -11601,6 +11746,41 @@ export interface components {
              */
             commands: components["schemas"]["AcceptanceCommand"][];
             /**
+             * Assertions
+             * @description The check of each assertion of the task's contract, by number.
+             */
+            assertions?: components["schemas"]["AssertionResult"][];
+            /**
+             * Attacks
+             * @description The attacks run on the delivery, each with the exit code it expected.
+             */
+            attacks?: components["schemas"]["Attack"][];
+            /**
+             * Base Tests
+             * @description The base commit's tests, rerun on the delivery.
+             */
+            base_tests?: components["schemas"]["AcceptanceCommand"][] | null;
+            /**
+             * Changed Paths
+             * @description The paths the round's diff touches, as reported.
+             */
+            changed_paths?: string[] | null;
+            /**
+             * Criteria
+             * @description The judgment of each criterion (test, gate, measurement configuration) the round changed.
+             */
+            criteria?: components["schemas"]["CriterionJudgment"][];
+            /**
+             * Commitment Id
+             * @description The attempt's commitment the check ended.
+             */
+            commitment_id?: string | null;
+            /**
+             * Contract Revision
+             * @description The revision of the contract the check was judged against.
+             */
+            contract_revision?: number | null;
+            /**
              * Cause
              * @description spec, implementation, gate or tool, as the checker classified it; realigned: a change of the task's workflow took it out of the station.
              */
@@ -11645,6 +11825,31 @@ export interface components {
              * @description The acceptance commands run, in order, with their exit codes.
              */
             commands?: components["schemas"]["AcceptanceCommand"][];
+            /**
+             * Assertions
+             * @description The check of each assertion of the task's contract, by number. A model closing the work reports every one of them.
+             */
+            assertions?: components["schemas"]["AssertionResult"][];
+            /**
+             * Attacks
+             * @description The attacks run on the delivery, each with the exit code it expected.
+             */
+            attacks?: components["schemas"]["Attack"][];
+            /**
+             * Base Tests
+             * @description The tests the base commit carried, rerun on the delivery. Required of a model closing work whose attempt froze a base commit; each exits 0.
+             */
+            base_tests?: components["schemas"]["AcceptanceCommand"][] | null;
+            /**
+             * Changed Paths
+             * @description The paths the round's diff from the base commit touches. Required of a model closing work whose attempt froze a base commit. Each test, gate or measurement configuration among them is a criterion the checker judges (criteria).
+             */
+            changed_paths?: string[] | null;
+            /**
+             * Criteria
+             * @description The judgment of each criterion the round changed. A gaming verdict never closes.
+             */
+            criteria?: components["schemas"]["CriterionJudgment"][];
             /** @description Why the check failed, sending the work back: spec (the acceptance is ambiguous or contradictory), implementation, gate (tests, types, lint), or tool (the check could not run). Required of an agent that sends work back; refused on a close. */
             cause?: components["schemas"]["FailureCause"] | null;
             /** @description The question a person decides, when this send-back returns the task to a person: the one that reaches the workflow's threshold of send-backs, or one with cause spec. Context, question, options each with its consequence, the recommended option and why. Required of an agent then; refused on any other move. */
@@ -11879,6 +12084,53 @@ export interface components {
             /** Body */
             body: string;
         };
+        /** CommitmentOut */
+        CommitmentOut: {
+            /**
+             * Check Round
+             * @description The attempt: the task's check_round.
+             */
+            check_round: number;
+            /** Work Round */
+            work_round: number;
+            /**
+             * State
+             * @description conditional, detached (taken: the contract is frozen), pending (a person is asked), satisfied, violated, expired or terminated. The last four have no exit.
+             */
+            state: string;
+            /**
+             * Contract Revision
+             * @description The revision frozen at the detach.
+             */
+            contract_revision: number | null;
+            /** Base Sha */
+            base_sha: string | null;
+            /** Repository */
+            repository: string | null;
+            /** Detached At */
+            detached_at: string | null;
+            /** Detached By Worker Id */
+            detached_by_worker_id: string | null;
+            /** Ended At */
+            ended_at: string | null;
+            /**
+             * Verification Id
+             * @description The check that ended it.
+             */
+            verification_id: string | null;
+        };
+        /** CompletenessOut */
+        CompletenessOut: {
+            /** Score */
+            score: number;
+            /** Of */
+            of: number;
+            /**
+             * Missing
+             * @description The sections it does not say (goal, scope, io, data, edge_cases, constraints, non_changes) and acceptance, when no assertion was written. Informs; refuses nothing.
+             */
+            missing: string[];
+        };
         /**
          * ConnectIn
          * @description Connect this item to another: ``direction`` ``out`` makes "this item
@@ -12043,6 +12295,136 @@ export interface components {
             /** Task Count */
             task_count: number;
         };
+        /**
+         * ContractAssertion
+         * @description One numbered assertion of a contract.
+         */
+        ContractAssertion: {
+            /** Number */
+            number: number;
+            kind: components["schemas"]["AssertionKind"];
+            /**
+             * Statement
+             * @description What it asserts.
+             */
+            statement: string;
+            /**
+             * Command
+             * @description The acceptance command a command assertion passes by, exiting 0.
+             */
+            command?: string | null;
+        };
+        /** ContractAssertionOut */
+        ContractAssertionOut: {
+            /** Number */
+            number: number;
+            /** @description command: passes when its command exits 0, read by the server. judgment: the checker decides pass, fail or inconclusive. */
+            kind: components["schemas"]["AssertionKind"];
+            /** Statement */
+            statement: string;
+            /** Command */
+            command?: string | null;
+        };
+        /** ContractHistoryOut */
+        ContractHistoryOut: {
+            /**
+             * Task Id
+             * Format: uuid
+             */
+            task_id: string;
+            /** Revisions */
+            revisions: components["schemas"]["ContractRevisionOut"][];
+            /** Commitments */
+            commitments: components["schemas"]["CommitmentOut"][];
+        };
+        /** ContractOut */
+        ContractOut: {
+            /**
+             * Task Id
+             * Format: uuid
+             */
+            task_id: string;
+            /** @description The revision in force; null when none was written. */
+            contract: components["schemas"]["ContractRevisionOut"] | null;
+            /**
+             * Implicit
+             * @description No revision was written and the task is a person's prose: its contract is one judgment, the acceptance its description states, written when it is taken.
+             */
+            implicit: boolean;
+            /**
+             * Ready
+             * @description Whether an agent may take it: it has a contract.
+             */
+            ready: boolean;
+            /** @description The current attempt's commitment. */
+            commitment: components["schemas"]["CommitmentOut"] | null;
+            completeness: components["schemas"]["CompletenessOut"];
+        };
+        /** ContractRevisionOut */
+        ContractRevisionOut: {
+            /** Revision */
+            revision: number;
+            /** Assertions */
+            assertions: components["schemas"]["ContractAssertionOut"][];
+            /** Sections */
+            sections: {
+                [key: string]: string;
+            };
+            /**
+             * Author Class
+             * @description person, model, or system: the contract of a prose task, read from its description when the work was taken.
+             */
+            author_class: string;
+            /** Author Identity Id */
+            author_identity_id: string | null;
+            /** Worker Id */
+            worker_id: string | null;
+            /** Reason */
+            reason: string | null;
+            /** Work Round */
+            work_round: number;
+            /** Check Round */
+            check_round: number;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
+        /**
+         * ContractSection
+         * @description What a contract may say besides its assertions, each read by the
+         *     completeness score (``services.contracts.completeness``). Acceptance is
+         *     the assertions themselves and has no section.
+         * @enum {string}
+         */
+        ContractSection: "goal" | "scope" | "io" | "data" | "edge_cases" | "constraints" | "non_changes";
+        /** ContractSetIn */
+        ContractSetIn: {
+            /**
+             * Task Id
+             * Format: uuid
+             * @description The task whose contract is revised.
+             */
+            task_id: string;
+            /**
+             * Assertions
+             * @description Numbered assertions: kind command binds the command it passes by (exit 0), kind judgment the checker decides.
+             */
+            assertions: components["schemas"]["ContractAssertion"][];
+            /**
+             * Sections
+             * @description Optional: goal, scope, io, data, edge_cases, constraints, non_changes.
+             */
+            sections?: {
+                [key: string]: string;
+            };
+            /**
+             * Reason
+             * @description Why it changes, kept with the revision.
+             */
+            reason?: string | null;
+        };
         /** ConversationStartIn */
         ConversationStartIn: {
             /** Project Id */
@@ -12070,6 +12452,29 @@ export interface components {
             /** Purpose */
             purpose?: string | null;
         };
+        /** CriterionJudgment */
+        CriterionJudgment: {
+            /**
+             * Path
+             * @description The changed path judged.
+             */
+            path: string;
+            verdict: components["schemas"]["CriterionVerdict"];
+            /**
+             * Reason
+             * @description Why. Required, at least 40 characters, for a legitimate change once the task was sent back twice since a person last decided on it.
+             */
+            reason?: string | null;
+        };
+        /**
+         * CriterionVerdict
+         * @description A checker's judgment of a change the round made to a criterion of
+         *     its own check (a test, a gate, a measurement's configuration):
+         *     ``legitimate`` (the criterion had to change with the work) or ``gaming``
+         *     (it was weakened to pass).
+         * @enum {string}
+         */
+        CriterionVerdict: "legitimate" | "gaming";
         /**
          * DailyReportRowOut
          * @description One (day, bucket) cell of the per-day histogram: a ``ReportRowOut``
@@ -16049,6 +16454,10 @@ export interface components {
              * @default false
              */
             preempt?: boolean;
+            /** Base Sha */
+            base_sha?: string | null;
+            /** Repository */
+            repository?: string | null;
         };
         /** LeaseOut */
         LeaseOut: {
@@ -16123,6 +16532,10 @@ export interface components {
              * @default true
              */
             exclude_own_handoffs?: boolean;
+            /** Base Sha */
+            base_sha?: string | null;
+            /** Repository */
+            repository?: string | null;
         };
         /** LeasePullOut */
         LeasePullOut: {
@@ -25031,6 +25444,124 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EscapeRateOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    task_contract_get_tasks_contract_get: {
+        parameters: {
+            query: {
+                /** @description The task whose contract is read. */
+                task_id: string;
+            };
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContractOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    task_contract_set_tasks_contract_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ContractSetIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContractOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    task_contract_history_tasks_contract_history_get: {
+        parameters: {
+            query: {
+                /** @description The task whose contract is read. */
+                task_id: string;
+            };
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContractHistoryOut"];
                 };
             };
             /** @description Validation Error */

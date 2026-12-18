@@ -44,6 +44,7 @@ from mycelium_core.models.task import Task
 from mycelium_core.models.task_lease import LeaseRelease
 from mycelium_core.models.task_move import TaskMove
 from mycelium_core.models.workflow import WorkflowState
+from mycelium_core.services import authorship
 from mycelium_core.services import task_leases as leases_svc
 from mycelium_core.services import tasks as tasks_svc
 from mycelium_core.services import workflow as wf_svc
@@ -66,7 +67,7 @@ async def _authors(o: _Org, task_id: uuid.UUID, workers: list[uuid.UUID]) -> set
             w
             for w in workers
             if (
-                await s.execute(select(leases_svc.round_author(w)).where(Task.id == task_id))
+                await s.execute(select(authorship.round_author(w)).where(Task.id == task_id))
             ).scalar_one()
         }
 
@@ -160,7 +161,7 @@ async def test_a_new_task_has_no_author_and_no_record(_embedder: None) -> None:
     assert await _authors(o, task_id, workers) == set()
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
         needs_person = (
-            await s.execute(select(leases_svc.round_needs_person()).where(Task.id == task_id))
+            await s.execute(select(authorship.round_needs_person()).where(Task.id == task_id))
         ).scalar_one()
     assert needs_person is False
 

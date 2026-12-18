@@ -1,5 +1,5 @@
 """Fixed-window counter behind the throttle on the open auth routes (task
-00e6eb46, migration 0104). Written by raw SQL in
+00e6eb46, migration 0105). Written by raw SQL in
 ``mycelium_core.services.auth_throttle``; the model exists so the ORM mirrors
 the database."""
 

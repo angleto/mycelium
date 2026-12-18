@@ -101,7 +101,7 @@ class LoginIn(BaseModel):
     # ``terminal_session_max_seconds`` after the login instead of sliding.
     terminal: bool = False
     # The device token this client got at its last login to this account
-    # (docs/adr/0124): failed attempts then count against this device, not
+    # (docs/adr/0125): failed attempts then count against this device, not
     # against the address. Anything else is treated as no token.
     device_token: str | None = Field(default=None, max_length=200)
 
@@ -118,7 +118,7 @@ class TokenOut(BaseModel):
     # is refreshed. Absent for the web's, which slide.
     ends_at: datetime.datetime | None = None
     # Set by a password login that did not present a valid device token of
-    # this account (docs/adr/0124): the client keeps it and sends it with its
+    # this account (docs/adr/0125): the client keeps it and sends it with its
     # next login to this address.
     device_token: str | None = None
 
@@ -252,7 +252,7 @@ class LoginMfaIn(BaseModel):
     totp_code: str = Field(min_length=6, max_length=12)
     terminal: bool = False
     # The device token this client got at its last login to this account
-    # (docs/adr/0124): failed attempts then count against this device, not
+    # (docs/adr/0125): failed attempts then count against this device, not
     # against the address. Anything else is treated as no token.
     device_token: str | None = Field(default=None, max_length=200)
 
@@ -1662,6 +1662,10 @@ class LeaseAcquireIn(BaseModel):
     ttl_seconds: int | None = None
     # Owner only: take a task back from whoever is holding it.
     preempt: bool = False
+    # The commit and repository the work starts from, frozen by the take
+    # that detaches the attempt's commitment (``contracts.detach``).
+    base_sha: str | None = Field(default=None, pattern=r"^[0-9a-fA-F]{7,64}$")
+    repository: str | None = Field(default=None, min_length=1, max_length=500)
 
 
 class LeaseRenewIn(BaseModel):
@@ -1687,6 +1691,10 @@ class LeasePullIn(BaseModel):
     # worker authored in the task's current round (``round_author``). ON by
     # default. It keys on the worker id, so distinct workers are enough.
     exclude_own_handoffs: bool = True
+    # The commit and repository the work starts from, frozen by the take
+    # that detaches the attempt's commitment (``contracts.detach``).
+    base_sha: str | None = Field(default=None, pattern=r"^[0-9a-fA-F]{7,64}$")
+    repository: str | None = Field(default=None, min_length=1, max_length=500)
 
 
 class LeaseOut(BaseModel):

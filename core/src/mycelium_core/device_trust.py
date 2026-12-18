@@ -1,5 +1,5 @@
 """The token a client receives when it signs in to an account, and presents at
-its next login to that account (task 199d282a, docs/adr/0124).
+its next login to that account (task 199d282a, docs/adr/0125).
 
 It says one thing: this client has given the right password for this account
 before. A login that presents it is counted against the device rather than

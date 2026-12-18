@@ -138,7 +138,7 @@ correction made every worker of the workspace its author instead, and the
 sixth verification found the consequences, a checker that never saw the
 task told it had authored it, the task handed to no checker by the queue,
 nothing telling the person, and every worker recorded as an author of the
-check. Such a round (`task_leases.round_needs_person`) is refused to every
+check. Such a round (`authorship.round_needs_person`) is refused to every
 model at the close with its own answer, `task.close_needs_person`; the
 queue skips it; the check's record lists no author and says the authors are
 not known (`task_verifications.authors_known`); in any state but one that
@@ -146,7 +146,7 @@ closes the work it is on the list of what waits for the person (ADR-0104,
 `tasks.waiting_for_person`), and no model deletes, archives, closes or
 reopens it. A model may still check the work and send it back.
 
-`task_leases.round_author` is that predicate, one SQL clause. The close and
+`authorship.round_author` is that predicate, one SQL clause. The close and
 the station queue of `pull` both use it, so a worker is not offered work it
 could not close.
 

@@ -1,5 +1,5 @@
 """A failed login slows the unrecognised client, never locks the account (task
-199d282a, docs/adr/0124).
+199d282a, docs/adr/0125).
 
 ``auth_login_failures``
     One row per claimed address or per trusted device: the attempts charged
@@ -18,8 +18,8 @@
 Downgrade restores the two columns empty (no lock, no count) and drops the
 table: the schedule's state has no meaning for the lockout.
 
-Revision ID: 0105
-Revises: 0104
+Revision ID: 0106
+Revises: 0105
 Create Date: 2026-12-18
 """
 
@@ -30,8 +30,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0105"
-down_revision: str | None = "0104"
+revision: str = "0106"
+down_revision: str | None = "0105"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

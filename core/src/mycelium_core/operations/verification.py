@@ -55,6 +55,31 @@ class CheckOut(BaseModel):
         "where the checker counted it, how many elements each examined (checked_count; null "
         "when it counts nothing and in checks recorded before it existed)."
     )
+    assertions: list[svc.AssertionResult] = Field(
+        default_factory=list,
+        description="The check of each assertion of the task's contract, by number.",
+    )
+    attacks: list[svc.Attack] = Field(
+        default_factory=list,
+        description="The attacks run on the delivery, each with the exit code it expected.",
+    )
+    base_tests: list[svc.AcceptanceCommand] | None = Field(
+        default=None, description="The base commit's tests, rerun on the delivery."
+    )
+    changed_paths: list[str] | None = Field(
+        default=None, description="The paths the round's diff touches, as reported."
+    )
+    criteria: list[svc.CriterionJudgment] = Field(
+        default_factory=list,
+        description="The judgment of each criterion (test, gate, measurement configuration) "
+        "the round changed.",
+    )
+    commitment_id: uuid.UUID | None = Field(
+        default=None, description="The attempt's commitment the check ended."
+    )
+    contract_revision: int | None = Field(
+        default=None, description="The revision of the contract the check was judged against."
+    )
     cause: str | None = Field(
         description="spec, implementation, gate or tool, as the checker classified it; "
         "realigned: a change of the task's workflow took it out of the station."

@@ -75,8 +75,21 @@ def _one(engine: sa.Engine, sql: str, params: dict[str, Any]) -> Any:
 #: grant: an escalation's proposal became its request (migration 0097).
 _DROPPED_SINCE_0063 = {"task_escalations": {"proposal"}}
 #: Columns a later migration added and grants: what a take granted, kept on
-#: the lease so the worker's activity can push it (migration 0098).
-_ADDED_SINCE_0063 = {"task_leases": {"ttl_seconds", "budget_spent_before"}}
+#: the lease so the worker's activity can push it (migration 0098); the
+#: verdict's two lists and what the check was judged against (migration 0104,
+#: ``VERIFICATION_COLUMNS_ADDED``).
+_ADDED_SINCE_0063 = {
+    "task_leases": {"ttl_seconds", "budget_spent_before"},
+    "task_verifications": {
+        "assertions",
+        "attacks",
+        "base_tests",
+        "changed_paths",
+        "criteria",
+        "commitment_id",
+        "contract_revision",
+    },
+}
 
 
 async def test_the_application_inserts_only_what_the_code_writes(owner: sa.Engine) -> None:

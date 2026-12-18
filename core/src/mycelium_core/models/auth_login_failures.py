@@ -1,5 +1,5 @@
 """Failed password logins per claimed address or per trusted device (task
-199d282a, migration 0105, docs/adr/0124). Written by raw SQL in
+199d282a, migration 0106, docs/adr/0125). Written by raw SQL in
 ``mycelium_core.services.auth_throttle``; the model exists so the ORM mirrors
 the database."""
 

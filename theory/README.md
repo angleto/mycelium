@@ -896,3 +896,79 @@ written) stops `CLOSING_CALL_ANSWERED`, and with it the proof of
 `ISTEP_KEEPS` as written (which uses the claim; the invariant itself would
 still hold, the key's round having closed), and the theorems that rest on
 it, `AT_MOST_ONCE` among them.
+
+## Slice 9: the contract as a commitment (`Close.sym`, task 7e6e9af5)
+
+Claim, in three parts appended to `Close.sym`, proved from the same three
+axioms as the rest of the theory.
+
+**The round no other worker can check goes to a person.** Slice 4 refuses an
+author's close; it does not say what happens when every worker that could
+close is an author. The dual (`NEEDSP`, the round needs a person; `FRESH`,
+every principal that can check, `pr`, has a credential that did not work in
+the round) is proved exact: a non-author worker exists for every checking
+principal if and only if the round does not need a person
+(`NO_OTHER_GOES_TO_PERSON`), a round that needs one is closed by no model
+(`NEEDSP_CLOSES_NOTHING`), and a model's move whose principal nobody named
+makes the round one (`RU_NEEDS_PERSON`). In the code, `pr` is the view
+`task_checking_principals` (members who are not guests, and assistants) and
+the dual is the second branch of `task_rounds_needing_person`, both migration
+0104: a round in which every checking principal worked with no worker of its
+own is listed, so it waits for a person rather than sitting in the station.
+
+**The contract is a commitment.** Each attempt (`tasks.check_round`) is a
+commitment (`cmt`: its state, the revision frozen, the revision in force,
+who edited it after the detach, whether a person did, whether an author
+did), moved by `CSTEP` over the operations of the code: the detach at the
+take freezes the contract (`CDETACH`); an edit by a person (`CEDITP`) or by a
+model (`CEDITM`, whose guard refuses an author while the attempt is live);
+a close (`CCLOSE`) only from detached, by a worker that did not edit it;
+a person's close from detached or pending (`CPCLOSE`); a send-back
+(`CBACK`); an escalation and its answer (`CESCALATE`, `CRESOLVE`); expiry
+and termination. The invariant (`CINV`) holds of every step
+(`CSTEP_KEEPS`) and every run (`CRUN_KEEPS`), and from it: a close finds the
+contract as frozen, or changed by a person or by a worker that is not the
+closer, and never by an author (`CONTRACT_FROZEN`); violated is entered only
+from detached (`VIOLATED_ONLY_FROM_DETACHED`); an ending state has no exit
+(`TERMINAL_IS_FINAL`, `TERMINAL_STAYS`).
+
+**The verdict has two lists.** A check's report (`VCHK`) carries the
+results of the contract's assertions and the attacks, separately. A move
+that closes work (`VEND`) is refused when an assertion failed
+(`FAILED_CHECK_NEVER_CLOSES`), was inconclusive
+(`INCONCLUSIVE_NEVER_CLOSES`) or, of those the closer must cover, was not
+reported (`UNCHECKED_NEVER_CLOSES`); when an attack did not exit exactly as
+it expected (`ATTACK_EXIT_EXACT`); when a criterion the round changed (a
+test, a gate, a measurement's configuration) is unjudged or judged gaming
+(`CRITERION_CHANGE_JUDGED`). Nothing else is refused: an attack expected
+red that exits red closes (`EXPECTED_RED_ATTACK_CLOSES`). The guard refines
+slice 4's (`VEND_REFINES_CEND`), so a command that examined nothing still
+stops the close (`VERDICT_ZERO_COUNT_NEVER_CLOSES`). The set the closer must
+cover (`cn`) is every assertion for a model closing as done, none for a
+person, whose close is the person's judgment; the criteria to judge
+(`crit`) are the changed paths `contracts.is_criterion` matches, for a model.
+
+| operation | code (2.6, task 7e6e9af5) | the invariant | test |
+|---|---|---|---|
+| the take outside a station detaches the attempt (`CDETACH`) | `services/task_leases.py`, `_insert_lease`; `services/contracts.py`, `detach` | kept (`CSTEP_KEEPS`) | `test_task_contract.py::test_the_take_freezes_the_contract_and_the_base`, `test_task_contract.py::test_violated_only_from_detached_and_terminal_is_final` |
+| a revision after the detach (`CEDITP`, `CEDITM`) | `services/contracts.py`, `revise`, `_frozen_for` | kept (`CSTEP_KEEPS`) | `test_task_contract.py::test_contract_frozen_no_author_revises_and_no_editor_closes` |
+| a close, a send-back, an escalation and its answer, a final state that closes nothing (`CCLOSE`, `CPCLOSE`, `CBACK`, `CESCALATE`, `CRESOLVE`, `CEXPIRE`, `CTERMINATE`) | `services/tasks.py`, `set_state`; `contracts.end_check`, `end_by_move`; trigger `task_commitments_follow_escalation`; trigger `task_commitments_transition`, migration 0104 | kept (`CSTEP_KEEPS`) | `test_task_contract.py::test_violated_only_from_detached_and_terminal_is_final` |
+| any sequence of them | the same | kept (`CRUN_KEEPS`) | `test_task_contract.py::test_violated_only_from_detached_and_terminal_is_final` |
+
+| claim | code (2.6, task 7e6e9af5) | test |
+|---|---|---|
+| `NO_OTHER_GOES_TO_PERSON`, `NEEDSP_CLOSES_NOTHING`, `RU_NEEDS_PERSON` | views `task_principal_work`, `task_checking_principals`, `task_rounds_needing_person` (migration 0104); `authorship.round_needs_person`; `task_leases.assert_may_close` | `test_task_contract.py::test_no_other_goes_to_person` |
+| `CONTRACT_FROZEN` | `contracts.revise`; `contracts.check_close`, the closer's own revision refused | `test_task_contract.py::test_contract_frozen_no_author_revises_and_no_editor_closes` |
+| `VIOLATED_ONLY_FROM_DETACHED`, `TERMINAL_IS_FINAL`, `TERMINAL_STAYS` | trigger `task_commitments_transition`, migration 0104 | `test_task_contract.py::test_violated_only_from_detached_and_terminal_is_final` |
+| `FAILED_CHECK_NEVER_CLOSES` | `verifications.check_report`, the assertions' loop | `test_task_contract.py::test_failed_check_never_closes` |
+| `INCONCLUSIVE_NEVER_CLOSES`, `UNCHECKED_NEVER_CLOSES` | the same; `contracts.check_close`, the coverage | `test_task_contract.py::test_inconclusive_and_unchecked_never_close` |
+| `ATTACK_EXIT_EXACT`, `EXPECTED_RED_ATTACK_CLOSES` | `verifications.check_report`, the attacks' loop | `test_task_contract.py::test_attack_exit_exact_and_an_expected_red_closes`, `test_task_contract.py::test_the_registers_red_closes_rewritten_in_two_lists_close` |
+| `CRITERION_CHANGE_JUDGED` | `contracts.check_close`, `contracts.is_criterion`; `verifications.check_report`, gaming | `test_task_contract.py::test_criterion_change_judged` |
+| `VEND_REFINES_CEND`, `VERDICT_ZERO_COUNT_NEVER_CLOSES` | `verifications.check_report`, `counted_nothing` over every command a close rests on | `test_task_contract.py::test_verdict_zero_count_never_closes` |
+
+What the model leaves out: what a checker's report says against what it
+ran (the exit codes are reported, not observed; a reopen measures the
+difference, slice 4's record); the paths a round changed, reported by the
+checker against the frozen base rather than computed, since the server
+holds no repository; and a model behind a second worker opened as another
+principal, which slice 4 does not see either.

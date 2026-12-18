@@ -130,7 +130,7 @@ def login_session(
 
 
 def _remember_device(base_url: str, email: str, body: dict[str, Any]) -> dict[str, Any]:
-    """Keep the device token a login handed out (docs/adr/0124), so this
+    """Keep the device token a login handed out (docs/adr/0125), so this
     machine's next login to the address is counted apart from its failures."""
     token = body.get("device_token")
     if isinstance(token, str) and token:

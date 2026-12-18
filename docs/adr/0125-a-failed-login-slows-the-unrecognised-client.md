@@ -1,4 +1,4 @@
-# ADR-0124: A failed login slows the unrecognised client, never locks the account
+# ADR-0125: A failed login slows the unrecognised client, never locks the account
 
 Status: Accepted (2026-12-18, by Angelo in session; proposed the same day; task 199d282a, project mycelium, branch
 login-delay, on top of task 00e6eb46's per-origin throttle). Replaces the
@@ -76,7 +76,7 @@ alone), and send it with the next login to that address.
   against one address (the schedule reaches 100 in about 23 hours), then none
   from an unrecognised client.
 - `users.failed_login_count`, `users.locked_until`, `LockedError` and the 423
-  answer are gone (migration 0105). Locks in force at the migration are lost,
+  answer are gone (migration 0106). Locks in force at the migration are lost,
   on purpose.
 - The state lives in `auth_login_failures`, keyed by SHA-256 digests: no
   address is stored in clear, and a row lives at most 30 days past its last

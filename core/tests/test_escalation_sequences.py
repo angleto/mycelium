@@ -40,6 +40,7 @@ from test_verification_record import (  # type: ignore[import-not-found]
     _org,
 )
 from test_verify_round9_attacks import _project_on  # type: ignore[import-not-found]
+from tests_helpers import contract_passed
 
 from mycelium_core.errors import ConflictError, DomainError
 from mycelium_core.i18n import MessageCode
@@ -83,7 +84,10 @@ async def _to(
             expected_version=version,
             state_id=sid,
             worker_id=worker,
-            **extra,  # type: ignore[arg-type]
+            **{
+                **extra,
+                "report": await contract_passed(s, task_id, sid, extra.get("report")),
+            },  # type: ignore[arg-type]
         )
 
 

@@ -384,3 +384,49 @@ def stdio_params(raw: str, origin: str) -> Any:
         args=["-m", "mycelium_mcp.main"],
         env={TOKEN_ENV: raw, URL_ENV: f"{origin}/mcp{REGISTRY_PATH}"},
     )
+
+
+async def contract_passed(
+    session: AsyncSession, task_id: uuid.UUID, state_id: uuid.UUID, report: Any
+) -> Any:
+    """``report`` with the check of every assertion of the task's contract
+    passed, for a move out of a checking station into a state that closes
+    work whose report names none: a test written before the contract (docs/adr/0124) closes as a
+    checker that found each assertion passing, a judgment by its word and a
+    command by exit 0. Any other move, a report that names assertions, and
+    a task with no contract are left as they are."""
+    from mycelium_core.models.task import Task
+    from mycelium_core.models.workflow import WorkflowState
+    from mycelium_core.services import contracts
+    from mycelium_core.services.verifications import (
+        AssertionOutcome,
+        AssertionResult,
+        CheckReport,
+    )
+
+    closes = (
+        await session.execute(select(WorkflowState.closes_work).where(WorkflowState.id == state_id))
+    ).scalar_one_or_none()
+    from_station = (
+        await session.execute(
+            select(WorkflowState.checks_work)
+            .join(Task, Task.state_id == WorkflowState.id)
+            .where(Task.id == task_id)
+        )
+    ).scalar_one_or_none()
+    got = report if report is not None else CheckReport()
+    if not closes or not from_station or got.assertions:
+        return report
+    revision = await contracts.in_force(session, task_id=task_id)
+    if revision is None:
+        return report
+    return got.model_copy(
+        update={
+            "assertions": [
+                AssertionResult(number=int(a["number"]), outcome=AssertionOutcome.pass_)
+                if a["kind"] == "judgment"
+                else AssertionResult(number=int(a["number"]), exit_code=0, checked_count=1)
+                for a in revision.assertions
+            ]
+        }
+    )

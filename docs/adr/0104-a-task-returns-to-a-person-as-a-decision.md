@@ -81,7 +81,7 @@ The mark carries the reason, the agent's proposal, what the server measured
 
 **What waits for a person is read, not kept.** A task in a round a model
 worked in whose principal nobody could name (ADR-0102,
-`task_leases.round_needs_person`) is closed by no model; the person has to
+`authorship.round_needs_person`) is closed by no model; the person has to
 see it, in whatever state it is but one that closes the work (only a
 person closes the work in such a round, so a task in such a state waits
 for nobody). That is not an escalation and nothing stores it:

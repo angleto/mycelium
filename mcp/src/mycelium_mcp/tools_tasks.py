@@ -5,7 +5,10 @@ pins: ``pin_task`` / ``unpin_task`` keep a task at hand for the person the
 credential acts for; ``list_tasks(pinned=true)`` reads them back.
 ``set_task_verifier`` names who checks a task's work (docs/adr/0102).
 ``task_checks`` and ``check_escape_rates`` read the record of verification
-(docs/adr/0103). ``task_escalations`` and ``escalate_task`` return a task to
+(docs/adr/0103). ``task_contract_get``, ``task_contract_set`` and
+``task_contract_history`` read and revise a task's contract, the numbered
+assertions a check reports on, and each attempt's commitment (docs/adr/0124).
+``task_escalations`` and ``escalate_task`` return a task to
 a person as a decision, and ``tasks_waiting_for_person`` lists every task
 waiting for one (docs/adr/0104). ``task_decisions`` reads back a person's
 decisions that a set of tasks is not to be done, which an agent cites to
@@ -33,6 +36,11 @@ TOOLS: dict[str, Any] = {
     "task_check_log": bind_tool(mcp, op_ctx, "tasks.check_log", name="task_check_log"),
     "task_moves": bind_tool(mcp, op_ctx, "tasks.moves", name="task_moves"),
     "check_escape_rates": bind_tool(mcp, op_ctx, "tasks.escape_rates", name="check_escape_rates"),
+    "task_contract_get": bind_tool(mcp, op_ctx, "tasks.contract_get", name="task_contract_get"),
+    "task_contract_set": bind_tool(mcp, op_ctx, "tasks.contract_set", name="task_contract_set"),
+    "task_contract_history": bind_tool(
+        mcp, op_ctx, "tasks.contract_history", name="task_contract_history"
+    ),
     "task_escalations": bind_tool(mcp, op_ctx, "tasks.escalations", name="task_escalations"),
     "tasks_waiting_for_person": bind_tool(
         mcp, op_ctx, "tasks.waiting_for_person", name="tasks_waiting_for_person"

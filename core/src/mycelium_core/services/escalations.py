@@ -27,7 +27,7 @@ person answers it, and the answer closes the escalation in the same
 transaction (migration 0097); a person moving the task into a state that
 ends the work answers every open one, the move being the decision.
 
-A round only a person may close (``task_leases.round_needs_person``) is not
+A round only a person may close (``authorship.round_needs_person``) is not
 an escalation: it is read from the moves every time it is asked
 (:func:`waiting_for_a_person`), so there is no row to keep in step with
 moves, edits of the workflow, deletes and restores (eighth verification of
@@ -67,7 +67,7 @@ from mycelium_core.models.task import Task
 from mycelium_core.models.task_lease import TaskLease
 from mycelium_core.models.verification import FailureCause, Verification, VerificationOutcome
 from mycelium_core.services import agent_workers as workers_svc
-from mycelium_core.services import audit, economics, person_notify
+from mycelium_core.services import audit, authorship, economics, person_notify
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import decision_requests as requests_svc
 from mycelium_core.services import workflow as wf
@@ -746,12 +746,11 @@ def _persons_round() -> Any:
     joined to the rounds first and each task fetched once per state
     (task c3e6584f: 1,200 lookups for 400 rounds, 3,600 buffers)."""
     from mycelium_core.models.workflow import WorkflowState
-    from mycelium_core.services import task_leases as leases_svc
 
     closes_work = (
         select(WorkflowState.closes_work).where(WorkflowState.id == Task.state_id).scalar_subquery()
     )
-    return and_(closes_work.is_(False), leases_svc.round_needs_person())
+    return and_(closes_work.is_(False), authorship.round_needs_person())
 
 
 def _waiting_branches(org_id: uuid.UUID, *columns: Any, owner_id: uuid.UUID | None = None) -> Any:
@@ -817,7 +816,7 @@ async def waiting_for_a_person(
 ) -> list[tuple[Task, list[str], bool]]:
     """Every task of the workspace that waits for a person: one with an open
     escalation, and one in a round only a person may close
-    (``task_leases.round_needs_person``: a model whose principal nobody
+    (``authorship.round_needs_person``: a model whose principal nobody
     named worked in it, so no model closes it), in any state but one that
     closes the work. The second is read from the moves at every call, never
     stored, so no move, edit of the workflow, delete or restore can leave it

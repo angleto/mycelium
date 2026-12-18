@@ -508,7 +508,7 @@ class Settings(BaseSettings):
     # TOTP MFA.
     mfa_issuer: str = "Mycelium"
     require_mfa_for_admin: bool = False
-    # Failed logins per claimed identity (task 199d282a, docs/adr/0124,
+    # Failed logins per claimed identity (task 199d282a, docs/adr/0125,
     # ``services/auth_throttle``). Counted per address typed, whether or not
     # an account has it, and per trusted device apart. The first
     # ``free_failures`` cost nothing; each one after sets a wait before the

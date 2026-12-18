@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 import enum
+import json
 from pathlib import Path
 from typing import Any
 
@@ -402,6 +403,26 @@ _CAUSE_OPTION = typer.Option(
     help="Why the check failed, sending the work back: spec, implementation, gate or tool. "
     "Required of an agent sending work back from the checking station.",
 )
+_ASSERT_OPTION = typer.Option(
+    None,
+    "--assert",
+    help="The check of an assertion of the task's contract (mycelium task contract): "
+    "N:pass, N:fail or N:inconclusive for a judgment, N:EXIT:COMMAND or "
+    "N:EXIT/COUNT:COMMAND for a command assertion. Repeat it, one per assertion.",
+)
+_ATTACK_OPTION = typer.Option(
+    None,
+    "--attack",
+    help="An attack on the delivery, as KIND:EXPECTED:EXIT:COMMAND, KIND one of mutant, "
+    "perturbation or absence (perturbation:1:1:pytest -k broken). A mutant's clean run, "
+    "base tests, changed paths and criteria go in --report-file.",
+)
+_REPORT_FILE_OPTION = typer.Option(
+    None,
+    "--report-file",
+    help="A JSON object with more of the report (base_tests, changed_paths, criteria, "
+    "attacks with their clean run): its keys are added to what the other options give.",
+)
 _TOKENS_OPTION = typer.Option(None, "--tokens", min=0, help="Tokens this possession cost.")
 _CREDITS_OPTION = typer.Option(None, "--credits", min=0.0, help="Credits it cost.")
 # The question a task returned to a person carries (docs/adr/0122): written
@@ -455,39 +476,86 @@ def _request(
     }
 
 
+def _ran(item: str, option: str) -> dict[str, Any]:
+    """EXIT:COMMAND or EXIT/COUNT:COMMAND, the count being how many elements
+    the command examined."""
+    head, sep, command = item.partition(":")
+    code, slash, count = head.partition("/")
+    try:
+        exit_code: int | None = int(code)
+        checked_count: int | None = int(count) if slash else None
+    except ValueError:
+        exit_code = None
+        checked_count = None
+    if not sep or exit_code is None or (slash and checked_count is None) or not command.strip():
+        raise CLIError(
+            f"{option} takes EXIT:COMMAND or EXIT/COUNT:COMMAND, as 0:make test or "
+            f"0/412:pytest; got {item!r}."
+        )
+    entry: dict[str, Any] = {"command": command.strip(), "exit_code": exit_code}
+    if checked_count is not None:
+        entry["checked_count"] = checked_count
+    return entry
+
+
+_OUTCOMES = ("pass", "fail", "inconclusive")
+
+
+def _assertion(item: str) -> dict[str, Any]:
+    number, sep, rest = item.partition(":")
+    if not sep or not number.strip().isdigit():
+        raise CLIError(f"--assert takes N:OUTCOME or N:EXIT:COMMAND; got {item!r}.")
+    if rest.strip() in _OUTCOMES:
+        return {"number": int(number), "outcome": rest.strip()}
+    return {"number": int(number), **_ran(rest, "--assert")}
+
+
+def _attack(item: str) -> dict[str, Any]:
+    parts = item.split(":", 3)
+    try:
+        kind, expected, code, command = parts
+        return {
+            "kind": kind.strip(),
+            "expected_exit": int(expected),
+            "exit_code": int(code),
+            "command": command.strip(),
+        }
+    except ValueError:
+        raise CLIError(
+            f"--attack takes KIND:EXPECTED:EXIT:COMMAND, as perturbation:1:1:pytest; got {item!r}."
+        ) from None
+
+
 def _check_report(
     sha: str | None,
     ran: list[str] | None,
     cause: str | None,
     request: dict[str, Any] | None = None,
+    asserted: list[str] | None = None,
+    attacks: list[str] | None = None,
+    report_file: Path | None = None,
 ) -> dict[str, Any] | None:
     """The report of a check from the options, or None when none was given.
-    The shape is the server's to check; only EXIT[/COUNT]:COMMAND is parsed
-    here, the count being how many elements the command examined."""
-    commands: list[dict[str, Any]] = []
-    for item in ran or []:
-        head, sep, command = item.partition(":")
-        code, slash, count = head.partition("/")
+    The shape is the server's to check; the options are only split here."""
+    report: dict[str, Any] = {}
+    if report_file is not None:
         try:
-            exit_code: int | None = int(code)
-            checked_count: int | None = int(count) if slash else None
-        except ValueError:
-            exit_code = None
-            checked_count = None
-        if not sep or exit_code is None or (slash and checked_count is None) or not command.strip():
-            raise CLIError(
-                f"--ran takes EXIT:COMMAND or EXIT/COUNT:COMMAND, as 0:make test or "
-                f"0/412:pytest; got {item!r}."
-            )
-        entry: dict[str, Any] = {"command": command.strip(), "exit_code": exit_code}
-        if checked_count is not None:
-            entry["checked_count"] = checked_count
-        commands.append(entry)
-    report: dict[str, Any] = {
-        k: v for k, v in (("sha", sha), ("cause", cause), ("request", request)) if v is not None
-    }
+            extra = json.loads(report_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise CLIError(f"--report-file: {exc}") from None
+        if not isinstance(extra, dict):
+            raise CLIError("--report-file holds a JSON object.")
+        report.update(extra)
+    report.update(
+        {k: v for k, v in (("sha", sha), ("cause", cause), ("request", request)) if v is not None}
+    )
+    commands = [_ran(item, "--ran") for item in ran or []]
     if commands:
         report["commands"] = commands
+    if asserted:
+        report["assertions"] = [_assertion(item) for item in asserted]
+    if attacks:
+        report["attacks"] = [*report.get("attacks", []), *(_attack(a) for a in attacks)]
     return report or None
 
 
@@ -504,6 +572,9 @@ def done(
     worker: str | None = _WORKER_OPTION,
     sha: str | None = _SHA_OPTION,
     ran: list[str] | None = _RAN_OPTION,
+    asserted: list[str] | None = _ASSERT_OPTION,
+    attack: list[str] | None = _ATTACK_OPTION,
+    report_file: Path | None = _REPORT_FILE_OPTION,
     tokens: int | None = _TOKENS_OPTION,
     credits: float | None = _CREDITS_OPTION,
 ) -> None:
@@ -512,12 +583,15 @@ def done(
     The CLI moves as an agent, so it closes only from a checking station,
     work it did not author in this round, on a task with no person as
     verifier; its own work goes to 'verify'. The close is recorded as a
-    check, with ``--sha`` and each ``--ran``."""
+    check, with ``--sha``, each ``--ran``, the check of every assertion of
+    the contract (``--assert``) and each ``--attack``."""
     _transition(
         task_id,
         target_name="done",
         worker=worker,
-        report=_check_report(sha, ran, None),
+        report=_check_report(
+            sha, ran, None, asserted=asserted, attacks=attack, report_file=report_file
+        ),
         cost=_cost(tokens, credits),
     )
 
@@ -559,6 +633,15 @@ def to(
     recommend: str | None = _RECOMMEND_OPTION,
     why: str | None = _WHY_OPTION,
     no_other: bool = _NO_OTHER_OPTION,
+    asserted: list[str] | None = _ASSERT_OPTION,
+    attack: list[str] | None = _ATTACK_OPTION,
+    report_file: Path | None = _REPORT_FILE_OPTION,
+    base_sha: str | None = typer.Option(
+        None, "--base-sha", help="Taking the work: the commit it starts from, frozen with it."
+    ),
+    repository: str | None = typer.Option(
+        None, "--repository", help="Taking the work: the repository it is done in."
+    ),
     tokens: int | None = _TOKENS_OPTION,
     credits: float | None = _CREDITS_OPTION,
 ) -> None:
@@ -582,9 +665,18 @@ def to(
         duplicate_of=duplicate_of,
         decision=decision,
         report=_check_report(
-            sha, ran, cause, _request(context, question, option, recommend, why, no_other)
+            sha,
+            ran,
+            cause,
+            _request(context, question, option, recommend, why, no_other),
+            asserted=asserted,
+            attacks=attack,
+            report_file=report_file,
         ),
         cost=_cost(tokens, credits),
+        base={
+            k: v for k, v in (("base_sha", base_sha), ("repository", repository)) if v is not None
+        },
     )
 
 
@@ -647,6 +739,109 @@ def checks(task_id: str = typer.Argument(..., autocompletion=complete_task_id)) 
             count = cmd.get("checked_count")
             seen = "" if count is None else f", {count} checked"
             out().print(f"    [{cmd['exit_code']}{seen}] {cmd['command']}")
+
+
+@app.command()
+def contract(
+    task_id: str = typer.Argument(..., autocompletion=complete_task_id),
+    history: bool = typer.Option(
+        False, "--history", help="Every revision and every attempt's commitment, oldest first."
+    ),
+) -> None:
+    """The task's contract: its numbered assertions, each a command that
+    passes by exiting 0 or a judgment, the current attempt's commitment (the
+    contract frozen when the work was taken, with its base commit) and how
+    complete it is."""
+    with client() as c:
+        full = _resolve_task(c, task_id)
+        if history:
+            got = get_json(c.get("/tasks/contract-history", params={"task_id": full}))
+        else:
+            got = get_json(c.get("/tasks/contract", params={"task_id": full}))
+    if json_mode():
+        emit_json(got)
+        return
+    revisions = got["revisions"] if history else [got["contract"]] if got["contract"] else []
+    if not revisions:
+        info("no contract: " + ("its description" if got.get("implicit") else "none written"))
+    for rev in revisions:
+        out().print(
+            f"revision {rev['revision']}  by {rev['author_class']}  {rev['created_at'][:16]}"
+        )
+        for a in rev["assertions"]:
+            tail = f"  [{a['command']}]" if a.get("command") else ""
+            out().print(f"  {a['number']}. ({a['kind']}) {a['statement']}{tail}")
+    for cm in got["commitments"] if history else [got["commitment"]] if got["commitment"] else []:
+        base = f"  base {cm['base_sha'][:12]}" if cm.get("base_sha") else ""
+        out().print(f"attempt {cm['check_round']}: {cm['state']}{base}")
+    if not history:
+        done_ = got["completeness"]
+        out().print(f"completeness {done_['score']}/{done_['of']}")
+
+
+_CONTRACT_COMMAND_OPTION = typer.Option(
+    None,
+    "--command",
+    help="A command assertion, as N:STATEMENT::COMMAND (1:the suite passes::make test). Repeat it.",
+)
+_CONTRACT_JUDGMENT_OPTION = typer.Option(
+    None, "--judgment", help="A judgment, as N:STATEMENT. Repeat it."
+)
+_CONTRACT_SECTION_OPTION = typer.Option(
+    None,
+    "--section",
+    help="A section, as NAME=TEXT, NAME one of goal, scope, io, data, edge_cases, constraints, "
+    "non_changes. Repeat it.",
+)
+
+
+@app.command("contract-set")
+def contract_set(
+    task_id: str = typer.Argument(..., autocompletion=complete_task_id),
+    command: list[str] | None = _CONTRACT_COMMAND_OPTION,
+    judgment: list[str] | None = _CONTRACT_JUDGMENT_OPTION,
+    section: list[str] | None = _CONTRACT_SECTION_OPTION,
+    reason: str | None = typer.Option(None, "--reason", help="Why it changes."),
+) -> None:
+    """Write a revision of the task's contract. Once the work is taken it is
+    frozen: an agent that authored the round does not revise it."""
+    assertions: list[dict[str, Any]] = []
+    for item in command or []:
+        head, sep, cmd = item.partition("::")
+        number, sep2, statement = head.partition(":")
+        if not sep or not sep2 or not number.strip().isdigit():
+            raise CLIError(f"--command takes N:STATEMENT::COMMAND; got {item!r}.")
+        assertions.append(
+            {
+                "number": int(number),
+                "kind": "command",
+                "statement": statement.strip(),
+                "command": cmd.strip(),
+            }
+        )
+    for item in judgment or []:
+        number, sep, statement = item.partition(":")
+        if not sep or not number.strip().isdigit():
+            raise CLIError(f"--judgment takes N:STATEMENT; got {item!r}.")
+        assertions.append(
+            {"number": int(number), "kind": "judgment", "statement": statement.strip()}
+        )
+    sections: dict[str, str] = {}
+    for item in section or []:
+        name, sep, text = item.partition("=")
+        if not sep:
+            raise CLIError(f"--section takes NAME=TEXT; got {item!r}.")
+        sections[name.strip()] = text.strip()
+    with client() as c:
+        full = _resolve_task(c, task_id)
+        body: dict[str, Any] = {"task_id": full, "assertions": assertions, "sections": sections}
+        if reason is not None:
+            body["reason"] = reason
+        got = get_json(c.post("/tasks/contract", json=body))
+    if json_mode():
+        emit_json(got)
+        return
+    success(f"task {short_id(full)} contract revision {got['contract']['revision']}")
 
 
 @app.command()
@@ -1104,6 +1299,7 @@ def _transition(
     decision: str | None = None,
     report: dict[str, Any] | None = None,
     cost: dict[str, Any] | None = None,
+    base: dict[str, str] | None = None,
 ) -> None:
     """Move a task as this shell's worker, taking it first if needed.
 
@@ -1156,7 +1352,7 @@ def _transition(
         # task writes the lease, not the task row, so the version read
         # above is still the one to send.
         with worker_cmd.explain_worker_errors(worker_id):
-            get_json(c.post(f"/tasks/{full}/leases", json={"worker_id": worker_id}))
+            get_json(c.post(f"/tasks/{full}/leases", json={"worker_id": worker_id, **(base or {})}))
         try:
             get_json(
                 c.post(
