@@ -218,7 +218,7 @@ class AgentSession(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Ba
     machine: Mapped[str | None] = mapped_column(String(128), nullable=True)
     title: Mapped[str | None] = mapped_column(String(200), nullable=True)
     # The model reported by the host's hooks for this session, when available
-    # (migration 0102): surfaced alongside host and missing capabilities even
+    # (migration 0103): surfaced alongside host and missing capabilities even
     # before any worker joins the session.
     model: Mapped[str | None] = mapped_column(String(128), nullable=True)
 

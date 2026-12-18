@@ -454,11 +454,11 @@ applies for Claude Code).
   `PostToolUse`/`Stop` with `rootConversationId` subagent filtering,
   `lastUserInput` deduplication, `fullyIdle`, and bounded tail transcript reply
   reading on `agy`).
-- **Schema and surface parity (migration 0102).** `SessionAgent` and
+- **Schema and surface parity (migration 0103).** `SessionAgent` and
   `ck_agent_sessions_agent` widen to the closed set
   `('claude_code', 'codex', 'gemini_cli', 'agy')` (an earlier note misread
   `models/agent_session.py:140` as an unconstrained string; line 98 carried the
-  check constraint, so migration 0102 is required and applied). `agent_sessions`
+  check constraint, so migration 0103 is required and applied). `agent_sessions`
   gains a nullable `model` column. `sessions.list` (REST and MCP),
   `workers_list` (REST and MCP), the web sessions page, and `mycelium sessions`
   all surface host, model, and declared missing capabilities (for example,
