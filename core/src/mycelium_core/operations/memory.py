@@ -90,7 +90,8 @@ class MemoryRecallIn(BaseModel):
         ge=1,
         description=(
             "Character cap per memory snippet (default 200, matching whoami). "
-            "Pass null for full text."
+            "Pass null for full text; over MCP one answer's texts share a byte "
+            "budget, and one it cuts says text_truncated and text_chars."
         ),
     )
     include_tags: bool = Field(

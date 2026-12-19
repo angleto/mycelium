@@ -91,6 +91,7 @@ PERSON_ACTS = frozenset(
         "set_escalation_deadlines",
         "mute_session",
         "set_session_alerts",
+        "release_dependency_hold",
         "garden_review_approve",
         "garden_review_reject",
         "garden_review_remove",

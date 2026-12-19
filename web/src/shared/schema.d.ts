@@ -35177,7 +35177,7 @@ export interface operations {
                 created_by?: string | null;
                 /** @description Maximum number of recalled memories to return (default 5). */
                 limit?: number;
-                /** @description Character cap per memory snippet (default 200, matching whoami). Pass null for full text. */
+                /** @description Character cap per memory snippet (default 200, matching whoami). Pass null for full text; over MCP one answer's texts share a byte budget, and one it cuts says text_truncated and text_chars. */
                 snippet_chars?: number | null;
                 /** @description Include attached tags on each entry. Off by default to keep recall compact. */
                 include_tags?: boolean;

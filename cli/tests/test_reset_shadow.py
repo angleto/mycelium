@@ -332,20 +332,20 @@ def test_a_fault_in_the_shadow_does_not_stop_the_attention_report(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _turn_on(project)
-    sent: list[tuple[Any, ...]] = []
+    sent: list[str] = []
 
     def broken(*_a: Any, **_k: Any) -> None:
         raise RuntimeError("shadow broken")
 
     monkeypatch.setattr(reset_shadow, "observe", broken)
     monkeypatch.setattr(sync, "logged_in", lambda: True)
-    monkeypatch.setattr(sync, "report", lambda *a: sent.append(a))
+    monkeypatch.setattr(sync, "report", lambda _r, _c, attention, _b, **_k: sent.append(attention))
     code = _hook(
         {"hook_event_name": "UserPromptSubmit", "session_id": "s-1", "cwd": str(project)},
         monkeypatch,
     )
     assert code == 0
-    assert sent and sent[0][2] == "working"
+    assert sent == ["working"]
 
 
 def test_the_shadow_imports_neither_the_http_client_nor_typer(
