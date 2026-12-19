@@ -17,13 +17,13 @@ import json as _json
 import secrets
 import socket
 import uuid
-from collections.abc import AsyncIterator, Iterator, Sequence
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from typing import Any
 
 import httpx
 import uvicorn
-from sqlalchemy import select
+from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.mcp_scopes import SCOPE_CATALOG
@@ -524,3 +524,32 @@ def handoff_body(what: str = "what this test is not about") -> dict[str, Any]:
         "doubts": "",
         "outside": [],
     }
+
+
+@contextlib.contextmanager
+def peak_connections() -> Iterator[Callable[[], int]]:
+    """The most pool connections held at once inside the block. A request that
+    holds one while it waits for a second can be starved by as many like it as
+    the pool has connections, so one request at a time shows the defect a
+    parallel burst only shows when its timing allows."""
+    from mycelium_core.db import get_engine
+
+    pool = get_engine().sync_engine.pool
+    held = peak = 0
+
+    def out(*_: object) -> None:
+        nonlocal held, peak
+        held += 1
+        peak = max(peak, held)
+
+    def back(*_: object) -> None:
+        nonlocal held
+        held -= 1
+
+    event.listen(pool, "checkout", out)
+    event.listen(pool, "checkin", back)
+    try:
+        yield lambda: peak
+    finally:
+        event.remove(pool, "checkout", out)
+        event.remove(pool, "checkin", back)

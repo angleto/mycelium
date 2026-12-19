@@ -34,7 +34,8 @@ class MessageCode(enum.StrEnum):
     AUTH_WORKSPACE_REQUIRED = "auth.workspace_required"
     AUTH_EMAIL_ALREADY_REGISTERED = "auth.email_already_registered"
     AUTH_EMAIL_NOT_VERIFIED = "auth.email_not_verified"
-    AUTH_ACCOUNT_LOCKED = "auth.account_locked"
+    AUTH_LOGIN_DELAYED = "auth.login_delayed"
+    AUTH_LOGIN_NEEDS_KNOWN_DEVICE = "auth.login_needs_known_device"
     AUTH_MFA_REQUIRED = "auth.mfa_required"
     AUTH_MFA_ENROLL_REQUIRED = "auth.mfa_enroll_required"
     AUTH_MFA_ALREADY_ENABLED = "auth.mfa_already_enabled"
@@ -45,6 +46,7 @@ class MessageCode(enum.StrEnum):
     AUTH_RESET_TOKEN_INVALID = "auth.reset_token_invalid"  # noqa: S105 (code, not a secret)
     AUTH_VERIFICATION_TOKEN_INVALID = "auth.verification_token_invalid"  # noqa: S105 (code, not a secret)
     AUTH_SIGNUP_DISABLED = "auth.signup_disabled"
+    AUTH_RATE_LIMITED = "auth.rate_limited"
     AUTH_DEVICE_CODE_INVALID = "auth.device_code_invalid"
     AUTH_DEVICE_PENDING = "auth.device_pending"
     AUTH_DEVICE_EXPIRED = "auth.device_expired"
@@ -638,8 +640,12 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.AUTH_WORKSPACE_REQUIRED: "X-Workspace-Id header is required",
         MessageCode.AUTH_EMAIL_ALREADY_REGISTERED: "Email already registered",
         MessageCode.AUTH_EMAIL_NOT_VERIFIED: "Email not verified",
-        MessageCode.AUTH_ACCOUNT_LOCKED: (
-            "Account temporarily locked due to repeated failed logins"
+        MessageCode.AUTH_LOGIN_DELAYED: (
+            "Too many failed sign-ins for this address; try again in {retry_after} seconds"
+        ),
+        MessageCode.AUTH_LOGIN_NEEDS_KNOWN_DEVICE: (
+            "Too many failed sign-ins for this address from unrecognised devices: sign in "
+            "from a device you have used before, or reset your password"
         ),
         MessageCode.AUTH_MFA_REQUIRED: "Multi-factor authentication required",
         MessageCode.AUTH_MFA_ENROLL_REQUIRED: "Multi-factor enrolment required",
@@ -651,6 +657,7 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.AUTH_RESET_TOKEN_INVALID: "Invalid or expired reset token",
         MessageCode.AUTH_VERIFICATION_TOKEN_INVALID: "Invalid or expired token",
         MessageCode.AUTH_SIGNUP_DISABLED: "Public sign-up is disabled on this instance",
+        MessageCode.AUTH_RATE_LIMITED: "Too many requests from your network; retry later",
         MessageCode.AUTH_DEVICE_CODE_INVALID: "No such device request",
         MessageCode.AUTH_DEVICE_PENDING: "Waiting for approval",
         MessageCode.AUTH_DEVICE_EXPIRED: "The request expired before it was approved",
@@ -2007,6 +2014,14 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
     # notifications); any code missing from this table falls back to the
     # English template via ``render``.
     "it": {
+        MessageCode.AUTH_LOGIN_DELAYED: (
+            "Troppi accessi falliti per questo indirizzo; riprova tra {retry_after} secondi"
+        ),
+        MessageCode.AUTH_LOGIN_NEEDS_KNOWN_DEVICE: (
+            "Troppi accessi falliti per questo indirizzo da dispositivi non riconosciuti: "
+            "accedi da un dispositivo che hai già usato, oppure reimposta la password"
+        ),
+        MessageCode.AUTH_RATE_LIMITED: "Troppe richieste dalla tua rete; riprova più tardi",
         MessageCode.TASK_HOLD_RELEASE: (
             "Questa scrittura chiuderebbe una dipendenza che trattiene task non ancora "
             "avviati ({successors}): rimuovere o cambiare la dipendenza, eliminare il "

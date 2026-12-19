@@ -16,15 +16,17 @@ adapters.
 from __future__ import annotations
 
 import datetime as dt
+import functools
 import hashlib
 import secrets
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
-from sqlalchemy import select, text
+from sqlalchemy import ColumnElement, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mycelium_core import device_trust
 from mycelium_core.attachment_store import get_attachment_store
 from mycelium_core.config import get_settings
 from mycelium_core.db import admin_session, tenant_session
@@ -32,7 +34,6 @@ from mycelium_core.errors import (
     AuthError,
     DomainError,
     ForbiddenError,
-    LockedError,
     NotFoundError,
 )
 from mycelium_core.i18n import MessageCode
@@ -46,6 +47,7 @@ from mycelium_core.models.auth_tokens import (
 from mycelium_core.models.user import User
 from mycelium_core.security import create_access_token, hash_password, verify_password
 from mycelium_core.services import actors as actors_svc
+from mycelium_core.services import auth_throttle
 from mycelium_core.services.mailer import OutboundEmail, get_mailer
 from mycelium_core.services.memberships import list_members
 
@@ -64,6 +66,9 @@ class TokenPair:
     # When the session ends whatever is refreshed: a terminal's deadline
     # (docs/adr/0084). None for the web's sessions, which slide.
     ends_at: dt.datetime | None = None
+    # The client's device token for this account (docs/adr/0126), set by a
+    # password login only.
+    device_token: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -378,76 +383,116 @@ def _check_verified(user: User) -> None:
         raise ForbiddenError(MessageCode.AUTH_EMAIL_NOT_VERIFIED)
 
 
-def _is_locked(user: User) -> bool:
-    return user.locked_until is not None and user.locked_until > dt.datetime.now(dt.UTC)
+@functools.cache
+def _absent_account_hash() -> str:
+    """Checked when the address has no account, so an unknown address costs
+    the same hash comparison as a known one and the time to answer does not
+    tell them apart. Made on first use: hashing at import would charge every
+    process that imports this module, logins or not."""
+    return hash_password(secrets.token_urlsafe(32))
 
 
-async def _record_login_failure(user_id: uuid.UUID) -> None:
-    """Persist a failed attempt in its OWN transaction so it survives
-    the rejected login's rollback (admin_session rolls back on the
-    raised AuthError). Locks the account past the threshold."""
-    s = get_settings()
+@dataclass(frozen=True, slots=True)
+class _Admission:
+    """An attempt already charged: the buckets a session will clear, and the
+    device token's device when the attempt was charged to it."""
+
+    buckets: tuple[str, ...]
+    device: device_trust.Device | None
+
+
+async def _admit(*, email: str, device_token: str | None) -> _Admission:
+    """Admit the attempt against the address's failure schedule (or the
+    presented device's) and charge it, before the password is looked at. The
+    lookup and the charge each end their session before the next one opens: a
+    login that held one connection while its charge waited for a second
+    would, with as many like it as the pool has connections, leave them all
+    waiting."""
     async with admin_session() as session:
-        user = (await session.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
-        if user is None:
-            return
-        user.failed_login_count += 1
-        if user.failed_login_count >= s.login_max_failures:
-            user.locked_until = dt.datetime.now(dt.UTC) + dt.timedelta(
-                seconds=s.login_lockout_seconds
-            )
-            user.failed_login_count = 0
+        account_id = (
+            await session.execute(select(User.id).where(User.email == email.lower()))
+        ).scalar_one_or_none()
+    device = device_trust.read(device_token)
+    charged, identity = auth_throttle.login_buckets(
+        email=email, account_id=account_id, device=device
+    )
+    await auth_throttle.admit_login(charged)
+    return _Admission(buckets=(charged, identity), device=device if charged != identity else None)
 
 
 async def _authenticate(session: AsyncSession, *, email: str, password: str) -> User:
-    """Password auth with DB-backed lockout. On success the failure
-    counters are reset (committed with the caller's session)."""
+    """Check the password of an admitted attempt. Only a session clears the
+    charge (:func:`_issue_password_login`), so a right password that still
+    needs its second factor clears nothing."""
     user = (
         await session.execute(select(User).where(User.email == email.lower()))
     ).scalar_one_or_none()
     if user is None:
+        verify_password(password, _absent_account_hash())
         raise AuthError(MessageCode.AUTH_INVALID_CREDENTIALS)
-    if _is_locked(user):
-        raise LockedError(MessageCode.AUTH_ACCOUNT_LOCKED)
     if not user.is_active or not verify_password(password, user.password_hash):
-        await _record_login_failure(user.id)
         raise AuthError(MessageCode.AUTH_INVALID_CREDENTIALS)
-    if user.failed_login_count or user.locked_until is not None:
-        user.failed_login_count = 0
-        user.locked_until = None
     _check_verified(user)
     return user
 
 
-async def login(
-    session: AsyncSession, *, email: str, password: str, terminal: bool = False
+async def _issue_password_login(
+    session: AsyncSession, *, user: User, admission: _Admission, terminal: bool
 ) -> TokenPair:
-    user = await _authenticate(session, email=email, password=password)
-    if user.mfa_enabled_at is not None:
-        # 401 mfa_required: the SPA pivots to /auth/login-mfa.
-        raise AuthError(MessageCode.AUTH_MFA_REQUIRED)
-    return await _issue_login_pair(session, user=user, terminal=terminal)
+    pair = await _issue_login_pair(session, user=user, terminal=terminal)
+    await auth_throttle.clear_login(session, *admission.buckets)
+    # A client that came in on its device token keeps it; any other gets one.
+    if admission.device is not None:
+        return pair
+    return replace(pair, device_token=device_trust.mint(user.id))
+
+
+async def login(
+    *,
+    email: str,
+    password: str,
+    terminal: bool = False,
+    device_token: str | None = None,
+) -> TokenPair:
+    """Password login. Opens its own sessions, one after the other: see
+    :func:`_admit`."""
+    admission = await _admit(email=email, device_token=device_token)
+    async with admin_session() as session:
+        user = await _authenticate(session, email=email, password=password)
+        if user.mfa_enabled_at is not None:
+            # 401 mfa_required: the SPA pivots to /auth/login-mfa.
+            raise AuthError(MessageCode.AUTH_MFA_REQUIRED)
+        return await _issue_password_login(
+            session, user=user, admission=admission, terminal=terminal
+        )
 
 
 async def login_mfa(
-    session: AsyncSession,
     *,
     email: str,
     password: str,
     totp_code: str,
     terminal: bool = False,
+    device_token: str | None = None,
 ) -> TokenPair:
     """Combined password + TOTP/backup-code login (used once MFA is
-    active). Consuming a backup code is persisted."""
+    active). Consuming a backup code is persisted. Opens its own sessions,
+    one after the other: see :func:`_admit`."""
     from mycelium_core.services.mfa import verify_mfa_code
 
-    user = await _authenticate(session, email=email, password=password)
-    if user.mfa_enabled_at is None:
-        raise DomainError(MessageCode.AUTH_MFA_NOT_ENABLED)
-    if not verify_mfa_code(user, totp_code):
-        raise AuthError(MessageCode.AUTH_INVALID_TOTP)
-    await session.flush()  # persist backup-code consumption, if any
-    return await _issue_login_pair(session, user=user, terminal=terminal)
+    admission = await _admit(email=email, device_token=device_token)
+    async with admin_session() as session:
+        user = await _authenticate(session, email=email, password=password)
+        if user.mfa_enabled_at is None:
+            raise DomainError(MessageCode.AUTH_MFA_NOT_ENABLED)
+        if not verify_mfa_code(user, totp_code):
+            # Charged like a wrong password: the attempt was admitted before
+            # the password check and nothing below clears it.
+            raise AuthError(MessageCode.AUTH_INVALID_TOTP)
+        await session.flush()  # persist backup-code consumption, if any
+        return await _issue_password_login(
+            session, user=user, admission=admission, terminal=terminal
+        )
 
 
 # ---- email verification -------------------------------------------------
@@ -477,31 +522,60 @@ async def verify_email(session: AsyncSession, *, raw_token: str) -> TokenPair:
     return await _issue_login_pair(session, user=user)
 
 
-async def resend_verification(session: AsyncSession, *, email: str) -> None:
+async def resend_verification(*, email: str) -> None:
     """Mint a fresh verification token. Always succeeds silently
     (account-enumeration avoidance); the outcome is visible only via the
-    mailbox."""
-    user = (
-        await session.execute(select(User).where(User.email == email.lower()))
-    ).scalar_one_or_none()
-    if user is not None and user.email_verified_at is None:
-        await _issue_verification(session, user=user)
+    mailbox. Opens its own sessions, one after the other: see
+    :func:`_admitted_recipient`."""
+    unverified = User.email_verified_at.is_(None)
+    recipient = await _admitted_recipient(email, unverified)
+    if recipient is None:
+        return
+    async with admin_session() as session:
+        user = (
+            await session.execute(select(User).where(User.email == recipient, unverified))
+        ).scalar_one_or_none()
+        if user is not None:
+            await _issue_verification(session, user=user)
 
 
 # ---- password reset -----------------------------------------------------
 
 
-async def request_password_reset(
-    session: AsyncSession, *, email: str, ip: str | None = None
-) -> None:
+async def _admitted_recipient(email: str, *conditions: ColumnElement[bool]) -> str | None:
+    """The account address an auth mail may go to now, its cap charged; None
+    when there is no such account or its cap is spent. The lookup and the
+    charge each end their session before the next one opens: a request that
+    held one connection while its charge waited for a second would, with as
+    many like it as the pool has connections, leave them all waiting."""
+    async with admin_session() as session:
+        recipient = (
+            await session.execute(
+                select(User.email).where(User.email == email.lower(), *conditions)
+            )
+        ).scalar_one_or_none()
+    if recipient is None or not await auth_throttle.admit_mail(recipient=recipient):
+        return None
+    return recipient
+
+
+async def request_password_reset(*, email: str, ip: str | None = None) -> None:
     """Issue a reset token and email it. Always silent regardless of
-    whether the address exists (enumeration-safe)."""
-    s = get_settings()
-    user = (
-        await session.execute(select(User).where(User.email == email.lower()))
-    ).scalar_one_or_none()
-    if user is None:
+    whether the address exists (enumeration-safe). Opens its own sessions,
+    one after the other: see :func:`_admitted_recipient`."""
+    recipient = await _admitted_recipient(email)
+    if recipient is None:
         return
+    async with admin_session() as session:
+        user = (
+            await session.execute(select(User).where(User.email == recipient))
+        ).scalar_one_or_none()
+        if user is not None:
+            await _issue_password_reset(session, user=user, ip=ip)
+
+
+async def _issue_password_reset(session: AsyncSession, *, user: User, ip: str | None) -> None:
+    s = get_settings()
     raw = secrets.token_urlsafe(32)
     expires = dt.datetime.now(dt.UTC) + dt.timedelta(minutes=s.password_reset_ttl_minutes)
     session.add(
@@ -557,6 +631,9 @@ async def reset_password(session: AsyncSession, *, raw_token: str, new_password:
     for sib in siblings:
         sib.used_at = now
     await session.flush()
+    # The owner proved the mailbox: the address's failures are forgotten, so a
+    # person past the limit gets back in from any device.
+    await auth_throttle.clear_login(session, auth_throttle.identity_bucket(user.email))
 
 
 # ---- JWT revocation -----------------------------------------------------
@@ -659,11 +736,10 @@ async def refresh_session(session: AsyncSession, *, raw_refresh: str) -> TokenPa
     user = (await session.execute(select(User).where(User.id == row.user_id))).scalar_one_or_none()
     if user is None:
         raise AuthError(MessageCode.AUTH_TOKEN_INVALID)
-    # Refuse to keep a session alive for a locked / unverified account
-    # (mirrors the login path's preconditions).
+    # Refuse to keep a session alive for an unverified account (mirrors the
+    # login path's precondition). Failed logins on the address do not touch a
+    # session already open: they are somebody else's attempts.
     _check_verified(user)
-    if _is_locked(user):
-        raise LockedError(MessageCode.AUTH_ACCOUNT_LOCKED)
 
     row.used_at = now
     new_raw = await _mint_refresh_token(

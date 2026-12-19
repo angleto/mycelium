@@ -1278,7 +1278,6 @@ export const en = {
     emailNotVerified: 'Your email is not verified yet.',
     resend: 'Resend verification email',
     resent: 'Verification email sent if the address exists.',
-    locked: 'Account temporarily locked after repeated failures. Try again later.',
   },
   register: {
     title: 'Create your account',
