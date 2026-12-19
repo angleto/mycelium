@@ -19,9 +19,10 @@ full:
   writes nothing;
 * a stamp that cannot be made does not fail the call: the call goes on,
   the reading stays as it was, and the loss is logged;
-* with every connection of the pool but one held, a call of a worker takes
-  no longer than without a worker, and is stamped: it asks no second
-  connection;
+* with every connection of the pool but one held, a call of a worker is
+  stamped and holds one connection at a time: it asks no second one. It was
+  a limit of 0.5 s on the clock until 2026-12-19, which a busy machine
+  passed (0.85 s and 1.01 s in parallel runs) with no second connection;
 * two calls closing their own worker at once, each holding it: one closes,
   the other is refused as a conflict (measured before the refusal: a
   ``DeadlockDetectedError``).
@@ -54,6 +55,7 @@ import pytest
 from _fake_embedder import FakeEmbedder
 from sqlalchemy import select, text
 from sqlalchemy.pool import QueuePool
+from tests_helpers import peak_connections
 
 from mycelium_core.db import STAMP_LOCK_TIMEOUT_MS, admin_session, get_engine, tenant_session
 from mycelium_core.embedder import set_embedder_override
@@ -206,14 +208,13 @@ async def test_a_call_of_a_worker_asks_no_second_connection(_embedder: None) -> 
     free = pool.size() + pool._max_overflow - pool.checkedout()
     held = [await get_engine().connect() for _ in range(free - 1)]
     try:
-        t0 = time.monotonic()
-        async with tenant_session(str(org), str(user), worker_id=w) as s:
-            await tasks_svc.create_task(s, org_id=org, actor_id=user, title="under load")
-        took = time.monotonic() - t0
+        with peak_connections() as peak:
+            async with tenant_session(str(org), str(user), worker_id=w) as s:
+                await tasks_svc.create_task(s, org_id=org, actor_id=user, title="under load")
     finally:
         for conn in held:
             await conn.close()
-    assert took < 0.5, f"the call of a worker waited {took:.2f}s for a connection"
+    assert peak() == 1
     seen = (await _row(org, user, w)).last_seen_at
     assert seen is not None and seen > aged
 

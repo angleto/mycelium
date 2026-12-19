@@ -32,18 +32,22 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
+from _fake_embedder import FakeEmbedder
 
 from mycelium_core import operations as ops
 from mycelium_core import text_window
 from mycelium_core.db import admin_session, tenant_session
+from mycelium_core.embedder import set_embedder_override
 from mycelium_core.errors import ConflictError, UnprocessableError
 from mycelium_core.i18n import MessageCode
+from mycelium_core.models.memory_blob import Reach
 from mycelium_core.models.note import NoteKind
+from mycelium_core.services import memory as memory_svc
 from mycelium_core.services import notes as nt
 from mycelium_core.services.auth import signup
 from mycelium_core.services.text_patch import body_sha256
@@ -212,6 +216,45 @@ async def test_the_other_note_reads_share_the_budget_too() -> None:
         assert await _read_part(wpart["id"], work["parts"][0]) == body
 
 
+@pytest.fixture
+def _embedder() -> Iterator[None]:
+    set_embedder_override(FakeEmbedder)
+    try:
+        yield
+    finally:
+        set_embedder_override(None)
+
+
+async def test_recalled_memories_share_the_budget_and_say_they_were_cut(_embedder: None) -> None:
+    """Observed on 2.6 at 41cd7ce8: 3 x 20 kB of memory came back whole,
+    60,484 bytes with the snippet cap lifted."""
+    whole = "agent memory index protocol operational state. " + "parola è " * 2_000
+    async with _principal() as (org, user):
+        async with tenant_session(str(org), str(user)) as s:
+            for i in range(3):
+                await memory_svc.write_blob(
+                    s,
+                    org_id=org,
+                    actor_id=user,
+                    project_id=None,
+                    text_body=f"{i} {whole}",
+                    operation_id=f"w-{i}",
+                    namespace="agent",
+                    channel_key="agent",
+                    reach=Reach.workspace,
+                )
+        rows = await _call("memory_recall", snippet_chars=None)
+        capped = await _call("memory_recall")
+    assert len(rows) == 3
+    assert _size(rows) <= BUDGET + _ENVELOPE
+    assert "text_truncated" not in rows[0]
+    for cut in rows[1:]:
+        assert cut["text_truncated"] is True
+        assert cut["text_chars"] == len(whole) + 2
+        assert "text_bytes" not in cut
+    assert [(len(r["text"]), r["text_chars"]) for r in capped] == [(200, len(whole) + 2)] * 3
+
+
 async def test_a_cursor_read_after_an_edit_is_stale_not_spliced() -> None:
     body = _recipes(60_000)
     async with _principal() as (org, user):
@@ -276,6 +319,7 @@ _ACCOUNTED: dict[str, str] = {
     "notes.list": "windowed: read_budget.note_rows on the transcripts",
     "garden.review.read": "windowed: text_window.shares, continued by read_source",
     "garden.review.read_source": "windowed: one window of READ_BUDGET_BYTES",
+    "memory.recall": "windowed: read_budget.memories over the recalled texts",
     # Open, not bounded: every task's whole description and every comment.
     # Tracked as task 0fa73a5c with the hand-written task tools (get_task's
     # full_description, task_pull's brief), which this registry walk cannot see.

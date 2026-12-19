@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from mycelium_mcp import read_budget
 from mycelium_mcp.op_context import op_ctx
 from mycelium_mcp.op_tools import bind_tool
 from mycelium_mcp.server import mcp
@@ -25,9 +26,11 @@ def _drop_none(value: Any) -> Any:
     return value
 
 
+def _recall(rows: Any) -> Any:
+    return _drop_none(read_budget.memories(rows))
+
+
 TOOLS: dict[str, Any] = {
-    "memory_recall": bind_tool(
-        mcp, op_ctx, "memory.recall", name="memory_recall", present=_drop_none
-    ),
+    "memory_recall": bind_tool(mcp, op_ctx, "memory.recall", name="memory_recall", present=_recall),
     "memory_reach_set": bind_tool(mcp, op_ctx, "memory.reach.set", name="memory_reach_set"),
 }
