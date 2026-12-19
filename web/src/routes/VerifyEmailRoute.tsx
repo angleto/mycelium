@@ -1,36 +1,50 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { api, establishSession } from '../api/client'
 
+type Outcome = 'in' | 'verified' | 'refused'
+
 // Consumes ?token= from the verification link, then logs the user in.
-// State is set only after the await (async continuation), never
-// synchronously in the effect body (react-hooks rule).
+// 'verified' is the address confirmed with no session opened: the link is
+// spent, and the way in is the login form.
+async function confirm(token: string): Promise<Outcome> {
+  try {
+    const { data, response } = await api.POST('/auth/verify-email', { body: { token } })
+    if (!response.ok || !data) return 'refused'
+    try {
+      await establishSession(data.token, data.refresh_token ?? undefined)
+      return 'in'
+    } catch {
+      return 'verified'
+    }
+  } catch {
+    return 'refused'
+  }
+}
+
 export function VerifyEmailRoute() {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const [params] = useSearchParams()
   const [failed, setFailed] = useState(false)
+  const token = params.get('token') ?? ''
+  // The server takes a token once, and an effect may run more than once: the
+  // answer is kept with its token, and a second run waits for the same one.
+  const sent = useRef<{ token: string; outcome: Promise<Outcome> } | null>(null)
 
   useEffect(() => {
     let active = true
-    const token = params.get('token') ?? ''
-    void (async () => {
-      const { data, error, response } = await api.POST('/auth/verify-email', {
-        body: { token },
-      })
+    if (sent.current?.token !== token) sent.current = { token, outcome: confirm(token) }
+    void sent.current.outcome.then((outcome) => {
       if (!active) return
-      if (response.ok && data) {
-        await establishSession(data.token, data.refresh_token ?? undefined)
-        if (active) navigate('/', { replace: true })
-        return
-      }
-      if (error || !response.ok) setFailed(true)
-    })()
+      if (outcome === 'refused') setFailed(true)
+      else navigate(outcome === 'in' ? '/' : '/login', { replace: true })
+    })
     return () => {
       active = false
     }
-  }, [params, navigate])
+  }, [token, navigate])
 
   return (
     <section className="card">
