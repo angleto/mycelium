@@ -531,7 +531,11 @@ def peak_connections() -> Iterator[Callable[[], int]]:
     """The most pool connections held at once inside the block. A request that
     holds one while it waits for a second can be starved by as many like it as
     the pool has connections, so one request at a time shows the defect a
-    parallel burst only shows when its timing allows."""
+    parallel burst only shows when its timing allows.
+
+    It counts the connections granted, so leave one free beyond those the code
+    may take: on a full pool a second one is waited for and never counted.
+    One taken before the block must not be given back inside it."""
     from mycelium_core.db import get_engine
 
     pool = get_engine().sync_engine.pool

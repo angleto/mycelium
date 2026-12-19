@@ -13,7 +13,7 @@ second write waited for the whole upload.
 from __future__ import annotations
 
 import asyncio
-import time
+import contextlib
 import uuid
 from collections.abc import AsyncIterator, Iterator
 
@@ -26,8 +26,9 @@ from mycelium_core.attachment_store import set_attachment_store_override
 
 WORKER_HEADER = "X-Mycelium-Worker"
 _AUDIO = b"ID3\x04\x00" + b"\xff\xfb\x90\x00" * 40_000
-#: How long the first upload keeps its body open.
-_UPLOAD_SECONDS = 1.5
+#: How long the upload waits for the write made beside it before it gives up
+#: and ends. Only a write held by the upload takes that long.
+_GIVE_UP_SECONDS = 30.0
 
 
 @pytest.fixture
@@ -77,12 +78,15 @@ async def test_a_long_upload_does_not_hold_the_workers_other_writes(
         r = await c.post("/notes", headers=owner, json={"kind": "text", "title": "N", "text": "N"})
         assert r.status_code == 200, r.text
         note_id = r.json()["id"]
-        streaming = asyncio.Event()
+        streaming, written = asyncio.Event(), asyncio.Event()
+        beside: list[bool] = []
 
         async def slow_body() -> AsyncIterator[bytes]:
             yield _AUDIO[:1000]
             streaming.set()
-            await asyncio.sleep(_UPLOAD_SECONDS)
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(written.wait(), _GIVE_UP_SECONDS)
+            beside.append(written.is_set())
             yield _AUDIO[1000:]
 
         async def upload() -> int:
@@ -95,13 +99,13 @@ async def test_a_long_upload_does_not_hold_the_workers_other_writes(
             assert r.status_code == 201, r.text
             return r.status_code
 
-        async def second_write() -> float:
+        async def second_write() -> None:
             await streaming.wait()
-            t0 = time.monotonic()
             r = await c.post("/tasks", headers=agent, json={"title": "beside the upload"})
-            waited = time.monotonic() - t0
             assert r.status_code == 200, r.text
-            return waited
+            written.set()
 
-        _, waited = await asyncio.gather(upload(), second_write())
-    assert waited < 1.0, f"the worker's second write waited {waited:.2f}s on its upload"
+        await asyncio.gather(upload(), second_write())
+    # The order of the two, not a time: a limit of 1 s was passed by a loaded
+    # machine (2.57 s on 2026-12-19) with nothing held.
+    assert beside == [True], "the worker's second write waited for its upload to end"

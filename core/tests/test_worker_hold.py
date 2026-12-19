@@ -19,10 +19,10 @@ full:
   writes nothing;
 * a stamp that cannot be made does not fail the call: the call goes on,
   the reading stays as it was, and the loss is logged;
-* with every connection of the pool but one held, a call of a worker is
-  stamped and holds one connection at a time: it asks no second one. It was
-  a limit of 0.5 s on the clock until 2026-12-19, which a busy machine
-  passed (0.85 s and 1.01 s in parallel runs) with no second connection;
+* with two connections of the pool free, a call of a worker is stamped and
+  takes one: a second would be granted, and counted. It was a limit of
+  0.5 s on the clock until 2026-12-19, which a busy machine passed (0.85 s
+  and 1.01 s in parallel runs) with no second connection;
 * two calls closing their own worker at once, each holding it: one closes,
   the other is refused as a conflict (measured before the refusal: a
   ``DeadlockDetectedError``).
@@ -190,10 +190,12 @@ async def test_a_stamp_that_cannot_be_made_does_not_fail_the_call(
 
 
 async def test_a_call_of_a_worker_asks_no_second_connection(_embedder: None) -> None:
-    """Every connection of this process's pool but one is held, as a loaded
-    server's are: the call has the last one, and its stamp must not ask for
-    another. Measured with the stamp on a connection of its own: the call
-    waited for the stamp's connection and the stamp was lost."""
+    """Every connection of this process's pool but two is held: one for the
+    call, and one nobody else wants, so that a second one asked for is granted
+    and counted. With a single one free it could not be: it would only wait
+    and time out, the loss logged and the count still 1 (seen so on
+    2026-12-19, :func:`keep_leases_alive` moved to a connection of its own:
+    this test passed). That mutant now reads 2."""
     org, user = await _org()
     w = await _worker(org, user)
     async with tenant_session(str(org), str(user)) as s:
@@ -206,7 +208,7 @@ async def test_a_call_of_a_worker_asks_no_second_connection(_embedder: None) -> 
     pool = get_engine().pool
     assert isinstance(pool, QueuePool)
     free = pool.size() + pool._max_overflow - pool.checkedout()
-    held = [await get_engine().connect() for _ in range(free - 1)]
+    held = [await get_engine().connect() for _ in range(free - 2)]
     try:
         with peak_connections() as peak:
             async with tenant_session(str(org), str(user), worker_id=w) as s:
