@@ -22,6 +22,8 @@ Codex, Gemini CLI, and Antigravity (``agy``), widens ``agent_sessions.agent``
 and adds ``agent_sessions.model``, surfaces host, model, and missing
 capabilities on the sessions page and ``workers_list``, and keeps proprietary
 Claude Code binaries and ``claude-agent-sdk`` out of Mycelium images.
+[ADR-0127](0127-a-session-is-told-at-its-start-what-there-is-to-do.md) has the
+start hook carry, beside the join key, what the server composes for the start.
 
 ## Context
 

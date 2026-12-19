@@ -101,6 +101,7 @@ from mycelium_core.services import notes as notes_svc
 from mycelium_core.services import notifications as notif_svc
 from mycelium_core.services import participants as part_svc
 from mycelium_core.services import readiness as readiness_svc
+from mycelium_core.services import startup_context as startup_context_svc
 from mycelium_core.services import task_checklist as checklist_svc
 from mycelium_core.services import task_context as task_context_svc
 from mycelium_core.services import task_leases as task_leases_svc
@@ -182,7 +183,8 @@ _INSTRUCTION_PARTS: tuple[_Part, ...] = (
         (
             "Mycelium is a shared work hub and your durable memory across machines and "
             "clients; agents coordinate here, not in local files. AT SESSION START run "
-            "'whoami': identity, scope, open tasks, and a recall of your memory. "
+            "'whoami' (identity, scope, tasks, memory); without a start context from your host, "
+            "pass it the project and role the person names. "
         ),
         frozenset({"whoami"}),
     ),
@@ -199,7 +201,7 @@ _INSTRUCTION_PARTS: tuple[_Part, ...] = (
     ),
     _Part(
         (
-            "To CITE a task or a note, put @ before the first 8 hex digits of "
+            "To CITE a task or note, put @ before the first 8 hex digits of "
             "its id (@7d101690) or name its kind (@task:7d101690, @note:7d101690); a person is "
             "@ and their handle. Only that form is a link: an id bare or in backticks stays text "
             "or code, as a commit hash must (ADR-0096). The human steers; agents execute and "
@@ -249,7 +251,7 @@ _INSTRUCTION_PARTS: tuple[_Part, ...] = (
     _Part(
         (
             "FILES never travel as tool arguments: run 'upload_attachment_capability' and "
-            "execute the curl commands it returns (single-use, no personal token needed); "
+            "execute the curl commands it returns (single-use, no token needed); "
             "each answers with a markdown_ref to paste. "
         ),
         frozenset({"upload_attachment_capability"}),
@@ -260,15 +262,15 @@ _INSTRUCTION_PARTS: tuple[_Part, ...] = (
     ),
     _Part(
         (
-            "A suggestion a person left is a request: check it against the document and the "
-            "facts; if it holds accept it with 'accept_suggestion_on_decision' and no comment "
+            "A suggestion a person left is a request: check it against the facts; "
+            "if it holds accept it with 'accept_suggestion_on_decision' and no comment "
             "id, otherwise reply under it with what you measured and leave it open. "
         ),
         frozenset({"accept_suggestion_on_decision"}),
     ),
     _Part(
         (
-            "Every call here counts as a model's, whatever credential carries it, even at a "
+            "Every call here counts as a model's, even at a "
             "person's request: acts reserved to a person (deciding tasks will not be done, "
             "approving or rejecting generated text, editing a workflow, correcting time, "
             "erasing a note) are PROPOSED. The call answers pending with a decision_url, the "
@@ -703,8 +705,17 @@ def help(topic: str | None = None, section: str | None = None) -> dict[str, Any]
 
 
 @mcp.tool()
-async def whoami(token: str = "", org_id: str = "") -> dict[str, Any]:
+async def whoami(
+    token: str = "", org_id: str = "", project: str | None = None, role: str | None = None
+) -> dict[str, Any]:
     """Session bootstrap: who am I, what may I do, and my durable memory here.
+
+    ``project`` (name or id) and ``role`` (``implement``, the default, or
+    ``verify``): returns ``start_context`` in place of the open tasks and the
+    recall. It is that project's tasks for the role, each with its context, what
+    waits for a person and who holds what, within a token budget and naming what
+    was left out: the text a host's start hook injects.
+
     Call this FIRST at session start (especially an external LLM / MCP client).
     Read-only. Returns your resolved identity + granted scope (``scope`` null =
     every scope key; tools reserved to a person stay refused to any agent
@@ -720,6 +731,8 @@ async def whoami(token: str = "", org_id: str = "") -> dict[str, Any]:
     from mycelium_core.models.agent_token import AgentToken
     from mycelium_core.models.ai_assistant import AiAssistant
     from mycelium_core.models.identity import Identity
+
+    start_role = startup_context_svc.role_asked(project, role)
 
     async with _tenant(token, org_id) as (s, org, user):
         principal = _PRINCIPAL.get()
@@ -780,8 +793,26 @@ async def whoami(token: str = "", org_id: str = "") -> dict[str, Any]:
         # bootstrap is impossible. (Adversarial audit of enabler B.)
         withheld: list[str] = []
 
+        # Composed by the core, once for this tool and for the hook
+        # (docs/adr/0127). It stands in place of the two enrichments below:
+        # the state of the work is in it, read from the tasks' tables, and so
+        # is the memory each task asks for.
+        started: startup_context_svc.StartContext | None = None
+        if start_role is not None:
+            if _scope_permits("list_tasks"):
+                started = await startup_context_svc.for_project(
+                    s,
+                    org_id=org,
+                    actor_id=user,
+                    project=project or "",
+                    role=start_role,
+                    scopes=_PRINCIPAL_SCOPE.get(),
+                )
+            else:
+                withheld.append("start_context: needs the scope that list_tasks requires")
+
         open_tasks: list[dict[str, Any]] = []
-        if handle is not None:
+        if handle is not None and start_role is None:
             if _scope_permits("list_tasks"):
                 rows = await tasks.list_tasks(
                     s,
@@ -819,15 +850,15 @@ async def whoami(token: str = "", org_id: str = "") -> dict[str, Any]:
         # measured that day in production, the perimeter held exactly one agent
         # blob, so every session of the handle got the same one, and the lane's
         # index (filed under its project) never reached a bootstrap at all.
-        # whoami takes no arguments and cannot know which project a session is
+        # Called with no project, whoami cannot know which one a session is
         # about, so the honest recall is all of them with the provenance on
         # each entry, and the reading rule is the caller's: an entry from
         # another project or date is a hypothesis to re-verify (task a21157fc,
         # protocol note 30e5717a section 2).
         memory_recall: list[dict[str, Any]] = []
-        if not _scope_permits("memory_search"):
+        if start_role is None and not _scope_permits("memory_search"):
             withheld.append("memory_lane.recall: needs the scope that memory_search requires")
-        else:
+        elif start_role is None:
             try:
                 entries = await memory_svc.recall_agent_lane(
                     s,
@@ -847,7 +878,7 @@ async def whoami(token: str = "", org_id: str = "") -> dict[str, Any]:
             except Exception:
                 memory_recall = []
 
-        return {
+        me: dict[str, Any] = {
             "identity": {
                 "handle": handle,
                 "identity_id": str(identity_id) if identity_id else None,
@@ -912,6 +943,14 @@ async def whoami(token: str = "", org_id: str = "") -> dict[str, Any]:
                 "docs": "the 'help' tool, argument 'topic', serves platform documentation",
             },
         }
+        if start_role is not None:
+            # An empty list here would read as "nothing open", "nothing
+            # remembered": these were not asked for.
+            del me["open_tasks"]
+            del me["memory_lane"]["recall"], me["memory_lane"]["recall_scope"]
+        if started is not None:
+            me["start_context"] = started.model_dump(mode="json")
+        return me
 
 
 def _tag(t: Tag) -> dict[str, Any]:

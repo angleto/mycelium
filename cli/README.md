@@ -32,6 +32,7 @@ agent token (PAT, `mycelium_at_…`) stored at
 ```sh
 mycelium auth status     # check the saved credential and round-trip /buildinfo
 mycelium auth whoami     # show identity behind the saved PAT
+mycelium auth whoami --project NAME   # what a session on it is told at its start
 mycelium auth logout     # forget + server-side revoke
 ```
 

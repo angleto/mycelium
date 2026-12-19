@@ -115,23 +115,34 @@ def parse_command(text: str) -> ParsedCommand:
 
 
 async def resolve_project(
-    session: AsyncSession, *, org_id: uuid.UUID, name: str | None
+    session: AsyncSession, *, org_id: uuid.UUID, name: str | None, fuzzy: bool = True
 ) -> uuid.UUID | None:
     """Exact, then unambiguous fuzzy; ambiguous/unknown -> clarify.
-    Never silently defaults to another project (ADR-0007/0021)."""
+    Never silently defaults to another project (ADR-0007/0021).
+    ``fuzzy`` off for a name no person gave, a repository's directory: part
+    of it would match a project it is not."""
     if name is None:
         return None  # explicit "no project" = personal inbox scope
     exact = (
-        await session.execute(
-            select(Tag.id).where(
-                Tag.kind == TagKind.project,
-                func.lower(Tag.name) == name.lower(),
+        (
+            await session.execute(
+                select(Tag.id).where(
+                    Tag.kind == TagKind.project,
+                    func.lower(Tag.name) == name.lower(),
+                )
             )
         )
-    ).scalar_one_or_none()
-    if exact is not None:
-        return exact
-    fuzzy = (
+        .scalars()
+        .all()
+    )
+    if len(exact) == 1:
+        return exact[0]
+    if exact:
+        # The uniqueness of a tag's name is case-sensitive, this match is not.
+        raise DomainError(MessageCode.TAG_AMBIGUOUS, name=name)
+    if not fuzzy:
+        raise NotFoundError(MessageCode.TAG_NOT_FOUND)
+    partial = (
         (
             await session.execute(
                 select(Tag.id).where(
@@ -143,9 +154,9 @@ async def resolve_project(
         .scalars()
         .all()
     )
-    if len(fuzzy) == 1:
-        return fuzzy[0]
-    if not fuzzy:
+    if len(partial) == 1:
+        return partial[0]
+    if not partial:
         raise NotFoundError(MessageCode.TAG_NOT_FOUND)
     raise DomainError(MessageCode.TAG_AMBIGUOUS, name=name)
 

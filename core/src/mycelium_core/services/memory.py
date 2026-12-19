@@ -853,6 +853,14 @@ async def project_recall(
     return entries
 
 
+def agent_lane_query(handle: str | None) -> str:
+    """What a bootstrap asks the agent lane when nobody said what the session
+    is about. It does not ask for the state of the work: a search returns the
+    few nearest texts, and a step that is not among them reads as not done.
+    State is read from the tasks' tables (``startup_context``)."""
+    return f"{handle or 'agent'} memory index protocol"
+
+
 async def recall_agent_lane(
     session: AsyncSession,
     *,
@@ -871,7 +879,7 @@ async def recall_agent_lane(
         org_id=org_id,
         actor_id=actor_id,
         project_id=ANY_PROJECT,
-        query=f"{handle or 'agent'} memory index protocol operational state",
+        query=agent_lane_query(handle),
         operation_id=operation_id,
         limit=limit,
         channel_key=AGENT_CHANNEL_KEY,

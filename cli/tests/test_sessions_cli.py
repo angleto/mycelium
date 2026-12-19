@@ -273,6 +273,7 @@ def test_session_start_hands_the_agent_its_key_and_the_shell_its_variable(
         "open_session",
         lambda ref, cwd, **_k: ({"id": "sid", "project": "humus"}, "k3y-value", None),
     )
+    monkeypatch.setattr(sync, "start_context", lambda sid: f"composed for {sid}")
     monkeypatch.setattr(session_hook, "_detached", lambda _mode: None)
 
     code, out = _run_hook(
@@ -284,7 +285,40 @@ def test_session_start_hands_the_agent_its_key_and_the_shell_its_variable(
     assert ctx["hookEventName"] == "SessionStart"
     assert "join_key='k3y-value'" in ctx["additionalContext"]
     assert "humus" in ctx["additionalContext"]
+    assert ctx["additionalContext"].endswith("\n\ncomposed for sid")
     assert env_file.read_text(encoding="utf-8") == "export MYCELIUM_SESSION_KEY=k3y-value\n"
+
+
+def test_a_start_context_that_cannot_be_read_leaves_the_key_and_says_how_to_ask(
+    monkeypatch: pytest.MonkeyPatch, _state: Path
+) -> None:
+    """The session is open: its key reaches the agent, and the absence of the
+    context is said, so it is not read as a project with nothing to do.
+
+    Observed failing on 2026-12-19 with the exception let through
+    ``_composed``: the hook printed nothing and the key was lost."""
+
+    def down(_sid: str) -> str:
+        raise httpx.ReadTimeout("slow")
+
+    monkeypatch.setattr(sync, "logged_in", lambda: True)
+    monkeypatch.setattr(
+        sync,
+        "open_session",
+        lambda ref, cwd, **_k: ({"id": "sid", "project": "humus"}, "k3y-value", None),
+    )
+    monkeypatch.setattr(sync, "start_context", down)
+    monkeypatch.setattr(session_hook, "_detached", lambda _mode: None)
+
+    code, out = _run_hook(
+        {"hook_event_name": "SessionStart", "session_id": "s-5", "cwd": "/w/humus"}, monkeypatch
+    )
+
+    assert code == 0
+    context = json.loads(out)["hookSpecificOutput"]["additionalContext"]
+    assert "join_key='k3y-value'" in context
+    assert "could not be read" in context and "whoami(project=" in context
+    assert "ReadTimeout" in (_state / "hooks.log").read_text(encoding="utf-8")
 
 
 def test_without_a_login_the_hook_is_silent(monkeypatch: pytest.MonkeyPatch) -> None:

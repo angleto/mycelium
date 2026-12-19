@@ -65,6 +65,7 @@ from mycelium_core.models.escalation import EscalationReason, TaskEscalation
 from mycelium_core.models.membership import Role
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_lease import TaskLease
+from mycelium_core.models.task_tag import TaskTag
 from mycelium_core.models.verification import FailureCause, Verification, VerificationOutcome
 from mycelium_core.services import agent_workers as workers_svc
 from mycelium_core.services import audit, authorship, economics, person_notify
@@ -753,7 +754,12 @@ def _persons_round() -> Any:
     return and_(closes_work.is_(False), authorship.round_needs_person())
 
 
-def _waiting_branches(org_id: uuid.UUID, *columns: Any, owner_id: uuid.UUID | None = None) -> Any:
+def _waiting_branches(
+    org_id: uuid.UUID,
+    *columns: Any,
+    owner_id: uuid.UUID | None = None,
+    project_id: uuid.UUID | None = None,
+) -> Any:
     """The tasks that wait for a person, ``columns`` of each and whether its
     round is a person's (``person``): the live tasks of the workspace with
     an open escalation (:func:`waiting`), and the others in a round only a
@@ -774,10 +780,14 @@ def _waiting_branches(org_id: uuid.UUID, *columns: Any, owner_id: uuid.UUID | No
 
     ``owner_id`` narrows both branches to the tasks that person owns: the
     person who answers for a task is the one it waits for (Oggi,
-    ``attention.today``)."""
+    ``attention.today``). ``project_id`` narrows them to a project's tasks
+    (``startup_context``)."""
     live: tuple[Any, ...] = (Task.org_id == org_id, Task.deleted_at.is_(None))
     if owner_id is not None:
         live = (*live, Task.owner_id == owner_id)
+    if project_id is not None:
+        tagged = select(TaskTag.task_id).where(TaskTag.tag_id == project_id)
+        live = (*live, Task.id.in_(tagged))
     escalated = select(*columns, _persons_round().label("person")).where(*live, waiting())
     persons = select(*columns, true().label("person")).where(*live, _persons_round(), ~waiting())
     return union_all(escalated, persons).subquery("waiting_for_a_person")
@@ -789,10 +799,13 @@ def waiting_page_query(
     limit: int,
     after: tuple[dt.datetime, uuid.UUID] | None,
     owner_id: uuid.UUID | None = None,
+    project_id: uuid.UUID | None = None,
 ) -> Any:
     """The statement of a page of :func:`waiting_for_a_person`: each task
     and whether its round is a person's, oldest first."""
-    branches = _waiting_branches(org_id, *Task.__table__.columns, owner_id=owner_id)
+    branches = _waiting_branches(
+        org_id, *Task.__table__.columns, owner_id=owner_id, project_id=project_id
+    )
     task = aliased(Task, branches)
     q = select(task, branches.c.person)
     if after is not None:
@@ -800,9 +813,11 @@ def waiting_page_query(
     return q.order_by(task.created_at, task.id).limit(limit)
 
 
-def waiting_count_query(org_id: uuid.UUID) -> Any:
+def waiting_count_query(org_id: uuid.UUID, *, project_id: uuid.UUID | None = None) -> Any:
     """The statement of :func:`count_waiting_for_a_person`."""
-    return select(func.count()).select_from(_waiting_branches(org_id, Task.id))
+    return select(func.count()).select_from(
+        _waiting_branches(org_id, Task.id, project_id=project_id)
+    )
 
 
 async def waiting_for_a_person(
@@ -813,6 +828,7 @@ async def waiting_for_a_person(
     limit: int = 100,
     after: tuple[dt.datetime, uuid.UUID] | None = None,
     owner_id: uuid.UUID | None = None,
+    project_id: uuid.UUID | None = None,
 ) -> list[tuple[Task, list[str], bool]]:
     """Every task of the workspace that waits for a person: one with an open
     escalation, and one in a round only a person may close
@@ -833,7 +849,9 @@ async def waiting_for_a_person(
     await require_role(session, org_id, actor_id, Role.member)
     rows = (
         await session.execute(
-            waiting_page_query(org_id, limit=limit, after=after, owner_id=owner_id)
+            waiting_page_query(
+                org_id, limit=limit, after=after, owner_id=owner_id, project_id=project_id
+            )
         )
     ).all()
     out: list[tuple[Task, list[str], bool]] = []
@@ -844,11 +862,17 @@ async def waiting_for_a_person(
 
 
 async def count_waiting_for_a_person(
-    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    project_id: uuid.UUID | None = None,
 ) -> int:
     """How many tasks :func:`waiting_for_a_person` lists over all its pages."""
     await require_role(session, org_id, actor_id, Role.member)
-    return int((await session.execute(waiting_count_query(org_id))).scalar_one())
+    return int(
+        (await session.execute(waiting_count_query(org_id, project_id=project_id))).scalar_one()
+    )
 
 
 async def round_is_a_persons(session: AsyncSession, *, task_id: uuid.UUID) -> bool:
