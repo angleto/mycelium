@@ -1,4 +1,4 @@
-"""The device tokens this machine received at its password logins (docs/adr/0126).
+"""The device tokens this machine received at its password logins (docs/adr/0127).
 
 A token says this client signed in to that account before, so the server
 counts its failed attempts apart from the address's and an attacker who fills

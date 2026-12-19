@@ -11,9 +11,10 @@ delivered by the successor's RESOLVED executor:
 - a **human** executor (or no executor row -> the successor task's
   assignees) gets an in-app ``task_handoff`` notification and the
   artifact note linked to the successor task; status -> ``delivered``.
-- an **llm_agent** executor leaves the handoff ``pending``: it is
-  consumed by P3 -- ``agent_runtime._build_context`` surfaces pending
-  incoming handoffs and ``start_run`` marks them ``consumed``.
+- an **llm_agent** executor leaves the handoff ``pending`` until the
+  successor is taken: the take's context carries it and marks it
+  ``consumed`` (``task_context.on_take``), as does a run of the hosted
+  runtime while that exists.
 
 Same artifact+message primitive for LLM<->LLM, LLM<->human,
 human<->human, human<->LLM. At most one ACTIVE (pending|delivered)

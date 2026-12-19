@@ -254,7 +254,7 @@ ROUTE_SCOPES: dict[tuple[str, str], object] = {
     # resend-verification answer the same whether the address exists and
     # cap the mails one address receives; login and login-mfa check a
     # password under a per-address wait that a trusted device escapes
-    # (docs/adr/0126), and answer an unknown address as a known one;
+    # (docs/adr/0127), and answer an unknown address as a known one;
     # refresh, reset-password and
     # verify-email act only on a presented 256-bit token; signup is off
     # when ``allow_signup`` is.

@@ -66,7 +66,7 @@ class TokenPair:
     # When the session ends whatever is refreshed: a terminal's deadline
     # (docs/adr/0084). None for the web's sessions, which slide.
     ends_at: dt.datetime | None = None
-    # The client's device token for this account (docs/adr/0126), set by a
+    # The client's device token for this account (docs/adr/0127), set by a
     # password login only.
     device_token: str | None = None
 

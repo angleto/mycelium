@@ -71,6 +71,7 @@ from mycelium_core.operations.notes_views import (
     TagBrief as TagBrief,
 )
 from mycelium_core.services.economics import Economic
+from mycelium_core.services.task_context import TaskContext
 from mycelium_core.services.verifications import CheckReport, PossessionCost
 
 
@@ -101,7 +102,7 @@ class LoginIn(BaseModel):
     # ``terminal_session_max_seconds`` after the login instead of sliding.
     terminal: bool = False
     # The device token this client got at its last login to this account
-    # (docs/adr/0126): failed attempts then count against this device, not
+    # (docs/adr/0127): failed attempts then count against this device, not
     # against the address. Anything else is treated as no token.
     device_token: str | None = Field(default=None, max_length=200)
 
@@ -118,7 +119,7 @@ class TokenOut(BaseModel):
     # is refreshed. Absent for the web's, which slide.
     ends_at: datetime.datetime | None = None
     # Set by a password login that did not present a valid device token of
-    # this account (docs/adr/0126): the client keeps it and sends it with its
+    # this account (docs/adr/0127): the client keeps it and sends it with its
     # next login to this address.
     device_token: str | None = None
 
@@ -252,7 +253,7 @@ class LoginMfaIn(BaseModel):
     totp_code: str = Field(min_length=6, max_length=12)
     terminal: bool = False
     # The device token this client got at its last login to this account
-    # (docs/adr/0126): failed attempts then count against this device, not
+    # (docs/adr/0127): failed attempts then count against this device, not
     # against the address. Anything else is treated as no token.
     device_token: str | None = Field(default=None, max_length=200)
 
@@ -1666,6 +1667,14 @@ class LeaseAcquireIn(BaseModel):
     # that detaches the attempt's commitment (``contracts.detach``).
     base_sha: str | None = Field(default=None, pattern=r"^[0-9a-fA-F]{7,64}$")
     repository: str | None = Field(default=None, min_length=1, max_length=500)
+    # Whether the answer carries the task's context and the take marks the
+    # handoffs of its finished predecessors as read. Left out, an agent gets
+    # it and a person does not (``task_context.on_take``).
+    include_context: bool | None = Field(
+        default=None,
+        description="Return the task's context with the take. Default: yes for an agent, no "
+        "for a person.",
+    )
 
 
 class LeaseRenewIn(BaseModel):
@@ -1695,6 +1704,14 @@ class LeasePullIn(BaseModel):
     # that detaches the attempt's commitment (``contracts.detach``).
     base_sha: str | None = Field(default=None, pattern=r"^[0-9a-fA-F]{7,64}$")
     repository: str | None = Field(default=None, min_length=1, max_length=500)
+    # Whether the answer carries the task's context and the take marks the
+    # handoffs of its finished predecessors as read. Left out, an agent gets
+    # it and a person does not (``task_context.on_take``).
+    include_context: bool | None = Field(
+        default=None,
+        description="Return the task's context with the take. Default: yes for an agent, no "
+        "for a person.",
+    )
 
 
 class LeaseOut(BaseModel):
@@ -1738,9 +1755,18 @@ class LeaseOut(BaseModel):
     )
 
 
+class LeaseTakenOut(LeaseOut):
+    context: TaskContext | None = Field(
+        default=None, description="What the worker needs to work the task, when asked for."
+    )
+
+
 class LeasePullOut(BaseModel):
     task: TaskOut
     lease: LeaseOut
+    context: TaskContext | None = Field(
+        default=None, description="What the worker needs to work the task, when asked for."
+    )
 
 
 # --- P5: closed-loop dispatch + approval gates (docs/adr/0025) ---

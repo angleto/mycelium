@@ -226,6 +226,7 @@ from mycelium_core.models.verification import (
     VerificationOutcome,
 )
 from mycelium_core.models.webhook import WebhookDelivery, WebhookEndpoint
+from mycelium_core.models.work_handoff_basis import WorkHandoffBasis
 from mycelium_core.models.workflow import (
     WorkflowDefinition,
     WorkflowState,
@@ -446,6 +447,7 @@ __all__ = [
     "Wallet",
     "WebhookDelivery",
     "WebhookEndpoint",
+    "WorkHandoffBasis",
     "WorkflowDefinition",
     "WorkflowState",
     "WorkflowTransition",

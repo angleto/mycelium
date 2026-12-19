@@ -84,6 +84,8 @@ async def test_rest_answers_a_lease_as_it_is_recorded() -> None:
         )
         assert taken.status_code == 200, taken.text
         lease = taken.json()
+        # The take's own, beside the lease it answers with.
+        assert lease.pop("context")["task_id"] == tid
         assert lease == await _recorded_lease(c, owner, tid, lease["id"])
         held = (_at(lease["expires_at"]) - _at(lease["acquired_at"])).total_seconds()
         assert held == _granted(TTL), lease
@@ -156,6 +158,7 @@ async def test_mcp_answers_a_lease_as_it_is_recorded() -> None:
         lease = await task_lease_acquire(
             token="", org_id="", task_id=tid, worker_id=w, ttl_seconds=TTL
         )
+        assert lease.pop("context")["task_id"] == tid
         assert lease == await recorded(lease["lease_id"])
         held = (_at(lease["expires_at"]) - _at(lease["acquired_at"])).total_seconds()
         assert held == _granted(TTL), lease

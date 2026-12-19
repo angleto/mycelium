@@ -1,0 +1,115 @@
+# 0126 A task hands its context to whoever takes it
+
+What a worker is given when it takes a task, which function composes it, what
+it gets after a send-back, and what happens when it does not all fit.
+
+- Status: proposed 2026-12-19
+- Amends: [0025](0025-work-orchestration-resource-scheduling.md) and
+  [0121](0121-a-run-executes-in-a-client-of-the-hub.md) (a handoff between
+  tasks is read and consumed at the take),
+  [0125](0125-whoever-leaves-a-task-writes-its-handoff.md) (a handoff records
+  what it was written on)
+
+## Context
+
+A worker that takes a task rebuilds its context call by call: the task, its
+contract, the comments of the last check, the handoff, the memory. What it
+does not think of asking for it does not know, and the two things it misses
+at the highest price are why the work came back and a step that was started
+and never answered.
+
+Two readings decided the shape.
+
+State does not come from a search. A recall by similarity returns the first
+few notes; a finished step that is not among them reads as still to do, and
+is done again. The state of a task is in its own tables.
+
+The handoff of a round that failed helps some readers and harms others. On
+the bench this follows, it raised a new session that also had the notes it
+was written on (0.584 to 0.727) and lowered one that had not (0.916 to
+0.825); marking it as unverified did not help. It is one synthetic bench, so
+the rule below is measured again in use.
+
+## Decision
+
+1. **One function.** `task_context.compose_task_context` composes the context
+   of a task as one text. `task_pull` and `task_lease_acquire` return it on
+   REST, MCP and the CLI (`include_context`: on for a model, off for a person
+   who does not ask), and whatever else starts a session on a task calls the
+   same function.
+2. **The last send-back first, whole, past any budget**: cause, commit, what
+   the check ran, what did not pass, the checker's comments, and the sentence
+   that the reader's own notes may be out of date. A close that was reopened
+   counts as one.
+3. **The handoff of the failed round depends on the reader.** The session that
+   wrote it gets the reason and a pointer. Any other session gets the handoff
+   only together with the notes it was written on, both whole, or neither,
+   and the context says which and why. A checker always gets the whole handoff
+   of the round it checks.
+4. **A handoff records what it was written on**: the revision of the work note
+   and the memories it names (`memory_ids`), in `work_handoff_bases` (migration
+   0105). The notes are given as they stood then. If one was deleted since, or
+   none was recorded, the notes are not available and rule 3 leaves the
+   handoff out.
+5. **State from the tables, and the next step named by code.** Checklist,
+   steps claimed in the round and what they answered. A step key claimed with
+   no outcome is named as the next thing to do, with the key to repeat it
+   under. Memory is asked only for constraints and lessons, and a memory that
+   cites the task itself is left out.
+6. **What finished predecessors hand over is read once.** The take marks the
+   handoffs it showed as consumed in its own transaction. One left out for the
+   budget stays pending, and a take that returns no context consumes nothing.
+7. **A budget in tokens** (`task_context_budget_tokens`, 8000), estimated from
+   the text. The send-back, the step to do next and a checker's handoff are
+   whole even past it. Everything else fits, is cut, or is left out, and the
+   answer lists what was, why, and the call that returns it. What changes
+   least comes first, so that two takes share a prefix a provider can cache.
+8. **Others' text is data.** Each piece is framed with its author and date,
+   the frame's own markers are taken out of it, and short fields are quoted
+   on one line (`services/quoting`).
+
+## Consequences
+
+- A take answers with up to 8000 tokens more, which the session then carries.
+  A caller that only wants the lease says `include_context=false`; the CLI
+  does when a move takes the task for itself.
+- A handoff written before migration 0105 has no recorded notes. After a
+  send-back a new session is told so and is given the call that reads it.
+- A retry of a take whose answer was lost finds the handoffs consumed. Sent
+  with a step key it is answered the first answer.
+
+## What it does not cover
+
+- Text inside a frame can still persuade a model. The frame says whose it is;
+  it is not a defence from injection.
+- A claim with no outcome is not normally left behind today: a claim commits
+  with its effect. The rule covers a writer that breaks this, and a repeat is
+  then answered `idempotency.in_progress`, not applied.
+- Waking the session that wrote the work, a context across tasks at the start
+  of a session, and predicting which files or tests a change touches.
+- Whether a token estimate from the text matches a given model's count.
+
+## Measure in use
+
+After one month, over the tasks taken with a context: mean tokens per
+context, and the rate of a second send-back for each branch of rule 3 (author
+session, new session with the notes, new session without). If a new session
+with the notes is sent back again as often as one without, rule 3 is
+dropped and the failed handoff is always left out.
+
+## Alternatives rejected
+
+- **A text for each surface.** Two composers drift, and the reader on one
+  surface misses what the other shows.
+- **Always giving the failed handoff, or giving it marked as unverified.** The
+  bench lowered the new session without the notes, and the mark did not
+  recover it.
+- **Never giving it.** It costs the new session that has the notes what the
+  bench shows it gains.
+- **The note as it is now instead of as it was.** An edited note is not what
+  the handoff was written on, and nothing would say so.
+- **The state from memory.** See the context above.
+- **Cutting the send-back to the budget.** The one piece whose absence sends
+  the work back a second time.
+- **Consuming the handoffs in a call of their own after the take.** A crash
+  between the two repeats them or loses them.

@@ -18,7 +18,7 @@
 - RBAC in the service layer; rate limiting on SMTP and external calls,
   and on every unauthenticated `/auth` route per network origin, with the
   auth mails also capped per recipient and failed password logins slowed per
-  address, never locked (`services/auth_throttle`, ADR-0126);
+  address, never locked (`services/auth_throttle`, ADR-0127);
   append-only audit log of sensitive actions (invoice send, email
   send, workflow change, SdI channel change, cross-project memory
   access).
