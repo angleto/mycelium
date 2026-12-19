@@ -71,6 +71,7 @@ from mycelium_core.operations.notes_views import (
     TagBrief as TagBrief,
 )
 from mycelium_core.services.economics import Economic
+from mycelium_core.services.task_context import TaskContext
 from mycelium_core.services.verifications import CheckReport, PossessionCost
 
 
@@ -1654,6 +1655,14 @@ class LeaseAcquireIn(BaseModel):
     # that detaches the attempt's commitment (``contracts.detach``).
     base_sha: str | None = Field(default=None, pattern=r"^[0-9a-fA-F]{7,64}$")
     repository: str | None = Field(default=None, min_length=1, max_length=500)
+    # Whether the answer carries the task's context and the take marks the
+    # handoffs of its finished predecessors as read. Left out, an agent gets
+    # it and a person does not (``task_context.on_take``).
+    include_context: bool | None = Field(
+        default=None,
+        description="Return the task's context with the take. Default: yes for an agent, no "
+        "for a person.",
+    )
 
 
 class LeaseRenewIn(BaseModel):
@@ -1683,6 +1692,14 @@ class LeasePullIn(BaseModel):
     # that detaches the attempt's commitment (``contracts.detach``).
     base_sha: str | None = Field(default=None, pattern=r"^[0-9a-fA-F]{7,64}$")
     repository: str | None = Field(default=None, min_length=1, max_length=500)
+    # Whether the answer carries the task's context and the take marks the
+    # handoffs of its finished predecessors as read. Left out, an agent gets
+    # it and a person does not (``task_context.on_take``).
+    include_context: bool | None = Field(
+        default=None,
+        description="Return the task's context with the take. Default: yes for an agent, no "
+        "for a person.",
+    )
 
 
 class LeaseOut(BaseModel):
@@ -1726,9 +1743,18 @@ class LeaseOut(BaseModel):
     )
 
 
+class LeaseTakenOut(LeaseOut):
+    context: TaskContext | None = Field(
+        default=None, description="What the worker needs to work the task, when asked for."
+    )
+
+
 class LeasePullOut(BaseModel):
     task: TaskOut
     lease: LeaseOut
+    context: TaskContext | None = Field(
+        default=None, description="What the worker needs to work the task, when asked for."
+    )
 
 
 # --- P5: closed-loop dispatch + approval gates (docs/adr/0025) ---

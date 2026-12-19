@@ -102,6 +102,7 @@ from mycelium_core.services import notifications as notif_svc
 from mycelium_core.services import participants as part_svc
 from mycelium_core.services import readiness as readiness_svc
 from mycelium_core.services import task_checklist as checklist_svc
+from mycelium_core.services import task_context as task_context_svc
 from mycelium_core.services import task_leases as task_leases_svc
 from mycelium_core.services import task_relations as task_relations_svc
 from mycelium_core.services import task_search as task_search_svc
@@ -4144,6 +4145,19 @@ def _lease(
     )
 
 
+async def _context_of_take(
+    s: AsyncSession, org: uuid.UUID, user: uuid.UUID, lease: TaskLease, include: bool
+) -> task_context_svc.TaskContext | None:
+    return await task_context_svc.on_take(
+        s,
+        org_id=org,
+        actor_id=user,
+        lease=lease,
+        include=include,
+        scopes=_PRINCIPAL_SCOPE.get(),
+    )
+
+
 @mcp.tool()
 async def task_pull(
     token: str,
@@ -4156,6 +4170,7 @@ async def task_pull(
     exclude_own_handoffs: bool = True,
     base_sha: str | None = None,
     repository: str | None = None,
+    include_context: bool = True,
 ) -> dict[str, Any]:
     """Take the next unheld task in a workflow state, atomically.
 
@@ -4189,6 +4204,14 @@ async def task_pull(
     ``repository``, the commit and repository the work starts from. A later
     attempt of the same round keeps the base the first froze.
 
+    ``context`` is what you need to work the task, in one text: why it was
+    last sent back, what it asks for, its contract and plan, the last
+    handoff, what finished tasks hand over (read once: this take consumes
+    it), where the work is, with the step to do first when one was started
+    and has no outcome, and lessons from memory. ``omitted`` says what it
+    leaves out and the call that returns it. The description is there and not
+    repeated in ``task``. ``include_context=false`` leaves it all out.
+
     Raises ``task.lease.queue_empty`` when nothing matches. Moving the
     task to a different state later RELEASES this lease: work after that
     point needs a new one."""
@@ -4209,10 +4232,17 @@ async def task_pull(
         )
         tagmap = await tasks.tags_by_task(s, task_ids=[task.id])
         state = (await workflow_svc.states_by_ids(s, [task.state_id])).get(task.state_id)
-        return {
-            "task": _task_full(task, tagmap.get(task.id, []), state=state, grant=grant),
-            "lease": _lease(lease, await task_leases_svc.held_by(s, lease)),
-        }
+        full = _task_full(task, tagmap.get(task.id, []), state=state, grant=grant)
+        out = {"task": full, "lease": _lease(lease, await task_leases_svc.held_by(s, lease))}
+        context = await _context_of_take(s, org, user, lease, include_context)
+        if context is not None:
+            out["context"] = context.model_dump(mode="json", exclude_none=True)
+            # A result is charged for the whole session (docs/adr/0064), so
+            # the description is not sent twice; kept where the context cut it.
+            section = task_context_svc.ContextSection.description
+            if section in context.sections and all(o.section != section for o in context.omitted):
+                full.pop("description", None)
+        return out
 
 
 @mcp.tool()
@@ -4225,6 +4255,7 @@ async def task_lease_acquire(
     preempt: bool = False,
     base_sha: str | None = None,
     repository: str | None = None,
+    include_context: bool = True,
 ) -> dict[str, Any]:
     """Take possession of one named task.
 
@@ -4243,7 +4274,10 @@ async def task_lease_acquire(
     Outside a checking station an agent takes only a task with a contract,
     else ``task.contract_missing``; the take freezes the contract with
     ``base_sha`` and ``repository``, the commit and repository the work
-    starts from (``task_contract_get``)."""
+    starts from (``task_contract_get``).
+
+    ``context`` is what you need to work the task, as ``task_pull`` returns
+    it; ``include_context=false`` leaves it out."""
     async with _tenant(token, org_id) as (s, org, user):
         lease = await task_leases_svc.acquire(
             s,
@@ -4257,9 +4291,13 @@ async def task_lease_acquire(
             repository=repository,
         )
         held = await readiness_svc.holding_back_by_task(s, task_ids=[lease.task_id])
-        return _lease(
+        out = _lease(
             lease, await task_leases_svc.held_by(s, lease), held_back_by=held.get(lease.task_id)
         )
+        context = await _context_of_take(s, org, user, lease, include_context)
+        if context is not None:
+            out["context"] = context.model_dump(mode="json", exclude_none=True)
+        return out
 
 
 @mcp.tool()

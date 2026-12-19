@@ -40,6 +40,7 @@ from mycelium_api.schemas import (
     LeasePullOut,
     LeaseReleaseIn,
     LeaseRenewIn,
+    LeaseTakenOut,
     NoteOut,
     NoteTaskLinkOut,
     ParticipantIn,
@@ -103,6 +104,7 @@ from mycelium_core.services import notifications as notif_svc
 from mycelium_core.services import participants as part_svc
 from mycelium_core.services import readiness as readiness_svc
 from mycelium_core.services import task_checklist as checklist_svc
+from mycelium_core.services import task_context as context_svc
 from mycelium_core.services import task_leases as lease_svc
 from mycelium_core.services import task_pins as pins_svc
 from mycelium_core.services import tasks as svc
@@ -707,6 +709,19 @@ def _lease_out(x: TaskLease, holder_label: str, *, held_back_by: list[uuid.UUID]
     )
 
 
+async def _context_of_take(
+    ctx: TenantCtx, lease: TaskLease, include: bool | None
+) -> context_svc.TaskContext | None:
+    return await context_svc.on_take(
+        ctx.session,
+        org_id=ctx.org_id,
+        actor_id=ctx.user_id,
+        lease=lease,
+        include=include,
+        scopes=ctx.scope,
+    )
+
+
 def _worker_out(w: AgentWorker, agent_session: Any = None) -> WorkerOut:
     host, model, missing = workers_svc.worker_host_meta(w, agent_session)
     return WorkerOut(
@@ -864,7 +879,9 @@ async def pull_task(
     Choosing and taking are one statement, which is the whole point:
     list-then-transition is two round trips over a deterministic ranking,
     so every caller that asks gets the same answer and they collide in
-    the gap. 404 (``task.lease.queue_empty``) when nothing matches."""
+    the gap. 404 (``task.lease.queue_empty``) when nothing matches. An
+    agent's pull answers with the task's ``context`` unless
+    ``include_context`` is false."""
     task, lease = await lease_svc.pull(
         ctx.session,
         org_id=ctx.org_id,
@@ -878,6 +895,7 @@ async def pull_task(
         base_sha=body.base_sha.lower() if body.base_sha else None,
         repository=body.repository,
     )
+    context = await _context_of_take(ctx, lease, body.include_context)
     return LeasePullOut(
         task=await _task_out(ctx, task),
         lease=_lease_out(
@@ -885,6 +903,7 @@ async def pull_task(
             await lease_svc.held_by(ctx.session, lease),
             held_back_by=(await _held_back(ctx, {lease.task_id})).get(lease.task_id, []),
         ),
+        context=context,
     )
 
 
@@ -910,18 +929,20 @@ async def list_task_leases(
     return [_lease_out(x, labels[x.id], held_back_by=held.get(x.task_id, [])) for x in rows]
 
 
-@router.post("/{task_id}/leases", response_model=LeaseOut)
+@router.post("/{task_id}/leases", response_model=LeaseTakenOut)
 async def acquire_lease(
     task_id: uuid.UUID,
     body: LeaseAcquireIn,
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
-) -> LeaseOut:
+) -> LeaseTakenOut:
     """Member: take possession of this task.
 
     Idempotent for the same ``worker_id`` (re-acquiring extends), so a
     call whose reply was lost can be retried. 409 when somebody else
     holds it, naming the deadline so the caller can choose between
-    waiting and moving on. ``preempt`` is owner-only."""
+    waiting and moving on. ``preempt`` is owner-only. An agent's take
+    answers with the task's ``context`` unless ``include_context`` is
+    false."""
     lease = await lease_svc.acquire(
         ctx.session,
         org_id=ctx.org_id,
@@ -933,10 +954,13 @@ async def acquire_lease(
         base_sha=body.base_sha.lower() if body.base_sha else None,
         repository=body.repository,
     )
-    return _lease_out(
+    out = _lease_out(
         lease,
         await lease_svc.held_by(ctx.session, lease),
         held_back_by=(await _held_back(ctx, {lease.task_id})).get(lease.task_id, []),
+    )
+    return LeaseTakenOut(
+        **out.model_dump(), context=await _context_of_take(ctx, lease, body.include_context)
     )
 
 

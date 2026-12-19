@@ -12,7 +12,11 @@ Who wrote it and when is never the text's word: it is the activity row of the
 part's creation, which the database stamps with the worker of the call
 (docs/adr/0115) and which the application does not rewrite. So a part added
 with the note tools in the same shape is a handoff too, attributed the same
-way, and nothing here needs a column of its own.
+way.
+
+What it was written on is recorded beside it (:func:`write`, migration 0105,
+docs/adr/0126): the revision of the work note and the memories it refers to,
+which :func:`basis` reads back. A part given the shape by hand has none.
 
 What it does not do. It does not judge the content: a handoff that says
 nothing true passes, and is the checker's to find. It does not know whether
@@ -36,15 +40,18 @@ from pydantic import BaseModel, Field, ValidationError, field_validator, model_v
 from sqlalchemy import ColumnElement, and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mycelium_core.errors import ConflictError, UnprocessableError
+from mycelium_core.errors import ConflictError, NotFoundError, UnprocessableError
 from mycelium_core.i18n import DEFAULT_LOCALE, MessageCode, catalogue_texts, render
 from mycelium_core.models.activity_log import ActivityLog
 from mycelium_core.models.agent_worker import AgentWorker
+from mycelium_core.models.entity_revision import EntityRevision
+from mycelium_core.models.memory_blob import MemoryBlob
 from mycelium_core.models.note import Note
 from mycelium_core.models.note_part import NotePart
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_move import TaskMove
 from mycelium_core.models.user import User
+from mycelium_core.models.work_handoff_basis import WorkHandoffBasis
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import contracts as contracts_svc
 from mycelium_core.services import note_links as note_links_svc
@@ -178,12 +185,19 @@ class HandoffIn(BaseModel):
         description="What lives outside Mycelium because of this work, with the command that "
         "reads its state again. Writes to Mycelium do not belong here. Empty: nothing.",
     )
+    memory_ids: list[uuid.UUID] = Field(
+        default_factory=list,
+        max_length=50,
+        description="The memories this handoff relies on, by full id. If the work is sent back, "
+        "a new session is given this handoff only together with them and the work note.",
+    )
 
 
 #: The arguments, for the prompt of a model that has no tool schema to read.
 ARGS_HINT = (
     '{"done": [{"what", "sha"?, "command"?, "exit_code"?, "assertion"?}], "remaining": "...", '
-    '"decided": "...", "doubts": "...", "outside": [{"what", "state", "command"}]}'
+    '"decided": "...", "doubts": "...", "outside": [{"what", "state", "command"}], '
+    '"memory_ids"?: ["<full memory id>"]}'
 )
 
 
@@ -461,6 +475,87 @@ def context_block(handoff: WorkHandoff, locale: str = DEFAULT_LOCALE) -> str:
     return "\n\n".join(blocks)
 
 
+class NoBasis(StrEnum):
+    """Why the notes a handoff was written on cannot be given with it."""
+
+    #: Written before they were recorded, or shaped by hand with the note tools.
+    unrecorded = "unrecorded"
+    #: Recorded, and there were none: no other text in the work note and no
+    #: memory named.
+    empty = "empty"
+    #: Recorded, and no longer all there: a part or a memory deleted since,
+    #: or the revision past its retention.
+    gone = "gone"
+
+
+@dataclass(frozen=True, slots=True)
+class BasisNote:
+    """One part of the work note as it stood when the handoff was written."""
+
+    title: str | None
+    body: str
+
+
+@dataclass(frozen=True, slots=True)
+class Basis:
+    """The notes a handoff was written on, all of them."""
+
+    recorded_at: dt.datetime
+    notes: tuple[BasisNote, ...]
+    memories: tuple[MemoryBlob, ...]
+
+
+async def basis(session: AsyncSession, *, handoff: WorkHandoff) -> Basis | NoBasis:
+    """The notes ``handoff`` was written on, whole, or why there are none.
+
+    Read from the revision, so a note edited since is given as its author had
+    it. A part or a memory deleted since is not given back from history:
+    somebody threw it away, and what is left is not what the handoff was
+    written on. Other handoffs in the work note are not notes: giving an
+    earlier one here would hand over, as the notes of this one, what
+    the rule on failed rounds keeps out."""
+    row = (
+        await session.execute(
+            select(WorkHandoffBasis).where(WorkHandoffBasis.part_id == handoff.part_id)
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        return NoBasis.unrecorded
+    snapshot = (
+        await session.execute(
+            select(EntityRevision.snapshot).where(EntityRevision.id == row.note_revision_id)
+        )
+    ).scalar_one_or_none()
+    if snapshot is None:
+        return NoBasis.gone
+    written = [
+        p
+        for p in snapshot["parts"]
+        if p["id"] != str(handoff.part_id) and p["body"].strip() and parse(p["body"]) is None
+    ]
+    part_ids = [uuid.UUID(p["id"]) for p in written]
+    live = set(
+        (await session.execute(select(NotePart.id).where(NotePart.id.in_(part_ids)))).scalars()
+    )
+    found = (
+        await session.execute(
+            select(MemoryBlob)
+            .where(MemoryBlob.id.in_(row.memory_ids))
+            .order_by(MemoryBlob.created_at, MemoryBlob.id)
+        )
+    ).scalars()
+    memories = tuple(found.all())
+    if live != set(part_ids) or len(memories) != len(row.memory_ids):
+        return NoBasis.gone
+    if not written and not memories:
+        return NoBasis.empty
+    return Basis(
+        recorded_at=row.created_at,
+        notes=tuple(BasisNote(title=p["title"], body=p["body"]) for p in written),
+        memories=memories,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Writing
 # ---------------------------------------------------------------------------
@@ -511,7 +606,16 @@ async def write(
     It can be written at any moment of the work, and again: the last one is
     what the next reader gets. Written in the language of the person the
     caller acts for, whose note it is. An assertion it names must be one of
-    the contract's."""
+    the contract's, and a memory it names one the caller can read."""
+    memory_ids = list(dict.fromkeys(handoff.memory_ids))
+    if memory_ids:
+        known_ids = set(
+            (
+                await session.execute(select(MemoryBlob.id).where(MemoryBlob.id.in_(memory_ids)))
+            ).scalars()
+        )
+        if known_ids != set(memory_ids):
+            raise NotFoundError(MessageCode.MEMORY_NOT_FOUND)
     named = {i.assertion for i in handoff.done if i.assertion is not None}
     if named:
         revision = await contracts_svc.in_force(session, task_id=task_id)
@@ -541,6 +645,26 @@ async def write(
     written = await _find(session, org_id=org_id, task_id=task_id, where=NotePart.id == part.id)
     if written is None:
         raise UnprocessableError(MessageCode.TASK_HANDOFF_UNREADABLE)
+    # The revision the part's creation has just written: the note as it stands
+    # with the handoff in it, whatever is edited afterwards.
+    revision_id = (
+        await session.execute(
+            select(EntityRevision.id)
+            .where(
+                EntityRevision.entity_kind == "note",
+                EntityRevision.entity_id == part.note_id,
+                EntityRevision.snapshot.contains({"parts": [{"id": str(part.id)}]}),
+            )
+            .order_by(EntityRevision.last_edit_at.desc(), EntityRevision.id)
+            .limit(1)
+        )
+    ).scalar_one()
+    session.add(
+        WorkHandoffBasis(
+            org_id=org_id, part_id=part.id, note_revision_id=revision_id, memory_ids=memory_ids
+        )
+    )
+    await session.flush()
     return written
 
 
@@ -581,13 +705,17 @@ async def assert_written(
 
 __all__ = [
     "ARGS_HINT",
+    "Basis",
+    "BasisNote",
     "DoneItem",
     "HandoffIn",
     "HandoffSection",
+    "NoBasis",
     "OutsideItem",
     "Sections",
     "WorkHandoff",
     "assert_written",
+    "basis",
     "compose",
     "context_block",
     "from_model",

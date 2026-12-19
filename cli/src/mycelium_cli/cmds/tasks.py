@@ -881,6 +881,112 @@ def handoff(task_id: str = typer.Argument(..., autocompletion=complete_task_id))
     _print_handoff(got)
 
 
+_TAKE_BASE_OPTION = typer.Option(
+    None, "--base-sha", help="The commit the work starts from, frozen with the take."
+)
+_TAKE_REPOSITORY_OPTION = typer.Option(
+    None, "--repository", help="The repository the work is done in."
+)
+_TAKE_CONTEXT_OPTION = typer.Option(
+    True, "--context/--no-context", help="Print what the worker needs to work the task."
+)
+
+
+def _taking_worker(worker: str | None) -> str:
+    raw_worker = worker_cmd.current_worker(worker)
+    if raw_worker is None:
+        raise CLIError(
+            "the CLI takes a task as a worker, and this shell has none.",
+            hint='Run: eval "$(mycelium worker open)"   (or pass --worker)',
+        )
+    return worker_cmd.parse_worker(raw_worker)
+
+
+def _print_taken(lease: dict[str, Any], context: dict[str, Any] | None) -> None:
+    success(f"task {short_id(lease['task_id'])} taken until {lease['expires_at'][:16]}")
+    if context is not None:
+        out().print(f"\n{context['text']}", markup=False, highlight=False)
+
+
+@app.command()
+def take(
+    task_id: str = typer.Argument(..., autocompletion=complete_task_id),
+    worker: str | None = _WORKER_OPTION,
+    base_sha: str | None = _TAKE_BASE_OPTION,
+    repository: str | None = _TAKE_REPOSITORY_OPTION,
+    context: bool = _TAKE_CONTEXT_OPTION,
+) -> None:
+    """Take a task for this shell's worker, and print its context: why it
+    was last sent back, what it asks for, its contract and plan, the last
+    handoff, where the work is and the step to do first."""
+    worker_id = _taking_worker(worker)
+    with client() as c:
+        c.worker = worker_id
+        full = _resolve_task(c, task_id)
+        with worker_cmd.explain_worker_errors(worker_id):
+            got = get_json(
+                c.post(
+                    f"/tasks/{full}/leases",
+                    json={
+                        "worker_id": worker_id,
+                        "include_context": context,
+                        **({"base_sha": base_sha} if base_sha is not None else {}),
+                        **({"repository": repository} if repository is not None else {}),
+                    },
+                )
+            )
+    if json_mode():
+        emit_json(got)
+        return
+    _print_taken(got, got.get("context"))
+
+
+@app.command()
+def pull(
+    state: str = typer.Argument(..., help="The state to take from, by name (todo, verify)."),
+    into: str | None = typer.Option(
+        None, "--into", help="Move the task into this state as it is taken."
+    ),
+    worker: str | None = _WORKER_OPTION,
+    base_sha: str | None = _TAKE_BASE_OPTION,
+    repository: str | None = _TAKE_REPOSITORY_OPTION,
+    context: bool = _TAKE_CONTEXT_OPTION,
+) -> None:
+    """Take the next free task of a state of the default workflow, and print
+    its context as ``take`` does."""
+    worker_id = _taking_worker(worker)
+    with client() as c:
+        c.worker = worker_id
+        default = next((w for w in get_json(c.get("/workflows")) if w.get("is_default")), None)
+        if default is None:
+            raise CLIError("this workspace has no default workflow.")
+        states = {
+            str(s["name"]): str(s["id"])
+            for s in get_json(c.get(f"/workflows/{default['id']}/states"))
+        }
+        for name in (state, into):
+            if name is not None and name not in states:
+                raise CLIError(f"no state '{name}'. Available: {', '.join(states)}")
+        with worker_cmd.explain_worker_errors(worker_id):
+            got = get_json(
+                c.post(
+                    "/tasks/leases/pull",
+                    json={
+                        "worker_id": worker_id,
+                        "state_id": states[state],
+                        "include_context": context,
+                        **({"transition_to": states[into]} if into is not None else {}),
+                        **({"base_sha": base_sha} if base_sha is not None else {}),
+                        **({"repository": repository} if repository is not None else {}),
+                    },
+                )
+            )
+    if json_mode():
+        emit_json(got)
+        return
+    _print_taken(got["lease"], got.get("context"))
+
+
 _HANDOFF_DONE_OPTION = typer.Option(None, "--done", help="One thing done. Repeat it.")
 _HANDOFF_OUTSIDE_OPTION = typer.Option(
     None,
@@ -1476,6 +1582,10 @@ def _transition(
                     f"/tasks/{full}/leases",
                     json={
                         "worker_id": worker_id,
+                        # Nobody reads an answer to a hold taken to move the
+                        # task, and composing the context would mark what the
+                        # finished predecessors say as read.
+                        "include_context": False,
                         **({} if held_before else {"ttl_seconds": _MOVE_HOLD_SECONDS}),
                         **(base or {}),
                     },

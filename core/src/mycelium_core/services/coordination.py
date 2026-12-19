@@ -17,10 +17,12 @@ LLM<->human, human<->human, human<->LLM):
       ``TaskCollaborator`` users): a ``task_handoff`` notification per user
       + the artifact note linked to the successor task (idempotent);
       status -> ``delivered``.
-    - llm_agent executor: stays ``pending`` (no notification); it is
-      consumed by P3 -- ``agent_runtime._build_context`` surfaces
-      pending incoming handoffs and ``start_run`` marks them
-      ``consumed``.
+    - llm_agent executor: stays ``pending`` (no notification) until
+      somebody takes the task: the worker that takes it reads it in the
+      task's context, and the take marks it ``consumed`` in its own
+      transaction (``task_context.on_take``, docs/adr/0126). A run of the
+      hosted runtime does the same at its start while the runtime exists
+      (``agent_runtime``).
   The hook is ADDITIVE and NON-FATAL: any delivery error is swallowed
   (logged via audit), the state transition is the source of truth and
   must never be blocked by a coordination failure. Re-entering the same
@@ -46,6 +48,7 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
+from collections.abc import Collection
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -300,7 +303,7 @@ async def _deliver_one(
     recipients = await _human_recipients(session, task_id=successor_id, executor=to_exec)
     if not recipients:
         # llm_agent successor (or a flagged/absent executor with no
-        # assignee): stays pending. The P3 runtime consumes it.
+        # assignee): stays pending until the task is taken.
         return
     for uid in recipients:
         await notif_svc.enqueue(
@@ -347,32 +350,34 @@ async def _deliver_one(
 
 
 # --------------------------------------------------------------------- #
-# LLM-recipient delivery path (consumed by agent_runtime, P3)
+# LLM-recipient delivery path (task_context.on_take, agent_runtime)
 # --------------------------------------------------------------------- #
 
 
 async def incoming_for_context(
-    session: AsyncSession, *, task_id: uuid.UUID
+    session: AsyncSession, *, task_id: uuid.UUID, lock: bool = False
 ) -> list[tuple[TaskHandoff, Task, Note | None]]:
     """Pending incoming handoffs for ``task_id`` (the LLM-recipient
     path), each with its predecessor task and artifact note (if any),
     in a STABLE deterministic order (created_at, then str(id)) so a
     scripted agent run is reproducible. Only ``pending`` rows: a
-    delivered (human) or already-consumed handoff is excluded."""
-    rows = list(
-        (
-            await session.execute(
-                select(TaskHandoff)
-                .where(
-                    TaskHandoff.successor_task_id == task_id,
-                    TaskHandoff.status == HandoffStatus.pending,
-                )
-                .order_by(TaskHandoff.created_at, TaskHandoff.id)
-            )
+    delivered (human) or already-consumed handoff is excluded.
+
+    ``lock``: hold the rows until the transaction ends, for a caller that
+    marks them consumed: a predecessor finishing again refreshes its row in
+    place (:func:`_deliver_one`), and a message refreshed between the read
+    and the mark would be consumed without anybody having read it."""
+    stmt = (
+        select(TaskHandoff)
+        .where(
+            TaskHandoff.successor_task_id == task_id,
+            TaskHandoff.status == HandoffStatus.pending,
         )
-        .scalars()
-        .all()
+        .order_by(TaskHandoff.created_at, TaskHandoff.id)
     )
+    if lock:
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
+    rows = list((await session.execute(stmt)).scalars().all())
     out: list[tuple[TaskHandoff, Task, Note | None]] = []
     for ho in rows:
         pred = (
@@ -403,9 +408,12 @@ async def mark_incoming_consumed(
     org_id: uuid.UUID,
     actor_id: uuid.UUID,
     task_id: uuid.UUID,
+    only: Collection[uuid.UUID] | None = None,
 ) -> int:
-    """Mark every pending incoming handoff for ``task_id`` as
-    ``consumed`` (called when a P3 agent run starts on the task).
+    """Mark the pending incoming handoffs for ``task_id`` as ``consumed``:
+    all of them when a P3 agent run starts on the task, and ``only`` the ones
+    its context carried when a worker takes it (``task_context.on_take``), so
+    that one left out for the budget waits for the next take.
     Returns the count consumed. Idempotent: a second call finds none.
     Order stable (created_at, id) for a deterministic audit trail."""
     rows = list(
@@ -422,6 +430,8 @@ async def mark_incoming_consumed(
         .scalars()
         .all()
     )
+    if only is not None:
+        rows = [ho for ho in rows if ho.id in only]
     now = dt.datetime.now(tz=dt.UTC)
     for ho in rows:
         ho.status = HandoffStatus.consumed
