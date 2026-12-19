@@ -454,8 +454,13 @@ class WorkHandoffTaskIn(BaseModel):
     task_id: uuid.UUID = Field(description="The task whose last handoff is read.")
 
 
-class WorkHandoffWriteIn(handoff_svc.HandoffIn):
+class _HandoffTask(BaseModel):
     task_id: uuid.UUID = Field(description="The task the handoff is about.")
+
+
+class WorkHandoffWriteIn(handoff_svc.HandoffIn, _HandoffTask):
+    """The task first: a field declared here would come after the form's
+    optional ones, and a tool's signature takes the fields in their order."""
 
 
 class WorkHandoffOut(BaseModel):

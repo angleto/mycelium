@@ -42,6 +42,7 @@ and it holds it as a *worker*, one per shell. Open one before moving tasks:
 ```sh
 eval "$(mycelium worker open --label term-1)"   # exports MYCELIUM_WORKER
 mycelium task to a1b2 in_progress               # takes the task, then moves it
+mycelium task take a1b2                         # holds it, and prints what it takes to work it
 mycelium task handoff-write a1b2 --done "parser written" \
   --remaining "the REST surface" --outside "CI run 812::running::gh run view 812"
 mycelium task to a1b2 verify                    # refused without the handoff above

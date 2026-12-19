@@ -206,6 +206,14 @@ class Settings(BaseSettings):
     # rollback that does not need a release.
     task_lease_required_for_agents: bool = True
     task_lease_ttl_seconds: int = 3600
+    # What the context a take returns may cost, in tokens estimated from its
+    # text (``services.task_context``). A guess with its bounds written down:
+    # on 2026-12-19 the description of the task that asked for it was about
+    # 2,900 tokens and its last send-back, where there is one, a comment of
+    # the same order, so 8000 holds both with a handoff; and the clients that
+    # cap a tool's answer do it well above. The monthly measurement named in
+    # docs/adr/0126 is what should move it.
+    task_context_budget_tokens: int = Field(default=8000, ge=500)
     # How long a live holder may go without writing on its task before the
     # lease is shown as idle (``TaskLease.idle_since``). Since migration 0098
     # a lease lives as long as its worker, so this replaces what the deadline

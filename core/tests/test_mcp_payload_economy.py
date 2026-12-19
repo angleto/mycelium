@@ -426,6 +426,8 @@ _NOT_AN_ENTITY_ID = {
     "assignee_id",
     "attachment_id",
     "blob_id",
+    # Memories, as ``blob_id``: resolve_prefix reaches tasks and notes.
+    "memory_ids",
     "budget_id",
     "calendar_id",
     "channel_id",

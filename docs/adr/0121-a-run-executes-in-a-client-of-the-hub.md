@@ -221,7 +221,9 @@ stops hosting runs (task 5e163aa7):
   `llm_agent` executor kind; the dispatch loop's step 5 is already replaced by
   P6;
 - handoffs are read by the executor at take instead of being consumed by
-  `start_run`;
+  `start_run` (in place since 2026-12-19: the take of a task returns them in
+  its context and marks them consumed in its own transaction,
+  [ADR-0126](0126-a-task-hands-its-context-to-whoever-takes-it.md));
 - the rows of past runs are archived, not deleted;
 - the local model the runtime was configured with retires with it where
   nothing else uses it.
