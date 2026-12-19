@@ -49,7 +49,6 @@ import { PrefixOrUuid, PrefixResolver } from './routes/PrefixResolver'
 function App() {
   return (
     <BrowserRouter>
-      <FocusProvider>
       <Routes>
         <Route element={<AuthLayout />}>
           <Route path="/login" element={<LoginRoute />} />
@@ -59,7 +58,16 @@ function App() {
           <Route path="/reset-password" element={<ResetPasswordRoute />} />
         </Route>
         <Route element={<RequireAuth />}>
-          <Route element={<AppShell />}>
+          {/* The focus belongs to the workspace and is made anew with it, so
+              it sits inside the guard: above the routes, opening a session
+              remounted the public page that was opening it. */}
+          <Route
+            element={
+              <FocusProvider>
+                <AppShell />
+              </FocusProvider>
+            }
+          >
             {/* The home is Oggi: what waits for the person (task dae41bb8). */}
             <Route path="/" element={<Navigate to="/today" replace />} />
             <Route path="/today" element={<TodayRoute />} />
@@ -155,7 +163,6 @@ function App() {
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
-      </FocusProvider>
     </BrowserRouter>
   )
 }
