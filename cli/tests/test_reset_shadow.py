@@ -339,7 +339,7 @@ def test_a_fault_in_the_shadow_does_not_stop_the_attention_report(
 
     monkeypatch.setattr(reset_shadow, "observe", broken)
     monkeypatch.setattr(sync, "logged_in", lambda: True)
-    monkeypatch.setattr(sync, "report", lambda *a: sent.append(a))
+    monkeypatch.setattr(sync, "report", lambda *a, **_k: sent.append(a))
     code = _hook(
         {"hook_event_name": "UserPromptSubmit", "session_id": "s-1", "cwd": str(project)},
         monkeypatch,
