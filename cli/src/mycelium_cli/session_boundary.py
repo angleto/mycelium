@@ -162,15 +162,10 @@ def head_moved_since(cwd: str, since: dt.datetime) -> bool:
     return dt.datetime.fromtimestamp(int(stamp), dt.UTC) >= since.replace(microsecond=0)
 
 
-def instruction(task_id: str, note_id: str | None, held: bool) -> str:
+def instruction(task_id: str, held: bool) -> str:
     """What the session is told when its turn ends at a boundary. Composed
-    here from two ids the server returned, each checked to be a uuid, so no
+    here from the id the server returned, checked to be a uuid, so no
     text from the server or the transcript reaches the model through it."""
-    where = (
-        f"its work note {note_id} (get_note, then add a part)"
-        if note_id
-        else f"its work note (get_or_create_task_note with task_id='{task_id}', then add a part)"
-    )
     back = (
         " The next conversation will take the task back."
         if held
@@ -180,9 +175,10 @@ def instruction(task_id: str, note_id: str | None, held: bool) -> str:
         "Mycelium restart experiment (mycelium docs/adr/0119): this turn ended at a successful "
         "boundary, and this conversation will be cleared (/clear, typed by its launcher) once "
         f"its handoff is on the server.{back} Before ending the turn, write the handoff for task "
-        f"{task_id} into "
-        f"{where}, passing your worker_id on the write: what was done, the exact next step, and "
-        "the question you were about to ask the person, if any. Then end your turn with that "
+        f"{task_id} with task_handoff_write(task_id='{task_id}', worker_id=<yours>): what was "
+        "done, the exact next step first in what remains, what was decided, the doubts with the "
+        "question you were about to ask the person, if any, and what lives outside Mycelium. "
+        "Then end your turn with that "
         "question. Start no new work. If you cannot write it, just end the turn: the conversation "
         "is then not cleared."
     )
@@ -246,10 +242,9 @@ def handle(payload: dict[str, Any], env: dict[str, str] | None = None) -> dict[s
     task_id = _uuid(decision.get("task_id"))
     if task_id is None:
         return None
-    note_id = _uuid(decision.get("note_id")) if decision.get("note_id") else None
     return {
         "decision": "block",
-        "reason": instruction(task_id, note_id, bool(decision.get("held"))),
+        "reason": instruction(task_id, bool(decision.get("held"))),
     }
 
 

@@ -22,6 +22,7 @@ from test_verification_record import (  # type: ignore[import-not-found]
     _Org,
     _org,
 )
+from tests_helpers import leave_handoff
 
 from mycelium_core.errors import ConflictError, DomainError, ForbiddenError, NotFoundError
 from mycelium_core.i18n import MessageCode
@@ -660,6 +661,7 @@ async def test_a_take_is_granted_no_more_than_the_budget_leaves(_embedder: None)
         async with o.session(AGENT) as s:  # type: ignore[attr-defined]
             from mycelium_core.models.task_lease import LeaseRelease
 
+            await leave_handoff(s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=w)
             await leases_svc.release(
                 s,
                 org_id=o.org,
@@ -776,6 +778,7 @@ async def test_a_waiting_task_is_not_extended_by_the_model_that_holds_it(
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
         await s.execute(update(TaskLease).where(TaskLease.id == lease.id).values(expires_at=later))
     async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        await leave_handoff(s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=holder)
         await leases_svc.release(
             s,
             org_id=o.org,

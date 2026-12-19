@@ -13,6 +13,7 @@ from typing import Any
 
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select, text
+from tests_helpers import rest_handoff
 
 from mycelium_api.main import app
 from mycelium_cli.http import WORKER_HEADER
@@ -168,6 +169,7 @@ async def test_a_close_that_names_its_worker_only_in_the_header_is_accepted() ->
                     f"/tasks/{task_id}/leases", headers=as_author, json={"worker_id": author}
                 )
                 assert r.status_code == 200, r.text
+                await rest_handoff(c, agent, task_id, author)
             r = await c.post(
                 f"/tasks/{task_id}/state",
                 headers=as_author,

@@ -337,6 +337,24 @@ class MessageCode(enum.StrEnum):
     TASK_CONTRACT_MISSING = "task.contract_missing"
     TASK_CONTRACT_FROZEN = "task.contract_frozen"
     TASK_CONTRACT_BASE_CONFLICT = "task.contract_base_conflict"
+    # The handoff a model writes before it leaves a task (docs/adr/0125).
+    TASK_HANDOFF_MISSING = "task.handoff_missing"
+    TASK_HANDOFF_ASSERTION_UNKNOWN = "task.handoff_assertion_unknown"
+    TASK_HANDOFF_INVALID = "task.handoff_invalid"
+    TASK_HANDOFF_UNREADABLE = "task.handoff_unreadable"
+    # Its headings and words, as they are written in the task's work note and
+    # recognised when it is read back (``services.work_handoff``).
+    HANDOFF_TITLE = "handoff.title"
+    HANDOFF_DONE = "handoff.done"
+    HANDOFF_REMAINING = "handoff.remaining"
+    HANDOFF_DECIDED = "handoff.decided"
+    HANDOFF_DOUBTS = "handoff.doubts"
+    HANDOFF_OUTSIDE = "handoff.outside"
+    HANDOFF_NOTHING = "handoff.nothing"
+    HANDOFF_STATE = "handoff.state"
+    HANDOFF_REREAD = "handoff.reread"
+    HANDOFF_REREAD_FIRST = "handoff.reread_first"
+    HANDOFF_ASSERTION = "handoff.assertion"
     TASK_ESCALATED = "task.escalated"
     TASK_HELD_BACK = "task.held_back"
     TASK_HOLD_RELEASE = "task.hold.release"
@@ -1421,6 +1439,37 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "7 to 64 hexadecimal characters. repository: a repository is named in 1 to 500 "
             "characters"
         ),
+        MessageCode.TASK_HANDOFF_MISSING: (
+            "This worker has written no handoff on this task in this round, and a model leaves "
+            "a task, into a checking station or by giving it back, only after writing one. Write "
+            "it in the task's work note with task_handoff_write (POST /tasks/handoff, mycelium "
+            "task handoff-write), task_id {task_id}, under your worker_id: what was done with "
+            "its proof, what remains, what was decided, the doubts, and what lives outside "
+            "Mycelium with the command that reads its state again. Then repeat this call"
+        ),
+        MessageCode.TASK_HANDOFF_ASSERTION_UNKNOWN: (
+            "The handoff names assertions the task's contract does not have: {numbers}. Read "
+            "the contract (task_contract_get), or leave the number out"
+        ),
+        MessageCode.TASK_HANDOFF_INVALID: "The handoff does not have its form: {detail}",
+        MessageCode.TASK_HANDOFF_UNREADABLE: (
+            "Written like this the handoff could not be read back: a code block is left open. "
+            "Close every ``` and ~~~ fence"
+        ),
+        MessageCode.HANDOFF_TITLE: "Handoff",
+        MessageCode.HANDOFF_DONE: "Done",
+        MessageCode.HANDOFF_REMAINING: "Remaining",
+        MessageCode.HANDOFF_DECIDED: "Decided",
+        MessageCode.HANDOFF_DOUBTS: "Doubts",
+        MessageCode.HANDOFF_OUTSIDE: "Outside the hub",
+        MessageCode.HANDOFF_NOTHING: "Nothing.",
+        MessageCode.HANDOFF_STATE: "state when written",
+        MessageCode.HANDOFF_REREAD: "read it again",
+        MessageCode.HANDOFF_REREAD_FIRST: (
+            "These states are as of the handoff. Before acting, read each one again with its "
+            "command, after checking that the command only reads."
+        ),
+        MessageCode.HANDOFF_ASSERTION: "assertion {number}",
         MessageCode.TASK_CONTRACT_MISSING: (
             "This task has no contract, and an agent takes only a task that says what done "
             "means: a task a person wrote, or one with numbered assertions. Write its "
@@ -2045,6 +2094,38 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "base_sha: un commit di base è di 7-64 caratteri esadecimali. repository: un "
             "repository si nomina in 1-500 caratteri"
         ),
+        MessageCode.TASK_HANDOFF_MISSING: (
+            "Questo worker non ha scritto una consegna su questo task in questo giro, e un "
+            "modello lascia un task, verso una stazione di verifica o restituendolo, solo dopo "
+            "averla scritta. Scrivila nella nota di lavoro del task con task_handoff_write "
+            "(POST /tasks/handoff, mycelium task handoff-write), task_id {task_id}, con il tuo "
+            "worker_id: cosa è stato fatto con la prova, cosa resta, cosa è stato deciso, i "
+            "dubbi, e ciò che vive fuori da Mycelium con il comando che ne rilegge lo stato. "
+            "Poi ripeti questa chiamata"
+        ),
+        MessageCode.TASK_HANDOFF_ASSERTION_UNKNOWN: (
+            "La consegna nomina asserzioni che il contratto del task non ha: {numbers}. Leggi "
+            "il contratto (task_contract_get), oppure ometti il numero"
+        ),
+        MessageCode.TASK_HANDOFF_INVALID: "La consegna non ha la sua forma: {detail}",
+        MessageCode.TASK_HANDOFF_UNREADABLE: (
+            "Scritta così la consegna non si potrebbe rileggere: un blocco di codice è rimasto "
+            "aperto. Chiudi ogni ``` e ~~~"
+        ),
+        MessageCode.HANDOFF_TITLE: "Consegna",
+        MessageCode.HANDOFF_DONE: "Fatto",
+        MessageCode.HANDOFF_REMAINING: "Resta",
+        MessageCode.HANDOFF_DECIDED: "Deciso",
+        MessageCode.HANDOFF_DOUBTS: "Dubbi",
+        MessageCode.HANDOFF_OUTSIDE: "Fuori dall'hub",
+        MessageCode.HANDOFF_NOTHING: "Niente.",
+        MessageCode.HANDOFF_STATE: "stato alla scrittura",
+        MessageCode.HANDOFF_REREAD: "per rileggerlo",
+        MessageCode.HANDOFF_REREAD_FIRST: (
+            "Questi stati sono quelli della consegna. Prima di agire rileggi ciascuno con il "
+            "suo comando, dopo aver controllato che il comando legga soltanto."
+        ),
+        MessageCode.HANDOFF_ASSERTION: "asserzione {number}",
         MessageCode.TASK_CONTRACT_MISSING: (
             "Questo task non ha un contratto, e un agente prende solo un task che dice cosa "
             "vuol dire fatto: un task scritto da una persona, o uno con asserzioni numerate. "
@@ -2281,3 +2362,9 @@ def render(code: MessageCode, locale: str = DEFAULT_LOCALE, /, **params: Any) ->
         return template.format(**params)
     except (KeyError, IndexError):
         return template
+
+
+def catalogue_texts(code: MessageCode) -> tuple[str, ...]:
+    """``code`` in every language that has it, unrendered: for a reader that
+    must recognise a word whichever language it was written in."""
+    return tuple(table[code] for table in _CATALOG.values() if code in table)

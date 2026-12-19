@@ -30,7 +30,7 @@ from test_verification_record import (  # type: ignore[import-not-found]
     _Org,
     _org,
 )
-from tests_helpers import open_agent_worker, stdio_agent
+from tests_helpers import mcp_handoff, open_agent_worker, stdio_agent
 
 from mycelium_core.db import tenant_session
 from mycelium_core.errors import ConflictError, DomainError, UnprocessableError
@@ -314,6 +314,7 @@ async def test_a_repeated_hand_in_is_answered_not_moved_again(_embedder: None) -
     """The last call of a step is often the move into the checking station,
     which gives the lease back: its repeat is answered, not refused."""
     e = await _executor()
+    await mcp_handoff(str(e.task_id))
     version = await e.version()
     key = e.key("hand-in", 0)
     call = dict(
@@ -350,6 +351,7 @@ async def test_a_key_ends_with_the_round_after_its_own_and_cannot_be_applied_aga
     first = await _comment(e, key)
 
     async def through_the_station() -> int:
+        await mcp_handoff(str(e.task_id))
         await server.set_task_state(
             token="",
             org_id="",

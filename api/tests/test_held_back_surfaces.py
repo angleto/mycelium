@@ -43,7 +43,7 @@ from typing import Any
 import pytest
 from _fake_embedder import FakeEmbedder  # type: ignore[import-not-found]
 from httpx import ASGITransport, AsyncClient
-from tests_helpers import as_agent, stdio_agent
+from tests_helpers import as_agent, mcp_handoff, stdio_agent
 
 from mycelium_api.main import app
 from mycelium_core.embedder import set_embedder_override
@@ -180,6 +180,7 @@ async def _surfaces(ws: _Ws, succ: str, pred: str, *, release: bool = True) -> d
         aw = (await worker_open(token="", org_id=""))["worker_id"]
         lease = await task_lease_acquire(token="", org_id="", task_id=succ, worker_id=aw)
         if release:
+            await mcp_handoff(succ, aw)
             await task_lease_release(token="", org_id="", task_id=succ, worker_id=aw)
     return {
         "rest_get": one["held_back_by"],
@@ -222,6 +223,7 @@ async def test_every_door_says_what_holds_a_task_back(pred_state: str) -> None:
                 state_id=ws.states["in_progress"],
                 worker_id=got["agent_worker"],
             )
+            await mcp_handoff(succ, got["agent_worker"])
             await task_lease_release(
                 token="", org_id="", task_id=succ, worker_id=got["agent_worker"]
             )

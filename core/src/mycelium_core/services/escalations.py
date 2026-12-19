@@ -907,6 +907,7 @@ async def escalate(
                 task_id=task_id,
                 reason=LeaseRelease.explicit,
                 worker_id=worker_id,
+                handoff_owed=False,
             )
     return await _raise(
         session,

@@ -45,6 +45,7 @@ from test_verification_record import (  # type: ignore[import-not-found]
     _Org,
     _org,
 )
+from tests_helpers import leave_handoff
 
 from mycelium_core.db import admin_session, arm_lease_fence, tenant_session
 from mycelium_core.errors import ConflictError
@@ -243,6 +244,7 @@ async def test_who_never_held_the_task_or_gave_it_back_writes_as_before(
 
     await o.take(task_id, giver)
     async with o.session(AGENT, giver) as s:  # type: ignore[attr-defined]
+        await leave_handoff(s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=giver)
         await leases_svc.release(
             s,
             org_id=o.org,
@@ -287,6 +289,7 @@ async def test_a_write_from_an_earlier_possession_is_refused_in_a_later_one(
     await _lose(o, task_id)
     await o.take(task_id, b)
     async with o.session(AGENT, b) as s:  # type: ignore[attr-defined]
+        await leave_handoff(s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=b)
         await leases_svc.release(
             s,
             org_id=o.org,

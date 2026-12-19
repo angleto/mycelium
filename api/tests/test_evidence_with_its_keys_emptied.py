@@ -34,7 +34,7 @@ from test_verification_record_surfaces import (  # type: ignore[import-not-found
     _task,
     _to,
 )
-from tests_helpers import as_agent
+from tests_helpers import as_agent, rest_handoff
 from typer.testing import CliRunner
 
 from mycelium_api.main import app
@@ -167,6 +167,7 @@ async def test_every_surface_reads_evidence_whose_keys_are_gone(
         assert (await _to(c, owner, tid, states["in_progress"]["id"])).status_code == 200
         r = await c.post(f"/tasks/{tid}/leases", headers=agent, json={"worker_id": author})
         assert r.status_code == 200, r.text
+        await rest_handoff(c, agent, tid, author)
         r = await _to(c, agent, tid, states["verify"]["id"], worker_id=author)
         assert r.status_code == 200, r.text
         r = await c.post(f"/tasks/{tid}/leases", headers=agent, json={"worker_id": checker})

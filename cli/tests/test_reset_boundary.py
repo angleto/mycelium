@@ -219,7 +219,7 @@ def test_a_boundary_asks_for_the_handoff_once(
     _git(project, "commit", "-q", "--allow-empty", "-m", "the fix")
     answer = session_boundary.handle(_stop(t, project), launched)
     assert answer is not None and answer["decision"] == "block"
-    assert TASK in answer["reason"] and NOTE in answer["reason"]
+    assert f"task_handoff_write(task_id='{TASK}'" in answer["reason"]
     assert "worker_id" in answer["reason"]
     assert steps.asked == [_asked(head_moved=True)]
     # The continuation's own Stop: never blocked again.
@@ -363,7 +363,7 @@ def test_the_cleared_conversation_is_told_to_take_the_task_back_and_read_the_han
     assert (opened[0]["succeeds"], opened[0]["succeeds_prompt"]) == (SID, PROMPT_ID)
     assert "join_key='k3y'" in context
     assert f"task_lease_acquire(task_id='{TASK}'" in context
-    assert NOTE in context
+    assert f"task_handoff_get(task_id='{TASK}')" in context
     assert "held_by_other" in context
     # Taken: a later /clear in the same process succeeds nothing.
     assert not (tmp_path / launcher.CLEARED).exists()

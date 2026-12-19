@@ -38,6 +38,7 @@ from test_verification_record import (  # type: ignore[import-not-found]
     _Org,
     _org,
 )
+from tests_helpers import leave_handoff
 
 from mycelium_core.errors import ConflictError
 from mycelium_core.i18n import MessageCode
@@ -69,6 +70,7 @@ async def _released_after(o: _Org, task_id: uuid.UUID, w: uuid.UUID, seconds: fl
             s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=w
         )
     async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        await leave_handoff(s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=w)
         await leases_svc.release(
             s,
             org_id=o.org,

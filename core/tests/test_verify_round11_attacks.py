@@ -27,7 +27,7 @@ from test_task_close_check import (  # type: ignore[import-not-found]
     _embedder,
     _org,
 )
-from tests_helpers import contract_passed
+from tests_helpers import contract_passed, handoff_if_owed
 
 from mycelium_core.errors import ConflictError, DomainError
 from mycelium_core.models.task import Task
@@ -160,6 +160,14 @@ async def test_editing_the_workflow_does_not_take_spend_away_from_a_task(
     await o.take(AGENT, task_id, w)
     version = await o.version(task_id)
     async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        await handoff_if_owed(
+            s,
+            org_id=o.org,
+            actor_id=o.user,
+            task_id=task_id,
+            into_state_id=o.states["checking"],
+            worker_id=w,
+        )
         await tasks_svc.set_state(
             s,
             org_id=o.org,

@@ -190,10 +190,11 @@ _INSTRUCTION_PARTS: tuple[_Part, ...] = (
             "TAKE work, do not merely move it: open one working session with 'worker_open' "
             "(with model and provider), pass its id as worker_id on every write, then take a "
             "task with 'task_pull' (or 'task_lease_acquire' for one you were handed). Sessions "
-            "sharing a credential are told apart only by that id, and an untaken task looks "
-            "free to all of them. Moving a task to another state gives your hold back. "
+            "sharing a credential are told apart only by that id; an untaken task looks free "
+            "to all. Moving a task ends your hold; before verify or a release write "
+            "'task_handoff_write'. "
         ),
-        frozenset({"worker_open", "task_pull", "task_lease_acquire"}),
+        frozenset({"worker_open", "task_pull", "task_lease_acquire", "task_handoff_write"}),
     ),
     _Part(
         (
@@ -2211,6 +2212,10 @@ async def set_task_state(
     work will not be done (``task_decisions`` lists those about a task; only a
     person records one). The person closes directly.
 
+    Moving a task INTO a checking station takes your handoff: write it
+    first (``task_handoff_write``), under the same worker and in this round,
+    or the move is refused (``task.handoff_missing``).
+
     Moving a task OUT of the checking station ends your check, and it is
     recorded. Pass ``report``: {sha: the commit you checked, commands:
     [{command, exit_code, checked_count}] the acceptance commands you ran,
@@ -4058,7 +4063,9 @@ async def worker_close(token: str, org_id: str, worker_id: str) -> dict[str, Any
     tasks are free immediately instead of waiting out their deadlines.
     The slow half needs nothing from you -- a session that dies without
     calling this has its tasks reclaimed when the leases expire. Either
-    way no person has to intervene.
+    way no person has to intervene. Write your handoff on each task you
+    still hold first (``task_handoff_write``), or it is refused
+    (``task.handoff_missing``).
 
     Returns the freed task ids."""
     async with _tenant(token, org_id) as (s, org, user):
@@ -4293,7 +4300,9 @@ async def task_lease_release(
 ) -> dict[str, Any]:
     """Hand a task back without moving it: you are stopping work on
     something you are not finishing. Moving it to another state releases
-    the lease on its own, so this is for giving up, not for handing on."""
+    the lease on its own, so this is for giving up, not for handing on.
+    Write your handoff first (``task_handoff_write``): without one of yours
+    in this round it is refused (``task.handoff_missing``)."""
     async with _tenant(token, org_id) as (s, org, user):
         lease = await task_leases_svc.release(
             s,

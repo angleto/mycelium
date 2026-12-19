@@ -26,7 +26,7 @@ import sqlalchemy as sa
 from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
-from tests_helpers import host_worker, hosted_kind
+from tests_helpers import handoff_if_owed, host_worker, hosted_kind, leave_handoff
 
 from mycelium_core.config import get_settings
 from mycelium_core.db import admin_session, tenant_session
@@ -152,6 +152,14 @@ class _Org:
     ) -> None:
         async with self.session(who, worker, hosted=worker is None) as s:
             version = (await tasks_svc.get_task(s, org_id=self.org, task_id=task_id)).version
+            await handoff_if_owed(
+                s,
+                org_id=self.org,
+                actor_id=self.user,
+                task_id=task_id,
+                into_state_id=self.states[state],
+                worker_id=worker,
+            )
             await tasks_svc.set_state(
                 s,
                 org_id=self.org,
@@ -338,6 +346,7 @@ async def test_contract_frozen_no_author_revises_and_no_editor_closes() -> None:
         await o.move(AGENT, t, "closed", editor, report)
     assert editor_refused.value.code == MessageCode.TASK_CHECK_CONTRACT_EDITOR
     async with o.session(AGENT, editor) as s:
+        await leave_handoff(s, org_id=o.org, actor_id=o.user, task_id=t, worker_id=editor)
         await leases_svc.release(
             s,
             org_id=o.org,

@@ -16,6 +16,10 @@ window (``services/work_digest``), the material of a progress report.
 The contract is what "done" means for a task, as numbered assertions, and
 the commitment each attempt at it makes (``services/contracts``, migration
 0104, docs/adr/0124): read, revised, and read back revision by revision.
+
+The handoff is what whoever leaves a task says to whoever takes it next
+(``services/work_handoff``, docs/adr/0125): written into the task's work
+note, and the last one read back.
 """
 
 from __future__ import annotations
@@ -26,12 +30,14 @@ from typing import Self
 
 from pydantic import AwareDatetime, BaseModel, Field, model_validator
 
+from mycelium_core.i18n import MessageCode, render
 from mycelium_core.models.contract import AssertionKind, ContractSection
 from mycelium_core.operations import Kind, OpCtx, operation
 from mycelium_core.services import contracts as contracts_svc
 from mycelium_core.services import task_pins as pins_svc
 from mycelium_core.services import tasks as tasks_svc
 from mycelium_core.services import work_digest as digest_svc
+from mycelium_core.services import work_handoff as handoff_svc
 
 TASKS = "tasks"
 
@@ -442,3 +448,122 @@ async def contract_history(ctx: OpCtx, p: ContractTaskIn) -> ContractHistoryOut:
         revisions=[_revision_out(r) for r in revisions],
         commitments=[_commitment_out(c) for c in commitments],
     )
+
+
+class WorkHandoffTaskIn(BaseModel):
+    task_id: uuid.UUID = Field(description="The task whose last handoff is read.")
+
+
+class WorkHandoffWriteIn(handoff_svc.HandoffIn):
+    task_id: uuid.UUID = Field(description="The task the handoff is about.")
+
+
+class WorkHandoffOut(BaseModel):
+    # First on purpose, as in the task's context: the one section that goes
+    # stale by itself.
+    outside: list[handoff_svc.OutsideItem] = Field(
+        description="What lives outside Mycelium, each with its state when written and the "
+        "command that reads it again."
+    )
+    outside_text: str = Field(
+        description="The same section as written, with any entry that is not in that form."
+    )
+    reread_first: str | None = Field(
+        description="What to do with those states before acting; null when there is nothing "
+        "outside."
+    )
+    done: str
+    remaining: str
+    decided: str
+    doubts: str
+    task_id: uuid.UUID
+    note_id: uuid.UUID = Field(description="The work note it is in.")
+    part_id: uuid.UUID = Field(description="The part of the note it is.")
+    written_at: dt.datetime
+    updated_at: dt.datetime
+    worker_id: uuid.UUID | None = Field(
+        description="The worker that wrote it, as the server recorded it; null for a person."
+    )
+    worker_label: str | None
+    this_round: bool = Field(
+        description="Written since the work last left a checking station or was reopened."
+    )
+
+
+class LastWorkHandoffOut(BaseModel):
+    handoff: WorkHandoffOut | None = Field(
+        description="The last handoff on the task, of whichever round; null when nobody wrote one."
+    )
+
+
+def _handoff_out(h: handoff_svc.WorkHandoff) -> WorkHandoffOut:
+    text = h.sections.text
+    outside = text[handoff_svc.HandoffSection.outside]
+    return WorkHandoffOut(
+        outside=list(h.sections.outside),
+        outside_text=outside,
+        reread_first=render(MessageCode.HANDOFF_REREAD_FIRST) if outside else None,
+        done=text[handoff_svc.HandoffSection.done],
+        remaining=text[handoff_svc.HandoffSection.remaining],
+        decided=text[handoff_svc.HandoffSection.decided],
+        doubts=text[handoff_svc.HandoffSection.doubts],
+        task_id=h.task_id,
+        note_id=h.note_id,
+        part_id=h.part_id,
+        written_at=h.written_at,
+        updated_at=h.updated_at,
+        worker_id=h.worker_id,
+        worker_label=h.worker_label,
+        this_round=h.this_round,
+    )
+
+
+@operation(
+    "tasks.handoff_get",
+    domain=TASKS,
+    kind=Kind.READ,
+    access="tasks:read",
+    params=WorkHandoffTaskIn,
+    result=LastWorkHandoffOut,
+)
+async def handoff_get(ctx: OpCtx, p: WorkHandoffTaskIn) -> LastWorkHandoffOut:
+    """The last handoff written on a task: read it when you take the task.
+    What lives outside Mycelium comes first (processes, CI, deploys, pushes,
+    clusters), each with its state when written and the command that reads it
+    again: run those before acting, after checking that they only read. Then
+    what was done, what remains, what was decided and the doubts. It is there
+    whether its author released the task, moved it on or lost it by expiry,
+    in which case it may be partial. Not the messages between dependent
+    tasks, which are task_handoffs_list."""
+    await tasks_svc.get_task(ctx.session, org_id=ctx.org_id, task_id=p.task_id)
+    found = await handoff_svc.latest(ctx.session, org_id=ctx.org_id, task_id=p.task_id)
+    return LastWorkHandoffOut(handoff=_handoff_out(found) if found is not None else None)
+
+
+@operation(
+    "tasks.handoff_write",
+    domain=TASKS,
+    kind=Kind.WRITE,
+    access="tasks:write",
+    params=WorkHandoffWriteIn,
+    result=WorkHandoffOut,
+)
+async def handoff_write(ctx: OpCtx, p: WorkHandoffWriteIn) -> WorkHandoffOut:
+    """Write your handoff on a task, as a part of its work note: what was
+    done with its proof (sha, command and exit code, contract assertion),
+    what remains, what was decided, the doubts, and what lives outside
+    Mycelium with the command that reads its state again. A model must have
+    written one in this round, under its own worker, before it moves the task
+    into a checking station, releases it or closes the worker that holds it
+    (task.handoff_missing). Write a partial one whenever you want, in the
+    same form: if your session dies or its lease expires, the last one you
+    wrote is all the next worker has. Each call adds one; the last is read."""
+    await tasks_svc.get_task(ctx.session, org_id=ctx.org_id, task_id=p.task_id)
+    written = await handoff_svc.write(
+        ctx.session,
+        org_id=ctx.org_id,
+        actor_id=ctx.actor_id,
+        task_id=p.task_id,
+        handoff=p,
+    )
+    return _handoff_out(written)

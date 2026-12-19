@@ -40,7 +40,7 @@ from test_verification_record import (  # type: ignore[import-not-found]
     _org,
 )
 from test_verify_round9_attacks import _project_on  # type: ignore[import-not-found]
-from tests_helpers import contract_passed
+from tests_helpers import contract_passed, handoff_if_owed
 
 from mycelium_core.errors import ConflictError, DomainError
 from mycelium_core.i18n import MessageCode
@@ -76,6 +76,14 @@ async def _to(
                 )
             )
         ).scalar_one()
+        await handoff_if_owed(
+            s,
+            org_id=o.org,
+            actor_id=o.user,
+            task_id=task_id,
+            into_state_id=sid,
+            worker_id=worker,
+        )
         await tasks_svc.set_state(
             s,
             org_id=o.org,

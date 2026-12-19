@@ -165,12 +165,6 @@ def context_for_agent(
     task_id = _as_uuid((resume or {}).get("task_id"))
     if task_id is None:
         return text
-    note_id = _as_uuid((resume or {}).get("note_id"))
-    where = (
-        f"the work note {note_id}"
-        if note_id
-        else f"the task's work note (get_or_create_task_note with task_id='{task_id}')"
-    )
     retake = (
         f"Then take the task back: task_lease_acquire(task_id='{task_id}', worker_id=<yours>). "
         "If it answers task.lease.held_by_other, someone took it in between: say so to the "
@@ -182,9 +176,10 @@ def context_for_agent(
         f"{text}\n\nThis conversation was started by Mycelium's restart experiment (mycelium "
         "docs/adr/0119): it typed /clear after the previous conversation reached a successful "
         f"boundary of task {task_id}. At your first turn, open your worker with the join key "
-        f"above. {retake}Read the handoff the previous conversation wrote in {where}: its last "
-        "part. Ask the person the question it records, if any, and go no further without "
-        "their answer."
+        f"above. {retake}Read the handoff the previous conversation wrote: "
+        f"task_handoff_get(task_id='{task_id}'). What lives outside Mycelium may have changed "
+        "since: read its state again before acting. Ask the person the question it records, "
+        "if any, and go no further without their answer."
     )
 
 

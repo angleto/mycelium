@@ -75,6 +75,7 @@ from mycelium_core.services import note_links as note_links_svc
 from mycelium_core.services import notes as notes_svc
 from mycelium_core.services import task_search as task_search_svc
 from mycelium_core.services import tasks as tasks_svc
+from mycelium_core.services import work_handoff as handoff_svc
 from mycelium_core.services.note_effective import effective_note_clause
 from mycelium_core.services.rbac import require_role
 
@@ -101,6 +102,7 @@ TOOL_ALLOWLIST: frozenset[str] = frozenset(
         "recall_memory",  # memory.retrieve on the agent channel
         "search",  # task_search.search_unified (task 4858e818) -- cross-channel
         "append_work_note",  # notes.create_note_for_task (Proposal-A)
+        "write_handoff",  # work_handoff.write: asked of a run before a checking station
         "write_memory",  # memory.write_blob on the agent channel
         "set_task_state",  # tasks.set_state (workflow-validated)
         "finish",  # terminal: produce the artifact and succeed
@@ -312,6 +314,15 @@ async def _run_tool(
         run.artifact_note_id = note.id
         await session.flush()
         return f"note:{note.id}"
+    if tool == "write_handoff":
+        handoff = await handoff_svc.write(
+            session,
+            org_id=org_id,
+            actor_id=actor_id,
+            task_id=task.id,
+            handoff=handoff_svc.from_model(args),
+        )
+        return f"handoff:{handoff.part_id}"
     if tool == "write_memory":
         blob = await memory_svc.write_blob(
             session,
@@ -639,7 +650,8 @@ async def _drive(
         "You are a Mycelium work agent executing a single assigned task. "
         'Respond with a JSON object {"tool": name, "args": {...}}. '
         f'Allowed tools: {sorted(TOOL_ALLOWLIST)}. Use "finish" with '
-        '{"output": "..."} when the work is complete.'
+        '{"output": "..."} when the work is complete. Before set_task_state into '
+        f"a checking station, write_handoff: {handoff_svc.ARGS_HINT}."
     )
     last_output = ""
 

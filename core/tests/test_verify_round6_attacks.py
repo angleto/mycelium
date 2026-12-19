@@ -21,7 +21,7 @@ from test_task_close_check import (  # type: ignore[import-not-found]
     _Org,
     _org,
 )
-from tests_helpers import a_run_nothing_started
+from tests_helpers import a_run_nothing_started, handoff_if_owed
 
 from mycelium_core.db import with_actor
 from mycelium_core.errors import ConflictError, DomainError, NotFoundError
@@ -60,6 +60,13 @@ async def _run_moves_into_station(o: _Org, task_id: uuid.UUID, assignee: uuid.UU
     with a_run_nothing_started():
         async with o.session(PERSON) as s:  # type: ignore[attr-defined]
             async with with_actor(s, actor_kind="agent_run", actor_subject_id=str(run_id)):
+                await handoff_if_owed(
+                    s,
+                    org_id=o.org,
+                    actor_id=o.user,
+                    task_id=task_id,
+                    into_state_id=o.states["checking"],
+                )
                 await tasks_svc.set_state(
                     s,
                     org_id=o.org,

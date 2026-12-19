@@ -23,7 +23,14 @@ import pytest
 from _fake_embedder import FakeEmbedder
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
-from tests_helpers import a_run_nothing_started, contract_passed, host_worker, hosted_kind
+from tests_helpers import (
+    a_run_nothing_started,
+    contract_passed,
+    handoff_if_owed,
+    host_worker,
+    hosted_kind,
+    leave_handoff,
+)
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.embedder import set_embedder_override
@@ -196,6 +203,14 @@ class _Org:
         version = await self.version(task_id)
         # A run or a turn moves a task as the worker its host minted.
         async with self.session(who, hosted=worker is None) as s:  # type: ignore[attr-defined]
+            await handoff_if_owed(
+                s,
+                org_id=self.org,
+                actor_id=self.user,
+                task_id=task_id,
+                into_state_id=self.states[state],
+                worker_id=worker,
+            )
             return await tasks_svc.set_state(
                 s,
                 org_id=self.org,
@@ -210,6 +225,9 @@ class _Org:
 
     async def release(self, who: dict[str, str], task_id: uuid.UUID, worker: uuid.UUID) -> None:
         async with self.session(who) as s:  # type: ignore[attr-defined]
+            await leave_handoff(
+                s, org_id=self.org, actor_id=self.user, task_id=task_id, worker_id=worker
+            )
             await leases_svc.release(
                 s,
                 org_id=self.org,
@@ -420,6 +438,9 @@ async def test_a_worker_named_only_by_the_call_hands_off_and_closes(_embedder: N
             await o.take(AGENT, task_id, checker)
         version = await o.version(task_id)
         async with o.session(AGENT, worker=worker) as s:  # type: ignore[attr-defined]
+            await handoff_if_owed(
+                s, org_id=o.org, actor_id=o.user, task_id=task_id, into_state_id=o.states[state]
+            )
             await tasks_svc.set_state(
                 s,
                 org_id=o.org,
@@ -541,6 +562,7 @@ async def test_a_worker_pulling_its_work_into_checking_is_its_own_handover(
     w = await o.worker("puller")
     await o.move(PERSON, task_id, "working")
     async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        await leave_handoff(s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=w)
         await leases_svc.pull(
             s,
             org_id=o.org,
@@ -1198,6 +1220,7 @@ async def test_a_pull_into_a_working_state_is_not_work_handed_over_for_a_check(
         )
     assert pulled.id == task_id
     async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        await leave_handoff(s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=w1)
         await leases_svc.release(
             s,
             org_id=o.org,
@@ -1363,6 +1386,7 @@ async def test_a_state_flagged_later_does_not_turn_an_old_pull_into_a_check(
             transition_to=o.states["working"],
         )
     async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        await leave_handoff(s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=w1)
         await leases_svc.release(
             s,
             org_id=o.org,
@@ -1952,6 +1976,9 @@ async def _run_moves(o: _Org, task_id: uuid.UUID, state: str, principal: uuid.UU
                 if principal is not None:
                     # What the run's host does at its start (docs/adr/0115).
                     await host_worker(s, o.org, o.user, "agent_run", str(run_id))
+                await handoff_if_owed(
+                    s, org_id=o.org, actor_id=o.user, task_id=task_id, into_state_id=o.states[state]
+                )
                 await tasks_svc.set_state(
                     s,
                     org_id=o.org,
@@ -2215,6 +2242,7 @@ async def test_a_lease_a_model_took_with_no_worker_is_given_back_by_its_principa
             )
     assert exc.value.code == MessageCode.LEASE_NOT_HELD
     async with o.session(REST_AGENT) as s:  # type: ignore[attr-defined]
+        await leave_handoff(s, org_id=o.org, actor_id=o.user, task_id=task_id)
         given = await leases_svc.release(
             s, org_id=o.org, actor_id=o.user, task_id=task_id, reason=LeaseRelease.explicit
         )

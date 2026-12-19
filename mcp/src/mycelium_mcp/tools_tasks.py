@@ -8,6 +8,8 @@ credential acts for; ``list_tasks(pinned=true)`` reads them back.
 (docs/adr/0103). ``task_contract_get``, ``task_contract_set`` and
 ``task_contract_history`` read and revise a task's contract, the numbered
 assertions a check reports on, and each attempt's commitment (docs/adr/0124).
+``task_handoff_write`` and ``task_handoff_get`` write and read what whoever
+leaves a task says to whoever takes it next (docs/adr/0125).
 ``task_escalations`` and ``escalate_task`` return a task to
 a person as a decision, and ``tasks_waiting_for_person`` lists every task
 waiting for one (docs/adr/0104). ``task_decisions`` reads back a person's
@@ -41,6 +43,8 @@ TOOLS: dict[str, Any] = {
     "task_contract_history": bind_tool(
         mcp, op_ctx, "tasks.contract_history", name="task_contract_history"
     ),
+    "task_handoff_get": bind_tool(mcp, op_ctx, "tasks.handoff_get", name="task_handoff_get"),
+    "task_handoff_write": bind_tool(mcp, op_ctx, "tasks.handoff_write", name="task_handoff_write"),
     "task_escalations": bind_tool(mcp, op_ctx, "tasks.escalations", name="task_escalations"),
     "tasks_waiting_for_person": bind_tool(
         mcp, op_ctx, "tasks.waiting_for_person", name="tasks_waiting_for_person"

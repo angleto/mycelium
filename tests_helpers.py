@@ -430,3 +430,97 @@ async def contract_passed(
             ]
         }
     )
+
+
+async def leave_handoff(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    task_id: uuid.UUID,
+    worker_id: uuid.UUID | None = None,
+    what: str = "what this test is not about",
+) -> None:
+    """Write the handoff a model owes before it leaves a task (docs/adr/0125),
+    in a test about something else. The session is the model's own, so the
+    handoff is attributed to it and to ``worker_id`` as any write of its is."""
+    from mycelium_core.services import agent_workers as workers_svc
+    from mycelium_core.services import work_handoff as handoff_svc
+
+    await workers_svc.call_worker(session, org_id=org_id, actor_id=actor_id, worker_id=worker_id)
+    await handoff_svc.write(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        task_id=task_id,
+        handoff=handoff_svc.HandoffIn.model_validate(handoff_body(what)),
+    )
+
+
+async def handoff_if_owed(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    task_id: uuid.UUID,
+    into_state_id: uuid.UUID,
+    worker_id: uuid.UUID | None = None,
+) -> None:
+    """:func:`leave_handoff` when the move about to be made owes one: a model
+    taking the task into a checking station. For the helpers of tests that
+    move tasks as anybody, into any state."""
+    from mycelium_core.models.task import Task
+    from mycelium_core.models.workflow import WorkflowState
+    from mycelium_core.services import caller as caller_svc
+
+    if not (await caller_svc.current(session)).is_model:
+        return
+    owed = (
+        await session.execute(
+            select(Task.id).where(
+                Task.id == task_id,
+                Task.state_id != into_state_id,
+                select(WorkflowState.checks_work)
+                .where(WorkflowState.id == into_state_id)
+                .scalar_subquery(),
+            )
+        )
+    ).first()
+    if owed is not None:
+        await leave_handoff(
+            session, org_id=org_id, actor_id=actor_id, task_id=task_id, worker_id=worker_id
+        )
+
+
+async def rest_handoff(
+    client: httpx.AsyncClient, headers: dict[str, str], task_id: str, worker_id: str
+) -> None:
+    """:func:`leave_handoff` over REST, as ``worker_id``."""
+    r = await client.post(
+        "/tasks/handoff",
+        headers={**headers, "X-Mycelium-Worker": worker_id},
+        json={**handoff_body(), "task_id": task_id},
+    )
+    if r.status_code != 200:
+        raise AssertionError(r.text)
+
+
+async def mcp_handoff(task_id: str, worker_id: str = "") -> None:
+    """:func:`leave_handoff` over MCP, as the agent the caller's context is."""
+    from mycelium_mcp.gateway import execute_tool
+
+    args = {"task_id": task_id, **handoff_body(), **({"worker_id": worker_id} if worker_id else {})}
+    out = await execute_tool("task_handoff_write", args)
+    if "error" in out:
+        raise AssertionError(out)
+
+
+def handoff_body(what: str = "what this test is not about") -> dict[str, Any]:
+    """A handoff that says one thing, as REST and MCP take it."""
+    return {
+        "done": [{"what": what}],
+        "remaining": "",
+        "decided": "",
+        "doubts": "",
+        "outside": [],
+    }
