@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { Outlet } from 'react-router-dom'
 import App from '../App'
 import { clearSession, getSession } from '../auth/session'
+import { deviceTokenFor } from '../auth/deviceTokens'
 import '../i18n'
 
 // The confirmation link, opened in the real App: its providers and its routes
@@ -98,6 +99,24 @@ describe('VerifyEmailRoute', () => {
     const el = await open(true)
     expect(calls('/api/auth/verify-email')).toBe(1)
     expect(el.querySelector('#home')).not.toBeNull()
+  })
+
+  // On 8fa24afb the answer carried no device token and nothing was kept.
+  it('keeps the device token under the address of the account', async () => {
+    fetchMock.mockImplementation(async (input) => {
+      switch (pathOf(input)) {
+        case '/api/auth/verify-email':
+          return json(200, { token: 'access', refresh_token: 'refresh', device_token: 'dt1.mine' })
+        case '/api/auth/me':
+          return json(200, { user_id: 'u', email: 'owner@example.test' })
+        case '/api/workspaces':
+          return json(200, [{ id: 'ws-1', name: 'Personal', status: 'active' }])
+        default:
+          return json(200, [])
+      }
+    })
+    await open()
+    expect(deviceTokenFor('Owner@example.test')).toBe('dt1.mine')
   })
 
   it('says a refused link is invalid', async () => {

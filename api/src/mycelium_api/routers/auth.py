@@ -37,13 +37,13 @@ from mycelium_core.oauth.origin import origin_bucket
 from mycelium_core.services.auth import (
     login,
     login_mfa,
+    open_signup,
     refresh_session,
     request_password_reset,
     resend_verification,
     reset_password,
     revoke_refresh_family,
     revoke_token,
-    signup,
     verify_email,
 )
 from mycelium_core.services.auth_throttle import AuthRouteClass, charge_origin
@@ -74,19 +74,14 @@ async def signup_endpoint(body: SignupIn) -> SignupOut:
     # Personal-first: never force "create an organization". A personal
     # workspace is auto-provisioned; naming it is optional.
     workspace_name = body.workspace_name or body.display_name or "Personal"
-    async with admin_session() as session:
-        result = await signup(
-            session,
-            email=body.email,
-            password=body.password,
-            org_name=workspace_name,
-        )
+    result = await open_signup(email=body.email, password=body.password, org_name=workspace_name)
     return SignupOut(
         user_id=result.user_id,
         workspace_id=result.org_id,
         token=result.token,
         refresh_token=result.refresh_token,
         email_verification_required=result.email_verification_required,
+        device_token=result.device_token,
     )
 
 
@@ -251,7 +246,12 @@ async def get_avatar_endpoint(
 async def verify_email_endpoint(body: VerifyEmailIn) -> TokenOut:
     async with admin_session() as session:
         pair = await verify_email(session, raw_token=body.token)
-    return TokenOut(token=pair.access_token, refresh_token=pair.refresh_token, ends_at=pair.ends_at)
+    return TokenOut(
+        token=pair.access_token,
+        refresh_token=pair.refresh_token,
+        ends_at=pair.ends_at,
+        device_token=pair.device_token,
+    )
 
 
 @router.post(

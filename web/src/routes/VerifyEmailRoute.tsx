@@ -2,6 +2,19 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { api, establishSession } from '../api/client'
+import { rememberDeviceToken } from '../auth/deviceTokens'
+
+// The device token is kept by address, and the link does not say which one:
+// the account does. Without an answer nothing is kept, and the next password
+// login on this browser is counted as an unrecognised one.
+async function rememberThisBrowser(token: string, deviceToken: string | null | undefined) {
+  try {
+    const { data } = await api.GET('/auth/me', { headers: { Authorization: `Bearer ${token}` } })
+    if (data) rememberDeviceToken(data.email, deviceToken)
+  } catch {
+    // Offline after the confirmation: nothing to keep.
+  }
+}
 
 type Outcome = 'in' | 'verified' | 'refused'
 
@@ -14,6 +27,7 @@ async function confirm(token: string): Promise<Outcome> {
     if (!response.ok || !data) return 'refused'
     try {
       await establishSession(data.token, data.refresh_token ?? undefined)
+      void rememberThisBrowser(data.token, data.device_token)
       return 'in'
     } catch {
       return 'verified'

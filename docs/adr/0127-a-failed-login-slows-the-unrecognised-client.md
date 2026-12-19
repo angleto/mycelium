@@ -47,21 +47,25 @@ ways to do it without letting the limit be turned against the subscriber.
    the unrecognised client is refused with 429 `auth.login_needs_known_device`
    until the address signs in from a trusted device or its password is reset.
    The count is forgotten 30 days after its last charge.
-3. **A trusted device is charged apart.** A password login hands the client a
+3. **A trusted device is charged apart.** Whatever opens a session on a client
+   (a password login, a signup, the link mailed to the address) hands it a
    device token (`device_trust`: the account, a nonce, an HMAC under a key
    derived from `jwt_secret`). A client that presents a token of the account
    the address belongs to is charged to its own bucket on the same schedule,
    so an attacker filling the address's count slows every unrecognised client
    and none of the owner's devices. The token grants nothing without the
    password; a token of another account, or one that does not verify, is no
-   token.
+   token. A device that reaches the limit on its own count is charged to the
+   address from then on, like a client without a token, until a session or a
+   new password gives it its own count back.
 4. **A wrong second factor is a failure.** The attempt is charged before the
    password, and only a session clears it, so `/auth/login` with the right
    password on an account with a second factor clears nothing either.
 5. **An open session is not touched.** Failures on the address are somebody
    else's attempts; refresh no longer looks at them.
-6. **A password reset clears the address**, which is the owner's way back on a
-   device the account has never seen once the limit is reached.
+6. **A password reset clears the address and the account's devices**, which is
+   the owner's way back once the limit is reached. A device's bucket is named
+   with the password in force, so the new password starts it afresh.
 
 The web form and the CLI keep the token they receive, one per address (per
 server and address for the CLI, in its state directory, readable by the user
@@ -69,9 +73,13 @@ alone), and send it with the next login to that address.
 
 ## Consequences
 
-- The owner is never refused on a device that signed in before. On a new
-  device during an attack they wait like the attacker, at most 15 minutes per
-  attempt, and past the limit reset the password.
+- Nobody else's failures slow a device that signed in before: there the owner
+  waits only for their own, at most 15 minutes. On a new device during an
+  attack they wait like the attacker, at most 15 minutes per attempt, and past
+  the limit reset the password.
+- The reset depends on a mail, and the mails to one address are bounded too
+  (task 00e6eb46): whoever names the address can spend that budget, and a
+  person past the limit on a new device then waits up to an hour for a link.
 - An attacker spread over many origins gets about a hundred guesses a day
   against one address (the schedule reaches 100 in about 23 hours), then none
   from an unrecognised client.
@@ -83,6 +91,15 @@ alone), and send it with the next login to that address.
   charge.
 - Rotating `jwt_secret` voids every device token at once; those clients fall
   back to the address's schedule until their next login.
+
+## Amended 2026-12-19
+
+Points 3 and 6 as first written could leave the owner out, as the verifier
+measured at 8fa24afb. The reset cleared the address and not the devices, and a
+device at its own limit was refused while the same login without its token was
+admitted. A session opened by signing up or by the mailed link gave no token,
+so that client's first password login was a stranger's. The text above is the
+corrected decision.
 
 ## Alternatives rejected
 

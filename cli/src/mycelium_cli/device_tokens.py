@@ -29,6 +29,8 @@ def _load() -> dict[str, str]:
         data = json.loads(_path().read_text())
     except (OSError, ValueError):
         return {}
+    if not isinstance(data, dict):
+        return {}
     return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, str)}
 
 

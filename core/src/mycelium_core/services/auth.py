@@ -22,7 +22,7 @@ import secrets
 import uuid
 from dataclasses import dataclass, replace
 
-from sqlalchemy import ColumnElement, select, text
+from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -66,8 +66,8 @@ class TokenPair:
     # When the session ends whatever is refreshed: a terminal's deadline
     # (docs/adr/0084). None for the web's sessions, which slide.
     ends_at: dt.datetime | None = None
-    # The client's device token for this account (docs/adr/0127), set by a
-    # password login only.
+    # The client's device token for this account (docs/adr/0127), set when a
+    # session begins on a client that did not present one.
     device_token: str | None = None
 
 
@@ -80,6 +80,7 @@ class SignupResult:
     token: str | None
     refresh_token: str | None
     email_verification_required: bool
+    device_token: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,6 +147,11 @@ async def _issue_login_pair(
     begins (NOT by /auth/refresh, which rotates inside an existing
     family).
 
+    Every such session hands the client a device token, not the password
+    login's alone: whoever signed up, or opened the link in the mail, is on a
+    device that signed in, and their first password login must not wait behind
+    an attacker's failures (docs/adr/0127).
+
     ``terminal``: the session a person unlocks a terminal with
     (docs/adr/0084). It ends ``terminal_session_max_seconds`` after now,
     however it is refreshed, instead of sliding like the web's."""
@@ -158,7 +164,12 @@ async def _issue_login_pair(
     refresh = await _mint_refresh_token(
         session, user_id=user.id, family_id=uuid.uuid4(), family_expires_at=deadline
     )
-    return TokenPair(access_token=access, refresh_token=refresh, ends_at=deadline)
+    return TokenPair(
+        access_token=access,
+        refresh_token=refresh,
+        ends_at=deadline,
+        device_token=device_trust.mint(user.id),
+    )
 
 
 async def _provision_org(session: AsyncSession, *, name: str, user_id: uuid.UUID) -> uuid.UUID:
@@ -187,6 +198,17 @@ async def _issue_verification(session: AsyncSession, *, user: User) -> None:
     )
 
 
+async def open_signup(*, email: str, password: str, org_name: str) -> SignupResult:
+    """:func:`signup` for a caller nobody vouches for: the verification mail it
+    sends is charged to its recipient first. Opens its own sessions, one after
+    the other: the charge must not wait for a connection while this request
+    holds one."""
+    if get_settings().require_email_verification:
+        await auth_throttle.charge_recipient(email)
+    async with admin_session() as session:
+        return await signup(session, email=email, password=password, org_name=org_name)
+
+
 async def signup(
     session: AsyncSession, *, email: str, password: str, org_name: str
 ) -> SignupResult:
@@ -205,18 +227,21 @@ async def signup(
     require_verify = get_settings().require_email_verification
     token: str | None = None
     refresh_token: str | None = None
+    device_token: str | None = None
     if require_verify:
         await _issue_verification(session, user=user)
     else:
         pair = await _issue_login_pair(session, user=user)
         token = pair.access_token
         refresh_token = pair.refresh_token
+        device_token = pair.device_token
     return SignupResult(
         user_id=user.id,
         org_id=org_id,
         token=token,
         refresh_token=refresh_token,
         email_verification_required=require_verify,
+        device_token=device_token,
     )
 
 
@@ -394,11 +419,11 @@ def _absent_account_hash() -> str:
 
 @dataclass(frozen=True, slots=True)
 class _Admission:
-    """An attempt already charged: the buckets a session will clear, and the
-    device token's device when the attempt was charged to it."""
+    """An attempt already charged: the buckets a session will clear, and
+    whether the client presented a device token of the account."""
 
     buckets: tuple[str, ...]
-    device: device_trust.Device | None
+    known_device: bool
 
 
 async def _admit(*, email: str, device_token: str | None) -> _Admission:
@@ -409,15 +434,18 @@ async def _admit(*, email: str, device_token: str | None) -> _Admission:
     would, with as many like it as the pool has connections, leave them all
     waiting."""
     async with admin_session() as session:
-        account_id = (
-            await session.execute(select(User.id).where(User.email == email.lower()))
-        ).scalar_one_or_none()
-    device = device_trust.read(device_token)
-    charged, identity = auth_throttle.login_buckets(
-        email=email, account_id=account_id, device=device
+        row = (
+            await session.execute(
+                select(User.id, User.password_hash).where(User.email == email.lower())
+            )
+        ).one_or_none()
+    buckets = auth_throttle.login_buckets(
+        email=email,
+        account=auth_throttle.LoginAccount(*row) if row else None,
+        device=device_trust.read(device_token),
     )
-    await auth_throttle.admit_login(charged)
-    return _Admission(buckets=(charged, identity), device=device if charged != identity else None)
+    await auth_throttle.admit_login(*buckets)
+    return _Admission(buckets=buckets, known_device=len(buckets) > 1)
 
 
 async def _authenticate(session: AsyncSession, *, email: str, password: str) -> User:
@@ -442,9 +470,7 @@ async def _issue_password_login(
     pair = await _issue_login_pair(session, user=user, terminal=terminal)
     await auth_throttle.clear_login(session, *admission.buckets)
     # A client that came in on its device token keeps it; any other gets one.
-    if admission.device is not None:
-        return pair
-    return replace(pair, device_token=device_trust.mint(user.id))
+    return replace(pair, device_token=None) if admission.known_device else pair
 
 
 async def login(
@@ -523,17 +549,18 @@ async def verify_email(session: AsyncSession, *, raw_token: str) -> TokenPair:
 
 
 async def resend_verification(*, email: str) -> None:
-    """Mint a fresh verification token. Always succeeds silently
-    (account-enumeration avoidance); the outcome is visible only via the
-    mailbox. Opens its own sessions, one after the other: see
-    :func:`_admitted_recipient`."""
-    unverified = User.email_verified_at.is_(None)
-    recipient = await _admitted_recipient(email, unverified)
-    if recipient is None:
-        return
+    """Mint a fresh verification token. Answers the same whether or not a
+    mail leaves (account-enumeration avoidance); the outcome is visible only
+    via the mailbox. The address is charged first, in a session that ends
+    before this one opens: a request that held one connection while its charge
+    waited for a second would, with as many like it as the pool has
+    connections, leave them all waiting."""
+    await auth_throttle.charge_recipient(email)
     async with admin_session() as session:
         user = (
-            await session.execute(select(User).where(User.email == recipient, unverified))
+            await session.execute(
+                select(User).where(User.email == email.lower(), User.email_verified_at.is_(None))
+            )
         ).scalar_one_or_none()
         if user is not None:
             await _issue_verification(session, user=user)
@@ -542,33 +569,14 @@ async def resend_verification(*, email: str) -> None:
 # ---- password reset -----------------------------------------------------
 
 
-async def _admitted_recipient(email: str, *conditions: ColumnElement[bool]) -> str | None:
-    """The account address an auth mail may go to now, its cap charged; None
-    when there is no such account or its cap is spent. The lookup and the
-    charge each end their session before the next one opens: a request that
-    held one connection while its charge waited for a second would, with as
-    many like it as the pool has connections, leave them all waiting."""
-    async with admin_session() as session:
-        recipient = (
-            await session.execute(
-                select(User.email).where(User.email == email.lower(), *conditions)
-            )
-        ).scalar_one_or_none()
-    if recipient is None or not await auth_throttle.admit_mail(recipient=recipient):
-        return None
-    return recipient
-
-
 async def request_password_reset(*, email: str, ip: str | None = None) -> None:
-    """Issue a reset token and email it. Always silent regardless of
-    whether the address exists (enumeration-safe). Opens its own sessions,
-    one after the other: see :func:`_admitted_recipient`."""
-    recipient = await _admitted_recipient(email)
-    if recipient is None:
-        return
+    """Issue a reset token and email it. Answers the same whether or not
+    the address exists (enumeration-safe). Charged first, in a session of its
+    own: see :func:`resend_verification`."""
+    await auth_throttle.charge_recipient(email)
     async with admin_session() as session:
         user = (
-            await session.execute(select(User).where(User.email == recipient))
+            await session.execute(select(User).where(User.email == email.lower()))
         ).scalar_one_or_none()
         if user is not None:
             await _issue_password_reset(session, user=user, ip=ip)
@@ -632,7 +640,8 @@ async def reset_password(session: AsyncSession, *, raw_token: str, new_password:
         sib.used_at = now
     await session.flush()
     # The owner proved the mailbox: the address's failures are forgotten, so a
-    # person past the limit gets back in from any device.
+    # person past the limit gets back in from any device. Their known devices
+    # start afresh with the new password (``auth_throttle.login_buckets``).
     await auth_throttle.clear_login(session, auth_throttle.identity_bucket(user.email))
 
 

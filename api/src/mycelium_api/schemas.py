@@ -93,6 +93,8 @@ class SignupOut(BaseModel):
     token: str | None = None
     refresh_token: str | None = None
     email_verification_required: bool = False
+    # With a session, the device token ``TokenOut`` describes.
+    device_token: str | None = None
 
 
 class LoginIn(BaseModel):
@@ -118,9 +120,10 @@ class TokenOut(BaseModel):
     # Set for a terminal's session (docs/adr/0084): it ends then, however it
     # is refreshed. Absent for the web's, which slide.
     ends_at: datetime.datetime | None = None
-    # Set by a password login that did not present a valid device token of
-    # this account (docs/adr/0127): the client keeps it and sends it with its
-    # next login to this address.
+    # Set when a session begins (a login, a confirmed address) on a client
+    # that did not present a valid device token of this account
+    # (docs/adr/0127): the client keeps it and sends it with its next login to
+    # this address.
     device_token: str | None = None
 
 

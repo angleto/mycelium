@@ -545,11 +545,9 @@ class Settings(BaseSettings):
     auth_throttle_mail_per_origin: int = Field(default=20, gt=0)
     auth_throttle_password_per_origin: int = Field(default=60, gt=0)
     auth_throttle_token_per_origin: int = Field(default=300, gt=0)
-    # Mails sent to one address per window (verification resend, password
-    # reset). Past it the request answers exactly as before and no mail
-    # leaves: the address already holds that many valid links, so the owner
-    # is not denied anything, and the answer does not tell whether the
-    # address exists.
+    # Auth mails one address may be asked for per window (a signup's
+    # verification and its resend, password reset), known or not. Past it the
+    # request is refused, which tells the owner that no mail is coming.
     auth_throttle_mail_per_recipient: int = Field(default=5, gt=0)
     # Base URL the verification/reset links point at (the SPA).
     frontend_base_url: str = "http://localhost:5173"
