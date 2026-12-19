@@ -207,7 +207,7 @@ async def recall(ctx: OpCtx, p: MemoryRecallIn) -> list[MemoryRecallEntryOut]:
     channel_key = p.channel_key
     if query_text is None:
         handle = await _caller_handle(ctx)
-        query_text = f"{handle or 'agent'} memory index protocol operational state"
+        query_text = memory_svc.agent_lane_query(handle)
         if channel_key is None and p.channel_tag_id is None:
             channel_key = memory_svc.AGENT_CHANNEL_KEY
 

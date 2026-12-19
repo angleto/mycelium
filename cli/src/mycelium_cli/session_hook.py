@@ -143,17 +143,18 @@ def turn_text(
 def context_for_agent(
     session: dict[str, Any],
     key: str,
-    resume: dict[str, Any] | None = None,
+    composed: str | None,
     *,
     host_display: str = "Claude Code",
 ) -> str:
-    """What the agent inside the session is told at its start. Short, and it
-    names the one action it asks for, because it is read by a model at the
-    top of every session. A session a reset started is also told what to
-    take back and where its handoff is (docs/adr/0119 section 6); the ids in
-    it are the server's, each checked to be a uuid."""
+    """What the agent inside the session is told at its start: the key its
+    worker joins the session with, which only this machine holds, and then
+    the server's composition as it came (docs/adr/0127). Nothing about the
+    work is written here, for the successor of a reset either: a second text
+    would be a second rule. ``composed`` None: the server did not answer it,
+    and the agent is told how to ask."""
     project = session.get("project") or "this project"
-    text = (
+    registered = (
         f"Mycelium has registered this {host_display} session ({project}) so the person can see "
         "from the Mycelium sessions page whether it is waiting for them and what it is "
         "working on. When you open your Mycelium worker, pass "
@@ -162,25 +163,26 @@ def context_for_agent(
         "own. If worker_open refuses the key as unknown, open the worker without it and tell "
         "the person the session is not joined."
     )
-    task_id = _as_uuid((resume or {}).get("task_id"))
-    if task_id is None:
-        return text
-    retake = (
-        f"Then take the task back: task_lease_acquire(task_id='{task_id}', worker_id=<yours>). "
-        "If it answers task.lease.held_by_other, someone took it in between: say so to the "
-        "person and do not work on it. "
-        if (resume or {}).get("retake")
-        else ""
-    )
-    return (
-        f"{text}\n\nThis conversation was started by Mycelium's restart experiment (mycelium "
-        "docs/adr/0119): it typed /clear after the previous conversation reached a successful "
-        f"boundary of task {task_id}. At your first turn, open your worker with the join key "
-        f"above. {retake}Read the handoff the previous conversation wrote: "
-        f"task_handoff_get(task_id='{task_id}'). What lives outside Mycelium may have changed "
-        "since: read its state again before acting. Ask the person the question it records, "
-        "if any, and go no further without their answer."
-    )
+    return f"{registered}\n\n{composed or _NOT_COMPOSED}"
+
+
+#: Said when the start context could not be read, so its absence is not taken
+#: for a project with nothing to do.
+_NOT_COMPOSED = (
+    "Mycelium's context for this start could not be read. When the person names a project, "
+    "pass it to whoami(project='<name>', role='implement' or 'verify')."
+)
+
+
+def _composed(session_id: str) -> str | None:
+    # Deferred import: keep the no-change tool-call fast path stdlib-only.
+    from mycelium_cli import session_sync as sync
+
+    try:
+        return sync.start_context(session_id)
+    except Exception as exc:  # the session is open and its key must reach the agent regardless
+        log(f"SessionStart: no start context: {type(exc).__name__}: {exc}")
+        return None
 
 
 def _as_uuid(value: Any) -> str | None:
@@ -238,7 +240,9 @@ def _start(
         reset_shadow.note_successor(payload, succeeds, opened=resume is not None)
         _tell_launcher(succeeds, session["id"] if resume is not None else None, ref)
 
-    ctx = context_for_agent(session, key, resume, host_display=adapter.display_name)
+    ctx = context_for_agent(
+        session, key, _composed(str(session["id"])), host_display=adapter.display_name
+    )
     start_out = adapter.format_start_output(ctx)
     if start_out.env_file_var:
         env_file = os.environ.get(start_out.env_file_var)

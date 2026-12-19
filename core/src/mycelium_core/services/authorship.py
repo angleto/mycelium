@@ -11,6 +11,7 @@ importing the others: it depends on the models alone.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 
 from sqlalchemy import (
     ColumnElement,
@@ -23,6 +24,7 @@ from sqlalchemy import (
     select,
     table,
 )
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from mycelium_core.models.agent_worker import AgentWorker
@@ -159,6 +161,60 @@ def round_author(worker_id: uuid.UUID | SQLColumnExpression[uuid.UUID]) -> Colum
         handed_over_in_this_round.exists(),
         held_in_this_round,
         moved_in_this_round,
+    )
+
+
+async def rounds_authored_by(
+    session: AsyncSession, *, identity_id: uuid.UUID, task_ids: Sequence[uuid.UUID]
+) -> set[uuid.UUID]:
+    """Those of ``task_ids`` whose current round a worker of ``identity_id``
+    authored, by :func:`round_author`.
+
+    Coarser than the queue, which excludes the asking worker alone: for a
+    reader that has no worker yet. Asked of the workers that moved or held
+    one of the tasks, and of one worker of the identity besides, which
+    stands for what was done with no worker and is its principal's; asking
+    it of every worker the identity ever opened would give the same answer
+    at a cost that grows with its history. What it does not see: such work
+    of an identity that never opened a worker."""
+    if not task_ids:
+        return set()
+    movers = select(TaskMove.worker_id).where(
+        TaskMove.task_id.in_(task_ids), TaskMove.worker_id.is_not(None)
+    )
+    workers = (
+        (
+            await session.execute(
+                select(AgentWorker.id).where(
+                    AgentWorker.opened_by_identity_id == identity_id, AgentWorker.id.in_(movers)
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    anyone = (
+        await session.execute(
+            select(AgentWorker.id).where(AgentWorker.opened_by_identity_id == identity_id).limit(1)
+        )
+    ).scalar_one_or_none()
+    if anyone is None:
+        return set()
+    return set(
+        (
+            await session.execute(
+                select(Task.id)
+                .select_from(Task)
+                .join(AgentWorker, AgentWorker.org_id == Task.org_id)
+                .where(
+                    Task.id.in_(task_ids),
+                    AgentWorker.id.in_({*workers, anyone}),
+                    round_author(AgentWorker.id),
+                )
+            )
+        )
+        .scalars()
+        .all()
     )
 
 

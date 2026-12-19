@@ -16,6 +16,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from mycelium_core.errors import UnprocessableError
+from mycelium_core.i18n import MessageCode
 from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_core.models.agent_session import (
     AgentSession,
@@ -38,6 +40,7 @@ from mycelium_core.services import agent_sessions as svc
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import session_messages as messages_svc
 from mycelium_core.services import session_resets as resets_svc
+from mycelium_core.services import startup_context as startup_svc
 from mycelium_core.services.agent_sessions import Group
 from mycelium_core.services.session_messages import Status
 
@@ -205,6 +208,60 @@ async def open_(ctx: OpCtx, p: SessionOpenIn) -> SessionOpenedOut:
             note_id=resume.note_id,
         ),
     )
+
+
+class SessionStartContextIn(BaseModel):
+    session_id: uuid.UUID | None = Field(
+        default=None,
+        description="A registered session, by the credential that opened it: the project is the "
+        "one the session names, and a session that holds tasks is told about those.",
+    )
+    project: str | None = Field(
+        default=None,
+        max_length=128,
+        description="Or a project, by id or name, for a client with no registered session.",
+    )
+    role: startup_svc.StartRole = Field(
+        default=startup_svc.StartRole.implement,
+        description="implement: the tasks to take, in the queue's order; verify: the tasks to "
+        "check that the calling identity did not write.",
+    )
+
+
+@operation(
+    "sessions.start_context",
+    domain=SESSIONS,
+    kind=Kind.READ,
+    access="tasks:read",
+    params=SessionStartContextIn,
+    result=startup_svc.StartContext,
+    only="rest",
+    why="over MCP the same composition is whoami's, given a project and a role: a second tool "
+    "for it would be one more thing to choose at the start",
+)
+async def start_context(ctx: OpCtx, p: SessionStartContextIn) -> startup_svc.StartContext:
+    """What a session is told at its start: its tasks with their context,
+    what waits for a person and who holds what, within a budget, naming what
+    was left out. Takes nothing and consumes nothing."""
+    if p.session_id is not None and p.project is None:
+        return await startup_svc.for_session(
+            ctx.session,
+            org_id=ctx.org_id,
+            actor_id=ctx.actor_id,
+            session_id=p.session_id,
+            role=p.role,
+            scopes=ctx.scope,
+        )
+    if p.project is not None and p.session_id is None:
+        return await startup_svc.for_project(
+            ctx.session,
+            org_id=ctx.org_id,
+            actor_id=ctx.actor_id,
+            project=p.project,
+            role=p.role,
+            scopes=ctx.scope,
+        )
+    raise UnprocessableError(MessageCode.STARTUP_SUBJECT_REQUIRED)
 
 
 class SessionReportIn(BaseModel):

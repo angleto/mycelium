@@ -848,6 +848,29 @@ def _not_my_round(holder: Holder) -> Any:
     return and_(~authorship.round_author(holder.worker_id), ~authorship.round_needs_person())
 
 
+#: The order the queue hands tasks out in, which is ``list_tasks``'s default.
+QUEUE_ORDER = (Task.priority.asc(), Task.created_at.desc(), Task.id.asc())
+
+
+def takeable(now: dt.datetime, *, starting: bool, needs_ready: bool) -> ColumnElement[bool]:
+    """Whether the queue would hand this task out now, as a clause on
+    ``Task``: live, held by nobody, waiting for no person's decision and,
+    when taking it ``starting`` the work, held back by no dependency.
+    ``needs_ready``: a model starts only a task that says what done means
+    (``contracts.ready``, theory/Pull.sym). Read by :func:`pull` and by what
+    a session is told at its start (``startup_context``), so the two cannot
+    disagree about what is next."""
+    return and_(
+        Task.deleted_at.is_(None),
+        Task.is_archived.is_(False),
+        _unheld(now),
+        # Nobody is handed a task waiting for a person's decision.
+        ~escalations_svc.waiting(),
+        ~readiness.held_back(Task.id) if starting else true(),
+        contracts_svc.ready() if needs_ready else true(),
+    )
+
+
 async def pull(
     session: AsyncSession,
     *,
@@ -927,13 +950,13 @@ async def pull(
             .where(
                 Task.id.not_in(refused) if refused else true(),
                 Task.state_id == state_id,
-                Task.deleted_at.is_(None),
-                Task.is_archived.is_(False),
-                _unheld(now),
-                # Nobody is handed a task waiting for a person's decision.
-                ~escalations_svc.waiting(),
+                takeable(
+                    now,
+                    starting=starting,
+                    needs_ready=not at_station and holder.caller.is_model,
+                ),
             )
-            .order_by(Task.priority.asc(), Task.created_at.desc(), Task.id.asc())
+            .order_by(*QUEUE_ORDER)
             .limit(1)
             .with_for_update(of=Task, skip_locked=True)
         )
@@ -947,12 +970,6 @@ async def pull(
             stmt = stmt.where(Task.assignee_id == assignee_id)
         if exclude_own_handoffs and at_station:
             stmt = stmt.where(_not_my_round(holder))
-        if starting:
-            stmt = stmt.where(~readiness.held_back(Task.id))
-        if not at_station and holder.caller.is_model:
-            # A model takes only a task that says what done means
-            # (``contracts.ready``, theory/Pull.sym).
-            stmt = stmt.where(contracts_svc.ready())
 
         candidate_id = (await session.execute(stmt)).scalar_one_or_none()
         if candidate_id is None:

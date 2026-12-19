@@ -39,6 +39,7 @@ PINNED: dict[str, str] = {
     "/projects": "array",
     "/schedule": "array",
     "/sessions": "object",
+    "/sessions/start-context": "object",
     "/tags": "array",
     "/tasks": "array",
     "/tasks/checks": "array",

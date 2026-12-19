@@ -214,6 +214,14 @@ class Settings(BaseSettings):
     # cap a tool's answer do it well above. The monthly measurement named in
     # docs/adr/0126 is what should move it.
     task_context_budget_tokens: int = Field(default=8000, ge=500)
+    # What the context a session starts with may cost, in the same tokens
+    # (``services.startup_context``). Set by the narrowest reader: Claude Code
+    # keeps the first 10,000 characters of what a SessionStart hook injects.
+    # An estimated token is 2.87 bytes of JSON, and a character is at least
+    # one byte, so 3000 tokens are at most 8,610 characters, which leaves room
+    # for the text that carries the session's join key (about 700). A test
+    # holds the two together. The other hosts' limits are not measured.
+    startup_context_budget_tokens: int = Field(default=3000, ge=1500)
     # How long a live holder may go without writing on its task before the
     # lease is shown as idle (``TaskLease.idle_since``). Since migration 0098
     # a lease lives as long as its worker, so this replaces what the deadline

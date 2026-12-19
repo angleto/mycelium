@@ -73,6 +73,7 @@ from mycelium_core.models.membership import Role
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_lease import TaskLease
 from mycelium_core.models.task_move import TaskMove
+from mycelium_core.models.task_tag import TaskTag
 from mycelium_core.models.verification import Verification
 from mycelium_core.models.workflow import WorkflowState
 from mycelium_core.redact import redact
@@ -144,25 +145,28 @@ async def _caller_binding(
 
 
 async def own_open(
-    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, session_id: uuid.UUID
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    session_id: uuid.UUID,
+    lock: bool = True,
 ) -> AgentSession:
-    """An open session this credential opened, locked for the write, or not
+    """An open session this credential opened, locked for the write unless
+    ``lock`` is off, or not
     found. Another credential's session is answered as absent: reporting on
     it would put words in a session that did not say them."""
     token_id, _ = await _caller_binding(session, org_id=org_id, actor_id=actor_id)
-    row = (
-        await session.execute(
-            select(AgentSession)
-            .where(
-                AgentSession.id == session_id,
-                AgentSession.org_id == org_id,
-                AgentSession.opened_by_user_id == actor_id,
-                AgentSession.opened_by_token_id == token_id,
-                AgentSession.closed_at.is_(None),
-            )
-            .with_for_update()
-        )
-    ).scalar_one_or_none()
+    stmt = select(AgentSession).where(
+        AgentSession.id == session_id,
+        AgentSession.org_id == org_id,
+        AgentSession.opened_by_user_id == actor_id,
+        AgentSession.opened_by_token_id == token_id,
+        AgentSession.closed_at.is_(None),
+    )
+    if lock:
+        stmt = stmt.with_for_update()
+    row = (await session.execute(stmt)).scalar_one_or_none()
     if row is None:
         raise NotFoundError(MessageCode.SESSION_NOT_FOUND)
     return row
@@ -1285,6 +1289,45 @@ async def held_tasks(
             )
         )
     return held
+
+
+@dataclass(frozen=True, slots=True)
+class Holder:
+    """Who holds a task of a project: the worker, the session it joined when
+    it joined one, and the hold."""
+
+    worker: AgentWorker
+    session: AgentSession | None
+    task: HeldTask
+
+
+async def holders_in_project(
+    session: AsyncSession,
+    *,
+    project_id: uuid.UUID,
+    at: dt.datetime,
+    except_workers: Sequence[uuid.UUID] = (),
+) -> list[Holder]:
+    """The live possessions of a project's tasks by the workers of other
+    sessions, oldest first. A person's own possession has no worker and is
+    not one."""
+    rows = (
+        await session.execute(
+            select(TaskLease.task_id, AgentWorker, AgentSession)
+            .join(AgentWorker, AgentWorker.id == TaskLease.holder_worker_id)
+            .outerjoin(AgentSession, AgentSession.id == AgentWorker.session_id)
+            .join(TaskTag, and_(TaskTag.task_id == TaskLease.task_id, TaskTag.tag_id == project_id))
+            .where(
+                TaskLease.released_at.is_(None),
+                TaskLease.expires_at > at,
+                AgentWorker.id.not_in(except_workers) if except_workers else true(),
+            )
+            .order_by(TaskLease.acquired_at, TaskLease.id)
+        )
+    ).all()
+    held = await held_tasks(session, list({w.id for _, w, _ in rows}), at)
+    of = {(w, t.task_id): t for w, tasks in held.items() for t in tasks}
+    return [Holder(w, s, of[w.id, task_id]) for task_id, w, s in rows if (w.id, task_id) in of]
 
 
 def _sort_key(v: SessionView) -> tuple[int, int, float]:

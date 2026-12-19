@@ -342,6 +342,7 @@ def _start(
 
     monkeypatch.setattr(sync, "logged_in", lambda: True)
     monkeypatch.setattr(sync, "open_session", fake_open)
+    monkeypatch.setattr(sync, "start_context", lambda sid: f"composed for {sid}")
     monkeypatch.setattr(session_hook, "_detached", lambda _mode: None)
     out = io.StringIO()
     payload = {"hook_event_name": "SessionStart", "session_id": "h2", "cwd": "/w", "source": source}
@@ -355,16 +356,22 @@ def _start(
 RESUME = {"previous_session_id": SID, "task_id": TASK, "retake": True, "note_id": NOTE}
 
 
-def test_the_cleared_conversation_is_told_to_take_the_task_back_and_read_the_handoff(
+def test_the_cleared_conversation_gets_the_servers_composition_and_no_text_of_the_hooks(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Mutation: ``_cleared_for_reset`` answers None; succeeds was not sent."""
+    """What the successor is told about its task is the server's composition
+    (docs/adr/0127), where taking it back and its handoff are said
+    (core/tests/test_startup_context.py); the hook adds the join key only.
+
+    Mutations: ``_cleared_for_reset`` answers None, succeeds was not sent;
+    and, on 2026-12-19, a sentence about the task added to
+    ``context_for_agent``."""
     opened, context = _start(monkeypatch, "clear", RESUME, tmp_path)
     assert (opened[0]["succeeds"], opened[0]["succeeds_prompt"]) == (SID, PROMPT_ID)
-    assert "join_key='k3y'" in context
-    assert f"task_lease_acquire(task_id='{TASK}'" in context
-    assert f"task_handoff_get(task_id='{TASK}')" in context
-    assert "held_by_other" in context
+    registered, _, rest = context.partition("\n\n")
+    assert "join_key='k3y'" in registered
+    assert TASK not in registered
+    assert rest == "composed for new"
     # Taken: a later /clear in the same process succeeds nothing.
     assert not (tmp_path / launcher.CLEARED).exists()
 
@@ -387,6 +394,7 @@ def test_the_shadow_session_start_record_carries_the_arm(
 
     monkeypatch.setattr(sync, "logged_in", lambda: True)
     monkeypatch.setattr(sync, "open_session", fake_open)
+    monkeypatch.setattr(sync, "start_context", lambda _sid: "composed")
     monkeypatch.setattr(session_hook, "_detached", lambda _mode: None)
     payload = {
         "hook_event_name": "SessionStart",
@@ -420,7 +428,7 @@ def test_only_a_clear_the_launcher_typed_succeeds(
     ``_cleared_for_reset``; the startup and resume cases failed."""
     opened, context = _start(monkeypatch, source, RESUME, tmp_path, cleared=cleared)
     assert opened[0].get("succeeds") is None
-    assert "task_lease_acquire" not in context
+    assert context.endswith("\n\ncomposed for new")
 
 
 # ---------------------------------------------------------------------------

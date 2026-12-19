@@ -115,6 +115,14 @@ def open_session(
     return session, key, out.get("resume")
 
 
+def start_context(session_id: str) -> str:
+    """What the server composes for the start of a registered session
+    (docs/adr/0127). The server resolves the project from the session."""
+    with client(timeout=HOOK_TIMEOUT_S) as c:
+        out = get_json(c.get("/sessions/start-context", params={"session_id": session_id}))
+    return str(out["text"])
+
+
 def _encode(attention: str, blocked_on: str | None) -> str:
     return f"{attention}:{blocked_on or ''}"
 

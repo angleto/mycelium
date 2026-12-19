@@ -15,6 +15,7 @@ router = APIRouter(route_class=StepKeyRoute, prefix="/sessions", tags=["sessions
 _ROUTES: tuple[tuple[str, str, str, str], ...] = (
     ("GET", "", "sessions.list", "list_sessions"),
     ("POST", "/open", "sessions.open", "open_session"),
+    ("GET", "/start-context", "sessions.start_context", "session_start_context"),
     ("POST", "/report", "sessions.report", "report_session"),
     ("POST", "/reconcile", "sessions.reconcile", "reconcile_sessions"),
     ("POST", "/close", "sessions.close", "close_session"),

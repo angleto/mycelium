@@ -352,12 +352,14 @@ logs why. The new session inherits arm `B`, and accepting it closes the old
 one (§5). The answer names the task and its work note.
 
 The handoff reaches the new conversation through the `SessionStart` hook's
-`additionalContext`: the agent is told to open its worker with this
-session's join key, take the task back with `task_lease_acquire` when the old
-session held it, read the handoff in the work note, ask the person the
-question it records, if any, and go no further without their answer. A
-`task.lease.held_by_other` means someone took it in between: the agent says
-so and does not work on it.
+`additionalContext`. Since 2026-12-19 its text is the one every session's
+start gets, composed by the server
+([ADR-0127](0127-a-session-is-told-at-its-start-what-there-is-to-do.md)): the
+context of the task the successor takes back, handoff included, with the call
+that takes it, `task_lease_acquire`, when the old session held it, or the one
+that reads the handoff, `task_handoff_get`, when it had delivered it. The hook
+adds only the join key. A `task.lease.held_by_other` means someone took it in
+between: the agent says so and does not work on it.
 
 A cleared conversation does nothing until a prompt reaches it, so the
 launcher types one. The `SessionStart` hook tells the launcher, over the
