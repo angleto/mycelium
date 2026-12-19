@@ -1,10 +1,11 @@
-"""The token a client receives when it signs in to an account, and presents at
-its next login to that account (task 199d282a, docs/adr/0127).
+"""The token a client receives when a session of an account opens on it, and
+presents at its next login to that account (task 199d282a, docs/adr/0127).
 
-It says one thing: this client has given the right password for this account
-before. A login that presents it is counted against the device rather than
-against the address typed, so an attacker who fills the address's failures
-slows down every unrecognised client and leaves the owner's devices alone.
+It says one thing: this client has been let into this account before, by the
+password or by the link mailed to its address. A login that presents it is
+counted against the device rather than against the address typed, so an
+attacker who fills the address's failures slows down every unrecognised client
+and leaves the owner's devices alone.
 
 Format: ``dt1.<user id hex>.<nonce hex>.<mac hex>``, the MAC an HMAC-SHA256 over
 the first three fields under a key derived from ``jwt_secret``. Nothing is
@@ -13,10 +14,10 @@ stored on the server: the nonce names the device's own failure bucket.
 What it does not protect against. It grants nothing by itself: the password
 (and the second factor, when the account has one) is checked as on any other
 login, so a stolen token buys only the device's own failure budget, which runs
-on the same schedule as the address's. It is not revocable one by one: rotating
-``jwt_secret`` voids every token at once, and those clients fall back to the
-address's schedule. It does not bind to the client's hardware: whoever holds
-the string is the device.
+on the same schedule as the address's and starts again with a new password. It
+is not revocable one by one: rotating ``jwt_secret`` voids every token at once,
+and those clients fall back to the address's schedule. It does not bind to the
+client's hardware: whoever holds the string is the device.
 """
 
 from __future__ import annotations
@@ -55,8 +56,9 @@ def mint(user_id: uuid.UUID) -> str:
 def read(token: str | None) -> Device | None:
     """The device a token names, or None for anything that is not a token
     this server minted: a client presenting garbage is an unrecognised
-    client, not an error."""
-    if not token:
+    client, not an error. A minted token is ASCII, and ``compare_digest``
+    raises on text that is not."""
+    if not token or not token.isascii():
         return None
     parts = token.split(".")
     if len(parts) != 4 or parts[0] != _PREFIX:

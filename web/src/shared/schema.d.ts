@@ -21203,6 +21203,8 @@ export interface components {
              * @default false
              */
             email_verification_required?: boolean;
+            /** Device Token */
+            device_token?: string | null;
         };
         /** SourceAdapterOut */
         SourceAdapterOut: {

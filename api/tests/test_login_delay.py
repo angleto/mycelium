@@ -31,12 +31,16 @@ import asyncio
 import uuid
 from typing import Any
 
+import psycopg
 import pyotp
+import pytest
 from httpx import ASGITransport, AsyncClient, Response
-from sqlalchemy import text
+from sqlalchemy import event, text
+from sqlalchemy.engine import Engine
 from tests_helpers import peak_connections
 
 from mycelium_api.main import app
+from mycelium_core import device_trust
 from mycelium_core.config import get_settings
 from mycelium_core.db import admin_session
 from mycelium_core.services import auth as A
@@ -182,6 +186,20 @@ async def test_the_limit_sends_strangers_to_a_known_device_or_a_reset() -> None:
     assert after_known.status_code == 200, after_known.text
 
 
+async def _reset(c: AsyncClient, uid: uuid.UUID, new_password: str) -> None:
+    raw = "reset-" + uuid.uuid4().hex
+    async with admin_session() as s:
+        await s.execute(
+            text(
+                "INSERT INTO password_reset_tokens (id, user_id, token_hash, expires_at)"
+                " VALUES (gen_random_uuid(), :u, :h, now() + interval '10 minutes')"
+            ),
+            {"u": uid, "h": A._hash_token(raw)},
+        )
+    r = await c.post("/auth/reset-password", json={"token": raw, "new_password": new_password})
+    assert r.status_code == 204, r.text
+
+
 async def test_a_password_reset_clears_the_address() -> None:
     email = _email()
     uid = await _account(email)
@@ -196,19 +214,7 @@ async def test_a_password_reset_clears_the_address() -> None:
             )
         refused = await c.post("/auth/login", json={"email": email, "password": _PW})
         assert _shape(refused) == (429, "auth.login_needs_known_device")
-        raw = "reset-" + uuid.uuid4().hex
-        async with admin_session() as s:
-            await s.execute(
-                text(
-                    "INSERT INTO password_reset_tokens (id, user_id, token_hash, expires_at)"
-                    " VALUES (gen_random_uuid(), :u, :h, now() + interval '10 minutes')"
-                ),
-                {"u": uid, "h": A._hash_token(raw)},
-            )
-        reset = await c.post(
-            "/auth/reset-password", json={"token": raw, "new_password": "pw-new-strong-456"}
-        )
-        assert reset.status_code == 204, reset.text
+        await _reset(c, uid, "pw-new-strong-456")
         after = await c.post("/auth/login", json={"email": email, "password": "pw-new-strong-456"})
     assert after.status_code == 200, after.text
 
@@ -300,3 +306,230 @@ async def test_a_login_holds_one_connection_at_a_time() -> None:
                 r = await c.post("/auth/login", json={"email": who, "password": password})
         assert r.status_code == expected, r.text
         assert peak() == 1
+
+
+async def test_a_password_reset_frees_the_owners_devices_too() -> None:
+    """Observed on 8fa24afb: the reset cleared the address alone, so the new
+    password on the device that had failed answered 429 auth.login_delayed."""
+    email = _email()
+    uid = await _account(email)
+    free = get_settings().auth_login_free_failures
+    async with _client() as c:
+        token = (await c.post("/auth/login", json={"email": email, "password": _PW})).json()[
+            "device_token"
+        ]
+        slowed = await _fail(c, email, free + 1, device_token=token)
+        assert slowed[-1] == (429, "auth.login_delayed")
+        await _reset(c, uid, "pw-new-strong-456")
+        after = await c.post(
+            "/auth/login",
+            json={"email": email, "password": "pw-new-strong-456", "device_token": token},
+        )
+    assert after.status_code == 200, after.text
+
+
+async def test_a_device_at_its_limit_is_counted_as_unrecognised_not_shut_out() -> None:
+    """Observed on 8fa24afb: the right password answered 429
+    auth.login_needs_known_device with the token and 200 without it."""
+    email = _email()
+    await _account(email)
+    identity = auth_throttle.identity_bucket(email)
+    async with _client() as c:
+        token = (await c.post("/auth/login", json={"email": email, "password": _PW})).json()[
+            "device_token"
+        ]
+        await _fail(c, email, 1, device_token=token)
+        async with admin_session() as s:
+            device = (
+                await s.execute(
+                    text(
+                        "SELECT bucket FROM auth_login_failures"
+                        " ORDER BY last_failure_at DESC LIMIT 1"
+                    )
+                )
+            ).scalar_one()
+            assert device != identity
+            await s.execute(
+                text("UPDATE auth_login_failures SET failures = :n WHERE bucket = :b"),
+                {"n": get_settings().auth_login_failure_limit, "b": device},
+            )
+        # Past its own limit the device spends the address's schedule, which
+        # still bounds it...
+        free = get_settings().auth_login_free_failures
+        assert await _fail(c, email, free + 1, device_token=token) == [
+            (401, "auth.invalid_credentials")
+        ] * free + [(429, "auth.login_delayed")]
+        await _pass_the_wait(identity)
+        # ...and admits the right password, which gives the device its own
+        # schedule back.
+        owner = await c.post(
+            "/auth/login", json={"email": email, "password": _PW, "device_token": token}
+        )
+        assert owner.status_code == 200, owner.text
+        async with admin_session() as s:
+            left = await s.execute(
+                text("SELECT count(*) FROM auth_login_failures WHERE bucket = ANY(:bs)"),
+                {"bs": [device, identity]},
+            )
+    assert left.scalar_one() == 0
+
+
+@pytest.mark.parametrize(
+    "token",
+    ["dt1.a.b.\u00e9", "dt1.\u00e9.b.c", "dt1...", "dt1.a.b.c", "\u00e9", ""],
+)
+async def test_a_malformed_device_token_is_no_token(token: str) -> None:
+    """Observed on 8fa24afb: the first answered 500, the MAC comparison
+    raising on text outside ASCII. A lone surrogate never reaches the login
+    over HTTP, the request's own validation refuses it, so it is asserted on
+    the reader, which raised on it too."""
+    assert device_trust.read("dt1.a.b.\ud800") is None
+    email = _email()
+    await _account(email)
+    async with _client() as c:
+        r = await c.post(
+            "/auth/login", json={"email": email, "password": _PW, "device_token": token}
+        )
+    assert r.status_code == 200, r.text
+    assert r.json()["device_token"]
+
+
+async def test_a_session_issued_meanwhile_does_not_take_the_row_from_an_admission() -> None:
+    """Another login's ``clear_login`` deletes the row right after the
+    admission first wrote to it. Observed on 8fa24afb: the delete went
+    through between the insert and the select, and the admission raised
+    NoResultFound, a 500 in 9 of 300 parallel right logins. Now the first
+    statement holds the row, so the delete waits."""
+    bucket = auth_throttle.identity_bucket(_email())
+    await auth_throttle.admit_login(bucket)
+    tried: list[str] = []
+
+    def clear_meanwhile(_conn: Any, _cur: Any, statement: str, *_: Any) -> None:
+        if tried or not statement.lstrip().startswith("INSERT INTO auth_login_failures"):
+            return
+        url = get_settings().database_url_sync.replace("+psycopg", "")
+        with psycopg.connect(url) as other:
+            other.execute("SET lock_timeout = '300ms'")
+            try:
+                other.execute("DELETE FROM auth_login_failures WHERE bucket = %s", (bucket,))
+                tried.append("deleted")
+            except psycopg.errors.LockNotAvailable:
+                tried.append("waits")
+                other.rollback()
+
+    event.listen(Engine, "after_cursor_execute", clear_meanwhile)
+    try:
+        await auth_throttle.admit_login(bucket)
+    finally:
+        event.remove(Engine, "after_cursor_execute", clear_meanwhile)
+    assert tried == ["waits"]
+    async with admin_session() as s:
+        failures = (
+            await s.execute(
+                text("SELECT failures FROM auth_login_failures WHERE bucket = :b"), {"b": bucket}
+            )
+        ).scalar_one()
+    assert failures == 2
+
+
+async def test_the_wait_doubles_with_each_failure_up_to_its_ceiling() -> None:
+    email = _email()
+    await _account(email)
+    cfg = get_settings()
+    bucket = auth_throttle.identity_bucket(email)
+    waits: list[int] = []
+    async with _client() as c:
+        await _fail(c, email, cfg.auth_login_free_failures - 1)
+        for _ in range(7):
+            assert await _fail(c, email, 1) == [(401, "auth.invalid_credentials")]
+            refused = await c.post("/auth/login", json={"email": email, "password": _PW})
+            assert _shape(refused) == (429, "auth.login_delayed")
+            waits.append(refused.json()["params"]["retry_after"])
+            await _pass_the_wait(bucket)
+    expected = [
+        min(cfg.auth_login_delay_base_seconds * 2**n, cfg.auth_login_delay_max_seconds)
+        for n in range(7)
+    ]
+    assert expected[0] < expected[-2] == expected[-1]  # it grows, and stops
+    assert all(want - 5 <= got <= want for got, want in zip(waits, expected, strict=True)), waits
+
+
+async def test_a_count_is_forgotten_after_its_memory() -> None:
+    email = _email()
+    await _account(email)
+    cfg = get_settings()
+    async with _client() as c:
+        await _fail(c, email, 1)
+        async with admin_session() as s:
+            await s.execute(
+                text(
+                    "UPDATE auth_login_failures SET failures = :n,"
+                    " last_failure_at = now() - make_interval(secs => :m) - interval '1 second'"
+                    " WHERE bucket = :b"
+                ),
+                {
+                    "n": cfg.auth_login_failure_limit,
+                    "m": cfg.auth_login_failure_memory_seconds,
+                    "b": auth_throttle.identity_bucket(email),
+                },
+            )
+        again = await _fail(c, email, cfg.auth_login_free_failures)
+    assert again == [(401, "auth.invalid_credentials")] * cfg.auth_login_free_failures
+
+
+async def test_an_unknown_address_costs_the_same_hash_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    known = _email()
+    await _account(known)
+    checks: list[str] = []
+    real = A.verify_password
+
+    def counted(password: str, hashed: str) -> bool:
+        checks.append(password)
+        return real(password, hashed)
+
+    monkeypatch.setattr(A, "verify_password", counted)
+    async with _client() as c:
+        await _fail(c, known, 1)
+        assert len(checks) == 1
+        await _fail(c, _email(), 1)
+    assert len(checks) == 2
+
+
+async def test_every_way_into_an_account_recognises_the_device() -> None:
+    """A person who entered by signing up, or by the link in the mail, signed
+    in on that device too. Observed on 8fa24afb: neither answer carried a
+    device token, so their first password login was a stranger's."""
+    email = _email()
+    free = get_settings().auth_login_free_failures
+    async with _client() as c:
+        signed_up = await c.post("/auth/signup", json={"email": email, "password": _PW})
+        await _fail(c, email, free + 1)
+        back = await c.post(
+            "/auth/login",
+            json={
+                "email": email,
+                "password": _PW,
+                "device_token": signed_up.json()["device_token"],
+            },
+        )
+        assert back.status_code == 200, back.text
+
+        uid = uuid.UUID(signed_up.json()["user_id"])
+        raw = "verify-" + uuid.uuid4().hex
+        async with admin_session() as s:
+            await s.execute(
+                text(
+                    "INSERT INTO email_verification_tokens (id, user_id, token_hash, expires_at)"
+                    " VALUES (gen_random_uuid(), :u, :h, now() + interval '10 minutes')"
+                ),
+                {"u": uid, "h": A._hash_token(raw)},
+            )
+        verified = await c.post("/auth/verify-email", json={"token": raw})
+        await _fail(c, email, free + 1)
+        again = await c.post(
+            "/auth/login",
+            json={"email": email, "password": _PW, "device_token": verified.json()["device_token"]},
+        )
+    assert again.status_code == 200, again.text

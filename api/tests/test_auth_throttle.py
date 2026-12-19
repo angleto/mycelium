@@ -1,5 +1,5 @@
 """The open /auth routes are bounded per network origin, and the mails they
-send are capped per recipient without telling whether the address exists
+send per recipient, without telling whether the address exists
 (task 00e6eb46).
 
 Observed on 2026-12-18 against the version before the throttle (router and
@@ -26,6 +26,7 @@ from sqlalchemy import text
 from tests_helpers import peak_connections
 
 from mycelium_api.main import app
+from mycelium_api.route_scopes import PUBLIC, ROUTE_SCOPES
 from mycelium_core.config import get_settings
 from mycelium_core.db import admin_session
 from mycelium_core.services.auth import signup
@@ -150,57 +151,123 @@ async def test_an_ended_window_admits_again() -> None:
     async with admin_session() as s:
         rows = (await s.execute(text("SELECT count(*) FROM auth_throttle"))).scalar_one()
     # The ended rows were swept by the charge that admitted the request; only
-    # the row it charged remains.
-    assert rows == 1
+    # the two rows it charged remain, its origin's and its address's.
+    assert rows == 2
 
 
-async def test_mails_to_one_address_are_capped_without_an_answer_that_differs(
-    mailer: _FakeMailer,
+@pytest.mark.parametrize("route", ["/auth/forgot-password", "/auth/resend-verification"])
+async def test_mails_to_one_address_are_refused_past_the_cap_known_or_not(
+    route: str, mailer: _FakeMailer
 ) -> None:
     """Every request comes from a different origin, so only the recipient cap
-    can stop the sixth mail. The answer past the cap is the one an unknown
-    address gets."""
-    email = _email()
+    can refuse. Observed on 8fa24afb: the sixth answered as if a mail had
+    left, and an unknown address was never counted."""
+    known = _email()
     async with admin_session() as s:
-        await signup(s, email=email, password=_PASSWORD, org_name="Personal")
+        await signup(s, email=known, password=_PASSWORD, org_name="Personal")
+    mailer.sent.clear()
+    cap = get_settings().auth_throttle_mail_per_recipient
+    seen: dict[str, list[tuple[int, str | None]]] = {}
+    async with _client() as c:
+        for who in (known, _email()):
+            seen[who] = []
+            for i in range(cap + 1):
+                r = await c.post(
+                    route,
+                    json={"email": who.upper() if i % 2 else who},
+                    headers=_from(f"203.0.{len(seen)}.{i + 1}"),
+                )
+                seen[who].append((r.status_code, r.json()["code"] if r.content else None))
+        elsewhere = await c.post(route, json={"email": _email()}, headers=_from("198.51.100.200"))
+    known_answers, unknown_answers = seen.values()
+    assert known_answers == unknown_answers
+    assert known_answers[-1] == (429, "auth.rate_limited")
+    assert all(status in (202, 204) for status, _ in known_answers[:-1])
+    assert elsewhere.is_success
+    assert [m.to for m in mailer.sent] == [known] * cap
+
+
+async def test_the_signups_mail_spends_the_recipients_cap(
+    mailer: _FakeMailer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Observed on 8fa24afb: six mails to one address, the signup's uncounted."""
+    monkeypatch.setattr(get_settings(), "require_email_verification", True)
+    email = _email()
     cap = get_settings().auth_throttle_mail_per_recipient
     async with _client() as c:
+        with peak_connections() as peak:
+            first = await c.post(
+                "/auth/signup",
+                json={"email": email, "password": _PASSWORD},
+                headers=_from("198.51.100.49"),
+            )
+        assert first.status_code == 200, first.text
+        assert peak() == 1
         answers = [
             (
                 await c.post(
-                    "/auth/forgot-password",
-                    json={"email": email.upper()},
-                    headers=_from(f"203.0.113.{100 + i}"),
+                    "/auth/resend-verification",
+                    json={"email": email},
+                    headers=_from(f"198.51.100.{50 + i}"),
                 )
             ).status_code
-            for i in range(cap + 1)
+            for i in range(cap)
         ]
-        unknown = await c.post(
-            "/auth/forgot-password", json={"email": _email()}, headers=_from("203.0.113.200")
-        )
-    assert answers == [204] * (cap + 1)
-    assert unknown.status_code == 204
-    assert [m.to for m in mailer.sent] == [email] * cap
-
-
-async def test_resend_verification_shares_the_recipient_cap(
-    mailer: _FakeMailer, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(get_settings(), "require_email_verification", True)
-    email = _email()
-    async with admin_session() as s:
-        await signup(s, email=email, password=_PASSWORD, org_name="Personal")
-    assert len(mailer.sent) == 1  # the signup's own verification mail
-    cap = get_settings().auth_throttle_mail_per_recipient
-    async with _client() as c:
-        for i in range(cap + 2):
-            r = await c.post(
-                "/auth/resend-verification",
-                json={"email": email},
-                headers=_from(f"198.51.100.{50 + i}"),
+        # An address whose cap is spent takes no signup mail either.
+        spent = _email()
+        for i in range(cap):
+            await c.post(
+                "/auth/forgot-password", json={"email": spent}, headers=_from(f"192.0.2.{i + 1}")
             )
-            assert r.status_code == 202, r.text
-    assert len(mailer.sent) == 1 + cap
+        refused = await c.post(
+            "/auth/signup",
+            json={"email": spent, "password": _PASSWORD},
+            headers=_from("192.0.2.99"),
+        )
+    assert answers == [202] * (cap - 1) + [429]
+    assert [m.to for m in mailer.sent] == [email] * cap
+    assert refused.status_code == 429, refused.text
+    async with admin_session() as s:
+        made = await s.execute(text("SELECT count(*) FROM users WHERE email = :e"), {"e": spent})
+        assert made.scalar_one() == 0
+
+
+async def test_a_signup_that_sends_no_mail_spends_no_mail_cap() -> None:
+    email = _email()
+    async with _client() as c:
+        r = await c.post("/auth/signup", json={"email": email, "password": _PASSWORD})
+    assert r.status_code == 200, r.text
+    async with admin_session() as s:
+        rows = (await s.execute(text("SELECT count(*) FROM auth_throttle"))).scalar_one()
+    assert rows == 1  # the origin's
+
+
+# The device grant's two open routes have a bound of their own
+# (``services.device_authorization``).
+_OPEN_AUTH_ROUTES = sorted(
+    path
+    for (method, path), scope in ROUTE_SCOPES.items()
+    if scope is PUBLIC
+    and method == "POST"
+    and path.startswith("/auth/")
+    and not path.startswith("/auth/device/")
+)
+
+
+@pytest.mark.parametrize("route", _OPEN_AUTH_ROUTES)
+async def test_every_open_auth_route_is_charged_to_its_origin(
+    route: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Enumerated from the route table, so a new open route without a charge
+    fails here. An empty body is charged like any other request."""
+    for budget in ("account", "mail", "password", "token"):
+        monkeypatch.setattr(get_settings(), f"auth_throttle_{budget}_per_origin", 1)
+    async with _client() as c:
+        first = await c.post(route, json={}, headers=_from("203.0.113.77"))
+        second = await c.post(route, json={}, headers=_from("203.0.113.77"))
+    assert first.status_code == 422, first.text
+    assert second.status_code == 429, second.text
+    assert second.json()["code"] == "auth.rate_limited"
 
 
 async def test_unattributed_requests_share_one_budget(monkeypatch: pytest.MonkeyPatch) -> None:

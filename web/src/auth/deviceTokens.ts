@@ -1,4 +1,4 @@
-// The device tokens this browser received at its password logins
+// The device tokens this browser received when a session opened on it
 // (docs/adr/0127), one per address. Sent back with the next login to that
 // address, so the server counts this browser's failed attempts apart from
 // the address's: an attacker filling the address's count does not slow

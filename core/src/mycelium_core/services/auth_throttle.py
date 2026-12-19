@@ -15,27 +15,30 @@ no configured trusted proxy) shares one bucket with every other such request:
 a misconfigured proxy chain then shows up as refusals, never as a silent
 absence of any bound.
 
-Per recipient, on the mails these routes send (verification resend, password
-reset): past the budget no mail leaves, and the route answers exactly as it
-does when it sends one. The owner of the address is not denied anything, since
-the address already holds that many valid links, and the answer does not tell
-whether the address belongs to an account. A per-recipient bound that refused
-would be a denial an attacker could aim at a person by naming them.
+Per recipient, on the mails these routes send (the verification of a signup
+and its resend, password reset): the request is charged to the address typed
+before anything looks the address up, and past the budget it is refused with
+the same ``auth.rate_limited``, whether or not an account has the address. The
+refusal is said rather than hidden: a reset link lives 30 minutes and the
+window an hour, so a person past the budget may hold no link that still works,
+and an answer that looked like a sent mail would leave them waiting for it.
 
-Per claimed identity, on password logins: every attempt is admitted and
-charged before the password is checked, atomically under a row lock, so a
-burst of parallel attempts cannot all slip in before the first failure is
-written; a login that issues a session clears the charge. The first
+Per claimed identity, on password logins: every attempt is admitted and charged
+before the password is checked, atomically under a row lock, so a burst of
+parallel attempts cannot all slip in before the first failure is written; a
+login that issues a session clears the charge. The first
 ``auth_login_free_failures`` attempts cost nothing, each later one sets a wait
-before the next (base x 2^(n - free), at most ``auth_login_delay_max_seconds``),
-answered with ``auth.login_delayed`` and the seconds left, and at
-``auth_login_failure_limit`` the client is refused with
+before the next (base x 2^(n - free), at most
+``auth_login_delay_max_seconds``), answered with ``auth.login_delayed`` and the
+seconds left, and at ``auth_login_failure_limit`` the client is refused with
 ``auth.login_needs_known_device`` until the address signs in from a trusted
-device or its password is reset. The bucket is the address as typed, whether
-or not an account has it, so an unknown address and a known one answer alike;
-a client presenting a device token of the account the address belongs to
-(``device_trust``) is charged to its own device bucket instead, so an
-attacker filling the address's count slows every unrecognised client and
+device or its password is reset. A trusted device that reaches the limit on its
+own count is a client like any other: it spends the address's schedule until a
+session, or a new password, gives it its own back. The bucket is the address as
+typed, whether or not an account has it, so an unknown address and a known one
+answer alike; a client presenting a device token of the account the address
+belongs to (``device_trust``) is charged to its own device bucket instead, so
+an attacker filling the address's count slows every unrecognised client and
 none of the owner's devices. A wrong second factor is a failure like a wrong
 password: only a session clears.
 
@@ -50,15 +53,19 @@ Angelo's request, and there is nothing of a person's to erase beyond them.
 
 What this does not protect against: a source spread over many origins (a
 botnet, a pool of residential proxies) sees one origin's budget per address,
-which is what the per-identity schedule is for, and that schedule still
-admits about a hundred guesses a day against one address until its limit.
-Everyone behind one address shares its origin budgets, as everyone behind one
-NAT does. A person on a device the account has never seen waits like an
-attacker would, and past the limit resets the password to get in. The digest
-is not a secret: an IPv4 address can be recovered from its digest by trying
-all of them, so the digest keeps the tables from being read at a glance, and
-the retention is what bounds the exposure. The fixed window lets a caller
-spend up to twice an origin budget across a window boundary.
+which is what the per-identity schedule is for, and that schedule still admits
+about a hundred guesses a day against one address until its limit. Everyone
+behind one address shares its origin budgets, as everyone behind one NAT does.
+Whoever names an address can spend its mail budget, and its owner then gets no
+verification or reset mail until the window ends; their known devices and open
+sessions are untouched. Addresses a provider delivers to one mailbox
+(``name+tag@``) are as many recipients. A person on a device the account has
+never seen waits like an attacker would, and past the limit resets the password
+to get in. The digest is not a secret: an IPv4 address can be recovered from
+its digest by trying all of them, so the digest keeps the tables from being
+read at a glance, and the retention is what bounds the exposure. The fixed
+window lets a caller spend up to twice an origin budget across a window
+boundary.
 
 The origin counter mirrors the per-issuer-key one in ``mycelium_api.rate_limit``
 and is kept apart from it on purpose: that one runs in the request's tenant
@@ -73,6 +80,7 @@ import datetime as dt
 import hashlib
 import math
 import uuid
+from dataclasses import dataclass
 from enum import StrEnum
 
 from sqlalchemy import text
@@ -158,26 +166,29 @@ async def charge_origin(route_class: AuthRouteClass, *, origin: str | None) -> N
         raise QuotaExceededError(MessageCode.AUTH_RATE_LIMITED)
 
 
-async def admit_mail(*, recipient: str) -> bool:
-    """Charge one auth mail to ``recipient``; False means it must not be sent,
-    and the caller answers as if it had been."""
+async def charge_recipient(address: str) -> None:
+    """Charge one auth mail to ``address`` as typed, or refuse it. Call it
+    before looking the address up, so that the refusal says nothing of
+    whether an account has it."""
     budget = get_settings().auth_throttle_mail_per_recipient
-    bucket = _bucket("recipient", recipient.strip().lower())
+    bucket = _bucket("recipient", address.strip().lower())
     if await _charge(bucket) > budget:
-        security_events.emit("auth.recipient_mail_capped", bucket=bucket[:16], limit=budget)
-        return False
-    return True
+        security_events.emit("auth.recipient_rate_limited", bucket=bucket[:16], limit=budget)
+        raise QuotaExceededError(MessageCode.AUTH_RATE_LIMITED)
 
 
 _LOGIN_SWEEP = text(
     "DELETE FROM auth_login_failures WHERE last_failure_at < now() - make_interval(secs => :memory)"
 )
-_LOGIN_ROW = text(
-    "INSERT INTO auth_login_failures (bucket, failures, last_failure_at)"
-    " VALUES (:b, 0, now()) ON CONFLICT (bucket) DO NOTHING"
-)
+# One statement makes the row or finds it, locks it and reads it. The update
+# that changes nothing is what locks: an insert that did nothing on conflict,
+# followed by a select for update, left a moment in which another login's
+# ``clear_login`` could delete the row, and the select then found none.
 _LOGIN_LOCK = text(
-    "SELECT failures, not_before, now() AS at FROM auth_login_failures WHERE bucket = :b FOR UPDATE"
+    "INSERT INTO auth_login_failures AS f (bucket, failures, last_failure_at)"
+    " VALUES (:b, 0, now())"
+    " ON CONFLICT (bucket) DO UPDATE SET failures = f.failures"
+    " RETURNING failures, not_before, now() AS at"
 )
 _LOGIN_CHARGE = text(
     "UPDATE auth_login_failures SET failures = :n, last_failure_at = now(),"
@@ -186,17 +197,31 @@ _LOGIN_CHARGE = text(
 _LOGIN_CLEAR = text("DELETE FROM auth_login_failures WHERE bucket = ANY(:bs)")
 
 
+@dataclass(frozen=True, slots=True)
+class LoginAccount:
+    """What the schedule needs to know of the account an address has."""
+
+    user_id: uuid.UUID
+    password_hash: str
+
+
 def login_buckets(
-    *, email: str, account_id: uuid.UUID | None, device: Device | None
-) -> tuple[str, str]:
-    """The bucket a login attempt is charged to, and the address's own bucket
-    (the same one unless a device of this account is presented). A device
-    token of another account, or for an address with no account, is ignored:
-    that client is unrecognised for this address."""
+    *, email: str, account: LoginAccount | None, device: Device | None
+) -> tuple[str, ...]:
+    """The buckets a login attempt may be charged to, in order: the device's
+    own when a device of this account is presented, then the address's. A
+    device token of another account, or for an address with no account, is
+    ignored: that client is unrecognised for this address.
+
+    The device's bucket is named with the password in force, so a new password
+    starts every device of the account afresh in the commit that sets it: the
+    failures were against a password that no longer exists. The alternative, a
+    column naming the account so that a reset can delete its devices' rows,
+    would tie a person to a table that today holds only digests."""
     identity = identity_bucket(email)
-    if device is not None and account_id is not None and device.user_id == account_id:
-        return _bucket("login:device", device.nonce), identity
-    return identity, identity
+    if device is not None and account is not None and device.user_id == account.user_id:
+        return _bucket("login:device", f"{device.nonce}\x00{account.password_hash}"), identity
+    return (identity,)
 
 
 def _wait_after(failures: int) -> dt.timedelta | None:
@@ -208,21 +233,31 @@ def _wait_after(failures: int) -> dt.timedelta | None:
     return dt.timedelta(seconds=seconds)
 
 
-async def admit_login(bucket: str) -> None:
-    """Admit and charge one password attempt to ``bucket``, or refuse it.
-    The charge commits whatever the attempt turns out to be; a session
-    issued afterwards clears it (``clear_login``). Like ``_charge``, never
-    call it while holding a session."""
+async def admit_login(*buckets: str) -> None:
+    """Admit and charge one password attempt to the first of ``buckets`` that
+    is below the failure limit, or refuse it. The charge commits whatever the
+    attempt turns out to be; a session issued afterwards clears it
+    (``clear_login``). Like ``_charge``, never call it while holding a
+    session.
+
+    Each bucket is tried in a transaction of its own: holding the device's row
+    while waiting for the address's could deadlock with a ``clear_login``
+    that deletes both."""
+    for bucket in buckets:
+        if await _admit_to(bucket):
+            return
+    security_events.emit("auth.login_needs_known_device", bucket=buckets[-1][:16])
+    raise QuotaExceededError(MessageCode.AUTH_LOGIN_NEEDS_KNOWN_DEVICE)
+
+
+async def _admit_to(bucket: str) -> bool:
+    """False when ``bucket`` is at the failure limit."""
     s = get_settings()
     async with admin_session() as session:
         await session.execute(_LOGIN_SWEEP, {"memory": s.auth_login_failure_memory_seconds})
-        await session.execute(_LOGIN_ROW, {"b": bucket})
         failures, not_before, at = (await session.execute(_LOGIN_LOCK, {"b": bucket})).one()
         if failures >= s.auth_login_failure_limit:
-            security_events.emit(
-                "auth.login_needs_known_device", bucket=bucket[:16], failures=failures
-            )
-            raise QuotaExceededError(MessageCode.AUTH_LOGIN_NEEDS_KNOWN_DEVICE)
+            return False
         if not_before is not None and not_before > at:
             retry_after = math.ceil((not_before - at).total_seconds())
             raise QuotaExceededError(MessageCode.AUTH_LOGIN_DELAYED, retry_after=retry_after)
@@ -231,6 +266,7 @@ async def admit_login(bucket: str) -> None:
             _LOGIN_CHARGE,
             {"b": bucket, "n": failures + 1, "not_before": at + wait if wait else None},
         )
+    return True
 
 
 async def clear_login(session: AsyncSession, *buckets: str) -> None:
@@ -246,9 +282,10 @@ def identity_bucket(email: str) -> str:
 
 __all__ = [
     "AuthRouteClass",
+    "LoginAccount",
     "admit_login",
-    "admit_mail",
     "charge_origin",
+    "charge_recipient",
     "clear_login",
     "identity_bucket",
     "login_buckets",
