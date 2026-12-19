@@ -54,6 +54,7 @@ class GeminiCliHost:
             "AfterAgent",
         }
     )
+    hooks_key: str = "hooks"
 
     def is_present(self, *, which: Callable[[str], str | None] = shutil.which) -> bool:
         return which(self.binary_name) is not None
@@ -161,10 +162,6 @@ class GeminiCliHost:
                 or None
             )
             turn_key = str(payload.get("prompt_id") or "").strip() or None
-            failed = (
-                bool(payload.get("error"))
-                or str(payload.get("stop_reason") or "").lower() == "error"
-            )
             return HookEvent(
                 host=self.host_id,
                 kind=HookEventKind.ATTENTION,
@@ -177,7 +174,6 @@ class GeminiCliHost:
                 agent_id=agent_id,
                 transcript_path=transcript,
                 is_turn_end=True,
-                failed=failed,
                 raw_event=event,
             )
         return HookEvent(
@@ -205,6 +201,8 @@ class GeminiCliHost:
     def hooks_config(self, command: str, *, relay: bool = False) -> dict[str, Any]:
         del relay
         cmd = f"{command} --host {self.host_id}"
+        # Seconds here, milliseconds in the file (``hookRunner.ts``, rev.
+        # 5285d2a): the hook takes about 230 ms, and was killed at 10 to 30.
         events = (
             ("SessionStart", 10),
             ("BeforeAgent", 15),
@@ -214,8 +212,8 @@ class GeminiCliHost:
             ("SessionEnd", 5),
         )
         return {
-            event: [{"hooks": [{"type": "command", "command": cmd, "timeout": timeout}]}]
-            for event, timeout in events
+            event: [{"hooks": [{"type": "command", "command": cmd, "timeout": seconds * 1000}]}]
+            for event, seconds in events
         }
 
 
