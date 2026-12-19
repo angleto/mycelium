@@ -450,35 +450,6 @@ def hook(
 # install-hooks
 # ---------------------------------------------------------------------------
 
-#: The events and how each hook runs. SessionStart is synchronous because it
-#: hands the agent its join key in the session's context, which an async hook
-#: cannot; SessionEnd because the process is exiting and an async child can
-#: be killed with it. Every other event is async: it must never make the
-#: person wait.
-_EVENTS: tuple[tuple[str, bool, int, str | None], ...] = (
-    ("SessionStart", False, 10, None),
-    ("UserPromptSubmit", True, 15, None),
-    ("PostToolUse", True, 15, None),
-    # A tool call that failed fires this instead of PostToolUse: the session
-    # is still working, and the reset shadow marks the next prompt as one
-    # that follows a failure.
-    ("PostToolUseFailure", True, 15, None),
-    ("Notification", True, 15, None),
-    ("Stop", True, 30, None),
-    # The boundary rule (docs/adr/0119): synchronous, because only a
-    # synchronous Stop hook can keep the turn going to ask for the handoff.
-    # Outside arm B of the restart experiment it reads one state file and
-    # answers nothing; in arm B it reads the turn's end of the transcript
-    # and asks the server once, within the hook timeout of the CLI (4 s).
-    ("Stop", False, 15, "--boundary"),
-    ("StopFailure", True, 15, None),
-    ("SessionEnd", False, 5, None),
-    # Only the reset shadow reads it (docs/adr/0081): the payload's
-    # ``trigger`` is the one place a manual compaction is told from an
-    # automatic one.
-    ("PreCompact", True, 5, None),
-)
-
 _MARK = "mycelium-hook"
 
 #: On ``SessionStart`` only: start the relay that writes messages from the
@@ -504,24 +475,10 @@ def _hook_command() -> str:
     return str(beside) if beside.exists() else _MARK
 
 
-def _command_for(event: str, command: str, *, relay: bool, mode: str | None = None) -> str:
-    if mode:
-        return f"{command} {mode}"
-    return f"{command} {RELAY_FLAG}" if relay and event == "SessionStart" else command
-
-
 def hooks_block(command: str, *, relay: bool = False) -> dict[str, list[dict[str, Any]]]:
-    block: dict[str, list[dict[str, Any]]] = {}
-    for event, is_async, timeout, mode in _EVENTS:
-        h: dict[str, Any] = {
-            "type": "command",
-            "command": _command_for(event, command, relay=relay, mode=mode),
-            "timeout": timeout,
-        }
-        if is_async:
-            h["async"] = True
-        block.setdefault(event, []).append({"hooks": [h]})
-    return block
+    """The Claude Code hooks, from the one table its adapter holds."""
+    claude = agent_host.get_host(agent_host.HostId.CLAUDE_CODE.value)
+    return claude.hooks_config(command, relay=relay)
 
 
 def merge_hooks(settings: dict[str, Any], command: str, *, relay: bool | None = None) -> list[str]:
@@ -559,7 +516,7 @@ def merge_hooks(settings: dict[str, Any], command: str, *, relay: bool | None = 
             if isinstance(h, dict) and _MARK in str(h.get("command", ""))
         ):
             base = str(h["command"]).removesuffix(f" {RELAY_FLAG}")
-            want = _command_for(event, base, relay=relay)
+            want = f"{base} {RELAY_FLAG}" if relay else base
             if h["command"] != want:
                 h["command"] = want
                 if event not in changed:
@@ -628,10 +585,9 @@ def install_hooks(
     ).expanduser()
     if adapter.host_id != agent_host.HostId.CLAUDE_CODE.value:
         snippet = adapter.hooks_config(command, relay=bool(relay))
-        payload = snippet if adapter.host_id == agent_host.HostId.AGY.value else {"hooks": snippet}
         if not apply:
             out().print(f"Add to {path} for {adapter.display_name}:\n")
-            out().print_json(json.dumps(payload))
+            out().print_json(json.dumps({adapter.hooks_key: snippet}))
             out().print(
                 f"\nAnd to ~/.tmux.conf, for a popup with every session:\n\n  {_TMUX_BINDING}\n"
             )
@@ -642,11 +598,11 @@ def install_hooks(
             raise CLIError(f"{path} is not valid JSON ({exc}); nothing was changed.") from exc
         if not isinstance(existing, dict):
             raise CLIError(f"{path} does not hold a JSON object; nothing was changed.")
-        target = (
-            existing
-            if adapter.host_id == agent_host.HostId.AGY.value
-            else existing.setdefault("hooks", {})
-        )
+        target = existing.setdefault(adapter.hooks_key, {})
+        if not isinstance(target, dict):
+            raise CLIError(
+                f"{adapter.hooks_key!r} in {path} is not a JSON object; nothing was changed."
+            )
         changed_events: list[str] = []
         for event_name, entries in snippet.items():
             cur = target.setdefault(event_name, [])

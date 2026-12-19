@@ -44,6 +44,10 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '10s'")
+    # A session of a host the constraint below does not admit has no form left
+    # to keep: it goes with the host, and its messages with it. Its workers
+    # stay, joined to no session.
+    op.execute("DELETE FROM agent_sessions WHERE agent <> 'claude_code'")
     op.drop_column("agent_sessions", "model")
     op.drop_constraint("ck_agent_sessions_agent", "agent_sessions", type_="check")
     op.create_check_constraint(

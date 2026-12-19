@@ -32,18 +32,32 @@ _BLOCKING_NOTIFICATIONS: dict[str, tuple[str, str]] = {
 _IDLE_NOTIFICATION = "idle_prompt"
 _TURN_EVENTS = frozenset({"UserPromptSubmit", "Stop", "StopFailure"})
 
-#: Hook registration table for Claude Code ``~/.claude/settings.json``.
-#: Tuple: ``(event_name, is_async, timeout_seconds, extra_mode_flag)``.
+#: The events and how each hook runs: ``(event, is_async, timeout in seconds,
+#: mode flag)``. SessionStart is synchronous because it hands the agent its
+#: join key in the session's context, which an async hook cannot; SessionEnd
+#: because the process is exiting and an async child can be killed with it.
+#: Every other event is async: it must never make the person wait.
 CLAUDE_HOOK_EVENTS: tuple[tuple[str, bool, int, str | None], ...] = (
     ("SessionStart", False, 10, None),
     ("UserPromptSubmit", True, 15, None),
     ("PostToolUse", True, 15, None),
+    # A tool call that failed fires this instead of PostToolUse: the session
+    # is still working, and the reset shadow marks the next prompt as one
+    # that follows a failure.
     ("PostToolUseFailure", True, 15, None),
     ("Notification", True, 15, None),
     ("Stop", True, 30, None),
+    # The boundary rule (docs/adr/0119): synchronous, because only a
+    # synchronous Stop hook can keep the turn going to ask for the handoff.
+    # Outside arm B of the restart experiment it reads one state file and
+    # answers nothing; in arm B it reads the turn's end of the transcript
+    # and asks the server once, within the hook timeout of the CLI (4 s).
     ("Stop", False, 15, "--boundary"),
     ("StopFailure", True, 15, None),
     ("SessionEnd", False, 5, None),
+    # Only the reset shadow reads it (docs/adr/0081): the payload's
+    # ``trigger`` is the one place a manual compaction is told from an
+    # automatic one.
     ("PreCompact", True, 5, None),
 )
 
@@ -111,6 +125,7 @@ class ClaudeCodeHost:
             "StopFailure",
         }
     )
+    hooks_key: str = "hooks"
 
     def is_present(self, *, which: Callable[[str], str | None] = shutil.which) -> bool:
         return which(self.binary_name) is not None
@@ -240,7 +255,6 @@ class ClaudeCodeHost:
                 agent_id=agent_id,
                 transcript_path=transcript,
                 is_turn_end=True,
-                failed=True,
                 raw_event=event,
             )
         return HookEvent(

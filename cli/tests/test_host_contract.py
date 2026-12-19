@@ -139,6 +139,7 @@ def test_a_broken_adapter_fails_alone_and_does_not_stop_other_adapters(
                     hub_session_id=False,
                 )
                 hook_events = frozenset({"SessionStart"})
+                hooks_key = "hooks"
                 def is_present(self, *, which=shutil.which):
                     return which(self.binary_name) is not None
                 def parse_hook(self, payload, *, state=None):
@@ -252,7 +253,7 @@ def test_a_broken_adapter_fails_alone_and_does_not_stop_other_adapters(
         (
             HostId.CODEX.value,
             {
-                "hook_event_name": "StopFailure",
+                "hook_event_name": "Interrupt",
                 "session_id": "cx-1",
                 "turn_id": "t-1",
             },
@@ -546,6 +547,7 @@ class FakeAgentHost:
             hub_session_id=False,
         )
         self.hook_events = frozenset({"Start", "Wait", "Done"})
+        self.hooks_key = "hooks"
         self._present = present
         self._sessions = sessions or []
         self._registry_error = registry_error
