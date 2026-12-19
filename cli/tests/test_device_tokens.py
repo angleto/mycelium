@@ -1,4 +1,4 @@
-"""The file the CLI keeps its device tokens in (docs/adr/0127): a token comes
+"""The file the CLI keeps its device tokens in (docs/adr/0128): a token comes
 back for the server and address it was given for, and a file that is not ours
 to read never stops a login.
 

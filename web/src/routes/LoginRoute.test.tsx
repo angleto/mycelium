@@ -7,7 +7,7 @@ import { LoginRoute } from './LoginRoute'
 import { deviceTokenFor, rememberDeviceToken } from '../auth/deviceTokens'
 import '../i18n'
 
-// What the login form promises about failed sign-ins (docs/adr/0127), against
+// What the login form promises about failed sign-ins (docs/adr/0128), against
 // a double of the API:
 // - the device token this browser holds for the address goes with the login,
 //   whatever case the address is typed in, and no other address's does;

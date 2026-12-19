@@ -242,7 +242,7 @@ org-scoped entity. Memory is partitioned by `org_id`.
   window has ended, so a row lives at most one window past its last charge.
 - `auth_login_failures(bucket, failures, last_failure_at, not_before?)` -- the
   failed password logins of one claimed address or one trusted device
-  (migration 0107, [ADR-0127](adr/0127-a-failed-login-slows-the-unrecognised-client.md)):
+  (migration 0107, [ADR-0128](adr/0128-a-failed-login-slows-the-unrecognised-client.md)):
   attempts charged since the last session, and the instant before which the
   next is refused. SHA-256 bucket keys, no RLS; a row is deleted 30 days after
   its last charge.

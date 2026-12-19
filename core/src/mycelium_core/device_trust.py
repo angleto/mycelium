@@ -1,5 +1,5 @@
 """The token a client receives when a session of an account opens on it, and
-presents at its next login to that account (task 199d282a, docs/adr/0127).
+presents at its next login to that account (task 199d282a, docs/adr/0128).
 
 It says one thing: this client has been let into this account before, by the
 password or by the link mailed to its address. A login that presents it is

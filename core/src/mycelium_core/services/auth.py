@@ -66,7 +66,7 @@ class TokenPair:
     # When the session ends whatever is refreshed: a terminal's deadline
     # (docs/adr/0084). None for the web's sessions, which slide.
     ends_at: dt.datetime | None = None
-    # The client's device token for this account (docs/adr/0127), set when a
+    # The client's device token for this account (docs/adr/0128), set when a
     # session begins on a client that did not present one.
     device_token: str | None = None
 
@@ -150,7 +150,7 @@ async def _issue_login_pair(
     Every such session hands the client a device token, not the password
     login's alone: whoever signed up, or opened the link in the mail, is on a
     device that signed in, and their first password login must not wait behind
-    an attacker's failures (docs/adr/0127).
+    an attacker's failures (docs/adr/0128).
 
     ``terminal``: the session a person unlocks a terminal with
     (docs/adr/0084). It ends ``terminal_session_max_seconds`` after now,

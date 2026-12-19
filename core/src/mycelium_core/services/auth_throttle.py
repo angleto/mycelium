@@ -1,5 +1,5 @@
 """Throttle on the auth routes a caller reaches before it holds any credential
-(tasks 00e6eb46 and 199d282a, docs/adr/0127).
+(tasks 00e6eb46 and 199d282a, docs/adr/0128).
 
 Three bounds.
 

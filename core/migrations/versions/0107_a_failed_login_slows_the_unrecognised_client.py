@@ -1,5 +1,5 @@
 """A failed login slows the unrecognised client, never locks the account (task
-199d282a, docs/adr/0127).
+199d282a, docs/adr/0128).
 
 ``auth_login_failures``
     One row per claimed address or per trusted device: the attempts charged

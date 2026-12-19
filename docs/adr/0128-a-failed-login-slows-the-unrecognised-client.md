@@ -1,4 +1,4 @@
-# ADR-0127: A failed login slows the unrecognised client, never locks the account
+# ADR-0128: A failed login slows the unrecognised client, never locks the account
 
 Status: Accepted (2026-12-18, by Angelo in session; proposed the same day; task 199d282a, project mycelium, branch
 login-delay, on top of task 00e6eb46's per-origin throttle). Replaces the
@@ -74,7 +74,9 @@ alone), and send it with the next login to that address.
 ## Consequences
 
 - Nobody else's failures slow a device that signed in before: there the owner
-  waits only for their own, at most 15 minutes. On a new device during an
+  waits only for their own, at most 15 minutes. The one exception: a device
+  with 100 failures of its own, while somebody else has filled the address,
+  is refused until the password is reset. On a new device during an
   attack they wait like the attacker, at most 15 minutes per attempt, and past
   the limit reset the password.
 - The reset depends on a mail, and the mails to one address are bounded too

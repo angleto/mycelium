@@ -11,7 +11,7 @@ import { deviceTokenFor, rememberDeviceToken } from '../auth/deviceTokens'
 // email_not_verified offers a resend. Too many failures for the address
 // answer 429 with the server's sentence (how long to wait, or to sign in
 // from a known device); the device token this browser holds for the address
-// is sent along so its own attempts are counted apart (docs/adr/0127).
+// is sent along so its own attempts are counted apart (docs/adr/0128).
 export function LoginRoute() {
   const { t } = useTranslation()
   const navigate = useNavigate()
