@@ -403,6 +403,11 @@ jobs:
       MYCELIUM_DATABASE_URL_SYNC: postgresql+psycopg://mycelium:mycelium@localhost:5432/mycelium
       MYCELIUM_DATABASE_URL: postgresql+asyncpg://mycelium_app:mycelium_app@localhost:5432/mycelium
       MYCELIUM_DB_APP_PASSWORD: mycelium_app
+      # The whole suite signs in from one origin, 96 logins in about 7
+      # minutes (run 50528799606), and the default of 60 an hour is sized for
+      # a household or an office. The limit itself is asserted, at its
+      # default, by api/tests/test_auth_throttle.py.
+      MYCELIUM_AUTH_THROTTLE_PASSWORD_PER_ORIGIN: "1000"
     steps:
       - uses: actions/checkout@v4
         with:

@@ -106,3 +106,13 @@ regexes = [
   '''^sk-llm-secret-968ae858$''',
   '''^sk-emb-secret-968ae858$''',
 ]
+
+[[allowlists]]
+# Inspected on 2026-12-19 (task 7e6e9af5, commit 8fd7bd48): two keyword
+# arguments of a call, read as a key because the first value ends in "api".
+# Already in the history, so only an allowlist clears the scan.
+description = "Keyword arguments of a Caller built in a test, not a literal"
+condition = "AND"
+paths = ['''^core/tests/test_task_contract\.py$''']
+regexTarget = "line"
+regexes = ['''kind="human_api", subject_id=None''']
