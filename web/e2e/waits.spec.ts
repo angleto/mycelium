@@ -35,7 +35,7 @@ async function world() {
     expect(r.ok()).toBe(true)
   }
   const holds = async (id: string) =>
-    ((await (await ctx.get(`/tasks/${id}`, { headers })).json()) as { held_back_by: unknown[] }).held_back_by
+    ((await (await ctx.get(`/tasks/${id}`, { headers })).json()) as { held_back_by: Record<string, unknown>[] }).held_back_by
   return { ctx, stamp, first, a, b, holds }
 }
 
@@ -71,7 +71,9 @@ for (const viewport of [
 
     await page.getByRole('button', { name: UNDO }).click()
     await expect(notice).toContainText('it reads what that writes')
-    expect(await w.holds(w.a)).toEqual(before)
+    // As it was, and who put it back is said beside who set it.
+    await expect(notice).toContainText(/Put back by|Rimessa da/)
+    expect((await w.holds(w.a)).map((h) => ({ ...h, put_back: null }))).toEqual(before)
     await w.ctx.dispose()
   })
 }
@@ -114,5 +116,30 @@ test('on the graph the undo is in view from the last row of a long list', async 
   await page.getByRole('button', { name: UNDO }).click()
   await expect(row).toHaveCount(1)
   expect(await w.holds(w.a)).toHaveLength(1)
+  await w.ctx.dispose()
+})
+
+test('two waits ended in a row are each put back, also on a phone', async ({ page }) => {
+  const w = await world()
+  await page.setViewportSize({ width: 390, height: 844 })
+  await login(page)
+  await page.goto(`/tasks/${w.first}`)
+  for (const name of ['reader A', 'reader B']) {
+    const row = page.locator('.connections__row', { hasText: `${name} ${w.stamp}` })
+    await row.getByRole('button', { name: /^(Let it start|Non farlo aspettare più)$/ }).click()
+    await page.getByRole('dialog', { name: ASK }).getByRole('button', { name: END }).click()
+    await expect(row).toHaveCount(0)
+  }
+  const ended = page.locator('.waitnotice--ended li')
+  await expect(ended).toHaveCount(2)
+  for (const name of ['reader A', 'reader B']) {
+    const undo = ended.filter({ hasText: `${name} ${w.stamp}` }).getByRole('button', { name: UNDO })
+    await expect(undo).toBeInViewport()
+    await undo.click()
+    await expect(page.locator('.connections__row', { hasText: `${name} ${w.stamp}` })).toHaveCount(1)
+  }
+  await expect(ended).toHaveCount(0)
+  expect(await w.holds(w.a)).toHaveLength(1)
+  expect(await w.holds(w.b)).toHaveLength(1)
   await w.ctx.dispose()
 })

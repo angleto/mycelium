@@ -13,6 +13,8 @@ import { setSession, clearSession } from '../auth/session'
 import i18n from '../i18n'
 import type { components } from '../shared'
 import { QuestionText } from './DecisionRequest'
+import { TaskKanban } from './TaskKanban'
+import { type EndedWait, useEndWait } from './useEndWait'
 import { WaitBadge, WaitNotice } from './Waits'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -39,9 +41,21 @@ beforeEach(async () => {
   await i18n.changeLanguage('it')
   setSession({ token: 't', workspaceId: '00000000-0000-4000-8000-0000000000aa' })
   calls.length = 0
+  refuse = null
   fetchMock.mockImplementation(async (input: unknown) => {
     const req = input as Request
+    // What the parts around it read for themselves is not this gesture.
+    if (req.method === 'GET')
+      return new Response('[]', {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
     calls.push(`${req.method} ${new URL(req.url, 'http://t').pathname.replace(/^\/api/, '')}`)
+    if (refuse)
+      return new Response(JSON.stringify({ code: 'x', detail: refuse }), {
+        status: 409,
+        headers: { 'content-type': 'application/json' },
+      })
     return req.method === 'DELETE'
       ? new Response(null, { status: 204 })
       : new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
@@ -58,6 +72,45 @@ afterEach(() => {
   fetchMock.mockReset()
 })
 
+/** What a page does: the notice of its task, and the one gesture. */
+function Page({ holds, onChanged }: { holds: Hold[]; onChanged: () => void }) {
+  const { ask, ui } = useEndWait(onChanged)
+  return (
+    <>
+      <WaitNotice title="second" holds={holds} ask={ask} />
+      {ui}
+    </>
+  )
+}
+
+/** A page that ends whichever of these waits is pressed, by its title. */
+function Rows({ waits, onChanged }: { waits: EndedWait[]; onChanged: () => void }) {
+  const { ask, ui } = useEndWait(onChanged)
+  return (
+    <>
+      {waits.map((w) => (
+        <button key={w.id} onClick={() => ask(w)}>
+          {w.predecessor_title}
+        </button>
+      ))}
+      {ui}
+    </>
+  )
+}
+
+const wait = (n: number, over: Partial<EndedWait> = {}): EndedWait => ({
+  id: hold(n).dependency_id,
+  type: 'FS',
+  reason: null,
+  predecessor_title: `first ${n}`,
+  successor_title: 'second',
+  holding: true,
+  other_holds: 0,
+  ...over,
+})
+
+let refuse: string | null = null
+
 const render = (node: React.ReactNode) =>
   act(async () => root.render(<MemoryRouter>{node}</MemoryRouter>))
 const button = (name: string) =>
@@ -70,8 +123,7 @@ const click = async (b: HTMLElement) => {
 describe('a wait, where it is met', () => {
   it('says what the task waits for, why, and who set it, or that nobody recorded why', async () => {
     await render(
-      <WaitNotice
-        title="second"
+      <Page
         holds={[hold(1), hold(2, { type: 'SS', reason: null, set_by_agent: true, set_by: 'bot' })]}
         onChanged={() => {}}
       />,
@@ -87,7 +139,7 @@ describe('a wait, where it is met', () => {
 
   it('names both tasks and what happens, ends nothing until confirmed, and undoes', async () => {
     const changed = vi.fn()
-    await render(<WaitNotice title="second" holds={[hold(1)]} onChanged={changed} />)
+    await render(<Page holds={[hold(1)]} onChanged={changed} />)
     await click(button('Non aspettare più')[0])
     const dialog = document.querySelector('[role=dialog]')!
     expect(dialog.textContent).toContain('«second» aspetta che finisca «first 1».')
@@ -98,15 +150,76 @@ describe('a wait, where it is met', () => {
     expect(calls).toEqual([`DELETE /dependencies/${hold(1).dependency_id}`])
     expect(changed).toHaveBeenCalledTimes(1)
     // The page reads the task again and nothing holds it: the undo stays.
-    await render(<WaitNotice title="second" holds={[]} onChanged={changed} />)
+    await render(<Page holds={[]} onChanged={changed} />)
     expect(host.textContent).toContain('«second» non aspetta più «first 1».')
     await click(button('Annulla').at(-1)!)
     expect(calls[1]).toBe('POST /dependencies/restore')
     expect(host.textContent).toBe('')
+    // Read again after each act: the page says what is true now.
+    expect(changed).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps the undo of each wait ended, not only of the last', async () => {
+    await render(<Rows waits={[wait(1), wait(2)]} onChanged={() => {}} />)
+    for (const title of ['first 1', 'first 2']) {
+      await click(button(title)[0])
+      await click(button('Non aspettare più').at(-1)!)
+    }
+    expect(host.textContent).toContain('«second» non aspetta più «first 1».')
+    expect(host.textContent).toContain('«second» non aspetta più «first 2».')
+    // The first one, and only it.
+    await click(button('Annulla').filter((b) => b.closest('li')?.textContent?.includes('first 1'))[0])
+    const body = await (fetchMock.mock.lastCall![0] as Request).clone().json()
+    expect(body).toEqual({ dependency_id: wait(1).id })
+    expect(host.textContent).not.toContain('non aspetta più «first 1»')
+    expect(host.textContent).toContain('non aspetta più «first 2»')
+    await click(button('Chiudi').at(-1)!)
+    expect(host.textContent).not.toContain('non aspetta più')
+  })
+
+  it('shows a refusal where it was met: in the question, and beside the undo', async () => {
+    await render(<Rows waits={[wait(1)]} onChanged={() => {}} />)
+    await click(button('first 1')[0])
+    refuse = 'non si può togliere'
+    await click(button('Non aspettare più').at(-1)!)
+    expect(document.querySelector('[role=dialog]')!.textContent).toContain(refuse)
+    expect(host.textContent).not.toContain('non aspetta più')
+    refuse = null
+    await click(button('Non aspettare più').at(-1)!)
+    refuse = 'ora sarebbe un ciclo'
+    await click(button('Annulla').at(-1)!)
+    expect(host.querySelector('.waitnotice--ended li')!.textContent).toContain(refuse)
+  })
+
+  it('says that nothing changes when this is not what holds the task', async () => {
+    await render(<Rows waits={[wait(1, { holding: false })]} onChanged={() => {}} />)
+    await click(button('first 1')[0])
+    const said = document.querySelector('[role=dialog]')!.textContent
+    expect(said).toContain('Ora non cambia niente: non è questo a impedire a «second» di iniziare.')
+    expect(said).not.toContain('potrà iniziare subito')
+  })
+
+  it('says who put a wait back beside who set it, and whether an agent did', async () => {
+    const at = '2026-12-20T10:00:00Z'
+    await render(
+      <Page
+        holds={[
+          hold(1, { put_back: { by: 'bot', by_agent: true, at } }),
+          hold(2, { put_back: { by: 'ada', by_agent: false, at } }),
+          hold(3),
+        ]}
+        onChanged={() => {}}
+      />,
+    )
+    const rows = [...host.querySelectorAll('.waitnotice__row')].map((r) => r.textContent ?? '')
+    expect(rows[0]).toContain('Messa da ada')
+    expect(rows[0]).toContain('Rimessa da un agente (bot)')
+    expect(rows[1]).toContain('Rimessa da ada')
+    expect(rows[2]).not.toContain('Rimessa')
   })
 
   it('does not promise a start when something else is still waited for', async () => {
-    await render(<WaitNotice title="second" holds={[hold(1), hold(2)]} onChanged={() => {}} />)
+    await render(<Page holds={[hold(1), hold(2)]} onChanged={() => {}} />)
     await click(button('Non aspettare più')[0])
     const said = document.querySelector('[role=dialog]')!.textContent
     expect(said).toContain('«second» aspetterà ancora 1 altro task.')
@@ -118,8 +231,31 @@ describe('a wait, where it is met', () => {
     expect(host.querySelector('.waitbadge')!.getAttribute('aria-label')).toBe(
       'Non può iniziare: aspetta che finisca first 1 (in_progress)',
     )
+    expect(host.textContent).toBe('aspetta first 1')
+    await render(<WaitBadge holds={[hold(1), hold(2), hold(3)]} />)
+    expect(host.textContent).toBe('aspetta first 1 e altri 2')
     await render(<WaitBadge holds={[]} />)
     expect(host.querySelector('.waitbadge')).toBeNull()
+  })
+})
+
+describe('the board', () => {
+  it('marks the card of a task that waits, and not the others', async () => {
+    const task = (id: string, held_back_by: Hold[]) =>
+      ({ id, title: id, state_id: 's', state: 'todo', tags: [], held_back_by }) as unknown as
+        components['schemas']['TaskOut']
+    const state = { id: 's', name: 'todo', ord: 0 } as unknown as
+      React.ComponentProps<typeof TaskKanban>['states'][number]
+    await render(
+      <TaskKanban
+        tasks={[task('held', [hold(1)]), task('free', [])]}
+        states={[state]}
+        allowed={new Map()}
+        onChangeState={() => {}}
+      />,
+    )
+    const badges = [...host.querySelectorAll('.waitbadge')]
+    expect(badges.map((b) => b.textContent)).toEqual(['aspetta first 1'])
   })
 })
 

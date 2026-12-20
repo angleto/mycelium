@@ -9,6 +9,10 @@ import { ConfirmDialog } from './ConfirmDialog'
 // two different mistakes: the confirmation names the two tasks, so a person
 // on the wrong row of several that start alike sees it before; the undo is
 // for who sees it after.
+//
+// Every wait ended here keeps its undo until it is closed: the mistake is
+// often noticed after the next one. A page has ONE of these, and its parts
+// share ``ask``; two of them would draw one set of undos over the other.
 
 type Wait = components['schemas']['Wait']
 
@@ -19,17 +23,19 @@ export type EndedWait = Pick<
 >
 
 /** The one gesture that ends a wait: ``ask`` opens the confirmation, ``ui``
- *  is the dialog and, once it is done, the undo. ``onChanged`` runs after
- *  each, so the surface reads what is true now. */
+ *  is the dialog and the undo of each one ended. ``onChanged`` runs after
+ *  each act, so the surface reads what is true now. */
 export function useEndWait(onChanged: () => void | Promise<void>): {
   ask: (w: EndedWait) => void
   ui: ReactNode
 } {
   const { t } = useTranslation()
   const [asked, setAsked] = useState<EndedWait | null>(null)
-  const [ended, setEnded] = useState<EndedWait | null>(null)
+  const [askedErr, setAskedErr] = useState<string | null>(null)
+  const [ended, setEnded] = useState<{ wait: EndedWait; err: string | null }[]>([])
   const [busy, setBusy] = useState(false)
-  const [err, setErr] = useState<string | null>(null)
+
+  const forget = (id: string) => setEnded((all) => all.filter((e) => e.wait.id !== id))
 
   async function end(w: EndedWait) {
     setBusy(true)
@@ -38,11 +44,11 @@ export function useEndWait(onChanged: () => void | Promise<void>): {
     })
     setBusy(false)
     if (error) {
-      setErr(errMessage(error))
+      setAskedErr(errMessage(error))
       return
     }
     setAsked(null)
-    setEnded(w)
+    setEnded((all) => [...all.filter((e) => e.wait.id !== w.id), { wait: w, err: null }])
     await onChanged()
   }
 
@@ -54,11 +60,11 @@ export function useEndWait(onChanged: () => void | Promise<void>): {
     })
     setBusy(false)
     if (error) {
-      setErr(errMessage(error))
+      const err = errMessage(error)
+      setEnded((all) => all.map((e) => (e.wait.id === w.id ? { ...e, err } : e)))
       return
     }
-    setErr(null)
-    setEnded(null)
+    forget(w.id)
     await onChanged()
   }
 
@@ -71,26 +77,36 @@ export function useEndWait(onChanged: () => void | Promise<void>): {
 
   const ui = (
     <>
-      {ended && (
+      {ended.length > 0 && (
         <div className="waitnotice waitnotice--ended" role="status">
-          <span>
-            {t('waits.ended', {
-              successor: ended.successor_title,
-              predecessor: ended.predecessor_title,
-            })}
-          </span>
-          <button
-            type="button"
-            className="btn--sm"
-            disabled={busy}
-            onClick={() => void undo(ended)}
-          >
-            {t('waits.undo')}
-          </button>
-          <button type="button" className="btn--sm btn--ghost" onClick={() => setEnded(null)}>
-            {t('common.close')}
-          </button>
-          {err && !asked && <p className="err">{err}</p>}
+          <ul className="waitnotice__list">
+            {ended.map(({ wait, err }) => (
+              <li key={wait.id} className="waitnotice__row">
+                <span className="waitnotice__text">
+                  {t('waits.ended', {
+                    successor: wait.successor_title,
+                    predecessor: wait.predecessor_title,
+                  })}
+                  {err && <span className="err">{err}</span>}
+                </span>
+                <button
+                  type="button"
+                  className="btn--sm"
+                  disabled={busy}
+                  onClick={() => void undo(wait)}
+                >
+                  {t('waits.undo')}
+                </button>
+                <button
+                  type="button"
+                  className="btn--sm btn--ghost"
+                  onClick={() => forget(wait.id)}
+                >
+                  {t('common.close')}
+                </button>
+              </li>
+            ))}
+          </ul>
         </div>
       )}
       {asked && (
@@ -102,7 +118,7 @@ export function useEndWait(onChanged: () => void | Promise<void>): {
           })}
           confirmLabel={t('waits.end')}
           busy={busy}
-          error={err}
+          error={askedErr}
           onConfirm={() => void end(asked)}
           onClose={() => setAsked(null)}
         >
@@ -116,7 +132,7 @@ export function useEndWait(onChanged: () => void | Promise<void>): {
   )
   return {
     ask: (w) => {
-      setErr(null)
+      setAskedErr(null)
       setAsked(w)
     },
     ui,

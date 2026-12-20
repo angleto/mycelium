@@ -5956,6 +5956,8 @@ button.btn--danger:hover {
 /* The undo stays in view wherever the wait was ended: the row that ended it
    can be far down a long list, and an undo out of sight is not one. */
 .waitnotice--ended {
+  max-height: 40vh;
+  overflow-y: auto;
   position: fixed;
   left: 50%;
   bottom: max(var(--sp-16), env(safe-area-inset-bottom, 0px));

@@ -50,8 +50,8 @@ org-scoped entity. Memory is partitioned by `org_id`.
 - `task_dependencies(id, org_id, predecessor_id, successor_id,
   type[FS|SS|FF|SF], lag_working_minutes signed, reason?)`; `reason` is why
   the successor waits, asked of whoever sets one, null on those set before
-  migration 0108. Who set it is the `create` entry of `activity_log`
-  (docs/adr/0129)
+  migration 0108. Who set it is the `create` entry of `activity_log`,
+  who last put it back its latest `restore` entry (docs/adr/0129)
   - constraints: no self-dependency, unique(predecessor_id,
     successor_id, type), predecessor and successor same `org_id`
 - `removed_dependencies(id, org_id, predecessor_id, successor_id, type,

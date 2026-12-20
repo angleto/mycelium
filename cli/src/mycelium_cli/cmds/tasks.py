@@ -1652,13 +1652,20 @@ _WAITS_FOR = {
 
 
 def _why(wait: dict[str, Any]) -> str:
-    """Why a wait is there and who set it, or that nobody recorded it."""
+    """Why a wait is there, who set it and who put it back, or that nobody
+    recorded the reason."""
     reason = wait.get("reason") or "not recorded"
     who = wait.get("set_by")
     by = ""
     if who:
         by = f" by an agent ({who})" if wait.get("set_by_agent") else f" by {who}"
-    return f"why: {reason}  (set{by} on {str(wait.get('set_at') or '?')[:10]})"
+    back = wait.get("put_back")
+    again = ""
+    if back:
+        who = back.get("by") or "unknown"
+        by_whom = f"an agent ({who})" if back.get("by_agent") else who
+        again = f"; put back by {by_whom} on {str(back['at'])[:10]}"
+    return f"why: {reason}  (set{by} on {str(wait.get('set_at') or '?')[:10]}{again})"
 
 
 def _find_wait(c: Any, task_id: str, other_id: str) -> dict[str, Any]:

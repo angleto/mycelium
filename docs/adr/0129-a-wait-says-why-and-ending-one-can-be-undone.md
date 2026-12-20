@@ -37,17 +37,24 @@ another one. No dependency said why it was there.
 2. **Who set it, and when, is read from the activity log**, under the
    dependency's id, and says whether it was a person or an agent
    (`caller.classify`). It covers the dependencies that already exist.
+   **Who put one back is said beside it**, from the latest `restore` entry
+   under the same id: a wait that was ended and put back keeps its author,
+   date and reason, and names who brought it back, when, and whether an agent
+   did. Whoever may set a dependency may put one back, an agent included.
 3. **Removing is undone by putting the same row back.** Removing writes the
    row to `removed_dependencies` in the same transaction;
    `connections.restore_dependency` takes it out and inserts it again under
    the same id, with its type, lag, reason and date. It is checked as a new
    one is: `dependency.exists` when the same one was set again meanwhile,
    `dependency.cycle` when it would now close a cycle. A refusal consumes
-   nothing.
+   nothing. Both acts take the row out in one statement, so of two calls at
+   once one has it and the other is told there is none. The database refuses
+   a model's removal of a hold in that statement, before anything is kept.
 4. **`held_back_by` says the wait and not only the predecessor.** Each entry
    has the dependency's id, the task waited for with its title and state, the
-   reason, who and when. One reader, `services/waits.py`, answers it for a
-   task, a list, a lease, the Connections panel and the dependency list.
+   reason, who and when, and who put it back. One reader,
+   `services/waits.py`, answers it for a task, a list, a lease, the
+   Connections panel, the dependency list and the decision page.
 5. **The same words everywhere.** The held task says it at the top of its page
    with the way to stop waiting beside it; a list row and a board card carry a
    badge; the graph, the decision page and the terminal (`task show`, `graph`,
@@ -55,9 +62,10 @@ another one. No dependency said why it was there.
    first. The type codes are not shown to a person.
 6. **Ending a wait is confirmed and can be undone.** The confirmation names
    both tasks and says what happens: the task can start, it still waits for N
-   others, or nothing changes because this one was not holding it. The undo
-   stays in view wherever the page is scrolled to: the row that ended the
-   wait can be far down a long list.
+   others, or nothing changes because this one was not holding it. Each wait
+   ended on a page keeps its own undo until it is closed, since a mistake is
+   often seen after the next one. The undo stays in view wherever the page is
+   scrolled to: the row that ended the wait can be far down a long list.
 7. **A person sets FS or SS.** "Until it finishes" and "until it starts" keep
    a task from starting. FF and SF bind planned dates (ADR-0004) and hold no
    start, so offered as a wait they would read as one that does nothing. REST
@@ -69,6 +77,8 @@ another one. No dependency said why it was there.
    answer's transaction as the person's. An option without an act says, on the
    web and in the notification, that it records the answer and changes nothing
    by itself. Refusals of a hold's release tell the agent to carry the act.
+   The decision page names the wait from the same reader, in the language the
+   person chose (`users.language`).
 9. **A description does not declare a dependency.** The tools that write one
    say so, and the task's page reads them from the graph.
 
@@ -77,6 +87,13 @@ person-only act are unchanged.
 
 ## Alternatives rejected
 
+- **Refusing an agent that puts back a wait a person ended.** The same agent
+  can set the same dependency anew with `add_dependency`, and it then holds
+  the task just the same (a test does both). The refusal would move the act
+  to a tool that leaves no trace of the person's removal. Naming the agent
+  leaves the person able to see it and end the wait again.
+- **Naming whoever put it back as the author.** The reason and the date are
+  the first author's, and would read as the other's words.
 - **An author column on the dependency.** Empty for all 384 existing ones,
   while the log names their author; and a second place for the same fact.
 - **Marking a dependency removed in place.** Every reader, the readiness
@@ -94,11 +111,21 @@ person-only act are unchanged.
 
 ## Measured
 
-- On a list of 1500 tasks with 400 waits and 100 000 log entries, reading what
-  holds each task takes 111 and 122 ms (median of 15, two runs) against 168
-  and 198 ms for the read it replaces, which returned ids only. With one
-  parameter per task it took 199 ms, with `= ANY(array)` 1127 ms. Read on a
-  loaded machine: the ratios count, not the absolute values.
+- On a list of 1500 tasks with 400 waits that hold, each put back twice, and
+  100 000 other log entries, reading what holds each task takes 73 to 89 ms
+  (medians of 15, two runs, in both orders). The same read without who put it
+  back takes 50 to 69 ms, and the one before this decision, which returned
+  ids only, 26 to 33 ms. The statement itself goes from about 14 to 25 ms; the
+  rest is building the objects. An earlier measurement here had the first read
+  slower than the second; it did not repeat and is withdrawn.
+- Passing the ids as one array, unnested, against one parameter per task and
+  `= ANY(array)`: 111, 199 and 1127 ms on one earlier run. The machine was
+  loaded: the ratios count, not the absolute values.
+- Two simultaneous removals of one dependency, through `DELETE
+  /dependencies`, the Connections panel, one of each, and a confirmed proposal
+  against a removal, five times each: one succeeds and the other answers 404
+  (or 409 for an answer that lost). Before the single statement, each of the
+  four met a 500 on the key of the kept row.
 - Four simultaneous restores of one dependency, five times over: one succeeds
   each time, three answer 404, and one dependency exists after.
 

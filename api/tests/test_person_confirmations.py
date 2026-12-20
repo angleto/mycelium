@@ -210,7 +210,9 @@ async def test_a_model_proposes_and_the_person_confirms() -> None:
         act = _option(shown, "act")
         assert act["act"]["operation"] == "tasks.set_budget"
         by_name = _fields(shown)
-        assert by_name["task_id"]["objects"] == [{"id": task["id"], "label": "the budgeted one"}]
+        assert by_name["task_id"]["objects"] == [
+            {"id": task["id"], "label": "the budgeted one", "wait": None}
+        ]
         assert by_name["tokens"]["value"] == "1000"
         listed = (await c.get("/decisions", headers=p.h())).json()
         assert prop["decision_id"] in {x["id"] for x in listed["decisions"]}

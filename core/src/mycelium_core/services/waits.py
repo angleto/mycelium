@@ -16,6 +16,11 @@ is no author column: one added now would be empty for every dependency that
 exists, while the log names their author too. A dependency put back keeps
 its id, hence its author (``dependencies.restore_dependency``).
 
+**Who put it back** is the latest ``restore`` entry under the same id. It is
+said beside who set it and never in its place: the reason and the date are
+the setter's, and the wait being there now is the other's act. Without it a
+wait a person had ended and an agent put back read as the person's.
+
 **Holding** is stricter than ``readiness.holds_back``: a wait holds a task
 only while that task awaits its start, and not from the bin. A finish
 constraint (FF, SF) never holds a start.
@@ -26,6 +31,7 @@ from __future__ import annotations
 import datetime as dt
 import uuid
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -35,6 +41,7 @@ from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from mycelium_core.i18n import MessageCode, render
 from mycelium_core.models.activity_log import ActivityLog
 from mycelium_core.models.agent_token import AgentToken
 from mycelium_core.models.dependency import DependencyType, TaskDependency
@@ -43,6 +50,14 @@ from mycelium_core.models.task import Task
 from mycelium_core.models.workflow import WorkflowState
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import readiness
+
+
+class PutBack(BaseModel):
+    """Who last put back a wait that had been ended."""
+
+    by: str | None = Field(description="Their handle; null when not known.")
+    by_agent: bool = Field(description="Whether an agent put it back, and not a person.")
+    at: dt.datetime
 
 
 class Why(BaseModel):
@@ -58,6 +73,9 @@ class Why(BaseModel):
     set_by: str | None = Field(description="The handle of who set it; null when not known.")
     set_by_agent: bool = Field(description="Whether an agent set it, and not a person.")
     set_at: dt.datetime
+    put_back: PutBack | None = Field(
+        None, description="Who put it back, when it was ended and put back; null: never ended."
+    )
 
 
 class Hold(Why):
@@ -101,14 +119,25 @@ def _holding(succ: Any, succ_state: Any, pred: Any, pred_state: Any, dep: Any) -
     )
 
 
-async def _authors(
-    session: AsyncSession, *, org_id: uuid.UUID, rows: Sequence[Any]
-) -> dict[uuid.UUID, tuple[str | None, bool]]:
-    """Who set each dependency: the assistant's handle when its token is
-    bound to one, else the handle of the user the credential acts for."""
-    callers = {r.TaskDependency.id: caller_svc.classify(r.kind, r.subject) for r in rows}
+@dataclass(frozen=True)
+class _Act:
+    """One entry of the activity log, as far as it says who."""
+
+    actor: uuid.UUID | None
+    kind: str
+    subject: uuid.UUID | None
+    at: dt.datetime
+
+
+async def _who(
+    session: AsyncSession, *, org_id: uuid.UUID, acts: Sequence[_Act]
+) -> dict[_Act, tuple[str | None, bool]]:
+    """The handle behind each act, and whether an agent's: the assistant's
+    when its token is bound to one, else the one of the user the credential
+    acts for."""
+    callers = {a: caller_svc.classify(a.kind, a.subject) for a in acts}
     tokens = {c.token_id for c in callers.values() if c.token_id is not None}
-    users = {r.actor for r in rows if r.actor is not None}
+    users = {a.actor for a in acts if a.actor is not None}
     by_token: dict[uuid.UUID, str] = {}
     if tokens:
         for tid, handle in (
@@ -129,17 +158,35 @@ async def _authors(
             )
         ).all():
             by_user[uid] = handle
-    out: dict[uuid.UUID, tuple[str | None, bool]] = {}
-    for r in rows:
-        c = callers[r.TaskDependency.id]
+    out: dict[_Act, tuple[str | None, bool]] = {}
+    for a, c in callers.items():
         handle = by_token.get(c.token_id) if c.token_id is not None else None
-        # No entry in the log: not known, and not said to be an agent.
-        known = r.kind is not None
-        out[r.TaskDependency.id] = (
-            handle or (by_user.get(r.actor) if r.actor is not None else None),
-            known and c.is_model,
+        out[a] = (
+            handle or (by_user.get(a.actor) if a.actor is not None else None),
+            c.is_model,
         )
     return out
+
+
+def _logged(org_id: uuid.UUID, action: str, *, latest: bool) -> Any:
+    """The first or the latest entry of ``action`` under each dependency."""
+    return (
+        select(
+            ActivityLog.actor_id.label("actor"),
+            ActivityLog.actor_kind.label("kind"),
+            ActivityLog.actor_subject_id.label("subject"),
+            ActivityLog.ts.label("at"),
+        )
+        .where(
+            ActivityLog.org_id == org_id,
+            ActivityLog.entity == "dependency",
+            ActivityLog.entity_id == TaskDependency.id,
+            ActivityLog.action == action,
+        )
+        .order_by(ActivityLog.ts.desc() if latest else ActivityLog.ts)
+        .limit(1)
+        .lateral()
+    )
 
 
 async def read(
@@ -176,22 +223,8 @@ async def read(
         .correlate(TaskDependency, succ, succ_state)
         .scalar_subquery()
     )
-    made = (
-        select(
-            ActivityLog.actor_id.label("actor"),
-            ActivityLog.actor_kind.label("kind"),
-            ActivityLog.actor_subject_id.label("subject"),
-        )
-        .where(
-            ActivityLog.org_id == org_id,
-            ActivityLog.entity == "dependency",
-            ActivityLog.entity_id == TaskDependency.id,
-            ActivityLog.action == "create",
-        )
-        .order_by(ActivityLog.ts)
-        .limit(1)
-        .lateral()
-    )
+    made = _logged(org_id, "create", latest=False)
+    back = _logged(org_id, "restore", latest=True)
     stmt = (
         select(
             TaskDependency,
@@ -201,15 +234,21 @@ async def read(
             succ_state.name.label("succ_state"),
             holding.label("holding"),
             others.label("others"),
-            made.c.actor,
-            made.c.kind,
-            made.c.subject,
+            made.c.actor.label("made_actor"),
+            made.c.kind.label("made_kind"),
+            made.c.subject.label("made_subject"),
+            made.c.at.label("made_at"),
+            back.c.actor.label("back_actor"),
+            back.c.kind.label("back_kind"),
+            back.c.subject.label("back_subject"),
+            back.c.at.label("back_at"),
         )
         .join(pred, pred.id == TaskDependency.predecessor_id)
         .join(pred_state, pred_state.id == pred.state_id)
         .join(succ, succ.id == TaskDependency.successor_id)
         .join(succ_state, succ_state.id == succ.state_id)
         .outerjoin(made, true())
+        .outerjoin(back, true())
         .where(TaskDependency.org_id == org_id)
         .order_by(TaskDependency.created_at.desc(), TaskDependency.id)
     )
@@ -230,11 +269,20 @@ async def read(
     if limit is not None and limit > 0:
         stmt = stmt.limit(limit)
     rows = (await session.execute(stmt)).all()
-    authors = await _authors(session, org_id=org_id, rows=rows)
+    # No entry in the log: not known, and not said to be an agent.
+    acts = [
+        (
+            _Act(r.made_actor, r.made_kind, r.made_subject, r.made_at) if r.made_kind else None,
+            _Act(r.back_actor, r.back_kind, r.back_subject, r.back_at) if r.back_kind else None,
+        )
+        for r in rows
+    ]
+    who = await _who(session, org_id=org_id, acts=[a for pair in acts for a in pair if a])
     out = []
-    for r in rows:
+    for r, (set_, put) in zip(rows, acts, strict=True):
         d: TaskDependency = r.TaskDependency
-        handle, by_agent = authors[d.id]
+        handle, by_agent = who[set_] if set_ else (None, False)
+        put_by, put_by_agent = who[put] if put else (None, False)
         out.append(
             Wait(
                 id=d.id,
@@ -251,6 +299,7 @@ async def read(
                 set_by=handle,
                 set_by_agent=by_agent,
                 set_at=d.created_at,
+                put_back=PutBack(by=put_by, by_agent=put_by_agent, at=put.at) if put else None,
                 holding=bool(r.holding),
                 other_holds=int(r.others),
             )
@@ -296,3 +345,22 @@ async def holds(
             )
         )
     return out
+
+
+_SENTENCES = {
+    DependencyType.FS: MessageCode.WAIT_FS,
+    DependencyType.SS: MessageCode.WAIT_SS,
+    DependencyType.FF: MessageCode.WAIT_FF,
+    DependencyType.SF: MessageCode.WAIT_SF,
+}
+
+
+def sentence(wait: Wait, language: str) -> str:
+    """The wait in words, the task that waits first: two waits for one task
+    differ from the first words."""
+    return render(
+        _SENTENCES[wait.type],
+        language,
+        successor=wait.successor_title,
+        predecessor=wait.predecessor_title,
+    )

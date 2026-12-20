@@ -188,4 +188,50 @@ describe('ConnectionsPanel', () => {
     act(() => root.unmount())
     host.remove()
   })
+
+  it('reads again when the page says so, tells the page what it changed, and ends a wait through it', async () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root: Root = createRoot(host)
+    const changed = vi.fn()
+    const endWait = vi.fn()
+    const show = async (readAgain: number) => {
+      await act(async () =>
+        root.render(
+          <MemoryRouter>
+            <ConnectionsPanel
+              kind="task"
+              id={ME}
+              readAgain={readAgain}
+              onChanged={changed}
+              endWait={endWait}
+            />
+          </MemoryRouter>,
+        ),
+      )
+      await settle()
+    }
+    const reads = () =>
+      fetchMock.mock.calls.filter(([r]) => {
+        const req = r as Request
+        return req.method === 'GET' && req.url.includes('/connections')
+      }).length
+    await show(0)
+    const before = reads()
+    await show(0)
+    expect(reads()).toBe(before)
+    await show(1)
+    expect(reads()).toBe(before + 1)
+
+    const press = (name: string) =>
+      [...host.querySelectorAll('button')].find((b) => b.textContent === name)!
+    await act(async () => press(i18n.t('waits.end')).click())
+    expect(endWait).toHaveBeenCalledWith(expect.objectContaining({ id: id(7), successor_title: 'Ship' }))
+    expect(changed).not.toHaveBeenCalled()
+    await act(async () => press(i18n.t('itemConnections.disconnect')).click())
+    await settle()
+    expect(changed).toHaveBeenCalledTimes(1)
+    act(() => root.unmount())
+    host.remove()
+  })
 })

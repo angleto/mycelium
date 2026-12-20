@@ -5,6 +5,7 @@ query, derived blocked overlay. CPM scheduling consumes these in F3.
 
 from __future__ import annotations
 
+import unicodedata
 import uuid
 from typing import Any
 
@@ -64,6 +65,19 @@ def _reachable(
     return False
 
 
+#: Characters Unicode files as letters or symbols and that draw nothing: the
+#: Hangul fillers and the blank Braille pattern.
+_BLANK_GLYPHS = frozenset("\u115f\u1160\u2800\u3164\uffa0")
+
+
+def _says_something(words: str) -> bool:
+    """Whether ``words`` has a character a reader sees. ``str.strip`` takes
+    away white space only, so a zero-width space alone passed for a reason
+    and every surface then showed an empty one. Marks count for nothing
+    alone: they draw on the character before them."""
+    return any(unicodedata.category(c)[0] in "LNPS" and c not in _BLANK_GLYPHS for c in words)
+
+
 async def add_dependency(
     session: AsyncSession,
     *,
@@ -79,7 +93,7 @@ async def add_dependency(
     later meets the wait decides about it from those words, so a dependency
     without them is refused (docs/adr/0129)."""
     why = (reason or "").strip()
-    if not why or len(why) > REASON_MAX:
+    if not _says_something(why) or len(why) > REASON_MAX:
         raise DomainError(MessageCode.DEPENDENCY_REASON, limit=REASON_MAX)
     dep = TaskDependency(
         org_id=org_id,
@@ -174,8 +188,23 @@ async def remove_dependency(
     actor_id: uuid.UUID,
     dependency_id: uuid.UUID,
 ) -> None:
+    """Remove a dependency, keeping what it takes to put it back. A model is
+    refused by the database when it holds back a task that has not started
+    (``task_dependencies_release_guard``, migration 0088), before anything
+    is taken out."""
     await require_role(session, org_id, actor_id, Role.member)
-    dep = await get_dependency(session, org_id=org_id, dependency_id=dependency_id)
+    dep = (
+        await session.execute(
+            # Taken out in one statement: of two calls at once one has the
+            # row and the other is told there is none. Read first and deleted
+            # after, both had it, and the second broke on the kept row's key.
+            delete(TaskDependency)
+            .where(TaskDependency.id == dependency_id, TaskDependency.org_id == org_id)
+            .returning(TaskDependency)
+        )
+    ).scalar_one_or_none()
+    if dep is None:
+        raise NotFoundError(MessageCode.DOMAIN_ERROR)
     session.add(
         RemovedDependency(
             id=dep.id,
@@ -188,7 +217,6 @@ async def remove_dependency(
             set_at=dep.created_at,
         )
     )
-    await session.delete(dep)
     await session.flush()
     await audit.log(
         session,
@@ -209,7 +237,11 @@ async def restore_dependency(
 ) -> TaskDependency:
     """Put back a dependency that was removed, as it was: the same id, so
     the log still names who set it, the same reason and the same date. It is
-    checked as a new one is, since the graph may have changed meanwhile."""
+    checked as a new one is, since the graph may have changed meanwhile.
+
+    Whoever may set a dependency may put one back, an agent included, also
+    one a person ended: it could set the same one anew. The ``restore``
+    entry this writes is what every surface names them from (``waits``)."""
     await require_role(session, org_id, actor_id, Role.member)
     removed = (
         await session.execute(

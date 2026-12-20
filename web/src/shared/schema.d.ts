@@ -3259,8 +3259,9 @@ export interface paths {
         /**
          * Restore Dependency
          * @description Put back a dependency that was removed, as it was: the same id, type,
-         *     reason, author and date. Refused when the same one was set again
-         *     meanwhile (dependency.exists), or when it would now close a cycle.
+         *     reason, author and date, and you named beside as who put it back.
+         *     Refused when the same one was set again meanwhile (dependency.exists),
+         *     or when it would now close a cycle.
          */
         post: operations["restore_dependency_dependencies_restore_post"];
         delete?: never;
@@ -15244,6 +15245,8 @@ export interface components {
              * Format: date-time
              */
             set_at: string;
+            /** @description Who put it back, when it was ended and put back; null: never ended. */
+            put_back?: components["schemas"]["PutBack"] | null;
             /**
              * Dependency Id
              * Format: uuid
@@ -18606,6 +18609,8 @@ export interface components {
              * @description Its title or name; null if it is gone.
              */
             label: string | null;
+            /** @description For a dependency: both tasks, why the one waits, and who said so. */
+            wait?: components["schemas"]["Wait"] | null;
         };
         /** OptionIn */
         OptionIn: {
@@ -19606,6 +19611,27 @@ export interface components {
         PushUnsubscribeIn: {
             /** Endpoint */
             endpoint: string;
+        };
+        /**
+         * PutBack
+         * @description Who last put back a wait that had been ended.
+         */
+        PutBack: {
+            /**
+             * By
+             * @description Their handle; null when not known.
+             */
+            by: string | null;
+            /**
+             * By Agent
+             * @description Whether an agent put it back, and not a person.
+             */
+            by_agent: boolean;
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
         };
         /** QuestionOptionOut */
         QuestionOptionOut: {
@@ -22954,6 +22980,8 @@ export interface components {
              * Format: date-time
              */
             set_at: string;
+            /** @description Who put it back, when it was ended and put back; null: never ended. */
+            put_back?: components["schemas"]["PutBack"] | null;
             /**
              * Id
              * Format: uuid

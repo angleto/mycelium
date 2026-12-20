@@ -418,6 +418,11 @@ export const en = {
       agent: 'Set by an agent ({{who}}) on {{when}}.',
       unknown: 'Set on {{when}}.',
     },
+    back: {
+      person: 'Put back by {{who}} on {{when}}.',
+      agent: 'Put back by an agent ({{who}}) on {{when}}.',
+      unknown: 'Put back on {{when}}.',
+    },
     badge: 'waits for {{title}}',
     badgeMore: 'waits for {{title}} and {{count}} more',
     end: 'Stop waiting',
@@ -1169,7 +1174,7 @@ export const en = {
   coord: {
     title: 'Coordination',
     intro:
-      'Handoff envelopes along this task’s dependency edges: work received from predecessors (incoming) and produced for successors (outgoing). Offering announces the task to eligible teammates (owner-only); a member then claims it (becomes assignee) or declines.',
+      'Handoff envelopes between this task and the ones it waits for or that wait for it: work received from those it waits for (incoming) and produced for those that wait for it (outgoing). Offering announces the task to eligible teammates (owner-only); a member then claims it (becomes assignee) or declines.',
     offer: 'Offer to team',
     offered: 'offered',
     claim: 'Claim',

@@ -7,7 +7,7 @@ import { useWorkflowStates } from '../lib/useWorkflowStates'
 import type { components } from '../shared'
 import { NotePickList } from './NotePickList'
 import { TaskPickList } from './TaskPickList'
-import { useEndWait } from './useEndWait'
+import type { EndedWait } from './useEndWait'
 import { WaitWhy } from './Waits'
 
 // One way to connect two things, notes or tasks (ADR-0077).
@@ -47,14 +47,19 @@ export function ConnectionsPanel({
   id,
   readAgain,
   onChanged,
+  endWait,
 }: {
   kind: ItemKind
   id: string
   /** Read the connections again when this changes: the page ended or put
    *  back a wait outside the panel. */
-  readAgain?: string
+  readAgain?: number
   /** A connection changed here, so the page around may read stale. */
   onChanged?: () => void
+  /** End a wait: the page's one gesture (``useEndWait``), shared so that the
+   *  undo of each wait ended on the page stands beside the others. Only a
+   *  task has waits. */
+  endWait?: (w: EndedWait) => void
 }) {
   const { t } = useTranslation()
   const [items, setItems] = useState<Connection[]>([])
@@ -99,7 +104,6 @@ export function ConnectionsPanel({
     await load()
     onChanged?.()
   }, [load, onChanged])
-  const { ask, ui: endWait } = useEndWait(changed)
 
   const choice = choices.find((c) => choiceKey(c) === adding) ?? null
 
@@ -185,7 +189,6 @@ export function ConnectionsPanel({
         {t('itemConnections.title')}
       </h2>
       {err && <p className="error">{err}</p>}
-      {endWait}
       {!loaded ? (
         <p className="hint">{t('common.loading')}</p>
       ) : groups.length === 0 ? (
@@ -221,8 +224,8 @@ export function ConnectionsPanel({
                     <button
                       type="button"
                       className="btn--ghost btn--sm"
-                      disabled={busy}
-                      onClick={() => c.wait && ask(c.wait)}
+                      disabled={busy || !endWait}
+                      onClick={() => c.wait && endWait?.(c.wait)}
                     >
                       {t(c.direction === 'in' ? 'waits.endIn' : 'waits.end')}
                     </button>

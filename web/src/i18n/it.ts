@@ -417,6 +417,11 @@ export const it: Catalog = {
       agent: 'Messa da un agente ({{who}}) il {{when}}.',
       unknown: 'Messa il {{when}}.',
     },
+    back: {
+      person: 'Rimessa da {{who}} il {{when}}.',
+      agent: 'Rimessa da un agente ({{who}}) il {{when}}.',
+      unknown: 'Rimessa il {{when}}.',
+    },
     badge: 'aspetta {{title}}',
     badgeMore: 'aspetta {{title}} e altri {{count}}',
     end: 'Non aspettare più',
@@ -1167,7 +1172,7 @@ export const it: Catalog = {
   coord: {
     title: 'Coordinamento',
     intro:
-      'Buste di handoff lungo le dipendenze di questo task: il lavoro ricevuto dai predecessori (in entrata) e prodotto per i successori (in uscita). L’offerta annuncia il task ai membri idonei (solo owner); un membro lo prende poi in carico (diventa assegnatario) o lo rifiuta.',
+      'Buste di handoff fra questo task e quelli che aspetta o che lo aspettano: il lavoro ricevuto da quelli che aspetta (in entrata) e prodotto per quelli che lo aspettano (in uscita). L’offerta annuncia il task ai membri idonei (solo owner); un membro lo prende poi in carico (diventa assegnatario) o lo rifiuta.',
     offer: 'Offri al team',
     offered: 'offerto',
     claim: 'Prendi in carico',

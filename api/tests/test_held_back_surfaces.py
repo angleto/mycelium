@@ -39,7 +39,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import uuid
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from typing import Any
 
 import httpx
@@ -69,6 +69,7 @@ from mycelium_mcp.server import (
     task_lease_release,
     worker_open,
 )
+from mycelium_mcp.tools_notes import TOOLS as NOTE_TOOLS
 from mycelium_mcp.tools_person_acts import TOOLS
 from mycelium_mcp.worker_arg import _WORKER
 
@@ -314,11 +315,16 @@ async def test_an_agent_proposes_ending_the_hold_and_the_person_confirms() -> No
 
         shown = (await c.get(f"/decisions/{prop['decision_id']}", headers=ws.h)).json()
         assert shown["status"] == "open"
+        (waiting,) = await _waits(ws, succ)
         act = next(o for o in shown["options"] if o["kind"] == "act")
         assert act["act"]["operation"] == "tasks.release_dependency_hold"
         fields = {f["name"]: f for f in act["act"]["fields"]}
         assert fields["dependency_id"]["objects"] == [
-            {"id": dep, "label": '"c0010da1 the successor" waits for "e27cdce3 the predecessor"'}
+            {
+                "id": dep,
+                "label": '"c0010da1 the successor" waits for "e27cdce3 the predecessor" to finish',
+                "wait": waiting,
+            }
         ]
 
         r = await c.post(
@@ -429,8 +435,10 @@ async def test_a_wait_without_a_reason_is_refused_at_every_door() -> None:
         pred, succ = await ws.task("a"), await ws.task("b")
         edge = {"predecessor_id": pred, "successor_id": succ, "type": "FS"}
         assert (await c.post("/dependencies", headers=ws.h, json=edge)).status_code == 422
-        r = await c.post("/dependencies", headers=ws.h, json={**edge, "reason": "  "})
-        assert (r.status_code, r.json()["code"]) == (400, "dependency.reason")
+        # White space, and characters that draw nothing, alone or together.
+        for blank in ("  ", "\u200b", " \u200b\ufeff\u2060 ", "\u3164", "\u2800", "\u0301"):
+            r = await c.post("/dependencies", headers=ws.h, json={**edge, "reason": blank})
+            assert (r.status_code, r.json()["code"]) == (400, "dependency.reason"), ascii(blank)
         r = await c.post(
             "/connections/connect",
             headers=ws.h,
@@ -488,8 +496,9 @@ async def test_a_removed_wait_is_put_back_as_it_was(door: str, recorded: bool) -
 
         r = await c.post("/dependencies/restore", headers=ws.h, json=back)
         assert r.status_code == 200, r.text
-        assert r.json() == before
-        assert await _waits(ws, succ) == [before]
+        assert r.json()["put_back"]["by_agent"] is False
+        assert {**r.json(), "put_back": None} == before
+        assert await _waits(ws, succ) == [r.json()]
         # Once: what is back is not removed any more.
         r = await c.post("/dependencies/restore", headers=ws.h, json=back)
         assert (r.status_code, r.json()["code"]) == (404, "dependency.not_removed")
@@ -617,9 +626,32 @@ async def test_two_waits_for_one_task_are_told_apart_by_name() -> None:
             act = next(o for o in shown["options"] if o["kind"] == "act")["act"]
             names.append(act["fields"][0]["objects"][0]["label"])
         assert names == [
-            '"the first reader" waits for "the shared one"',
-            '"the second reader" waits for "the shared one"',
+            '"the first reader" waits for "the shared one" to finish',
+            '"the second reader" waits for "the shared one" to finish',
         ]
+
+
+def _terminal(
+    c: AsyncClient, ws: _Ws, monkeypatch: pytest.MonkeyPatch
+) -> Callable[..., Awaitable[str]]:
+    """``mycelium task ...`` as the workspace's person, answering its output."""
+    loop = asyncio.get_running_loop()
+
+    @contextlib.contextmanager
+    def _cli_client(*_a: Any, **_k: Any) -> Iterator[httpx.Client]:
+        with httpx.Client(transport=_Bridge(loop, c), base_url="http://t", headers=ws.h) as sync:
+            yield sync
+
+    monkeypatch.setattr(tasks_cmd, "client", _cli_client)
+
+    async def run(*args: str, stdin: str = "") -> str:
+        got = await asyncio.to_thread(
+            CliRunner().invoke, tasks_cmd.app, list(args), input=stdin, catch_exceptions=False
+        )
+        assert got.exit_code == 0, got.output
+        return " ".join(got.output.split())
+
+    return run
 
 
 async def test_the_terminal_says_the_wait_ends_it_and_puts_it_back(
@@ -628,23 +660,7 @@ async def test_the_terminal_says_the_wait_ends_it_and_puts_it_back(
     async with _client() as c:
         ws = await _ws(c)
         pred, succ = await ws.task("write [it]"), await ws.task("read it")
-        loop = asyncio.get_running_loop()
-
-        @contextlib.contextmanager
-        def _cli_client(*_a: Any, **_k: Any) -> Iterator[httpx.Client]:
-            with httpx.Client(
-                transport=_Bridge(loop, c), base_url="http://t", headers=ws.h
-            ) as sync:
-                yield sync
-
-        monkeypatch.setattr(tasks_cmd, "client", _cli_client)
-
-        async def run(*args: str, stdin: str = "") -> str:
-            got = await asyncio.to_thread(
-                CliRunner().invoke, tasks_cmd.app, list(args), input=stdin, catch_exceptions=False
-            )
-            assert got.exit_code == 0, got.output
-            return " ".join(got.output.split())
+        run = _terminal(c, ws, monkeypatch)
 
         assert "waits for" in await run("wait", succ, pred, "--why", "nothing [yet] to read")
         (before,) = await _waits(ws, succ)
@@ -665,4 +681,127 @@ async def test_the_terminal_says_the_wait_ends_it_and_puts_it_back(
         assert f"mycelium task rewait {before['id']}" in ended
         assert await _waits(ws, succ) == []
         await run("rewait", before["id"])
-        assert await _waits(ws, succ) == [before]
+        (after,) = await _waits(ws, succ)
+        assert {**after, "put_back": None} == before
+
+
+async def test_a_reason_is_kept_in_any_script() -> None:
+    """Refusing what draws nothing refuses no words: a joiner inside an emoji
+    or a Persian word stays where it was written."""
+    async with _client() as c:
+        ws = await _ws(c)
+        for said in (
+            "\u5148\u306b\u66f8\u304f",
+            "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",
+            "\U0001f469\u200d\U0001f4bb",
+            "3",
+            "?",
+        ):
+            pred, succ = await ws.task("a"), await ws.task("b")
+            r = await c.post(
+                "/dependencies",
+                headers=ws.h,
+                json={"predecessor_id": pred, "successor_id": succ, "type": "FS", "reason": said},
+            )
+            assert (r.status_code, r.json()["reason"]) == (200, said)
+
+
+async def _ends_as_proposed(ws: _Ws, dep: str) -> None:
+    """The agent proposes ending ``dep`` and the person confirms it."""
+    async with as_agent(ws.agent):
+        prop = await TOOLS["release_dependency_hold"](token="", org_id="", dependency_id=dep)
+    r = await _confirm(ws, prop["decision_id"])
+    assert r.status_code == 200, r.text
+
+
+async def _confirm(ws: _Ws, decision_id: str) -> httpx.Response:
+    shown = (await ws.c.get(f"/decisions/{decision_id}", headers=ws.h)).json()
+    act = next(o for o in shown["options"] if o["kind"] == "act")
+    return await ws.c.post(
+        "/decisions/answer",
+        headers=ws.h,
+        json={"decision_id": decision_id, "digest": shown["digest"], "key": act["key"]},
+    )
+
+
+async def test_every_surface_says_who_put_a_wait_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Measured by a check of task fe7fa7e7 on 2026-12-20: a person ended a
+    wait, an agent put it back, and every surface said the person had set it
+    and nothing else. The agent may (it could set the same one anew); who set
+    it, when and why stay, and the agent is named beside."""
+    async with _client() as c:
+        ws = await _ws(c)
+        pred, succ = await ws.task("a"), await ws.task("b")
+        dep = await ws.fs(pred, succ)
+        (first,) = await _waits(ws, succ)
+        assert first["put_back"] is None
+        await _ends_as_proposed(ws, dep)
+        async with as_agent(ws.agent):
+            got = await NOTE_TOOLS["restore_dependency"](token="", org_id="", dependency_id=dep)
+            assert got["put_back"]["by_agent"] is True
+            read = await get_task(token="", org_id="", task_id=succ)
+            listed = await list_dependencies(token="", org_id="", task_id=succ)
+            prop = await TOOLS["release_dependency_hold"](token="", org_id="", dependency_id=dep)
+        (now,) = await _waits(ws, succ)
+        back = now["put_back"]
+        assert back["by_agent"] is True and back["by"] == first["set_by"]
+        # Nothing of the setter's is touched.
+        assert {**now, "put_back": None} == first
+
+        held = (await c.get(f"/tasks/{succ}", headers=ws.h)).json()["held_back_by"]
+        panel = (
+            await c.get("/connections", headers=ws.h, params={"this_kind": "task", "this_id": succ})
+        ).json()["items"]
+        shown = (await c.get(f"/decisions/{prop['decision_id']}", headers=ws.h)).json()
+        act = next(o for o in shown["options"] if o["kind"] == "act")["act"]
+        said = [
+            held[0]["put_back"],
+            next(i for i in panel if i["handle"] == f"dep:{dep}")["wait"]["put_back"],
+            act["fields"][0]["objects"][0]["wait"]["put_back"],
+            read["held_back_by"][0]["put_back"],
+            listed["items"][0]["put_back"],
+        ]
+        assert said == [back] * len(said)
+        run = _terminal(c, ws, monkeypatch)
+        assert f"put back by an agent ({back['by']}) on" in await run("show", succ)
+        assert f"put back by an agent ({back['by']}) on" in await run("graph", succ)
+
+        # The latest one is the one that counts: the person ends it and puts
+        # it back, and the agent is named no more.
+        assert (await c.delete(f"/dependencies/{dep}", headers=ws.h)).status_code == 204
+        r = await c.post("/dependencies/restore", headers=ws.h, json={"dependency_id": dep})
+        assert r.json()["put_back"]["by_agent"] is False
+
+
+async def test_an_agent_that_puts_a_wait_back_does_what_setting_it_anew_does() -> None:
+    """Why it is not refused: after a person ends a wait, the same agent sets
+    the same one with ``add_dependency``, and a refusal of the one would only
+    move the act to the other."""
+    async with _client() as c:
+        ws = await _ws(c)
+        pred, succ = await ws.task("a"), await ws.task("b")
+        await _ends_as_proposed(ws, await ws.fs(pred, succ))
+        async with as_agent(ws.agent):
+            made = await add_dependency(
+                token="", org_id="", predecessor_id=pred, successor_id=succ, type="FS", reason="r"
+            )
+        (now,) = await _waits(ws, succ)
+        assert (now["id"], now["holding"], now["set_by_agent"]) == (made["id"], True, True)
+
+
+async def test_the_page_a_person_decides_from_names_the_wait_in_their_language() -> None:
+    async with _client() as c:
+        ws = await _ws(c)
+        dep = await ws.fs(await ws.task("scrivere"), await ws.task("leggere"))
+        user = str(decode_token(ws.token)["sub"])
+        async with tenant_session(ws.org, user) as s:
+            await s.execute(
+                text("UPDATE users SET language = 'it' WHERE id = :u"), {"u": uuid.UUID(user)}
+            )
+        async with as_agent(ws.agent):
+            prop = await TOOLS["release_dependency_hold"](token="", org_id="", dependency_id=dep)
+        shown = (await c.get(f"/decisions/{prop['decision_id']}", headers=ws.h)).json()
+        act = next(o for o in shown["options"] if o["kind"] == "act")["act"]
+        assert act["fields"][0]["objects"][0]["label"] == (
+            "\u00ableggere\u00bb aspetta che finisca \u00abscrivere\u00bb"
+        )

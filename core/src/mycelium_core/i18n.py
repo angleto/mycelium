@@ -135,6 +135,11 @@ class MessageCode(enum.StrEnum):
     DEPENDENCY_EXISTS = "dependency.exists"
     DEPENDENCY_NOT_REMOVED = "dependency.not_removed"
     DEPENDENCY_REASON = "dependency.reason"
+    # A dependency in words, per type, on the page a person decides from.
+    WAIT_FS = "wait.fs"
+    WAIT_SS = "wait.ss"
+    WAIT_FF = "wait.ff"
+    WAIT_SF = "wait.sf"
     CALENDAR_NOT_FOUND = "calendar.not_found"
     EVENT_NOT_FOUND = "event.not_found"
     EVENT_OVERLAP = "event.overlap"
@@ -889,6 +894,14 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.DEPENDENCY_EXISTS: "This task already waits for that one",
         MessageCode.DEPENDENCY_NOT_REMOVED: (
             "There is no removed dependency with this id to put back"
+        ),
+        MessageCode.WAIT_FS: '"{successor}" waits for "{predecessor}" to finish',
+        MessageCode.WAIT_SS: '"{successor}" waits for "{predecessor}" to start',
+        MessageCode.WAIT_FF: (
+            '"{successor}" is planned to finish no earlier than "{predecessor}" finishes'
+        ),
+        MessageCode.WAIT_SF: (
+            '"{successor}" is planned to finish no earlier than "{predecessor}" starts'
         ),
         MessageCode.DEPENDENCY_REASON: (
             "Say why the task has to wait, in at most {limit} characters: whoever meets the "
@@ -2253,6 +2266,14 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         ),
         MessageCode.DEPENDENCY_EXISTS: "Questo task aspetta già quell'altro",
         MessageCode.DEPENDENCY_NOT_REMOVED: ("Nessuna attesa tolta con questo id da rimettere"),
+        MessageCode.WAIT_FS: "«{successor}» aspetta che finisca «{predecessor}»",
+        MessageCode.WAIT_SS: "«{successor}» aspetta che inizi «{predecessor}»",
+        MessageCode.WAIT_FF: (
+            "«{successor}» è pianificato per finire non prima che finisca «{predecessor}»"
+        ),
+        MessageCode.WAIT_SF: (
+            "«{successor}» è pianificato per finire non prima che inizi «{predecessor}»"
+        ),
         MessageCode.DEPENDENCY_REASON: (
             "Scrivi perché il task deve aspettare, in al massimo {limit} caratteri: chi "
             "incontrerà l'attesa deciderà in base a questo motivo"

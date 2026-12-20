@@ -64,13 +64,6 @@ _LABELS: dict[str, str] = {
         "(SELECT n.title FROM notes n WHERE n.id = t.target_note_id)"
     ),
     "delegated_decision": "t.kind || ': ' || coalesce(t.reason, '')",
-    # The wait as the person reads it everywhere: both tasks, the one that
-    # waits first. Two waits for one task differ from the first words.
-    "task_dependencies": (
-        "'\"' || (SELECT left(s.title, 80) FROM tasks s WHERE s.id = t.successor_id) || "
-        "'\" waits for \"' || "
-        "(SELECT left(p.title, 80) FROM tasks p WHERE p.id = t.predecessor_id) || '\"'"
-    ),
     "body_reference": "t.quote_exact",
 }
 

@@ -3326,9 +3326,10 @@ async def list_dependencies(
 ) -> dict[str, Any]:
     """List task dependencies, newest first, optionally only those touching a
     task: both tasks, why the successor waits (``reason``, null when set
-    before reasons were recorded), who set it, whether it holds the successor
-    now (``holding``) and how many others do (``other_holds``). Without
-    ``task_id`` this is the whole org graph. Returns the paginated envelope
+    before reasons were recorded), who set it, who put it back if it had been
+    ended (``put_back``), whether it holds the successor now (``holding``)
+    and how many others do (``other_holds``). Without ``task_id`` this is
+    the whole org graph. Returns the paginated envelope
     ``{items, next_cursor, truncated}``: pass ``limit`` to page, then
     ``next_cursor`` back as ``cursor`` for the next disjoint page
     (keyset, no dupes/gaps)."""

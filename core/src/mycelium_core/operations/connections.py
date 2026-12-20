@@ -235,8 +235,9 @@ class RestoreDependencyIn(BaseModel):
 )
 async def restore_dependency(ctx: OpCtx, p: RestoreDependencyIn) -> Wait:
     """Put back a dependency that was removed, as it was: the same id, type,
-    reason, author and date. Refused when the same one was set again
-    meanwhile (dependency.exists), or when it would now close a cycle."""
+    reason, author and date, and you named beside as who put it back.
+    Refused when the same one was set again meanwhile (dependency.exists),
+    or when it would now close a cycle."""
     dep = await dependencies_svc.restore_dependency(
         ctx.session, org_id=ctx.org_id, actor_id=ctx.actor_id, dependency_id=p.dependency_id
     )

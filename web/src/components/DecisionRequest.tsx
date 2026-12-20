@@ -5,6 +5,7 @@ import type { TFunction } from 'i18next'
 import { api, errCode, errMessage, errParam, workspaceHeader, type ApiError } from '../api/client'
 import { fetchDecision, useDecision, type Decision } from '../lib/useDecision'
 import type { components } from '../shared'
+import { WaitWhy } from './Waits'
 
 // A question to a person is a record, answered once, from the person's own
 // session (docs/adr/0122). This is the one place the SPA shows one and
@@ -147,7 +148,17 @@ function FieldValue({ f }: { f: Field }) {
     <ul>
       {f.objects.map((o) => (
         <li key={o.id}>
-          {o.label ?? <em>{t('decisionRequest.gone')}</em>}{' '}
+          {o.wait ? (
+            <>
+              {t(`waits.sentence.${o.wait.type}`, {
+                successor: o.wait.successor_title,
+                predecessor: o.wait.predecessor_title,
+              })}{' '}
+              <WaitWhy wait={o.wait} />
+            </>
+          ) : (
+            (o.label ?? <em>{t('decisionRequest.gone')}</em>)
+          )}{' '}
           <span className="hint">{o.id.slice(0, 8)}</span>
         </li>
       ))}

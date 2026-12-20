@@ -40,6 +40,9 @@ type Server = {
   answer: Record<string, unknown> | null
   admitsOther: boolean
   missing: boolean
+  subject: 'act' | 'escalation'
+  // The dependency the act would end, as the server reads it.
+  wait: Record<string, unknown> | null
   // A refusal the next answer meets, as the server would send it.
   refuse: { code: string; params: Record<string, unknown> } | null
 }
@@ -59,7 +62,7 @@ function json(body: unknown, code = 200): Promise<Response> {
 function decision() {
   return {
     id: DID,
-    subject: 'act',
+    subject: server.subject,
     escalation_id: null,
     session_id: null,
     context: 'The importer task spent its budget of 1000 tokens.',
@@ -79,7 +82,7 @@ function decision() {
               name: 'task_id',
               label: 'Task',
               value: null,
-              objects: [{ id: TASK, label: 'Import the invoices' }],
+              objects: [{ id: TASK, label: 'Import the invoices', wait: server.wait }],
               editable: false,
             },
             {
@@ -217,6 +220,8 @@ beforeEach(async () => {
     answer: null,
     admitsOther: false,
     missing: false,
+    subject: 'act',
+    wait: null,
     refuse: null,
   }
   writes.length = 0
@@ -343,5 +348,41 @@ describe('DecisionRoute', () => {
     await mount(OTHER_WS, 'confirmations')
     expect(getSession()?.workspaceId).toBe(OTHER_WS)
     expect(reads.filter((r) => r.workspace === WS)).toEqual([])
+  })
+
+  it('says on an escalation, and only there, that an option without an act changes nothing', async () => {
+    const said = i18n.t('decisionRequest.recordsOnly')
+    server.subject = 'escalation'
+    await mount()
+    const options = [...host.querySelectorAll('.decisionrequest__option')]
+    expect(options.map((o) => (o.textContent ?? '').includes(said))).toEqual([false, true])
+    act(() => root.unmount())
+    root = createRoot(host)
+    server.subject = 'act'
+    await mount()
+    expect(host.textContent).not.toContain(said)
+  })
+
+  it('names a dependency in the language of the page, with who put it back', async () => {
+    server.wait = {
+      type: 'FS',
+      successor_title: 'Ship',
+      predecessor_title: 'Build',
+      reason: 'it ships it',
+      set_by: 'ada',
+      set_by_agent: false,
+      set_at: '2026-12-19T10:00:00Z',
+      put_back: { by: 'bot', by_agent: true, at: '2026-12-20T10:00:00Z' },
+    }
+    const before = i18n.language
+    await i18n.changeLanguage('it')
+    try {
+      await mount()
+      expect(host.textContent).toContain('«Ship» aspetta che finisca «Build».')
+      expect(host.textContent).toContain('Messa da ada')
+      expect(host.textContent).toContain('Rimessa da un agente (bot)')
+    } finally {
+      await i18n.changeLanguage(before)
+    }
   })
 })
