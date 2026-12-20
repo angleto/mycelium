@@ -54,6 +54,9 @@ def _stub(cap: dict[str, Any], *, verifier: dict[str, Any] | None = None):
             )
         if path in (f"/tasks/{_TASK}/comments", f"/tasks/{_TASK}/reminders"):
             return httpx.Response(200, json=[])
+        if path == "/dependencies/ended":
+            # `task show` lists the waits ended on the task (task fe7fa7e7).
+            return httpx.Response(200, json={"items": [], "next_cursor": None, "truncated": False})
         if path == f"/tasks/{_TASK}/leases" and request.method == "GET":
             return httpx.Response(200, json=[])
         if path == f"/tasks/{_TASK}/leases" and request.method == "POST":
