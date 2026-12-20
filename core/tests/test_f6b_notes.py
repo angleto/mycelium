@@ -489,3 +489,24 @@ async def test_copying_task_tags_replaces_the_notes_client() -> None:
             s, org_id=org, actor_id=user, note_id=note.id, task_id=task.id
         )
         assert await _structural(s, note.id) == ([c2], [p2])
+
+
+async def test_a_conversation_turn_without_a_model_is_refused_with_its_cause() -> None:
+    # No override and no workspace provider: the resolver hands back the
+    # ``LocalLLM`` stub. Before task 160c6565 its RuntimeError reached the
+    # caller as an internal fault, after the person's message was written;
+    # observed on 2026-12-20 with the service at 756b56d7 (RuntimeError).
+    org, user = await _org()
+    async with tenant_session(str(org), str(user)) as s:
+        conv = await nt.create_note(s, org_id=org, actor_id=user, kind=NoteKind.conversation)
+        with pytest.raises(DomainError) as refused:
+            await nt.append_message(
+                s,
+                org_id=org,
+                actor_id=user,
+                note_id=conv.id,
+                content="anyone there?",
+                operation_id="m-no-model",
+            )
+        assert refused.value.code is MessageCode.LLM_NO_PROVIDER
+        assert await nt.list_turns(s, org_id=org, note_id=conv.id) == []

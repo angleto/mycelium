@@ -75,12 +75,16 @@ class EntityRevision(UUIDPKMixin, OrgScopedMixin, Base):
         ForeignKey("entity_revision.id", ondelete="SET NULL"),
         nullable=True,
     )
-    # Free-text label users can attach to a revision for a "speaking
-    # name" in the history timeline. Populated asynchronously by the
-    # worker via the open-model LLM; the user can edit it manually or
-    # trigger a regenerate. NULL means "no label yet"; the SPA falls
-    # back to the changed_fields list. Decoupled from the snapshot:
-    # the immutability trigger has a column allow-list (migration
-    # 0010) so summary is the one column that can change on a sealed
-    # row.
+    # Free-text label a person attaches to a revision for a "speaking
+    # name" in the history timeline (the PATCH on a task, note or
+    # annotation revision, edited inline in the web timeline), or that a
+    # system migration writes to say what it changed
+    # (``migrate_references``). NULL means "no label"; the timeline then
+    # shows the changed_fields list. No model writes it: the worker job
+    # that labelled revisions through an LLM was removed (task 160c6565,
+    # docs/adr/0116 point 3), and the column stayed because people and
+    # migrations still write it and the API and the web timeline read it.
+    # Decoupled from the snapshot: the immutability trigger has a column
+    # allow-list (migration 0010) so summary is the one column that can
+    # change on a sealed row.
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)

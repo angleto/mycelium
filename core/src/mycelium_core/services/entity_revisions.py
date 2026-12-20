@@ -707,7 +707,7 @@ async def get_revision(
 
 
 # Human-friendly summary label per revision. Truncated to this many
-# characters before persisting so a chatty LLM can't blow up a row.
+# characters before persisting so a pasted paragraph can't blow up a row.
 # 200 is generous enough for "renamed task, dropped cost, switched
 # project to General" yet still fits on a single SPA line.
 SUMMARY_MAX_LEN = 200
@@ -744,26 +744,6 @@ async def set_summary(
     row.summary = trimmed
     await session.flush()
     return row
-
-
-async def list_pending_summaries(
-    session: AsyncSession,
-    *,
-    limit: int = 50,
-) -> list[EntityRevision]:
-    """Return sealed revisions whose ``summary`` is still NULL, oldest
-    first. Used by the worker sweep to back-fill labels via the LLM in
-    chronological order so the timeline becomes "speaking" from the
-    earliest gap onwards.
-    """
-    stmt = (
-        select(EntityRevision)
-        .where(EntityRevision.sealed_at.is_not(None))
-        .where(EntityRevision.summary.is_(None))
-        .order_by(EntityRevision.sealed_at.asc())
-        .limit(limit)
-    )
-    return list((await session.execute(stmt)).scalars().all())
 
 
 async def erase_for_entity(
