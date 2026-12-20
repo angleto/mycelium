@@ -1,0 +1,118 @@
+import { test, expect, type Page } from '@playwright/test'
+import { authedApi } from './api'
+import { E2E_EMAIL as EMAIL, E2E_PASSWORD as PASSWORD } from './global-setup'
+
+// A task that waits for another says it where it is met, and the wait is
+// ended and put back there (docs/adr/0129). On 2026-12-19 a person needed
+// three attempts to end one: the task did not say it was waiting, and the
+// graph removed the wrong row of two that began alike, with no way back.
+
+async function login(page: Page) {
+  await page.goto('/login')
+  await page.locator('input[type=email]').fill(EMAIL)
+  await page.locator('input[type=password]').fill(PASSWORD)
+  await page.locator('button[type=submit]').click()
+  await page.waitForURL('**/today', { timeout: 15_000 })
+}
+
+const END = /^(Stop waiting|Non aspettare più)$/
+const ASK = /^(Stop waiting\?|Non aspettare più\?)$/
+const UNDO = /^(Undo|Annulla)$/
+
+async function world() {
+  const { ctx, headers } = await authedApi()
+  const stamp = Date.now()
+  const task = async (title: string) =>
+    ((await (await ctx.post('/tasks', { headers, data: { title: `${title} ${stamp}` } })).json()) as { id: string }).id
+  const first = await task('shared first')
+  const a = await task('reader A')
+  const b = await task('reader B')
+  for (const successor of [a, b]) {
+    const r = await ctx.post('/dependencies', {
+      headers,
+      data: { predecessor_id: first, successor_id: successor, type: 'FS', reason: 'it reads what that writes' },
+    })
+    expect(r.ok()).toBe(true)
+  }
+  const holds = async (id: string) =>
+    ((await (await ctx.get(`/tasks/${id}`, { headers })).json()) as { held_back_by: unknown[] }).held_back_by
+  return { ctx, stamp, first, a, b, holds }
+}
+
+for (const viewport of [
+  { width: 1280, height: 900 },
+  { width: 390, height: 844 },
+]) {
+  test(`a held task says why, is let go and held again at ${viewport.width}px`, async ({ page }) => {
+    const w = await world()
+    await page.setViewportSize(viewport)
+    await login(page)
+    const before = await w.holds(w.a)
+    expect(before).toHaveLength(1)
+
+    await page.goto(`/tasks/${w.a}`)
+    const notice = page.getByTestId('wait-notice')
+    await expect(notice).toContainText(`shared first ${w.stamp}`)
+    await expect(notice).toContainText(/Cannot start until this finishes|Non può iniziare: aspetta che finisca/)
+    await expect(notice).toContainText('it reads what that writes')
+    // Told before anything else of the task, and reachable without scrolling.
+    await expect(notice.getByRole('button', { name: END })).toBeInViewport()
+
+    await notice.getByRole('button', { name: END }).click()
+    const dialog = page.getByRole('dialog', { name: ASK })
+    await expect(dialog).toContainText(`reader A ${w.stamp}`)
+    await expect(dialog).toContainText(`shared first ${w.stamp}`)
+    await expect(dialog).toContainText(/able to start immediately|potrà iniziare subito/)
+    await dialog.getByRole('button', { name: END }).click()
+
+    await expect(notice).toHaveCount(0)
+    expect(await w.holds(w.a)).toEqual([])
+    expect(await w.holds(w.b)).toHaveLength(1)
+
+    await page.getByRole('button', { name: UNDO }).click()
+    await expect(notice).toContainText('it reads what that writes')
+    expect(await w.holds(w.a)).toEqual(before)
+    await w.ctx.dispose()
+  })
+}
+
+test('two waits for one task are told apart before either is ended', async ({ page }) => {
+  const w = await world()
+  await login(page)
+  await page.goto(`/tasks/${w.first}`)
+  for (const name of ['reader A', 'reader B']) {
+    const row = page.locator('.connections__row', { hasText: `${name} ${w.stamp}` })
+    await row.getByRole('button', { name: /^(Let it start|Non farlo aspettare più)$/ }).click()
+    const dialog = page.getByRole('dialog', { name: ASK })
+    await expect(dialog).toContainText(`${name} ${w.stamp}`)
+    await expect(dialog).not.toContainText(`${name === 'reader A' ? 'reader B' : 'reader A'} ${w.stamp}`)
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    // Escape closed the question and not the task under it.
+    await expect(row).toBeVisible()
+  }
+  // The list says it too, on the row of the task that waits.
+  await page.goto('/tasks')
+  await expect(page.locator('.waitbadge', { hasText: `shared first ${w.stamp}` }).first()).toBeVisible()
+  await w.ctx.dispose()
+})
+
+test('on the graph the undo is in view from the last row of a long list', async ({ page }) => {
+  const w = await world()
+  for (let i = 0; i < 4; i++) await world().then((x) => x.ctx.dispose())
+  await login(page)
+  await page.goto('/graph')
+  // Newest first, so the wait made before the others is below them.
+  const row = page.locator('.list li', { hasText: `reader A ${w.stamp}` })
+  await row.getByRole('button', { name: END }).click()
+  const dialog = page.getByRole('dialog', { name: ASK })
+  await expect(dialog).toContainText(`reader A ${w.stamp}`)
+  await dialog.getByRole('button', { name: END }).click()
+  await expect(row).toHaveCount(0)
+  expect(await w.holds(w.a)).toEqual([])
+  await expect(page.getByRole('button', { name: UNDO })).toBeInViewport()
+  await page.getByRole('button', { name: UNDO }).click()
+  await expect(row).toHaveCount(1)
+  expect(await w.holds(w.a)).toHaveLength(1)
+  await w.ctx.dispose()
+})

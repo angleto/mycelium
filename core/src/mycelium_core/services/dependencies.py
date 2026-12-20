@@ -6,16 +6,20 @@ query, derived blocked overlay. CPM scheduling consumes these in F3.
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
 from typing import Any
 
-from sqlalchemy import and_, or_, select, text
+from sqlalchemy import delete, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mycelium_core.errors import DomainError, NotFoundError
+from mycelium_core.errors import ConflictError, DomainError, NotFoundError
 from mycelium_core.i18n import MessageCode
-from mycelium_core.models.dependency import DependencyType, TaskDependency
+from mycelium_core.models.dependency import (
+    REASON_MAX,
+    DependencyType,
+    RemovedDependency,
+    TaskDependency,
+)
 from mycelium_core.models.membership import Role
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_tag import TaskTag
@@ -68,9 +72,38 @@ async def add_dependency(
     predecessor_id: uuid.UUID,
     successor_id: uuid.UUID,
     type: DependencyType,
+    reason: str | None,
     lag_working_minutes: int = 0,
 ) -> TaskDependency:
+    """Make the successor wait for the predecessor, for ``reason``: whoever
+    later meets the wait decides about it from those words, so a dependency
+    without them is refused (docs/adr/0129)."""
+    why = (reason or "").strip()
+    if not why or len(why) > REASON_MAX:
+        raise DomainError(MessageCode.DEPENDENCY_REASON, limit=REASON_MAX)
+    dep = TaskDependency(
+        org_id=org_id,
+        predecessor_id=predecessor_id,
+        successor_id=successor_id,
+        type=type,
+        lag_working_minutes=lag_working_minutes,
+        reason=why,
+    )
+    return await _insert(session, org_id=org_id, actor_id=actor_id, dep=dep, action="create")
+
+
+async def _insert(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    dep: TaskDependency,
+    action: str,
+) -> TaskDependency:
+    """Put ``dep`` in the graph: what a new dependency and one put back are
+    both checked for."""
     await require_role(session, org_id, actor_id, Role.member)
+    predecessor_id, successor_id = dep.predecessor_id, dep.successor_id
     if predecessor_id == successor_id:
         raise DomainError(MessageCode.DEPENDENCY_CYCLE)
     await get_task(session, org_id=org_id, task_id=predecessor_id)
@@ -89,13 +122,17 @@ async def add_dependency(
     adj = await _adjacency(session)
     if _reachable(adj, successor_id, predecessor_id):
         raise DomainError(MessageCode.DEPENDENCY_CYCLE)
-    dep = TaskDependency(
-        org_id=org_id,
-        predecessor_id=predecessor_id,
-        successor_id=successor_id,
-        type=type,
-        lag_working_minutes=lag_working_minutes,
-    )
+    twin = (
+        await session.execute(
+            select(TaskDependency.id).where(
+                TaskDependency.predecessor_id == predecessor_id,
+                TaskDependency.successor_id == successor_id,
+                TaskDependency.type == dep.type,
+            )
+        )
+    ).scalar_one_or_none()
+    if twin is not None:
+        raise ConflictError(MessageCode.DEPENDENCY_EXISTS, dependency_id=str(twin))
     try:
         async with session.begin_nested():
             session.add(dep)
@@ -108,7 +145,7 @@ async def add_dependency(
         actor_id=actor_id,
         entity="dependency",
         entity_id=dep.id,
-        action="create",
+        action=action,
     )
     return dep
 
@@ -139,6 +176,18 @@ async def remove_dependency(
 ) -> None:
     await require_role(session, org_id, actor_id, Role.member)
     dep = await get_dependency(session, org_id=org_id, dependency_id=dependency_id)
+    session.add(
+        RemovedDependency(
+            id=dep.id,
+            org_id=org_id,
+            predecessor_id=dep.predecessor_id,
+            successor_id=dep.successor_id,
+            type=dep.type,
+            lag_working_minutes=dep.lag_working_minutes,
+            reason=dep.reason,
+            set_at=dep.created_at,
+        )
+    )
     await session.delete(dep)
     await session.flush()
     await audit.log(
@@ -151,34 +200,39 @@ async def remove_dependency(
     )
 
 
-async def list_dependencies(
+async def restore_dependency(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
-    task_id: uuid.UUID | None = None,
-    limit: int | None = None,
-    after: tuple[datetime, uuid.UUID] | None = None,
-) -> list[TaskDependency]:
-    """Dependency edges, newest first (created_at desc, id asc -- a total
-    order). With ``task_id`` only those touching the task (naturally small);
-    without it the whole RLS-scoped graph, so ``limit`` + the ``after`` keyset
-    cursor page that org-wide branch instead of streaming every edge."""
-    stmt = select(TaskDependency).order_by(TaskDependency.created_at.desc(), TaskDependency.id)
-    if task_id is not None:
-        stmt = stmt.where(
-            (TaskDependency.predecessor_id == task_id) | (TaskDependency.successor_id == task_id)
+    actor_id: uuid.UUID,
+    dependency_id: uuid.UUID,
+) -> TaskDependency:
+    """Put back a dependency that was removed, as it was: the same id, so
+    the log still names who set it, the same reason and the same date. It is
+    checked as a new one is, since the graph may have changed meanwhile."""
+    await require_role(session, org_id, actor_id, Role.member)
+    removed = (
+        await session.execute(
+            # Taken out in one statement, so of two calls at once only one
+            # has the row to put back.
+            delete(RemovedDependency)
+            .where(RemovedDependency.id == dependency_id, RemovedDependency.org_id == org_id)
+            .returning(RemovedDependency)
         )
-    if after is not None:
-        ac, ai = after
-        stmt = stmt.where(
-            or_(
-                TaskDependency.created_at < ac,
-                and_(TaskDependency.created_at == ac, TaskDependency.id > ai),
-            )
-        )
-    if limit is not None and limit > 0:
-        stmt = stmt.limit(limit)
-    return list((await session.execute(stmt)).scalars().all())
+    ).scalar_one_or_none()
+    if removed is None:
+        raise NotFoundError(MessageCode.DEPENDENCY_NOT_REMOVED)
+    dep = TaskDependency(
+        id=removed.id,
+        org_id=org_id,
+        predecessor_id=removed.predecessor_id,
+        successor_id=removed.successor_id,
+        type=removed.type,
+        lag_working_minutes=removed.lag_working_minutes,
+        reason=removed.reason,
+        created_at=removed.set_at,
+    )
+    return await _insert(session, org_id=org_id, actor_id=actor_id, dep=dep, action="restore")
 
 
 async def _blocked_ids(session: AsyncSession, node_ids: set[uuid.UUID]) -> set[uuid.UUID]:
@@ -229,7 +283,15 @@ async def graph(
         ).all():
             state_names[sid] = name
     blocked = await _blocked_ids(session, node_ids)
-    deps = await list_dependencies(session, org_id=org_id)
+    deps = (
+        (
+            await session.execute(
+                select(TaskDependency).order_by(TaskDependency.created_at.desc(), TaskDependency.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
     edges = [
         {
             "predecessor": str(d.predecessor_id),

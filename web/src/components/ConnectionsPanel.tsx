@@ -7,6 +7,8 @@ import { useWorkflowStates } from '../lib/useWorkflowStates'
 import type { components } from '../shared'
 import { NotePickList } from './NotePickList'
 import { TaskPickList } from './TaskPickList'
+import { useEndWait } from './useEndWait'
+import { WaitWhy } from './Waits'
 
 // One way to connect two things, notes or tasks (ADR-0077).
 //
@@ -26,7 +28,11 @@ type Choice = components['schemas']['ConnectionChoice']
 type Task = components['schemas']['TaskOut']
 type Tag = components['schemas']['TagOut']
 
-const DEP_TYPES = ['FS', 'SS', 'FF', 'SF'] as const
+// The two a person sets: both keep the waiting task from starting. FF and SF
+// bind planned dates and hold no start, so offered as a wait they would read
+// as one that does nothing; set by an agent, they are shown for what they do
+// (docs/adr/0129).
+const DEP_TYPES = ['FS', 'SS'] as const
 
 function choiceKey(c: Choice): string {
   return `${c.relation}:${c.direction}:${c.other_kind}`
@@ -36,7 +42,20 @@ function groupKey(c: Connection): string {
   return `${c.relation}.${c.direction}`
 }
 
-export function ConnectionsPanel({ kind, id }: { kind: ItemKind; id: string }) {
+export function ConnectionsPanel({
+  kind,
+  id,
+  readAgain,
+  onChanged,
+}: {
+  kind: ItemKind
+  id: string
+  /** Read the connections again when this changes: the page ended or put
+   *  back a wait outside the panel. */
+  readAgain?: string
+  /** A connection changed here, so the page around may read stale. */
+  onChanged?: () => void
+}) {
   const { t } = useTranslation()
   const [items, setItems] = useState<Connection[]>([])
   const [choices, setChoices] = useState<Choice[]>([])
@@ -46,6 +65,8 @@ export function ConnectionsPanel({ kind, id }: { kind: ItemKind; id: string }) {
   const [adding, setAdding] = useState<string>('')
   const [depType, setDepType] = useState<(typeof DEP_TYPES)[number]>('FS')
   const [lag, setLag] = useState('0')
+  const [reason, setReason] = useState('')
+  const [picked, setPicked] = useState<string | null>(null)
   const [tasks, setTasks] = useState<Task[]>([])
   const [tags, setTags] = useState<Tag[]>([])
   const wfStates = useWorkflowStates()
@@ -72,7 +93,13 @@ export function ConnectionsPanel({ kind, id }: { kind: ItemKind; id: string }) {
     return () => {
       active = false
     }
-  }, [load])
+  }, [load, readAgain])
+
+  const changed = useCallback(async () => {
+    await load()
+    onChanged?.()
+  }, [load, onChanged])
+  const { ask, ui: endWait } = useEndWait(changed)
 
   const choice = choices.find((c) => choiceKey(c) === adding) ?? null
 
@@ -123,6 +150,7 @@ export function ConnectionsPanel({ kind, id }: { kind: ItemKind; id: string }) {
         that_id: otherId,
         dependency_type: choice.relation === 'depends_on' ? depType : null,
         lag_minutes: choice.relation === 'depends_on' ? Number(lag) || 0 : null,
+        reason: choice.relation === 'depends_on' ? reason.trim() : null,
       },
     })
     setBusy(false)
@@ -131,7 +159,9 @@ export function ConnectionsPanel({ kind, id }: { kind: ItemKind; id: string }) {
       return
     }
     setAdding('')
-    await load()
+    setPicked(null)
+    setReason('')
+    await changed()
   }
 
   async function disconnect(c: Connection) {
@@ -146,23 +176,7 @@ export function ConnectionsPanel({ kind, id }: { kind: ItemKind; id: string }) {
       setErr(errMessage(error))
       return
     }
-    await load()
-  }
-
-  function detail(c: Connection): string | null {
-    if (c.relation !== 'depends_on') return null
-    const d = c.detail as { type?: string; lag_minutes?: number; holding?: boolean } | undefined
-    const lagMin = d?.lag_minutes ?? 0
-    // ``holding`` comes from the server's readiness rule: the waiting task
-    // cannot start yet because of this dependency.
-    const holding = d?.holding ? t(`itemConnections.holding.${c.direction === 'in' ? 'in' : 'out'}`) : null
-    return [
-      t(`itemConnections.depType.${d?.type ?? 'FS'}`),
-      lagMin ? t('itemConnections.lag', { minutes: lagMin }) : null,
-      holding,
-    ]
-      .filter(Boolean)
-      .join(' · ')
+    await changed()
   }
 
   return (
@@ -171,6 +185,7 @@ export function ConnectionsPanel({ kind, id }: { kind: ItemKind; id: string }) {
         {t('itemConnections.title')}
       </h2>
       {err && <p className="error">{err}</p>}
+      {endWait}
       {!loaded ? (
         <p className="hint">{t('common.loading')}</p>
       ) : groups.length === 0 ? (
@@ -191,8 +206,27 @@ export function ConnectionsPanel({ kind, id }: { kind: ItemKind; id: string }) {
                   >
                     {c.other_title || t('itemConnections.untitled')}
                   </Link>
-                  {detail(c) && <span className="muted">{detail(c)}</span>}
-                  {c.removable ? (
+                  {c.wait && (
+                    <span className="muted">
+                      {t(`itemConnections.depType.${c.wait.type}`)}
+                      {c.wait.lag_working_minutes
+                        ? ` · ${t('itemConnections.lag', { minutes: c.wait.lag_working_minutes })}`
+                        : ''}
+                      {c.wait.holding &&
+                        ` · ${t(`itemConnections.holding.${c.direction === 'in' ? 'in' : 'out'}`)}`}
+                    </span>
+                  )}
+                  {c.wait && <WaitWhy wait={c.wait} />}
+                  {c.wait ? (
+                    <button
+                      type="button"
+                      className="btn--ghost btn--sm"
+                      disabled={busy}
+                      onClick={() => c.wait && ask(c.wait)}
+                    >
+                      {t(c.direction === 'in' ? 'waits.endIn' : 'waits.end')}
+                    </button>
+                  ) : c.removable ? (
                     <button
                       type="button"
                       className="btn--ghost btn--sm"
@@ -221,7 +255,10 @@ export function ConnectionsPanel({ kind, id }: { kind: ItemKind; id: string }) {
         <div className="connections__add">
           <label className="connections__addrow">
             <span>{t('itemConnections.connect')}</span>
-            <select value={adding} onChange={(e) => setAdding(e.target.value)}>
+            <select value={adding} onChange={(e) => {
+                setAdding(e.target.value)
+                setPicked(null)
+              }}>
               <option value="">{t('itemConnections.choose')}</option>
               {choices.map((c) => (
                 <option key={choiceKey(c)} value={choiceKey(c)}>
@@ -255,6 +292,14 @@ export function ConnectionsPanel({ kind, id }: { kind: ItemKind; id: string }) {
                   className="connections__lag"
                 />
               </label>
+              <label className="connections__reason">
+                <span>{t('waits.reasonLabel')}</span>
+                <input
+                  value={reason}
+                  maxLength={500}
+                  onChange={(e) => setReason(e.target.value)}
+                />
+              </label>
             </div>
           )}
           {choice && (
@@ -271,12 +316,26 @@ export function ConnectionsPanel({ kind, id }: { kind: ItemKind; id: string }) {
                   tasks={tasks.filter((x) => x.id !== id && !connected.has(x.id))}
                   tags={tags}
                   states={wfStates}
-                  value={null}
-                  onPick={(otherId) => void connect(otherId)}
+                  value={picked}
+                  onPick={(otherId) =>
+                    // A wait needs its reason too, so picking the task is
+                    // not yet the act.
+                    choice.relation === 'depends_on' ? setPicked(otherId) : void connect(otherId)
+                  }
                   placeholder={t('itemConnections.pickTask')}
                 />
               )}
             </div>
+          )}
+          {choice?.relation === 'depends_on' && (
+            <button
+              type="button"
+              className="btn--sm"
+              disabled={busy || !picked || !reason.trim()}
+              onClick={() => picked && void connect(picked)}
+            >
+              {t('waits.add')}
+            </button>
           )}
         </div>
       )}

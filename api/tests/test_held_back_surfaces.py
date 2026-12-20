@@ -24,7 +24,7 @@ Mutants run against these tests on 2026-12-18 and reverted, each failing the
 test named:
 
 * the successor's ``awaits_start`` filter dropped from
-  ``readiness.holding_back_by_task``:
+  ``waits.holds``:
   ``test_a_task_already_in_work_is_not_held_back``;
 * ``admit`` removed from ``tasks.release_dependency_hold``, the label of
   ``task_dependencies`` removed from ``person_acts``:
@@ -36,20 +36,31 @@ test named:
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import uuid
 from collections.abc import Iterator
 from typing import Any
 
+import httpx
 import pytest
 from _fake_embedder import FakeEmbedder  # type: ignore[import-not-found]
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import text
+from test_verification_record_surfaces import _Bridge  # type: ignore[import-not-found]
 from tests_helpers import as_agent, mcp_handoff, stdio_agent
+from typer.testing import CliRunner
 
 from mycelium_api.main import app
+from mycelium_cli.cmds import tasks as tasks_cmd
+from mycelium_core.db import tenant_session
 from mycelium_core.embedder import set_embedder_override
 from mycelium_core.errors import DomainError
-from mycelium_core.i18n import MessageCode
+from mycelium_core.i18n import MessageCode, render
+from mycelium_core.security import decode_token
+from mycelium_core.services import decision_requests as requests_svc
 from mycelium_mcp.server import (
+    add_dependency,
     get_task,
     list_dependencies,
     remove_dependency,
@@ -59,6 +70,7 @@ from mycelium_mcp.server import (
     worker_open,
 )
 from mycelium_mcp.tools_person_acts import TOOLS
+from mycelium_mcp.worker_arg import _WORKER
 
 
 @pytest.fixture(autouse=True)
@@ -68,6 +80,10 @@ def _embedder() -> Iterator[None]:
         yield
     finally:
         set_embedder_override(None)
+
+
+#: Why the waits of these tests were set.
+WHY = "the second reads what the first writes"
 
 
 class _Ws:
@@ -101,7 +117,7 @@ class _Ws:
         r = await self.c.post(
             "/dependencies",
             headers=self.h,
-            json={"predecessor_id": pred, "successor_id": succ, "type": "FS"},
+            json={"predecessor_id": pred, "successor_id": succ, "type": "FS", "reason": WHY},
         )
         assert r.status_code == 200, r.text
         return str(r.json()["id"])
@@ -145,6 +161,11 @@ async def _ws(c: AsyncClient) -> _Ws:
     ws.states = {s["name"]: s["id"] for s in got}
     ws.agent = await stdio_agent(ws.token, ws.org)
     return ws
+
+
+def _waited(holds: list[dict[str, Any]]) -> list[str]:
+    """The tasks waited for, as ``held_back_by`` names them."""
+    return [h["task_id"] for h in holds]
 
 
 def _client() -> AsyncClient:
@@ -205,13 +226,13 @@ async def test_every_door_says_what_holds_a_task_back(pred_state: str) -> None:
             await ws.move(pred, "in_progress", "verify")
 
         got = await _surfaces(ws, succ, pred, release=False)
-        assert got["rest_get"] == [pred]
-        assert got["rest_list"] == [pred]
+        assert _waited(got["rest_get"]) == [pred]
+        assert _waited(got["rest_list"]) == [pred]
         assert got["rest_list_pred"] == []
-        assert got["rest_lease"] == [pred]
+        assert _waited(got["rest_lease"]) == [pred]
         assert got["mcp_get"]["state"] == "todo"
-        assert got["mcp_get"]["held_back_by"] == [pred]
-        assert got["mcp_lease"]["held_back_by"] == [pred]
+        assert _waited(got["mcp_get"]["held_back_by"]) == [pred]
+        assert _waited(got["mcp_lease"]["held_back_by"]) == [pred]
         # The read agrees with the refusal of the start it announces.
         async with as_agent(ws.agent):
             refused = await _code(
@@ -297,7 +318,7 @@ async def test_an_agent_proposes_ending_the_hold_and_the_person_confirms() -> No
         assert act["act"]["operation"] == "tasks.release_dependency_hold"
         fields = {f["name"]: f for f in act["act"]["fields"]}
         assert fields["dependency_id"]["objects"] == [
-            {"id": dep, "label": "e27cdce3 the predecessor (FS) -> c0010da1 the successor"}
+            {"id": dep, "label": '"c0010da1 the successor" waits for "e27cdce3 the predecessor"'}
         ]
 
         r = await c.post(
@@ -326,3 +347,322 @@ async def test_an_agent_proposes_ending_the_hold_and_the_person_confirms() -> No
         assert moved["task_id"] == succ
         now = (await c.get(f"/tasks/{succ}", headers=ws.h)).json()
         assert now["state"] == "in_progress"
+
+
+# ----- a wait says why and who, and can be put back (task fe7fa7e7, ADR-0129) ----
+
+
+async def _waits(ws: _Ws, task: str) -> list[dict[str, Any]]:
+    r = await ws.c.get("/dependencies", headers=ws.h, params={"task_id": task})
+    assert r.status_code == 200, r.text
+    return list(r.json())
+
+
+async def _forget_reason(ws: _Ws, dep: str) -> None:
+    """Leave ``dep`` as migration 0108 found every dependency: no reason."""
+    user = str(decode_token(ws.token)["sub"])
+    async with tenant_session(ws.org, user) as s:
+        await s.execute(
+            text("UPDATE task_dependencies SET reason = NULL WHERE id = :d"), {"d": uuid.UUID(dep)}
+        )
+
+
+async def test_a_wait_says_what_it_waits_for_why_and_who_set_it() -> None:
+    async with _client() as c:
+        ws = await _ws(c)
+        actors = (await c.get("/actors", headers=ws.h)).json()
+        pred, other, succ = [await ws.task(t) for t in ("write it", "review it", "read it")]
+        first = await ws.fs(pred, succ)
+        async with as_agent(ws.agent):
+            second = (
+                await add_dependency(
+                    token="",
+                    org_id="",
+                    predecessor_id=other,
+                    successor_id=succ,
+                    type="FS",
+                    reason="nobody reads a draft",
+                )
+            )["id"]
+            seen = (await get_task(token="", org_id="", task_id=succ))["held_back_by"]
+        held = (await c.get(f"/tasks/{succ}", headers=ws.h)).json()["held_back_by"]
+        assert [(h["dependency_id"], h["title"], h["state"], h["reason"]) for h in held] == [
+            (first, "write it", "todo", WHY),
+            (second, "review it", "todo", "nobody reads a draft"),
+        ]
+        # The agent acts for the same user: the kind of caller tells them apart.
+        assert [h["set_by_agent"] for h in held] == [False, True]
+        assert held[0]["set_by"] in {a["handle"] for a in actors if a["kind"] == "user"}
+        assert [h["dependency_id"] for h in seen] == [first, second]
+        assert [h["reason"] for h in seen] == [WHY, "nobody reads a draft"]
+
+        # Each says how many others hold the task: ending one is not enough.
+        assert {w["id"]: (w["holding"], w["other_holds"]) for w in await _waits(ws, succ)} == {
+            first: (True, 1),
+            second: (True, 1),
+        }
+        await ws.move(other, "in_progress", "verify", "done")
+        assert {w["id"]: (w["holding"], w["other_holds"]) for w in await _waits(ws, succ)} == {
+            first: (True, 0),
+            second: (False, 1),
+        }
+
+        # One set before reasons were recorded says so, and invents none.
+        await _forget_reason(ws, first)
+        (held,) = (await c.get(f"/tasks/{succ}", headers=ws.h)).json()["held_back_by"]
+        assert held["reason"] is None
+        # The same wait, on the panel both tasks show.
+        for this, direction in ((succ, "out"), (pred, "in")):
+            items = (
+                await c.get(
+                    "/connections", headers=ws.h, params={"this_kind": "task", "this_id": this}
+                )
+            ).json()["items"]
+            mine = next(i for i in items if i["handle"] == f"dep:{first}")
+            assert mine["direction"] == direction
+            assert (mine["wait"]["successor_title"], mine["wait"]["reason"]) == ("read it", None)
+
+
+async def test_a_wait_without_a_reason_is_refused_at_every_door() -> None:
+    async with _client() as c:
+        ws = await _ws(c)
+        pred, succ = await ws.task("a"), await ws.task("b")
+        edge = {"predecessor_id": pred, "successor_id": succ, "type": "FS"}
+        assert (await c.post("/dependencies", headers=ws.h, json=edge)).status_code == 422
+        r = await c.post("/dependencies", headers=ws.h, json={**edge, "reason": "  "})
+        assert (r.status_code, r.json()["code"]) == (400, "dependency.reason")
+        r = await c.post(
+            "/connections/connect",
+            headers=ws.h,
+            json={
+                "this_kind": "task",
+                "this_id": succ,
+                "relation": "depends_on",
+                "direction": "out",
+                "that_kind": "task",
+                "that_id": pred,
+            },
+        )
+        assert (r.status_code, r.json()["code"]) == (400, "dependency.reason")
+        async with as_agent(ws.agent):
+            got = await _code(add_dependency, token="", org_id="", **edge, reason="")
+        assert got == "dependency.reason"
+        assert await _waits(ws, succ) == []
+
+
+@pytest.mark.parametrize("door", ["delete", "disconnect", "release"])
+@pytest.mark.parametrize("recorded", [True, False])
+async def test_a_removed_wait_is_put_back_as_it_was(door: str, recorded: bool) -> None:
+    async with _client() as c:
+        ws = await _ws(c)
+        pred, succ = await ws.task("a"), await ws.task("b")
+        dep = await ws.fs(pred, succ)
+        if not recorded:
+            await _forget_reason(ws, dep)
+        (before,) = await _waits(ws, succ)
+        if door == "delete":
+            r = await c.delete(f"/dependencies/{dep}", headers=ws.h)
+        elif door == "disconnect":
+            r = await c.post(
+                "/connections/disconnect",
+                headers=ws.h,
+                json={
+                    "this_kind": "task",
+                    "this_id": succ,
+                    "handle": f"dep:{dep}",
+                    "that_kind": "task",
+                },
+            )
+        else:
+            r = await c.post(
+                "/dependencies/release-hold", headers=ws.h, json={"dependency_id": dep}
+            )
+        assert r.status_code in (200, 204), r.text
+        assert await _waits(ws, succ) == []
+
+        # Another workspace does not see it, let alone put it back.
+        stranger = await _ws(c)
+        back = {"dependency_id": dep}
+        r = await c.post("/dependencies/restore", headers=stranger.h, json=back)
+        assert (r.status_code, r.json()["code"]) == (404, "dependency.not_removed")
+
+        r = await c.post("/dependencies/restore", headers=ws.h, json=back)
+        assert r.status_code == 200, r.text
+        assert r.json() == before
+        assert await _waits(ws, succ) == [before]
+        # Once: what is back is not removed any more.
+        r = await c.post("/dependencies/restore", headers=ws.h, json=back)
+        assert (r.status_code, r.json()["code"]) == (404, "dependency.not_removed")
+
+
+async def test_putting_a_wait_back_meets_the_graph_as_it_is_now() -> None:
+    async with _client() as c:
+        ws = await _ws(c)
+        pred, succ = await ws.task("a"), await ws.task("b")
+        dep = await ws.fs(pred, succ)
+        back = {"dependency_id": dep}
+        await c.delete(f"/dependencies/{dep}", headers=ws.h)
+        twin = await ws.fs(pred, succ)
+        r = await c.post("/dependencies/restore", headers=ws.h, json=back)
+        assert (r.status_code, r.json()["code"]) == (409, "dependency.exists")
+        await c.delete(f"/dependencies/{twin}", headers=ws.h)
+        opposite = await ws.fs(succ, pred)
+        r = await c.post("/dependencies/restore", headers=ws.h, json=back)
+        assert (r.status_code, r.json()["code"]) == (400, "dependency.cycle")
+        # A refusal consumed nothing: with the way clear it goes back.
+        await c.delete(f"/dependencies/{opposite}", headers=ws.h)
+        r = await c.post("/dependencies/restore", headers=ws.h, json=back)
+        assert r.status_code == 200, r.text
+
+
+async def test_the_persons_answer_ends_the_wait_it_was_asked_about() -> None:
+    """Measured in production on 2026-12-19: an escalation asked whether to
+    remove a dependency, the person answered yes, and the dependency stayed,
+    because the option carried no act. Carrying it, one answer is enough;
+    without it, the message says the answer changes nothing by itself."""
+    from mycelium_mcp import tools_tasks
+
+    async with _client() as c:
+        ws = await _ws(c)
+        pred, succ = await ws.task("the long one"), await ws.task("the ready one")
+        dep = await ws.fs(pred, succ)
+        options: list[dict[str, Any]] = [
+            {
+                "label": "Stop waiting",
+                "consequence": "It can start now.",
+                "act": {
+                    "operation": "tasks.release_dependency_hold",
+                    "params": {"dependency_id": dep},
+                },
+            },
+            {"label": "Keep waiting", "consequence": "It starts when the long one ends."},
+        ]
+        async with as_agent(ws.agent):
+            aw = str(_WORKER.get())
+            await task_lease_acquire(token="", org_id="", task_id=succ, worker_id=aw)
+            raised = await tools_tasks.TOOLS["escalate_task"](
+                token="",
+                org_id="",
+                task_id=succ,
+                reason="scope",
+                worker_id=aw,
+                request={
+                    "context": "The ready one needs nothing the long one makes.",
+                    "question": "Should it go on waiting?",
+                    "options": options,
+                    "recommended": "Stop waiting",
+                    "recommendation": "Nothing is gained by waiting.",
+                },
+            )
+            assert "error" not in raised, raised
+            st = await tools_tasks.TOOLS["task_escalations"](token="", org_id="", task_id=succ)
+        asked = st["escalations"][0]["question"]
+        user = str(decode_token(ws.token)["sub"])
+        async with tenant_session(ws.org, user) as s:
+            row = await requests_svc.get(
+                s,
+                org_id=uuid.UUID(ws.org),
+                person_id=uuid.UUID(user),
+                request_id=uuid.UUID(asked["decision_id"]),
+            )
+            lines = requests_svc.as_message(row, "en")
+        said = render(MessageCode.DECISION_OPT_RECORDS, "en")
+        assert [line.endswith(said) for line in lines if line.startswith("- ")] == [False, True]
+        # Asking ended nothing.
+        assert [w["id"] for w in await _waits(ws, succ)] == [dep]
+
+        r = await c.post(
+            "/decisions/answer",
+            headers=ws.h,
+            json={
+                "decision_id": asked["decision_id"],
+                "digest": asked["digest"],
+                "label": "Stop waiting",
+            },
+        )
+        assert r.status_code == 200, r.text
+        assert await _waits(ws, succ) == []
+        read = (await c.get(f"/tasks/{succ}", headers=ws.h)).json()
+        assert read["held_back_by"] == []
+        async with as_agent(ws.agent):
+            aw = (await worker_open(token="", org_id=""))["worker_id"]
+            await task_lease_acquire(token="", org_id="", task_id=succ, worker_id=aw)
+            moved = await set_task_state(
+                token="",
+                org_id="",
+                task_id=succ,
+                expected_version=read["version"],
+                state_id=ws.states["in_progress"],
+                worker_id=aw,
+            )
+        assert moved["task_id"] == succ, moved
+
+
+async def test_two_waits_for_one_task_are_told_apart_by_name() -> None:
+    """The wrong wait was removed in production on 2026-12-19: two rows began
+    with the predecessor they shared. Named, the task that waits comes first,
+    so two waits for one task differ from their first words."""
+    async with _client() as c:
+        ws = await _ws(c)
+        pred = await ws.task("the shared one")
+        succs = [await ws.task("the first reader"), await ws.task("the second reader")]
+        deps = [await ws.fs(pred, s) for s in succs]
+        names = []
+        for dep in deps:
+            async with as_agent(ws.agent):
+                prop = await TOOLS["release_dependency_hold"](
+                    token="", org_id="", dependency_id=dep
+                )
+            shown = (await c.get(f"/decisions/{prop['decision_id']}", headers=ws.h)).json()
+            act = next(o for o in shown["options"] if o["kind"] == "act")["act"]
+            names.append(act["fields"][0]["objects"][0]["label"])
+        assert names == [
+            '"the first reader" waits for "the shared one"',
+            '"the second reader" waits for "the shared one"',
+        ]
+
+
+async def test_the_terminal_says_the_wait_ends_it_and_puts_it_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with _client() as c:
+        ws = await _ws(c)
+        pred, succ = await ws.task("write [it]"), await ws.task("read it")
+        loop = asyncio.get_running_loop()
+
+        @contextlib.contextmanager
+        def _cli_client(*_a: Any, **_k: Any) -> Iterator[httpx.Client]:
+            with httpx.Client(
+                transport=_Bridge(loop, c), base_url="http://t", headers=ws.h
+            ) as sync:
+                yield sync
+
+        monkeypatch.setattr(tasks_cmd, "client", _cli_client)
+
+        async def run(*args: str, stdin: str = "") -> str:
+            got = await asyncio.to_thread(
+                CliRunner().invoke, tasks_cmd.app, list(args), input=stdin, catch_exceptions=False
+            )
+            assert got.exit_code == 0, got.output
+            return " ".join(got.output.split())
+
+        assert "waits for" in await run("wait", succ, pred, "--why", "nothing [yet] to read")
+        (before,) = await _waits(ws, succ)
+        shown = await run("show", succ)
+        assert "Cannot start: it waits for write [it] (todo) to finish" in shown
+        assert "why: nothing [yet] to read" in shown
+        assert "[FS]" not in await run("graph", succ)
+
+        # Not confirmed, nothing ends.
+        no = await asyncio.to_thread(
+            CliRunner().invoke, tasks_cmd.app, ["unwait", succ, pred], input="n\n"
+        )
+        assert no.exit_code == 1
+        assert "'read it' waits for 'write [it]' to finish" in no.output
+        assert "'read it' will be able to start immediately." in no.output
+        assert await _waits(ws, succ) == [before]
+        ended = await run("unwait", succ, pred, stdin="y\n")
+        assert f"mycelium task rewait {before['id']}" in ended
+        assert await _waits(ws, succ) == []
+        await run("rewait", before["id"])
+        assert await _waits(ws, succ) == [before]

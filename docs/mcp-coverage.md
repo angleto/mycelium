@@ -59,7 +59,7 @@ handles (see the generated `tasks` section below). An agent never needs to
 over-fetch the org table and filter in its head.
 
 <!-- BEGIN GENERATED: mcp tool inventory (scripts/gen_mcp_coverage.py) -->
-**364 tools across 23 domains.** This inventory is generated from the live registry by `scripts/gen_mcp_coverage.py` — do not edit by hand; run `make mcp-coverage` to refresh. The one-line summary is each tool's first docstring line, so it cannot drift from the code.
+**365 tools across 23 domains.** This inventory is generated from the live registry by `scripts/gen_mcp_coverage.py` — do not edit by hand; run `make mcp-coverage` to refresh. The one-line summary is each tool's first docstring line, so it cannot drift from the code.
 
 ### search (3)
 
@@ -137,13 +137,14 @@ over-fetch the org table and filter in its head.
 | `kg_review_pending` | The knowledge-graph review inbox (ADR-0071): facts a model extracted |
 | `kg_review_reject` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
 
-### connections (3)
+### connections (4)
 
 | Tool | Summary |
 |---|---|
 | `connect_items` | Connect a note or a task to another note or task with one of the |
 | `disconnect_items` | Remove a connection by the ``handle`` connections.list gave. A |
 | `list_connections` | Every connection of a note or a task, from every mechanism (typed |
+| `restore_dependency` | Put back a dependency that was removed, as it was: the same id, type, |
 
 ### decisions (2)
 
@@ -174,7 +175,7 @@ over-fetch the org table and filter in its head.
 | Tool | Summary |
 |---|---|
 | `accept_suggestion_on_decision` | Accept a suggestion that a PERSON has decided to accept, on their |
-| `add_dependency` | Add a typed task dependency (FS/SS/FF/SF). Cycles are rejected. |
+| `add_dependency` | Make the successor wait for the predecessor. ``type``: FS until it |
 | `add_task_relation` | Link two tasks as "related" (symmetric, bidirectional; NOT a |
 | `graph` | Return the dependency DAG (nodes + edges) for a scope. |
 | `link_notes` | Link two notes with a typed relation. The mycelial 4-verb model |
@@ -183,7 +184,7 @@ over-fetch the org table and filter in its head.
 | `list_task_relations` | List symmetric "related task" links (a pure navigation aid, |
 | `propose_suggestion` | Propose an edit to a markdown document: replace ``original_text`` |
 | `propose_suggestion_instructions` | Propose a suggestion whose text comes from a local file (kept out of the model); needs a PAT. |
-| `remove_dependency` | Remove a task dependency edge. |
+| `remove_dependency` | Remove a task dependency. ``restore_dependency`` with the same id puts |
 | `remove_task_relation` | Remove a symmetric task relation by its id (from |
 | `resolve_annotation` | Mark a comment thread resolved. An instruction (a comment a person |
 | `resolve_prefix` | Resolve a short UUID prefix (the 8-char id in a roadmap note or a |

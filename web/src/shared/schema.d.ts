@@ -3247,6 +3247,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/dependencies/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restore Dependency
+         * @description Put back a dependency that was removed, as it was: the same id, type,
+         *     reason, author and date. Refused when the same one was set again
+         *     meanwhile (dependency.exists), or when it would now close a cycle.
+         */
+        post: operations["restore_dependency_dependencies_restore_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/dependencies": {
         parameters: {
             query?: never;
@@ -12200,8 +12222,8 @@ export interface components {
          * ConnectIn
          * @description Connect this item to another: ``direction`` ``out`` makes "this item
          *     <relation> other", ``in`` makes "other <relation> this item", ``none``
-         *     for ``related``. A dependency takes ``dependency_type`` (FS, SS, FF,
-         *     SF; default FS) and ``lag_minutes``.
+         *     for ``related``. A dependency needs a ``reason``, and takes
+         *     ``dependency_type`` (FS, SS, FF, SF; default FS) and ``lag_minutes``.
          */
         ConnectIn: {
             this_kind: components["schemas"]["ItemKind"];
@@ -12222,6 +12244,11 @@ export interface components {
             dependency_type?: string | null;
             /** Lag Minutes */
             lag_minutes?: number | null;
+            /**
+             * Reason
+             * @description For depends_on, required: why the one task waits for the other.
+             */
+            reason?: string | null;
         };
         /** ConnectionActionOut */
         ConnectionActionOut: {
@@ -12264,13 +12291,8 @@ export interface components {
             removable: boolean;
             /** Created At */
             created_at?: string | null;
-            /**
-             * Detail
-             * @default {}
-             */
-            detail?: {
-                [key: string]: unknown;
-            };
+            /** @description For depends_on: both ends, why the one waits, and who set it. */
+            wait?: components["schemas"]["Wait"] | null;
         };
         /** ConnectionsOut */
         ConnectionsOut: {
@@ -12662,29 +12684,11 @@ export interface components {
              * @default 0
              */
             lag_working_minutes?: number;
-        };
-        /** DependencyOut */
-        DependencyOut: {
             /**
-             * Id
-             * Format: uuid
+             * Reason
+             * @description Why the successor waits.
              */
-            id: string;
-            /**
-             * Predecessor Id
-             * Format: uuid
-             */
-            predecessor_id: string;
-            /**
-             * Successor Id
-             * Format: uuid
-             */
-            successor_id: string;
-            type: components["schemas"]["DependencyType"];
-            /** Lag Working Minutes */
-            lag_working_minutes: number;
-            /** Version */
-            version: number;
+            reason: string;
         };
         /**
          * DependencyType
@@ -15212,6 +15216,53 @@ export interface components {
              */
             stale: boolean;
         };
+        /**
+         * Hold
+         * @description What keeps a task from starting now: one wait, named by the task it
+         *     waits for. ``dependency_id`` is what ending it takes.
+         */
+        Hold: {
+            /** @description FS: until the other finishes. SS: until it starts. FF and SF bind the planned dates and hold no start. */
+            type: components["schemas"]["DependencyType"];
+            /**
+             * Reason
+             * @description Why it waits, as whoever set it wrote; null: set before reasons were recorded.
+             */
+            reason: string | null;
+            /**
+             * Set By
+             * @description The handle of who set it; null when not known.
+             */
+            set_by: string | null;
+            /**
+             * Set By Agent
+             * @description Whether an agent set it, and not a person.
+             */
+            set_by_agent: boolean;
+            /**
+             * Set At
+             * Format: date-time
+             */
+            set_at: string;
+            /**
+             * Dependency Id
+             * Format: uuid
+             */
+            dependency_id: string;
+            /**
+             * Task Id
+             * Format: uuid
+             * @description The task waited for.
+             */
+            task_id: string;
+            /** Title */
+            title: string;
+            /**
+             * State
+             * @description The state that task is in.
+             */
+            state: string;
+        };
         /** HolidayIn */
         HolidayIn: {
             /**
@@ -16630,9 +16681,9 @@ export interface components {
             idle_since?: string | null;
             /**
              * Held Back By
-             * @description Predecessors whose dependency holds the leased task back from starting; empty when it may be started.
+             * @description The waits that keep the leased task from starting, each with its reason; empty when it may be started.
              */
-            held_back_by?: string[];
+            held_back_by?: components["schemas"]["Hold"][];
         };
         /** LeasePullIn */
         LeasePullIn: {
@@ -16740,9 +16791,9 @@ export interface components {
             idle_since?: string | null;
             /**
              * Held Back By
-             * @description Predecessors whose dependency holds the leased task back from starting; empty when it may be started.
+             * @description The waits that keep the leased task from starting, each with its reason; empty when it may be started.
              */
-            held_back_by?: string[];
+            held_back_by?: components["schemas"]["Hold"][];
             /** @description What the worker needs to work the task, when asked for. */
             context?: components["schemas"]["TaskContext"] | null;
         };
@@ -18568,7 +18619,7 @@ export interface components {
              * @description What follows if the person picks it.
              */
             consequence: string;
-            /** @description An act reserved to a person that runs, as theirs, when they pick it. */
+            /** @description An act reserved to a person that runs, as theirs, when they pick it. Without one, picking the option records the answer and changes nothing: to end a dependency the act is tasks.release_dependency_hold with its dependency_id. */
             act?: components["schemas"]["ActIn"] | null;
         };
         /** OptionOut */
@@ -19979,6 +20030,15 @@ export interface components {
             token: string;
             /** New Password */
             new_password: string;
+        };
+        /** RestoreDependencyIn */
+        RestoreDependencyIn: {
+            /**
+             * Dependency Id
+             * Format: uuid
+             * @description The id the dependency had when it was removed.
+             */
+            dependency_id: string;
         };
         /**
          * RevisionOut
@@ -22006,9 +22066,9 @@ export interface components {
             checklist?: components["schemas"]["TaskChecklistItemOut"][];
             /**
              * Held Back By
-             * @description Predecessors whose dependency holds this task back from starting; empty when it may be started.
+             * @description The waits that keep this task from starting, each with its reason; empty when it may be started.
              */
-            held_back_by?: string[];
+            held_back_by?: components["schemas"]["Hold"][];
         };
         /** TaskPatchIn */
         TaskPatchIn: {
@@ -22865,6 +22925,72 @@ export interface components {
             id: string;
             /** Version */
             version: number;
+        };
+        /**
+         * Wait
+         * @description One dependency with both its ends: the successor waits for the
+         *     predecessor.
+         */
+        Wait: {
+            /** @description FS: until the other finishes. SS: until it starts. FF and SF bind the planned dates and hold no start. */
+            type: components["schemas"]["DependencyType"];
+            /**
+             * Reason
+             * @description Why it waits, as whoever set it wrote; null: set before reasons were recorded.
+             */
+            reason: string | null;
+            /**
+             * Set By
+             * @description The handle of who set it; null when not known.
+             */
+            set_by: string | null;
+            /**
+             * Set By Agent
+             * @description Whether an agent set it, and not a person.
+             */
+            set_by_agent: boolean;
+            /**
+             * Set At
+             * Format: date-time
+             */
+            set_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Predecessor Id
+             * Format: uuid
+             */
+            predecessor_id: string;
+            /** Predecessor Title */
+            predecessor_title: string;
+            /** Predecessor State */
+            predecessor_state: string;
+            /**
+             * Successor Id
+             * Format: uuid
+             */
+            successor_id: string;
+            /** Successor Title */
+            successor_title: string;
+            /** Successor State */
+            successor_state: string;
+            /** Lag Working Minutes */
+            lag_working_minutes: number;
+            /** Version */
+            version: number;
+            /**
+             * Holding
+             * @description Whether the successor cannot start now because of this dependency.
+             */
+            holding: boolean;
+            /**
+             * Other Holds
+             * @description How many other dependencies hold the successor now: with 0, ending this one lets it start.
+             */
+            other_holds: number;
         };
         /** WaitingOut */
         WaitingOut: {
@@ -30628,6 +30754,46 @@ export interface operations {
             };
         };
     };
+    restore_dependency_dependencies_restore_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RestoreDependencyIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Wait"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_dependencies_dependencies_get: {
         parameters: {
             query?: {
@@ -30652,7 +30818,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["DependencyOut"][];
+                    "application/json": components["schemas"]["Wait"][];
                 };
             };
             /** @description Validation Error */
@@ -30692,7 +30858,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["DependencyOut"];
+                    "application/json": components["schemas"]["Wait"];
                 };
             };
             /** @description Validation Error */

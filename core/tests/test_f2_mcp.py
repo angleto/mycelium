@@ -32,6 +32,7 @@ async def test_mcp_dependency_and_graph() -> None:
         predecessor_id=t1["id"],
         successor_id=t2["id"],
         type="FS",
+        reason="the order of the work",
     )
     with pytest.raises(DomainError):
         await add_dependency(
@@ -40,6 +41,7 @@ async def test_mcp_dependency_and_graph() -> None:
             predecessor_id=t2["id"],
             successor_id=t1["id"],
             type="FS",
+            reason="the order of the work",
         )
     g = await graph(token=token, org_id=org)
     assert len(g["edges"]) == 1 and g["edges"][0]["type"] == "FS"

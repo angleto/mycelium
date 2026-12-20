@@ -4,7 +4,8 @@ Status: Accepted (2026-12-08, by Angelo on note b09cffb0, section 5; task
 47f6a1d0, project mycelium, branch 2.6; migration 0088). Amended
 2026-12-18 (task c0010da1): a read of a task and a take of one say what
 holds it back (`held_back_by`), and ending a hold is a person's act an
-agent proposes (`tasks.release_dependency_hold`).
+agent proposes (`tasks.release_dependency_hold`). What `held_back_by` carries
+is amended by [ADR-0129](0129-a-wait-says-why-and-ending-one-can-be-undone.md).
 Relates to: [ADR-0004](0004-deterministic-scheduler.md) (the dependency types),
 [ADR-0104](0104-a-task-returns-to-a-person-as-a-decision.md) (refusals to a
 model held in the database), [ADR-0063](0063-possession-is-not-state.md)
@@ -222,8 +223,8 @@ still admitted, since holding is not starting and `ready -> queued` and
 **What this amendment adds.**
 
 - **`held_back_by` on every read of a task and every lease.** The
-  predecessors whose dependency holds the task back from starting, in id
-  order, from `readiness.holding_back_by_task`: the same `holds_back`
+  waits that keep the task from starting, from `waits.holds` (ADR-0129; as
+  first accepted, the predecessors' ids): the same `holds_back`
   predicate the start guard and `task.held_back` use, so the read and the
   refusal cannot disagree. Only a task in a state that awaits its start is
   held back; one already in work, in a station or closed reads empty. The
@@ -255,10 +256,6 @@ still admitted, since holding is not starting and `ready -> queued` and
 
 **Limits.**
 
-- `held_back_by` names predecessors, not dependencies. The id the release
-  takes comes from `list_dependencies`; an answer carrying both would cost
-  every held-back read a second id per edge, and the release is the rarer
-  call.
 - On MCP only `get_task` and `task_lease_acquire` carry it. `task_pull`
   from a state that awaits a start already skips a held-back task, and the
   other reads of a task are lists where the cost was not measured.

@@ -6,6 +6,7 @@ import { PriorityChip } from './PriorityChip'
 import { TagChip } from './TagChip'
 import { IdentityBadge } from './IdentityBadge'
 import { LeaseBadge } from './LeaseBadge'
+import { WaitBadge } from './Waits'
 import { TaskQuickActions } from './TaskQuickActions'
 import type { Possession, components } from '../shared'
 import { formatDueDate } from '../lib/time'
@@ -185,6 +186,7 @@ export function TaskKanban({
                           title and in the same slot the list uses: on a
                           column being scanned for work to pick up, "is
                           it taken" is the first question. */}
+                      <WaitBadge holds={tk.held_back_by} />
                       <LeaseBadge possession={possessions?.get(tk.id)} />
                       <PriorityChip priority={tk.priority} score={score} />
                       {tk.start_at && tk.duration_minutes ? (

@@ -75,6 +75,7 @@ async def test_an_open_fs_predecessor_in_another_project_holds_its_successor_bac
                 predecessor_id=pred.id,
                 successor_id=succ.id,
                 type=DependencyType.FS,
+                reason="the order of the work",
             )
             # Ready.sym: FS p t /\ ~tm p /\ ~dl p holds t back, whatever
             # project p is in.

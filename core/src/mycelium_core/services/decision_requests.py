@@ -103,7 +103,9 @@ class OptionIn(BaseModel):
     )
     act: ActIn | None = Field(
         default=None,
-        description="An act reserved to a person that runs, as theirs, when they pick it.",
+        description="An act reserved to a person that runs, as theirs, when they pick it. "
+        "Without one, picking the option records the answer and changes nothing: to end a "
+        "dependency the act is tasks.release_dependency_hold with its dependency_id.",
     )
 
 
@@ -641,6 +643,16 @@ async def open_for(
     )
 
 
+def _option_line(row: DecisionRequest, o: dict[str, Any], lang: str) -> str:
+    """One option as a message reads it. An escalation's option that carries
+    no act says so: "remove the dependency", picked on 2026-12-19, recorded a
+    decision and left the dependency there (task fe7fa7e7)."""
+    line = f"- {o['label']}: {o['consequence']}"
+    if row.subject != DecisionSubject.escalation.value or o["kind"] == OptionKind.act.value:
+        return line
+    return f"{line} {render(MessageCode.DECISION_OPT_RECORDS, lang)}"
+
+
 def as_message(row: DecisionRequest, lang: str) -> list[str]:
     """The whole request as a message reads it, line by line: the context,
     the question, each option with its consequence, the recommendation and
@@ -649,7 +661,7 @@ def as_message(row: DecisionRequest, lang: str) -> list[str]:
     return [
         row.context,
         row.question,
-        *(f"- {o['label']}: {o['consequence']}" for o in row.options),
+        *(_option_line(row, o, lang) for o in row.options),
         render(MessageCode.DECISION_RECOMMENDED, lang, label=recommended, why=row.recommendation),
         url(row.id, row.org_id),
     ]

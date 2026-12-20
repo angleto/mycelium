@@ -15,7 +15,7 @@ from mycelium_core.models.agent_token import WorkspaceBinding
 from mycelium_core.models.ai_assistant import AssistantRuntime
 from mycelium_core.models.billing import CostBasis, RateUnit, StorageKind
 from mycelium_core.models.budget import BudgetPeriod
-from mycelium_core.models.dependency import DependencyType
+from mycelium_core.models.dependency import REASON_MAX, DependencyType
 from mycelium_core.models.dispatch_request import AutonomousDispatch, DispatchStatus
 from mycelium_core.models.email import EmailAccountStatus, EmailProvider
 from mycelium_core.models.executor import ExecutorKind
@@ -73,6 +73,7 @@ from mycelium_core.operations.notes_views import (
 from mycelium_core.services.economics import Economic
 from mycelium_core.services.task_context import TaskContext
 from mycelium_core.services.verifications import CheckReport, PossessionCost
+from mycelium_core.services.waits import Hold
 
 
 class SignupIn(BaseModel):
@@ -1097,15 +1098,15 @@ class TaskOut(BaseModel):
     # ``PATCH /tasks/{id}`` payload can never overwrite the checklist
     # by accident.
     checklist: list[TaskChecklistItemOut] = Field(default_factory=list)
-    # The predecessors whose dependency holds this task back from starting
-    # now (finish-to-start not finished, start-to-start not started), in id
-    # order; empty when it may be started or has started already. Read with
+    # What holds this task back from starting now (finish-to-start not
+    # finished, start-to-start not started): the task waited for, why and who
+    # said so; empty when it may be started or has started already. Read with
     # the same rule that refuses an agent's start with ``task.held_back``,
     # so a reader knows before it takes the task (task c0010da1).
-    held_back_by: list[uuid.UUID] = Field(
+    held_back_by: list[Hold] = Field(
         default_factory=list,
         description=(
-            "Predecessors whose dependency holds this task back from starting; "
+            "The waits that keep this task from starting, each with its reason; "
             "empty when it may be started."
         ),
     )
@@ -1393,15 +1394,7 @@ class DependencyCreateIn(BaseModel):
     successor_id: uuid.UUID
     type: DependencyType
     lag_working_minutes: int = 0
-
-
-class DependencyOut(BaseModel):
-    id: uuid.UUID
-    predecessor_id: uuid.UUID
-    successor_id: uuid.UUID
-    type: DependencyType
-    lag_working_minutes: int
-    version: int
+    reason: str = Field(min_length=1, max_length=REASON_MAX, description="Why the successor waits.")
 
 
 class TaskRelationCreateIn(BaseModel):
@@ -1749,11 +1742,11 @@ class LeaseOut(BaseModel):
     # taking a task is not starting it (docs/adr/0113), so a lease on a
     # held-back task is granted, and this says so at the take rather than
     # at the refused start (task c0010da1).
-    held_back_by: list[uuid.UUID] = Field(
+    held_back_by: list[Hold] = Field(
         default_factory=list,
         description=(
-            "Predecessors whose dependency holds the leased task back from "
-            "starting; empty when it may be started."
+            "The waits that keep the leased task from starting, each with its "
+            "reason; empty when it may be started."
         ),
     )
 

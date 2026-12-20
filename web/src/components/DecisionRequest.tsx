@@ -206,7 +206,7 @@ function ActFields({
   )
 }
 
-type OptionText = { key: string; label: string; consequence: string }
+type OptionText = { key: string; label: string; consequence: string; kind: 'answer' | 'act' }
 
 /** The request's text as the person reads it: the context, the question,
  *  and each option by its label with its consequence, the recommended one
@@ -220,6 +220,7 @@ export function QuestionText<O extends OptionText>({
   recommended,
   recommendation,
   control,
+  records = false,
   children,
 }: {
   id: string
@@ -229,6 +230,10 @@ export function QuestionText<O extends OptionText>({
   recommended: string
   recommendation: string
   control: (o: O, recommended: boolean) => ReactNode
+  /** Say on each option that carries no act that picking it records the
+   *  answer and changes nothing: an agent's option can promise what only an
+   *  act does (docs/adr/0129). */
+  records?: boolean
   children?: ReactNode
 }) {
   const { t } = useTranslation()
@@ -256,6 +261,9 @@ export function QuestionText<O extends OptionText>({
                 <span className="decisionrequest__recommended">{t('decisionRequest.recommended')}</span>
               )}
               <p className="decisionrequest__consequence">{o.consequence}</p>
+              {records && o.kind === 'answer' && (
+                <p className="hint">{t('decisionRequest.recordsOnly')}</p>
+              )}
               {isRecommended && recommendation && (
                 <p className="hint">{t('decisionRequest.recommendation', { why: recommendation })}</p>
               )}
@@ -340,6 +348,7 @@ export function DecisionRequest({
         options={d.options}
         recommended={d.recommended}
         recommendation={d.recommendation}
+        records={d.subject === 'escalation'}
         control={(o, isRecommended) => (
           <>
             {open ? (

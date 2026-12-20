@@ -3033,10 +3033,6 @@ button.btn--danger:hover {
 .dag__title--link:hover {
   text-decoration: underline;
 }
-.dag__lbl--btn {
-  cursor: pointer;
-  text-decoration: underline;
-}
 
 /* ---- markdown editor / view ---- */
 .mde {
@@ -5944,6 +5940,57 @@ button.btn--danger:hover {
   border: 1px solid var(--border);
   border-radius: var(--radius-8);
 }
+/* A wait, at the top of the held task and wherever one was just ended. */
+.waitnotice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8);
+  flex-wrap: wrap;
+  padding: var(--sp-8) var(--sp-12);
+  margin-bottom: var(--sp-8);
+  background: var(--accent-weak);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-8);
+}
+/* The undo stays in view wherever the wait was ended: the row that ended it
+   can be far down a long list, and an undo out of sight is not one. */
+.waitnotice--ended {
+  position: fixed;
+  left: 50%;
+  bottom: max(var(--sp-16), env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  z-index: 1200;
+  width: max-content;
+  max-width: min(40rem, calc(100vw - 2 * var(--sp-16)));
+  margin: 0;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+.waitnotice__list {
+  list-style: none;
+  flex: 1;
+  margin: 0;
+  padding: 0;
+}
+.waitnotice__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8);
+  flex-wrap: wrap;
+}
+.waitnotice__row + .waitnotice__row {
+  margin-top: var(--sp-8);
+}
+.waitnotice__text {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  flex: 1 1 16rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .taskdetail__headeractions {
   display: flex;
   align-items: center;
@@ -8616,6 +8663,13 @@ button.btn--danger:hover {
   color: var(--muted);
   background: transparent;
   border-style: dashed;
+  border-color: var(--border);
+}
+/* What a task waits for, in the same slot and size: outlined, since it says
+   the row is not ready rather than that somebody is on it. */
+.waitbadge {
+  color: var(--muted);
+  background: transparent;
   border-color: var(--border);
 }
 .leasebadge--idle {

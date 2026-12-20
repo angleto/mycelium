@@ -56,6 +56,7 @@ function AskedOfAnother({ q }: { q: Escalation['question'] }) {
         options={q.options}
         recommended={q.recommended}
         recommendation={q.recommendation}
+        records
         control={(o) => <strong>{o.label}</strong>}
       />
       <p className="hint">{t('decisionRequest.notYours')}</p>

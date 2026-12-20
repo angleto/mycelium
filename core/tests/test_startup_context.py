@@ -189,6 +189,7 @@ async def test_what_the_queue_would_not_hand_out_is_counted_not_given() -> None:
             predecessor_id=free,
             successor_id=blocked,
             type=DependencyType.FS,
+            reason="the order of the work",
         )
     w = await o.worker("busy")
     async with o.session(PERSON) as s:

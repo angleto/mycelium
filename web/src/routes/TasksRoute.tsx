@@ -12,6 +12,7 @@ import { TaskKanban } from '../components/TaskKanban'
 import { SearchSnippet } from '../components/SearchSnippet'
 import { commentSnippetsByTask } from '../lib/searchSnippet'
 import { LeaseBadge } from '../components/LeaseBadge'
+import { WaitBadge } from '../components/Waits'
 import { SessionsSummary } from '../components/SessionsSummary'
 import { RecentTasks } from '../components/RecentTasks'
 import { PinnedTasks } from '../components/PinnedTasks'
@@ -1506,6 +1507,7 @@ export function TasksRoute() {
                       read FOR -- a chip between the title and its tags
                       took a fifth of the line and truncated the one
                       thing nobody can infer. */}
+                  <WaitBadge holds={tk.held_back_by} />
                   <LeaseBadge possession={possessions.get(tk.id)} />
                   <PriorityChip priority={tk.priority} score={score} />
                   {stateById.has(tk.state_id) ? (

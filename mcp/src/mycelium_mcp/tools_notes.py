@@ -78,6 +78,9 @@ TOOLS: dict[str, Any] = {
     "list_connections": bind_tool(mcp, op_ctx, "connections.list", name="list_connections"),
     "connect_items": bind_tool(mcp, op_ctx, "connections.connect", name="connect_items"),
     "disconnect_items": bind_tool(mcp, op_ctx, "connections.disconnect", name="disconnect_items"),
+    "restore_dependency": bind_tool(
+        mcp, op_ctx, "connections.restore_dependency", name="restore_dependency"
+    ),
     "pin_note": bind_tool(mcp, op_ctx, "notes.pin", name="pin_note"),
     "unpin_note": bind_tool(mcp, op_ctx, "notes.unpin", name="unpin_note"),
     # The outline is what this tool is for; the bodies are one flag away.

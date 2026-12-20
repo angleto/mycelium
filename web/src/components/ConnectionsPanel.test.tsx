@@ -41,7 +41,6 @@ const ITEMS = [
     other_id: id(2),
     other_title: 'Release',
     removable: true,
-    detail: {},
   },
   {
     handle: 'dep:y',
@@ -51,7 +50,24 @@ const ITEMS = [
     other_id: id(3),
     other_title: 'Build',
     removable: true,
-    detail: { type: 'FS', lag_minutes: 30, holding: true },
+    wait: {
+      id: id(7),
+      predecessor_id: id(3),
+      predecessor_title: 'Build',
+      predecessor_state: 'todo',
+      successor_id: ME,
+      successor_title: 'Ship',
+      successor_state: 'todo',
+      type: 'FS',
+      lag_working_minutes: 30,
+      version: 1,
+      reason: 'there is nothing to ship before',
+      set_by: 'ada',
+      set_by_agent: false,
+      set_at: '2026-12-19T10:00:00Z',
+      holding: true,
+      other_holds: 0,
+    },
   },
   {
     handle: 'mention:in:note:z',
@@ -61,7 +77,6 @@ const ITEMS = [
     other_id: id(4),
     other_title: 'Diario',
     removable: false,
-    detail: {},
   },
 ]
 const CHOICES = [
@@ -125,7 +140,9 @@ describe('ConnectionsPanel', () => {
     const disconnects = [...host.querySelectorAll('button')].filter(
       (b) => b.textContent === i18n.t('itemConnections.disconnect'),
     )
-    expect(disconnects).toHaveLength(2)
+    // A wait is ended by its own gesture, which names both tasks first.
+    expect(disconnects).toHaveLength(1)
+    expect(host.textContent).toContain('there is nothing to ship before')
     expect(host.textContent).toContain(i18n.t('itemConnections.fixed.mentions'))
 
     await act(async () => disconnects[0].click())
@@ -148,6 +165,26 @@ describe('ConnectionsPanel', () => {
     })
     await settle()
     expect(host.textContent).toContain(i18n.t('itemConnections.depTypeLabel'))
+    // Only the two that keep a task from starting are offered to a person.
+    const types = host.querySelectorAll<HTMLSelectElement>('.connections__add select')[1]
+    expect([...types.options].map((o) => o.value)).toEqual(['FS', 'SS'])
+    // Picking the task does not connect it until the reason is written.
+    const add = () =>
+      [...host.querySelectorAll('button')].find((b) => b.textContent === i18n.t('waits.add'))!
+    await act(async () => host.querySelector<HTMLElement>('.taskpicklist__item')!.click())
+    expect(add().disabled).toBe(true)
+    const why = host.querySelector<HTMLInputElement>('.connections__reason input')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(why, 'it reads it')
+      why.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(writes).toHaveLength(1)
+    await act(async () => add().click())
+    await settle()
+    expect(writes[1]).toMatchObject({
+      path: '/connections/connect',
+      body: { relation: 'depends_on', dependency_type: 'FS', that_id: id(9), reason: 'it reads it' },
+    })
     act(() => root.unmount())
     host.remove()
   })

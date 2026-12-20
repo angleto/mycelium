@@ -21,6 +21,7 @@ import { ChecklistPanel } from '../components/ChecklistPanel'
 import { CoordinationPanel } from '../components/CoordinationPanel'
 import { GardenSuggestionsPanel } from '../components/GardenSuggestionsPanel'
 import { ConnectionsPanel } from '../components/ConnectionsPanel'
+import { WaitNotice } from '../components/Waits'
 import { WrittenBacklinksPanel } from '../components/WrittenBacklinksPanel'
 import { RevisionsPanel } from '../components/RevisionsPanel'
 import { TaskTimer } from '../components/TaskTimer'
@@ -992,6 +993,12 @@ export function TaskDetailRoute({
             to wait for something that had already happened. The verdict
             is the one predicate in shared/leases, the same the board
             badge reads. */}
+        <WaitNotice
+          key={id}
+          title={task.title}
+          holds={task.held_back_by ?? []}
+          onChanged={() => reload()}
+        />
         {possession?.kind === 'held' && (
           <div className="taskdetail__held" role="status">
             <span>
@@ -1513,7 +1520,12 @@ export function TaskDetailRoute({
         {/* Every connection of the task, from every mechanism, in one panel
             (ADR-0077): subtasks, dependencies, related tasks, notes, and
             mentions written in a body. */}
-        <ConnectionsPanel kind="task" id={id} />
+        <ConnectionsPanel
+          kind="task"
+          id={id}
+          readAgain={(task.held_back_by ?? []).map((h) => h.dependency_id).join()}
+          onChanged={() => void reload()}
+        />
         <WrittenBacklinksPanel targetKind="task" targetId={id} onlyAmbiguous />
         <div className="row">
           <button type="button" className="btn--sm" onClick={() => void openWorkNote()}>

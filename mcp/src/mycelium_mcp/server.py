@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core import __version__, text_window
@@ -100,7 +100,6 @@ from mycelium_core.services import note_parts as note_parts_svc
 from mycelium_core.services import notes as notes_svc
 from mycelium_core.services import notifications as notif_svc
 from mycelium_core.services import participants as part_svc
-from mycelium_core.services import readiness as readiness_svc
 from mycelium_core.services import startup_context as startup_context_svc
 from mycelium_core.services import task_checklist as checklist_svc
 from mycelium_core.services import task_context as task_context_svc
@@ -109,6 +108,7 @@ from mycelium_core.services import task_relations as task_relations_svc
 from mycelium_core.services import task_search as task_search_svc
 from mycelium_core.services import time_tracking as time_svc
 from mycelium_core.services import verifications as verifications_svc
+from mycelium_core.services import waits as waits_svc
 from mycelium_core.services import workflow as workflow_svc
 from mycelium_core.services.economics import EconomicGrant
 from mycelium_core.services.rbac import get_role
@@ -1461,7 +1461,9 @@ async def create_task(
     ``org`` (default) or ``none``, which keeps the title and description
     out of the automatic search index -- not out of ``get_task``, and not
     out of the ``q=`` filter of ``list_tasks``. ``required_capabilities``
-    declare what an executor needs (empty=any). Pass ``start_at``
+    declare what an executor needs (empty=any). What the task waits for is
+    set with ``add_dependency``, never written in the description, where it
+    goes stale. Pass ``start_at``
     + ``duration_minutes`` to make it an appointment-task subject to
     no-overlap on assignee and explicit participants.
 
@@ -2188,9 +2190,15 @@ async def add_dependency(
     predecessor_id: str,
     successor_id: str,
     type: str,
+    reason: str,
     lag_working_minutes: int = 0,
 ) -> dict[str, Any]:
-    """Add a typed task dependency (FS/SS/FF/SF). Cycles are rejected."""
+    """Make the successor wait for the predecessor. ``type``: FS until it
+    finishes, SS until it starts (FF and SF bind planned dates and hold no
+    start). ``reason`` says why, in the words the person who meets the wait
+    will decide from. This is the only place a dependency is declared: do not
+    write it in a task's description, where it goes stale. Cycles are
+    rejected."""
     async with _tenant(token, org_id) as (s, org, user):
         d = await dependencies.add_dependency(
             s,
@@ -2199,6 +2207,7 @@ async def add_dependency(
             predecessor_id=uuid.UUID(predecessor_id),
             successor_id=uuid.UUID(successor_id),
             type=DependencyType(type),
+            reason=reason,
             lag_working_minutes=lag_working_minutes,
         )
         return {"id": str(d.id), "type": d.type.value}
@@ -2329,7 +2338,7 @@ def _task_full(
     snippet_chars: int | None = None,
     verifier: tuple[str, str] | None = None,
     grant: EconomicGrant | None,
-    held_back_by: list[uuid.UUID] | None = None,
+    held_back_by: list[waits_svc.Hold] | None = None,
 ) -> dict[str, Any]:
     # Full attribute set for editing one task. Unset nullable columns
     # (dates, estimate, cost, location, budget, parent, deleted_at) are
@@ -2418,12 +2427,12 @@ def _task_full(
             # tagged (task 4012493f), and an agent reading that answer
             # re-applies the project or creates the task again.
             "tags": [_tag_brief(g) for g in tags] if tags is not None else None,
-            # The predecessors whose dependency holds the task back from
-            # starting (readiness.holding_back_by_task), absent when none
+            # The waits whose dependency holds the task back from
+            # starting (waits.holds), absent when none
             # does: zero tokens on a task that may be started, and in sight
             # before a start is refused with ``task.held_back`` (task
             # c0010da1). Absent also where the caller did not ask.
-            "held_back_by": [str(p) for p in held_back_by] if held_back_by else None,
+            "held_back_by": [_hold(h) for h in held_back_by] if held_back_by else None,
         }
     )
 
@@ -2442,12 +2451,10 @@ async def get_task(
     ``workflow_states`` / ``workflow_transitions`` for the rest of the
     machine -- no inferring states from other tasks.
 
-    ``held_back_by`` lists the predecessors whose dependency still holds the
-    task back from starting (finish-to-start not done, start-to-start not
-    started); absent when nothing does. A held-back task is not started by an
-    agent: wait for the predecessors, or propose ending the hold to the person
-    with ``release_dependency_hold`` (the dependency ids are in
-    ``list_dependencies``).
+    ``held_back_by`` lists what keeps the task from starting: the task waited
+    for, why, who set the wait, and its ``dependency_id``; absent when nothing
+    does. A held-back task is not started by an agent: wait, or propose ending
+    the hold to the person with ``release_dependency_hold``.
 
     The ``description`` is CAPPED at 1200 characters and says so when it
     bites (``description_truncated`` + the full ``description_chars``). Two
@@ -2492,7 +2499,7 @@ async def get_task(
             state=state,
             verifier=(verifier.handle, verifier.kind.value) if verifier is not None else None,
             grant=grant,
-            held_back_by=(await readiness_svc.holding_back_by_task(s, task_ids=[t.id])).get(t.id),
+            held_back_by=(await waits_svc.holds(s, org_id=org, task_ids=[t.id])).get(t.id),
         )
 
 
@@ -3304,15 +3311,9 @@ async def accept_suggestion_on_decision(
 # --- task dependencies: remove + list (FR-3) ---
 
 
-def _dependency(d: TaskDependency) -> dict[str, Any]:
-    return {
-        "id": str(d.id),
-        "predecessor_id": str(d.predecessor_id),
-        "successor_id": str(d.successor_id),
-        "type": d.type.value,
-        "lag_working_minutes": d.lag_working_minutes,
-        "version": d.version,
-    }
+def _hold(h: waits_svc.Hold) -> dict[str, Any]:
+    """What keeps a task from starting, without the keys that say nothing."""
+    return h.model_dump(mode="json", exclude_none=True, exclude_defaults=True)
 
 
 @mcp.tool()
@@ -3324,27 +3325,33 @@ async def list_dependencies(
     cursor: str | None = None,
 ) -> dict[str, Any]:
     """List task dependencies, newest first, optionally only those touching a
-    task. Without ``task_id`` this is the whole org graph. Returns the
-    paginated envelope ``{items, next_cursor, truncated}``: pass ``limit`` to
-    page, then ``next_cursor`` back as ``cursor`` for the next disjoint page
+    task: both tasks, why the successor waits (``reason``, null when set
+    before reasons were recorded), who set it, whether it holds the successor
+    now (``holding``) and how many others do (``other_holds``). Without
+    ``task_id`` this is the whole org graph. Returns the paginated envelope
+    ``{items, next_cursor, truncated}``: pass ``limit`` to page, then
+    ``next_cursor`` back as ``cursor`` for the next disjoint page
     (keyset, no dupes/gaps)."""
     after: tuple[dt.datetime, uuid.UUID] | None = None
     if cursor:
         cc, ci = _decode_cursor(cursor)
         after = (dt.datetime.fromisoformat(cc), uuid.UUID(ci))
     async with _tenant(token, org_id) as (s, org, _user):
-        rows = await dependencies.list_dependencies(
+        about = uuid.UUID(task_id) if task_id else None
+        rows = await waits_svc.read(
             s,
             org_id=org,
-            task_id=uuid.UUID(task_id) if task_id else None,
+            where=None
+            if about is None
+            else or_(TaskDependency.predecessor_id == about, TaskDependency.successor_id == about),
             limit=(limit + 1) if limit else None,
             after=after,
         )
         items, next_cursor, truncated = _page_envelope(
-            rows, limit or 0, key=lambda d: [d.created_at, d.id]
+            rows, limit or 0, key=lambda d: [d.set_at, d.id]
         )
         return {
-            "items": [_dependency(d) for d in items],
+            "items": [w.model_dump(mode="json") for w in items],
             "next_cursor": next_cursor,
             "truncated": truncated,
         }
@@ -3352,7 +3359,8 @@ async def list_dependencies(
 
 @mcp.tool()
 async def remove_dependency(token: str, org_id: str, dependency_id: str) -> dict[str, Any]:
-    """Remove a task dependency edge."""
+    """Remove a task dependency. ``restore_dependency`` with the same id puts
+    it back as it was."""
     async with _tenant(token, org_id) as (s, org, user):
         await dependencies.remove_dependency(
             s,
@@ -4148,7 +4156,7 @@ def _lease(
     x: TaskLease,
     holder_label: str | None = None,
     *,
-    held_back_by: list[uuid.UUID] | None = None,
+    held_back_by: list[waits_svc.Hold] | None = None,
 ) -> dict[str, Any]:
     return _compact(
         {
@@ -4179,7 +4187,7 @@ def _lease(
             # Taking a task is not starting it (docs/adr/0113), so a lease on
             # a task a dependency holds back is granted; this says so at the
             # take, as ``get_task`` does (task c0010da1).
-            "held_back_by": [str(p) for p in held_back_by] if held_back_by else None,
+            "held_back_by": [_hold(h) for h in held_back_by] if held_back_by else None,
         }
     )
 
@@ -4306,7 +4314,7 @@ async def task_lease_acquire(
     ``preempt`` (owner only) takes a task back from its holder.
 
     Taking a task is not starting it, so a task a dependency holds back can
-    be taken: ``held_back_by`` then names the predecessors holding it, and
+    be taken: ``held_back_by`` then says what it waits for and why, and
     moving it into work is refused with ``task.held_back`` until they let it
     (see ``get_task``).
 
@@ -4329,7 +4337,7 @@ async def task_lease_acquire(
             base_sha=base_sha,
             repository=repository,
         )
-        held = await readiness_svc.holding_back_by_task(s, task_ids=[lease.task_id])
+        held = await waits_svc.holds(s, org_id=org, task_ids=[lease.task_id])
         out = _lease(
             lease, await task_leases_svc.held_by(s, lease), held_back_by=held.get(lease.task_id)
         )

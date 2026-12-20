@@ -67,6 +67,7 @@ class _Ws:
                 predecessor_id=pred,
                 successor_id=succ,
                 type=kind,
+                reason="the order of the work",
             )
 
     async def worker(self) -> uuid.UUID:

@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import typer
+from rich.markup import escape
 
 from mycelium_cli.cmds import worker as worker_cmd
 from mycelium_cli.cmds._common import (
@@ -184,6 +185,16 @@ def show(
         f"id: {task['id']}  pri: {task['priority']}  ver: {task['version']}"
         f"  assignee: {task.get('assignee_handle') or '-'}"
     )
+    for hold in task.get("held_back_by") or []:
+        out().print(
+            f"[bold]Cannot start: it waits for[/bold] {escape(hold['title'])} ({hold['state']}) "
+            f"[bold]{_WAITS_FOR[hold['type']]}[/bold]"
+        )
+        out().print(f"  {escape(_why(hold))}")
+        out().print(
+            f"  stop waiting: mycelium task unwait {short_id(task['id'])} "
+            f"{short_id(hold['task_id'])}"
+        )
     if task.get("verifier_id"):
         # Who checks the work in the checking station; a person here asked
         # to, and an agent does not close the task while they are.
@@ -1405,7 +1416,7 @@ def graph(
 ) -> None:
     """Show task dependencies as an ASCII tree.
 
-    With an argument: predecessors above the task, successors below.
+    With an argument: what the task waits for above it, what waits for it below.
     Without: the full graph as an adjacency listing (cheap rendering;
     use the SPA for a real diagram).
     """
@@ -1433,25 +1444,28 @@ def _render_task_graph(task: dict[str, Any], deps: list[dict[str, Any]], focus_i
     state = task.get("state", "?")
 
     out().print("")
+
+    def line(d: dict[str, Any], end: str) -> str:
+        lag = d.get("lag_working_minutes") or 0
+        return (
+            f"{short_id(d[f'{end}_id'])}  {escape(_truncate(d[f'{end}_title'], 60))} "
+            f"[dim]({d[f'{end}_state']})[/dim] {_WAITS_FOR[d['type']]}{f' +{lag}m' if lag else ''}"
+            f"  [dim]{escape(_why(d))}[/dim]"
+        )
+
     if predecessors:
-        out().print("[bold]Depends on[/bold]")
+        out().print("[bold]Waits for[/bold]")
         for d in predecessors:
-            kind = d.get("type", "?")
-            lag = d.get("lag_working_minutes") or 0
-            tag = f" [{kind}{f' +{lag}m' if lag else ''}]"
-            out().print(f"  ├── {short_id(d.get('predecessor_id'))}{tag}")
+            out().print(f"  ├── {line(d, 'predecessor')}")
         out().print("  │")
     out().print(f"  [bold]● {short_id(focus_id)}[/bold]  {title}  [dim]({state})[/dim]")
     if successors:
         out().print("  │")
-        out().print("[bold]Blocks[/bold]")
+        out().print("[bold]Waited for by[/bold]")
         for d in successors:
-            kind = d.get("type", "?")
-            lag = d.get("lag_working_minutes") or 0
-            tag = f" [{kind}{f' +{lag}m' if lag else ''}]"
-            out().print(f"  └── {short_id(d.get('successor_id'))}{tag}")
+            out().print(f"  └── {line(d, 'successor')}")
     if not predecessors and not successors:
-        info("[dim]no dependencies.[/dim]")
+        info("[dim]waits for nothing, and nothing waits for it.[/dim]")
 
 
 def _render_full_graph(graph_data: dict[str, Any]) -> None:
@@ -1477,7 +1491,7 @@ def _render_full_graph(graph_data: dict[str, Any]) -> None:
         rendered.add(node_id)
         node = nodes.get(node_id) or {}
         connector = "└── " if is_last else "├── "
-        flag = " [red](blocked)[/red]" if node.get("blocked") else ""
+        flag = " [red](waits)[/red]" if node.get("blocked") else ""
         out().print(
             f"{prefix}{connector}{short_id(node_id)}  "
             f"{_truncate(node.get('title', ''), 60)}  [dim]({node.get('state', '?')})[/dim]{flag}"
@@ -1628,6 +1642,132 @@ def _versioned_action(task_id: str, action: str) -> None:
     success(f"task {short_id(full)} {action}d")
 
 
+#: How a wait reads, the same words the web uses. FF and SF hold no start.
+_WAITS_FOR = {
+    "FS": "to finish",
+    "SS": "to start",
+    "FF": "to finish, for the planned dates only",
+    "SF": "to start, for the planned dates only",
+}
+
+
+def _why(wait: dict[str, Any]) -> str:
+    """Why a wait is there and who set it, or that nobody recorded it."""
+    reason = wait.get("reason") or "not recorded"
+    who = wait.get("set_by")
+    by = ""
+    if who:
+        by = f" by an agent ({who})" if wait.get("set_by_agent") else f" by {who}"
+    return f"why: {reason}  (set{by} on {str(wait.get('set_at') or '?')[:10]})"
+
+
+def _find_wait(c: Any, task_id: str, other_id: str) -> dict[str, Any]:
+    """The wait of ``task_id`` for ``other_id``."""
+    rows = get_json(c.get("/dependencies", params={"task_id": task_id}))
+    found = [
+        w
+        for w in rows
+        if str(w["successor_id"]) == task_id and str(w["predecessor_id"]) == other_id
+    ]
+    if not found:
+        raise CLIError(f"task {short_id(task_id)} does not wait for {short_id(other_id)}.")
+    # Two of different types hold it in two ways: the one that holds now first.
+    found.sort(key=lambda w: not w["holding"])
+    return dict(found[0])
+
+
+@app.command("wait")
+def wait(
+    task_id: str = typer.Argument(
+        ..., autocompletion=complete_task_id, help="The task that has to wait."
+    ),
+    other: str = typer.Argument(
+        ..., autocompletion=complete_task_id, help="The task it waits for."
+    ),
+    why: str = typer.Option(
+        ..., "--why", help="Why it has to wait: whoever meets the wait decides from it."
+    ),
+    until: str = typer.Option("finish", "--until", help="finish | start: what it waits for."),
+) -> None:
+    """Make a task wait for another one."""
+    kinds = {"finish": "FS", "start": "SS"}
+    if until not in kinds:
+        raise CLIError(f"unknown --until '{until}'. Valid: {', '.join(kinds)}.")
+    with client() as c:
+        made = get_json(
+            c.post(
+                "/dependencies",
+                json={
+                    "predecessor_id": _resolve_task(c, other),
+                    "successor_id": _resolve_task(c, task_id),
+                    "type": kinds[until],
+                    "reason": why,
+                },
+            )
+        )
+    if json_mode():
+        emit_json(made)
+        return
+    success(
+        escape(f"'{made['successor_title']}' waits for '{made['predecessor_title']}' ")
+        + f"{_WAITS_FOR[made['type']]}"
+    )
+
+
+@app.command("unwait")
+def unwait(
+    task_id: str = typer.Argument(..., autocompletion=complete_task_id, help="The waiting task."),
+    other: str = typer.Argument(
+        ..., autocompletion=complete_task_id, help="The task it waits for."
+    ),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Do not ask for confirmation."),
+) -> None:
+    """Stop a task waiting for another one. Says both tasks and what happens
+    before it does it; ``rewait`` puts the wait back."""
+    with client() as c:
+        found = _find_wait(c, _resolve_task(c, task_id), _resolve_task(c, other))
+        title = found["successor_title"]
+        if not found["holding"]:
+            then = f"Nothing changes now: this is not keeping '{title}' from starting."
+        elif found["other_holds"]:
+            then = f"'{title}' will still wait for {found['other_holds']} more."
+        else:
+            then = f"'{title}' will be able to start immediately."
+        if not yes:
+            typer.echo(
+                f"'{title}' waits for '{found['predecessor_title']}' {_WAITS_FOR[found['type']]}\n"
+                f"{_why(found)}\n{then}",
+                err=True,
+            )
+            typer.confirm("Stop waiting?", abort=True, err=True)
+        resp = c.delete(f"/dependencies/{found['id']}")
+        if resp.status_code not in (200, 204):
+            get_json(resp)
+    if json_mode():
+        emit_json({"dependency_id": found["id"], "removed": True})
+        return
+    success(
+        escape(f"'{title}' no longer waits for '{found['predecessor_title']}'. ")
+        + f"Undo: mycelium task rewait {found['id']}"
+    )
+
+
+@app.command("rewait")
+def rewait(
+    dependency_id: str = typer.Argument(..., help="The id ``unwait`` printed."),
+) -> None:
+    """Put back a wait that was removed, as it was, its reason included."""
+    with client() as c:
+        back = get_json(c.post("/dependencies/restore", json={"dependency_id": dependency_id}))
+    if json_mode():
+        emit_json(back)
+        return
+    success(
+        escape(f"'{back['successor_title']}' waits again for '{back['predecessor_title']}' ")
+        + f"{_WAITS_FOR[back['type']]}"
+    )
+
+
 def _render_tasks(rows: list[dict[str, Any]]) -> None:
     if json_mode():
         emit_json(rows)
@@ -1642,7 +1782,7 @@ def _render_tasks(rows: list[dict[str, Any]]) -> None:
             (
                 short_id(t.get("id")),
                 _truncate(t.get("title", ""), 60),
-                t.get("state"),
+                f"{t.get('state')} (waits)" if t.get("held_back_by") else t.get("state"),
                 t.get("due_date") or "",
                 t.get("priority"),
                 ",".join(tg.get("name", "") for tg in t.get("tags") or []),

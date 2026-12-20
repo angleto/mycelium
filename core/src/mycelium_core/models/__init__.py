@@ -72,7 +72,7 @@ from mycelium_core.models.comment_index_pointer import CommentIndexPointer
 from mycelium_core.models.contract import TaskCommitment, TaskContractRevision
 from mycelium_core.models.decision_request import DecisionRequest
 from mycelium_core.models.delegated_decision import DelegatedDecision
-from mycelium_core.models.dependency import DependencyType, TaskDependency
+from mycelium_core.models.dependency import DependencyType, RemovedDependency, TaskDependency
 from mycelium_core.models.device_authorization import DeviceAuthorization
 from mycelium_core.models.dispatch_request import (
     ACTIVE_DISPATCH_STATUSES,
@@ -399,6 +399,7 @@ __all__ = [
     "RecurrenceFreq",
     "ReferenceMigrationLedger",
     "RefreshToken",
+    "RemovedDependency",
     "RevokedToken",
     "Role",
     "Schedule",
