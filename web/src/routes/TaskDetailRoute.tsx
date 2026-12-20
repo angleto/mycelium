@@ -270,7 +270,7 @@ export function TaskDetailRoute({
   // A wait ended or put back changes the notice above and the connections
   // below: the task is read again, and the panel with it.
   const [waitsRead, setWaitsRead] = useState(0)
-  const { ask: endWait, ui: endedWaits } = useEndWait(async () => {
+  const { ask: endWait, askBack: putBack, ui: endedWaits } = useEndWait(async () => {
     setWaitsRead((n) => n + 1)
     await reload()
   })
@@ -1531,6 +1531,7 @@ export function TaskDetailRoute({
           readAgain={waitsRead}
           onChanged={() => void reload()}
           endWait={endWait}
+          putBack={putBack}
         />
         <WrittenBacklinksPanel targetKind="task" targetId={id} onlyAmbiguous />
         <div className="row">

@@ -17,12 +17,12 @@ from pydantic import BaseModel, Field
 from mycelium_core.errors import ForbiddenError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.dependency import REASON_MAX, TaskDependency
-from mycelium_core.operations import Kind, OpCtx, operation
+from mycelium_core.operations import Kind, OpCtx, operation, paging
 from mycelium_core.services import connections as connections_svc
 from mycelium_core.services import dependencies as dependencies_svc
 from mycelium_core.services import waits as waits_svc
 from mycelium_core.services.connections import Direction, Item, ItemKind, Relation
-from mycelium_core.services.waits import Wait
+from mycelium_core.services.waits import Ended, Wait
 
 DOMAIN = "connections"
 
@@ -245,3 +245,45 @@ async def restore_dependency(ctx: OpCtx, p: RestoreDependencyIn) -> Wait:
         ctx.session, org_id=ctx.org_id, where=TaskDependency.id == dep.id
     )
     return wait
+
+
+class EndedWaitsIn(BaseModel):
+    task_id: uuid.UUID | None = Field(
+        None, description="The waits ended on this task, as either end; null: the whole workspace."
+    )
+    limit: int = Field(20, ge=1, le=100)
+    cursor: str | None = None
+
+
+class EndedWaitsPage(BaseModel):
+    items: list[Ended]
+    next_cursor: str | None = None
+
+
+@operation(
+    "connections.ended_waits",
+    domain=DOMAIN,
+    kind=Kind.READ,
+    access="dependencies:read",
+    params=EndedWaitsIn,
+    result=EndedWaitsPage,
+)
+async def ended_waits(ctx: OpCtx, p: EndedWaitsIn) -> EndedWaitsPage:
+    """Waits that were ended and can be put back as they were with
+    restore_dependency: both tasks, why it waited, who set it, who ended it
+    and when, and whether putting it back would hold the waiting task now.
+    The latest ended first; pass ``next_cursor`` back as ``cursor``."""
+    after = None
+    if p.cursor:
+        try:
+            at_raw, id_raw = paging.decode_cursor(p.cursor)
+            after = (datetime.datetime.fromisoformat(at_raw), uuid.UUID(id_raw))
+        except (ValueError, TypeError) as exc:
+            raise paging.invalid(
+                "connections.ended_waits", "cursor: not one this list issued"
+            ) from exc
+    rows = await waits_svc.ended(
+        ctx.session, org_id=ctx.org_id, task_id=p.task_id, limit=p.limit + 1, after=after
+    )
+    items, nxt, _ = paging.page(rows, p.limit, lambda e: [e.ended_at, e.id])
+    return EndedWaitsPage(items=items, next_cursor=nxt)

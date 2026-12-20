@@ -177,8 +177,16 @@ def show(
         task = get_json(c.get(f"/tasks/{full}"))
         comments = get_json(c.get(f"/tasks/{full}/comments"))
         reminders = get_json(c.get(f"/tasks/{full}/reminders"))
+        ended = get_json(c.get("/dependencies/ended", params={"task_id": full, "limit": 5}))
     if json_mode():
-        emit_json({"task": task, "comments": comments, "reminders": reminders})
+        emit_json(
+            {
+                "task": task,
+                "comments": comments,
+                "reminders": reminders,
+                "ended_waits": ended["items"],
+            }
+        )
         return
     out().print(f"[bold]{task['title']}[/bold]  [dim]({task['state']})[/dim]")
     out().print(
@@ -195,6 +203,15 @@ def show(
             f"  stop waiting: mycelium task unwait {short_id(task['id'])} "
             f"{short_id(hold['task_id'])}"
         )
+    for gone in ended["items"]:
+        out().print(
+            f"[bold]Ended:[/bold] {escape(gone['successor_title'])} waited for "
+            f"{escape(gone['predecessor_title'])} {_WAITS_FOR[gone['type']]}"
+        )
+        out().print(f"  {escape(_why(gone))}")
+        out().print(f"  {escape(_ended(gone))}; put back: mycelium task rewait {gone['id']}")
+    if ended["next_cursor"]:
+        out().print("  [dim]and more ended before: GET /dependencies/ended[/dim]")
     if task.get("verifier_id"):
         # Who checks the work in the checking station; a person here asked
         # to, and an agent does not close the task while they are.
@@ -1666,6 +1683,15 @@ def _why(wait: dict[str, Any]) -> str:
         by_whom = f"an agent ({who})" if back.get("by_agent") else who
         again = f"; put back by {by_whom} on {str(back['at'])[:10]}"
     return f"why: {reason}  (set{by} on {str(wait.get('set_at') or '?')[:10]}{again})"
+
+
+def _ended(gone: dict[str, Any]) -> str:
+    """Who ended a wait and when."""
+    who = gone.get("ended_by")
+    by = ""
+    if who:
+        by = f" by an agent ({who})" if gone.get("ended_by_agent") else f" by {who}"
+    return f"ended{by} on {str(gone['ended_at'])[:10]}"
 
 
 def _find_wait(c: Any, task_id: str, other_id: str) -> dict[str, Any]:

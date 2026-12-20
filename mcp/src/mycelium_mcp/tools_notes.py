@@ -78,6 +78,9 @@ TOOLS: dict[str, Any] = {
     "list_connections": bind_tool(mcp, op_ctx, "connections.list", name="list_connections"),
     "connect_items": bind_tool(mcp, op_ctx, "connections.connect", name="connect_items"),
     "disconnect_items": bind_tool(mcp, op_ctx, "connections.disconnect", name="disconnect_items"),
+    "list_ended_dependencies": bind_tool(
+        mcp, op_ctx, "connections.ended_waits", name="list_ended_dependencies"
+    ),
     "restore_dependency": bind_tool(
         mcp, op_ctx, "connections.restore_dependency", name="restore_dependency"
     ),

@@ -31,6 +31,7 @@ PINNED: dict[str, str] = {
     "/buildinfo": "object",
     "/clients": "array",
     "/dependencies": "array",
+    "/dependencies/ended": "page",
     "/graph": "object",
     "/invoices": "array",
     "/memory/recall": "array",

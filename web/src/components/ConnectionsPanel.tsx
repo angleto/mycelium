@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { api, errMessage, workspaceHeader } from '../api/client'
 import { useWorkflowStates } from '../lib/useWorkflowStates'
 import type { components } from '../shared'
+import { EndedWaits } from './EndedWaits'
 import { NotePickList } from './NotePickList'
 import { TaskPickList } from './TaskPickList'
 import type { EndedWait } from './useEndWait'
@@ -48,6 +49,7 @@ export function ConnectionsPanel({
   readAgain,
   onChanged,
   endWait,
+  putBack,
 }: {
   kind: ItemKind
   id: string
@@ -60,11 +62,17 @@ export function ConnectionsPanel({
    *  undo of each wait ended on the page stands beside the others. Only a
    *  task has waits. */
   endWait?: (w: EndedWait) => void
+  /** Put back a wait ended on this task: the page's gesture, beside the
+   *  list of them. Only a task has waits. */
+  putBack?: (e: components['schemas']['Ended']) => void
 }) {
   const { t } = useTranslation()
   const [items, setItems] = useState<Connection[]>([])
   const [choices, setChoices] = useState<Choice[]>([])
   const [loaded, setLoaded] = useState(false)
+  // Each read of the connections reads the ended waits too: whatever
+  // changed one may have changed the other.
+  const [reads, setReads] = useState(0)
   const [err, setErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [adding, setAdding] = useState<string>('')
@@ -88,6 +96,7 @@ export function ConnectionsPanel({
       setChoices(data?.choices ?? [])
     }
     setLoaded(true)
+    setReads((n) => n + 1)
   }, [kind, id])
 
   useEffect(() => {
@@ -252,6 +261,10 @@ export function ConnectionsPanel({
             </ul>
           </div>
         ))
+      )}
+
+      {kind === 'task' && putBack && (
+        <EndedWaits taskId={id} readAgain={reads} askBack={putBack} />
       )}
 
       {choices.length > 0 && (

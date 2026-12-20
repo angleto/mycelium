@@ -56,8 +56,11 @@ org-scoped entity. Memory is partitioned by `org_id`.
     successor_id, type), predecessor and successor same `org_id`
 - `removed_dependencies(id, org_id, predecessor_id, successor_id, type,
   lag_working_minutes, reason?, set_at, removed_at)`: a dependency that was
-  removed, kept under its id so it can be put back equal; deleted when it is,
-  or with either task
+  removed, kept under its id so it can be put back equal; deleted when it is
+  put back, or with either task. Listed as an ended wait
+  (`GET /dependencies/ended`) while the same wait is neither in place nor
+  ended again later. Who ended it is the latest `delete` entry of
+  `activity_log` (docs/adr/0129)
 - `schedule(task_id PK, es, ef, ls, lf, slack (signed),
   on_logical_critical_path, scheduled_start, scheduled_end,
   estimate_missing, dates_lower_bound, due_margin_minutes,

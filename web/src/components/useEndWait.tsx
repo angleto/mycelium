@@ -13,10 +13,18 @@ import { ConfirmDialog } from './ConfirmDialog'
 // Every wait ended here keeps its undo until it is closed: the mistake is
 // often noticed after the next one. The latest is on top and scrolled to:
 // the box has a height limit, and four long titles on a phone pass it, which
-// left the undo of the wait just ended below its edge. A page has ONE of these, and its parts
-// share ``ask``; two of them would draw one set of undos over the other.
+// left the undo of the wait just ended below its edge.
+//
+// The undo lasts as long as the page. After that a wait ended is put back
+// from the list of ended waits (``EndedWaits``), with ``askBack``: confirmed
+// as an end is, in the same words, and dropped from the undos here, which
+// would otherwise go on saying it no longer waits.
+//
+// A page has ONE of these, and its parts share ``ask`` and ``askBack``; two
+// of them would draw one set of undos over the other.
 
 type Wait = components['schemas']['Wait']
+type Ended = components['schemas']['Ended']
 
 /** What the confirmation says of a wait: both tasks and what ending it does. */
 export type EndedWait = Pick<
@@ -24,11 +32,13 @@ export type EndedWait = Pick<
   'id' | 'type' | 'reason' | 'predecessor_title' | 'successor_title' | 'holding' | 'other_holds'
 >
 
-/** The one gesture that ends a wait: ``ask`` opens the confirmation, ``ui``
- *  is the dialog and the undo of each one ended. ``onChanged`` runs after
- *  each act, so the surface reads what is true now. */
+/** The one gesture that ends a wait and puts one back: ``ask`` and
+ *  ``askBack`` open the confirmations, ``ui`` is the dialogs and the undo of
+ *  each one ended. ``onChanged`` runs after each act, so the surface reads
+ *  what is true now. */
 export function useEndWait(onChanged: () => void | Promise<void>): {
   ask: (w: EndedWait) => void
+  askBack: (e: Ended) => void
   ui: ReactNode
 } {
   const { t } = useTranslation()
@@ -36,6 +46,8 @@ export function useEndWait(onChanged: () => void | Promise<void>): {
   const [askedErr, setAskedErr] = useState<string | null>(null)
   const [ended, setEnded] = useState<{ wait: EndedWait; err: string | null }[]>([])
   const [busy, setBusy] = useState(false)
+  const [back, setBack] = useState<Ended | null>(null)
+  const [backErr, setBackErr] = useState<string | null>(null)
   const box = useRef<HTMLDivElement>(null)
   const latest = ended[0]?.wait.id
   useEffect(() => {
@@ -72,6 +84,22 @@ export function useEndWait(onChanged: () => void | Promise<void>): {
       return
     }
     forget(w.id)
+    await onChanged()
+  }
+
+  async function putBack(e: Ended) {
+    setBusy(true)
+    const { error } = await api.POST('/dependencies/restore', {
+      params: { header: workspaceHeader() },
+      body: { dependency_id: e.id },
+    })
+    setBusy(false)
+    if (error) {
+      setBackErr(errMessage(error))
+      return
+    }
+    setBack(null)
+    forget(e.id)
     await onChanged()
   }
 
@@ -135,12 +163,39 @@ export function useEndWait(onChanged: () => void | Promise<void>): {
           </p>
         </ConfirmDialog>
       )}
+      {back && (
+        <ConfirmDialog
+          title={t('waits.backTitle')}
+          intro={t(`waits.sentence.${back.type}`, {
+            successor: back.successor_title,
+            predecessor: back.predecessor_title,
+          })}
+          confirmLabel={t('waits.putBack')}
+          busy={busy}
+          error={backErr}
+          onConfirm={() => void putBack(back)}
+          onClose={() => setBack(null)}
+        >
+          <p>{back.reason ? t('waits.reason', { reason: back.reason }) : t('waits.noReason')}</p>
+          <p>
+            <strong>
+              {t(back.would_hold ? 'waits.backThen.holds' : 'waits.backThen.nothing', {
+                successor: back.successor_title,
+              })}
+            </strong>
+          </p>
+        </ConfirmDialog>
+      )}
     </>
   )
   return {
     ask: (w) => {
       setAskedErr(null)
       setAsked(w)
+    },
+    askBack: (e) => {
+      setBackErr(null)
+      setBack(e)
     },
     ui,
   }

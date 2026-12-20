@@ -59,7 +59,7 @@ handles (see the generated `tasks` section below). An agent never needs to
 over-fetch the org table and filter in its head.
 
 <!-- BEGIN GENERATED: mcp tool inventory (scripts/gen_mcp_coverage.py) -->
-**365 tools across 23 domains.** This inventory is generated from the live registry by `scripts/gen_mcp_coverage.py` — do not edit by hand; run `make mcp-coverage` to refresh. The one-line summary is each tool's first docstring line, so it cannot drift from the code.
+**366 tools across 23 domains.** This inventory is generated from the live registry by `scripts/gen_mcp_coverage.py` — do not edit by hand; run `make mcp-coverage` to refresh. The one-line summary is each tool's first docstring line, so it cannot drift from the code.
 
 ### search (3)
 
@@ -137,13 +137,14 @@ over-fetch the org table and filter in its head.
 | `kg_review_pending` | The knowledge-graph review inbox (ADR-0071): facts a model extracted |
 | `kg_review_reject` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
 
-### connections (4)
+### connections (5)
 
 | Tool | Summary |
 |---|---|
 | `connect_items` | Connect a note or a task to another note or task with one of the |
 | `disconnect_items` | Remove a connection by the ``handle`` connections.list gave. A |
 | `list_connections` | Every connection of a note or a task, from every mechanism (typed |
+| `list_ended_dependencies` | Waits that were ended and can be put back as they were with |
 | `restore_dependency` | Put back a dependency that was removed, as it was: the same id, type, |
 
 ### decisions (2)
