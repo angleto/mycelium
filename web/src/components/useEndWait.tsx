@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { api, errMessage, workspaceHeader } from '../api/client'
@@ -11,7 +11,9 @@ import { ConfirmDialog } from './ConfirmDialog'
 // for who sees it after.
 //
 // Every wait ended here keeps its undo until it is closed: the mistake is
-// often noticed after the next one. A page has ONE of these, and its parts
+// often noticed after the next one. The latest is on top and scrolled to:
+// the box has a height limit, and four long titles on a phone pass it, which
+// left the undo of the wait just ended below its edge. A page has ONE of these, and its parts
 // share ``ask``; two of them would draw one set of undos over the other.
 
 type Wait = components['schemas']['Wait']
@@ -34,6 +36,11 @@ export function useEndWait(onChanged: () => void | Promise<void>): {
   const [askedErr, setAskedErr] = useState<string | null>(null)
   const [ended, setEnded] = useState<{ wait: EndedWait; err: string | null }[]>([])
   const [busy, setBusy] = useState(false)
+  const box = useRef<HTMLDivElement>(null)
+  const latest = ended[0]?.wait.id
+  useEffect(() => {
+    if (box.current) box.current.scrollTop = 0
+  }, [latest])
 
   const forget = (id: string) => setEnded((all) => all.filter((e) => e.wait.id !== id))
 
@@ -48,7 +55,7 @@ export function useEndWait(onChanged: () => void | Promise<void>): {
       return
     }
     setAsked(null)
-    setEnded((all) => [...all.filter((e) => e.wait.id !== w.id), { wait: w, err: null }])
+    setEnded((all) => [{ wait: w, err: null }, ...all.filter((e) => e.wait.id !== w.id)])
     await onChanged()
   }
 
@@ -78,7 +85,7 @@ export function useEndWait(onChanged: () => void | Promise<void>): {
   const ui = (
     <>
       {ended.length > 0 && (
-        <div className="waitnotice waitnotice--ended" role="status">
+        <div ref={box} className="waitnotice waitnotice--ended" role="status">
           <ul className="waitnotice__list">
             {ended.map(({ wait, err }) => (
               <li key={wait.id} className="waitnotice__row">

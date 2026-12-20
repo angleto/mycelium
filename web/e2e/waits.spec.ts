@@ -93,9 +93,16 @@ test('two waits for one task are told apart before either is ended', async ({ pa
     // Escape closed the question and not the task under it.
     await expect(row).toBeVisible()
   }
-  // The list says it too, on the row of the task that waits.
+  // The board and the list say it too, each on the task that waits.
   await page.goto('/tasks')
-  await expect(page.locator('.waitbadge', { hasText: `shared first ${w.stamp}` }).first()).toBeVisible()
+  for (const [view, item] of [
+    [/^(Board|Kanban)$/, '.kanban__card'],
+    [/^(List|Lista|Elenco)$/, '.taskrow'],
+  ] as const) {
+    await page.getByRole('tab', { name: view }).click()
+    const waiting = page.locator(item, { hasText: `reader A ${w.stamp}` })
+    await expect(waiting.locator('.waitbadge')).toContainText(`shared first ${w.stamp}`)
+  }
   await w.ctx.dispose()
 })
 
@@ -116,6 +123,39 @@ test('on the graph the undo is in view from the last row of a long list', async 
   await page.getByRole('button', { name: UNDO }).click()
   await expect(row).toHaveCount(1)
   expect(await w.holds(w.a)).toHaveLength(1)
+  await w.ctx.dispose()
+})
+
+test('the undo of the latest wait ended is in view when they are many', async ({ page }) => {
+  const w = await world()
+  const { ctx, headers } = await authedApi()
+  const names = ['reader A', 'reader B']
+  for (const n of [1, 2, 3, 4]) {
+    const title = `one more reader whose title is long enough to take several lines on a phone, number ${n}`
+    const t = (await (await ctx.post('/tasks', { headers, data: { title: `${title} ${w.stamp}` } })).json()) as { id: string }
+    const r = await ctx.post('/dependencies', {
+      headers,
+      data: { predecessor_id: w.first, successor_id: t.id, type: 'FS', reason: 'it reads what that writes' },
+    })
+    expect(r.ok()).toBe(true)
+    names.push(title)
+  }
+  await page.setViewportSize({ width: 390, height: 844 })
+  await login(page)
+  await page.goto(`/tasks/${w.first}`)
+  const box = page.locator('.waitnotice--ended')
+  for (const name of names) {
+    const row = page.locator('.connections__row', { hasText: `${name} ${w.stamp}` })
+    await row.getByRole('button', { name: /^(Let it start|Non farlo aspettare più)$/ }).click()
+    await page.getByRole('dialog', { name: ASK }).getByRole('button', { name: END }).click()
+    const undo = box.locator('li', { hasText: `${name} ${w.stamp}` }).getByRole('button', { name: UNDO })
+    await expect(undo).toBeInViewport({ ratio: 1 })
+    // As someone who went looking for an earlier one.
+    await box.evaluate((el) => el.scrollTo(0, el.scrollHeight))
+  }
+  // Else the box never filled, and this test looked at nothing.
+  expect(await box.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true)
+  await ctx.dispose()
   await w.ctx.dispose()
 })
 

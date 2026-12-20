@@ -167,6 +167,8 @@ describe('a wait, where it is met', () => {
     }
     expect(host.textContent).toContain('«second» non aspetta più «first 1».')
     expect(host.textContent).toContain('«second» non aspetta più «first 2».')
+    // The latest is the one in view: the box is cut at the bottom.
+    expect(host.querySelector('.waitnotice--ended li')!.textContent).toContain('first 2')
     // The first one, and only it.
     await click(button('Annulla').filter((b) => b.closest('li')?.textContent?.includes('first 1'))[0])
     const body = await (fetchMock.mock.lastCall![0] as Request).clone().json()

@@ -64,8 +64,9 @@ another one. No dependency said why it was there.
    both tasks and says what happens: the task can start, it still waits for N
    others, or nothing changes because this one was not holding it. Each wait
    ended on a page keeps its own undo until it is closed, since a mistake is
-   often seen after the next one. The undo stays in view wherever the page is
-   scrolled to: the row that ended the wait can be far down a long list.
+   often seen after the next one. The undo of the latest one stays in view
+   wherever the page is scrolled to, above those of the earlier ones: the row
+   that ended the wait can be far down a long list.
 7. **A person sets FS or SS.** "Until it finishes" and "until it starts" keep
    a task from starting. FF and SF bind planned dates (ADR-0004) and hold no
    start, so offered as a wait they would read as one that does nothing. REST
