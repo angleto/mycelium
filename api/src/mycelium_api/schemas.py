@@ -93,6 +93,8 @@ class SignupOut(BaseModel):
     token: str | None = None
     refresh_token: str | None = None
     email_verification_required: bool = False
+    # With a session, the device token ``TokenOut`` describes.
+    device_token: str | None = None
 
 
 class LoginIn(BaseModel):
@@ -101,6 +103,10 @@ class LoginIn(BaseModel):
     # A terminal's session (docs/adr/0084): it ends
     # ``terminal_session_max_seconds`` after the login instead of sliding.
     terminal: bool = False
+    # The device token this client got at its last login to this account
+    # (docs/adr/0128): failed attempts then count against this device, not
+    # against the address. Anything else is treated as no token.
+    device_token: str | None = Field(default=None, max_length=200)
 
 
 class TokenOut(BaseModel):
@@ -114,6 +120,11 @@ class TokenOut(BaseModel):
     # Set for a terminal's session (docs/adr/0084): it ends then, however it
     # is refreshed. Absent for the web's, which slide.
     ends_at: datetime.datetime | None = None
+    # Set when a session begins (a login, a confirmed address) on a client
+    # that did not present a valid device token of this account
+    # (docs/adr/0128): the client keeps it and sends it with its next login to
+    # this address.
+    device_token: str | None = None
 
 
 class RefreshIn(BaseModel):
@@ -244,6 +255,10 @@ class LoginMfaIn(BaseModel):
     password: str = Field(min_length=1, max_length=200)
     totp_code: str = Field(min_length=6, max_length=12)
     terminal: bool = False
+    # The device token this client got at its last login to this account
+    # (docs/adr/0128): failed attempts then count against this device, not
+    # against the address. Anything else is treated as no token.
+    device_token: str | None = Field(default=None, max_length=200)
 
 
 class MfaSetupOut(BaseModel):

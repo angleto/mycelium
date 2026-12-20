@@ -89,9 +89,12 @@ class HostRegistryError(Exception):
 class UnknownHostError(ValueError):
     """Raised when a caller names a host identifier that no adapter provides."""
 
-    def __init__(self, host: str, known: tuple[str, ...]) -> None:
+    def __init__(
+        self, host: str, known: tuple[str, ...], errors: tuple[AdapterLoadError, ...] = ()
+    ) -> None:
         listing = ", ".join(sorted(known)) or "none"
-        super().__init__(f"unknown agent host {host!r} (known: {listing})")
+        broken = "".join(f"; {e.source} failed to load: {e.error}" for e in errors)
+        super().__init__(f"unknown agent host {host!r} (known: {listing}){broken}")
         self.host = host
         self.known = known
 
@@ -159,7 +162,6 @@ class HookEvent:
     root_host_ref: str | None = None
     transcript_path: str | None = None
     is_turn_end: bool = False
-    failed: bool = False
     source: str | None = None
     raw_event: str = ""
 
@@ -181,6 +183,8 @@ class AgentHostAdapter(Protocol):
     binary_name: str
     capabilities: HostCapabilities
     hook_events: frozenset[str]
+    #: The top-level key of the host's hooks file the events sit under.
+    hooks_key: str
 
     def is_present(self, *, which: Callable[[str], str | None] = shutil.which) -> bool:
         """Whether this host's executable is available on PATH."""
@@ -199,7 +203,8 @@ class AgentHostAdapter(Protocol):
         schema failure rather than returning an empty list silently."""
 
     def hooks_config(self, command: str, *, relay: bool = False) -> dict[str, Any]:
-        """Declarative hook configuration snippet for this host."""
+        """The hook entries for this host by event, as they go under
+        :attr:`hooks_key` in its hooks file, timeouts in the host's unit."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -208,6 +213,13 @@ class AdapterLoadError:
 
     source: str
     error: str
+
+
+#: What a faulty adapter can raise, at import or when asked something.
+#: ``SystemExit`` is one of them: it is no ``Exception``, and an adapter that
+#: called ``sys.exit(2)`` made the hook exit 2, which blocks the session it
+#: observes. ``KeyboardInterrupt`` is the person's and passes.
+ADAPTER_FAULTS: tuple[type[BaseException], ...] = (Exception, SystemExit)
 
 
 @dataclass(slots=True)
@@ -255,6 +267,17 @@ def _load_module_from_path(path: Path) -> Any:
     return module
 
 
+def _load_adapter(path: Path, *, package: bool) -> AgentHostAdapter:
+    """The adapter of one module of a hosts directory; raises what it raises."""
+    source = f"mycelium_cli.hosts.{path.stem}" if package else str(path)
+    module = importlib.import_module(source) if package else _load_module_from_path(path)
+    return _extract_adapter(module, source)
+
+
+def _adapter_modules(scan_dir: Path) -> list[Path]:
+    return [p for p in sorted(scan_dir.glob("*.py")) if not p.stem.startswith("_")]
+
+
 def discover_hosts(
     *,
     hosts_dir: Path | None = None,
@@ -273,18 +296,11 @@ def discover_hosts(
     use_package_import = scan_dir.resolve() == default_dir.resolve()
 
     if scan_dir.is_dir():
-        for path in sorted(scan_dir.glob("*.py")):
-            if path.stem.startswith("_"):
-                continue
+        for path in _adapter_modules(scan_dir):
             source = f"mycelium_cli.hosts.{path.stem}" if use_package_import else str(path)
             try:
-                module = (
-                    importlib.import_module(source)
-                    if use_package_import
-                    else _load_module_from_path(path)
-                )
-                adapter = _extract_adapter(module, source)
-            except Exception as exc:  # isolate broken adapters so discovery continues
+                adapter = _load_adapter(path, package=use_package_import)
+            except ADAPTER_FAULTS as exc:  # isolate broken adapters so discovery continues
                 result.errors.append(
                     AdapterLoadError(source=source, error=f"{type(exc).__name__}: {exc}")
                 )
@@ -305,7 +321,7 @@ def discover_hosts(
             try:
                 loaded = ep.load()
                 adapter = _extract_adapter(loaded, source)
-            except Exception as exc:  # isolate broken entry points so discovery continues
+            except ADAPTER_FAULTS as exc:  # isolate broken entry points so discovery continues
                 result.errors.append(
                     AdapterLoadError(source=source, error=f"{type(exc).__name__}: {exc}")
                 )
@@ -316,7 +332,7 @@ def discover_hosts(
         try:
             if adapter.is_present(which=which):
                 result.present[host_id] = adapter
-        except Exception as exc:  # isolate broken presence probes
+        except ADAPTER_FAULTS as exc:  # isolate broken presence probes
             result.errors.append(
                 AdapterLoadError(
                     source=f"{host_id}.is_present", error=f"{type(exc).__name__}: {exc}"
@@ -331,11 +347,27 @@ def get_host(
     hosts_dir: Path | None = None,
     entry_points_group: str | None = ENTRY_POINTS_GROUP,
 ) -> AgentHostAdapter:
-    """Return the discovered adapter for ``host_id``, or fail explicitly."""
+    """Return the adapter for ``host_id``, or fail explicitly.
+
+    The module named after the host is loaded alone. The hook asks for one
+    host at every tool call, and importing them all made each session pay for
+    the others: an adapter slow to import delayed every host by as much. The
+    whole discovery runs only for a host no module is named after, and to say
+    in the error which adapters are known and which failed to load."""
+    scan_dir = _hosts_package_dir() if hosts_dir is None else hosts_dir
+    for path in _adapter_modules(scan_dir):
+        if path.stem != host_id:
+            continue
+        try:
+            named = _load_adapter(path, package=hosts_dir is None)
+        except ADAPTER_FAULTS:
+            break  # the discovery below records the fault for the error
+        if named.host_id == host_id:
+            return named
     found = discover_hosts(hosts_dir=hosts_dir, entry_points_group=entry_points_group)
     adapter = found.adapters.get(host_id)
     if adapter is None:
-        raise UnknownHostError(host_id, tuple(sorted(found.adapters)))
+        raise UnknownHostError(host_id, tuple(sorted(found.adapters)), tuple(found.errors))
     return adapter
 
 

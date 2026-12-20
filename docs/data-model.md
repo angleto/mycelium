@@ -234,6 +234,18 @@ org-scoped entity. Memory is partitioned by `org_id`.
   when the task's `check_round` advances (`trg_tasks_step_keys_end`).
 - `issuer_key_rate_limit(key_id, endpoint_class, org_id, window_start, count)` --
   the per-key fixed-window rate bucket (FORCE RLS).
+- `auth_throttle(bucket, window_start, count)` -- the fixed-window bucket of
+  the open `/auth` routes (migration 0106, `services/auth_throttle`): one row
+  per route class and network origin, or per address an auth mail is asked for,
+  keyed by a SHA-256 digest so no address is stored in clear. No tenant and
+  no RLS, as `password_reset_tokens`; each charge deletes the rows whose
+  window has ended, so a row lives at most one window past its last charge.
+- `auth_login_failures(bucket, failures, last_failure_at, not_before?)` -- the
+  failed password logins of one claimed address or one trusted device
+  (migration 0107, [ADR-0128](adr/0128-a-failed-login-slows-the-unrecognised-client.md)):
+  attempts charged since the last session, and the instant before which the
+  next is refused. SHA-256 bucket keys, no RLS; a row is deleted 30 days after
+  its last charge.
 
 ## Inbound payment connectors (ADR-0051, migrations 0092-0098)
 

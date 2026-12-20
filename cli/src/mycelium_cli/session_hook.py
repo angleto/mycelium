@@ -10,8 +10,7 @@ Supported built-in hosts (discovered by presence under ``mycelium_cli.hosts``):
   ``PostToolUseFailure``, ``Notification``, ``Stop``, ``StopFailure``,
   ``SessionEnd`` (plus ``PreCompact`` for the reset shadow).
 - ``codex``: ``SessionStart``, ``UserPromptSubmit``, ``PostToolUse``,
-  ``PostToolUseFailure``, ``PermissionRequest``, ``Notification``, ``Stop``,
-  ``StopFailure``, ``SessionEnd``.
+  ``PermissionRequest``, ``Stop``, ``Interrupt``, ``SessionEnd``.
 - ``gemini_cli``: ``SessionStart``, ``BeforeAgent``, ``AfterTool``,
   ``Notification`` (``ToolPermission``), ``AfterAgent``, ``SessionEnd``.
 - ``agy``: ``SessionStart``, ``PreInvocation``, ``PostToolUse``, ``Stop``
@@ -62,11 +61,6 @@ ENV_SESSION_KEY = "MYCELIUM_SESSION_KEY"
 MAX_PROMPT_CHARS = 4000
 MAX_REPLY_CHARS = 16000
 _REPLY_HEAD = 4000
-
-#: Every Claude Code event this hook reads. ``install-hooks`` must write
-#: each of them, and a test holds it to that: an event read here and never
-#: installed is a branch that never runs.
-READS: frozenset[str] = agent_host.get_host(HostId.CLAUDE_CODE.value).hook_events
 
 
 def log(message: str) -> None:
@@ -503,7 +497,7 @@ def main(argv: list[str] | None = None) -> int:
         if not isinstance(payload, dict):
             return 0
         return handle(payload, relay=args == ["--with-relay"], host=host)
-    except Exception as exc:  # the hook never fails the session it observes
+    except agent_host.ADAPTER_FAULTS as exc:  # the hook never fails the session it observes
         log(f"{type(exc).__name__}: {exc}\n{traceback.format_exc(limit=3)}")
         return 0
 

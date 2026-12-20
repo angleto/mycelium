@@ -343,7 +343,7 @@ def test_the_merge_adds_the_hook_once_and_leaves_other_hooks_alone() -> None:
     added = session_cmd.merge_hooks(settings, "/usr/local/bin/mycelium-hook")
     again = session_cmd.merge_hooks(settings, "/usr/local/bin/mycelium-hook")
 
-    assert set(added) == {e for e, _, _, _ in session_cmd._EVENTS}
+    assert set(added) == set(session_cmd.hooks_block("mycelium-hook"))
     assert again == []
     assert settings["model"] == "x"
     assert settings["hooks"]["SessionStart"][0]["hooks"] == [theirs]
@@ -353,11 +353,12 @@ def test_the_merge_adds_the_hook_once_and_leaves_other_hooks_alone() -> None:
 
 
 def test_every_event_a_handler_reads_is_installed() -> None:
-    from mycelium_cli import reset_shadow, session_hook
+    from mycelium_cli import agent_host, reset_shadow
 
     installed = set(session_cmd.hooks_block("mycelium-hook"))
+    read = agent_host.get_host("claude_code").hook_events
 
-    assert session_hook.READS <= installed, session_hook.READS - installed
+    assert read <= installed, read - installed
     assert reset_shadow.EVENTS <= installed, reset_shadow.EVENTS - installed
 
 

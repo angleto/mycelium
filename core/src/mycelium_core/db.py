@@ -466,7 +466,7 @@ async def _stamp_seen(conn: AsyncConnection, seen: dict[uuid.UUID, uuid.UUID]) -
                 # call has committed, and the next call pushes again. Not a
                 # transaction of its own: a second BEGIN, set_config and
                 # COMMIT per call is three more round trips on the
-                # connection the call holds, which test_worker_hold bounds.
+                # connection the call holds.
                 try:
                     async with conn.begin_nested():
                         await keep_leases_alive(conn, [worker_id])

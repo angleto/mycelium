@@ -62,11 +62,6 @@ class ForbiddenError(DomainError):
     """Insufficient role in the current org context (403)."""
 
 
-class LockedError(DomainError):
-    """Account temporarily locked (repeated failed logins): HTTP 423.
-    Distinct from AuthError so clients can stop retrying (ADR-0024)."""
-
-
 class QuotaExceededError(DomainError):
     """Rate/volume quota exhausted: HTTP 429. The event-bus anti-runaway
     cap on an actor's emissions (ADR-0036 / c19b5489)."""

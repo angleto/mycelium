@@ -447,15 +447,30 @@ applies for Claude Code).
 - **One hook entry point, mapped by state.** `mycelium-hook --host <h>`
   (defaulting to `claude_code` for existing settings files) delegates payload
   parsing and `SessionStart` context formatting to the chosen adapter, stays
-  standard-library-only on the fast path, and exits 0 on every fault so it
-  never breaks the observed session. Permission and turn-end events are mapped
-  to Mycelium states (`working`, `blocked:permission`, `blocked:question`,
-  `your_turn`, `close`) rather than assumed to share event names (`PermissionRequest`
-  on Codex, `BeforeAgent`/`AfterTool`/`Notification:ToolPermission`/`AfterAgent`
-  on Gemini CLI, strict protojson camelCase `SessionStart`/`PreInvocation`/
-  `PostToolUse`/`Stop` with `rootConversationId` subagent filtering,
-  `lastUserInput` deduplication, `fullyIdle`, and bounded tail transcript reply
-  reading on `agy`).
+  standard-library-only on the fast path, and exits 0 on every fault, an
+  adapter's own `SystemExit` included, so it never breaks the observed session.
+  It loads only the adapter of the host it was asked for: a fault or a slow
+  import in one adapter does not reach the sessions of another. Permission and
+  turn-end events are mapped to Mycelium states (`working`,
+  `blocked:permission`, `blocked:question`, `your_turn`, `close`) rather than
+  assumed to share event names: `PermissionRequest` and `Interrupt` on Codex,
+  which has no `Notification`, `StopFailure` or `PostToolUseFailure` (rev.
+  c618b10), so a question asked in a Codex session and a failed turn are not
+  told apart; `BeforeAgent`/`AfterTool`/`Notification`/`AfterAgent` on Gemini
+  CLI; strict protojson camelCase `SessionStart`/`PreInvocation`/
+  `PostToolUse`/`Stop` on `agy`, where a subagent is told by
+  `rootConversationId` and a turn's end by `fullyIdle`.
+- **What `agy` leaves to be inferred.** It repeats `PreInvocation` with the same
+  `lastUserInput` when a subagent returns, so a repeated prompt is dropped until
+  the turn ends and is a new prompt after. The reply is read in a bounded tail
+  of the transcript, back to the turn's `USER_INPUT`: a turn that ended in an
+  error or was cancelled with no text has none.
+- **Each host's hooks file in its own shape.** The adapter holds the one table
+  of its events, the key they sit under (`hooks`; on `agy` the name of the hook,
+  `mycelium`, beside the person's own) and its unit of time (milliseconds on
+  Gemini CLI, seconds elsewhere). Events at the top level made `agy` skip the
+  whole file, and seconds written for Gemini CLI would have killed every hook
+  after 5 to 30 ms; both were found by verification on 2026-12-19.
 - **Schema and surface parity (migration 0103).** `SessionAgent` and
   `ck_agent_sessions_agent` widen to the closed set
   `('claude_code', 'codex', 'gemini_cli', 'agy')` (an earlier note misread
@@ -499,5 +514,3 @@ applies for Claude Code).
   2026-12-17) supports ACP v1 `initialize`, `session/new`, `session/list`,
   `session/load`, and `session/resume`, and refuses unstable v2 `quota/status`
   with `-32601 Method not found`.
-
-

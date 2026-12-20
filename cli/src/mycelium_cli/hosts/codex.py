@@ -1,9 +1,12 @@
 """OpenAI Codex CLI host adapter (docs/adr/0078, amendment of 2026-12-17).
 
-Hook payload schema verified against ``codex-rs/hooks/src/schema.rs`` and
-``codex-rs/features/src/lib.rs`` (rev. c618b10): mirrors Claude Code's event
-names except permission waits arrive on ``PermissionRequest`` rather than
-``Notification``.
+The events are the fields of ``HookEventsToml`` (``codex-rs/protocol/src/hooks.rs``,
+rev. c618b10) and their payloads the structs of ``codex-rs/hooks/src/schema.rs``.
+The names follow Claude Code's, with three differences: a permission wait is
+``PermissionRequest``, a turn the person cut short is ``Interrupt``, and there is
+no ``Notification``, ``StopFailure`` or ``PostToolUseFailure``. Codex ignores a
+key it does not know, so configuring those would only look like observing them:
+a question asked in the session and a turn that failed are not told apart here.
 """
 
 from __future__ import annotations
@@ -22,12 +25,7 @@ from mycelium_cli.agent_host import (
     StartOutput,
 )
 
-_BLOCKING_NOTIFICATIONS: dict[str, tuple[str, str]] = {
-    "permission_prompt": ("blocked", "permission"),
-    "elicitation_dialog": ("blocked", "question"),
-}
-
-_TURN_EVENTS = frozenset({"UserPromptSubmit", "Stop", "StopFailure"})
+_TURN_EVENTS = frozenset({"UserPromptSubmit", "Stop", "Interrupt"})
 
 
 class CodexHost:
@@ -50,13 +48,12 @@ class CodexHost:
             "SessionEnd",
             "UserPromptSubmit",
             "PostToolUse",
-            "PostToolUseFailure",
             "PermissionRequest",
-            "Notification",
             "Stop",
-            "StopFailure",
+            "Interrupt",
         }
     )
+    hooks_key: str = "hooks"
 
     def is_present(self, *, which: Callable[[str], str | None] = shutil.which) -> bool:
         return which(self.binary_name) is not None
@@ -116,7 +113,7 @@ class CodexHost:
                 transcript_path=transcript,
                 raw_event=event,
             )
-        if event in ("PostToolUse", "PostToolUseFailure"):
+        if event == "PostToolUse":
             return HookEvent(
                 host=self.host_id,
                 kind=HookEventKind.ATTENTION,
@@ -141,38 +138,6 @@ class CodexHost:
                 transcript_path=transcript,
                 raw_event=event,
             )
-        if event == "Notification":
-            kind = str(payload.get("notification_type") or "")
-            if kind == "idle_prompt":
-                return HookEvent(
-                    host=self.host_id,
-                    kind=HookEventKind.PERSON_IDLE,
-                    host_ref=ref,
-                    cwd=cwd,
-                    agent_id=agent_id,
-                    raw_event=event,
-                )
-            mapped = _BLOCKING_NOTIFICATIONS.get(kind)
-            if mapped is not None:
-                return HookEvent(
-                    host=self.host_id,
-                    kind=HookEventKind.ATTENTION,
-                    host_ref=ref,
-                    cwd=cwd,
-                    attention=mapped[0],
-                    blocked_on=mapped[1],
-                    model=model,
-                    agent_id=agent_id,
-                    raw_event=event,
-                )
-            return HookEvent(
-                host=self.host_id,
-                kind=HookEventKind.NOOP,
-                host_ref=ref,
-                cwd=cwd,
-                agent_id=agent_id,
-                raw_event=event,
-            )
         if event == "Stop":
             reply = str(payload.get("last_assistant_message") or "").strip() or None
             return HookEvent(
@@ -189,7 +154,7 @@ class CodexHost:
                 is_turn_end=True,
                 raw_event=event,
             )
-        if event == "StopFailure":
+        if event == "Interrupt":
             return HookEvent(
                 host=self.host_id,
                 kind=HookEventKind.ATTENTION,
@@ -201,7 +166,6 @@ class CodexHost:
                 agent_id=agent_id,
                 transcript_path=transcript,
                 is_turn_end=True,
-                failed=True,
                 raw_event=event,
             )
         return HookEvent(
@@ -233,10 +197,9 @@ class CodexHost:
             ("SessionStart", 10),
             ("UserPromptSubmit", 15),
             ("PostToolUse", 15),
-            ("PostToolUseFailure", 15),
             ("PermissionRequest", 15),
             ("Stop", 30),
-            ("StopFailure", 15),
+            ("Interrupt", 15),
             ("SessionEnd", 5),
         )
         return {

@@ -11,12 +11,13 @@ Every field and behaviour here was measured live on ``agy 1.5.32`` (2026-12-17):
   root session list.
 - ``PreInvocation`` fires with ``invocationNum == 0`` and the same
   ``lastUserInput`` both on a fresh user prompt and again when a subagent
-  replies, so prompts are deduplicated by SHA-256 against ``HookState``.
+  replies. The second is dropped while the turn lasts (the digest kept in
+  ``HookState``); once the turn has ended, the same words are a new prompt.
 - ``Stop`` carries ``fullyIdle``: ``false`` while awaiting a subagent and
   ``true`` at real turn end. The final reply is not in the ``Stop`` payload
   and is read from the bounded tail of ``transcriptPath``
   (``transcript_full.jsonl``, latest ``PLANNER_RESPONSE`` with non-empty
-  ``content``).
+  ``content`` after the turn's ``USER_INPUT``).
 - ``agy 1.5.32`` exposes no live terminal process registry, no ``SessionEnd``,
   and no permission/idle ``Notification``.
 """
@@ -82,8 +83,11 @@ def _cwd_of(payload: dict[str, Any]) -> str:
 
 
 def _last_reply_from_transcript(transcript_path: str | None) -> tuple[str | None, str | None]:
-    """Read the latest non-empty ``PLANNER_RESPONSE`` content and model from
-    the tail of ``transcript_full.jsonl``, bounded by ``_TRANSCRIPT_TAIL_BYTES``."""
+    """Read the latest non-empty ``PLANNER_RESPONSE`` content and model of the
+    last turn from the tail of ``transcript_full.jsonl``, bounded by
+    ``_TRANSCRIPT_TAIL_BYTES``. A turn begins at its ``USER_INPUT``: one that
+    ended in an error or was cancelled with no text has no reply, and the
+    answer before it belongs to the turn before."""
     if not transcript_path:
         return None, None
     path = Path(transcript_path)
@@ -104,7 +108,11 @@ def _last_reply_from_transcript(transcript_path: str | None) -> tuple[str | None
             entry = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if not isinstance(entry, dict) or entry.get("type") != "PLANNER_RESPONSE":
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("type") == "USER_INPUT":
+            return None, None
+        if entry.get("type") != "PLANNER_RESPONSE":
             continue
         content = entry.get("content")
         if isinstance(content, str) and content.strip():
@@ -135,6 +143,10 @@ class AgyHost:
             "Stop",
         }
     )
+    #: ``hooks.json`` maps the name of a hook to its events. Events at the top
+    #: level make the loader skip the whole file, the person's hooks with it
+    #: (``agy plugin validate --strict``, 1.5.32).
+    hooks_key: str = "mycelium"
 
     def is_present(self, *, which: Callable[[str], str | None] = shutil.which) -> bool:
         return which(self.binary_name) is not None
@@ -187,7 +199,12 @@ class AgyHost:
             prompt_hash: str | None = None
             if invocation_num == 0 and raw_input:
                 digest = hashlib.sha256(raw_input.encode("utf-8")).hexdigest()[:32]
-                if state is None or state.last_prompt_hash != digest:
+                again = (
+                    state is not None
+                    and state.last_prompt_hash == digest
+                    and not state.sent.startswith("your_turn")
+                )
+                if not again:
                     prompt = raw_input
                     prompt_hash = digest
             return HookEvent(
@@ -233,8 +250,6 @@ class AgyHost:
                     raw_event=event,
                 )
             reply, transcript_model = _last_reply_from_transcript(transcript)
-            reason = str(payload.get("terminationReason") or "")
-            failed = reason == "ERROR" or bool(payload.get("error"))
             return HookEvent(
                 host=self.host_id,
                 kind=HookEventKind.ATTENTION,
@@ -246,7 +261,6 @@ class AgyHost:
                 model=model or transcript_model,
                 transcript_path=transcript,
                 is_turn_end=True,
-                failed=failed,
                 raw_event=event,
             )
 
