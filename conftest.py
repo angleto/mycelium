@@ -28,6 +28,8 @@ from collections.abc import AsyncIterator, Iterator
 import pytest
 
 import mycelium_core.db as _db
+from mycelium_cli.cmds._common import set_step_key
+from mycelium_cli.ui import set_json_mode
 from mycelium_core.attachment_store import set_attachment_store_override
 from mycelium_core.services.mailer import LogMailer, set_mailer
 
@@ -312,6 +314,24 @@ def _reset_mailer() -> Iterator[None]:
     so this never affects production."""
     yield
     set_mailer(LogMailer())
+
+
+@pytest.fixture(autouse=True)
+def _reset_cli_root_options() -> Iterator[None]:
+    """Safety net: the CLI's output mode and step key are process-globals,
+    set by the root command's callback and never unset, since a real process
+    runs one command. A test that invokes the root app with ``--json`` leaves it on,
+    and a later test that invokes a sub-app directly, which skips that
+    callback, is then answered in JSON. Measured on 2026-12-20 at 579f1a66:
+    test_memory_recall_projection.py run before
+    test_startup_context_surfaces.py and test_task_context_surfaces.py failed
+    four of their tests, which pass alone. The step key has the same life
+    and would make a later write answer an earlier one; no test was seen
+    failing for it. Here and not in cli/tests, because
+    the api and core suites drive the CLI too."""
+    yield
+    set_json_mode(False)
+    set_step_key(None)
 
 
 @pytest.fixture(autouse=True)
