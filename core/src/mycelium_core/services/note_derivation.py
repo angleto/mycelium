@@ -145,7 +145,8 @@ class ReadSet:
 
     async def read_blobs(self, session: AsyncSession, blob_ids: Iterable[uuid.UUID]) -> None:
         """Memory blobs whose text entered the context: what each was written
-        from (a note, a part of a note, an email message) entered with it.
+        from (a note, a part of a note, an email message; a task or a comment
+        a model wrote, and so what it was written from) entered with it.
         A provenance naming a row that no longer exists names nothing to hold."""
         ids = list(set(blob_ids))
         if not ids:
@@ -154,7 +155,9 @@ class ReadSet:
             await session.execute(
                 select(BlobSource.source_kind, BlobSource.source_id).where(
                     BlobSource.blob_id.in_(ids),
-                    BlobSource.source_kind.in_(("note", "note_part", "email_message")),
+                    BlobSource.source_kind.in_(
+                        ("note", "note_part", "email_message", "task", "comment")
+                    ),
                 )
             )
         ).all()
@@ -162,12 +165,15 @@ class ReadSet:
             "note": set(),
             "note_part": set(),
             "email_message": set(),
+            "task": set(),
+            "comment": set(),
         }
         for kind, raw in cited:
             try:
                 by_kind[kind].add(uuid.UUID(raw))
             except ValueError:
                 continue  # a provenance that is not an id names no row
+        await self.read_outputs(session, task_ids=by_kind["task"], comment_ids=by_kind["comment"])
         note_ids = set(by_kind["note"])
         if by_kind["note_part"]:
             parts = list(by_kind["note_part"])
@@ -205,13 +211,16 @@ class ReadSet:
         *,
         telegram_job_ids: Iterable[uuid.UUID] = (),
         task_ids: Iterable[uuid.UUID] = (),
+        comment_ids: Iterable[uuid.UUID] = (),
     ) -> None:
         """Earlier outputs of a model that entered the context (a
-        conversation's prior turns, a task's title and description): what
+        conversation's prior turns, a task's title and description, a
+        comment a search shows): what
         they were written from entered with them."""
         jobs = list(set(telegram_job_ids))
         tasks = list(set(task_ids))
-        if not jobs and not tasks:
+        comments = list(set(comment_ids))
+        if not jobs and not tasks and not comments:
             return
         rows = (
             await session.execute(
@@ -221,6 +230,7 @@ class ReadSet:
                     or_(
                         GenerationSource.telegram_job_id.in_(jobs),
                         GenerationSource.task_id.in_(tasks),
+                        GenerationSource.comment_id.in_(comments),
                     )
                 )
             )
@@ -267,6 +277,7 @@ async def record_reads(
     email_job_id: uuid.UUID | None = None,
     task_id: uuid.UUID | None = None,
     comment_id: uuid.UUID | None = None,
+    part_id: uuid.UUID | None = None,
 ) -> None:
     """Record that a model wrote one output from ``reads``. Exactly one
     output is named. A note gets ``note_derivation`` rows for the notes it
@@ -274,7 +285,7 @@ async def record_reads(
     after :meth:`ReadSet.hold`, in the same transaction."""
     outputs = [
         x
-        for x in (derived_note_id, telegram_job_id, email_job_id, task_id, comment_id)
+        for x in (derived_note_id, telegram_job_id, email_job_id, task_id, comment_id, part_id)
         if x is not None
     ]
     if len(outputs) != 1:
@@ -291,6 +302,7 @@ async def record_reads(
         "email_job_id": email_job_id,
         "task_id": task_id,
         "comment_id": comment_id,
+        "part_id": part_id,
     }
     rows = [
         {**output, "org_id": org_id, "source_note_id": n, "source_email_message_id": None}
@@ -390,6 +402,29 @@ async def outputs_from(
         tasks=frozenset(r[2] for r in rows if r[2] is not None),
         comments=frozenset(r[3] for r in rows if r[3] is not None),
     )
+
+
+async def parts_written_from(
+    session: AsyncSession,
+    *,
+    note_ids: Iterable[uuid.UUID],
+    message_ids: Iterable[uuid.UUID],
+) -> set[uuid.UUID]:
+    """The parts a model wrote, into a note that is not its own, from any of
+    these notes or email messages."""
+    notes = list(set(note_ids))
+    messages = list(set(message_ids))
+    written = (
+        await session.execute(
+            select(GenerationSource.part_id).where(
+                or_(
+                    GenerationSource.source_note_id.in_(notes),
+                    GenerationSource.source_email_message_id.in_(messages),
+                )
+            )
+        )
+    ).scalars()
+    return {p for p in written if p is not None}
 
 
 async def derived_from(

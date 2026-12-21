@@ -14,6 +14,9 @@ is found.
 - The parts merged out of a note of the closure into another note
   (``merged_from_note_id``, kept by the merge and by the part bin). The note
   that holds them (the *host*) stays, without them.
+- The part a model wrote from a note of the closure into a note that is not
+  its own: a handoff in a task's work note (``generation_source.part_id``).
+  The work note is a host like the one above.
 - Everything generated from a host: the notes a model wrote from it, the
   facts extracted from it and the memory blobs that cite it. Nothing
   records whether a generation over the host came before or after the
@@ -46,6 +49,11 @@ erased note or part get a marker in place of their ``diff``. The database
 redacts the log, from the ids this transaction declared before deleting them
 (``activity_log_open_erasure``) and has since deleted
 (``activity_log_redact_erasure``): the one UPDATE the append-only log allows.
+The same function empties the contracts frozen from a task that became a
+tombstone, which the application cannot rewrite. The answer kept for a call
+that carried a key, when it names anything erased or a host, is replaced by a
+marker (``idempotency.erase_answers``): the key stays spent, so a repeat is
+refused and does not write the text again.
 
 What it does not reach is written in the ADR: text a person copied by hand
 and the task a person promoted from the note, which are the person's own
@@ -86,7 +94,14 @@ from mycelium_core.models.notification import Notification
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_handoff import TaskHandoff
 from mycelium_core.models.telegram import TelegramAssistantJob
-from mycelium_core.services import audit, comment_search, note_derivation, task_search, trash
+from mycelium_core.services import (
+    audit,
+    comment_search,
+    idempotency,
+    note_derivation,
+    task_search,
+    trash,
+)
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import kg as kg_svc
 from mycelium_core.services import notes as notes_svc
@@ -208,8 +223,10 @@ class NoteErasure:
 class _Closure:
     notes: frozenset[uuid.UUID]
     hosts: frozenset[uuid.UUID]
-    merged_parts: frozenset[uuid.UUID]
-    merged_trashed_parts: frozenset[uuid.UUID]
+    # Parts merged out of a note of the closure, or that a model wrote from
+    # one, live and in the part bin.
+    foreign_parts: frozenset[uuid.UUID]
+    foreign_trashed_parts: frozenset[uuid.UUID]
 
 
 async def _lock(session: AsyncSession, note_ids: Iterable[uuid.UUID]) -> list[Note]:
@@ -252,22 +269,40 @@ async def _merged_out_of(
     )
 
 
+async def _holders(
+    session: AsyncSession, part_ids: Iterable[uuid.UUID]
+) -> tuple[set[uuid.UUID], set[uuid.UUID], set[uuid.UUID]]:
+    """(live part ids, binned part ids, the notes holding them) among these."""
+    ids = list(set(part_ids))
+    if not ids:
+        return set(), set(), set()
+    live = (
+        await session.execute(select(NotePart.id, NotePart.note_id).where(NotePart.id.in_(ids)))
+    ).all()
+    binned = (
+        await session.execute(
+            select(NotePartTrash.id, NotePartTrash.note_id).where(NotePartTrash.id.in_(ids))
+        )
+    ).all()
+    return (
+        {r[0] for r in live},
+        {r[0] for r in binned},
+        {r[1] for r in live} | {r[1] for r in binned},
+    )
+
+
 async def _closure(session: AsyncSession, source_id: uuid.UUID) -> _Closure:
     notes: set[uuid.UUID] = {source_id}
     hosts: set[uuid.UUID] = set()
     parts: set[uuid.UUID] = set()
     binned: set[uuid.UUID] = set()
     frontier: set[uuid.UUID] = {source_id}
-    while frontier:
-        live_parts, binned_parts, holders = await _merged_out_of(session, frontier)
-        parts |= live_parts
-        binned |= binned_parts
-        new_hosts = holders - notes - hosts
-        await _lock(session, new_hosts)
-        hosts |= new_hosts
-        found = await note_derivation.derived_from(session, source_note_ids=frontier | new_hosts)
+    # Hosts found in the round before: what was written from them is looked
+    # up in the next, as for a note of the closure.
+    fresh: set[uuid.UUID] = set()
+    while frontier or fresh:
         # The email messages these notes were made from become tombstones
-        # below: a note a model wrote from one of them goes too.
+        # below: what a model wrote from one of them goes too.
         made_from = (
             (
                 await session.execute(
@@ -277,17 +312,32 @@ async def _closure(session: AsyncSession, source_id: uuid.UUID) -> _Closure:
             .scalars()
             .all()
         )
+        merged = await _merged_out_of(session, frontier)
+        written = await _holders(
+            session,
+            await note_derivation.parts_written_from(
+                session, note_ids=frontier | fresh, message_ids=made_from
+            ),
+        )
+        for live_parts, binned_parts, _ in (merged, written):
+            parts |= live_parts
+            binned |= binned_parts
+        new_hosts = (merged[2] | written[2]) - notes - hosts
+        await _lock(session, new_hosts)
+        hosts |= new_hosts
+        found = await note_derivation.derived_from(session, source_note_ids=frontier | new_hosts)
         found |= await note_derivation.derived_from_messages(session, message_ids=made_from)
         frontier = found - notes
         await _lock(session, frontier)
         notes |= frontier
+        fresh = new_hosts
     # A host that is itself erased is not a host: its parts go with it.
     hosts -= notes
     return _Closure(
         notes=frozenset(notes),
         hosts=frozenset(hosts),
-        merged_parts=frozenset(parts),
-        merged_trashed_parts=frozenset(binned),
+        foreign_parts=frozenset(parts),
+        foreign_trashed_parts=frozenset(binned),
     )
 
 
@@ -497,7 +547,7 @@ async def gdpr_erase_note(
         .scalars()
         .all()
     )
-    foreign_parts = (closure.merged_parts | closure.merged_trashed_parts) - own_parts
+    foreign_parts = (closure.foreign_parts | closure.foreign_trashed_parts) - own_parts
     part_ids = sorted(own_parts | foreign_parts, key=str)
     # The email messages the notes were made from become tombstones before
     # the blobs ingested from them are looked up: the UPDATE waits for a sync
@@ -528,6 +578,12 @@ async def gdpr_erase_note(
     )
     reply_ids, draft_ids = await _erase_outputs(session, outputs=outputs, message_ids=message_ids)
     await _erase_task_writes(session, task_ids=task_ids, comment_ids=comment_ids)
+    # The answer kept for a call that carried a key shows what it wrote.
+    await idempotency.erase_answers(
+        session,
+        org_id=org_id,
+        entity_ids=[*erased_ids, *host_ids, *part_ids, *task_ids, *comment_ids],
+    )
     # A workspace event about a note or a task carries its title
     # (``outbound_events``); the delivery row keeps that snapshot, sent or
     # pending, until its retention. It goes: a receiver is not sent the text

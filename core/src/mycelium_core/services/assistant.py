@@ -488,7 +488,8 @@ async def _run_tool(
             return "error: write_task_handoff needs a valid task uuid in args.id"
         try:
             await tasks_svc.get_task(session, org_id=org_id, task_id=task_id)
-            await _handoffs.write(
+            await reads.hold(session)
+            written = await _handoffs.write(
                 session,
                 org_id=org_id,
                 actor_id=actor_id,
@@ -497,6 +498,10 @@ async def _run_tool(
             )
         except DomainError as exc:
             return f"error: the handoff was refused: {exc}"
+        if reads:
+            await note_derivation.record_reads(
+                session, org_id=org_id, reads=reads, part_id=written.part_id
+            )
         return f"handoff written on task {task_id}"
 
     if tool == "search":
@@ -535,8 +540,9 @@ async def _run_tool(
         if not hits:
             return "search: (no results)"
         # A hit's title and snippet enter the context: a note's, and the
-        # text of a blob, which is what the blob was written from.
-        await reads.read_blobs(session, [h.blob_id for h in hits if h.kind != "task"])
+        # text of the blob that matched, a memory or a task's comment, which
+        # is what the blob was written from.
+        await reads.read_blobs(session, [h.blob_id for h in hits])
         await reads.read_outputs(
             session, task_ids=[h.task_id for h in hits if h.kind == "task" and h.task_id]
         )

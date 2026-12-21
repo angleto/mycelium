@@ -365,6 +365,7 @@ def upgrade() -> None:
         "email_job_id",
         "task_id",
         "comment_id",
+        "part_id",
         "source_note_id",
         "source_email_message_id",
     ):
@@ -411,6 +412,10 @@ _JOB_STATUS = (
 
 # Exactly one output and one source per row; a note written from a note is
 # ``note_derivation``'s, so the erasure reads that pair in one place.
+# ``part_id`` is a part a model wrote into a note that is not its own (a
+# handoff in a task's work note). It has no foreign key: a part binned and
+# restored moves between ``note_part`` and ``note_part_trash`` under one id,
+# and a cascade would lose the record at the first of the two.
 _GENERATION_SOURCE = f"""
 CREATE TABLE {_G} (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -420,18 +425,19 @@ CREATE TABLE {_G} (
     email_job_id uuid REFERENCES email_responder_jobs(id) ON DELETE CASCADE,
     task_id uuid REFERENCES tasks(id) ON DELETE CASCADE,
     comment_id uuid REFERENCES comments(id) ON DELETE CASCADE,
+    part_id uuid,
     source_note_id uuid REFERENCES notes(id) ON DELETE CASCADE,
     source_email_message_id uuid REFERENCES email_messages(id) ON DELETE CASCADE,
     created_at timestamptz NOT NULL DEFAULT now(),
     CONSTRAINT ck_{_G}_one_output
-        CHECK (num_nonnulls(derived_note_id, telegram_job_id, email_job_id, task_id, comment_id)
-               = 1),
+        CHECK (num_nonnulls(derived_note_id, telegram_job_id, email_job_id, task_id, comment_id,
+                            part_id) = 1),
     CONSTRAINT ck_{_G}_one_source
         CHECK (num_nonnulls(source_note_id, source_email_message_id) = 1),
     CONSTRAINT ck_{_G}_note_from_note_is_a_derivation
         CHECK (derived_note_id IS NULL OR source_note_id IS NULL),
     CONSTRAINT uq_{_G}_pair UNIQUE NULLS NOT DISTINCT
-        (derived_note_id, telegram_job_id, email_job_id, task_id, comment_id,
+        (derived_note_id, telegram_job_id, email_job_id, task_id, comment_id, part_id,
          source_note_id, source_email_message_id)
 )
 """
@@ -453,6 +459,8 @@ BEGIN
         SELECT 1 FROM tasks WHERE id = NEW.task_id AND org_id = NEW.org_id))
      OR (NEW.comment_id IS NOT NULL AND NOT EXISTS (
         SELECT 1 FROM comments WHERE id = NEW.comment_id AND org_id = NEW.org_id))
+     OR (NEW.part_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM note_part WHERE id = NEW.part_id AND org_id = NEW.org_id))
      OR (NEW.source_note_id IS NOT NULL AND NOT EXISTS (
         SELECT 1 FROM notes WHERE id = NEW.source_note_id AND org_id = NEW.org_id))
      OR (NEW.source_email_message_id IS NOT NULL AND NOT EXISTS (
@@ -663,6 +671,14 @@ BEGIN
       USING ERRCODE = 'check_violation';
   END IF;
   DELETE FROM {_P} WHERE xact = pg_current_xact_id();
+  -- The contract a take froze is the task's description again, and its
+  -- assertions and sections are written from it. The application cannot
+  -- rewrite a revision (migration 0104), so the tombstone's are emptied here;
+  -- the rows stay, for the commitments and the checks that name them.
+  UPDATE task_contract_revisions
+     SET assertions = '[]'::jsonb, sections = '{{}}'::jsonb,
+         description_snapshot = NULL, reason = NULL
+   WHERE org_id = v_org AND task_id = ANY(v_tasks);
   PERFORM set_config('app.activity_log_redact', 'on', true);
   UPDATE activity_log l
      SET diff = '{_REDACTED}'::jsonb

@@ -98,9 +98,12 @@ reviser read), a note an agent run or a Telegram assistant turn writes, and a
 note of the person's the assistant rewrites. Every other output of a model
 records what it was written from in `generation_source`: one row per output
 and source, the output a note (written from an email message), a Telegram
-assistant job (its reply), an email responder job (its draft), or a task or a
-task comment the assistant wrote, the source a note or an email message; a note written from a note is refused there, so
-that pair lives in one table. The application inserts and reads both tables
+assistant job (its reply), an email responder job (its draft), a task or a
+task comment the assistant wrote, or the part of a task's work note that
+holds a handoff a model wrote (`part_id`), the source a note or an email
+message; a note written from a note is refused there, so that pair lives in
+one table. `part_id` has no foreign key: a part moves between `note_part` and
+the part bin under one id, and a cascade would lose the record on the way. The application inserts and reads both tables
 and neither updates nor deletes a row; the rows go with either side through
 their foreign keys. A row across workspaces is refused by a trigger.
 
@@ -122,6 +125,10 @@ found:
 - every part merged out of a note of the closure into another note (the
   *host*), live or in the part bin, and every revision of the host that
   photographed one of those parts;
+- every handoff a model wrote from a note of the closure, a host or one of
+  those messages: the part, live or in the part bin, in a work note that
+  becomes a host and stays with its other parts. The record names the part
+  and not the work note, which holds what other people and sessions wrote;
 - everything generated from a host: its derived notes, its facts, and every
   memory blob that cites it. Nothing records whether a generation over the
   host came before or after the merge, so all of it goes and is generated
@@ -135,6 +142,13 @@ found:
   record names one of them, or which answers one of those messages, which
   becomes a tombstone: status `erased`, no draft, so the message it answers
   is not drafted again and one already answered is not answered twice;
+- the answer kept for a call that carried an idempotency key, when it names a
+  note, part, task or comment that goes, or a host: a marker takes its place
+  and the request's digest is dropped. The key stays spent and a repeat is
+  refused (`idempotency.answer_erased`); with the row deleted, a repeat would
+  write the text again. An answer is found by the first eight digits of an id,
+  the shortest form a surface shows, so another id beginning alike loses its
+  answer too;
 - the search blobs of the annotations on every erased part, which quote the
   passage they are about (docs/adr/0120, indexed since 2.6.14);
 - every task comment whose record names one of them, deleted with its
@@ -147,7 +161,10 @@ found:
   coordination offer, claim, decline or handoff in `subject_task_id`, which
   dispatch does not read, backfilled by migration 0112 from the
   `dedupe_key` whose format the code has written unchanged since the history
-  began), the message of every handoff from it is emptied, and its search
+  began), the message of every handoff from it is emptied, every revision of
+  its contract is emptied (a take freezes the description, and the assertions
+  are written from it, docs/adr/0124) while its row stays for the commitments
+  and checks that name it, and its search
   blob (indexed again from the tombstone) and every memory blob that cites
   it are deleted. A recurring task's next occurrence copies the record with
   the text, so it becomes a tombstone too;
@@ -266,18 +283,20 @@ where it enters, and at each write holds it and records it with
   handoffs, and what the task and its predecessors were written from, whose
   titles and description enter the prompt (`agent_runtime._build_context`).
   Its artifact note records them and the executor's model as
-  `origin_model_id`; its memory blobs cite them besides the task. The
+  `origin_model_id`; its memory blobs cite them besides the task; a handoff
+  it writes (`write_handoff`) records them on its part. The
   observations of `read_task_notes`, `recall_memory` and `search` are
   counts, and add nothing; `set_task_state` writes no text;
 - a Telegram assistant turn: the notes `get_note` returns, the notes
   `list_notes` lists (their titles and the body a title-less note shows),
-  the notes and blobs `search` returns (a blob by what it cites), what the
-  tasks `get_task`, `list_tasks` and `search` show were written from, and what
+  the notes and blobs `search` returns (a blob by what it cites, the blob of a
+  comment by what the comment was written from), what the tasks `get_task`, `list_tasks` and `search` show were written from, and what
   the conversation's earlier replies were written from. A note it creates
   records them and the model's id; a note it rewrites records them; a task it
   creates (`create_task`), a task whose title or description it rewrites
-  (`update_task`; a priority carries no text and records nothing) and a
-  comment it adds (`add_task_comment`) record them; the worker holds
+  (`update_task`; a priority carries no text and records nothing), a
+  comment it adds (`add_task_comment`) and a handoff it writes
+  (`write_task_handoff`) record them; the worker holds
   them, records them against the job, sends the reply and stores the turns,
   each naming the job, in one transaction of the job's workspace. Earlier
   turns enter a new turn only if they name a job of the same workspace, whose
@@ -480,6 +499,9 @@ What this does not reach, measured or by construction:
   rows. Nothing records whether the person kept the title, and emptying a
   person's note is not the tombstone's rule; the agent's work note is a
   derived note and goes (point 4);
+- what the record of a check quotes: the commands, attacks and notes a
+  checker reported on a task that becomes a tombstone (`task_verifications`)
+  are the checker's words about the work, kept as the evidence of a close;
 - a generator that writes without holding its sources, or a reply writer that
   stores a reply without recording it: the note's record is enforced at
   commit, the hold and the reply's record are not, and only the writer's own

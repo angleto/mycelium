@@ -272,6 +272,7 @@ class MessageCode(enum.StrEnum):
     IDEMPOTENCY_KEY_INVALID = "idempotency.key_invalid"
     IDEMPOTENCY_STEP_KEY_INVALID = "idempotency.step_key_invalid"
     IDEMPOTENCY_ROUND_CLOSED = "idempotency.round_closed"
+    IDEMPOTENCY_ANSWER_ERASED = "idempotency.answer_erased"
     IDEMPOTENCY_KEY_NOT_STEP = "idempotency.key_not_step"
     IDEMPOTENCY_STEP_KEY_NOT_TAKEN = "idempotency.step_key_not_taken"
     COMPOSE_RECIPIENT_INVALID = "invoice.compose_recipient_invalid"
@@ -1237,6 +1238,9 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.IDEMPOTENCY_STEP_KEY_INVALID: (
             "A key starting with 'task:' is a step key and must read "
             "task:<task id>:round:<round>:step:<step id>:call:<index>"
+        ),
+        MessageCode.IDEMPOTENCY_ANSWER_ERASED: (
+            "This call was applied once and what it wrote was erased since: it is not applied again"
         ),
         MessageCode.IDEMPOTENCY_ROUND_CLOSED: (
             "This step key names round {key_round} of the task, which is now in round "

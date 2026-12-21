@@ -334,6 +334,7 @@ async def _run_tool(
         await session.flush()
         return f"note:{note.id}"
     if tool == "write_handoff":
+        await reads.hold(session)
         handoff = await handoff_svc.write(
             session,
             org_id=org_id,
@@ -341,6 +342,10 @@ async def _run_tool(
             task_id=task.id,
             handoff=handoff_svc.from_model(args),
         )
+        if reads:
+            await note_derivation.record_reads(
+                session, org_id=org_id, reads=reads, part_id=handoff.part_id
+            )
         return f"handoff:{handoff.part_id}"
     if tool == "write_memory":
         blob_id = await _write_memory(

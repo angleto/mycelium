@@ -47,7 +47,7 @@ class GenerationSource(OrgScopedMixin, Base):
     """What a model read when it wrote something other than a note from a
     note (docs/adr/0106): a note written from an email message, a Telegram
     assistant's reply, a drafted email reply, a task or a task comment the
-    assistant wrote. Exactly one output and one
+    assistant wrote, a handoff written into a work note. Exactly one output and one
     source per row; a note written from a note is a :class:`NoteDerivation`.
     Inserted and read by the application, never updated nor deleted
     (migration 0112); the foreign keys take the row with either side. The
@@ -56,7 +56,8 @@ class GenerationSource(OrgScopedMixin, Base):
     __tablename__ = "generation_source"
     __table_args__ = (
         CheckConstraint(
-            "num_nonnulls(derived_note_id, telegram_job_id, email_job_id, task_id, comment_id) = 1",
+            "num_nonnulls(derived_note_id, telegram_job_id, email_job_id, task_id, comment_id,"
+            " part_id) = 1",
             name="ck_generation_source_one_output",
         ),
         CheckConstraint(
@@ -91,6 +92,10 @@ class GenerationSource(OrgScopedMixin, Base):
     comment_id: Mapped[uuid.UUID | None] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("comments.id", ondelete="CASCADE"), nullable=True
     )
+    # A part a model wrote into a note that is not its own: a handoff in a
+    # task's work note. No foreign key: a part binned and restored keeps its
+    # id across two tables, and the record with it.
+    part_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
     source_note_id: Mapped[uuid.UUID | None] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("notes.id", ondelete="CASCADE"), nullable=True
     )
